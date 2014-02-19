@@ -18,7 +18,6 @@
  ******************************************************************************/
 package prerna.ui.main.listener.impl;
 
-import javax.swing.JButton;
 import javax.swing.JInternalFrame;
 import javax.swing.JTable;
 import javax.swing.event.InternalFrameEvent;
@@ -34,34 +33,13 @@ import prerna.ui.components.TooltipTableModel;
 import prerna.ui.components.playsheets.GraphPlaySheet;
 import prerna.util.Constants;
 import prerna.util.DIHelper;
-import prerna.util.QuestionPlaySheetStore;
 
 /**
  * Controls the play sheet.
  */
 public class PlaySheetControlListener implements InternalFrameListener {
 
-	public static PlaySheetControlListener listener = null;
 	Logger logger = Logger.getLogger(getClass());
-	
-	/**
-	 * Constructor for PlaySheetControlListener.
-	 */
-	protected PlaySheetControlListener()
-	{
-		
-	}
-	
-	/**
-	 * Method getInstance. Gets the instance of the play sheet control listener.	
-	 * @return PlaySheetControlListener */
-	public static PlaySheetControlListener getInstance()
-	{
-		if(listener == null)
-			listener = new PlaySheetControlListener();
-		return listener;
-	}
-	
 	
 	/**
 	 * TODO unused method
@@ -115,15 +93,6 @@ public class PlaySheetControlListener implements InternalFrameListener {
 		logger.info("Begin");
 		JInternalFrame jf = e.getInternalFrame();
 		GraphPlaySheet ps = (GraphPlaySheet)jf;
-		String questionID = ps.getQuestionID();
-		
-		QuestionPlaySheetStore.getInstance().remove(questionID);
-		if(QuestionPlaySheetStore.getInstance().isEmpty())
-		{
-			JButton btnShowPlaySheetsList = (JButton) DIHelper.getInstance().getLocalProp(
-					Constants.SHOW_PLAYSHEETS_LIST);
-			btnShowPlaySheetsList.setEnabled(false);
-		}
 		
 		// get the table
 		TableModel model = new DefaultTableModel();
