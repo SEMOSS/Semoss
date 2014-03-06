@@ -7,8 +7,6 @@
     <meta charset="utf-8">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="">
-    <meta name="author" content="">
     <link rel="shortcut icon" href="../../assets/ico/favicon.ico">
 
     <title>Capability Fact Sheets</title>
@@ -150,7 +148,7 @@
               <h3 class="panel-title">Capability Similarity Heatmap</h3>
             </div>
             <div class="panel-body">
-              Image: similar idea to system duplication. How closely related are capabilities to each other?
+              <div d3-heatmap d3-width="855" d3-height="600" data="data.dataSeries.CapabilityDupeSheet"></div>
             </div>
             <div class="panel-heading">
               <h3 class="panel-title">Data Overview (CRM)</h3>
@@ -248,15 +246,21 @@
 
 
     <!-- AngularJS -->  
-    <script src="lib/angular.min.js"></script>  
+    <script src="lib/angular.min.js"></script> 
+    <script src="lib/angular-route.js"></script>  
 
     <!-- Angular Modules -->
     <script src="js/app.js"></script>
     <script src="js/controllers.js"></script>
+    <script src="js/directives.js"></script>
     <script src="js/filters.js"></script>
 
     <!-- jQuery library --> 
     <script src="lib/jquery-1.11.0.min.js"></script> 
+    <script src="lib/underscore-min.js"></script>
+
+    <!-- d3 library -->
+    <script src="lib/d3.js"></script>
     
     <script>
       function start(data) {
