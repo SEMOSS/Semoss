@@ -75,9 +75,10 @@ public class DHMSMUpdateDataListener implements IChakraListener {
 				if (checkBox.isSelected())
 					capabilitiesSelected.add(key);
 		}
+
 		
 		SelectRadioButtonPanel radioSelPanel = (SelectRadioButtonPanel) DIHelper.getInstance().getLocalProp(Constants.SELECT_RADIO_PANEL);
-		radioSelPanel.getDataObjects(capabilitiesSelected);
+		radioSelPanel.getDataObjectsFromCapabilities(capabilitiesSelected);
 	}
 	
 	/**
