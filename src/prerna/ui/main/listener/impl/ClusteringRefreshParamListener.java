@@ -90,6 +90,10 @@ public class ClusteringRefreshParamListener extends AbstractListener {
 
 	public void setMasterData(String[] masterNames, ArrayList<Object[]> masterList) {
 		this.masterNames = masterNames;
+		this.masterList = new ArrayList<Object []>();
+		for(Object[] row : masterList) {
+			this.masterList.add(row);
+		}
 		this.masterList = masterList;
 	}
 	
