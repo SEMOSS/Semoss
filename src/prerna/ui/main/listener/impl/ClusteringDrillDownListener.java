@@ -45,10 +45,10 @@ public class ClusteringDrillDownListener extends AbstractListener {
 	//need to pass the checkboxes, the names, and the master data list,
 	//filters master data list to only include elements that were in the clusters marked in the checkbox list
 	
-	ArrayList<JCheckBox> paramCheckboxes;
-	String[] masterNames;
-	ArrayList<Object []> masterList;
-	ClusteringVizPlaySheet playSheet;
+	private ArrayList<JCheckBox> paramCheckboxes;
+	private String[] masterNames;
+	private ArrayList<Object []> masterList;
+	private ClusteringVizPlaySheet playSheet;
 	
 	/**
 	 * Updates the parameters to cluster on based on the params selected
