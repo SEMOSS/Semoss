@@ -15,116 +15,54 @@
  *******************************************************************************/
 package prerna.ui.main.listener.specific.tap;
 
-import java.awt.event.ActionEvent;
 import java.util.Vector;
 
 import javax.swing.JCheckBox;
-import javax.swing.JComponent;
 
 import prerna.rdf.engine.api.IEngine;
-import prerna.ui.helpers.EntityFiller;
-import prerna.ui.main.listener.impl.AbstractListener;
 import prerna.ui.swing.custom.SelectScrollList;
 
-/**
- * Determines which functional areas the user wants to incorporate in RFP report
- * Used to determine if user wants to include HSD, HSS, or FHP functional areas in RFP report
- * Will populate sourceSelectPanel with all capabilities included in functional areas
- */
-public class HighSystemCheckBoxSelectorListener extends AbstractListener {
-	String type;
-	IEngine engine;
-	SelectScrollList scrollList;
-	JCheckBox allElemCheckBox, ehrCoreCheckBox;
+public class HighSystemCheckBoxSelectorListener extends CheckBoxSelectorListener {
+
+	JCheckBox ehrCoreCheckBox;
 	Vector<String> ehrCoreSysList;
 
+	
+	public HighSystemCheckBoxSelectorListener(IEngine engine, SelectScrollList scrollList,JCheckBox allElemCheckBox,JCheckBox ehrCoreCheckBox) {
+		super(engine, scrollList,"ActiveSystem",allElemCheckBox);
+		this.ehrCoreCheckBox = ehrCoreCheckBox;
+		createCheckboxList();
+	}
+
 	/**
-	 * Determines if the user has selected HSD, HSS, FHP check box's in MHS TAP to include functional areas to include in RFP report
-	 * Will populate sourceSelectPanel to show all capabilities for the functional area's selected
-	 * @param e ActionEvent
+	 * Selects all the elements in the scroll list except total
 	 */
 	@Override
-	public void actionPerformed(ActionEvent e) {
-		if(((JCheckBox)e.getSource()).getName().equals(allElemCheckBox.getName()))
-		{
-			if(allElemCheckBox.isSelected()) {
-				unselectAllBoxes();
-				scrollList.selectAll();
-				Vector<String> totalVect = new Vector<String>();
-				totalVect.add("Total");
-				scrollList.deSelectValues(totalVect);
-				
-			} else {
-				unselectAllBoxes();
-				scrollList.list.clearSelection();
-			}
-			return;
-		}
-		allElemCheckBox.setSelected(false);
+	public void selectAllElements() {
+		scrollList.selectAll();
+		Vector<String> totalVect = new Vector<String>();
+		totalVect.add("Total");
+		scrollList.deSelectValues(totalVect);
 		
-		scrollList.setSelectedValues(ehrCoreSysList);
 	}
-	
-	protected void unselectAllBoxes() {
+
+	@Override
+	protected void unselectAllCheckBoxes() {
 		ehrCoreCheckBox.setSelected(false);
 	}
-		
-	/**
-	 * Gets the list of all capabilities for a selected functional area
-	 * @param sparqlQuery 		String containing the query to get all capabilities for a selected functional area
-	 * @return capabilities		Vector<String> containing list of all capabilities for a selected functional area
-	 */
-	protected Vector<String> getList(String sparqlQuery)
-	{
-		Vector<String> retList=new Vector<String>();
-		try{
-			EntityFiller filler = new EntityFiller();
-			filler.engineName = engine.getEngineName();
-			filler.type = type;
-			filler.setExternalQuery(sparqlQuery);
-			filler.run();
-			Vector names = filler.nameVector;
-			for (int i = 0;i<names.size();i++)
-			{
-				retList.add((String) names.get(i));
-			}
-		}catch(RuntimeException e)
-		{
-			System.out.println("ignored");
-		}
-		return retList;
-		
+	
+	@Override
+	protected Vector<String> createSelectedList() {
+		if(ehrCoreCheckBox.isSelected())
+			return ehrCoreSysList;
+		else
+			return new Vector<String>();
 	}
-
-	public void setEngine(IEngine engine)
-	{
-		this.engine = engine;
-		
-	}
-	public void setScrollList(SelectScrollList scrollList)
-	{
-		this.scrollList = scrollList;
-		this.type = "ActiveSystem";
-	}
-	public void setCheckBox(JCheckBox allSysCheckBox,JCheckBox ehrCoreCheckBox)
-	{
-		this.allElemCheckBox = allSysCheckBox;
-		this.ehrCoreCheckBox = ehrCoreCheckBox;
-
-		getQueryResults();
-	}
-	protected void getQueryResults()
+	
+	@Override
+	protected void createCheckboxList()
 	{
 		ehrCoreSysList = getList("SELECT DISTINCT ?entity WHERE {{?entity <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>  <http://semoss.org/ontologies/Concept/ActiveSystem> ;}{?entity <http://semoss.org/ontologies/Relation/Contains/EHR_Core> 'Y'}}");
 	}
-	
-	
-	/**
-	 * Override method from AbstractListener
-	 * @param view JComponent
-	 */
-	@Override
-	public void setView(JComponent view) {
 
-	}
 }
