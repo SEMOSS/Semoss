@@ -56,9 +56,4 @@ public abstract class AbstractQueryBuilder implements IQueryBuilder{
 	public String getQuery() {
 		return this.query;
 	}
-	
-	@Override
-	public void buildQuery() {
-		
-	}
 }
