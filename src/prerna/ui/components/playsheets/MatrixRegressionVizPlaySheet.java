@@ -30,17 +30,16 @@ package prerna.ui.components.playsheets;
 import java.awt.Dimension;
 import java.util.Hashtable;
 
-import org.apache.commons.math3.stat.correlation.Covariance;
 import org.apache.commons.math3.stat.correlation.PearsonsCorrelation;
 import org.apache.log4j.LogManager;
 import org.apache.log4j.Logger;
+
+import com.google.gson.Gson;
 
 import prerna.algorithm.learning.supervized.MatrixRegressionAlgorithm;
 import prerna.util.CSSApplication;
 import prerna.util.Constants;
 import prerna.util.DIHelper;
-
-import com.google.gson.Gson;
 
 public class MatrixRegressionVizPlaySheet extends BrowserPlaySheet{
 
@@ -56,7 +55,7 @@ public class MatrixRegressionVizPlaySheet extends BrowserPlaySheet{
 		super();
 		this.setPreferredSize(new Dimension(800,600));
 		String workingDir = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER);
-		fileName = "file://" + workingDir + "/html/MHS-RDFSemossCharts/app/scatter-plot-matrix.html";//TODO change to new name
+		fileName = "file://" + workingDir + "/html/MHS-RDFSemossCharts/app/scatter-plot-matrix.html";
 	}
 	
 	@Override
@@ -74,7 +73,6 @@ public class MatrixRegressionVizPlaySheet extends BrowserPlaySheet{
 		int j;
 		int listNumRows = list.size();
 		int numCols = names.length;
-		int numVariables = numCols - 1;
 		
 		//the bIndex should have been provided. if not, will use the last column
 		if(bIndex==-1)
@@ -97,72 +95,65 @@ public class MatrixRegressionVizPlaySheet extends BrowserPlaySheet{
 //		Covariance covariance = new Covariance(Ab);
 //		double[][] covarianceArray = covariance.getCovarianceMatrix().getData();
 		//run correlation
+		//TODO this can be simplified to only get correlation for the params we need
 		PearsonsCorrelation correlation = new PearsonsCorrelation(Ab);
 		double[][] correlationArray = correlation.getCorrelationMatrix().getData();		
 		
 		//for each element/instance
 		//add its values for all independent variables to the dataSeriesHash
-		Hashtable dataSeries = new Hashtable();
+		Object[][] dataSeries = new Object[listNumRows][numCols];
 		for(i=0;i<listNumRows;i++) {
-			Object[] row = list.get(i);
-			Hashtable objectHash = new Hashtable();
-			for(j=0;j<numCols;j++) {
-				objectHash.put(names[j], row[j]);
+			dataSeries[i][0] = list.get(i)[0];
+			for(j=1;j<numCols;j++) {
+				dataSeries[i][j] = Ab[i][j-1];
 			}
-			int groupID = i % 6;
-			objectHash.put("group", groupID);//TODO make a groupID
-			dataSeries.put(row[0], objectHash);
 		}
+
+		
+//		Hashtable dataSeries = new Hashtable();
+//		for(i=0;i<listNumRows;i++) {
+//			Object[] row = list.get(i);
+//			Hashtable objectHash = new Hashtable();
+//			for(j=0;j<numCols;j++) {
+//				objectHash.put(names[j], row[j]);
+//			}
+//			int groupID = i % 6;
+//			objectHash.put("group", groupID);//TODO make a groupID
+//			dataSeries.put(row[0], objectHash);
+//		}
 				
 		//pull out the id column name
 		String id = names[0];
 		//reorder names so b is at the end
 		names = MatrixRegressionHelper.moveNameToEnd(names, bIndex);
-
-		String[] variables = new String[numVariables];
-		for(i=0;i<numVariables;i++) {
-			variables[i] = names[i+1];
-		}
-		
+	
 		//add each equation to the hash
-		//the coefficient is -1 if it is our special variable
 		Hashtable equations = new Hashtable();
 		double constant = coeffArray[0];
-		for(i=0; i<numVariables; i++) {
-			String x = variables[i];
-			double xCoeff;
-			if(i==numVariables - 1) {
-				xCoeff = -1.0;
-			}else
-				xCoeff= coeffArray[i+1];
-			for(j=0; j<numVariables; j++) {
-				String y = variables[j];
-				double yCoeff;
-				if(j==numVariables - 1) {
-					yCoeff = -1.0;
-				}else {
-					yCoeff = coeffArray[j+1];
-				}
-				if(i!=j) {
-					Hashtable objectHash = new Hashtable();
-					objectHash.put("x", x);
-					objectHash.put("y", y);
-					objectHash.put("equation", "y = " + (-1*xCoeff / yCoeff) + "x + " + (-1*constant/yCoeff) );
-					objectHash.put("shift", standardError);
-//					objectHash.put("covariance", covarianceArray[i][j]);
-					objectHash.put("correlation", correlationArray[i][j]);
-
-					equations.put(x+"-"+y,objectHash);
-				}
-			}
+		String y = names[numCols - 1];
+		
+		for(i=1; i<numCols - 1; i++) {
+			String x = names[i];
+			double xCoeff= coeffArray[i];
+			Hashtable objectHash = new Hashtable();
+			objectHash.put("x", x);
+			objectHash.put("y", y);
+			objectHash.put("m",xCoeff);
+			objectHash.put("b",constant);
+//			objectHash.put("equation", "y = " + xCoeff + "x + " + constant);
+			objectHash.put("shift", standardError);
+	//		objectHash.put("covariance", covarianceArray[i][numCols - 1]);
+			objectHash.put("correlation", correlationArray[i][numCols - 2]);
+			equations.put(x+"-"+y,objectHash);
 			
 		}
 		
 		Hashtable dataHash = new Hashtable();
-		dataHash.put("names", variables);
+		dataHash.put("one-row",true);
 		dataHash.put("id",id);
-		dataHash.put("equations", equations);
+		dataHash.put("names", names);
 		dataHash.put("dataSeries", dataSeries);
+		dataHash.put("equations", equations);
 		
 		Gson gson = new Gson();
 		System.out.println(gson.toJson(dataHash));
