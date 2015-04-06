@@ -92,15 +92,11 @@ public class SelfOrganizingMapPlaySheet extends GridPlaySheet{
 	
 	public void processAlgorithm() {
 		if(coordinates != null) {
-			int i = 0;
-			for(; i < coordinates.length; i++) {
-				System.out.println(Arrays.toString(coordinates[i]));
-			}
 			int[] gridAssignmentForInstance = alg.getGridAssignmentForInstances();
 			
 			int gridLength = alg.getLength();
 			
-			i = 0;
+			int i = 0;
 			int numRows = list.size();
 			int numColumns = list.get(0).length;
 			ArrayList<Object[]> retList = new ArrayList<Object[]>();
