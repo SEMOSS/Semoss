@@ -115,6 +115,7 @@ public class SelfOrganizingMap3DPlotPlaySheet extends BrowserPlaySheet {
 	@Override 
 	public Hashtable processQueryData() {
 		SelfOrganizingMapPlaySheet tablePS = new SelfOrganizingMapPlaySheet();
+		tablePS.setIncludeXYPos(true);
 		tablePS.setList(list);
 		tablePS.setNames(names);
 		tablePS.setAlg(alg);
