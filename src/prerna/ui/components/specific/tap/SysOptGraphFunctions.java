@@ -35,36 +35,19 @@ import prerna.algorithm.impl.specific.tap.UnivariateSysOptimizer;
 /**
  * This class is used to optimize graph functions used in system optimization calculations.
  */
-public class SysOptGraphFunctions extends OptGraphFunctions{
+public class SysOptGraphFunctions{
 
-	protected UnivariateSysOptimizer opt = null;
+	private UnivariateSysOptimizer opt = null;
+	private int maxYears;
 	/**
 	 * Sets the Systems Optimizer and other constants that will be used.
 	 * @param opt SysNetSavingsOptimizer
 	 */
-	public void setOptimzer (UnivariateSysOptimizer opt)
+	public void setOptimizer (UnivariateSysOptimizer opt)
 	{
 		this.opt=opt;
-		this.iniLC=opt.iniLC;
-		this.scdLT = opt.scdLT;
-		this.scdLC = opt.scdLC;
-		this.learningConstants = opt.f.learningConstants;
 		this.maxYears = opt.maxYears;
 	}
-	/**
-	 * Sets the Systems Optimizer and other constants that will be used.
-	 * @param opt SysNetSavingsOptimizer
-	 */
-	public void setOptimzer (UnivariateSysOptimizer opt, double[] learningConstants)
-	{
-		this.opt=opt;
-		this.iniLC=opt.iniLC;
-		this.scdLT = opt.scdLT;
-		this.scdLC = opt.scdLC;
-		this.learningConstants = learningConstants;
-		this.maxYears = opt.maxYears;
-	}
-	
 	
 	public Hashtable createModernizedHeatMap()
 	{
@@ -105,102 +88,100 @@ public class SysOptGraphFunctions extends OptGraphFunctions{
 	public Hashtable createCostChart()
 	{
 		int thisYear = 2014;
-		ArrayList<double[]> susPerYearList = createSusPerYear();
+		double[] buildCost = new double[maxYears];
+		double[] sustainCost = new double[maxYears];
 		int[] totalYearsAxis = new int[maxYears];
-		for (int i=0;i<maxYears;i++)
-		{
+		for(int i=0;i<maxYears;i++) {
+			buildCost[i] = opt.installCostList.get(i);
+			sustainCost[i] = opt.sustainCostList.get(i);
 			totalYearsAxis[i]=thisYear+i;
 		}
+
 		Hashtable barChartHash = new Hashtable();
 		Hashtable seriesHash = new Hashtable();
-		Hashtable colorHash = new Hashtable();
+//		Hashtable colorHash = new Hashtable();
 		barChartHash.put("type",  "column");
 		//barChartHash.put("stack", "normal");
 		barChartHash.put("title",  "Build and Sustainment Cost ");
 		barChartHash.put("yAxisTitle", "Learning-Adjusted Cost (Actual-time value)");
 		barChartHash.put("xAxisTitle", "Fiscal Year");
 		barChartHash.put("xAxis", totalYearsAxis);
-		double[] buildSeries = susPerYearList.get(0);
-		seriesHash.put("Build Costs", buildSeries);
-		double[] sustainSeries = susPerYearList.get(1);
-		seriesHash.put("Sustainment Costs", sustainSeries);
-		colorHash.put("Build Costs", "#4572A7");
-		colorHash.put("Sustainment Costs", "#80699B");
-		
-		if(susPerYearList.size()>2) {
-			double[] workDoneSeries = susPerYearList.get(2);
-			seriesHash.put("Work Performed", workDoneSeries);
-			colorHash.put("Work Performed", "#4592B7");
-		}
-		barChartHash.put("dataSeries",  seriesHash);
-		barChartHash.put("colorSeries", colorHash);
-		return barChartHash;
-		
-	}
-	
-	public ArrayList<double[]> createSusPerYear()
-	{
-		ArrayList<double[]> susPerYearList = new ArrayList<double[]>();
-		
-		double[] buildCost = new double[maxYears];
-		for(int i=0;i<maxYears;i++)
-			buildCost[i] = opt.installCostList.get(i);
-		
-		double[] sustainCost = new double[maxYears];
-		for(int i=0;i<maxYears;i++)
-			sustainCost[i] = opt.sustainCostList.get(i);
-
-		susPerYearList.add(buildCost);
-		susPerYearList.add(sustainCost);	
+		seriesHash.put("Build Costs", buildCost);
+		seriesHash.put("Sustainment Costs", sustainCost);
+//		colorHash.put("Build Costs", "#4572A7");
+//		colorHash.put("Sustainment Costs", "#80699B");
 		
 		if(opt.workDoneList!=null) {
 			double[] workDoneList = new double[maxYears];
 			for(int i=0;i<maxYears;i++)
 				workDoneList[i] = opt.workDoneList.get(i);
-			susPerYearList.add(workDoneList);
+			seriesHash.put("Work Performed", workDoneList);
+//			colorHash.put("Work Performed", "#4592B7");
 		}
-		return susPerYearList;
+		barChartHash.put("dataSeries",  seriesHash);
+//		barChartHash.put("colorSeries", colorHash);
+		return barChartHash;
+		
 	}
 	
-	@Override
 	public Hashtable createCumulativeSavings()
 	{
-		Hashtable barChartHash = super.createCumulativeSavings();
-		Hashtable seriesHash = (Hashtable)barChartHash.get("dataSeries");
-		seriesHash.put("Savings",seriesHash.remove("Year 1 Services"));
+		int thisYear = 2013+1;
+
+		int[] totalYearsAxis = new int[maxYears];
+		double[] yearSeries = new double[maxYears];
+		for (int i=0;i<maxYears;i++) {
+			yearSeries[i]=opt.cumSavingsList.get(i);
+			totalYearsAxis[i]=thisYear+i+1;
+		}
+		Hashtable barChartHash = new Hashtable();
+		Hashtable seriesHash = new Hashtable();
+//		Hashtable colorHash = new Hashtable();
+		barChartHash.put("type",  "column");
+		barChartHash.put("stack", "normal");
+		barChartHash.put("title",  "Accumulative Sustainment Savings");
+		barChartHash.put("yAxisTitle", "Savings (Actual-time value)");
+		barChartHash.put("xAxisTitle", "Fiscal Year");
+		barChartHash.put("xAxis", totalYearsAxis);
+
+		seriesHash.put("Savings", yearSeries);
+	
+		barChartHash.put("dataSeries",  seriesHash);
+//		barChartHash.put("colorSeries", colorHash);
+		
 		return barChartHash;
 	}
-	
 
+	/**
+	 * Used to create a hashtable with breakeven information for services used to create a bar graph.
 	
-	@Override
-	public ArrayList<double[]> createSavingsPerYearList()
+	 * @return Hashtable		Hashtable containing information about the balance over a time horizon. */
+	public Hashtable createBreakevenGraph()
 	{
-		ArrayList<double[]> savingsPerYearList = new ArrayList<double[]>();
-		for (int i=0 ;i< 1;i++)
-		{
-			double[] newYear = new double[maxYears];
-			for (int j=i;j<maxYears;j++)
-			{
-				newYear[j]=opt.cumSavingsList.get(j);
-			}
-			savingsPerYearList.add(newYear);
-		}
-		return savingsPerYearList;
-	}
-	
-	@Override
-	public double[][] createBalanceList(int thisYear)
-	{
-		thisYear = 2014;
+		int thisYear = 2013+1;
 		double[][] balanceList  = new double[maxYears][2];
+		int[] totalYearsAxis = new int[maxYears];
 		for (int i=0; i<maxYears;i++)
 		{	
 			balanceList[i][0]=thisYear+i;
 			balanceList[i][1]=opt.breakEvenList.get(i);
+			totalYearsAxis[i]=thisYear+i+1;
 		}
-		return balanceList;
+		Hashtable barChartHash = new Hashtable();
+		Hashtable seriesHash = new Hashtable();
+//		Hashtable colorHash = new Hashtable();
+		barChartHash.put("type",  "line");
+		barChartHash.put("title",  "Balance Over Time Horizon");
+		barChartHash.put("yAxisTitle", "Balance(Actual time value)");
+		barChartHash.put("xAxisTitle", "Fiscal Year");
+		//barChartHash.put("xAxis", totalYearsAxis);
+		seriesHash.put("Balance Line", balanceList);
+//		colorHash.put("Balance Line", "#4572A7");
+		barChartHash.put("dataSeries",  seriesHash);
+//		barChartHash.put("colorSeries", colorHash);
+		barChartHash.put("xAxisInterval", 1);
+		return barChartHash;
 	}
-	
+
 
 }
