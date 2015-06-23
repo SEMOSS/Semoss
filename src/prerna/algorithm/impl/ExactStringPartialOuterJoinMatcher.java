@@ -14,6 +14,9 @@ public class ExactStringPartialOuterJoinMatcher extends ExactStringMatcher {
 
 	private static final Logger LOGGER = LogManager.getLogger(ExactStringPartialOuterJoinMatcher.class.getName());
 
+	/**
+	 * Assumes the partial outer join is keeping all values in table1Col for performMatch method
+	 */
 	public ExactStringPartialOuterJoinMatcher() {
 		super();
 	}
@@ -31,7 +34,9 @@ public class ExactStringPartialOuterJoinMatcher extends ExactStringMatcher {
 			boolean matchFound = false;
 			for(int j = 0; j < table2Col.length; j++) {
 				if(match(table1Col[i],table2Col[j])) {
+					// update boolean for partial outer join
 					matchFound = true;
+					
 					System.out.println("MATCHED::::::::::::::::: " + table1Col[i] + "      " +   table2Col[j]  );
 					Map<String, Object> row = new HashMap<String, Object>();
 					row.put(table1ValueKey , table1Col[i]);
