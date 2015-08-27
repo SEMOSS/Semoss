@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright 2015 Defense Health Agency (DHA)
+ * Copyright 2015 SEMOSS.ORG
  *
  * If your use of this software does not include any GPLv2 components:
  * 	Licensed under the Apache License, Version 2.0 (the "License");
@@ -49,11 +49,11 @@ public class OUSDSysSimHeatMapSheet extends SimilarityHeatMapSheet{
 	boolean createSystemBindings = true;
 	String systemListBindings = "BINDINGS ?System ";
 	
-	List<Object[]> list;
+	ArrayList<Object[]> list;
 	String[] names;
 	
 	@Override
-	public List<Object[]> getList() {
+	public ArrayList<Object[]> getList() {
 		return this.list;
 	}
 	
@@ -95,9 +95,6 @@ public class OUSDSysSimHeatMapSheet extends SimilarityHeatMapSheet{
 	{
 		if (!(this.query).equals("NULL") || this.query.isEmpty()) {
 			super.createData();
-			list = this.dataFrame.getData();
-			names = this.dataFrame.getColumnHeaders();
-			
 			if (list!=null && list.isEmpty()) {
 				Utility.showError("Query returned no results.");
 				return;
@@ -111,111 +108,71 @@ public class OUSDSysSimHeatMapSheet extends SimilarityHeatMapSheet{
 //		Hashtable overallHash;
 		//get list of systems first
 		updateProgressBar("10%...Getting all systems for evaluation", 10);
-		String defaultSystemsQuery = "SELECT DISTINCT ?System WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}}";
+		String defaultSystemsQuery = "SELECT DISTINCT ?System WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?SystemOwner <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemOwner>}{?System <http://semoss.org/ontologies/Relation/OwnedBy> ?SystemOwner}} BINDINGS ?SystemOwner {(<http://semoss.org/ontologies/Concept/SystemOwner/DFAS>)}";
 		defaultSystemsQuery = addBindings(defaultSystemsQuery);
 		comparisonObjectList = sdf.createComparisonObjectList(this.engine.getEngineName(), defaultSystemsQuery);
 		sdf.setComparisonObjectList(comparisonObjectList);
 		
-		//first get databack from the 
-		updateProgressBar("20%...Evaluating Data Downstream Score", 20);
-		String dataDownQuery = "SELECT DISTINCT ?System ?Data WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?Data <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/DataObject>;}{?icd1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemInterface>;}{?System <http://semoss.org/ontologies/Relation/Provide> ?icd1}{?icd1 <http://semoss.org/ontologies/Relation/Payload> ?Data}}";
-		dataDownQuery = addBindings(dataDownQuery);
-		Hashtable dataDownHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), dataDownQuery, SimilarityFunctions.VALUE);
-		dataDownHash = processHashForCharting(dataDownHash);
+		//data provided by system
+		updateProgressBar("20%...Evaluating Data created by systems Score", 20);
+		String dataProvidedQuery = "SELECT DISTINCT ?System ?Data WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?Data <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/DataObject>;}{?System <http://semoss.org/ontologies/Relation/Provide> ?Data}{?SystemOwner <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemOwner>}{?System <http://semoss.org/ontologies/Relation/OwnedBy> ?SystemOwner}} BINDINGS ?SystemOwner {(<http://semoss.org/ontologies/Concept/SystemOwner/DFAS>)}";
+		dataProvidedQuery = addBindings(dataProvidedQuery);
+		Hashtable dataProvidedHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), dataProvidedQuery, SimilarityFunctions.VALUE);
+		dataProvidedHash = processHashForCharting(dataProvidedHash);
 		
+		//dataDown
+//		updateProgressBar("20%...Evaluating Data Downstream Score", 20);
+//		String dataDownQuery = "SELECT DISTINCT ?System ?Data WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?Data <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/DataObject>;}{?icd1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemInterface>;}{?System <http://semoss.org/ontologies/Relation/Provide> ?icd1}{?icd1 <http://semoss.org/ontologies/Relation/Payload> ?Data}}";
+//		dataDownQuery = addBindings(dataDownQuery);
+//		Hashtable dataDownHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), dataDownQuery, SimilarityFunctions.VALUE);
+//		dataDownHash = processHashForCharting(dataDownHash);
+//		
+		//dataUp
+//		updateProgressBar("40%...Evaluating Data Upstream Score", 40);
+//		String dataUpQuery = "SELECT DISTINCT ?System ?Data WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?Data <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/DataObject>;}{?icd1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemInterface>;}{?icd1 <http://semoss.org/ontologies/Relation/Consume> ?System}{?icd1 <http://semoss.org/ontologies/Relation/Payload> ?Data}}";
+//		dataUpQuery = addBindings(dataUpQuery);
+//		Hashtable dataUpHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), dataUpQuery, SimilarityFunctions.VALUE);
+//		dataUpHash = processHashForCharting(dataUpHash);
 
 		updateProgressBar("30%...Evaluating BLU Score", 30);
-		String bluQuery = "SELECT DISTINCT ?System ?BLU WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?BLU <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/BusinessLogicUnit>;}{?System <http://semoss.org/ontologies/Relation/Performs> ?BLU }}";
+		String bluQuery = "SELECT DISTINCT ?System ?BLU WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?BLU <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/BusinessLogicUnit>;}{?System <http://semoss.org/ontologies/Relation/Provide> ?BLU }{?SystemOwner <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemOwner>}{?System <http://semoss.org/ontologies/Relation/OwnedBy> ?SystemOwner}} BINDINGS ?SystemOwner {(<http://semoss.org/ontologies/Concept/SystemOwner/DFAS>)}";
 		bluQuery = addBindings(bluQuery);
 		Hashtable bluHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), bluQuery, SimilarityFunctions.VALUE);
 		bluHash = processHashForCharting(bluHash);
 		
+		
+		updateProgressBar("50%...Evaluating System Supporting Activity", 50);
+		String actQuery ="SELECT DISTINCT ?System ?Activity WHERE { {?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System> ;} {?Activity <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/Activity> ;} {?System <http://semoss.org/ontologies/Relation/Supports> ?Activity}{?SystemOwner <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemOwner>}{?System <http://semoss.org/ontologies/Relation/OwnedBy> ?SystemOwner}} BINDINGS ?SystemOwner {(<http://semoss.org/ontologies/Concept/SystemOwner/DFAS>)}";
+		actQuery = addBindings(actQuery);
+		Hashtable actHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), actQuery, SimilarityFunctions.VALUE);
+		actHash = processHashForCharting(actHash);
 
-		updateProgressBar("40%...Evaluating Data Upstream Score", 40);
-		String dataUpQuery = "SELECT DISTINCT ?System ?Data WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?Data <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/DataObject>;}{?icd1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemInterface>;}{?icd1 <http://semoss.org/ontologies/Relation/Consume> ?System}{?icd1 <http://semoss.org/ontologies/Relation/Payload> ?Data}}";
-		dataUpQuery = addBindings(dataUpQuery);
-		Hashtable dataUpHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), dataUpQuery, SimilarityFunctions.VALUE);
-		dataUpHash = processHashForCharting(dataUpHash);
-		
-//		String theaterQuery = "SELECT DISTINCT ?System ?Theater WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?System <http://semoss.org/ontologies/Relation/Contains/GarrisonTheater> ?Theater}{?System ?UsedBy ?SystemUser}}";
-//		theaterQuery = addBindings(theaterQuery);
-//		updateProgressBar("30%...Evaluating Deployment Score", 30);
-//		Hashtable theaterHash = sdf.stringCompareBinaryResultGetter(this.engine.getEngineName(), theaterQuery, "Theater", "Garrison", "Both");
-//		theaterHash = processHashForCharting(theaterHash);
-//		//dataHash = processOverallScore(dataHash, theaterHash);
-//		
-//		String dwQuery = "SELECT DISTINCT ?System ?Trans WHERE {{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>}{?System <http://semoss.org/ontologies/Relation/Contains/Transactional> ?Trans}{?System ?UsedBy ?SystemUser}}";
-//		dwQuery = addBindings(dwQuery);
-//		updateProgressBar("40%...Evaluating System Transactional Score", 40);
-//		Hashtable dwHash = sdf.stringCompareBinaryResultGetter(this.engine.getEngineName(), dwQuery, "'Yes'", "'No'", "Both");
-//		dwHash = processHashForCharting(dwHash);
-//		//dataHash = processOverallScore(dataHash, dwHash);
-//		
-//		//BP
-//		String bpQuery ="SELECT DISTINCT ?System ?BusinessProcess WHERE { {?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System> ;} {?BusinessProcess <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/BusinessProcess> ;} {?System <http://semoss.org/ontologies/Relation/Supports> ?BusinessProcess}{?System ?UsedBy ?SystemUser}}";
-//		bpQuery = addBindings(bpQuery);
-//		updateProgressBar("50%...Evaluating System Supporting Business Processes", 50);
-//		Hashtable bpHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), bpQuery, SimilarityFunctions.VALUE);
-//		bpHash = processHashForCharting(bpHash);
-//		
-//		String actQuery ="SELECT DISTINCT ?System ?Activity WHERE { {?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System> ;} {?Activity <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/Activity> ;} {?System <http://semoss.org/ontologies/Relation/Supports> ?Activity}}";
-//		actQuery = addBindings(actQuery);
-//		updateProgressBar("55%...Evaluating System Supporting Activity", 55);
-//		Hashtable actHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), actQuery, SimilarityFunctions.VALUE);
-//		actHash = processHashForCharting(actHash);
-//		
-//		String userQuery ="SELECT DISTINCT ?System ?Personnel WHERE { {?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System> ;} {?Personnel <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/Personnel> ;} {?System <http://semoss.org/ontologies/Relation/UsedBy> ?Personnel}{?System ?UsedBy ?SystemUser}}";
-//		userQuery = addBindings(userQuery);
-//		updateProgressBar("60%...Evaluating System Users", 60);
-//		Hashtable userHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), userQuery, SimilarityFunctions.VALUE);
-//		userHash = processHashForCharting(userHash);
-//		
-//		String uiQuery ="SELECT DISTINCT ?System ?UserInterface WHERE { {?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System> ;} {?UserInterface <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/UserInterface> ;} {?System <http://semoss.org/ontologies/Relation/Utilizes> ?UserInterface}{?System ?UsedBy ?SystemUser}}";
-//		uiQuery = addBindings(uiQuery);
-//		updateProgressBar("70%...Evaluating User Interface", 70);
-//		Hashtable uiHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), uiQuery, SimilarityFunctions.VALUE);
-//		uiHash = processHashForCharting(uiHash);
-		
+		updateProgressBar("60%...Evaluating System Supporting Functional Strategies", 60);
+		String fsQuery ="SELECT DISTINCT ?System ?FunctionalStrategyInitiative Where{{?System <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/System>} {?FunctionalStrategyInitiative <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/FunctionalStrategyInitiative>} {?System <http://semoss.org/ontologies/Relation/Provide> ?FunctionalStrategyInitiative} {?SystemOwner <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://semoss.org/ontologies/Concept/SystemOwner>}{?System <http://semoss.org/ontologies/Relation/OwnedBy> ?SystemOwner}} BINDINGS ?SystemOwner {(<http://semoss.org/ontologies/Concept/SystemOwner/DFAS>)}";
+		fsQuery = addBindings(fsQuery);
+		Hashtable fsHash = sdf.compareObjectParameterScore(this.engine.getEngineName(), fsQuery, SimilarityFunctions.VALUE);
+		fsHash = processHashForCharting(fsHash);
+
 		ArrayList<Hashtable> hashArray = new ArrayList<Hashtable>();
-		//hashArray.add(bpHash);
-		//hashArray.add(actHash);
-		//hashArray.add(userHash);
-		//dataHash = processOverallScoreByAverage(dataHash,hashArray);
 		
 		boolean allQueriesAreEmpty = true;
 		updateProgressBar("80%...Creating Heat Map Visualization", 80);
-		if (dataDownHash != null && !dataDownHash.isEmpty()) {
-			paramDataHash.put("Data_Provided", dataDownHash);
-			allQueriesAreEmpty = false;
-		}
-		if (dataUpHash != null && !dataDownHash.isEmpty()) {
-			paramDataHash.put("Data_Consumed", dataUpHash);
+		if (dataProvidedHash != null && !dataProvidedHash.isEmpty()) {
+			paramDataHash.put("Data_Provided", dataProvidedHash);
 			allQueriesAreEmpty = false;
 		}
 		if (bluHash != null && !bluHash.isEmpty()) {
 			paramDataHash.put("BLU_Provided", bluHash);
 			allQueriesAreEmpty = false;
 		}
-//		if (actHash != null && !actHash.isEmpty()) {
-//			paramDataHash.put("Activities_Supported", actHash);
-//			allQueriesAreEmpty = false;
-//		}
-//		if (theaterHash != null && !theaterHash.isEmpty()) {
-//			paramDataHash.put("Deployment_(Theater/Garrison)",  theaterHash);
-//			allQueriesAreEmpty = false;
-//		}
-//		if (dwHash != null && !dwHash.isEmpty()) {
-//			paramDataHash.put("Transactional_(Yes/No)", dwHash);
-//			allQueriesAreEmpty = false;
-//		}
-//		if (userHash != null && !userHash.isEmpty()) {
-//			paramDataHash.put("User_Types", userHash);
-//			allQueriesAreEmpty = false;
-//		}
-//		if (uiHash != null && !uiHash.isEmpty()) {
-//			paramDataHash.put("User_Interface_Types_(PC/Mobile/etc.)", uiHash);
-//			allQueriesAreEmpty = false;
-//		}		
+		if (actHash != null && !actHash.isEmpty()) {
+			paramDataHash.put("Activities_Supported", actHash);
+			allQueriesAreEmpty = false;
+		}
+		if (fsHash != null && !fsHash.isEmpty()) {
+			paramDataHash.put("Functional_Strategy_Provided", fsHash);
+			allQueriesAreEmpty = false;
+		}
 		
 		if (allQueriesAreEmpty == true) {
 			Utility.showError("System Similarity Heat Map returned no results.");
@@ -322,19 +279,19 @@ public class OUSDSysSimHeatMapSheet extends SimilarityHeatMapSheet{
 				String key = it.next();
 				Hashtable value = hash.get(key);
 				Double score = (Double) value.get("Score");
-				if(score > 50){
+//				if(score > 50){
 					Object[] row = new Object[3];
 					row[0] = value.get(comparisonObjectTypeX);
 					row[1] = value.get(comparisonObjectTypeY);
 					row[2] = score;//
 					returnTable.add(row);
-				}
-				else{ 
-					if (initialLoad) {    // remove it so we don't store unnecessary data on the back-end
-						hash.remove(key);
-						clearParamDataHash(key);
-					}
-				}
+//				}
+//				else{ 
+//					if (initialLoad) {    // remove it so we don't store unnecessary data on the back-end
+//						hash.remove(key);
+//						clearParamDataHash(key);
+//					}
+//				}
 			}
 			logger.info("done flattening one hash");
 		}
