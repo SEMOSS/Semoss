@@ -46,7 +46,7 @@ public class ITableStatCounter {
 		DuplicationReconciliation[] duprec = getDuplicationReconciliation();
 		Map<String, String> columnHeaderMap = getNewColumnHeaders();
 		BTreeDataFrame newTable = createNewBTree(columnHeaderMap, duprec);
-		table.join(newTable, columnHeader, columnHeader, 1.0, new ExactStringMatcher());
+		this.table.join(newTable, columnHeader, columnHeader, 1.0, new ExactStringMatcher());
 
 	}
 	
