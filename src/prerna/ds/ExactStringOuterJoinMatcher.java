@@ -6,6 +6,8 @@ import java.util.List;
 import org.apache.log4j.LogManager;
 import org.apache.log4j.Logger;
 
+import prerna.algorithm.api.IMatcher.MATCHER_ACTION;
+
 public class ExactStringOuterJoinMatcher extends ExactStringMatcher {
 
 	private static final Logger LOGGER = LogManager.getLogger(ExactStringOuterJoinMatcher.class.getName());
@@ -94,5 +96,10 @@ public class ExactStringOuterJoinMatcher extends ExactStringMatcher {
 		return results;
 	}
 
+	@Override
+	public MATCHER_ACTION getQueryModType() {
+		LOGGER.info("Getting query mod type");
+		return MATCHER_ACTION.NONE;
+	}
 }
 
