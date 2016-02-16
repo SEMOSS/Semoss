@@ -1,6 +1,5 @@
 package prerna.algorithm.impl;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Iterator;
 
@@ -21,27 +20,23 @@ public class SumAlgorithm extends BaseReducer {
 		// TODO Auto-generated method stub
 		double [] output = null;
 		int count = 0;
-		while(inputIterator.hasNext() && !errored && count < max)
+		while(inputIterator.hasNext() && !errored)// && count < max)
 		{
-			Object nextValue = getNextValue();
-			System.out.println("Next value .. " + nextValue.getClass());
+//			Object nextValue = getNextValue();
+//			System.out.println("Next value .. " + nextValue.getClass());
 			ArrayList dec = (ArrayList)getNextValue();
 			//double thisOut = (double)getNextValue();
 			if(output == null)
 				output = new double[dec.size()];
 			for(int outIndex = 0;outIndex < dec.size();outIndex++)
 			{	
-				if(dec.get(outIndex) instanceof Integer)
-					output[outIndex] += ((Integer)dec.get(outIndex)).doubleValue();
-				else if(dec.get(outIndex) instanceof BigDecimal)
-					output[outIndex] += ((BigDecimal)dec.get(outIndex)).doubleValue();
-
+				if(dec.get(outIndex) instanceof Number)
+					output[outIndex] += ((Number)dec.get(outIndex)).doubleValue();
 			}
 			count++;
 		}
+		System.out.println(output[0]);
 		return output;
 	}
-	
-
 
 }
