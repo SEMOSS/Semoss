@@ -35,7 +35,7 @@ import org.apache.log4j.Logger;
 
 import prerna.engine.api.IEngine;
 import prerna.om.InsightStore;
-import prerna.ui.components.playsheets.GraphPlaySheet;
+import prerna.ui.components.playsheets.AbstractGraphPlaySheet;
 import prerna.ui.components.playsheets.SQLGraphPlaysheet;
 import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
 import prerna.ui.helpers.PlaysheetOverlayRunner;
@@ -74,10 +74,10 @@ public class NeighborMenuItem extends JMenuItem{
 	public void paintNeighborhood()
 	{
 //		if(QuestionPlaySheetStore.getInstance().getActiveSheet() instanceof GraphPlaySheet)
-		if(InsightStore.getInstance().getActiveInsight().getPlaySheet() instanceof GraphPlaySheet)
+		if(InsightStore.getInstance().getActiveInsight().getPlaySheet() instanceof AbstractGraphPlaySheet)
 		{
 //			GraphPlaySheet playSheet = (GraphPlaySheet) QuestionPlaySheetStore.getInstance().getActiveSheet();
-			GraphPlaySheet playSheet = (GraphPlaySheet) InsightStore.getInstance().getActiveInsight().getPlaySheet();
+			AbstractGraphPlaySheet playSheet = (AbstractGraphPlaySheet) InsightStore.getInstance().getActiveInsight().getPlaySheet();
 			logger.debug("Extending ");
 			Runnable playRunner = null;
 			// Here I need to get the active sheet
