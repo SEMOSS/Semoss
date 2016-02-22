@@ -27,23 +27,28 @@
  *******************************************************************************/
 package prerna.ui.helpers;
 
+import java.util.Arrays;
+import java.util.List;
+
+import prerna.om.Insight;
 import prerna.ui.components.playsheets.AbstractGraphPlaySheet;
-import prerna.ui.components.playsheets.GraphPlaySheet;
+import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
+import prerna.ui.components.playsheets.datamakers.ISEMOSSTransformation;
 
 /**
  * This class helps with running the undo view method for a playsheet.
  */
 public class PlaysheetUndoRunner implements Runnable{
 
-	AbstractGraphPlaySheet playSheet = null;
+	Insight insight = null;
 	
 	/**
 	 * Constructor for PlaysheetUndoRunner.
 	 * @param playSheet GraphPlaySheet
 	 */
-	public PlaysheetUndoRunner(AbstractGraphPlaySheet playSheet)
+	public PlaysheetUndoRunner(Insight insight)
 	{
-		this.playSheet = playSheet;
+		this.insight = insight;
 	}
 	
 	/**
@@ -51,16 +56,17 @@ public class PlaysheetUndoRunner implements Runnable{
 	 */
 	@Override
 	public void run() {
-		playSheet.undoView();
+		DataMakerComponent lastComp = insight.getDataMakerComponents().get(insight.getNumComponents()-1);
+		String id = null;
+		List<ISEMOSSTransformation> postTrans = lastComp.getPostTrans();
+		if(postTrans!=null && !postTrans.isEmpty()){
+			ISEMOSSTransformation lastTrans = postTrans.get(postTrans.size()-1);
+			id = lastTrans.getId();
+		}
+		if(id == null){
+			id = lastComp.getPreTrans().get(lastComp.getPreTrans().size() - 1).getId();
+		}
+		insight.undoProcesses(Arrays.asList(new String[]{id}));
+		((AbstractGraphPlaySheet)insight.getPlaySheet()).undoView();
 	}
-	
-	/**
-	 * Method setPlaySheet.
-	 * @param playSheet GraphPlaySheet
-	 */
-	public void setPlaySheet(GraphPlaySheet playSheet)
-	{
-		this.playSheet = playSheet;
-	}
-
 }
