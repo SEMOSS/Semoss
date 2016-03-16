@@ -102,7 +102,7 @@ public class RemoteSparqlEngine extends AbstractEngine implements IEngine {
 			Hashtable <String, String> myMap = new Hashtable<String,String>();
 			myMap.put("apikey","***REMOVED***");
 			//repo.setAdditionalHttpHeaders(myMap);
-			rc = new SPARQLConnection(repo, null);//, sparqlQEndpoint, sparqlUEndpoint);
+			rc = new SPARQLConnection(repo);//, sparqlQEndpoint, sparqlUEndpoint);
 			//rc = new SPARQLConnection(repo, sparqlQEndpoint, sparqlUEndpoint);
 	
 			// new ForwardChainingRDFSInferencer(bdSail);
