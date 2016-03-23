@@ -2,7 +2,6 @@
 
 package prerna.sablecc.node;
 
-import java.util.*;
 import prerna.sablecc.analysis.*;
 
 @SuppressWarnings("nls")
@@ -10,8 +9,7 @@ public final class AFilterColumn extends PFilterColumn
 {
     private TColfilter _colfilter_;
     private TLPar _lPar_;
-    private PColDef _firstcol_;
-    private final LinkedList<PColGroup> _colGroup_ = new LinkedList<PColGroup>();
+    private PWhereClause _where_;
     private TComma _comma_;
     private PIfBlock _ifBlock_;
     private TRPar _rPar_;
@@ -24,8 +22,7 @@ public final class AFilterColumn extends PFilterColumn
     public AFilterColumn(
         @SuppressWarnings("hiding") TColfilter _colfilter_,
         @SuppressWarnings("hiding") TLPar _lPar_,
-        @SuppressWarnings("hiding") PColDef _firstcol_,
-        @SuppressWarnings("hiding") List<?> _colGroup_,
+        @SuppressWarnings("hiding") PWhereClause _where_,
         @SuppressWarnings("hiding") TComma _comma_,
         @SuppressWarnings("hiding") PIfBlock _ifBlock_,
         @SuppressWarnings("hiding") TRPar _rPar_)
@@ -35,9 +32,7 @@ public final class AFilterColumn extends PFilterColumn
 
         setLPar(_lPar_);
 
-        setFirstcol(_firstcol_);
-
-        setColGroup(_colGroup_);
+        setWhere(_where_);
 
         setComma(_comma_);
 
@@ -53,8 +48,7 @@ public final class AFilterColumn extends PFilterColumn
         return new AFilterColumn(
             cloneNode(this._colfilter_),
             cloneNode(this._lPar_),
-            cloneNode(this._firstcol_),
-            cloneList(this._colGroup_),
+            cloneNode(this._where_),
             cloneNode(this._comma_),
             cloneNode(this._ifBlock_),
             cloneNode(this._rPar_));
@@ -116,16 +110,16 @@ public final class AFilterColumn extends PFilterColumn
         this._lPar_ = node;
     }
 
-    public PColDef getFirstcol()
+    public PWhereClause getWhere()
     {
-        return this._firstcol_;
+        return this._where_;
     }
 
-    public void setFirstcol(PColDef node)
+    public void setWhere(PWhereClause node)
     {
-        if(this._firstcol_ != null)
+        if(this._where_ != null)
         {
-            this._firstcol_.parent(null);
+            this._where_.parent(null);
         }
 
         if(node != null)
@@ -138,33 +132,7 @@ public final class AFilterColumn extends PFilterColumn
             node.parent(this);
         }
 
-        this._firstcol_ = node;
-    }
-
-    public LinkedList<PColGroup> getColGroup()
-    {
-        return this._colGroup_;
-    }
-
-    public void setColGroup(List<?> list)
-    {
-        for(PColGroup e : this._colGroup_)
-        {
-            e.parent(null);
-        }
-        this._colGroup_.clear();
-
-        for(Object obj_e : list)
-        {
-            PColGroup e = (PColGroup) obj_e;
-            if(e.parent() != null)
-            {
-                e.parent().removeChild(e);
-            }
-
-            e.parent(this);
-            this._colGroup_.add(e);
-        }
+        this._where_ = node;
     }
 
     public TComma getComma()
@@ -248,8 +216,7 @@ public final class AFilterColumn extends PFilterColumn
         return ""
             + toString(this._colfilter_)
             + toString(this._lPar_)
-            + toString(this._firstcol_)
-            + toString(this._colGroup_)
+            + toString(this._where_)
             + toString(this._comma_)
             + toString(this._ifBlock_)
             + toString(this._rPar_);
@@ -271,14 +238,9 @@ public final class AFilterColumn extends PFilterColumn
             return;
         }
 
-        if(this._firstcol_ == child)
+        if(this._where_ == child)
         {
-            this._firstcol_ = null;
-            return;
-        }
-
-        if(this._colGroup_.remove(child))
-        {
+            this._where_ = null;
             return;
         }
 
@@ -319,28 +281,10 @@ public final class AFilterColumn extends PFilterColumn
             return;
         }
 
-        if(this._firstcol_ == oldChild)
+        if(this._where_ == oldChild)
         {
-            setFirstcol((PColDef) newChild);
+            setWhere((PWhereClause) newChild);
             return;
-        }
-
-        for(ListIterator<PColGroup> i = this._colGroup_.listIterator(); i.hasNext();)
-        {
-            if(i.next() == oldChild)
-            {
-                if(newChild != null)
-                {
-                    i.set((PColGroup) newChild);
-                    newChild.parent(this);
-                    oldChild.parent(null);
-                    return;
-                }
-
-                i.remove();
-                oldChild.parent(null);
-                return;
-            }
         }
 
         if(this._comma_ == oldChild)
