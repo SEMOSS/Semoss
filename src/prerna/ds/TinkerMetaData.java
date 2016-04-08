@@ -406,13 +406,6 @@ public class TinkerMetaData implements IMetaData {
 	}
 
 	@Override
-	public void storeEngineDetails(String uniqueName, String engineName, String logicalName, String physicalName,
-			String physicalUri) {
-		// TODO Auto-generated method stub
-		
-	}
-
-	@Override
 	public void storeDataType(String uniqueName, String dataType) {
 		// TODO Auto-generated method stub
 		
@@ -432,6 +425,12 @@ public class TinkerMetaData implements IMetaData {
 
 	@Override
 	public void storeUserDefinedAlias(String uniqueName, String aliasName) {
+		// TODO Auto-generated method stub
+		
+	}
+
+	@Override
+	public void storeEngineDetails(String uniqueName, String engineName, String physicalUri) {
 		// TODO Auto-generated method stub
 		
 	}
