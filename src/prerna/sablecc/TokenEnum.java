@@ -1,9 +1,10 @@
 package prerna.sablecc;
 
 public class TokenEnum {
-
 	
-	public enum TOK {NUMBER, DECIMAL, ALPHA, EXPR_TERM, COL_CSV, COL_DEF, EXPR_SCRIPT, WHERE, FILTER, SELECTOR, }
+	public enum PKQLToken {NUMBER, DECIMAL, COL_CSV, COL_DEF, WHERE, FILTER, SELECTOR, API, CODE}
+	public enum PKQLReactor {COL_ADD, IMPORT_DATA, MATH_FUN, EXPR, R_OP}
+	public enum PKQLAlgorithm {SUM, AVERAGE, STANDARD_DEVIATION, MEDIAN, MIN, MAX, CONCAT}
 
 	public static final String COMPARATOR = "COMPARATOR";
 
