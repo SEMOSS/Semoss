@@ -9,12 +9,12 @@ public final class TJava extends Token
 {
     public TJava()
     {
-        super.setText("code:");
+        super.setText("j:");
     }
 
     public TJava(int line, int pos)
     {
-        super.setText("code:");
+        super.setText("j:");
         setLine(line);
         setPos(pos);
     }
