@@ -8,7 +8,7 @@ import prerna.sablecc.analysis.*;
 public final class AJOp extends PJOp
 {
     private TJava _java_;
-    private PCodeblock _codeblock_;
+    private TCodeblock _codeblock_;
 
     public AJOp()
     {
@@ -17,7 +17,7 @@ public final class AJOp extends PJOp
 
     public AJOp(
         @SuppressWarnings("hiding") TJava _java_,
-        @SuppressWarnings("hiding") PCodeblock _codeblock_)
+        @SuppressWarnings("hiding") TCodeblock _codeblock_)
     {
         // Constructor
         setJava(_java_);
@@ -65,12 +65,12 @@ public final class AJOp extends PJOp
         this._java_ = node;
     }
 
-    public PCodeblock getCodeblock()
+    public TCodeblock getCodeblock()
     {
         return this._codeblock_;
     }
 
-    public void setCodeblock(PCodeblock node)
+    public void setCodeblock(TCodeblock node)
     {
         if(this._codeblock_ != null)
         {
@@ -129,7 +129,7 @@ public final class AJOp extends PJOp
 
         if(this._codeblock_ == oldChild)
         {
-            setCodeblock((PCodeblock) newChild);
+            setCodeblock((TCodeblock) newChild);
             return;
         }
 
