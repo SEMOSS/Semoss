@@ -7,7 +7,7 @@ import prerna.sablecc.analysis.*;
 @SuppressWarnings("nls")
 public final class APanelClone extends PPanelClone
 {
-    private TPanelcomment _panelcomment_;
+    private TPanelclone _panelclone_;
     private TLPar _lPar_;
     private TRPar _rPar_;
 
@@ -17,12 +17,12 @@ public final class APanelClone extends PPanelClone
     }
 
     public APanelClone(
-        @SuppressWarnings("hiding") TPanelcomment _panelcomment_,
+        @SuppressWarnings("hiding") TPanelclone _panelclone_,
         @SuppressWarnings("hiding") TLPar _lPar_,
         @SuppressWarnings("hiding") TRPar _rPar_)
     {
         // Constructor
-        setPanelcomment(_panelcomment_);
+        setPanelclone(_panelclone_);
 
         setLPar(_lPar_);
 
@@ -34,7 +34,7 @@ public final class APanelClone extends PPanelClone
     public Object clone()
     {
         return new APanelClone(
-            cloneNode(this._panelcomment_),
+            cloneNode(this._panelclone_),
             cloneNode(this._lPar_),
             cloneNode(this._rPar_));
     }
@@ -44,16 +44,16 @@ public final class APanelClone extends PPanelClone
         ((Analysis) sw).caseAPanelClone(this);
     }
 
-    public TPanelcomment getPanelcomment()
+    public TPanelclone getPanelclone()
     {
-        return this._panelcomment_;
+        return this._panelclone_;
     }
 
-    public void setPanelcomment(TPanelcomment node)
+    public void setPanelclone(TPanelclone node)
     {
-        if(this._panelcomment_ != null)
+        if(this._panelclone_ != null)
         {
-            this._panelcomment_.parent(null);
+            this._panelclone_.parent(null);
         }
 
         if(node != null)
@@ -66,7 +66,7 @@ public final class APanelClone extends PPanelClone
             node.parent(this);
         }
 
-        this._panelcomment_ = node;
+        this._panelclone_ = node;
     }
 
     public TLPar getLPar()
@@ -123,7 +123,7 @@ public final class APanelClone extends PPanelClone
     public String toString()
     {
         return ""
-            + toString(this._panelcomment_)
+            + toString(this._panelclone_)
             + toString(this._lPar_)
             + toString(this._rPar_);
     }
@@ -132,9 +132,9 @@ public final class APanelClone extends PPanelClone
     void removeChild(@SuppressWarnings("unused") Node child)
     {
         // Remove child
-        if(this._panelcomment_ == child)
+        if(this._panelclone_ == child)
         {
-            this._panelcomment_ = null;
+            this._panelclone_ = null;
             return;
         }
 
@@ -157,9 +157,9 @@ public final class APanelClone extends PPanelClone
     void replaceChild(@SuppressWarnings("unused") Node oldChild, @SuppressWarnings("unused") Node newChild)
     {
         // Replace child
-        if(this._panelcomment_ == oldChild)
+        if(this._panelclone_ == oldChild)
         {
-            setPanelcomment((TPanelcomment) newChild);
+            setPanelclone((TPanelclone) newChild);
             return;
         }
 
