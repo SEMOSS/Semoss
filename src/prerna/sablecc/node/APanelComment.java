@@ -7,7 +7,7 @@ import prerna.sablecc.analysis.*;
 @SuppressWarnings("nls")
 public final class APanelComment extends PPanelComment
 {
-    private TPanelcomment _panelcomment_;
+    private TPanelcommentadd _panelcommentadd_;
     private TLPar _lPar_;
     private TWord _text_;
     private TComma _c1_;
@@ -24,7 +24,7 @@ public final class APanelComment extends PPanelComment
     }
 
     public APanelComment(
-        @SuppressWarnings("hiding") TPanelcomment _panelcomment_,
+        @SuppressWarnings("hiding") TPanelcommentadd _panelcommentadd_,
         @SuppressWarnings("hiding") TLPar _lPar_,
         @SuppressWarnings("hiding") TWord _text_,
         @SuppressWarnings("hiding") TComma _c1_,
@@ -36,7 +36,7 @@ public final class APanelComment extends PPanelComment
         @SuppressWarnings("hiding") TRPar _rPar_)
     {
         // Constructor
-        setPanelcomment(_panelcomment_);
+        setPanelcommentadd(_panelcommentadd_);
 
         setLPar(_lPar_);
 
@@ -62,7 +62,7 @@ public final class APanelComment extends PPanelComment
     public Object clone()
     {
         return new APanelComment(
-            cloneNode(this._panelcomment_),
+            cloneNode(this._panelcommentadd_),
             cloneNode(this._lPar_),
             cloneNode(this._text_),
             cloneNode(this._c1_),
@@ -79,16 +79,16 @@ public final class APanelComment extends PPanelComment
         ((Analysis) sw).caseAPanelComment(this);
     }
 
-    public TPanelcomment getPanelcomment()
+    public TPanelcommentadd getPanelcommentadd()
     {
-        return this._panelcomment_;
+        return this._panelcommentadd_;
     }
 
-    public void setPanelcomment(TPanelcomment node)
+    public void setPanelcommentadd(TPanelcommentadd node)
     {
-        if(this._panelcomment_ != null)
+        if(this._panelcommentadd_ != null)
         {
-            this._panelcomment_.parent(null);
+            this._panelcommentadd_.parent(null);
         }
 
         if(node != null)
@@ -101,7 +101,7 @@ public final class APanelComment extends PPanelComment
             node.parent(this);
         }
 
-        this._panelcomment_ = node;
+        this._panelcommentadd_ = node;
     }
 
     public TLPar getLPar()
@@ -333,7 +333,7 @@ public final class APanelComment extends PPanelComment
     public String toString()
     {
         return ""
-            + toString(this._panelcomment_)
+            + toString(this._panelcommentadd_)
             + toString(this._lPar_)
             + toString(this._text_)
             + toString(this._c1_)
@@ -349,9 +349,9 @@ public final class APanelComment extends PPanelComment
     void removeChild(@SuppressWarnings("unused") Node child)
     {
         // Remove child
-        if(this._panelcomment_ == child)
+        if(this._panelcommentadd_ == child)
         {
-            this._panelcomment_ = null;
+            this._panelcommentadd_ = null;
             return;
         }
 
@@ -416,9 +416,9 @@ public final class APanelComment extends PPanelComment
     void replaceChild(@SuppressWarnings("unused") Node oldChild, @SuppressWarnings("unused") Node newChild)
     {
         // Replace child
-        if(this._panelcomment_ == oldChild)
+        if(this._panelcommentadd_ == oldChild)
         {
-            setPanelcomment((TPanelcomment) newChild);
+            setPanelcommentadd((TPanelcommentadd) newChild);
             return;
         }
 
