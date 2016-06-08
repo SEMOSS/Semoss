@@ -39,6 +39,11 @@ public abstract class BaseReducerReactor extends MathReactor implements Expressi
 		setData(inputIterator, ids,script, null);
 	}
 	
+	public void setData(Map<Object, Object> options) {
+		//TODO: shouldn't keep this empty
+	}
+
+	
 	public void setData(Iterator inputIterator, String[] ids, String script, String prop ) {
 		// TODO Auto-generated method stub
 		this.inputIterator = inputIterator;
