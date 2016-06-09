@@ -8,7 +8,7 @@ import prerna.sablecc.analysis.*;
 public final class AIfBlock extends PIfBlock
 {
     private TLPar _lPar_;
-    private TComparator _comparator_;
+    private PEqualOrCompare _equalOrCompare_;
     private TComma _comma_;
     private PTerm _term_;
     private TRPar _rPar_;
@@ -20,7 +20,7 @@ public final class AIfBlock extends PIfBlock
 
     public AIfBlock(
         @SuppressWarnings("hiding") TLPar _lPar_,
-        @SuppressWarnings("hiding") TComparator _comparator_,
+        @SuppressWarnings("hiding") PEqualOrCompare _equalOrCompare_,
         @SuppressWarnings("hiding") TComma _comma_,
         @SuppressWarnings("hiding") PTerm _term_,
         @SuppressWarnings("hiding") TRPar _rPar_)
@@ -28,7 +28,7 @@ public final class AIfBlock extends PIfBlock
         // Constructor
         setLPar(_lPar_);
 
-        setComparator(_comparator_);
+        setEqualOrCompare(_equalOrCompare_);
 
         setComma(_comma_);
 
@@ -43,7 +43,7 @@ public final class AIfBlock extends PIfBlock
     {
         return new AIfBlock(
             cloneNode(this._lPar_),
-            cloneNode(this._comparator_),
+            cloneNode(this._equalOrCompare_),
             cloneNode(this._comma_),
             cloneNode(this._term_),
             cloneNode(this._rPar_));
@@ -80,16 +80,16 @@ public final class AIfBlock extends PIfBlock
         this._lPar_ = node;
     }
 
-    public TComparator getComparator()
+    public PEqualOrCompare getEqualOrCompare()
     {
-        return this._comparator_;
+        return this._equalOrCompare_;
     }
 
-    public void setComparator(TComparator node)
+    public void setEqualOrCompare(PEqualOrCompare node)
     {
-        if(this._comparator_ != null)
+        if(this._equalOrCompare_ != null)
         {
-            this._comparator_.parent(null);
+            this._equalOrCompare_.parent(null);
         }
 
         if(node != null)
@@ -102,7 +102,7 @@ public final class AIfBlock extends PIfBlock
             node.parent(this);
         }
 
-        this._comparator_ = node;
+        this._equalOrCompare_ = node;
     }
 
     public TComma getComma()
@@ -185,7 +185,7 @@ public final class AIfBlock extends PIfBlock
     {
         return ""
             + toString(this._lPar_)
-            + toString(this._comparator_)
+            + toString(this._equalOrCompare_)
             + toString(this._comma_)
             + toString(this._term_)
             + toString(this._rPar_);
@@ -201,9 +201,9 @@ public final class AIfBlock extends PIfBlock
             return;
         }
 
-        if(this._comparator_ == child)
+        if(this._equalOrCompare_ == child)
         {
-            this._comparator_ = null;
+            this._equalOrCompare_ = null;
             return;
         }
 
@@ -238,9 +238,9 @@ public final class AIfBlock extends PIfBlock
             return;
         }
 
-        if(this._comparator_ == oldChild)
+        if(this._equalOrCompare_ == oldChild)
         {
-            setComparator((TComparator) newChild);
+            setEqualOrCompare((PEqualOrCompare) newChild);
             return;
         }
 
