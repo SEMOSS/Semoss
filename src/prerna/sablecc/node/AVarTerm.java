@@ -7,8 +7,7 @@ import prerna.sablecc.analysis.*;
 @SuppressWarnings("nls")
 public final class AVarTerm extends PTerm
 {
-    private TValprefix _valprefix_;
-    private TId _var_;
+    private PVarDef _var_;
 
     public AVarTerm()
     {
@@ -16,12 +15,9 @@ public final class AVarTerm extends PTerm
     }
 
     public AVarTerm(
-        @SuppressWarnings("hiding") TValprefix _valprefix_,
-        @SuppressWarnings("hiding") TId _var_)
+        @SuppressWarnings("hiding") PVarDef _var_)
     {
         // Constructor
-        setValprefix(_valprefix_);
-
         setVar(_var_);
 
     }
@@ -30,7 +26,6 @@ public final class AVarTerm extends PTerm
     public Object clone()
     {
         return new AVarTerm(
-            cloneNode(this._valprefix_),
             cloneNode(this._var_));
     }
 
@@ -40,37 +35,12 @@ public final class AVarTerm extends PTerm
         ((Analysis) sw).caseAVarTerm(this);
     }
 
-    public TValprefix getValprefix()
-    {
-        return this._valprefix_;
-    }
-
-    public void setValprefix(TValprefix node)
-    {
-        if(this._valprefix_ != null)
-        {
-            this._valprefix_.parent(null);
-        }
-
-        if(node != null)
-        {
-            if(node.parent() != null)
-            {
-                node.parent().removeChild(node);
-            }
-
-            node.parent(this);
-        }
-
-        this._valprefix_ = node;
-    }
-
-    public TId getVar()
+    public PVarDef getVar()
     {
         return this._var_;
     }
 
-    public void setVar(TId node)
+    public void setVar(PVarDef node)
     {
         if(this._var_ != null)
         {
@@ -94,7 +64,6 @@ public final class AVarTerm extends PTerm
     public String toString()
     {
         return ""
-            + toString(this._valprefix_)
             + toString(this._var_);
     }
 
@@ -102,12 +71,6 @@ public final class AVarTerm extends PTerm
     void removeChild(@SuppressWarnings("unused") Node child)
     {
         // Remove child
-        if(this._valprefix_ == child)
-        {
-            this._valprefix_ = null;
-            return;
-        }
-
         if(this._var_ == child)
         {
             this._var_ = null;
@@ -121,15 +84,9 @@ public final class AVarTerm extends PTerm
     void replaceChild(@SuppressWarnings("unused") Node oldChild, @SuppressWarnings("unused") Node newChild)
     {
         // Replace child
-        if(this._valprefix_ == oldChild)
-        {
-            setValprefix((TValprefix) newChild);
-            return;
-        }
-
         if(this._var_ == oldChild)
         {
-            setVar((TId) newChild);
+            setVar((PVarDef) newChild);
             return;
         }
 
