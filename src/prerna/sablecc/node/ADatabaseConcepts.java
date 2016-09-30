@@ -9,7 +9,7 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
 {
     private TDatabaseconceptsToken _databaseconceptsToken_;
     private TLPar _lPar_;
-    private PWordOrNum _wordOrNum_;
+    private TId _engineName_;
     private TRPar _rPar_;
 
     public ADatabaseConcepts()
@@ -20,7 +20,7 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
     public ADatabaseConcepts(
         @SuppressWarnings("hiding") TDatabaseconceptsToken _databaseconceptsToken_,
         @SuppressWarnings("hiding") TLPar _lPar_,
-        @SuppressWarnings("hiding") PWordOrNum _wordOrNum_,
+        @SuppressWarnings("hiding") TId _engineName_,
         @SuppressWarnings("hiding") TRPar _rPar_)
     {
         // Constructor
@@ -28,7 +28,7 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
 
         setLPar(_lPar_);
 
-        setWordOrNum(_wordOrNum_);
+        setEngineName(_engineName_);
 
         setRPar(_rPar_);
 
@@ -40,7 +40,7 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
         return new ADatabaseConcepts(
             cloneNode(this._databaseconceptsToken_),
             cloneNode(this._lPar_),
-            cloneNode(this._wordOrNum_),
+            cloneNode(this._engineName_),
             cloneNode(this._rPar_));
     }
 
@@ -100,16 +100,16 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
         this._lPar_ = node;
     }
 
-    public PWordOrNum getWordOrNum()
+    public TId getEngineName()
     {
-        return this._wordOrNum_;
+        return this._engineName_;
     }
 
-    public void setWordOrNum(PWordOrNum node)
+    public void setEngineName(TId node)
     {
-        if(this._wordOrNum_ != null)
+        if(this._engineName_ != null)
         {
-            this._wordOrNum_.parent(null);
+            this._engineName_.parent(null);
         }
 
         if(node != null)
@@ -122,7 +122,7 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
             node.parent(this);
         }
 
-        this._wordOrNum_ = node;
+        this._engineName_ = node;
     }
 
     public TRPar getRPar()
@@ -156,7 +156,7 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
         return ""
             + toString(this._databaseconceptsToken_)
             + toString(this._lPar_)
-            + toString(this._wordOrNum_)
+            + toString(this._engineName_)
             + toString(this._rPar_);
     }
 
@@ -176,9 +176,9 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
             return;
         }
 
-        if(this._wordOrNum_ == child)
+        if(this._engineName_ == child)
         {
-            this._wordOrNum_ = null;
+            this._engineName_ = null;
             return;
         }
 
@@ -207,9 +207,9 @@ public final class ADatabaseConcepts extends PDatabaseConcepts
             return;
         }
 
-        if(this._wordOrNum_ == oldChild)
+        if(this._engineName_ == oldChild)
         {
-            setWordOrNum((PWordOrNum) newChild);
+            setEngineName((TId) newChild);
             return;
         }
 
