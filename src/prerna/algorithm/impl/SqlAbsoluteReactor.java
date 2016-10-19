@@ -24,13 +24,12 @@ public class SqlAbsoluteReactor extends MathReactor {
 		String script = myStore.get("MOD_" + whoAmI).toString();
 		script = script.replace("[", "").replace("]", "");
 
-		Vector<String> columns=  (Vector <String>) myStore.get(PKQLEnum.COL_DEF);
-		String column = columns.get(0);
-		String name = "ABS_" + column + "_" + Utility.getRandomString(6);
+		Vector<String> columns = (Vector <String>) myStore.get(PKQLEnum.COL_DEF);
+		String name = "ABS_" + Utility.getRandomString(6);
 
 		// sql script is ABS around the column
 		String expression = "ABS(" + script + ")";
-		SqlExpressionIterator it = new SqlExpressionIterator(frame, expression, name, new String[]{});
+		SqlExpressionIterator it = new SqlExpressionIterator(frame, expression, name, convertVectorToArray(columns));
 		
 		String pkql = myStore.get(whoAmI).toString();
 		myStore.put(pkql, it);
