@@ -13,7 +13,7 @@ public final class AMathFun extends PMathFun
     private PExprRow _expr_;
     private TComma _comma_;
     private PColCsv _group_;
-    private PMathParam _parameters_;
+    private POptionsMap _parameters_;
     private TRPar _rPar_;
 
     public AMathFun()
@@ -28,7 +28,7 @@ public final class AMathFun extends PMathFun
         @SuppressWarnings("hiding") PExprRow _expr_,
         @SuppressWarnings("hiding") TComma _comma_,
         @SuppressWarnings("hiding") PColCsv _group_,
-        @SuppressWarnings("hiding") PMathParam _parameters_,
+        @SuppressWarnings("hiding") POptionsMap _parameters_,
         @SuppressWarnings("hiding") TRPar _rPar_)
     {
         // Constructor
@@ -220,12 +220,12 @@ public final class AMathFun extends PMathFun
         this._group_ = node;
     }
 
-    public PMathParam getParameters()
+    public POptionsMap getParameters()
     {
         return this._parameters_;
     }
 
-    public void setParameters(PMathParam node)
+    public void setParameters(POptionsMap node)
     {
         if(this._parameters_ != null)
         {
@@ -381,7 +381,7 @@ public final class AMathFun extends PMathFun
 
         if(this._parameters_ == oldChild)
         {
-            setParameters((PMathParam) newChild);
+            setParameters((POptionsMap) newChild);
             return;
         }
 
