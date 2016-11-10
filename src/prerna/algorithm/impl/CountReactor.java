@@ -1,14 +1,10 @@
 package prerna.algorithm.impl;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.Vector;
 
-import prerna.sablecc.PKQLEnum;
 import prerna.util.ArrayUtilityMethods;
 
 public class CountReactor extends BaseReducerReactor {
@@ -16,16 +12,9 @@ public class CountReactor extends BaseReducerReactor {
 	@Override
 	public Object reduce() {
 		double count = 0;
-		Set<String> values = new TreeSet<String>();
-		while(inputIterator.hasNext() && !errored)
-		{
-			ArrayList dec = (ArrayList)getNextValue();
-			if (!values.contains(dec.get(0).toString())) {
-				count++;
-				values.add(dec.get(0).toString());
-			}
+		while(inputIterator.hasNext() && !errored) {
+			count++;
 		}
-		System.out.println(count);
 		return count;
 	}
 	
@@ -41,19 +30,13 @@ public class CountReactor extends BaseReducerReactor {
 				Object instance = row[groupByIndex];
 				key.put(groupBy, instance);
 			}
-			int processedIndex = ArrayUtilityMethods.arrayContainsValueAtIndexIgnoreCase(columnsArray, processedColumns.get(0));
-			Object value = row[processedIndex];
-			Set<Object> values = (TreeSet<Object>)groupByHash.get(key);
-			if(values == null) {
-				values = new TreeSet<Object>();
-				groupByHash.put(key, values);
+			Double count = (Double) groupByHash.get(key);
+			if(count == null) {
+				count = 1.0;
+			} else {
+				count++;
 			}
-			if (!values.contains(value)) {
-				values.add(value);
-			}
-		}
-		for(HashMap<Object,Object> key: groupByHash.keySet()) {
-			groupByHash.put(key, ((TreeSet<Object>)groupByHash.get(key)).size());
+			groupByHash.put(key, count);
 		}
 		
 		return groupByHash;
