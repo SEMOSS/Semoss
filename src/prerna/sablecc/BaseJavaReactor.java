@@ -316,7 +316,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 		RSingleton.getConnection(port);
 	}
 	
-	public RConnection startR()
+	public Object startR()
 	{
 		RConnection retCon = (RConnection)retrieveVariable(R_CONN);
 		java.lang.System.out.println("Connection right now is set to.. " + retCon);
@@ -380,7 +380,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 			fileName = writeGraph(wd);
 			
 			java.lang.System.out.println("Trying to get Connection.. ");
-			RConnection rconn = startR();
+			RConnection rconn = (RConnection)startR();
 			java.lang.System.out.println("Successful.. ");
 			
 			wd = wd.replace("\\", "/");
@@ -698,7 +698,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 	
 	public void runR(String script, boolean result)
 	{
-		RConnection rcon = startR();
+		RConnection rcon = (RConnection)startR();
 		String newScript = "paste(capture.output(print(" + script + ")),collapse='\n')";
 		try {
 			REXP output = rcon.parseAndEval(newScript);
@@ -1107,7 +1107,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 	{
 		String graphName = (String)retrieveVariable("GRAPH_NAME");
 		
-		RConnection con = startR();
+		RConnection con = (RConnection)startR();
 //		String clusters = "Component Information  \n";
 		try
 		{
@@ -1147,7 +1147,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 	{
 		String graphName = (String)retrieveVariable("GRAPH_NAME");
 		
-		RConnection con = startR();
+		RConnection con = (RConnection)startR();
 		String clusters = "Component Information  \n";
 		try
 		{
@@ -1177,7 +1177,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 	{
 		String graphName = (String)retrieveVariable("GRAPH_NAME");
 		String names = "";
-		RConnection con = startR();
+		RConnection con = (RConnection)startR();
 		try {
 			// get the articulation points
 			int [] vertices = con.eval("articulation.points(" + graphName + ")").asIntegers();
@@ -1214,7 +1214,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 	{
 		String graphName = (String)retrieveVariable("GRAPH_NAME");
 
-		RConnection con = startR();
+		RConnection con = (RConnection)startR();
 		// the color is saved as color
 		try
 		{
@@ -1254,7 +1254,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 	{
 		String graphName = (String)retrieveVariable("GRAPH_NAME");
 
-		RConnection con = startR();
+		RConnection con = (RConnection)startR();
 		// the color is saved as color
 		try
 		{
@@ -1270,7 +1270,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 	{
 		String graphName = (String)retrieveVariable("GRAPH_NAME");
 
-		RConnection con = startR();
+		RConnection con = (RConnection)startR();
 		try
 		{
 			double [][] memberships = rcon.eval("xy_layout").asDoubleMatrix();
@@ -1315,7 +1315,7 @@ public abstract class BaseJavaReactor extends AbstractReactor{
 		// and then synchronize all the different properties
 		// vertex_attr_names
 		String names = "";
-		RConnection con = startR();
+		RConnection con = (RConnection)startR();
 
 		// get all the attributes first
 		try {
