@@ -36,6 +36,7 @@ import prerna.algorithm.api.IMetaData;
 import prerna.algorithm.api.IMetaData.DATA_TYPES;
 import prerna.cache.ICache;
 import prerna.ds.AbstractTableDataFrame;
+import prerna.ds.DataFrameJoiner;
 import prerna.ds.TinkerFrame;
 import prerna.ds.TinkerMetaData;
 import prerna.ds.TinkerMetaHelper;
@@ -63,9 +64,7 @@ public class H2Frame extends AbstractTableDataFrame {
 
 	// this was being used when we wanted the sql interpreter to create the
 	// traverse query
-	// IQueryInterpreter interp = new SQLInterpreter();
 	RRunner r = null;
-	Map<String, String> joinHeaders = new HashMap<>();
 
 	public H2Frame(String[] headers) {
 		for(int i = 0; i < headers.length; i++) {
@@ -111,10 +110,6 @@ public class H2Frame extends AbstractTableDataFrame {
 		}
 		this.builder.setSchema(this.userId);
 	}
-	
-//	public void setH2Joiner(H2Joiner joiner) {
-//		this.joiner = joiner;
-//	}
 
 	@Override
 	/**
@@ -494,6 +489,7 @@ public class H2Frame extends AbstractTableDataFrame {
 			this.metaData.setFiltered(columnHeader, true);
 		}
 	}
+	
 
 	@Override
 	public void unfilter(String columnHeader) {
@@ -984,9 +980,6 @@ public class H2Frame extends AbstractTableDataFrame {
 		else
 			builder.updateTable(getH2Headers(), values, columnHeaders);
 		
-		if(this.isJoined()) {
-			builder.joiner.refreshView(this, builder.getViewTableName());
-		}
 	}
 
 	@Override
@@ -1080,11 +1073,17 @@ public class H2Frame extends AbstractTableDataFrame {
 		Properties prop = new Properties();
 		try {
 			prop.load(new BufferedReader(new FileReader(fileNameBase+"_PROP.properties")));
+			H2Builder builder = new H2Builder();
+			h2Frame.builder = builder;
 			h2Frame.builder.open(fileName, prop);
 		} catch (FileNotFoundException e) {
 			//need these here so legacy caches will still work, will transition this out as people's caches are deleted and recreated
+			H2Builder builder = new H2Builder();
+			h2Frame.builder = builder;
 			h2Frame.builder.open(fileName, prop);
 		} catch (IOException e) {
+			H2Builder builder = new H2Builder();
+			h2Frame.builder = builder;
 			h2Frame.builder.open(fileName, prop);
 		}
 		
@@ -1308,9 +1307,6 @@ public class H2Frame extends AbstractTableDataFrame {
 		}
 
 		builder.updateTable(currHeaders, values, headers);
-		if(this.isJoined()) {
-			builder.joiner.refreshView(this, builder.getViewTableName());
-		}
 	}
 
 	/**
@@ -1503,11 +1499,7 @@ public class H2Frame extends AbstractTableDataFrame {
 		}
 
 		this.builder.processIterator(iterator, adjustedColHeaders,valueHeaders, types, jType);
-
-		if(this.isJoined()) {
-			builder.joiner.refreshView(this, builder.getViewTableName());
-		}
-		
+	
 	}
 	
 	@Override
@@ -1572,41 +1564,26 @@ public class H2Frame extends AbstractTableDataFrame {
 	}
 
 	public boolean isJoined() {
-		return builder.getJoinMode();
+		return getJoiner() != null;
 	}
 
-	public H2Joiner getJoiner() {
+	public DataFrameJoiner getJoiner() {
 		return builder.joiner;
 	}
 	
-	protected void setJoin(String viewTable) {
-		builder.setView(viewTable);
+	public void setJoiner(DataFrameJoiner joiner) {
+		this.builder.joiner = joiner;
 	}
 
 	protected void unJoin() {
-		builder.unJoin();
 	}
-
-//	public void openBackDoor() {
-//		Thread thread = new Thread(){
-//			public void run()
-//			{
-//				openCommandLine();				
-//			}
-//		};
-//		thread.start();
-//	}
 
 	@Override
 	/**
 	 * Used to update the data id when data has changed within the frame
 	 */
 	public void updateDataId() {
-		if(this.isJoined()) {
-			builder.joiner.updateDataId(this.builder.getViewTableName());
-		} else {
-			updateDataId(1);
-		}
+		updateDataId(1);
 	}
 
 	protected void updateDataId(int val) {
@@ -1628,37 +1605,6 @@ public class H2Frame extends AbstractTableDataFrame {
 //		return graphOutput;
 //	}
 	
-//	/**
-//	 * Method printAllRelationship.
-//	 */
-//	private void openCommandLine() {
-//		LOGGER.warn("<<<<");
-//		String end = "";
-//
-//		while(!end.equalsIgnoreCase("end")) {
-//			try {
-//				BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
-//				LOGGER.info("Enter SQL");
-//				String query2 = reader.readLine();   
-//				if(query2!=null){
-//					long start = System.currentTimeMillis();
-//					end = query2;
-//					LOGGER.info("SQL is " + query2);
-//
-//					ResultSet set = this.builder.runBackDoorQuery(query2);
-//					while(set != null && set.next()) {
-//
-//						long time2 = System.currentTimeMillis();
-//						LOGGER.warn("time to execute : " + (time2 - start )+ " ms");
-//					}
-//				}
-//			} 
-//			catch (RuntimeException e) {e.printStackTrace();} 
-//			catch (IOException e) {e.printStackTrace();} 
-//			catch (SQLException e) {e.printStackTrace();}
-//		}
-//	}
-
 	public Map<String, Map<AbstractTableDataFrame.Comparator, Set<Object>>> getFilterHash() {
 		return this.builder.getFilterHash();
 	}
@@ -1679,11 +1625,7 @@ public class H2Frame extends AbstractTableDataFrame {
 	 * @return
 	 */
 	public String getViewTableName() {
-		if(this.isJoined()) {
-			return this.builder.getViewTableName();
-		} else {
-			return getTableName();
-		}
+		return getTableName();
 	}
 
 	/**
@@ -1749,7 +1691,7 @@ public class H2Frame extends AbstractTableDataFrame {
 	}
 
 	public String getTableColumnName(String colName) {
-		String colTableName = builder.translateColumn(colName);
+		String colTableName = colName;
 		if(colTableName != null) {
 			return colTableName;
 		} else {
@@ -1759,6 +1701,5 @@ public class H2Frame extends AbstractTableDataFrame {
 			}
 		}
 		return null;
-	}
-	
+	}	
 }
