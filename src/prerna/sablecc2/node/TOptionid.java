@@ -9,12 +9,12 @@ public final class TOptionid extends Token
 {
     public TOptionid()
     {
-        super.setText("o");
+        super.setText("o=");
     }
 
     public TOptionid(int line, int pos)
     {
-        super.setText("o");
+        super.setText("o=");
         setLine(line);
         setPos(pos);
     }
