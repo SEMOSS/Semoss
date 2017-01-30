@@ -7,14 +7,14 @@ import prerna.sablecc2.analysis.*;
 @SuppressWarnings("nls")
 public final class TAsOp extends Token
 {
-    public TAsOp()
+    public TAsOp(String text)
     {
-        super.setText(".as");
+        setText(text);
     }
 
-    public TAsOp(int line, int pos)
+    public TAsOp(String text, int line, int pos)
     {
-        super.setText(".as");
+        setText(text);
         setLine(line);
         setPos(pos);
     }
@@ -22,18 +22,12 @@ public final class TAsOp extends Token
     @Override
     public Object clone()
     {
-      return new TAsOp(getLine(), getPos());
+      return new TAsOp(getText(), getLine(), getPos());
     }
 
     @Override
     public void apply(Switch sw)
     {
         ((Analysis) sw).caseTAsOp(this);
-    }
-
-    @Override
-    public void setText(@SuppressWarnings("unused") String text)
-    {
-        throw new RuntimeException("Cannot change TAsOp text.");
     }
 }
