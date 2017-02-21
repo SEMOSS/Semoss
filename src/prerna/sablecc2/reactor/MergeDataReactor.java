@@ -11,6 +11,7 @@ import prerna.sablecc.PKQLEnum;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.Join;
 import prerna.sablecc2.om.NounMetadata;
+import prerna.sablecc2.om.NounStore;
 import prerna.util.Utility;
 
 import java.util.Enumeration;
@@ -67,22 +68,17 @@ public class MergeDataReactor extends AbstractReactor {
 
 
 	@Override
-	void mergeUp() {
+	protected void mergeUp() {
 		//this reactor should not need to merge up
 	}
 	
 	private void importToFrame()  {
 		//get the inputs
-//		String engineName = (String)getProp("db");
-//		QueryStruct queryStruct = (QueryStruct)getProp("qs");
-//		String query = (String)getProp("query");
-		GenRowStruct queryStructAlias = store.nounRow.get("qs");
-		String aliasName = (String)queryStructAlias.get(0);
-		Map<String, Object> map = (Map<String, Object>)this.planner.getProperty(aliasName, "STORE");
-		QueryStruct queryStruct = (QueryStruct)map.get("qs");
-		String engineName = (String)map.get("db");
 		
-		GenRowStruct tableMerge = store.nounRow.get("merge");
+		QueryStruct queryStruct = (QueryStruct)this.planner.getProperty("QUERYSTRUCT", "QUERYSTRUCT");
+		String engineName = queryStruct.getEngineName();
+		
+		GenRowStruct allNouns = getNounStore().getNoun(NounStore.all); //should be only joins
 		ITableDataFrame frame = (ITableDataFrame)this.planner.getProperty("FRAME", "FRAME");
 		String className = frame.getScriptReactors().get(PKQLEnum.IMPORT_DATA);
 		
@@ -101,8 +97,8 @@ public class MergeDataReactor extends AbstractReactor {
 			curReactor.put(PKQLEnum.API + "_QUERY_NUM_CELLS", 1.0);
 			curReactor.put(PKQLEnum.API + "_ENGINE", removeQuotes(engineName.trim()));
 			curReactor.put(PKQLEnum.API, iterator);
-			if(tableMerge != null) {
-				Vector<Map<String, String>> joinCols = getJoinCols(tableMerge);
+			if(allNouns != null) {
+				Vector<Map<String, String>> joinCols = getJoinCols(allNouns);
 				curReactor.put(PKQLEnum.JOINS, joinCols);
 				
 			}
@@ -114,12 +110,10 @@ public class MergeDataReactor extends AbstractReactor {
 		} catch (InstantiationException | IllegalAccessException | ClassNotFoundException e) {
 			e.printStackTrace();
 		}
-		
 	}
 
 	@Override
 	public Vector<NounMetadata> getInputs() {
-		// TODO Auto-generated method stub
 		return null;
 	}
 	
