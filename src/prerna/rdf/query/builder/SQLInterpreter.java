@@ -218,28 +218,10 @@ public class SQLInterpreter implements IQueryInterpreter{
 		//grab the order by and get the corresponding display name for that order by column
 		query = appendGroupBy(query);
 		query = appendOrderBy(query);
-//		Map<String, String> orderBy = qs.getOrderBy();
-//		if(orderBy != null && !orderBy.isEmpty()) {
-//			String orderByName = null;
-//			for(String tableConceptualName : orderBy.keySet()) {
-//				String columnConceptualName = orderBy.get(tableConceptualName);
-//				if(columnConceptualName.equals(QueryStruct.PRIM_KEY_PLACEHOLDER)){
-//					columnConceptualName = getPrimKey4Table(tableConceptualName);
-//				} else {
-//					columnConceptualName = getPhysicalPropertyNameFromConceptualName(tableConceptualName, columnConceptualName);
-//				}
-//				orderByName = getAlias(tableConceptualName) + "." + columnConceptualName;
-//				break; //use first one
-//			}
-//			if(orderByName != null) {
-//				query.append(" ORDER BY ").append(orderByName);
-//			}
-//		}
 		
 		int limit = qs.getLimit();
 		int offset = qs.getOffset();
 		
-//		query = new StringBuilder(this.queryUtil.addLimitOffsetToQuery(query.toString(), limit, offset));
 		query = this.queryUtil.addLimitOffsetToQuery(query, limit, offset);
 		
 		if(query.length() > 500) {
@@ -270,7 +252,7 @@ public class SQLInterpreter implements IQueryInterpreter{
 				// now actually do the column add into the selector string
 				addSelector(tableName, col);
 				// adds the from if it isn't part of a join
-				if(relationList.isEmpty()){
+				if(relationList.isEmpty()) {
 					addFrom(tableName);
 				}
 			}
