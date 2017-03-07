@@ -4,7 +4,9 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.Map;
@@ -18,6 +20,7 @@ import prerna.engine.impl.rdf.BigDataEngine;
 import prerna.test.TestUtilityMethods;
 import prerna.ui.components.playsheets.TablePlaySheet;
 import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
+import prerna.ui.components.specific.tap.DHMSMDeploymentHelper;
 import prerna.util.DIHelper;
 
 public class MhsGenesisSystemDeploymentSavingsPlaySheet extends TablePlaySheet { 
@@ -35,6 +38,9 @@ public class MhsGenesisSystemDeploymentSavingsPlaySheet extends TablePlaySheet {
 
 	// need to get the wave start and end
 	private Map<String, String[]> waveStartEndDate;
+	
+	//used for lat and long
+	private HashMap<String, HashMap<String, Double>> siteLocationHash;
 
 	private int numColumns;
 	private double percentRealized;
@@ -53,6 +59,7 @@ public class MhsGenesisSystemDeploymentSavingsPlaySheet extends TablePlaySheet {
 
 		this.numColumns = processor.numColumns;
 		this.percentRealized = processor.percentRealized;
+		this.siteLocationHash= DHMSMDeploymentHelper.getSiteLocation(processor.tapSite);
 	}
 
 	@Override
@@ -65,12 +72,259 @@ public class MhsGenesisSystemDeploymentSavingsPlaySheet extends TablePlaySheet {
 	@Override
 	public Hashtable getDataMakerOutput(String... selectors) {
 		//TODO: finish this
-		//TODO: finish this
-		//TODO: finish this
-		//TODO: finish this
-		//TODO: finish this
 		Hashtable returnHash = new Hashtable();
-		return returnHash;
+		
+		//Site Analysis
+		Hashtable siteAnalysis = new Hashtable();
+		ArrayList<String> siteHeaders = createSiteHeaders();
+		siteAnalysis.put("data", siteDataList(siteHeaders));
+		siteAnalysis.put("headers", headerReturnData(siteHeaders));
+		
+		//System Analysis Data
+		Hashtable systemAnalysisData = new Hashtable();
+		ArrayList<String> systemHeaders = createSytemHeaders();
+		systemAnalysisData.put("data", systemDataList(systemHeaders));
+		systemAnalysisData.put("headers", headerReturnData(systemHeaders));
+
+		// map data
+		Hashtable mapData = new Hashtable();
+		mapData.put("label", "savings");
+		Hashtable data = new Hashtable();
+
+		ArrayList<String> fysQueryString = new ArrayList<String>(); // FY15
+		ArrayList<String> fysLabel = new ArrayList<String>(); // 2015
+		for (int i = 15; i <= 26; i++) {
+			fysQueryString.add("FY" + i);
+			fysLabel.add("20" + i);
+		}
+		// add fiscal year to data
+		for (int j = 0; j < fysLabel.size(); j++) {
+			Hashtable fysData = new Hashtable();
+
+			fysData.put("site", siteListMapData(fysQueryString.get(j), fysLabel.get(j)));
+
+			fysData.put("system", systemListMapData(fysQueryString.get(j), fysLabel.get(j)));
+
+			// TODO
+			data.put(fysLabel.get(j), fysData);
+		}
+
+		mapData.put("data", data);
+		returnHash.put("mapData", mapData);
+		returnHash.put("siteAnalysisData", siteAnalysis);
+		returnHash.put("systemAnalysisData", systemAnalysisData);
+		Hashtable finalReturnHash = new Hashtable();
+		finalReturnHash.put("data", returnHash);
+		return finalReturnHash;
+	}
+
+	private Object systemListMapData(String fyQueryString, String fyLabel) {
+		String mapSystemQuery = "SELECT DISTINCT System, Last_Wave_For_System, " + fyQueryString + "  FROM "
+				+ mainSustainmentFrame.getTableName();
+		ResultSet mapSystemQS = mainSustainmentFrame.execQuery(mapSystemQuery);
+		LOGGER.info("Executing query for map system data from mainSustainmentFrame" + mapSystemQuery);
+		Hashtable systemListData = new Hashtable();
+
+		try {
+			String system = "";
+			String lastWaveForSystem = "";
+			double value = 0;
+			while (mapSystemQS.next()) {
+				Hashtable systemData = new Hashtable();
+
+				system = mapSystemQS.getString(1);
+				lastWaveForSystem = mapSystemQS.getString(2);
+				value = mapSystemQS.getDouble(3);
+
+				// aggregated status
+				String status = "Not Started";
+					String[] waveDate = waveStartEndDate.get(lastWaveForSystem);
+					if (waveDate != null) {
+						String[] startTime = waveDate[0].split("FY");
+						int startYear = Integer.parseInt(startTime[1]);
+						String[] endTime = waveDate[1].split("FY");
+						int endYear = Integer.parseInt(endTime[1]);
+						int year = Integer.parseInt(fyLabel);
+						if (year >= startYear)
+							status = "In Progress";
+						if (year > endYear)
+							status = "Decommissioned";
+					}
+//				else {
+//					System.out.println("MISSING LAST WAVE FOR SYSTEM " + system + " year " + fyLabel);
+//				}
+				systemData.put("AggregatedStatus", status);
+				systemData.put("TCostSystem", value);
+				systemListData.put(system, systemData);
+			}
+
+		} catch (Exception e) {
+			e.printStackTrace();
+		}		
+		return systemListData;
+	}
+
+	private Hashtable siteListMapData(String fyQueryString, String fyLabel) {
+		Hashtable siteListData = new Hashtable();
+
+		String mapSiteQuery = "SELECT DISTINCT HostSiteAndFloater, " + fyQueryString + ", Wave FROM "
+				+ mainSustainmentFrame.getTableName();
+		ResultSet mapSiteQS = mainSustainmentFrame.execQuery(mapSiteQuery);
+		LOGGER.info("Executing query for map site data from mainSustainmentFrame" + mapSiteQuery);
+		Hashtable fysData = new Hashtable();
+		try {
+			String site = "";
+			while (mapSiteQS.next()) {
+				site = mapSiteQS.getString(1);
+				double value = mapSiteQS.getDouble(2);
+				String wave = mapSiteQS.getString(3);
+				if (site != null) {
+					Hashtable siteData = new Hashtable();
+					String[] startDate = waveStartEndDate.get(wave);
+					String[] startTime = startDate[0].split("FY");
+					int startYear = Integer.parseInt(startTime[1]);
+					String[] endTime = startDate[1].split("FY");
+					int endYear = Integer.parseInt(endTime[1]);
+					int year = Integer.parseInt(fyLabel);
+					// TODO
+					String status = "Not Started";
+					if (year >= startYear)
+						status = "In Progress";
+					if (year > endYear)
+						status = "Decommissioned";
+					HashMap<String, Double> latLongHash = siteLocationHash.get(site);
+					double latVal = 0;
+					double longVal = 0;
+					if (latLongHash != null) {
+						latVal = latLongHash.get("Lat");
+						longVal = latLongHash.get("Long");
+					}
+//					else {
+//						System.out.println("missing lat and long for site " + site);
+//					}
+
+					siteData.put("Lat", latVal);
+					siteData.put("Long", longVal);
+					siteData.put("Status", status);
+					siteData.put("TCostSite", value);
+					siteListData.put(site, siteData);
+				}
+			}
+
+		} catch (Exception e) {
+			e.printStackTrace();
+		}		
+		return siteListData;
+	}
+
+	private ArrayList systemDataList(ArrayList<String> systemHeaders) {
+		
+		String systemQuery = "SELECT ";
+		for(int i = 0; i < systemHeaders.size(); i++) {
+			systemQuery += systemHeaders.get(i) + ", ";
+		}
+		//remove extra , at the end
+		systemQuery = systemQuery.substring(0, systemQuery.length()-2).toString();
+		systemQuery +=" FROM " + systemDeploymentSavings.getTableName() + ";";
+		
+		ResultSet systemRS = systemDeploymentSavings.execQuery(systemQuery.toString());
+		LOGGER.info("Executing query for system data from systemDeploymentSavings" + systemQuery);
+		ArrayList systemDataList = new ArrayList();
+		try {
+			while (systemRS.next()) {
+				Hashtable data = new Hashtable();
+//				double total = 0;
+				for (int i = 0; i < systemHeaders.size(); i++) {
+					if (i == 0 || i == systemHeaders.size() - 1) {
+						String string = systemRS.getString(i+1);
+						//TODO HOSTSItie-Floater
+						data.put(systemHeaders.get(i), string);
+					} else {
+						double value = systemRS.getDouble(i+1);
+						data.put(systemHeaders.get(i), value+"");
+//						total += value;
+					}
+				}
+//				siteHeaders.add("Total");
+//				data.put("Total", total);
+				systemDataList.add(data);
+			}
+		}
+		catch(Exception e) {
+			e.printStackTrace();
+		}
+		return systemDataList;
+	}
+
+	private ArrayList<String> createSytemHeaders() {
+		ArrayList systemHeaders = new ArrayList<>();
+		systemHeaders.add("System");
+		for(int i = 15; i <=25; i++) {
+			systemHeaders.add("FY"+i);
+		}
+		systemHeaders.add("Total");
+		return systemHeaders;
+	}
+
+	private ArrayList headerReturnData(ArrayList<String> headers) {
+		ArrayList headerData = new ArrayList();
+		for(int i = 0; i< headers.size(); i++) {
+			Hashtable data = new Hashtable();
+			data.put("filteredTitle", headers.get(i)); 
+			//filter
+			Hashtable filter = new Hashtable();
+			filter.put(headers.get(i), "");
+			data.put("filter", filter);
+			data.put("title", headers.get(i));
+			headerData.add(data);
+		}		
+		return headerData;
+	}
+
+	private ArrayList<String> createSiteHeaders() {
+		ArrayList siteHeaders = new ArrayList<>();
+		siteHeaders.add("Site");
+		for(int i = 15; i <=26; i++) {
+			siteHeaders.add("FY"+i);
+		}
+		return siteHeaders;
+	}
+
+	private ArrayList siteDataList(ArrayList<String> siteHeaders) {
+		String siteQuery = "SELECT ";
+		
+		for(int i = 0; i < siteHeaders.size(); i++) {
+			siteQuery += siteHeaders.get(i) + ", ";
+		}
+		//remove extra , at the end
+		siteQuery = siteQuery.substring(0, siteQuery.length()-2).toString();
+		siteQuery +=" FROM " + systemSiteSustainmentFrame.getTableName() + ";";
+		
+		ResultSet siteRS = systemSiteSustainmentFrame.execQuery(siteQuery.toString());
+		LOGGER.info("Executing query for site data " + siteQuery);
+		ArrayList siteDataList = new ArrayList();
+		try {
+			while (siteRS.next()) {
+				Hashtable data = new Hashtable();
+				double total = 0;
+				for (int i = 0; i < siteHeaders.size(); i++) {
+					if (i == 0) {
+						String site = siteRS.getString(i+1);
+						//TODO HOSTSItie-Floater
+						data.put(siteHeaders.get(i), site);
+					} else {
+						double value = siteRS.getDouble(i+1);
+						data.put(siteHeaders.get(i), value+"");
+						total += value;
+					}
+				}
+				siteDataList.add(data);
+			}
+		}
+		catch(Exception e) {
+			e.printStackTrace();
+		}
+		return siteDataList;
 	}
 
 	/**
@@ -388,6 +642,7 @@ public class MhsGenesisSystemDeploymentSavingsPlaySheet extends TablePlaySheet {
 		MhsGenesisDeploymentSavingsProcessor processor = new MhsGenesisDeploymentSavingsProcessor();
 		MhsGenesisSystemDeploymentSavingsPlaySheet ps = new MhsGenesisSystemDeploymentSavingsPlaySheet(processor);
 		ps.processDataMakerComponent(null);
+		ps.getDataMakerOutput("");
 	}
 
 
