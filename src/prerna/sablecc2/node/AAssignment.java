@@ -9,7 +9,7 @@ public final class AAssignment extends PAssignment
 {
     private TId _id_;
     private TEqual _equal_;
-    private PPossibleVariables _possibleVariables_;
+    private PRoutineOrVar _routineOrVar_;
 
     public AAssignment()
     {
@@ -19,14 +19,14 @@ public final class AAssignment extends PAssignment
     public AAssignment(
         @SuppressWarnings("hiding") TId _id_,
         @SuppressWarnings("hiding") TEqual _equal_,
-        @SuppressWarnings("hiding") PPossibleVariables _possibleVariables_)
+        @SuppressWarnings("hiding") PRoutineOrVar _routineOrVar_)
     {
         // Constructor
         setId(_id_);
 
         setEqual(_equal_);
 
-        setPossibleVariables(_possibleVariables_);
+        setRoutineOrVar(_routineOrVar_);
 
     }
 
@@ -36,7 +36,7 @@ public final class AAssignment extends PAssignment
         return new AAssignment(
             cloneNode(this._id_),
             cloneNode(this._equal_),
-            cloneNode(this._possibleVariables_));
+            cloneNode(this._routineOrVar_));
     }
 
     @Override
@@ -95,16 +95,16 @@ public final class AAssignment extends PAssignment
         this._equal_ = node;
     }
 
-    public PPossibleVariables getPossibleVariables()
+    public PRoutineOrVar getRoutineOrVar()
     {
-        return this._possibleVariables_;
+        return this._routineOrVar_;
     }
 
-    public void setPossibleVariables(PPossibleVariables node)
+    public void setRoutineOrVar(PRoutineOrVar node)
     {
-        if(this._possibleVariables_ != null)
+        if(this._routineOrVar_ != null)
         {
-            this._possibleVariables_.parent(null);
+            this._routineOrVar_.parent(null);
         }
 
         if(node != null)
@@ -117,7 +117,7 @@ public final class AAssignment extends PAssignment
             node.parent(this);
         }
 
-        this._possibleVariables_ = node;
+        this._routineOrVar_ = node;
     }
 
     @Override
@@ -126,7 +126,7 @@ public final class AAssignment extends PAssignment
         return ""
             + toString(this._id_)
             + toString(this._equal_)
-            + toString(this._possibleVariables_);
+            + toString(this._routineOrVar_);
     }
 
     @Override
@@ -145,9 +145,9 @@ public final class AAssignment extends PAssignment
             return;
         }
 
-        if(this._possibleVariables_ == child)
+        if(this._routineOrVar_ == child)
         {
-            this._possibleVariables_ = null;
+            this._routineOrVar_ = null;
             return;
         }
 
@@ -170,9 +170,9 @@ public final class AAssignment extends PAssignment
             return;
         }
 
-        if(this._possibleVariables_ == oldChild)
+        if(this._routineOrVar_ == oldChild)
         {
-            setPossibleVariables((PPossibleVariables) newChild);
+            setRoutineOrVar((PRoutineOrVar) newChild);
             return;
         }
 

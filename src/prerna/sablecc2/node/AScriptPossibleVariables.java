@@ -7,7 +7,7 @@ import prerna.sablecc2.analysis.*;
 @SuppressWarnings("nls")
 public final class AScriptPossibleVariables extends PPossibleVariables
 {
-    private PScriptchain _scriptchain_;
+    private PEmbeddedscript _embeddedscript_;
 
     public AScriptPossibleVariables()
     {
@@ -15,10 +15,10 @@ public final class AScriptPossibleVariables extends PPossibleVariables
     }
 
     public AScriptPossibleVariables(
-        @SuppressWarnings("hiding") PScriptchain _scriptchain_)
+        @SuppressWarnings("hiding") PEmbeddedscript _embeddedscript_)
     {
         // Constructor
-        setScriptchain(_scriptchain_);
+        setEmbeddedscript(_embeddedscript_);
 
     }
 
@@ -26,7 +26,7 @@ public final class AScriptPossibleVariables extends PPossibleVariables
     public Object clone()
     {
         return new AScriptPossibleVariables(
-            cloneNode(this._scriptchain_));
+            cloneNode(this._embeddedscript_));
     }
 
     @Override
@@ -35,16 +35,16 @@ public final class AScriptPossibleVariables extends PPossibleVariables
         ((Analysis) sw).caseAScriptPossibleVariables(this);
     }
 
-    public PScriptchain getScriptchain()
+    public PEmbeddedscript getEmbeddedscript()
     {
-        return this._scriptchain_;
+        return this._embeddedscript_;
     }
 
-    public void setScriptchain(PScriptchain node)
+    public void setEmbeddedscript(PEmbeddedscript node)
     {
-        if(this._scriptchain_ != null)
+        if(this._embeddedscript_ != null)
         {
-            this._scriptchain_.parent(null);
+            this._embeddedscript_.parent(null);
         }
 
         if(node != null)
@@ -57,23 +57,23 @@ public final class AScriptPossibleVariables extends PPossibleVariables
             node.parent(this);
         }
 
-        this._scriptchain_ = node;
+        this._embeddedscript_ = node;
     }
 
     @Override
     public String toString()
     {
         return ""
-            + toString(this._scriptchain_);
+            + toString(this._embeddedscript_);
     }
 
     @Override
     void removeChild(@SuppressWarnings("unused") Node child)
     {
         // Remove child
-        if(this._scriptchain_ == child)
+        if(this._embeddedscript_ == child)
         {
-            this._scriptchain_ = null;
+            this._embeddedscript_ = null;
             return;
         }
 
@@ -84,9 +84,9 @@ public final class AScriptPossibleVariables extends PPossibleVariables
     void replaceChild(@SuppressWarnings("unused") Node oldChild, @SuppressWarnings("unused") Node newChild)
     {
         // Replace child
-        if(this._scriptchain_ == oldChild)
+        if(this._embeddedscript_ == oldChild)
         {
-            setScriptchain((PScriptchain) newChild);
+            setEmbeddedscript((PEmbeddedscript) newChild);
             return;
         }
 
