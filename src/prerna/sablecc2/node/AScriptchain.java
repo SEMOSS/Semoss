@@ -2,14 +2,12 @@
 
 package prerna.sablecc2.node;
 
-import java.util.*;
 import prerna.sablecc2.analysis.*;
 
 @SuppressWarnings("nls")
 public final class AScriptchain extends PScriptchain
 {
-    private PScript _script_;
-    private final LinkedList<POtherscript> _otherscript_ = new LinkedList<POtherscript>();
+    private PEmbeddedscript _embeddedscript_;
     private TSemicolon _semicolon_;
 
     public AScriptchain()
@@ -18,14 +16,11 @@ public final class AScriptchain extends PScriptchain
     }
 
     public AScriptchain(
-        @SuppressWarnings("hiding") PScript _script_,
-        @SuppressWarnings("hiding") List<?> _otherscript_,
+        @SuppressWarnings("hiding") PEmbeddedscript _embeddedscript_,
         @SuppressWarnings("hiding") TSemicolon _semicolon_)
     {
         // Constructor
-        setScript(_script_);
-
-        setOtherscript(_otherscript_);
+        setEmbeddedscript(_embeddedscript_);
 
         setSemicolon(_semicolon_);
 
@@ -35,8 +30,7 @@ public final class AScriptchain extends PScriptchain
     public Object clone()
     {
         return new AScriptchain(
-            cloneNode(this._script_),
-            cloneList(this._otherscript_),
+            cloneNode(this._embeddedscript_),
             cloneNode(this._semicolon_));
     }
 
@@ -46,16 +40,16 @@ public final class AScriptchain extends PScriptchain
         ((Analysis) sw).caseAScriptchain(this);
     }
 
-    public PScript getScript()
+    public PEmbeddedscript getEmbeddedscript()
     {
-        return this._script_;
+        return this._embeddedscript_;
     }
 
-    public void setScript(PScript node)
+    public void setEmbeddedscript(PEmbeddedscript node)
     {
-        if(this._script_ != null)
+        if(this._embeddedscript_ != null)
         {
-            this._script_.parent(null);
+            this._embeddedscript_.parent(null);
         }
 
         if(node != null)
@@ -68,33 +62,7 @@ public final class AScriptchain extends PScriptchain
             node.parent(this);
         }
 
-        this._script_ = node;
-    }
-
-    public LinkedList<POtherscript> getOtherscript()
-    {
-        return this._otherscript_;
-    }
-
-    public void setOtherscript(List<?> list)
-    {
-        for(POtherscript e : this._otherscript_)
-        {
-            e.parent(null);
-        }
-        this._otherscript_.clear();
-
-        for(Object obj_e : list)
-        {
-            POtherscript e = (POtherscript) obj_e;
-            if(e.parent() != null)
-            {
-                e.parent().removeChild(e);
-            }
-
-            e.parent(this);
-            this._otherscript_.add(e);
-        }
+        this._embeddedscript_ = node;
     }
 
     public TSemicolon getSemicolon()
@@ -126,8 +94,7 @@ public final class AScriptchain extends PScriptchain
     public String toString()
     {
         return ""
-            + toString(this._script_)
-            + toString(this._otherscript_)
+            + toString(this._embeddedscript_)
             + toString(this._semicolon_);
     }
 
@@ -135,14 +102,9 @@ public final class AScriptchain extends PScriptchain
     void removeChild(@SuppressWarnings("unused") Node child)
     {
         // Remove child
-        if(this._script_ == child)
+        if(this._embeddedscript_ == child)
         {
-            this._script_ = null;
-            return;
-        }
-
-        if(this._otherscript_.remove(child))
-        {
+            this._embeddedscript_ = null;
             return;
         }
 
@@ -159,28 +121,10 @@ public final class AScriptchain extends PScriptchain
     void replaceChild(@SuppressWarnings("unused") Node oldChild, @SuppressWarnings("unused") Node newChild)
     {
         // Replace child
-        if(this._script_ == oldChild)
+        if(this._embeddedscript_ == oldChild)
         {
-            setScript((PScript) newChild);
+            setEmbeddedscript((PEmbeddedscript) newChild);
             return;
-        }
-
-        for(ListIterator<POtherscript> i = this._otherscript_.listIterator(); i.hasNext();)
-        {
-            if(i.next() == oldChild)
-            {
-                if(newChild != null)
-                {
-                    i.set((POtherscript) newChild);
-                    newChild.parent(this);
-                    oldChild.parent(null);
-                    return;
-                }
-
-                i.remove();
-                oldChild.parent(null);
-                return;
-            }
         }
 
         if(this._semicolon_ == oldChild)
