@@ -137,6 +137,8 @@ public class UpdatePlannerReactor extends AbstractPlannerReactor {
 				tree.apply(translation);
 			} catch (ParserException | LexerException | IOException e) {
 				e.printStackTrace();
+			} catch(Exception e) {
+				e.printStackTrace();
 			}
 		}
 	}
