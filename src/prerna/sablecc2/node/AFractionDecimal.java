@@ -7,7 +7,6 @@ import prerna.sablecc2.analysis.*;
 @SuppressWarnings("nls")
 public final class AFractionDecimal extends PFractionDecimal
 {
-    private PPosOrNeg _posOrNeg_;
     private TDot _dot_;
     private TNumber _fraction_;
 
@@ -17,13 +16,10 @@ public final class AFractionDecimal extends PFractionDecimal
     }
 
     public AFractionDecimal(
-        @SuppressWarnings("hiding") PPosOrNeg _posOrNeg_,
         @SuppressWarnings("hiding") TDot _dot_,
         @SuppressWarnings("hiding") TNumber _fraction_)
     {
         // Constructor
-        setPosOrNeg(_posOrNeg_);
-
         setDot(_dot_);
 
         setFraction(_fraction_);
@@ -34,7 +30,6 @@ public final class AFractionDecimal extends PFractionDecimal
     public Object clone()
     {
         return new AFractionDecimal(
-            cloneNode(this._posOrNeg_),
             cloneNode(this._dot_),
             cloneNode(this._fraction_));
     }
@@ -43,31 +38,6 @@ public final class AFractionDecimal extends PFractionDecimal
     public void apply(Switch sw)
     {
         ((Analysis) sw).caseAFractionDecimal(this);
-    }
-
-    public PPosOrNeg getPosOrNeg()
-    {
-        return this._posOrNeg_;
-    }
-
-    public void setPosOrNeg(PPosOrNeg node)
-    {
-        if(this._posOrNeg_ != null)
-        {
-            this._posOrNeg_.parent(null);
-        }
-
-        if(node != null)
-        {
-            if(node.parent() != null)
-            {
-                node.parent().removeChild(node);
-            }
-
-            node.parent(this);
-        }
-
-        this._posOrNeg_ = node;
     }
 
     public TDot getDot()
@@ -124,7 +94,6 @@ public final class AFractionDecimal extends PFractionDecimal
     public String toString()
     {
         return ""
-            + toString(this._posOrNeg_)
             + toString(this._dot_)
             + toString(this._fraction_);
     }
@@ -133,12 +102,6 @@ public final class AFractionDecimal extends PFractionDecimal
     void removeChild(@SuppressWarnings("unused") Node child)
     {
         // Remove child
-        if(this._posOrNeg_ == child)
-        {
-            this._posOrNeg_ = null;
-            return;
-        }
-
         if(this._dot_ == child)
         {
             this._dot_ = null;
@@ -158,12 +121,6 @@ public final class AFractionDecimal extends PFractionDecimal
     void replaceChild(@SuppressWarnings("unused") Node oldChild, @SuppressWarnings("unused") Node newChild)
     {
         // Replace child
-        if(this._posOrNeg_ == oldChild)
-        {
-            setPosOrNeg((PPosOrNeg) newChild);
-            return;
-        }
-
         if(this._dot_ == oldChild)
         {
             setDot((TDot) newChild);
