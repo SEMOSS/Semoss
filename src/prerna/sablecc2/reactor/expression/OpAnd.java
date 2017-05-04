@@ -9,6 +9,8 @@ public class OpAnd extends OpBasic {
 	protected NounMetadata evaluate(Object[] values) {
 		boolean result = true;
 		for (Object booleanValue : values) {
+			// need all values to be true
+			// in order to return true
 			if(! (boolean) booleanValue) {
 				result = false;
 				break;
