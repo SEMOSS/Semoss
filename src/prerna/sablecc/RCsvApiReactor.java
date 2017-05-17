@@ -21,6 +21,7 @@ public class RCsvApiReactor extends AbstractApiReactor {
 	
 	private String fileName;
 	private Map<String, String> dataTypeMap;
+	private Map<String, String> newHeaders;
 	
 	@Override
 	public Iterator<IHeadersDataRow> process() {
@@ -42,18 +43,17 @@ public class RCsvApiReactor extends AbstractApiReactor {
 		}
 		
 		// get any modified headers
-//		if(this.mapOptions.containsKey(NEW_HEADERS_KEY)) {
-//			this.newHeaders = (Map<String, String>) this.mapOptions.get(NEW_HEADERS_KEY);
-//		}
+		if(this.mapOptions.containsKey(NEW_HEADERS_KEY)) {
+			this.newHeaders = (Map<String, String>) this.mapOptions.get(NEW_HEADERS_KEY);
+		}
 		
-		// TODO: allow for changed headers
 		// pass in delimiter as a comma and return the FileIterator which uses the QS (if not empty) to 
 		// to determine what selectors to send
 		
 		RCsvFileWrapper fileWrapper = new RCsvFileWrapper(this.fileName);
-		fileWrapper.composeRChangeHeaderNamesScript();
-		fileWrapper.composeRScript(this.qs, this.dataTypeMap, headerNames);
-		
+		fileWrapper.composeRScript(this.qs, this.dataTypeMap, headerNames, this.newHeaders);
+		fileWrapper.composeRChangeHeaderNamesScript(this.newHeaders);
+
 		this.put((String) getValue(PKQLEnum.API), fileWrapper);
 		this.put("RESPONSE", "success");
 		this.put("STATUS", PKQLRunner.STATUS.SUCCESS);
@@ -65,11 +65,12 @@ public class RCsvApiReactor extends AbstractApiReactor {
 		FilePkqlMetadata fileData = new FilePkqlMetadata();
 		fileData.setFileLoc(this.fileName);
 		fileData.setDataMap(this.dataTypeMap);
+		fileData.setNewHeaders(this.newHeaders);
 		fileData.setSelectors((Vector<String>) getValue(PKQLEnum.COL_CSV));
 		fileData.setTableJoin((List<Map<String, Object>>) getValue(PKQLEnum.TABLE_JOINS));
 		fileData.setPkqlStr((String) getValue(PKQLEnum.API));
 		fileData.setType(FilePkqlMetadata.FILE_TYPE.CSV);
-
+		
 		return fileData;
 	}
 	
