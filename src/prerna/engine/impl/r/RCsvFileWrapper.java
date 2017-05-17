@@ -17,6 +17,8 @@ public class RCsvFileWrapper {
 	private String[] headersArr;
 	// store the data types for each header
 	private String[] dataTypesArr;
+	// store the user defined headers if modified
+	private Map<String, String> newHeaders;
 	
 	// store map of headers to data types
 	private Map<String, IMetaData.DATA_TYPES> dataTypes;
@@ -32,11 +34,12 @@ public class RCsvFileWrapper {
 		this.filePath = filePath;
 	}
 	
-	public void composeRScript(QueryStruct qs, Map<String, String> dataTypeMap, List<String> headerNames) {
+	public void composeRScript(QueryStruct qs, Map<String, String> dataTypeMap, List<String> headerNames, Map<String, String> newHeaders) {
 		int size = dataTypeMap.keySet().size();
-		headersArr = headerNames.toArray(new String[]{});
-		dataTypesArr = new String[size];
-		dataTypes = new Hashtable<String, IMetaData.DATA_TYPES>();
+		this.headersArr = headerNames.toArray(new String[]{});
+		this.dataTypesArr = new String[size];
+		this.dataTypes = new Hashtable<String, IMetaData.DATA_TYPES>();
+		this.newHeaders = newHeaders;
 		
 		int counter = 0;
 		for(String header : headersArr) {
@@ -53,19 +56,28 @@ public class RCsvFileWrapper {
 		this.rScript = rI.composeQuery();
 	}
 	
-
-	public void composeRChangeHeaderNamesScript() {
+	/**
+	 * Need to take into consideration that our loading modifies the excels
+	 * AND the user can modify those modifications
+	 */
+	public void composeRChangeHeaderNamesScript(Map<String, String> newHeaders) {
 		CSVFileHelper helper = new CSVFileHelper();
 		helper.parse(this.filePath);
-		String[] newHeaders = helper.getAllCSVHeaders();
+		String[] autoCleanHeaders = helper.getAllCSVHeaders();
 		
 		StringBuilder changeHeaderNames = new StringBuilder();
 		changeHeaderNames.append("c(");
-		for(int i = 0; i < newHeaders.length; i++) {
-			if( (i+1) == newHeaders.length ) {
-				changeHeaderNames.append("\"").append(newHeaders[i]).append("\"");
+		for(int i = 0; i < autoCleanHeaders.length; i++) {
+			// autoCleanHeaders is our clean version of the header
+			String newHeader = autoCleanHeaders[i];
+			// map contains old csv header to user defined header
+			if(newHeaders != null && newHeaders.containsKey(newHeader)) {
+				newHeader = newHeaders.get(newHeader);
+			}
+			if( (i+1) == autoCleanHeaders.length ) {
+				changeHeaderNames.append("\"").append(newHeader).append("\"");
 			} else {
-				changeHeaderNames.append("\"").append(newHeaders[i]).append("\", ");
+				changeHeaderNames.append("\"").append(newHeader).append("\", ");
 			}
 		}
 		changeHeaderNames.append(")");
