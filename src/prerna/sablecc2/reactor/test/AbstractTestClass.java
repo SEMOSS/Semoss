@@ -36,7 +36,7 @@ public abstract class AbstractTestClass {
 		variables.put(var, value);
 	}
 	
-//	public void addVariable(String var, double value) {
-//		variables.put(var, value);
-//	}
+	public Object getVariable(String var) {
+		return variables.get(var);
+	}
 }
