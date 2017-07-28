@@ -4,8 +4,6 @@ import java.awt.Color;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Hashtable;
 import java.util.Map;
 import java.util.Set;
 
@@ -15,17 +13,21 @@ import prerna.util.Constants;
 
 public class RdbmsGraphExporter extends AbstractTableGraphExporter {
 
-	private H2Frame frame;
+	protected H2Frame frame;
 
 	// we need to keep track of which vertices
 	// have an alias that ends up being the same
 	// since this will result in 2 vertices being painted
 	// on the FE
-	private Map<String, Set<String>> aliasMap;
+	protected Map<String, Set<String>> aliasMap;
 	
-	private ResultSet edgeRs;
-	private ResultSet nodeRs;
+	protected ResultSet edgeRs;
+	protected ResultSet nodeRs;
 
+	public RdbmsGraphExporter() {
+		
+	}
+	
 	public RdbmsGraphExporter(H2Frame frame) {
 		this.frame = frame;
 		if(this.frame.hasPrimKey()) {
@@ -34,46 +36,15 @@ public class RdbmsGraphExporter extends AbstractTableGraphExporter {
 		// parent class handles the abstraction of the edge hash and determining
 		// which single vertex and relationship to push into the nodeRs and edgeRs
 		Map<String, Set<String>> edgeHash = frame.getEdgeHash();
+		// we only use the parse edge hash to get the relationships
+		// for rdbms, to account for header duplicates, the below method
+		// will always override the vertices iterator
 		parseEdgeHash(edgeHash);
-		generateDupAliasMap(frame.getColumnHeaders(), frame.getColumnAliasName());
+		processDupHeaders(frame.getColumnHeaders(), frame.getColumnAliasName());
 	}
 
-	//TODO: i have it such that we will not send duplicate nodes to the FE
-	//		however, still possible that i would send multiple edges
-	//		will address this in the future
-	private void generateDupAliasMap(String[] columnHeaders, String[] columnAliasName) {
-		// loop through and find duplicate headers
-		this.aliasMap = new Hashtable<String, Set<String>>();
-		for(int i = 0; i < columnAliasName.length; i++) {
-			String origHeader = columnHeaders[i];
-			String alias = columnAliasName[i];
-			// if they are the same, just put it in the map
-			if(origHeader.equals(alias)) {
-				Set<String> nameSet = null;
-				if(aliasMap.containsKey(origHeader)) {
-					nameSet = aliasMap.get(origHeader);
-					nameSet.add(origHeader);
-					aliasMap.put(origHeader, nameSet);
-				} else {
-					nameSet = new HashSet<String>();
-					nameSet.add(origHeader);
-					aliasMap.put(origHeader, nameSet);
-				}
-			} else {
-				// we have a valid alias
-				// add it to the map
-				Set<String> nameSet = new HashSet<String>();
-				if(aliasMap.containsKey(alias)) {
-					nameSet = aliasMap.get(alias);
-					nameSet.add(origHeader);
-					aliasMap.put(alias, nameSet);
-				} else {
-					nameSet = new HashSet<String>();
-					nameSet.add(origHeader);
-					aliasMap.put(alias, nameSet);
-				}
-			}
-		}
+	protected void processDupHeaders(String[] columnHeaders, String[] columnAliasName) {
+		this.aliasMap = generateDupAliasMap(columnHeaders, columnAliasName);
 		// need to override the vertices iterator to only use the alias
 		this.verticesIterator = aliasMap.keySet().iterator();
 	}
@@ -341,10 +312,6 @@ public class RdbmsGraphExporter extends AbstractTableGraphExporter {
 		aliasCurRelationship[0] = frame.getAliasForUniqueName(this.curRelationship[0]);
 		aliasCurRelationship[1] = frame.getAliasForUniqueName(this.curRelationship[1]);
 		return aliasCurRelationship;
-	}
-
-	private String getAliasVertex() {
-		return frame.getAliasForUniqueName(this.curVertex);
 	}
 	
 }
