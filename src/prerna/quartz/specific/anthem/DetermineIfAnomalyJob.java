@@ -10,13 +10,13 @@ import org.quartz.JobExecutionException;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.engine.api.IHeadersDataRow;
-import prerna.quartz.LinkedDataKeys;
+import prerna.quartz.CommonDataKeys;
 
 public class DetermineIfAnomalyJob implements org.quartz.Job {
 
-	public static final String IN_DATA_FRAME_KEY = LinkedDataKeys.DATA_FRAME;
+	public static final String IN_DATA_FRAME_KEY = CommonDataKeys.DATA_FRAME;
 
-	public static final String OUT_IS_ANOMALY_KEY = LinkedDataKeys.BOOLEAN;
+	public static final String OUT_IS_ANOMALY_KEY = CommonDataKeys.BOOLEAN;
 
 	@Override
 	public void execute(JobExecutionContext context) throws JobExecutionException {
