@@ -1,8 +1,6 @@
 package prerna.sablecc2.reactor.insights;
 
 import java.io.IOException;
-import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
@@ -17,16 +15,13 @@ import java.util.Map;
 import org.apache.log4j.Logger;
 import org.apache.solr.client.solrj.SolrServerException;
 
-import cern.colt.Arrays;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.InsightAdministrator;
 import prerna.sablecc2.om.NounMetadata;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.solr.SolrIndexEngine;
-import prerna.util.DIHelper;
 import prerna.util.Utility;
-import prerna.util.insight.InsightScreenshot;
 
 public class SaveInsightReactor extends AbstractInsightReactor {
 
@@ -74,8 +69,7 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		LOGGER.info("2) Done");
 
 		// we can't save these layouts so ignore image
-		if (layout.toUpperCase().contains("GRID") || layout.toUpperCase().contains("VIVAGRAPH")
-				|| layout.toUpperCase().equals("MAP")) {
+		if (layout.toUpperCase().contains("GRID") || layout.toUpperCase().contains("VIVAGRAPH") || layout.toUpperCase().equals("MAP")) {
 			LOGGER.error("Insight contains a layout that we cannot save an image for!!!");
 		} else {
 			updateSolrImage(newRdbmsId, newRdbmsId, imageURL, engineName);
@@ -89,29 +83,18 @@ public class SaveInsightReactor extends AbstractInsightReactor {
 		return noun;
 	}
 
-	private String[] decodeRecipe(String[] recipe) {
-		int size = recipe.length;
-		String[] decodedRecipe = new String[size];
-		for (int i = 0; i < size; i++) {
-			try {
-				decodedRecipe[i] = URLDecoder.decode(recipe[i], "UTF-8");
-			} catch (UnsupportedEncodingException e) {
-				// you are kinda screwed at this point...
-				e.printStackTrace();
-			}
-		}
-		return decodedRecipe;
-	}
 
 	/**
 	 * Add an insight into solr
 	 * 
+	 * @param engineName
 	 * @param insightIdToSave
 	 * @param insightName
 	 * @param layout
 	 * @param description
 	 * @param tags
 	 * @param userId
+	 * @param imageURL
 	 */
 	private void addNewInsightToSolr(String engineName, String insightIdToSave, String insightName, String layout,
 			String description, List<String> tags, String userId, String imageURL) {
