@@ -19,9 +19,8 @@ import prerna.sablecc2.om.QueryFilter;
 
 public class ScaledUniqueFrameIterator implements Iterator<List<Object[]>> {
 
-	private String uniqueColumnName;
-	
 	private ITableDataFrame frame;
+	private String uniqueColumnName;
 	private QueryStruct2 qs;
 	private Iterator<Object> valueIterator;
 	
@@ -33,22 +32,13 @@ public class ScaledUniqueFrameIterator implements Iterator<List<Object[]>> {
 		List<DATA_TYPES> dataTypes,
 		List<String> selectors) {
 		
-		this.uniqueColumnName = columnName;
 		this.frame = frame;
+		this.uniqueColumnName = columnName;
 		Object[] column = frame.getColumn(columnName);
 		this.valueIterator = Arrays.asList(column).iterator();
 		
 		// create the QS being used for querying
 		this.qs = new QueryStruct2();
-		QueryColumnSelector instanceSelector = new QueryColumnSelector();
-		if(columnName.contains("__")) {
-			String[] split = columnName.split("__");
-			instanceSelector.setTable(split[0]);
-			instanceSelector.setColumn(split[1]);
-		} else {
-			instanceSelector.setTable(columnName);
-			instanceSelector.setColumn(QueryStruct2.PRIM_KEY_PLACEHOLDER);
-		}
 		
 		int numSelectors = selectors.size();
 		for(int i = 0; i < numSelectors; i++) {
@@ -100,12 +90,7 @@ public class ScaledUniqueFrameIterator implements Iterator<List<Object[]>> {
 		if(this.valueIterator.hasNext()) {
 			return true;
 		}
-		else {
-			//remove filters for the last value in the iterator
-			this.qs.getFilters().removeColumnFilter(uniqueColumnName);
-			return false;
-		}
-		
+		return false;
 	}
 
 	@Override
