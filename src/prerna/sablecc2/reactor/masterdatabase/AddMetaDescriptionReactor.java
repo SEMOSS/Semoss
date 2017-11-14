@@ -9,7 +9,7 @@ import prerna.util.Constants;
 public class AddMetaDescriptionReactor extends AbstractMetaDBReactor {
 	
 	/**
-	 * This reactor adds a description to the metadata
+	 * This reactor adds a description to the concept metadata table
 	 * The inputs to the reactor are: 
 	 * 1) the engine
 	 * 2) the the concept
@@ -18,16 +18,11 @@ public class AddMetaDescriptionReactor extends AbstractMetaDBReactor {
 	
 	@Override
 	public NounMetadata execute() {
-		
-		//retrieve the inputs
 		String engine = getEngine();
 		String concept = getConcept();
 		String description = getDescription();
-		
-		//add the description
 		AddToMasterDB master = new AddToMasterDB();
 		boolean success = master.addMetadata(engine, concept, Constants.DESCRIPTION, description);
-		
 		return new NounMetadata(success, PixelDataType.BOOLEAN, PixelOperationType.CODE_EXECUTION);
 	}
 
