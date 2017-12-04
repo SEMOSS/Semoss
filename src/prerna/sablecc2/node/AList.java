@@ -9,7 +9,7 @@ import prerna.sablecc2.analysis.*;
 public final class AList extends PList
 {
     private TLPar _lPar_;
-    private PExpr _expr_;
+    private PMasterExpr _masterExpr_;
     private final LinkedList<POtherExpr> _otherExpr_ = new LinkedList<POtherExpr>();
     private TRPar _rPar_;
 
@@ -20,14 +20,14 @@ public final class AList extends PList
 
     public AList(
         @SuppressWarnings("hiding") TLPar _lPar_,
-        @SuppressWarnings("hiding") PExpr _expr_,
+        @SuppressWarnings("hiding") PMasterExpr _masterExpr_,
         @SuppressWarnings("hiding") List<?> _otherExpr_,
         @SuppressWarnings("hiding") TRPar _rPar_)
     {
         // Constructor
         setLPar(_lPar_);
 
-        setExpr(_expr_);
+        setMasterExpr(_masterExpr_);
 
         setOtherExpr(_otherExpr_);
 
@@ -40,7 +40,7 @@ public final class AList extends PList
     {
         return new AList(
             cloneNode(this._lPar_),
-            cloneNode(this._expr_),
+            cloneNode(this._masterExpr_),
             cloneList(this._otherExpr_),
             cloneNode(this._rPar_));
     }
@@ -76,16 +76,16 @@ public final class AList extends PList
         this._lPar_ = node;
     }
 
-    public PExpr getExpr()
+    public PMasterExpr getMasterExpr()
     {
-        return this._expr_;
+        return this._masterExpr_;
     }
 
-    public void setExpr(PExpr node)
+    public void setMasterExpr(PMasterExpr node)
     {
-        if(this._expr_ != null)
+        if(this._masterExpr_ != null)
         {
-            this._expr_.parent(null);
+            this._masterExpr_.parent(null);
         }
 
         if(node != null)
@@ -98,7 +98,7 @@ public final class AList extends PList
             node.parent(this);
         }
 
-        this._expr_ = node;
+        this._masterExpr_ = node;
     }
 
     public LinkedList<POtherExpr> getOtherExpr()
@@ -157,7 +157,7 @@ public final class AList extends PList
     {
         return ""
             + toString(this._lPar_)
-            + toString(this._expr_)
+            + toString(this._masterExpr_)
             + toString(this._otherExpr_)
             + toString(this._rPar_);
     }
@@ -172,9 +172,9 @@ public final class AList extends PList
             return;
         }
 
-        if(this._expr_ == child)
+        if(this._masterExpr_ == child)
         {
-            this._expr_ = null;
+            this._masterExpr_ = null;
             return;
         }
 
@@ -202,9 +202,9 @@ public final class AList extends PList
             return;
         }
 
-        if(this._expr_ == oldChild)
+        if(this._masterExpr_ == oldChild)
         {
-            setExpr((PExpr) newChild);
+            setMasterExpr((PMasterExpr) newChild);
             return;
         }
 
