@@ -25,7 +25,7 @@ public class RemoveFrameFilterReactor extends AbstractFilterReactor {
 			throw new IllegalArgumentException("No frame is defined in the insight to remove the filters from");
 		}
 
-		// if not given an index, get the filters that were inputted
+		// get the filters that were inputted
 		List<QueryFilter> deleteFilters = getDeleteFilters();
 		
 		// keep track of empty filters to remove the index if we need to
