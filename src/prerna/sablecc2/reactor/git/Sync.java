@@ -17,8 +17,7 @@ import prerna.util.MosfetSyncHelper;
 
 public class Sync extends AbstractReactor {
 
-	public Sync()
-	{
+	public Sync() {
 		this.keysToGet = new String[]{"app", "remoteApp", "username", "password", "dual"};
 	}
 	
@@ -38,8 +37,9 @@ public class Sync extends AbstractReactor {
 			
 			// if nothing is sent it means it is dual
 			boolean dual = false;
-			if(keyValue.containsKey(keysToGet[4]) && keyValue.get(keysToGet[4]).equalsIgnoreCase("true"))
+			if(keyValue.containsKey(keysToGet[4]) && keyValue.get(keysToGet[4]).equalsIgnoreCase("true")) {
 				dual = true;
+			}
 			
 			// if it is null or true dont worry
 			logger.info("Synchronizing now");
@@ -48,26 +48,29 @@ public class Sync extends AbstractReactor {
 			logger.info("Synchronize Complete");
 			StringBuffer output = new StringBuffer("SUCCESS \r\n ");
 			output.append("ADDED : ");
-			if(filesChanged.containsKey("ADD"))
+			if(filesChanged.containsKey("ADD")) {
 				output.append(filesChanged.get("ADD").size());
-			else
+			} else {
 				output.append("0");
+			}
 			output.append(" , MODIFIED : ");
-			if(filesChanged.containsKey("MOD"))
+			if(filesChanged.containsKey("MOD")) {
 				output.append(filesChanged.get("MOD").size());
-			else
+			} else {
 				output.append("0");
+			}
 			output.append(" , RENAMED : ");
-			if(filesChanged.containsKey("REN"))
+			if(filesChanged.containsKey("REN")) {
 				output.append(filesChanged.get("REN").size());
-			else
+			} else {
 				output.append("0");
+			}
 			output.append(" , DELETED : ");
-			if(filesChanged.containsKey("DEL"))
+			if(filesChanged.containsKey("DEL")) {
 				output.append(filesChanged.get("DEL").size());
-			else
+			} else {
 				output.append("0");
-
+			}
 
 			logger.info("Indexing your changes");
 			// will update solr and in the engine rdbms insights database
