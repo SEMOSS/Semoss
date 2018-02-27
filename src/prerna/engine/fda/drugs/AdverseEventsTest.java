@@ -32,21 +32,36 @@ public class AdverseEventsTest {
 		 * reactions is information about the reaction the patient experienced
 		 * 
 		 */
-
-		String url = "https://api.fda.gov/drug/event.json";
-
+		
 		CloseableHttpClient httpclient = HttpClients.createDefault();
+		String url = "https://api.fda.gov/drug/event.json";
 //		printResponse(httpclient, url,  "");
 		
 		// lets look at how we can narrow down what we want
-		url += "?search=";
+		url += "?limit=2?search=";
 
 		// filter values based on serious or not
 		// serious 1 = death or hospitalization / disability
 		// serious 2 = not 1
 		String component = "serious:1";
 //		printResponse(httpclient, url,  component);
+		
+		// drug name
+		// the response is "HUGE"
+		component = "patient.drug.medicinalproduct:IBUPROFEN";
+//		printResponse(httpclient, url,  component);
 
+		// drug characterization for the event
+		// 1 = suspect - cause
+		// 2 = concomitant - taken with suspect
+		// 3 = interacting - interacted with suspect
+		component = "patient.drug.drugcharacterization:1";
+//		printResponse(httpclient, url,  component);
+
+		// yay, i can combine this as well!!!
+		component = "patient.drug.medicinalproduct:IBUPROFEN+AND+patient.drug.drugcharacterization:2";
+		printResponse(httpclient, url,  component);
+		
 		// where the event occurred
 		component = "occurcountry:US";
 //		printResponse(httpclient, url,  component);
@@ -71,27 +86,7 @@ public class AdverseEventsTest {
 		component = "patient.drug.drugadministrationroute:067";
 //		printResponse(httpclient, url,  component);
 		
-		// drug name
-		// the response is "HUGE"
-		component = "patient.drug.medicinalproduct:IBUPROFEN";
-		printResponse(httpclient, url,  component);
 		
-		
-		
-		
-		
-		
-		
-		// meh, dont like these as much anymore
-//		// filter values based on country
-//		component = "primarysource.reportercountry:US";
-//		getRequest = new HttpGet(url + component);
-//		printResponse(httpclient, getRequest);
-//		
-//		// can have the above be exact
-//		component = "primarysource.reportercountry.exact:US";
-//		getRequest = new HttpGet(url + component);
-//		printResponse(httpclient, getRequest);
 	}
 
 	private static void printResponse(CloseableHttpClient httpclient, String baseUrl, String params) {
