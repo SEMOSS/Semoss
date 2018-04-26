@@ -27,6 +27,10 @@ public class User2 extends AbstractValueObject{
 		return accessTokens.get(name);
 	}
 	
+	public void dropAccessToken(String name)
+	{
+		accessTokens.remove(name);
+	}
 	
 	
 	
