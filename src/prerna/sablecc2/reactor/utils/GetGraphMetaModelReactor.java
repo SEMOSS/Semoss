@@ -6,9 +6,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.tinkerpop.gremlin.neo4j.structure.Neo4jGraph;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversal;
+import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
@@ -19,8 +21,6 @@ import org.apache.tinkerpop.gremlin.structure.io.graphml.GraphMLIo;
 import org.apache.tinkerpop.gremlin.structure.io.graphson.GraphSONIo;
 import org.apache.tinkerpop.gremlin.structure.io.gryo.GryoIo;
 import org.apache.tinkerpop.gremlin.tinkergraph.structure.TinkerGraph;
-import org.neo4j.graphdb.GraphDatabaseService;
-import org.neo4j.graphdb.factory.GraphDatabaseFactory;
 
 import prerna.poi.main.helper.ImportOptions.TINKER_DRIVER;
 import prerna.sablecc2.om.PixelDataType;
@@ -32,7 +32,7 @@ import prerna.util.MyGraphIoRegistry;
 public class GetGraphMetaModelReactor extends AbstractReactor {
 
 	public GetGraphMetaModelReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), "type" };
 	}
 
 	@Override
@@ -42,6 +42,8 @@ public class GetGraphMetaModelReactor extends AbstractReactor {
 		 */
 		organizeKeys();
 		String fileName = this.keyValue.get(this.keysToGet[0]);
+		String prop = this.keyValue.get(this.keysToGet[1]);
+
 		HashMap<String, Object> retMap = new HashMap<String, Object>();
 		TINKER_DRIVER tinkerDriver = TINKER_DRIVER.NEO4J;
 		if (fileName.contains(".")) {
@@ -93,44 +95,34 @@ public class GetGraphMetaModelReactor extends AbstractReactor {
 
 		}
 		Map<String, ArrayList<String>> edgeMap = new HashMap<>();
-		Map<String, HashMap<String, Map<String, Object>>> nodes = new HashMap<>();
+		Map<String, Map<String, String>> nodes = new HashMap<>();
+
 		/*
 		 * Get Nodes and Edges
 		 */
 		if (g != null) {
 			// get concepts and properties
-			GraphTraversal gtTest = g.traversal().V().label().dedup();
+			GraphTraversal<Vertex, Map<Object, Object>> gtTest = g.traversal().V().group().by(__.values(prop));
 
+			// get the types from the specified prop key
+			Set<Object> types = null;
 			while (gtTest.hasNext()) {
-				String vLabel = (String) gtTest.next();
-				GraphTraversal propTraversal = g.traversal().V().hasLabel(vLabel).valueMap();
-				HashMap<String, Map<String, Object>> propMap = new HashMap<>();
-				int i = 0;
-				int limit = 25;
-				boolean next = true;
-				while (propTraversal.hasNext() && next) {
-					Map<Object, Object> propsList = (Map<Object, Object>) propTraversal.next();
-
-					for (Object key : propsList.keySet()) {
-						Map<String, Object> propHash = new HashMap<>();
-						// TODO get type of property
-						Object value = propsList.get(key);
-						String propType = "String";
-						propHash.put("type", propType);
-						propMap.put((String) key, propHash);
+				Map<Object, Object> v = gtTest.next();
+				types = v.keySet();
+			}
+			if (types != null) {
+				for (Object t : types) {
+					// get the properties for each type
+					GraphTraversal<Vertex, String> x = g.traversal().V().has(prop, t).properties().key().dedup();
+					Map<String, String> propMap = new HashMap<>();
+					while (x.hasNext()) {
+						String nodeProp = x.next();
+						// TODO get type
+						String nodePropType = "STRING";
+						propMap.put(nodeProp, nodePropType);
 					}
-					i++;
-					if (i <= limit) {
-						if (!propTraversal.hasNext()) {
-							next = false;
-						}
-					}
-					if (i == limit) {
-						next = false;
-
-					}
+					nodes.put(t.toString(), propMap);
 				}
-				nodes.put(vLabel, propMap);
 			}
 
 			Iterator<Edge> edges = g.edges();
@@ -138,21 +130,20 @@ public class GetGraphMetaModelReactor extends AbstractReactor {
 				Edge e = edges.next();
 				String edgeLabel = e.label();
 				Vertex outV = e.outVertex();
+				Set<String> outVKeys = outV.keys();
 				Vertex inV = e.inVertex();
-				String outVLabel = outV.label();
-				String inVLabel = inV.label();
-				if (!edgeMap.containsKey(edgeLabel)) {
-					ArrayList<String> vertices = new ArrayList<>();
-					vertices.add(outVLabel);
-					vertices.add(inVLabel);
-					// check if edge nodes is added to node map
-					if (nodes.keySet().contains(outVLabel) && nodes.keySet().contains(inVLabel)) {
+				Set<String> inVKeys = inV.keys();
+				if (outVKeys.contains(prop) && inVKeys.contains(prop)) {
+					Object outVLabel = outV.value(prop);
+					Object inVLabel = inV.value(prop);
+					if (!edgeMap.containsKey(edgeLabel)) {
+						ArrayList<String> vertices = new ArrayList<>();
+						vertices.add(outVLabel.toString());
+						vertices.add(inVLabel.toString());
 						edgeMap.put(edgeLabel, vertices);
 					}
 				}
 			}
-
-
 		}
 		if (tinkerDriver == TINKER_DRIVER.NEO4J) {
 			try {
@@ -161,13 +152,11 @@ public class GetGraphMetaModelReactor extends AbstractReactor {
 				// TODO Auto-generated catch block
 				e1.printStackTrace();
 			}
-			
 		}
 		if (g != null) {
 			retMap.put("nodes", nodes);
 			retMap.put("edges", edgeMap);
 		}
-
 		return new NounMetadata(retMap, PixelDataType.MAP);
 	}
 
