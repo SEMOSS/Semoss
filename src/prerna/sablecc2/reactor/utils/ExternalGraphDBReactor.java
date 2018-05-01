@@ -19,7 +19,6 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.app.reactor.GenerateEmptyAppReactor;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.engine.impl.tinker.TinkerEngine;
 import prerna.poi.main.helper.ImportOptions.TINKER_DRIVER;
@@ -35,10 +34,11 @@ import prerna.util.Utility;
 import prerna.util.sql.H2QueryUtil;
 
 public class ExternalGraphDBReactor extends AbstractReactor {
-	private static final String CLASS_NAME = GenerateEmptyAppReactor.class.getName();
+	private static final String CLASS_NAME = ExternalGraphDBReactor.class.getName();
 
 	public ExternalGraphDBReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.DATABASE.getKey(), ReactorKeysEnum.FILE_PATH.getKey(), "type", "graphMetamodel" };
+		this.keysToGet = new String[] { ReactorKeysEnum.DATABASE.getKey(), ReactorKeysEnum.FILE_PATH.getKey(),
+				ReactorKeysEnum.GRAPH_TYPE_ID.getKey(), ReactorKeysEnum.GRAPH_METAMODEL.getKey() };
 	}
 
 	@Override
