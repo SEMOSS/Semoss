@@ -12,6 +12,7 @@ import prerna.engine.api.IHeadersDataRow;
 import prerna.io.connector.google.GoogleSentimentAnalyzer;
 import prerna.om.SentimentAnalysis;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.reactor.task.lambda.flatmap.AbstractFlatMapLambda;
@@ -36,8 +37,6 @@ public class GoogleSentimentAnalyzerLambda extends AbstractFlatMapLambda {
 		// construct new values to append onto the row
 		// add new headers
 		String[] newHeaders = new String[]{"sentence", "magnitude", "score"};
-		Object[] newValues = new Object[3];
-		// add new values
 		
 		List<IHeadersDataRow> retList = new Vector<IHeadersDataRow>();
 		try {
@@ -48,27 +47,11 @@ public class GoogleSentimentAnalyzerLambda extends AbstractFlatMapLambda {
 				List<SentimentAnalysis> results = (List<SentimentAnalysis>) resultObj;
 				for(int i = 0; i < results.size(); i++) {
 					SentimentAnalysis sentiment = results.get(i);
-					
-					newValues[0] = sentiment.getSentence();
-					newValues[1] = sentiment.getMagnitude();
-					newValues[2] = sentiment.getScore();
-					
-					// copy the row so we dont mess up references
-					IHeadersDataRow rowCopy = row.copy();
-					rowCopy.addFields(newHeaders, newValues);
-					retList.add(rowCopy);
+					processSentiment(sentiment, newHeaders, row, retList);
 				}
 			} else {
 				SentimentAnalysis sentiment = (SentimentAnalysis) resultObj;
-				
-				newValues[0] = sentiment.getSentence();
-				newValues[1] = sentiment.getMagnitude();
-				newValues[2] = sentiment.getScore();
-				
-				// copy the row so we dont mess up references
-				IHeadersDataRow rowCopy = row.copy();
-				rowCopy.addFields(newHeaders, newValues);
-				retList.add(rowCopy);
+				processSentiment(sentiment, newHeaders, row, retList);
 			}
 		} catch(Exception e) {
 			e.printStackTrace();
@@ -77,16 +60,35 @@ public class GoogleSentimentAnalyzerLambda extends AbstractFlatMapLambda {
 		return retList;
 	}
 	
+	/**
+	 * Process a sentiment
+	 * @param sentiment
+	 * @param newHeaders
+	 * @param curRow
+	 * @param retList
+	 */
+	private void processSentiment(SentimentAnalysis sentiment, String[] newHeaders, IHeadersDataRow curRow, List<IHeadersDataRow> retList) {
+		Object[] newValues = new Object[3];
+		newValues[0] = sentiment.getSentence();
+		newValues[1] = sentiment.getMagnitude();
+		newValues[2] = sentiment.getScore();
+		
+		// copy the row so we dont mess up references
+		IHeadersDataRow rowCopy = curRow.copy();
+		rowCopy.addFields(newHeaders, newValues);
+		retList.add(rowCopy);
+	}
+	
 	@Override
 	public void init(List<Map<String, Object>> headerInfo, List<String> columns) {
 		if(this.user == null) {
-			SemossPixelException exception = new SemossPixelException(new NounMetadata("Requires login to google", PixelDataType.CONST_STRING));
+			SemossPixelException exception = new SemossPixelException(new NounMetadata("Requires login to google", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 			exception.setContinueThreadOfExecution(false);
 			throw exception;
 		}
 		AccessToken googleAccess = this.user.getAccessToken(AuthProvider.GOOGLE.name());
 		if(googleAccess == null) {
-			SemossPixelException exception = new SemossPixelException(new NounMetadata("Requires login to google", PixelDataType.CONST_STRING));
+			SemossPixelException exception = new SemossPixelException(new NounMetadata("Requires login to google", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
 			exception.setContinueThreadOfExecution(false);
 			throw exception;
 		}
