@@ -9,14 +9,13 @@ import java.util.Vector;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.engine.api.IEngine;
+import prerna.query.querystruct.AbstractQueryStruct;
 import prerna.query.querystruct.filters.GenRowFilters;
 import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 
-public class UpdateQueryStruct {
+public class UpdateQueryStruct extends AbstractQueryStruct {
 	
-	public final static String PRIM_KEY_PLACEHOLDER = "PRIM_KEY_PLACEHOLDER";
-
 	protected transient ITableDataFrame frame;
 	protected transient IEngine engine;
 	
@@ -27,6 +26,8 @@ public class UpdateQueryStruct {
 	
 	protected GenRowFilters explicitFilters = new GenRowFilters();
 	protected GenRowFilters implicitFilters = new GenRowFilters();
+	// filters on derived calculations
+	protected GenRowFilters havingFilters = new GenRowFilters();
 	
 	protected boolean overrideImplicit = false;
 
@@ -107,6 +108,20 @@ public class UpdateQueryStruct {
 	
 	public void setImplicitFilters(GenRowFilters filters) {
 		this.implicitFilters = filters;
+	}
+	
+	public void addHavingFilter(IQueryFilter newFilter) {
+		GenRowFilters newGrf = new GenRowFilters();
+		newGrf.addFilters(newFilter);
+		this.havingFilters.merge(newGrf);
+	}
+	
+	public GenRowFilters getHavingFilters() {
+		return this.havingFilters;
+	}
+	
+	public void setHavingFilters(GenRowFilters filters) {
+		this.havingFilters = filters;
 	}
 	
 	public GenRowFilters getCombinedFilters() {
