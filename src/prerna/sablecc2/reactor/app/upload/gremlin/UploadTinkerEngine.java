@@ -48,8 +48,9 @@ public class UploadTinkerEngine extends AbstractRdbmsUploadReactor {
 	private static final String CLASS_NAME = UploadTinkerEngine.class.getName();
 
 	public UploadTinkerEngine() {
-		this.keysToGet = new String[] { UploadInputUtility.APP, UploadInputUtility.FILE_PATH, UploadInputUtility.DELIMITER, DATA_TYPE_MAP, NEW_HEADERS, "rdfProp",
-				TINKER_DRIVER_TYPE, ReactorKeysEnum.METAMODEL.getKey(), ADDITIONAL_TYPES };
+		this.keysToGet = new String[] { UploadInputUtility.APP, UploadInputUtility.FILE_PATH,
+				UploadInputUtility.DELIMITER, DATA_TYPE_MAP, UploadInputUtility.NEW_HEADERS, "rdfProp",
+				TINKER_DRIVER_TYPE, ReactorKeysEnum.METAMODEL.getKey(), UploadInputUtility.ADDITIONAL_DATA_TYPES };
 	}
 
 	@Override
@@ -180,43 +181,43 @@ public class UploadTinkerEngine extends AbstractRdbmsUploadReactor {
 		appId = MasterDatabaseUtility.testEngineIdIfAlias(appId);
 		IEngine engine = Utility.getEngine(appId);
 		CSVFileHelper helper = UploadUtilities.getHelper(filePath, UploadInputUtility.getDelimiter(this.store),
-				getDataTypeMap(), getNewHeaders());
+				getDataTypeMap(), UploadInputUtility.getNewCsvHeaders(this.store));
 
-		try {
-			// // load the prop file for the CSV file
-			// TODO open prop file
-			// get the user selected datatypes for each header
-			Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, getDataTypeMap(),
-					getAdditionalTypes());
-			String[] headers = (String[]) headerTypesArr[0];
-			SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
-			// TODO
-			String[] additionalTypes = (String[]) headerTypesArr[2];
-
-			OWLER owler = new OWLER(engine, engine.getOWL());
-
-			List<String> relationList = new ArrayList<String>();
-			List<String> nodePropList = new ArrayList<String>();
-			List<String> relPropList = new ArrayList<String>();
-			parseMetadata(getMetamodel(), owler, relationList, nodePropList, relPropList);
-			processRelationShips(engine, owler, helper, logger, relationList, nodePropList, relPropList, headers, types);
-			owler.commit();
-			try {
-				owler.export();
-			} catch (IOException ex) {
-				ex.printStackTrace();
-			}
-			engine.commit();
-
-		} catch (IOException e) {
-			// TODO Auto-generated catch block
-			e.printStackTrace();
-		} finally {
-			if (helper != null) {
-				helper.clear();
-			}
-
-		}
+//		try {
+//			// // load the prop file for the CSV file
+//			// TODO open prop file
+//			// get the user selected datatypes for each header
+////			Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, getDataTypeMap(),
+////					getAdditionalTypes());
+////			String[] headers = (String[]) headerTypesArr[0];
+////			SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
+////			// TODO
+////			String[] additionalTypes = (String[]) headerTypesArr[2];
+//
+//			OWLER owler = new OWLER(engine, engine.getOWL());
+//
+//			List<String> relationList = new ArrayList<String>();
+//			List<String> nodePropList = new ArrayList<String>();
+//			List<String> relPropList = new ArrayList<String>();
+//			parseMetadata(getMetamodel(), owler, relationList, nodePropList, relPropList);
+////			processRelationShips(engine, owler, helper, logger, relationList, nodePropList, relPropList, headers, types);
+//			owler.commit();
+//			try {
+//				owler.export();
+//			} catch (IOException ex) {
+//				ex.printStackTrace();
+//			}
+//			engine.commit();
+//
+//		} catch (IOException e) {
+//			// TODO Auto-generated catch block
+//			e.printStackTrace();
+//		} finally {
+//			if (helper != null) {
+//				helper.clear();
+//			}
+//
+//		}
 
 		return appId;
 	}
@@ -232,53 +233,53 @@ public class UploadTinkerEngine extends AbstractRdbmsUploadReactor {
 	 * @throws IOException
 	 */
 	public void insertData(IEngine engine, OWLER owler, String fileName, Logger logger) throws FileNotFoundException, IOException {
-		try {
-			// open the csv file
-			CSVFileHelper helper = UploadUtilities.getHelper(fileName, UploadInputUtility.getDelimiter(this.store), getDataTypeMap(), getNewHeaders());
-			try {
-				// TODO load the prop file for the CSV file
-				// if (propFileExist) {
-				// // if we have multiple files, load the correct one
-				// if (propFiles != null) {
-				// propFile = propFiles[i];
-				// }
-				// openProp(propFile);
-				// } else {
-				// rdfMap = rdfMapArr[i];
-				// }
-
-				// get the user selected datatypes for each header
-				Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, getDataTypeMap(), getAdditionalTypes());
-				String[] headers = (String[]) headerTypesArr[0];
-				SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
-				// TODO
-				String[] additionalTypes = (String[]) headerTypesArr[2];
-				List<String> relationList = new ArrayList<String>();
-				List<String> nodePropList = new ArrayList<String>();
-				List<String> relPropList = new ArrayList<String>();
-				parseMetadata(getMetamodel(), owler, relationList, nodePropList, relPropList);
-				processRelationShips(engine, owler, helper, logger, relationList, nodePropList, relPropList, headers, types);
-			} finally {
-				if (helper != null) {
-					helper.clear();
-				}
-
-			}
-			owler.commit();
-			try {
-				owler.export();
-			} catch (IOException ex) {
-				ex.printStackTrace();
-				throw new IOException("Unable to export OWL file...");
-			}
-		} catch (FileNotFoundException e) {
-			throw new FileNotFoundException(e.getMessage());
-		} catch (IOException e) {
-			throw new IOException(e.getMessage());
-		} finally {
-			engine.commit();
-
-		}
+//		try {
+//			// open the csv file
+//			CSVFileHelper helper = UploadUtilities.getHelper(fileName, UploadInputUtility.getDelimiter(this.store), getDataTypeMap(), getNewHeaders());
+//			try {
+//				// TODO load the prop file for the CSV file
+//				// if (propFileExist) {
+//				// // if we have multiple files, load the correct one
+//				// if (propFiles != null) {
+//				// propFile = propFiles[i];
+//				// }
+//				// openProp(propFile);
+//				// } else {
+//				// rdfMap = rdfMapArr[i];
+//				// }
+//
+//				// get the user selected datatypes for each header
+//				Object[] headerTypesArr = UploadUtilities.getHeadersAndTypes(helper, getDataTypeMap(), getAdditionalTypes());
+//				String[] headers = (String[]) headerTypesArr[0];
+//				SemossDataType[] types = (SemossDataType[]) headerTypesArr[1];
+//				// TODO
+//				String[] additionalTypes = (String[]) headerTypesArr[2];
+//				List<String> relationList = new ArrayList<String>();
+//				List<String> nodePropList = new ArrayList<String>();
+//				List<String> relPropList = new ArrayList<String>();
+//				parseMetadata(getMetamodel(), owler, relationList, nodePropList, relPropList);
+//				processRelationShips(engine, owler, helper, logger, relationList, nodePropList, relPropList, headers, types);
+//			} finally {
+//				if (helper != null) {
+//					helper.clear();
+//				}
+//
+//			}
+//			owler.commit();
+//			try {
+//				owler.export();
+//			} catch (IOException ex) {
+//				ex.printStackTrace();
+//				throw new IOException("Unable to export OWL file...");
+//			}
+//		} catch (FileNotFoundException e) {
+//			throw new FileNotFoundException(e.getMessage());
+//		} catch (IOException e) {
+//			throw new IOException(e.getMessage());
+//		} finally {
+//			engine.commit();
+//
+//		}
 
 	}
 	
@@ -654,21 +655,6 @@ public class UploadTinkerEngine extends AbstractRdbmsUploadReactor {
 
 	private Map<String, String> getDataTypeMap() {
 		GenRowStruct grs = this.store.getNoun(DATA_TYPE_MAP);
-		if (grs == null || grs.isEmpty()) {
-			return null;
-		}
-		return (Map<String, String>) grs.get(0);
-	}
-
-	private Map<String, String> getNewHeaders() {
-		GenRowStruct grs = this.store.getNoun(NEW_HEADERS);
-		if (grs == null || grs.isEmpty()) {
-			return null;
-		}
-		return (Map<String, String>) grs.get(0);
-	}
-	private Map<String, String> getAdditionalTypes() {
-		GenRowStruct grs = this.store.getNoun(ADDITIONAL_TYPES);
 		if (grs == null || grs.isEmpty()) {
 			return null;
 		}
