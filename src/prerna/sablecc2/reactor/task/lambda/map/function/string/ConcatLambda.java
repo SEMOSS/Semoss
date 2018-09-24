@@ -6,6 +6,10 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.engine.api.IHeadersDataRow;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
+import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.reactor.task.lambda.map.AbstractMapLambda;
 
 public class ConcatLambda extends AbstractMapLambda {
@@ -37,7 +41,7 @@ public class ConcatLambda extends AbstractMapLambda {
 		
 		// copy the row so we dont mess up references
 		IHeadersDataRow rowCopy = row.copy();
-		rowCopy.addFields(concatColumnArr, new Object[]{concatValue});
+		rowCopy.addFields(this.concatColumnArr, new Object[]{concatValue});
 		return rowCopy;		
 	}
 	
@@ -46,8 +50,8 @@ public class ConcatLambda extends AbstractMapLambda {
 		this.headerInfo = headerInfo;
 		
 		// figure out which indices are those we want to convert to a double
-		List<Integer> indices = new ArrayList<Integer>();
-		List<Object> constantValues = new ArrayList<Object>();
+		this.colIndices = new ArrayList<Integer>();
+		this.constantValues = new ArrayList<Object>();
 		int totalCols = headerInfo.size();
 		int inputCols = columns.size();
 		
@@ -63,14 +67,32 @@ public class ConcatLambda extends AbstractMapLambda {
 					} else {
 						this.concatColumn += "_" + alias;
 					}
-					indices.add(new Integer(j));
+					this.colIndices.add(new Integer(j));
 					continue NEXT_COLUMN;
 				}
 			}
 			// if we got to this point, we have a header we did not find
 			// so it must be a constant
-			indices.add(new Integer(-1));
+			this.colIndices.add(new Integer(-1));
 			constantValues.add(valueToFind);
+		}
+		
+		// in case you want me to concat some random stuff
+		// and do not pass in any values
+		if(this.concatColumn == null) {
+			if(constantValues.isEmpty()) {
+				// throw error
+				throw new SemossPixelException(
+						new NounMetadata("No input recognized in Concat Lambda", 
+								PixelDataType.CONST_STRING, 
+								PixelOperationType.ERROR));
+			}
+			
+			// loop through and append
+			this.concatColumn = "Concat";
+			for(Object o : constantValues) {
+				this.concatColumn += "_" + o;
+			}
 		}
 		
 		this.concatColumnArr = new String[]{this.concatColumn};
@@ -83,8 +105,7 @@ public class ConcatLambda extends AbstractMapLambda {
 		headerMap.put("derived", true);
 		this.headerInfo.add(headerMap);
 		
-		this.colIndices = indices;
-		this.constantValues = constantValues;
+		// get for convenience
 		this.numCols = colIndices.size();
 	}
 }
