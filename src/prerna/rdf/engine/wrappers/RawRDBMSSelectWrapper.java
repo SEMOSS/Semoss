@@ -20,7 +20,7 @@ import prerna.om.HeadersDataRow;
 import prerna.util.ConnectionUtils;
 
 // TODO >>>timb: so right now this is the only wrapper extending this class, will need to extend to others (What to do with RDF???)
-public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSelectWrapper {
+public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelectWrapper {
 
 	protected Connection conn = null;
 	protected Statement stmt = null;
@@ -40,7 +40,7 @@ public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSe
 	protected boolean closeConnectionAfterExecution = false;
 	
 	@Override
-	public void localExecute() {
+	public void execute() {
 		try {
 			Map<String, Object> map = (Map<String, Object>) engine.execQuery(query);
 			this.stmt = (Statement) map.get(RDBMSNativeEngine.STATEMENT_OBJECT);
@@ -65,7 +65,7 @@ public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSe
 	}
 
 	@Override
-	public IHeadersDataRow localNext() {
+	public IHeadersDataRow next() {
 		if(currRow == null) {
 			hasNext();
 		}
@@ -79,7 +79,7 @@ public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSe
 	}
 
 	@Override
-	public boolean localHasNext() {
+	public boolean hasNext() {
 		if(this.closedConnection) {
 			return false;
 		}
@@ -187,12 +187,12 @@ public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSe
 	}
 
 	@Override
-	public String[] localGetHeaders() {
+	public String[] getHeaders() {
 		return headers;
 	}
 
 	@Override
-	public SemossDataType[] localGetTypes() {
+	public SemossDataType[] getTypes() {
 		return types;
 	}
 
@@ -205,7 +205,7 @@ public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSe
 	}
 	
 	@Override
-	public void localCleanUp() {
+	public void cleanUp() {
 		if(this.closedConnection) {
 			return;
 		}
@@ -236,7 +236,7 @@ public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSe
 	}
 	
 	@Override
-	public long localGetNumRecords() {
+	public long getNumRecords() {
 		String query = "select (count(*) * " + this.numColumns + ") from (" + this.query + ")";
 		Statement stmt = null;
 		ResultSet rs = null;
@@ -269,7 +269,7 @@ public class RawRDBMSSelectWrapper extends AbstractRESTWrapper implements IRawSe
 	}
 	
 	@Override
-	public void localReset() {
+	public void reset() {
 		// close current stuff
 		// but we shouldn't close the connection
 		// so store whatever that boolean is as temp
