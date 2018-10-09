@@ -1,19 +1,21 @@
 package prerna.sablecc2.reactor.app.metaeditor;
 
-import java.util.List;
-import java.util.Vector;
+import java.io.IOException;
 
+import cern.colt.Arrays;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.sablecc2.om.GenRowStruct;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.OWLER;
 import prerna.util.Utility;
 
 public class AddOwlLogicalNamesReactor extends AbstractMetaEditorReactor {
 
 	public AddOwlLogicalNamesReactor() {
-		this.keysToGet = new String[]{ReactorKeysEnum.APP.getKey(), ReactorKeysEnum.CONCEPT.getKey(), ReactorKeysEnum.LOGICAL_NAME.getKey()};
+		this.keysToGet = new String[]{ReactorKeysEnum.APP.getKey(), ReactorKeysEnum.CONCEPT.getKey(), ReactorKeysEnum.COLUMN.getKey(), ReactorKeysEnum.LOGICAL_NAME.getKey()};
 	}
 	
 	@Override
@@ -23,14 +25,32 @@ public class AddOwlLogicalNamesReactor extends AbstractMetaEditorReactor {
 		appId = getAppId(appId);
 		
 		String concept = getConcept();
-		List<String> logicalNames = getLogicalNames();
+		String prop = getProperty();
+		String[] logicalNames = getLogicalNames();
 		
+		OWLER owler = getOWLER(appId);
+		// set all the existing values into the OWLER
+		// so that its state is updated
 		IEngine engine = Utility.getEngine(appId);
-		RDFFileSesameEngine owlEng = engine.getBaseDataEngine();
+		setOwlerValues(engine, owler);
 		
-		String uri = engine.getPhysicalUriFromConceptualUri(concept);
-//		owlEng.addStatement(args);
-		return null;
+		owler.addLogicalNames(concept, prop, logicalNames);
+		owler.commit();
+		
+		try {
+			owler.export();
+		} catch (IOException e) {
+			e.printStackTrace();
+			NounMetadata noun = new NounMetadata(false, PixelDataType.BOOLEAN);
+			noun.addAdditionalReturn(new NounMetadata("An error occured attempting to add logical names : " + Arrays.toString(logicalNames), 
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+			return noun;
+		}
+		
+		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
+		noun.addAdditionalReturn(new NounMetadata("Successfully added logical names : " + Arrays.toString(logicalNames), 
+				PixelDataType.CONST_STRING, PixelOperationType.SUCCESS_MESSAGE));
+		return noun;
 	}
 
 	
@@ -61,15 +81,28 @@ public class AddOwlLogicalNamesReactor extends AbstractMetaEditorReactor {
 		}
 		throw new IllegalArgumentException("Need to define " + keysToGet[1]);
 	}
-
-	private List<String> getLogicalNames() {
-		Vector<String> logicalNames = new Vector<String>();
+	
+	private String getProperty() {
 		GenRowStruct grs = this.store.getNoun(keysToGet[2]);
 		if (grs != null && !grs.isEmpty()) {
+			String prop = (String) grs.get(0);
+			if (prop != null && !prop.isEmpty()) {
+				return prop;
+			}
+		}
+
+		return "";
+	}
+
+	private String[] getLogicalNames() {
+		String[] logicalNames = null;
+		GenRowStruct grs = this.store.getNoun(keysToGet[3]);
+		if (grs != null && !grs.isEmpty()) {
+			logicalNames = new String[grs.size()];
 			for (int i = 0; i < grs.size(); i++) {
 				String name = (String) grs.get(i);
 				if (name != null && !name.isEmpty()) {
-					logicalNames.add(name);
+					logicalNames[i] = name;
 				}
 			}
 		}
