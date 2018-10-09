@@ -18,15 +18,17 @@ import java.util.Map;
 
 import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.ZooKeeper;
+import org.apache.zookeeper.Watcher.Event.EventType;
 import org.apache.zookeeper.data.Stat;
 
+import prerna.util.Utility;
 import freemarker.template.Configuration;
 import freemarker.template.Template;
 import freemarker.template.TemplateException;
 import freemarker.template.TemplateExceptionHandler;
 import freemarker.template.Version;
 
-public class NGINXAppListener implements IZKListener {
+public class NGINXAppListener extends NGINXDomainListener implements IZKListener {
 
 	//static String semossHome = "/opt/semosshome/";
 	static String semossHome = "c:/users/pkapaleeswaran/workspacej3/docker/";
@@ -34,11 +36,6 @@ public class NGINXAppListener implements IZKListener {
 	
 	public static final String SEMOSS_HOME = "sem";
 	
-	static
-	{
-		if(System.getenv().containsKey(SEMOSS_HOME))
-			semossHome = System.getenv().get(SEMOSS_HOME);		
-	}
 	
 	@Override
 	public void process(String path, ZooKeeper zk) {
@@ -50,22 +47,48 @@ public class NGINXAppListener implements IZKListener {
 	
 	public void regenConfig(String path, ZooKeeper zk)
 	{
-		Map <String, String> nameURL = new HashMap<String, String>();
+		// when it comes here
+		// I need to navigate up a level to get to the domains and regenerate
+		
+		
+		Map <String, Map<String, String>> domain = new HashMap<String, Map<String, String>>();
+		System.out.println("Pulling specific APP.." + path);
+
+		// navigate one level up
+		String watchPath = path;
+		String [] pathTokens = path.split("/");
+		String lastPath = pathTokens[pathTokens.length - 1];
+		
+		path = path.replace("/" + lastPath, "");
+		
 		try {
-			List <String> children = zk.getChildren(path, null);
 			
-			// now for each children
-			// get the data and pull it from there
-			for(int childIndex = 0;childIndex < children.size();childIndex++)
+			// get all the domains first
+			domains2Watch = zk.getChildren(path, null);
+			for(int domainIndex = 0;domainIndex < domains2Watch.size();domainIndex++)
 			{
-				String childName = children.get(childIndex);
-				System.out.println("Child is.. " + childName);
-				String output = getNodeData(path + "/" + childName, zk);
-				System.out.println("And the URL I need to register is.. " + output);
-				nameURL.put(childName, output);
-			}
+				String childPath = domains2Watch.get(domainIndex);
 			
-			genNginx(nameURL);
+				Map <String, String> nameURL = new HashMap<String, String>();
+				List <String> children = zk.getChildren(path + "/" + childPath, null);
+				// now for each children
+				// get the data and pull it from there
+				for(int childIndex = 0;childIndex < children.size();childIndex++)
+				{
+					String childName = children.get(childIndex);
+					String newPath = path + "/" + childPath + "/" + childName;
+					System.out.println("Child is.. " + childName);
+					String output = getNodeData(newPath, zk);
+					System.out.println("And the URL I need to register is.. " + output);
+					nameURL.put(childName, output);
+				}
+				
+				if(!childPath.equalsIgnoreCase("app") && nameURL.size() > 0)
+					domain.put(childPath, nameURL);
+				
+			}	
+			genNginx(domain);
+			watchDomains(watchPath);
 			
 		} catch (KeeperException e) {
 			// TODO Auto-generated catch block
@@ -76,7 +99,17 @@ public class NGINXAppListener implements IZKListener {
 		}
 		
 		
+		
 	}
+	
+	protected void watchDomains(String path)
+	{
+		System.out.println("Registering Domains.. ");
+		//Thread.sleep(3000);
+		// register all the domains again
+		ZKClient.getInstance().watchEvent(path, EventType.NodeChildrenChanged, this, false);
+	}
+
 	
 	public void genNginx(Map map)
 	{
@@ -93,7 +126,7 @@ public class NGINXAppListener implements IZKListener {
 			Map <String, Object> input = new HashMap<String, Object>();
 			
 
-			Template t = cfg.getTemplate("upstream.conf");
+			Template t = cfg.getTemplate("upstream2.conf");
 
 			input.put("apps", map);
 			backup();
