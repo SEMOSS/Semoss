@@ -8,7 +8,7 @@ span<-function(a){
 }
 
 splitCamelCase<-function(a){
-  a<-paste(gsub("([A-Z])", " \\1", a));
+  a<-paste(strsplit(a, "(?<=[a-z])(?=[A-Z])", perl = TRUE)[[1]], collapse=" ");
   a<-gsub("_", " ", a);
   return(a);
 }
