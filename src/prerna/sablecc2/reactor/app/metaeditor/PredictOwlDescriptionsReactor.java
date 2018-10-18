@@ -92,7 +92,6 @@ public class PredictOwlDescriptionsReactor extends AbstractMetaEditorReactor {
 
 		// execute!
 		logger.info("Running script to auto generate descriptions...");
-		logger.info("Running script to build term document frequency for description similarity...");
 		rJavaTranslator.runR(script.toString());
 		logger.info("Finished running scripts!");
 
