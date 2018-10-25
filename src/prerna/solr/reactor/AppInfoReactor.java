@@ -5,6 +5,7 @@ import java.util.Map;
 
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityQueryUtils;
+import prerna.nameserver.utility.MasterDatabaseUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -29,6 +30,7 @@ public class AppInfoReactor extends AbstractReactor {
 		List<Map<String, Object>> baseInfo = null;
 		if(AbstractSecurityUtils.securityEnabled()) {
 			// make sure valid id for user
+			appId = SecurityQueryUtils.testUserEngineIdForAlias(this.insight.getUser(), appId);
 			if(!SecurityQueryUtils.getUserEngineIds(this.insight.getUser()).contains(appId)) {
 				// you dont have access
 				throw new IllegalArgumentException("App does not exist or user does not have access to database");
@@ -36,6 +38,7 @@ public class AppInfoReactor extends AbstractReactor {
 			// user has access!
 			baseInfo = SecurityQueryUtils.getUserDatabaseList(this.insight.getUser(), appId);
 		} else {
+			appId = MasterDatabaseUtility.testEngineIdIfAlias(appId);
 			// just grab the info
 			baseInfo = SecurityQueryUtils.getAllDatabaseList(appId);
 		}
