@@ -36,7 +36,6 @@ public class ImpalaQueryUtil extends SQLQueryUtil {
 		return super.getDialectAllIndexesInDB();
 	}
 	
-	//jdbc:mysql://<hostname>[:port]/<DBname>?user=username&password=pw
 	@Override
 	public String getConnectionURL(String baseFolder, String dbname){
 		return connectionBase;
