@@ -23,6 +23,9 @@ public class AddPanelCommentReactor extends AbstractInsightPanelReactor {
 		InsightPanel insightPanel = getInsightPanel();
 		// get the ornaments that come as a map
 		Map<String, Object> comment = getCommentInputs();
+		if(comment == null) {
+			throw new IllegalArgumentException("Need to define the comments input");
+		}
 		// merge the map options
 		insightPanel.addComment(comment);
 		return new NounMetadata(insightPanel, PixelDataType.PANEL, PixelOperationType.PANEL_COMMENT);
