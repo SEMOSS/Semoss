@@ -28,19 +28,17 @@ public class AddOwlDescriptionReactor extends AbstractMetaEditorReactor {
 		String prop = this.keyValue.get(this.keysToGet[2]);
 		String description = this.keyValue.get(this.keysToGet[3]);
 		
-		OWLER owler = getOWLER(appId);
-		// set all the existing values into the OWLER
-		// so that its state is updated
 		IEngine engine = Utility.getEngine(appId);
-		setOwlerValues(engine, owler);
+		String physicalUri = null;
 		if(prop == null || prop.isEmpty()) {
-			String physicalUri = engine.getConceptPhysicalUriFromConceptualUri(concept);
-			owler.addConceptDescription(concept, Utility.getClassName(physicalUri), description);
+			physicalUri = engine.getConceptPhysicalUriFromConceptualUri(concept);
 		} else {
-			owler.addPropDescription(concept, prop, description);
+			physicalUri = engine.getPropertyPhysicalUriFromConceptualUri(concept, prop);
 		}
-		owler.commit();
 		
+		OWLER owler = new OWLER(engine);
+		owler.addDescription(physicalUri, description);
+
 		try {
 			owler.export();
 		} catch (IOException e) {
