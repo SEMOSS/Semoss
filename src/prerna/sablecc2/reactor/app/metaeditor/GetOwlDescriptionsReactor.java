@@ -34,7 +34,7 @@ public class GetOwlDescriptionsReactor extends AbstractMetaEditorReactor {
 			physicalUri = engine.getPropertyPhysicalUriFromConceptualUri(prop, concept);
 		}
 		
-		String description = engine.getDescriptions(physicalUri);
+		String description = engine.getDescription(physicalUri);
 		List<String> desList = new Vector<String>();
 		desList.add(description);
 		NounMetadata noun = new NounMetadata(desList, PixelDataType.CONST_STRING, PixelOperationType.ENTITY_DESCRIPTIONS);
