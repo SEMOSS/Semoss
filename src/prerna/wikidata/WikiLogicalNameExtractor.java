@@ -22,7 +22,6 @@ public class WikiLogicalNameExtractor {
 		
 	}
 	
-	
 	public List<String> getLogicalNames(String searchTerm) throws Exception {
 		Logger logger = getLogger();
 		List<String> logicalNames = new Vector<String>();
