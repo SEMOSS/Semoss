@@ -234,7 +234,7 @@ public class RUserRserve {
 	// Cancellation
 	////////////////////////////////////////
 	public void cancelExecution() {
-		// TODO >>>timb: R - need to complete cancellation here
+		// TODO >>>timb: R - need to complete cancellation here (later)
 	}
 	
 	
