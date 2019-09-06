@@ -1,5 +1,7 @@
 package prerna.sablecc2.reactor.frame.r.util;
 
+import java.io.File;
+
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -17,11 +19,21 @@ public class RSourceReactor extends AbstractReactor {
 		this.organizeKeys();
 		String relativePath = this.keyValue.get(this.keysToGet[0]);
 		String path = getBaseFolder() + "/R/" + relativePath;
-		path = path.replace("\\", "/");
 		
 		AbstractRJavaTranslator rJavaTranslator = this.insight.getRJavaTranslator(this.getLogger(this.getClass().getName()));
 		rJavaTranslator.startR(); 
-		rJavaTranslator.executeEmptyR("source(\"" + path + "\");");
+		
+		File file = new File(path);
+		
+		// if the file is not there try in the insight
+		if(!file.exists())
+			path = insight.getInsightFolder() + "/" + relativePath;
+		path = path.replace("\\", "/");
+		
+		String env = rJavaTranslator.env;
+		
+		rJavaTranslator.executeEmptyRunR("source(\"" + path + "\"," + env + ");");
+		
 		
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
