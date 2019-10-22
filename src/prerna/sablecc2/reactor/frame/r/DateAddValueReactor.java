@@ -45,7 +45,7 @@ public class DateAddValueReactor extends AbstractRFrameReactor{
 
 		String srcCol = this.keyValue.get(this.keysToGet[0]);
 		String newCol = this.keyValue.get(this.keysToGet[1]);
-		String unit = this.keyValue.get(this.keysToGet[2]);
+		String unit = this.keyValue.get(this.keysToGet[2]).toLowerCase();
 		int value = getValue();
 		
 		// make sure source column exists
@@ -57,7 +57,7 @@ public class DateAddValueReactor extends AbstractRFrameReactor{
 		}
 		
 		StringBuilder script = new StringBuilder();
-		if(!newCol.equals("")){
+		if(newCol != null && !newCol.isEmpty()){
 			script.append(table).append("$").append(newCol).append(" <- ").append(table).append("$").append(srcCol);
 		} else{
 			script.append(table).append("$").append(srcCol).append(" <- ").append(table).append("$").append(srcCol);
@@ -74,7 +74,7 @@ public class DateAddValueReactor extends AbstractRFrameReactor{
 		this.rJavaTranslator.runR(script.toString());
 		
 		NounMetadata retNoun;
-		if(newCol.equals("")){
+		if(newCol == null || newCol.equals("")){
 			retNoun = new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME_DATA_CHANGE);
 		} else{
 			retNoun = new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME_HEADERS_CHANGE, PixelOperationType.FRAME_DATA_CHANGE);
