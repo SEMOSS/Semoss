@@ -23,7 +23,6 @@ public class DateDifferenceReactor extends AbstractRFrameReactor {
 	private static final String INPUT_USE = "input_use";
 	private static final String UNIT = "unit";
 	
-	
 	/*
 	 * Here are the units that can be used 
 	 */
@@ -32,6 +31,13 @@ public class DateDifferenceReactor extends AbstractRFrameReactor {
 	private static final String MONTH = "month";
 	private static final String YEAR = "year";
 	
+	private static List<String> unitsList = new Vector<String>(4);
+	static {
+		unitsList.add(DAY);
+		unitsList.add(WEEK);
+		unitsList.add(MONTH);
+		unitsList.add(YEAR);
+	}
 	
 	public DateDifferenceReactor(){
 		this.keysToGet = new String[]{START_COLUMN, END_COLUMN, INPUT_USE, INPUT_DATE, UNIT, ReactorKeysEnum.NEW_COLUMN.getKey()};
@@ -59,14 +65,11 @@ public class DateDifferenceReactor extends AbstractRFrameReactor {
 		String[] startingColumns = getColumns(table);
 		List<String> startingColumnsList = new Vector<String>(startingColumns.length);
 		startingColumnsList.addAll(Arrays.asList(startingColumns));
-		List<String> unitsList = new Vector<String>(4);
-		unitsList.add(DAY);
-		unitsList.add(WEEK);
-		unitsList.add(MONTH);
-		unitsList.add(YEAR);
+		
 		if(!unitsList.contains(unit)){
 			throw new IllegalArgumentException("Please pass an appropriate unit value (day, week, month, year).");
 		}
+		
 		if(inputUse.equals("none") || inputUse.equals("")) {
 			if(!startingColumnsList.contains(startCol) || !startingColumnsList.contains(endCol))
 			throw new IllegalArgumentException("Please pass appropriate parameters.");
@@ -82,17 +85,16 @@ public class DateDifferenceReactor extends AbstractRFrameReactor {
 		
 		// create and run script
 		StringBuilder script = new StringBuilder();
-		String addedColumnDataType = SemossDataType.INT.toString();
+		String addedColumnDataType =unit.equals(DAY) ? SemossDataType.INT.toString() : SemossDataType.DOUBLE.toString();
 		if(inputUse.equals("none") || inputUse.equals("")) {
 			script.append(table).append("$").append(newColName).append(" <- round(as.numeric(difftime(").append(table).append("$").append(endCol).append(", ");
 			script.append(table).append("$").append(startCol);
-		}
-		else if(inputUse.equals("start")){
+		} else if(inputUse.equals("start")) {
 			script.append(table).append("$").append(newColName).append(" <- round(as.numeric(difftime(").append(table).append("$");
 			script.append(endCol).append(", as.Date(\"").append(inputDate).append("\"),");
-		} else if(inputUse.equals("end")){
-				script.append(table).append("$").append(newColName).append(" <- round(as.numeric(difftime(").append("as.Date(\"").append(inputDate).append("\"), ");
-				script.append(table).append("$").append(startCol);
+		} else if(inputUse.equals("end")) {
+			script.append(table).append("$").append(newColName).append(" <- round(as.numeric(difftime(").append("as.Date(\"").append(inputDate).append("\"), ");
+			script.append(table).append("$").append(startCol);
 		}
 		
 		// append different things for different units
