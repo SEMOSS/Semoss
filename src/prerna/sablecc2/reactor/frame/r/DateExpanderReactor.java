@@ -62,23 +62,23 @@ public class DateExpanderReactor extends AbstractRFrameReactor {
 			String newColName = srcCol + "_" + options.get(i);
 			newColName = getCleanNewColName(frame, newColName);
 			addedColumnNames.add(newColName);
-			if(options.get(i).equalsIgnoreCase(YEAR)){
+			if(options.get(i).equals(YEAR)){
 				script.append(table).append("$").append(newColName).append(" <- format( ").append(table).append("$").append(srcCol).append(", \"%Y\");");
 				addedColumnDataType.put(newColName, SemossDataType.INT.toString());
 			}
-			else if(options.get(i).equalsIgnoreCase(MONTH)){
+			else if(options.get(i).equals(MONTH)){
 				script.append(table).append("$").append(newColName).append(" <- format( ").append(table).append("$").append(srcCol).append(", \"%m\");");
 				addedColumnDataType.put(newColName, SemossDataType.INT.toString());
 			}
-			else if(options.get(i).equalsIgnoreCase(MONTH_NAME)){
+			else if(options.get(i).equals(MONTH_NAME)){
 				script.append(table).append("$").append(newColName).append(" <- format( ").append(table).append("$").append(srcCol).append(", \"%B\");");
 				addedColumnDataType.put(newColName, SemossDataType.STRING.toString());
 			}
-			else if(options.get(i).equalsIgnoreCase(DAY)){
+			else if(options.get(i).equals(DAY)){
 				script.append(table).append("$").append(newColName).append(" <- format( ").append(table).append("$").append(srcCol).append(", \"%d\");");
 				addedColumnDataType.put(newColName, SemossDataType.INT.toString());
 			}
-			else if(options.get(i).equalsIgnoreCase(WEEKDAY)){
+			else if(options.get(i).equals(WEEKDAY)){
 				script.append(table).append("$").append(newColName).append(" <- format( ").append(table).append("$").append(srcCol).append(", \"%A\");");
 				addedColumnDataType.put(newColName, SemossDataType.STRING.toString());
 			}
@@ -151,7 +151,7 @@ public class DateExpanderReactor extends AbstractRFrameReactor {
 		int size = grs.size();
 		// Iterate through the rule and add the value to the list
 		for(int i = 0; i < size; i++) {
-			optionList.add(grs.get(i).toString());
+			optionList.add(grs.get(i).toString().toLowerCase());
 		}
 		return optionList;
 	}
