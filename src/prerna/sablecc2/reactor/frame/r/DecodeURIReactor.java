@@ -16,9 +16,7 @@ import prerna.util.usertracking.UserTrackerFactory;
 public class DecodeURIReactor extends AbstractRFrameReactor {
 
 	/**
-	 * This reactor changes columns to all upper case 
-	 * The inputs to the reactor are: 
-	 * 1) the columns to update
+	 * This reactor decodes special characters in columns that have been changed to conform to URI standards
 	 */
 	
 	public DecodeURIReactor() {
@@ -63,7 +61,7 @@ public class DecodeURIReactor extends AbstractRFrameReactor {
 		UserTrackerFactory.getInstance().trackAnalyticsWidget(
 				this.insight, 
 				frame, 
-				"ToUpper", 
+				"DecodeURI", 
 				AnalyticsTrackerHelper.getHashInputs(this.store, this.keysToGet));
 		
 		return new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME_DATA_CHANGE);
