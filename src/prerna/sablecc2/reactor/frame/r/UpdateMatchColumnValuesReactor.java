@@ -6,6 +6,7 @@ import java.util.Map;
 import prerna.algorithm.api.SemossDataType;
 import prerna.ds.OwlTemporalEngineMeta;
 import prerna.ds.r.RDataTable;
+import prerna.ds.r.RSyntaxHelper;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -77,17 +78,8 @@ public class UpdateMatchColumnValuesReactor extends AbstractRFrameReactor {
 			String script = linkFrame + " <- data.table(\"col1\"=c(" + col1Builder + "), \"col2\"=c(" + col2Builder	+ ")); ";
 			rsb.append(script);
 		}
-		// make linkframe unique
+		// make link frame unique
 		rsb.append(linkFrame + " <- unique(" + linkFrame + ");");
-
-		// get current frame data type
-		boolean convertJoinColFromNum = false;
-		OwlTemporalEngineMeta metaData = this.getFrame().getMetaData();
-		Map<String, SemossDataType> typeMap = metaData.getHeaderToTypeMap();
-		SemossDataType dataType = typeMap.get(column);
-		if (dataType == SemossDataType.DOUBLE || dataType == SemossDataType.INT) {
-			convertJoinColFromNum = true;
-		}
 
 		// call the curate script
 		String resultFrame = Utility.getRandomString(8);
@@ -107,9 +99,15 @@ public class UpdateMatchColumnValuesReactor extends AbstractRFrameReactor {
 		// update temp column name to the original column name
 		rsb.append("colnames(" + frameName + ")[colnames(" + frameName + ")==\"" + tempColHeader + "\"] <- \"" + column + "\";");
 
+		// get current frame data type
+		OwlTemporalEngineMeta metaData = this.getFrame().getMetaData();
+		Map<String, SemossDataType> typeMap = metaData.getHeaderToTypeMap();
+		SemossDataType dataType = typeMap.get(column);
 		// return data type to original state
-		if (convertJoinColFromNum) {
-			rsb.append(frameName + "$" + column + " <- as.numeric(as.character(" + frameName + "$" + column + "));");
+		if (dataType == SemossDataType.DOUBLE ) {
+			rsb.append(RSyntaxHelper.alterColumnType(frameName, column, SemossDataType.DOUBLE));
+		} else if(dataType == SemossDataType.INT) {
+			rsb.append(RSyntaxHelper.alterColumnType(frameName, column, SemossDataType.INT));
 		}
 
 		rsb.append("rm(" + resultFrame + "," + linkFrame + "," + col1 +  "," + matchesTable + ", best_match, best_match_nonzero, best_match_zero, blend, curate, self_match );");
