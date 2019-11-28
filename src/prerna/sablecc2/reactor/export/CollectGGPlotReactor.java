@@ -74,22 +74,8 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 		// need to move this to utilities 
 		// will move it once we have figured it out
 		String loadDT = fileName + " <- fread(\"" + outputFile + "\");";
-		StringBuilder adjustTypes = new StringBuilder();
-		for(int headIndex = 0;headIndex < headers.length;headIndex++)
-		{
-			SemossDataType type = typeMap.get(headers[headIndex]);
-			String asType = null;
-			if(type == SemossDataType.INT)
-				asType = "as.integer(";
-			else if(type == SemossDataType.DOUBLE)
-				asType = "as.double(";
-			if(asType != null)
-				adjustTypes.append(fileName).append("$").append(headers[headIndex])
-						   .append(" <- ")
-						   .append(asType)
-						   .append(fileName).append("$").append(headers[headIndex])
-						   .append(");");
-		}
+		// adjust the types
+		String adjustTypes = Utility.adjustTypeR(fileName, headers, typeMap);
 		// run the job
 		rJavaTranslator.runRAndReturnOutput(loadDT+adjustTypes);
 		
@@ -160,7 +146,7 @@ public class CollectGGPlotReactor extends TaskBuilderReactor {
 		// I dont think the filter information is required
 		//cdt.setFilterInfo(task.getFilterInfo());
 		// delete the pivot later
-		return new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.TASK_DATA);
+		return new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET, PixelOperationType.FILE);
 	}
 	
 
