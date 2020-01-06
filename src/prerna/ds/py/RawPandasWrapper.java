@@ -24,7 +24,7 @@ public class RawPandasWrapper implements IRawSelectWrapper {
 	@Override
 	public String getQuery() {
 		// TODO Auto-generated method stub
-		return null;
+		return iterator.getQuery();
 	}
 
 	@Override
