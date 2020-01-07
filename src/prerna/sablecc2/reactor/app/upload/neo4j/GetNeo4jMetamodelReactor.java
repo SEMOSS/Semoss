@@ -77,6 +77,7 @@ public class GetNeo4jMetamodelReactor extends AbstractReactor {
 				// Must specify name of Neo4j Bolt Class for JDBC to find the
 				// right
 				// driver to connect to DB
+				// TODO jdbc::neo4j needs to be a constant
 				Class.forName("org.neo4j.jdbc.bolt.BoltDriver");
 				// Create Connection
 				conn = DriverManager.getConnection(connectionStringKey, username, password);
