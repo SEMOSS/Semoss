@@ -36,10 +36,12 @@ public class PySourceReactor extends AbstractReactor {
 		String assetOutput = assetFolder + "/" +  name + ".output";
 		
 		PyTranslator pyt = this.insight.getPyTranslator();
-		
+
+		System.err.println("Hello");
 		//pyt.runScript("smssutil.runwrapper(" +  path + ", " + assetOutput + ", " + assetOutput + "globals()\")");
-		pyt.runScript(name +  " = smssutil.loadScript('smss', '" + path + "')");
-		
+		//pyt.runScript(name +  " = smssutil.loadScript('smss', '" + path + "')");
+		pyt.runScript("smssutil.runwrapper('" +  path + "', '" + assetOutput + "', '" + assetOutput + "', globals())");
+
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 
