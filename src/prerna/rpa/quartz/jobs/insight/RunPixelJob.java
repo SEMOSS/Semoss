@@ -16,6 +16,7 @@ import prerna.rpa.RPAProps;
 import prerna.rpa.config.JobConfigKeys;
 import prerna.rpa.quartz.CommonDataKeys;
 
+@Deprecated
 public class RunPixelJob implements org.quartz.InterruptableJob {
 
 	private static final Logger LOGGER = LogManager.getLogger(RunPixelJob.class.getName());
