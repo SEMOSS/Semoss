@@ -69,7 +69,6 @@ public class PipelineTranslation extends LazyTranslation {
 
 	private static final Logger logger = LogManager.getLogger(PipelineTranslation.class);
 	private static Map<String, String> reactorToId = null;
-	private static final String STACKTRACE = "StackTrace: ";
 	
 	private static Map<AbstractQueryStruct.QUERY_STRUCT_TYPE, String> qsToWidget = new HashMap<>();
 	private static List<String> qsReactors = new Vector<>();
@@ -137,7 +136,7 @@ public class PipelineTranslation extends LazyTranslation {
         		this.currentFrame = null;
         	} catch(SemossPixelException ex) {
         		trackError(e.toString(), this.isMeta, ex);
-        		logger.error(STACKTRACE, ex);
+        		logger.error(Constants.STACKTRACE, ex);
         		// if we want to continue the thread of execution
         		// nothing special
         		// just add the error to the return
@@ -154,7 +153,7 @@ public class PipelineTranslation extends LazyTranslation {
         		}
         	} catch(Exception ex) {
         		trackError(e.toString(), this.isMeta, ex);
-        		logger.error(STACKTRACE, ex);
+        		logger.error(Constants.STACKTRACE, ex);
         		planner.addVariable("$RESULT", new NounMetadata(ex.getMessage(), PixelDataType.ERROR, PixelOperationType.ERROR));
         		postProcess(e.toString().trim());
         	}
@@ -296,7 +295,7 @@ public class PipelineTranslation extends LazyTranslation {
     			curReactor.updatePlan();
     			addRoutine();
     		} catch(Exception e) {
-    			logger.error(STACKTRACE, e);
+    			logger.error(Constants.STACKTRACE, e);
     			throw new IllegalArgumentException(e.getMessage());
     		}
     		// get the parent
@@ -797,7 +796,7 @@ public class PipelineTranslation extends LazyTranslation {
 		} catch (ParserException | LexerException | IOException e) {
 			// we only need to catch invalid syntax here
 			// other exceptions are caught in lazy translation
-			logger.error(STACKTRACE, e);
+			logger.error(Constants.STACKTRACE, e);
 			String eMessage = e.getMessage();
 			if(eMessage.startsWith("[")) {
 				Pattern pattern = Pattern.compile("\\[\\d+,\\d+\\]");
