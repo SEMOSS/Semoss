@@ -29,12 +29,12 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.reactor.AbstractReactor;
+import prerna.util.Constants;
 
 public class ExecQueryReactor extends AbstractReactor {
 
 	private static final Logger logger = LogManager.getLogger(ExecQueryReactor.class);
 
-	private static final String STACKTRACE = "StackTrace: ";
 	private NounMetadata qStruct = null;
 
 	public ExecQueryReactor() {
@@ -109,7 +109,7 @@ public class ExecQueryReactor extends AbstractReactor {
 			try {
 				engine.insertData(query);
 			} catch (Exception e) {
-				logger.error(STACKTRACE, e);
+				logger.error(Constants.STACKTRACE, e);
 				String errorMessage = "An error occured trying to execute the query in the database";
 				if(e.getMessage() != null && !e.getMessage().isEmpty()) {
 					errorMessage += ": " + e.getMessage();
@@ -135,7 +135,7 @@ public class ExecQueryReactor extends AbstractReactor {
 					((H2Frame) frame).getBuilder().runQuery(query);
 				}
 			} catch (Exception e) {
-				logger.error(STACKTRACE, e);
+				logger.error(Constants.STACKTRACE, e);
 				String errorMessage = "An error occured trying to update the frame";
 				if(e.getMessage() != null && !e.getMessage().isEmpty()) {
 					errorMessage += ": " + e.getMessage();
