@@ -49,7 +49,7 @@ public class SelectQueryStructAdapter  extends TypeAdapter<SelectQueryStruct> {
 			} else if(name.equals("isDistinct")) {
 				qs.setDistinct(in.nextBoolean());
 			} else if(name.equals("overrideImplicit")) {
-				qs.setDistinct(in.nextBoolean());
+				qs.setOverrideImplicit(in.nextBoolean());
 			} else if(name.equals("limit")) {
 				qs.setLimit(in.nextLong());
 			} else if(name.equals("offset")) {
