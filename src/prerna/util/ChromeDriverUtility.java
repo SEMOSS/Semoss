@@ -8,9 +8,11 @@ import java.util.concurrent.TimeUnit;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.openqa.selenium.By;
 import org.openqa.selenium.Cookie;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
+import org.openqa.selenium.WebElement;
 import org.openqa.selenium.chrome.ChromeDriver;
 import org.openqa.selenium.chrome.ChromeOptions;
 
@@ -23,24 +25,35 @@ public class ChromeDriverUtility {
 	protected static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
 	protected static final Logger logger = LogManager.getLogger(InsightUtility.class.getName());
 
-	private static String contextPath = null;
-	private static String sessionCookie = null;
+	protected static String contextPath = null;
+	protected static String sessionCookie = null;
 	
-//	private static ChromeDriver driver = null;
+	private static ChromeDriver driver = null;
+	public static boolean useNetty = false;
 
 	public static void captureImage(String feUrl, String url, String imagePath, String sessionId) {
-		ChromeDriver thisDriver = null;
-		try {
-			thisDriver = makeChromeDriver(feUrl, url, 1920, 1080);
-			captureImagePersistent(thisDriver, feUrl, url, imagePath, sessionId);
-		} finally {
-			if(thisDriver != null) {
-				thisDriver.close();
+		
+		if(useNetty)
+			NettyChromeDriverClient.captureImage(feUrl, url, imagePath, sessionId);
+		else
+		{
+			ChromeDriver thisDriver = null;
+			try {
+				thisDriver = (ChromeDriver)makeChromeDriver(feUrl, url, 1920, 1080);
+				captureImagePersistent(thisDriver, feUrl, url, imagePath, sessionId, 800);
+			} finally {
+				if(thisDriver != null) {
+					thisDriver.close();
+				}
 			}
 		}
 	}
 
-	public static ChromeDriver makeChromeDriver(String feUrl, String url, int height, int width) {
+	public static Object makeChromeDriver(String feUrl, String url, int height, int width) 
+	{
+		if(useNetty)
+			return NettyChromeDriverClient.makeChromeDriver(feUrl, url, height, width);
+		
 		String baseFolder = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER);
 		String os = System.getProperty("os.name").toUpperCase();
 		String sysProp = baseFolder + DIR_SEPARATOR + "config" + DIR_SEPARATOR + "Chromedriver" + DIR_SEPARATOR;
@@ -83,85 +96,92 @@ public class ChromeDriverUtility {
 		if (url.contains("localhost") && url.contains("https")) {
 			chromeOptions.addArguments("--allow-insecure-localhost ");
 		}
-		ChromeDriver newdriver = new ChromeDriver(chromeOptions);
-
-		return newdriver;
+		ChromeDriver newDriver = new ChromeDriver(chromeOptions);
+		return newDriver;
 	}
 
-	public static void captureImagePersistent(ChromeDriver driver, String feUrl, String url, String imagePath, String sessionId) {
+	public static void captureImagePersistent(Object driverObj, String feUrl, String url, String imagePath, String sessionId, int waitTime) {
 		// need to go to the base url first
 		// so that the cookie is applied at root level
-		driver.manage().timeouts().implicitlyWait(30, TimeUnit.SECONDS);
-
-		if (ChromeDriverUtility.contextPath != null) {
-			logger.info("##CHROME DRIVER: starting url = "+ url);
-
-			logger.info("##CHROME DRIVER: context path not null = "+ ChromeDriverUtility.contextPath);
-			logger.info("##CHROME DRIVER: starting feUrl = "+ feUrl);
-
-			String startingUrl = feUrl;
-			if (startingUrl.endsWith("/")) {
-				startingUrl = startingUrl.substring(0, startingUrl.length() - 1);
-			}
-			String baseUrl = startingUrl.substring(0, startingUrl.lastIndexOf("/") + 1)
-					+ ChromeDriverUtility.contextPath;
-
-			logger.info("##CHROME DRIVER: ending baseUrl = "+ baseUrl);
-			//logger.info("##CHROME DRIVER: don't care using feURL " + feUrl);
-
-			driver.get(baseUrl);
-		} else {
-			driver.get(url);
-			logger.info("##CHROME DRIVER: contextPath is null");
-			logger.info("##CHROME DRIVER: url to get = "+ url);
-
-		}
-
-		if (sessionId != null && ChromeDriverUtility.sessionCookie != null) {
-			// name, value, domain, path, expiration
-			//			Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, feUrl, "/", null);
-			updateCookie(driver, ChromeDriverUtility.sessionCookie, sessionId);
-			String route = ThreadStore.getRouteId();
-			if(route != null && !route.isEmpty()) {
-				String routeCookieName = DIHelper.getInstance().getProperty(Constants.MONOLITH_ROUTE);
-				if (routeCookieName != null && !routeCookieName.isEmpty()) {
-					updateCookie(driver, routeCookieName, route);
+		if(useNetty)
+			NettyChromeDriverClient.captureImagePersistent(driverObj, feUrl, url, imagePath, sessionId, waitTime);
+		else
+		{
+			ChromeDriver driver = null;
+			if(driverObj instanceof ChromeDriver)
+				driver = (ChromeDriver)driverObj;
+			driver.manage().timeouts().implicitlyWait(30, TimeUnit.SECONDS);
+	
+			if (ChromeDriverUtility.contextPath != null) {
+				logger.info("##CHROME DRIVER: starting url = "+ url);
+	
+				logger.info("##CHROME DRIVER: context path not null = "+ ChromeDriverUtility.contextPath);
+				logger.info("##CHROME DRIVER: starting feUrl = "+ feUrl);
+	
+				String startingUrl = feUrl;
+				if (startingUrl.endsWith("/")) {
+					startingUrl = startingUrl.substring(0, startingUrl.length() - 1);
 				}
-
+				String baseUrl = startingUrl.substring(0, startingUrl.lastIndexOf("/") + 1)
+						+ ChromeDriverUtility.contextPath;
+	
+				logger.info("##CHROME DRIVER: ending baseUrl = "+ baseUrl);
+				//logger.info("##CHROME DRIVER: don't care using feURL " + feUrl);
+	
+				driver.get(baseUrl);
 			} else {
-				logger.info("##CHROME DRIVER: routeID in threadstore is null or empty");
+				driver.get(url);
+				logger.info("##CHROME DRIVER: contextPath is null");
+				logger.info("##CHROME DRIVER: url to get = "+ url);
+	
 			}
-			//Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, "/");
-			//driver.manage().addCookie(name);
-		}
-
-		// url = url + "&status";
-		driver.navigate().to(url);
-
-		// looking for viz loaded
-		/*
-		 * WebElement we = null; we =
-		 * driver.findElement(By.xpath("//html/body//div[@id='viz-loaded']")); //we =
-		 * new WebDriverWait(driver,
-		 * 10).until(ExpectedConditions.elementToBeClickable(By.xpath(
-		 * "//html/body//div[@id='viz-loaded']")));
-		 * 
-		 * String html2 = driver.executeScript("return arguments[0].outerHTML;", we) +
-		 * ""; //logger.info(html2);
-		 */
-
-		// time for FE to render the page before the image is taken
-		try {
-			Thread.sleep(800);
-		} catch (InterruptedException e) {
-			e.printStackTrace();
-		}
-		// take image
-		File scrFile = (File) ((TakesScreenshot) driver).getScreenshotAs(OutputType.FILE);
-		try {
-			FileUtils.copyFile(scrFile, new File(imagePath));
-		} catch (IOException e) {
-			e.printStackTrace();
+	
+			if (sessionId != null && ChromeDriverUtility.sessionCookie != null) {
+				// name, value, domain, path, expiration
+				//			Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, feUrl, "/", null);
+				updateCookie(driver, ChromeDriverUtility.sessionCookie, sessionId);
+				String route = ThreadStore.getRouteId();
+				if(route != null && !route.isEmpty()) {
+					String routeCookieName = DIHelper.getInstance().getProperty(Constants.MONOLITH_ROUTE);
+					if (routeCookieName != null && !routeCookieName.isEmpty()) {
+						updateCookie(driver, routeCookieName, route);
+					}
+	
+				} else {
+					logger.info("##CHROME DRIVER: routeID in threadstore is null or empty");
+				}
+				//Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, "/");
+				//driver.manage().addCookie(name);
+			}
+	
+			// url = url + "&status";
+			driver.navigate().to(url);
+	
+			// looking for viz loaded
+			/*
+			 * WebElement we = null; we =
+			 * driver.findElement(By.xpath("//html/body//div[@id='viz-loaded']")); //we =
+			 * new WebDriverWait(driver,
+			 * 10).until(ExpectedConditions.elementToBeClickable(By.xpath(
+			 * "//html/body//div[@id='viz-loaded']")));
+			 * 
+			 * String html2 = driver.executeScript("return arguments[0].outerHTML;", we) +
+			 * ""; //logger.info(html2);
+			 */
+	
+			// time for FE to render the page before the image is taken
+			try {
+				Thread.sleep(waitTime);
+			} catch (InterruptedException e) {
+				e.printStackTrace();
+			}
+			// take image
+			File scrFile = (File) ((TakesScreenshot) driver).getScreenshotAs(OutputType.FILE);
+			try {
+				FileUtils.copyFile(scrFile, new File(imagePath));
+			} catch (IOException e) {
+				e.printStackTrace();
+			}
 		}
 	}
 
@@ -254,55 +274,69 @@ public class ChromeDriverUtility {
 		}
 	}
 
-	public static void captureDataPersistent(ChromeDriver driver, String feUrl, String url, String sessionId) {
+	public static String captureDataPersistent(Object driverObj, String feUrl, String url, String sessionId, int waitTime) {
 		// need to go to the base url first
 		// so that the cookie is applied at root level
 		// driver.manage().timeouts().implicitlyWait(10,TimeUnit.SECONDS) ;
-		if (ChromeDriverUtility.contextPath != null) {
-			logger.info("##CHROME DRIVER: starting url = "+ url);
-
-			logger.info("##CHROME DRIVER: context path not null = "+ ChromeDriverUtility.contextPath);
-			logger.info("##CHROME DRIVER: starting feUrl = "+ feUrl);
-
-			String startingUrl = feUrl;
-			if (startingUrl.endsWith("/")) {
-				startingUrl = startingUrl.substring(0, startingUrl.length() - 1);
-			}
-			String baseUrl = startingUrl.substring(0, startingUrl.lastIndexOf("/") + 1)
-					+ ChromeDriverUtility.contextPath;
-
-			logger.info("##CHROME DRIVER: ending baseUrl = "+ baseUrl);
-
-			driver.get(baseUrl);
-		} else {
-			driver.get(url);
-			logger.info("##CHROME DRIVER: contextPath is null");
-			logger.info("##CHROME DRIVER: url to get = "+ url);
-		}
-		driver.manage().timeouts().implicitlyWait(30, TimeUnit.SECONDS);
-
-		if (sessionId != null && ChromeDriverUtility.sessionCookie != null) {
-			// name, value, domain, path, expiration
-			//			Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, feUrl, "/", null);
-			updateCookie(driver, ChromeDriverUtility.sessionCookie, sessionId);
-			String route = ThreadStore.getRouteId();
-			if(route != null && !route.isEmpty()) {
-				String routeCookieName = DIHelper.getInstance().getProperty(Constants.MONOLITH_ROUTE);
-				if (routeCookieName != null && !routeCookieName.isEmpty()) {
-					updateCookie(driver, routeCookieName, route);
+		if(useNetty)
+			return NettyChromeDriverClient.captureDataPersistent(driverObj, feUrl, url, sessionId, waitTime);
+		else
+		{
+			ChromeDriver driver = null;
+			if(driverObj instanceof ChromeDriver)
+				driver = (ChromeDriver)driverObj;
+	
+			
+			if (ChromeDriverUtility.contextPath != null) {
+				logger.info("##CHROME DRIVER: starting url = "+ url);
+	
+				logger.info("##CHROME DRIVER: context path not null = "+ ChromeDriverUtility.contextPath);
+				logger.info("##CHROME DRIVER: starting feUrl = "+ feUrl);
+	
+				String startingUrl = feUrl;
+				if (startingUrl.endsWith("/")) {
+					startingUrl = startingUrl.substring(0, startingUrl.length() - 1);
 				}
+				String baseUrl = startingUrl.substring(0, startingUrl.lastIndexOf("/") + 1)
+						+ ChromeDriverUtility.contextPath;
+	
+				logger.info("##CHROME DRIVER: ending baseUrl = "+ baseUrl);
+	
+				driver.get(baseUrl);
+			} else {
+				driver.get(url);
+				logger.info("##CHROME DRIVER: contextPath is null");
+				logger.info("##CHROME DRIVER: url to get = "+ url);
 			}
-			//Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, "/");
-			//driver.manage().addCookie(name);
-		}
+			driver.manage().timeouts().implicitlyWait(30, TimeUnit.SECONDS);
+	
+			if (sessionId != null && ChromeDriverUtility.sessionCookie != null) {
+				// name, value, domain, path, expiration
+				//			Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, feUrl, "/", null);
+				updateCookie(driver, ChromeDriverUtility.sessionCookie, sessionId);
+				String route = ThreadStore.getRouteId();
+				if(route != null && !route.isEmpty()) {
+					String routeCookieName = DIHelper.getInstance().getProperty(Constants.MONOLITH_ROUTE);
+					if (routeCookieName != null && !routeCookieName.isEmpty()) {
+						updateCookie(driver, routeCookieName, route);
+					}
+				}
+				//Cookie name = new Cookie(ChromeDriverUtility.sessionCookie, sessionId, "/");
+				//driver.manage().addCookie(name);
+			}
+	
+			driver.navigate().to(url);
+	
+			// add a sleep
+			try {
+				Thread.sleep(waitTime);
+			} catch (InterruptedException e) {
+				e.printStackTrace();
+			}
+			
+			String html2 = getHTML(driver, "//html/body//table");
+			return html2;
 
-		driver.navigate().to(url);
-
-		// add a sleep
-		try {
-			Thread.sleep(10_000);
-		} catch (InterruptedException e) {
-			e.printStackTrace();
 		}
 	}
 
@@ -405,10 +439,51 @@ public class ChromeDriverUtility {
 	public static void setSessionCookie(String sessionCookie) {
 		ChromeDriverUtility.sessionCookie = sessionCookie;
 	}
+	
+	public static String getHTML(Object driverObj, String path)
+	{
+		if(useNetty)
+			return NettyChromeDriverClient.getHTML(driverObj, path);
+		else
+		{
+			ChromeDriver driver = (ChromeDriver)driverObj;
+			WebElement we = driver.findElement(By.xpath(path));
+			String html2 = driver.executeScript("return arguments[0].outerHTML;", we) + "";
+			return html2;
+		}
+	}
+	
+	public static void setContextAndSessionCookie(String contextPath, String sessionCookie)
+	{
+		if(useNetty)
+			NettyChromeDriverClient.setContextAndSessionCookie(contextPath, sessionCookie);
+		else
+		{
+			ChromeDriverUtility.sessionCookie = sessionCookie;
+			ChromeDriverUtility.contextPath = contextPath;
+		}
+
+	}
+	
+	public static void quit(Object driverObj)
+	{
+		if(useNetty)
+			NettyChromeDriverClient.quit(driverObj);
+		else
+		{
+			if(driverObj instanceof ChromeDriver)
+			{
+				driver = (ChromeDriver)driverObj;
+			}
+			if(driver != null)
+				driver.quit();
+		}
+	}
+
 
 	public static void main(String[] args) {
 		TestUtilityMethods.loadDIHelper();
-		ChromeDriver driver = ChromeDriverUtility.makeChromeDriver("https://www.buzzfeed.com/hbraga/best-gifts-2020",
+		ChromeDriver driver = (ChromeDriver)ChromeDriverUtility.makeChromeDriver("https://www.buzzfeed.com/hbraga/best-gifts-2020",
 				"https://www.buzzfeed.com/hbraga/best-gifts-2020", 30, 40);
 		driver.manage().timeouts().implicitlyWait(10, TimeUnit.SECONDS);
 		String eTitle = "Demo Guru99 Page";
