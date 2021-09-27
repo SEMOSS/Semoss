@@ -20,7 +20,9 @@ import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.oio.OioEventLoopGroup;
 import io.netty.channel.socket.nio.NioSocketChannel;
+import io.netty.channel.socket.oio.OioSocketChannel;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
@@ -28,6 +30,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.tcp.PayloadStruct;
 import prerna.util.DIHelper;
 import prerna.util.FstUtil;
+import prerna.util.Settings;
 
 public class Client implements Runnable{
 
@@ -92,25 +95,46 @@ public class Client implements Runnable{
 		        }
 		
 		        // Configure the client.
-		        group = new NioEventLoopGroup();
+				boolean blocking = DIHelper.getInstance().getProperty(Settings.BLOCKING) != null && DIHelper.getInstance().getProperty(Settings.BLOCKING).equalsIgnoreCase("true");
+				logger.info(">> STARTING client in MODE Blocking? " + blocking);
+				if(blocking)
+					group = new OioEventLoopGroup();
+				else
+					group = new NioEventLoopGroup();
 		        ChannelPipeline p = null;
 		        Client nc = new Client();
 		        TCPChannelInitializer nci = new TCPChannelInitializer();
 		        nci.setClient(this);
 		        try {
 		            Bootstrap b = new Bootstrap();
-		            b.group(group)
-		             .channel(NioSocketChannel.class)
-		             .option(ChannelOption.TCP_NODELAY, true)
-		             .option(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(800*1024, 1024*1024))
-		             //.option(ChannelOption.SO_BACKLOG, 100)
+		            if(blocking)
+		            {
+		            	b.group(group)
+			             .channel(OioSocketChannel.class)
+			             .option(ChannelOption.TCP_NODELAY, true)
+			             .option(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(800*1024, 1024*1024))
+			             //.option(ChannelOption.SO_BACKLOG, 100)
+	
+			             //.option(ChannelOption.TCP_NODELAY, true)
+			             //.option(ChannelOption.WRITE_BUFFER_HIGH_WATER_MARK, (1024*1024))		             
+			             //.option(ChannelOption.WRITE_BUFFER_LOW_WATER_MARK, (512*1024))
+			             
+			             .handler(nci);
+		            }
+		            else
+		            {
+			            b.group(group)
+			             .channel(NioSocketChannel.class)
+			             .option(ChannelOption.TCP_NODELAY, true)
+			             .option(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(800*1024, 1024*1024))
+			             //.option(ChannelOption.SO_BACKLOG, 100)
 
-		             //.option(ChannelOption.TCP_NODELAY, true)
-		             //.option(ChannelOption.WRITE_BUFFER_HIGH_WATER_MARK, (1024*1024))		             
-		             //.option(ChannelOption.WRITE_BUFFER_LOW_WATER_MARK, (512*1024))
-		             
-		             .handler(nci);
-		
+			             //.option(ChannelOption.TCP_NODELAY, true)
+			             //.option(ChannelOption.WRITE_BUFFER_HIGH_WATER_MARK, (1024*1024))		             
+			             //.option(ChannelOption.WRITE_BUFFER_LOW_WATER_MARK, (512*1024))
+			             
+			             .handler(nci);
+		            }
 		            nc.f = b.connect(HOST, PORT).sync();          
 		            logger.info("CLIENT Connection complete !!!!!!!");
 		            Thread.sleep(100); // sleep some before executing command

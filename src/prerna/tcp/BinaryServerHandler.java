@@ -17,6 +17,7 @@ import org.openqa.selenium.chrome.ChromeDriver;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.EventLoopGroup;
@@ -252,6 +253,26 @@ public class BinaryServerHandler extends ChannelInboundHandlerAdapter {
 					}
 					
 				}
+				else if(ps.engine == PayloadStruct.ENGINE.ECHO)
+				{
+					try
+					{
+						Method method = findChromeMethod(ps.methodName, ps.payloadClasses);
+						Object output = ps.payload[0];
+						Object [] retObject = new Object[1];
+						retObject[0] = output;
+						ps.payload = retObject;
+						ps.processed = true;
+					}catch(Exception ex)
+					{
+						LOGGER.debug(ex);
+						//ex.printStackTrace();
+						//System.err.println("Method.. " + ps.methodName);
+						ps.ex = ExceptionUtils.getStackTrace(ex);						
+						//TCPChromeDriverUtility.quit("stop");
+					}
+				}
+
 			}catch(Exception ex)
 			{
 				ex.printStackTrace();
@@ -331,7 +352,7 @@ public class BinaryServerHandler extends ChannelInboundHandlerAdapter {
 		ByteBuf buff = Unpooled.buffer(psBytes.length);
 		buff.writeBytes(psBytes);
 		
-		ctx.write(buff);
+		ctx.write(buff); //, ctx.channel().voidPromise());
 		ctx.flush();
 		
 		// try to process it
