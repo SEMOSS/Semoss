@@ -8,6 +8,7 @@ import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectProperties;
+import prerna.project.impl.ProjectPropertyEvaluator;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -35,6 +36,7 @@ public class GetEmailSessionReactor extends AbstractReactor {
 			}
 		}
 		
+		// make sure we have the value or throw a null pointer
 		IProject project = Utility.getProject(projectId);
 		ProjectProperties props = project.getProjectProperties();
 		
@@ -42,7 +44,11 @@ public class GetEmailSessionReactor extends AbstractReactor {
 		if(emailSession == null) {
 			throw new IllegalArgumentException("Email Session is not defined for this project");
 		}
-		NounMetadata noun = new NounMetadata(emailSession, PixelDataType.EMAIL_SESSION);
+
+		ProjectPropertyEvaluator eval = new ProjectPropertyEvaluator();
+		eval.setProjectId(projectId);
+		eval.setMethodName("getEmailSession");
+		NounMetadata noun = new NounMetadata(eval, PixelDataType.EMAIL_SESSION);
 		return noun;
 	}
 	
