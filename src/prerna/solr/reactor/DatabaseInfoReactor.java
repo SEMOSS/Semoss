@@ -7,6 +7,7 @@ import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityDatabaseUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.nameserver.utility.MasterDatabaseUtility;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -15,8 +16,10 @@ import prerna.sablecc2.reactor.AbstractReactor;
 
 public class DatabaseInfoReactor extends AbstractReactor {
 	
+	private static final String META_KEYS = "metakey";
+	
 	public DatabaseInfoReactor() {
-		this.keysToGet = new String[]{ReactorKeysEnum.DATABASE.getKey()};
+		this.keysToGet = new String[]{ReactorKeysEnum.DATABASE.getKey(), META_KEYS};
 	}
 
 	@Override
@@ -53,8 +56,17 @@ public class DatabaseInfoReactor extends AbstractReactor {
 		
 		// we filtered to a single database
 		Map<String, Object> databaseInfo = baseInfo.get(0);
-		databaseInfo.putAll(SecurityDatabaseUtils.getAggregateDatabaseMetadata(databaseId));
+		databaseInfo.putAll(SecurityDatabaseUtils.getAggregateDatabaseMetadata(databaseId, getMetaKeys(), true));
 		return new NounMetadata(databaseInfo, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.DATABASE_INFO);
+	}
+	
+	private List<String> getMetaKeys() {
+		GenRowStruct grs = this.store.getNoun(META_KEYS);
+		if(grs != null && !grs.isEmpty()) {
+			return grs.getAllStrValues();
+		}
+		
+		return null;
 	}
 
 }
