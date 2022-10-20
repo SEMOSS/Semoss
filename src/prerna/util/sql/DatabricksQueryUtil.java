@@ -11,12 +11,12 @@ public class DatabricksQueryUtil extends AnsiSqlQueryUtil {
 	
 	DatabricksQueryUtil() {
 		super();
-		setDbType(RdbmsTypeEnum.REDSHIFT);
+		setDbType(RdbmsTypeEnum.DATABRICKS);
 	}
 	
 	DatabricksQueryUtil(String connectionUrl, String username, String password) {
 		super(connectionUrl, username, password);
-		setDbType(RdbmsTypeEnum.REDSHIFT);
+		setDbType(RdbmsTypeEnum.DATABRICKS);
 	}
 	
 	@Override
