@@ -19,6 +19,8 @@ public class CreateQAModelReactor extends AbstractReactor {
 	final String modelType = "gaas";
 	final String modelSubType = "qa";
 		
+	// the model string to send is "siamese / haystack /  somehting else" Right now only siamese is implemented	
+
 	public CreateQAModelReactor() {
 		this.keysToGet = new String[]{ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.MODEL.getKey()};
 		this.keyRequired = new int[] {1,1};
