@@ -18,14 +18,14 @@ public class ListStoragePathReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(ListStoragePathReactor.class);
 	
 	public ListStoragePathReactor() {
-		this.keysToGet = new String[] {ReactorKeysEnum.STORAGE.getKey(), ReactorKeysEnum.FILE_PATH.getKey()};
+		this.keysToGet = new String[] {ReactorKeysEnum.STORAGE.getKey(), ReactorKeysEnum.STORAGE_PATH.getKey()};
 	}
 	
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
 		IStorage storage = getStorage();
-		String path = this.keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
+		String path = this.keyValue.get(ReactorKeysEnum.STORAGE_PATH.getKey());
 		try {
 			List<String> storageList = storage.list(path);
 			return new NounMetadata(storageList, PixelDataType.CONST_STRING);
