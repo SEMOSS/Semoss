@@ -76,7 +76,7 @@ public class MyDatabasesReactor extends AbstractReactor {
 			if(!noMeta) {
 				IRawSelectWrapper wrapper = null;
 				try {
-					wrapper = SecurityEngineUtils.getDatabaseMetadataWrapper(index.keySet(), getMetaKeys(), true);
+					wrapper = SecurityEngineUtils.getEngineMetadataWrapper(index.keySet(), getMetaKeys(), true);
 					while(wrapper.hasNext()) {
 						Object[] data = wrapper.next().getValues();
 						String databaseId = (String) data[0];
