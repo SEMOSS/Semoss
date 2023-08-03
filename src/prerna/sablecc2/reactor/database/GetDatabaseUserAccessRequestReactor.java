@@ -13,6 +13,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.reactor.AbstractReactor;
 
+@Deprecated
 public class GetDatabaseUserAccessRequestReactor extends AbstractReactor {
 	
 	public GetDatabaseUserAccessRequestReactor() {
@@ -33,7 +34,7 @@ public class GetDatabaseUserAccessRequestReactor extends AbstractReactor {
 		}
 		List<Map<String, Object>> requests = null;
 		if(AbstractSecurityUtils.securityEnabled()) {
-			requests = SecurityEngineUtils.getUserAccessRequestsByDatabase(databaseId);
+			requests = SecurityEngineUtils.getUserAccessRequestsByEngine(databaseId);
 		} else {
 			requests = new ArrayList<>();
 		}

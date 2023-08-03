@@ -26,6 +26,7 @@ import prerna.util.DIHelper;
 import prerna.util.EmailUtility;
 import prerna.util.SocialPropertiesUtil;
 
+@Deprecated
 public class RequestDatabaseReactor extends AbstractReactor {
 	
 	private static final String REQUEST_DATABASE_EMAIL_TEMPLATE = "requestDatabase.html";
@@ -69,7 +70,7 @@ public class RequestDatabaseReactor extends AbstractReactor {
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
 		// check user permission for the database
-		Integer currentUserPermission = SecurityEngineUtils.getUserDatabasePermission(userId, databaseId);
+		Integer currentUserPermission = SecurityEngineUtils.getUserEnginePermission(userId, databaseId);
 		if(currentUserPermission != null && requestPermission == currentUserPermission) {
 			throw new IllegalArgumentException("This user already has access to this database with the given permission level");
 		}
@@ -108,7 +109,7 @@ public class RequestDatabaseReactor extends AbstractReactor {
 				permission = AccessPermissionEnum.getPermissionValueById(permission);
 			}
 			if (databaseOwners != null && !databaseOwners.isEmpty()) {
-				String databaseName = SecurityEngineUtils.getDatabaseAliasForId(databaseId);
+				String databaseName = SecurityEngineUtils.getEngineAliasForId(databaseId);
 				Session emailSession = SocialPropertiesUtil.getInstance().getEmailSession();
 				final String DATABASE_NAME_REPLACEMENT = "$databaseName$";
 				final String PERMISSION_REPLACEMENT = "$permission$";
