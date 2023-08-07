@@ -29,6 +29,7 @@ import prerna.util.EngineSyncUtility;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
+@Deprecated
 public class ExportDatabaseReactor extends AbstractReactor {
 
 	private static final String CLASS_NAME = ExportDatabaseReactor.class.getName();
