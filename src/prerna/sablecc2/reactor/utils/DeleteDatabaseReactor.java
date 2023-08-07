@@ -85,7 +85,7 @@ public class DeleteDatabaseReactor extends AbstractReactor {
 	 */
 	private boolean deleteDatabase(IDatabase database) {
 		String databaseId = database.getEngineId();
-		database.deleteDB();
+		database.delete();
 
 		// remove from dihelper... this is absurd
 		String databaseIds = (String) DIHelper.getInstance().getEngineProperty(Constants.ENGINES);
