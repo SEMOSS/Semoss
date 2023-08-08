@@ -4,27 +4,21 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
-import java.util.HashMap;
-import java.util.Map;
-
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.reactor.AbstractReactor;
-import prerna.util.Constants;
 import prerna.util.Utility;
 
 public class GetProjectSMSSReactor extends AbstractReactor {
-	private static final Logger classLogger = LogManager.getLogger(GetProjectSMSSReactor.class);
-
+	
 	public GetProjectSMSSReactor() {
 		this.keysToGet = new String[]{ReactorKeysEnum.PROJECT.getKey()};
 	}
@@ -47,35 +41,19 @@ public class GetProjectSMSSReactor extends AbstractReactor {
 		IProject project = Utility.getProject(projectId);
 		String currentSmssFileLocation = project.getProjectSmssFilePath();
 		File currentSmssFile = new File(currentSmssFileLocation);
-		project.closeProject();
 		
-		String errorMsg = null;
 		if(!currentSmssFile.exists() || !currentSmssFile.isFile()) {
-			errorMsg = "Could not find current project smss file";
-			classLogger.error(Constants.ERROR_MESSAGE,  errorMsg);
-			throw new IllegalArgumentException(errorMsg);
+			throw new IllegalArgumentException("Could not find smss file for project " + projectId + ". Please reach out to an administrator for assistance");
 		}
 		
 		String currentSmssContent = null;
 		try {
 			currentSmssContent = new String(Files.readAllBytes(Paths.get(currentSmssFile.toURI())));
 		} catch (IOException e) {
-			errorMsg = "An error occurred reading the current project smss details. Detailed message = " + e.getMessage();
-			classLogger.error(Constants.ERROR_MESSAGE, errorMsg);
-			throw new IllegalArgumentException(errorMsg);
+			throw new IllegalArgumentException("An error occurred reading the current project smss details. Detailed message = " + e.getMessage());
 		}
 		
-		Map<String, String> outputMap = new HashMap<String, String>();
-		String [] smssContent = currentSmssContent.split("\\n");
-		for (String smssLine: smssContent) {
-			if (smssLine.startsWith("#") || smssLine.startsWith("PASSWORD"))
-				continue;
-			
-			// split each line into an array of items using the tab character as the delimiter, with a maximum of 2 substrings
-			String[] keyValue = smssLine.split("\\t",2);
-			outputMap.put(keyValue[0], keyValue[1]);
-		}
-		
-		return new NounMetadata(outputMap, PixelDataType.MAP);
+		String concealedSmssContent = SmssUtilities.concealSmssSensitiveInfo(currentSmssContent);
+		return new NounMetadata(concealedSmssContent, PixelDataType.CONST_STRING);
 	}
 }
