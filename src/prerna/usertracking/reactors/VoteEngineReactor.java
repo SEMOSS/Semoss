@@ -29,17 +29,17 @@ public class VoteEngineReactor extends AbstractReactor {
 		}
 		
 		String engineId = this.keyValue.get(this.keysToGet[0]);
-		if (engineId == null) {
-			throw new IllegalArgumentException("Engine Id is null");
+		if (engineId == null || (engineId=engineId.trim()).isEmpty()) {
+			throw new IllegalArgumentException("Engine Id cannot be empty or null");
 		}
 
 		Integer vote = Integer.valueOf(this.keyValue.get(this.keysToGet[1]));
 		if (vote == null) {
-			throw new IllegalArgumentException("Vote is null");
+			throw new IllegalArgumentException("Vote cannot be empty or null");
 		}
 
 		if (!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), engineId)) {
-			throw new IllegalArgumentException("Engine cannot be viewed by user.");
+			throw new IllegalArgumentException("Engine does not exist or cannot be viewed by user.");
 		}
 
 		List<Pair<String, String>> creds = User.getUserIdAndType(this.insight.getUser());
