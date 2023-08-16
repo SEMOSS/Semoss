@@ -45,7 +45,7 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 			user = this.insight.getUser();
 			if (user == null) {
 				NounMetadata noun = new NounMetadata(
-						"User must be signed into an account in order to create a database", PixelDataType.CONST_STRING,
+						"User must be signed into an account in order to create a storage engine", PixelDataType.CONST_STRING,
 						PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
 				SemossPixelException err = new SemossPixelException(noun);
 				err.setContinueThreadOfExecution(false);
