@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -13,7 +14,7 @@ import prerna.sablecc2.reactor.AbstractReactor;
 public class ProjectInfoReactor extends AbstractReactor {
 	
 	public ProjectInfoReactor() {
-		this.keysToGet = new String[]{ReactorKeysEnum.PROJECT.getKey()};
+		this.keysToGet = new String[]{ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.META_KEYS.getKey()};
 	}
 
 	@Override
@@ -39,8 +40,17 @@ public class ProjectInfoReactor extends AbstractReactor {
 		
 		// we filtered to a single project
 		Map<String, Object> projectInfo = baseInfo.get(0);
-		projectInfo.putAll(SecurityProjectUtils.getAggregateProjectMetadata(projectId));
+		projectInfo.putAll(SecurityProjectUtils.getAggregateProjectMetadata(projectId, getMetaKeys(), true));
 		return new NounMetadata(projectInfo, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.PROJECT_INFO);
+	}
+	
+	private List<String> getMetaKeys() {
+		GenRowStruct grs = this.store.getNoun(ReactorKeysEnum.META_KEYS.getKey());
+		if(grs != null && !grs.isEmpty()) {
+			return grs.getAllStrValues();
+		}
+		
+		return null;
 	}
 
 }
