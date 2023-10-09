@@ -6,6 +6,7 @@ import java.util.Map;
 
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IVectorDatabaseEngine;
+import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -50,6 +51,13 @@ public class VectorDatabaseQueryReactor extends AbstractReactor {
 		if (eng == null) {
 			throw new SemossPixelException("Unable to find engine");
 		}
+		
+		// add the insightId so Model Engine calls can be made for python
+		VectorDatabaseTypeEnum vectorDbType = eng.getVectorDatabaseType();
+		if (vectorDbType == VectorDatabaseTypeEnum.FAISS) {
+			paramMap.put("insight", this.insight);
+		}
+		
 		Object output = eng.nearestNeighbor(question, limit, paramMap);
 		return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);	
 	}
