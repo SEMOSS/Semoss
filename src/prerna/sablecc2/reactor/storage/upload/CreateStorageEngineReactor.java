@@ -129,7 +129,7 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 	 */
 	private void cleanUpCreateNewError(IStorageEngine storage, String storageId, File tempSmss, File smssFile, File specificEngineFolder) {
 		try {
-			// close the DB so we can delete it
+			// close the storage so we can delete it
 			if (storage != null) {
 				storage.close();
 			}
