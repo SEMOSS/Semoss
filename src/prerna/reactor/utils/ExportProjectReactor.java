@@ -22,7 +22,6 @@ import prerna.engine.impl.SmssUtilities;
 import prerna.om.InsightFile;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.project.DownloadProjectInsightsReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -35,7 +34,7 @@ import prerna.util.ZipUtils;
 
 public class ExportProjectReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(DownloadProjectInsightsReactor.class);
+	private static final Logger classLogger = LogManager.getLogger(ExportProjectReactor.class);
 
 	private static final String CLASS_NAME = ExportProjectReactor.class.getName();
 	private String keepGit = "keepGit";
