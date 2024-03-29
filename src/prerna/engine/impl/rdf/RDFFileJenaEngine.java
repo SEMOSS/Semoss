@@ -327,4 +327,8 @@ public class RDFFileJenaEngine extends AbstractDatabaseEngine {
 			this.jenaModel.remove(newSub, newPred, newObject);
 		}
 	}
+	
+	public Model getJenaModel() {
+		return this.jenaModel;
+	}
 }
