@@ -44,7 +44,7 @@ public class GetSMTPSessionReactor extends AbstractReactor {
 		ProjectPropertyEvaluator eval = new ProjectPropertyEvaluator();
 		eval.setProjectId(projectId);
 		eval.setMethodName("getSmtpEmailSession");
-		NounMetadata noun = new NounMetadata(eval, PixelDataType.EMAIL_SESSION);
+		NounMetadata noun = new NounMetadata(eval, PixelDataType.PROJECT_EMAIL_SESSION);
 		return noun;
 	}
 	
