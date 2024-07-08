@@ -18,8 +18,10 @@ public class DeleteFromStorageReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(DeleteFromStorageReactor.class);
 	
+	private static final String LEAVE_FOLDER_STRUCTURE = "leaveFolderStructure";
+	
 	public DeleteFromStorageReactor() {
-		this.keysToGet = new String[] {ReactorKeysEnum.STORAGE.getKey(), ReactorKeysEnum.STORAGE_PATH.getKey()};
+		this.keysToGet = new String[] {ReactorKeysEnum.STORAGE.getKey(), ReactorKeysEnum.STORAGE_PATH.getKey(), LEAVE_FOLDER_STRUCTURE};
 	}
 	
 	@Override
@@ -31,9 +33,9 @@ public class DeleteFromStorageReactor extends AbstractReactor {
 			throw new IllegalArgumentException("User does not have permission to delete from the remote storage");
 		}
 		String storagePath = this.keyValue.get(ReactorKeysEnum.STORAGE_PATH.getKey());
-		
+		boolean leaveFolderStructure = Boolean.parseBoolean(this.keyValue.get(LEAVE_FOLDER_STRUCTURE)+"");
 		try {
-			storage.deleteFromStorage(storagePath);
+			storage.deleteFromStorage(storagePath, leaveFolderStructure);
 			return new NounMetadata(true, PixelDataType.BOOLEAN);
 		} catch (Exception e) {
 			classLogger.error(Constants.STACKTRACE, e);
@@ -55,4 +57,11 @@ public class DeleteFromStorageReactor extends AbstractReactor {
 		throw new NullPointerException("No storage engine defined");
 	}
 
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if(key.equals(LEAVE_FOLDER_STRUCTURE)) {
+			return "Boolean value if the folder structure should still be maintained even when deleting the path. Default is false.";
+		}
+		return super.getDescriptionForKey(key);
+	}
 }
