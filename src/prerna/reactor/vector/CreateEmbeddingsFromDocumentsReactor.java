@@ -6,10 +6,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -21,7 +19,6 @@ import org.apache.tika.metadata.Metadata;
 
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IVectorDatabaseEngine;
-import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.vector.AbstractVectorDatabaseEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.vector.VectorDatabaseParamOptionsEnum.CreateEmbeddingsParamOptions;
@@ -62,39 +59,27 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 			paramMap = new HashMap<String, Object>();
 		}
 
-		// for FAISS, make sure the user has access to the embedder model as well
-		if (vectorDatabase.getVectorDatabaseType() == VectorDatabaseTypeEnum.FAISS 
-				|| vectorDatabase.getVectorDatabaseType() == VectorDatabaseTypeEnum.PGVECTOR  
-				|| vectorDatabase.getVectorDatabaseType() == VectorDatabaseTypeEnum.WEAVIATE 
-				|| vectorDatabase.getVectorDatabaseType() == VectorDatabaseTypeEnum.OPENSEARCH 
-				|| vectorDatabase.getVectorDatabaseType() == VectorDatabaseTypeEnum.OPENSEARCH_REST) {
-			String embeddingsEngineId = vectorDatabase.getSmssProp().getProperty(Constants.EMBEDDER_ENGINE_ID);
-			if(!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), embeddingsEngineId)) {
-				throw new IllegalArgumentException("Embeddings model " + embeddingsEngineId + " does not exist or user does not have access to this model");
-			}
-
-			Object keywordArgs = paramMap.getOrDefault(VectorDatabaseParamOptionsEnum.KEYWORD_SEARCH_PARAM.getKey(), null);
-			if (keywordArgs != null) {
-				// we also need to make sure they have access to the keyword engine id
-				String keywordEngineId = vectorDatabase.getSmssProp().getProperty(Constants.KEYWORD_ENGINE_ID);
-				if(!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), keywordEngineId)) {
-					throw new IllegalArgumentException("Keyword model " + keywordEngineId + " does not exist or user does not have access to this model");
-				}
-			}
-
-			// send the insight so it can be used with IModelEngine call
-			paramMap.put(AbstractVectorDatabaseEngine.INSIGHT, this.insight);
+		// check user has access to any embedding models as well 
+		// this actually throws an error
+		// but will wrap in if statement just in case
+		if(!vectorDatabase.userCanAccessEmbeddingModels(this.insight.getUser())) {
+			throw new IllegalArgumentException("User does not have access to all the vector database dependent models");
 		}
+		
+		// send the insight so it can be used with IModelEngine call
+		paramMap.put(AbstractVectorDatabaseEngine.INSIGHT, this.insight);
 
 		String insightFolder = this.insight.getInsightFolder();
 		// this is coming from an insight so i assume its just the file names
+		List<String> validFiles = new ArrayList<>();
+		List<String> invalidFiles = new ArrayList<>();
 		try {
-			List<String> filePaths = getFiles(insightFolder);
-			if (filePaths.isEmpty()) {
+			getFiles(insightFolder, validFiles, invalidFiles);
+			if (validFiles.isEmpty()) {
 				throw new IllegalArgumentException("Please provide valid input files using \"filePaths\". File types supported are pdf, word, ppt, or txt files");
 			}
 
-			for (String filePath: filePaths) {
+			for (String filePath: validFiles) {
 				File file = new File(Utility.normalizePath(filePath));
 				// Check if the file exists
 				if (!file.exists()) {
@@ -102,48 +87,30 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 				}
 			}
 
-			vectorDatabase.addDocument(filePaths, paramMap);
-			File zipFileExtractionDir = new File(insightFolder + "/" + PATH_TO_UNZIP_FILES);
-			if (zipFileExtractionDir.exists()) {
-				FileUtils.forceDelete(zipFileExtractionDir);
-			}
+			vectorDatabase.addDocument(validFiles, paramMap);
 		} catch (Exception e) {
 			classLogger.error(Constants.STACKTRACE, e);
 			throw new IllegalArgumentException("The following exception occured: " + e.getMessage());
-		}
-
-		return new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.OPERATION);	
-	}
-
-	/**
-	 * Get inputs
-	 * @return list of engines to delete
-	 * @throws IOException 
-	 */
-	private List<String> getFiles(String insightFolder) throws IOException {
-		Set<String> filePaths = new HashSet<>();
-
-		// see if added as key
-		GenRowStruct grs = this.store.getNoun(this.keysToGet[1]);
-		if (grs != null && !grs.isEmpty()) {
-			int size = grs.size();
-			for (int i = 0; i < size; i++) {
-				String filePath = insightFolder + "/" + grs.get(i).toString();
-				if (isZipFile(filePath)) {
-					String zipFileLocation = filePath.replace('\\', '/');
-					File zipFileExtractFolder = new File(insightFolder, PATH_TO_UNZIP_FILES);
-					List<String> validFilesInZip = unzipAndFilter(zipFileLocation, zipFileExtractFolder.getAbsolutePath());
-					filePaths.addAll(validFilesInZip);
-					new File(zipFileLocation).delete();
-				} else {
-					//String filePath = destDirectory + File.separator + entry.getName();
-					if(isSupportedFileType(filePath)) {
-						filePaths.add(filePath);
-					}
+		} finally {
+			File zipFileExtractionDir = new File(insightFolder + "/" + PATH_TO_UNZIP_FILES);
+			if (zipFileExtractionDir.exists()) {
+				try {
+					FileUtils.forceDelete(zipFileExtractionDir);
+				} catch (IOException e) {
+					classLogger.error(Constants.STACKTRACE, e);
 				}
 			}
 		}
-		return new ArrayList<>(filePaths);
+
+		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN, PixelOperationType.OPERATION);
+		if(!invalidFiles.isEmpty()) {
+			List<String> invalidFileNamesRelative = new ArrayList<>(invalidFiles.size());
+			for(String invalidF : invalidFiles) {
+				invalidFileNamesRelative.add(invalidF.replace(insightFolder, ""));
+			}
+			noun.addAdditionalReturn(NounMetadata.getWarningNounMessage("Unable to upload " + String.join(", ", invalidFileNamesRelative)));
+		}
+		return noun;
 	}
 
 	/**
@@ -166,18 +133,46 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 		return null;
 	}
 
+	/**
+	 * @param insightFolder
+	 * @param validFiles
+	 * @param invalidFiles
+	 * @return
+	 * @throws IOException
+	 */
+	private void getFiles(String insightFolder, List<String> validFiles, List<String> invalidFiles) throws IOException {
+		GenRowStruct grs = this.store.getNoun(this.keysToGet[1]);
+		if (grs != null && !grs.isEmpty()) {
+			int size = grs.size();
+			for (int i = 0; i < size; i++) {
+				String filePath = insightFolder + "/" + grs.get(i).toString();
+				if (isZipFile(filePath)) {
+					String zipFileLocation = filePath.replace('\\', '/');
+					File zipFileExtractFolder = new File(insightFolder, PATH_TO_UNZIP_FILES);
+					unzipAndFilter(zipFileLocation, zipFileExtractFolder.getAbsolutePath(), validFiles, invalidFiles);
+				} else {
+					//String filePath = destDirectory + File.separator + entry.getName();
+					if(isSupportedFileType(filePath)) {
+						validFiles.add(filePath);
+					} else {
+						invalidFiles.add(filePath);
+					}
+				}
+			}
+		}
+	}
 
 	/**
 	 * Recursively go through all the zips, directories and files in a zip file and save the paths of 
 	 * valid file types
 	 * 
-	 * @param {@code String} zipFilePath 	
-	 * 
-	 * @return {@code List<String>}		sdfs
-	 * @throws IOException 
+	 * @param zipFilePath
+	 * @param destDirectory
+	 * @param validFiles
+	 * @param invalidFiles
+	 * @throws IOException
 	 */
-	private List<String> unzipAndFilter(String zipFilePath, String destDirectory) throws IOException {
-		List<String> validFilePaths = new ArrayList<>();
+	private void unzipAndFilter(String zipFilePath, String destDirectory, List<String> validFiles, List<String> invalidFiles) throws IOException {
 		File destDir = new File(Utility.normalizePath(destDirectory));
 		if (!destDir.exists()) {
 			destDir.mkdir();
@@ -188,9 +183,13 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 
 			while (entry != null) {
 				String filePath = destDirectory + "/" + entry.getName();
-				if (!entry.isDirectory() && isSupportedFileType(filePath)) {
-					extractFile(zipIn, filePath);
-					validFilePaths.add(filePath);
+				if (!entry.isDirectory()) {
+					if(isSupportedFileType(filePath)) {
+						extractFile(zipIn, filePath);
+						validFiles.add(filePath);
+					} else {
+						invalidFiles.add(filePath);
+					}
 				} else if (entry.isDirectory()) {
 					File dir = new File(Utility.normalizePath(filePath));
 					dir.mkdirs();
@@ -214,18 +213,21 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 									? fileNameWithExtension.substring(0, fileNameWithExtension.lastIndexOf('.')) 
 											: fileNameWithExtension;
 
-									List<String> nestedValidPaths = unzipAndFilter(filePath, parentPath + "/" + baseName);
-									validFilePaths.addAll(nestedValidPaths);
+									unzipAndFilter(filePath, parentPath + "/" + baseName, validFiles, invalidFiles);
 				}
 
 				zipIn.closeEntry();
 				entry = zipIn.getNextEntry();
 			}
 		}
-
-		return validFilePaths;
 	}
 
+	/**
+	 * 
+	 * @param zipIn
+	 * @param filePath
+	 * @throws IOException
+	 */
 	private void extractFile(ZipInputStream zipIn, String filePath) throws IOException {
 		try (FileOutputStream fos = new FileOutputStream(Utility.normalizePath(filePath))) {
 			byte[] buffer = new byte[1024];
@@ -236,6 +238,11 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * 
+	 * @param filePath
+	 * @return
+	 */
 	private boolean isSupportedFileType(String filePath) {
 		// Find the last index of '.'
 		int dotIndex = filePath.lastIndexOf('.');
@@ -270,6 +277,11 @@ public class CreateEmbeddingsFromDocumentsReactor extends AbstractReactor {
 		}
 	}
 
+	/**
+	 * 
+	 * @param filePath
+	 * @return
+	 */
 	private boolean isZipFile(String filePath) {        
 		// Find the last index of '.'
 		int dotIndex = filePath.lastIndexOf('.');
