@@ -45,7 +45,7 @@ public class AddLibraryReactor extends AbstractReactor {
 		UserVenv userVenv = this.insight.getUser().getUserVenv();
 		
 		try {
-		    libInstallResult = userVenv.installLibrary(this.insight, library);
+		    libInstallResult = userVenv.installLibrary(library);
 		} catch (InterruptedException ie) {
 		    libInstallResult = "There was a problem installing " + library;
 		    classLogger.error(Constants.STACKTRACE, ie);
