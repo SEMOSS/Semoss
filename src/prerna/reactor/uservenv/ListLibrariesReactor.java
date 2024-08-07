@@ -1,6 +1,5 @@
 package prerna.reactor.uservenv;
 
-import java.io.IOException;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
@@ -35,17 +34,12 @@ public class ListLibrariesReactor extends AbstractReactor {
 		UserVenv userVenv = this.insight.getUser().getUserVenv();
 		
 		try {
-			pipListResult = userVenv.pipList();
-		} catch(InterruptedException ie) {
-			String errorMsg = "There was a problem retrieving the list.";
-			classLogger.error(Constants.STACKTRACE, ie);
-			return new NounMetadata(errorMsg, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
-		} catch (IOException ioe) {
-			String errorMsg = "There was a problem retrieving the list.";
-			classLogger.error(Constants.STACKTRACE, ioe);
-			return new NounMetadata(errorMsg, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
+			pipListResult = userVenv.getLibraryList();
+			return new NounMetadata(pipListResult, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
+		} catch(Exception e) {
+			String errorMsg = "Error getting library list: " + e.getMessage();
+            classLogger.error(Constants.STACKTRACE, e);
+            return new NounMetadata(errorMsg, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
 		}
-		
-		return new NounMetadata(pipListResult, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
 	}
 }
