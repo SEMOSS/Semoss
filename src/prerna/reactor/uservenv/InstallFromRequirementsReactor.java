@@ -19,7 +19,7 @@ import prerna.om.UserVenv;
 
 public class InstallFromRequirementsReactor extends AbstractReactor {
 	
-	private static final Logger classLogger = LogManager.getLogger(ListLibrariesReactor.class);
+	private static final Logger classLogger = LogManager.getLogger(InstallFromRequirementsReactor.class);
 	
     public InstallFromRequirementsReactor() {
         this.keysToGet = new String[] {ReactorKeysEnum.SPACE.getKey(), ReactorKeysEnum.FILE_PATH.getKey()};
@@ -54,9 +54,6 @@ public class InstallFromRequirementsReactor extends AbstractReactor {
 			installResults = ioe.getLocalizedMessage();
 		    classLogger.error(Constants.STACKTRACE, ioe);
 		}
-        
-        
         return new NounMetadata(installResults, PixelDataType.CONST_STRING);
     }
-
 }
