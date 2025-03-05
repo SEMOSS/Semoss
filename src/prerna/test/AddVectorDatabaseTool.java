@@ -105,18 +105,27 @@ public class AddVectorDatabaseTool extends AbstractReactor {
         // Function => Parameters => Properties => MAP => Properties => Parameter
         Map<String, Object> param1 = createParameter("<PARAM 1 TYPE>", "<PARAM 1 DESCRIPTION>");
         Map<String, Object> param2 = createParameter("<PARAM 2 TYPE>", "<PARAM 2 DESCRIPTION>");
-
+        
         Map<String, Object> parametersProperties = new HashMap<>(); // DYNAMIC
         parametersProperties.put("<PARAM 1 NAME>", param1);
         parametersProperties.put("<PARAM 2 NAME>", param2);
-        // Add more parameters from the askToolResponse
-
-        // Level 4: Parameters=>Properties=>MAP
+        
+        // Level 5: Parameters=>Properties=>function_id
+        Map<String, Object> functionIdMap = new HashMap<>();
+        functionIdMap.put("type", "string");
+        functionIdMap.put("description", "The unique identifier for the function_engine provided in the description.");
+       
+        // Level 5: Parameters=>Properties=>MAP
+        Map<String, Object> propertiesMap = new HashMap<>();
+        propertiesMap.put("type", "object"); // value is DYNAMIC
+        propertiesMap.put("properties", parametersProperties); 
+        propertiesMap.put("required", new String[]{"<PARAM 1 NAME>", "<PARAM 2 NAME>"}); // Add more required parameters as needed
+        propertiesMap.put("description", "<PARAM OBJECT DESCRIPTION>");
+        
+        //Level 4: Parameters=>Properties
         Map<String, Object> parameters = new HashMap<>();
-        parameters.put("type", "object"); // value is DYNAMIC
-        parameters.put("properties", parametersProperties); 
-        parameters.put("required", new String[]{"<PARAM 1 NAME>", "<PARAM 2 NAME>"}); // Add more required parameters as needed
-        parameters.put("description", "<PARAM OBJECT DESCRIPTION>");
+        parameters.put("function_id", functionIdMap);
+        parameters.put("map", propertiesMap);
 
         // Level 3: Parameters=>Type, Parameters=>Properties, Parameters=>Required
         Map<String, Object> functionParameters = new HashMap<>();
