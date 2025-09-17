@@ -59,15 +59,19 @@ public class ReplayFromFileReactor extends AbstractReactor {
 		browser = pw.chromium().launch(
 	            new BrowserType.LaunchOptions().setHeadless(true));
         BrowserContext ctx = browser.newContext(new Browser.NewContextOptions()
-                .setViewportSize(steps.steps().get(0).viewport().width(),
-                        steps.steps().get(0).viewport().height())
-                .setDeviceScaleFactor(steps.steps().get(0).viewport().deviceScaleFactor())
+                .setViewportSize(steps.steps().get(0).get(0).viewport().width(),
+                        steps.steps().get(0).get(0).viewport().height())
+                .setDeviceScaleFactor(steps.steps().get(0).get(0).viewport().deviceScaleFactor())
         );
         Page page = ctx.newPage();
 		String sessionId = this.keyValue.get(this.keysToGet[0]);
         Session s = SessionReactor.get(sessionId);
 
-        for (Step st : steps.steps()) StepReactor.applyStep(s, st);
+        for (int i = 0; i<steps.steps().size();i++) {
+        	for (Step st : steps.steps().get(i)) {
+            	StepReactor.applyStep(s, st);
+        	}
+        } 
         s.history = steps;
         return ScreenshotReactor.screenshot(sessionId);
     }
