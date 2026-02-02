@@ -37,6 +37,7 @@ import prerna.om.Variable.LANGUAGE;
 import prerna.reactor.frame.py.AbstractPyFrameReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.DIHelper;
@@ -46,6 +47,10 @@ public class PyReactor extends AbstractPyFrameReactor implements ICodeExecution 
 
 	// the code that was executed
 	private String code = null;
+
+	public PyReactor() {
+		this.keysToGet = new String[] { ReactorKeysEnum.CODE.getKey() };
+	}
 
 	@Override
 	public NounMetadata execute() {
@@ -68,7 +73,8 @@ public class PyReactor extends AbstractPyFrameReactor implements ICodeExecution 
 			}
 		}
 
-		this.code = Utility.decodeURIComponent(this.curRow.get(0).toString());
+		organizeKeys();
+		this.code = Utility.decodeURIComponent(this.keyValue.get(ReactorKeysEnum.CODE.getKey()));
 		this.code = fillVars(this.code);
 		if (this.code.startsWith("sns.")) {
 			return new NounMetadata("Please use PyPlot to plot your chart", PixelDataType.CONST_STRING);
@@ -115,4 +121,16 @@ public class PyReactor extends AbstractPyFrameReactor implements ICodeExecution 
 		return true;
 	}
 
+	@Override
+	public String getReactorDescription() {
+		return "Run Python code in the user's dedicated python process";
+	}
+
+	@Override
+	protected String getDescriptionForKey(String key) {
+		if (key.equals(ReactorKeysEnum.CODE.getKey())) {
+			return "The python code to execute. The python code should be passed wtihin <encode> </encode> blocks for proper encoding";
+		}
+		return super.getDescriptionForKey(key);
+	}
 }
