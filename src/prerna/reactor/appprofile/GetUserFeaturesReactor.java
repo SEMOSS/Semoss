@@ -29,16 +29,26 @@ package prerna.reactor.appprofile;
 
 import java.util.Map;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.auth.utils.AppProfileUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * @deprecated Use {@link GetAppUserFeaturesReactor} (Pixel: GetAppUserFeatures).
+ */
+@Deprecated
 public class GetUserFeaturesReactor extends AbstractReactor {
 
+	private static final Logger classLogger = LogManager.getLogger(GetUserFeaturesReactor.class);
+
 	public GetUserFeaturesReactor() {
-		this.keysToGet = new String[] { "app" };
+		this.keysToGet = new String[] { ReactorKeysEnum.APP.getKey() };
 		this.keyRequired = new int[] { 1 };
 	}
 
@@ -46,14 +56,14 @@ public class GetUserFeaturesReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = this.insight.getUser();
-		String appId = this.keyValue.get("app");
+		String appId = this.keyValue.get(ReactorKeysEnum.APP.getKey());
 
 		if (!AppProfileUtils.canEvaluateFeatures(user, appId)) {
 			throw new IllegalArgumentException("User does not have access to this app.");
 		}
 		// Returns only enabled features — callers cannot infer what features exist but are hidden
 		Map<String, Object> features = AppProfileUtils.getUserFeatures(appId, user);
-		return new NounMetadata(features, PixelDataType.MAP);
+		return new NounMetadata(features, PixelDataType.CUSTOM_DATA_STRUCTURE, PixelOperationType.OPERATION);
 	}
 
 	@Override
