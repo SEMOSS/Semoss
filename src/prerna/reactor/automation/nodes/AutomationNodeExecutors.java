@@ -45,6 +45,7 @@ public final class AutomationNodeExecutors {
 			AutomationConstants.NODE_MODEL_ENGINE, new ModelEngineNodeExecutor(),
 			AutomationConstants.NODE_VECTOR_ENGINE, new VectorEngineNodeExecutor(),
 			AutomationConstants.NODE_STORAGE_ENGINE, new StorageEngineNodeExecutor(),
-			AutomationConstants.NODE_FUNCTION_ENGINE, new FunctionEngineNodeExecutor()
+			AutomationConstants.NODE_FUNCTION_ENGINE, new FunctionEngineNodeExecutor(),
+			AutomationConstants.NODE_APP, new PixelNodeExecutor()
 	);
 }
