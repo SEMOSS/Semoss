@@ -40,6 +40,7 @@ public class RemoteBrowserSessionCreateResponse {
 	private String webSocketUrl;
 	private Viewport viewport;
 	private String currentUrl;
+	private RemoteBrowserContextLimits contextLimits;
 
 	public RemoteBrowserSessionCreateResponse(String sessionId, String webSocketUrl, int vpWidth, int vpHeight) {
 		this(sessionId, webSocketUrl, vpWidth, vpHeight, null);
@@ -47,10 +48,16 @@ public class RemoteBrowserSessionCreateResponse {
 
 	public RemoteBrowserSessionCreateResponse(String sessionId, String webSocketUrl, int vpWidth, int vpHeight,
 			String currentUrl) {
+		this(sessionId, webSocketUrl, vpWidth, vpHeight, currentUrl, null);
+	}
+
+	public RemoteBrowserSessionCreateResponse(String sessionId, String webSocketUrl, int vpWidth, int vpHeight,
+			String currentUrl, RemoteBrowserContextLimits contextLimits) {
 		this.sessionId = sessionId;
 		this.webSocketUrl = webSocketUrl;
 		this.viewport = new Viewport(vpWidth, vpHeight, DEVICE_SCALE_FACTOR);
 		this.currentUrl = currentUrl;
+		this.contextLimits = contextLimits;
 	}
 
 	public String getSessionId() {
@@ -67,5 +74,9 @@ public class RemoteBrowserSessionCreateResponse {
 
 	public String getCurrentUrl() {
 		return currentUrl;
+	}
+
+	public RemoteBrowserContextLimits getContextLimits() {
+		return contextLimits;
 	}
 }
