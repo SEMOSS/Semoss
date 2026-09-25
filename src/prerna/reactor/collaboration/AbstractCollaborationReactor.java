@@ -51,6 +51,12 @@ public abstract class AbstractCollaborationReactor extends AbstractReactor {
 		return user;
 	}
 
+	// true or false param, or null when absent
+	protected Boolean getBoolean(String key) {
+		String value = getString(key);
+		return value == null ? null : Boolean.parseBoolean(value.trim());
+	}
+
 	protected NounMetadata mapResult(Object value) {
 		return new NounMetadata(value, PixelDataType.MAP, PixelOperationType.OPERATION);
 	}
