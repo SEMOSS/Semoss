@@ -65,7 +65,7 @@ public class BrainClassifyThreadsReactor extends AbstractCollaborationReactor {
 		if (THREAD_IDS.equals(key)) {
 			return "Threads to classify; omit for every unmuted thread with no work item yet";
 		} else if (ENGINE.equals(key)) {
-			return "Model engine id (a Jev/TypeSafe model or any chat model); omit to use Brain settings";
+			return "Model engine id (a Jev/TypeSafe model or any chat model); omit to use the platform classifier (COLLAB_CLASSIFIER_ENGINE_ID)";
 		} else if (DRY_RUN.equals(key)) {
 			return "true to return scores for every unmuted thread without writing anything";
 		}
