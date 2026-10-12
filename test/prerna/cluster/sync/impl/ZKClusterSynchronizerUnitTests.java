@@ -30,6 +30,7 @@ package prerna.cluster.sync.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -41,9 +42,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InvalidClassException;
+import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.lang.reflect.Field;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.zookeeper.data.Stat;
@@ -225,6 +232,67 @@ class ZKClusterSynchronizerUnitTests {
 			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(captured[0]));
 			ClusterSyncEvent syncEvent = (ClusterSyncEvent) ois.readObject();
 			assertTrue(syncEvent.getParams().isEmpty());
+		}
+	}
+
+	/**
+	 * Covers the {@code ObjectInputFilter} installed on the read side
+	 * ({@code createCacheListener}'s {@code childEvent}), since ZK znodes under the
+	 * sync paths carry the default (open) ACL and so are not guaranteed to only ever
+	 * contain bytes this synchronizer itself wrote.
+	 */
+	@Nested
+	class ClusterSyncEventFilterTests {
+
+		private ObjectInputFilter filter() throws Exception {
+			Field f = ZKClusterSynchronizer.class.getDeclaredField("CLUSTER_SYNC_EVENT_FILTER");
+			f.setAccessible(true);
+			return (ObjectInputFilter) f.get(null);
+		}
+
+		private byte[] serialize(Object o) throws Exception {
+			ByteArrayOutputStream baos = new ByteArrayOutputStream();
+			try (ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+				oos.writeObject(o);
+			}
+			return baos.toByteArray();
+		}
+
+		@Test
+		void testFilterAllowsLegitimateClusterSyncEvent() throws Exception {
+			ClusterSyncEvent event = new ClusterSyncEvent("node1", "/sync/engine/eng1", "pullOwl", "param1", "param2");
+			byte[] bytes = serialize(event);
+
+			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bytes));
+			ois.setObjectInputFilter(filter());
+			ClusterSyncEvent roundTripped = (ClusterSyncEvent) ois.readObject();
+
+			assertEquals("node1", roundTripped.getNodeId());
+			assertEquals("/sync/engine/eng1", roundTripped.getPath());
+			assertEquals("pullOwl", roundTripped.getMethodName());
+			assertEquals(List.of("param1", "param2"), roundTripped.getParams());
+		}
+
+		@Test
+		void testFilterAllowsEventWithNoParams() throws Exception {
+			ClusterSyncEvent event = new ClusterSyncEvent("node1", "/sync/engine/eng1", "pullOwl");
+			byte[] bytes = serialize(event);
+
+			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bytes));
+			ois.setObjectInputFilter(filter());
+			ClusterSyncEvent roundTripped = (ClusterSyncEvent) ois.readObject();
+
+			assertTrue(roundTripped.getParams().isEmpty());
+		}
+
+		@Test
+		void testFilterRejectsDisallowedClass() throws Exception {
+			byte[] bytes = serialize(new HashMap<>(Map.of("a", "b")));
+
+			ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bytes));
+			ois.setObjectInputFilter(filter());
+
+			assertThrows(InvalidClassException.class, ois::readObject);
 		}
 	}
 }
