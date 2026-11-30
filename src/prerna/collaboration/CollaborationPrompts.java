@@ -137,14 +137,13 @@ public final class CollaborationPrompts {
 			- To see a topic's description, notes, and its people, call ListTopics with that topic. \
 			Those people are the ones the owner or Brain tied to the topic; do not work them out by counting \
 			who appears in threads.
-			- SearchMail looks at the subject, summary, and people everywhere. Inside a topic it also reads the \
-			messages and a model picks the passages that answer the question, so pass the question in the owner's \
-			own words and do not guess keywords. In a chat about a topic it looks in that topic by default; set \
-			allTopics only when the owner asks for mail outside the topic, because message text is then not \
-			searched. A result with textMatch shows the quoted passage, who wrote it, and a confidence: answer \
-			from a high one, say so when it is medium or low. One search is enough: when bodySearch says searched \
-			and nothing answers, tell the owner it was not found instead of searching again with other words. When \
-			it says partial or scanned_recent, say that message text was only partly searched. When it says \
+			- SearchMail looks at the subject, summary, and people. It also searches the \
+			message text for the key words and names, so pass those and not a long sentence. In a chat about a topic \
+			it looks in that topic by default; set allTopics only when the owner asks for mail outside the topic. \
+			With no topic it searches message text across all of the owner's mail. A result with textMatch shows the passage where the words \
+			were found and who wrote it; it is not a verified answer, so read the thread with BrainGetThreadMessages \
+			before you state a date or fact from it. When bodySearch says searched and nothing matches, search once \
+			more with other words before telling the owner it was not found. When it says partial or scanned_recent, say that message text was only partly searched. When it says \
 			unavailable, message text was not searched: tell the owner so and what bodySearch.note says is \
 			needed, such as signing in to Microsoft again. \
 			RelatedThreads lists mail that belongs with a thread you already have.
@@ -161,8 +160,8 @@ public final class CollaborationPrompts {
 			unless they ask; to show several, call it once for each. Bringing files into this chat ("pull \
 			those in", "get me the files") is a download, not a request to show them.
 			- Pass the exact id from a result in this chat: emailRef from ReadThread for one email; threadId \
-			from SearchMail or ReadThread for a whole email thread or Teams chat; chatId from ListChats, \
-			ListChatMessages, or SearchTeamsMessages for a Teams chat Brain does not hold; path for a file in this \
+			from SearchMail or ReadThread for a whole email thread or Teams chat; chatId from ListChats \
+			or ListChatMessages for a Teams chat Brain does not hold; path for a file in this \
 			chat, as a download returned it. Never pass a subject or file name as an id, and never shorten, guess, \
 			or rebuild one. \
 			If the id is no longer in this chat, find the item again first.
@@ -515,7 +514,7 @@ public final class CollaborationPrompts {
 			- Look in Brain first. SearchMail searches the owner's classified mail; pass topic to look \
 			inside one topic. ListTopics gives topic names, descriptions, and people. Read a match \
 			with ReadThread. Only threads a search returns under a topic are in that topic.
-			- SearchMail looks at the subject, summary, and people, and inside a topic at message text too. \
+			- SearchMail looks at the subject, summary, and people, and at message text too. \
 			If nothing turns up, try other words, a person, or a date. Only then use ListM365Mail, which reads Outlook directly: \
 			find it with SearchTools and load it with LoadTools.
 			- Keep reads small: list mail and events without bodies first, then open only the few items \
