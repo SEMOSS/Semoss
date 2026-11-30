@@ -403,6 +403,8 @@ public final class BrainThreadUtils {
 		List<Object> params = new ArrayList<>(List.of(ownerId, ownerType));
 		params.addAll(threadIds);
 		String in = " IN (" + CollaborationDbUtils.placeholders(threadIds.size()) + ") ";
+		// a suggested link at or above this was sure enough to file, so only the people rule held it back
+		int fileAt = !reasons ? 0 : ((Number) BrainProfileUtils.getSettings(ownerId, ownerType).get("fileAt")).intValue();
 		for (Pair<String, Map<String, Object>> row : CollaborationDbUtils.query(
 				"SELECT THREAD_ID, TOPIC_ID, SOURCE, CONFIDENCE, IS_PRIMARY" + (reasons ? ", SIGNALS_JSON" : "")
 						+ " FROM BRAIN_THREAD_TOPIC "
@@ -414,6 +416,13 @@ public final class BrainThreadUtils {
 							: BrainFilingReasons.read(
 									CollaborationDbUtils.parseMap(CollaborationDbUtils.getString(rs, "SIGNALS_JSON")),
 									(String) link.get("topicId"));
+					if (reasons && "suggested".equals(link.get("source"))
+							&& ((Number) link.get("confidence")).intValue() >= fileAt) {
+						if (reason == null) {
+							reason = new LinkedHashMap<>();
+						}
+						reason.put("held", "people");
+					}
 					if (reason != null) {
 						link.put("reason", reason);
 					}
@@ -424,14 +433,16 @@ public final class BrainThreadUtils {
 		if (!reasons || byThread.isEmpty()) {
 			return byThread;
 		}
-		List<Object> peopleParams = new ArrayList<>(List.of(ownerId, ownerType, BrainTopicUtils.MEMBER, "self"));
+		// the people the filing rule counts: members and suggested ones
+		List<Object> peopleParams = new ArrayList<>(
+				List.of(ownerId, ownerType, BrainTopicUtils.MEMBER, BrainTopicUtils.SUGGESTED, "self"));
 		peopleParams.addAll(threadIds);
 		for (Triplet<String, String, String> row : CollaborationDbUtils.query(
 				"SELECT part.THREAD_ID, tp.TOPIC_ID, p.DISPLAY_NAME FROM BRAIN_THREAD_PARTICIPANT part "
 						+ "JOIN BRAIN_TOPIC_PERSON tp ON tp.OWNER_ID = part.OWNER_ID AND tp.OWNER_TYPE = part.OWNER_TYPE "
 						+ "AND tp.PERSON_ID = part.PERSON_ID JOIN BRAIN_PERSON p ON p.OWNER_ID = part.OWNER_ID "
 						+ "AND p.OWNER_TYPE = part.OWNER_TYPE AND p.PERSON_ID = part.PERSON_ID "
-						+ "WHERE part.OWNER_ID = ? AND part.OWNER_TYPE = ? AND tp.STATE = ? "
+						+ "WHERE part.OWNER_ID = ? AND part.OWNER_TYPE = ? AND tp.STATE IN (?, ?) "
 						+ "AND (p.RELATIONSHIP IS NULL OR p.RELATIONSHIP <> ?) AND part.THREAD_ID" + in
 						+ "ORDER BY p.DISPLAY_NAME",
 				rs -> Triplet.with(rs.getString("THREAD_ID"), rs.getString("TOPIC_ID"),
