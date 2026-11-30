@@ -283,7 +283,9 @@ public final class BrainThreadFinder {
 		Privacy privacy = Privacy.load(ownerId, ownerType, ids(rows));
 
 		List<String> tokens = tokens(query);
-		String personNeedle = noPerson ? null : person.trim().toLowerCase(Locale.ROOT);
+		// every word must be in the people text, so "First Last" finds "Last, First"
+		List<String> personWords = noPerson ? List.of()
+				: List.of(person.trim().toLowerCase(Locale.ROOT).split("[\\s,]+"));
 		List<Map<String, Object>> hits = new ArrayList<>();
 		// the threads that passed every filter but the words: the ones whose message text is searched
 		List<ThreadRow> eligible = new ArrayList<>();
@@ -296,7 +298,7 @@ public final class BrainThreadFinder {
 				continue;
 			}
 			String people = privacy.peopleText(row.id(), selfId);
-			if (personNeedle != null && !people.contains(personNeedle)) {
+			if (!personWords.stream().allMatch(people::contains)) {
 				continue;
 			}
 			eligible.add(row);
