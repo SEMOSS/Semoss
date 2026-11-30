@@ -1066,6 +1066,16 @@ public class Constants {
 	// MCP
 	public static final String MCP_ENABLED = "MCP_ENABLED";
 
+	// Remote MCP client/transport tuning
+	/** How long (seconds) the client waits for a tool-call or list response. Default: 60. */
+	public static final String MCP_CLIENT_REQUEST_TIMEOUT_SECONDS = "MCP_CLIENT_REQUEST_TIMEOUT_SECONDS";
+	/** How long (seconds) the client waits for the MCP initialize handshake. Default: 20. */
+	public static final String MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS = "MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS";
+	/** How long (seconds) the transport waits to establish a TCP/TLS connection. Default: 10. */
+	public static final String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
+	/** Maximum inbound message size in MiB. Default: 16. */
+	public static final String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
+
 	// web search platform MCP; it needs a SearXNG service, so each instance turns
 	// it on in RDF_Map
 	public static final String WEB_SEARCH_ENABLED = "WEB_SEARCH_ENABLED";
@@ -1096,6 +1106,8 @@ public class Constants {
 	public static final String COLLAB_WORK_EXTRACT_PARALLEL = "COLLAB_WORK_EXTRACT_PARALLEL";
 	// reasoning effort sent with Work's model calls (low, medium, high); unset sends none
 	public static final String COLLAB_WORK_REASONING_EFFORT = "COLLAB_WORK_REASONING_EFFORT";
+	// reasoning effort for grouping candidates into work items; unset uses COLLAB_WORK_REASONING_EFFORT
+	public static final String COLLAB_WORK_GROUP_EFFORT = "COLLAB_WORK_GROUP_EFFORT";
 	// "false" keeps a done claim to steps of its own thread; otherwise it may finish a step on another thread of the
 	// topic when it names the same thing
 	public static final String COLLAB_WORK_CLOSE_ACROSS = "COLLAB_WORK_CLOSE_ACROSS";
