@@ -58,7 +58,8 @@ final class BrainTopicAreas {
 			event, a month, a date or a person. Write "about": one plain sentence, under 25 words, saying what mail belongs
 			in the area.
 
-			Use every topic id exactly once.
+			Use every topic id exactly once. Answer with JSON only, in exactly this shape:
+			{"areas": [{"name": "", "about": "", "topics": ["id", "id"]}]}
 			""";
 
 	// folder: the path of the Outlook folder the topic was found from, null when it was discovered
@@ -96,7 +97,7 @@ final class BrainTopicAreas {
 			}
 			cards.add(card);
 		}
-		Map<String, Object> params = Map.of("temperature", 0, "schema", schema(ids), "max_tokens", 3000);
+		Map<String, Object> params = Map.of("temperature", 0, "schema", schema(ids));
 		try {
 			List<Area> areas = validate(caller.ask(new Gson().toJson(Map.of("topics", cards)), INSTRUCTIONS, params),
 					ids, topics);

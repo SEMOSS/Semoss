@@ -97,7 +97,7 @@ class UserAuditTrailUtilsUnitTests {
 			createAuditTable(db);
 			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
 			UserAuditTrailUtils.recordPixelFailure(null,
-					"CreatePythonFunctionEngine(function=[\"Test\"],content=[\"private-source\"]);",
+					"CreatePythonFunctionEngine(catalogName=[\"Test\"],content=[\"private-source\"]);",
 					"CreatePythonFunctionEngineReactor", new IllegalArgumentException("Unable to create function"),
 					null);
 			assertEquals("FUNCTION_CREATE", db.value("SELECT EVENT_TYPE FROM USER_AUDIT_EVENTS"));
@@ -484,6 +484,82 @@ class UserAuditTrailUtilsUnitTests {
 		assertEquals(AuditSeverity.HIGH,
 				UserAuditTrailUtils.deriveSeverity(AuditEventType.AUTHORIZATION_DENIED, AuditStatus.DENIED));
 		assertEquals(AuditSeverity.LOW, UserAuditTrailUtils.deriveSeverity(null, AuditStatus.SUCCESS));
+	}
+
+	@Test
+	void exportsStoreTheReactorAndWhetherTheVersionHistoryWasKept() throws Exception {
+		try (var db = new JdbcTestDatabase(); var utility = mockStatic(Utility.class)) {
+			createAuditTable(db);
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			UserAuditTrailUtils.recordEngineExport(null, AuditTargetType.DATABASE, "database-1", "Sales",
+					"ExportDatabase", true);
+			UserAuditTrailUtils.recordProjectExport(null, "project-1", "Planner", "CODE", "ExportProjectApp", null);
+
+			String engine = " FROM USER_AUDIT_EVENTS WHERE TARGET_ID='database-1'";
+			assertEquals("ENGINE_EXPORT", db.value("SELECT EVENT_TYPE" + engine));
+			assertEquals("DATABASE", db.value("SELECT TARGET_TYPE" + engine));
+			assertEquals("database-1", db.value("SELECT ENGINE_ID" + engine));
+			assertEquals("HIGH", db.value("SELECT SEVERITY" + engine));
+			String engineDetails = String.valueOf(db.value("SELECT DETAILS" + engine));
+			assertTrue(engineDetails.contains("\"reactor\":\"ExportDatabase\""), engineDetails);
+			assertTrue(engineDetails.contains("\"keepGit\":true"), engineDetails);
+
+			String project = " FROM USER_AUDIT_EVENTS WHERE TARGET_ID='project-1'";
+			assertEquals("PROJECT_EXPORT", db.value("SELECT EVENT_TYPE" + project));
+			assertEquals("project-1", db.value("SELECT PROJECT_ID" + project));
+			assertEquals("HIGH", db.value("SELECT SEVERITY" + project));
+			String projectDetails = String.valueOf(db.value("SELECT DETAILS" + project));
+			assertTrue(projectDetails.contains("\"reactor\":\"ExportProjectApp\""), projectDetails);
+			assertTrue(projectDetails.contains("\"projectType\":\"CODE\""), projectDetails);
+			// an app's files never carry the version history, so it is not recorded
+			assertFalse(projectDetails.contains("keepGit"), projectDetails);
+		}
+	}
+
+	@Test
+	void failedExportsAreAuditedAsExports() throws Exception {
+		try (var db = new JdbcTestDatabase(); var utility = mockStatic(Utility.class)) {
+			createAuditTable(db);
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			UserAuditTrailUtils.recordPixelFailure(null, "META | ExportEngine(engine=[\"engine-1\"]);", null,
+					new IllegalStateException("Disk full"), null);
+			UserAuditTrailUtils.recordPixelFailure(null, "ExportProjectApp(project=[\"project-1\"]);",
+					"ExportProjectAppReactor", new IllegalStateException("Disk full"), null);
+
+			assertEquals("ENGINE",
+					db.value("SELECT TARGET_TYPE FROM USER_AUDIT_EVENTS WHERE EVENT_TYPE='ENGINE_EXPORT'"));
+			assertEquals("PROJECT",
+					db.value("SELECT TARGET_TYPE FROM USER_AUDIT_EVENTS WHERE EVENT_TYPE='PROJECT_EXPORT'"));
+			assertEquals(0,
+					((Number) db.value("SELECT COUNT(*) FROM USER_AUDIT_EVENTS WHERE STATUS='SUCCESS'")).intValue());
+		}
+	}
+
+	/**
+	 * An admin reactor that deletes, exports or clones fails as the action of the
+	 * reactor it is the counterpart of, so the audit trail reads the same in admin
+	 * mode.
+	 */
+	@Test
+	void failuresOfAdminReactorsAreAuditedAsTheActionOfTheirCounterpart() throws Exception {
+		Map<String, String> eventOfEachReactor = Map.of("AdminDeleteEngine", "ENGINE_DELETE", "AdminExportEngine",
+				"ENGINE_EXPORT", "AdminCloneEngine", "ENGINE_CREATE", "AdminDeleteProject", "PROJECT_DELETE",
+				"AdminExportProject", "PROJECT_EXPORT", "AdminExportProjectApp", "PROJECT_EXPORT",
+				"AdminDeleteWorkspace", "WORKSPACE_DELETE", "AdminDeleteSkill", "SKILL_DELETE");
+		try (var db = new JdbcTestDatabase(); var utility = mockStatic(Utility.class)) {
+			createAuditTable(db);
+			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
+			for (String reactor : eventOfEachReactor.keySet()) {
+				UserAuditTrailUtils.recordPixelFailure(null, reactor + "(id=[\"id-1\"]);", null,
+						new IllegalStateException("Disk full"), null);
+			}
+
+			for (Map.Entry<String, String> each : eventOfEachReactor.entrySet()) {
+				String where = " FROM USER_AUDIT_EVENTS WHERE SOURCE_CLASS='" + each.getKey() + "Reactor'";
+				assertEquals(each.getValue(), db.value("SELECT EVENT_TYPE" + where), each.getKey());
+				assertEquals("FAILURE", db.value("SELECT STATUS" + where), each.getKey());
+			}
+		}
 	}
 
 	@Test
