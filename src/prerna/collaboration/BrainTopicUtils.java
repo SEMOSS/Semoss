@@ -100,11 +100,10 @@ public final class BrainTopicUtils {
 			params.add(accountId);
 		}
 
-		Map<String, Integer> threads = countThreadsByTopic(ownerId, ownerType);
-		Map<String, Integer> openItems = WorkTaskUtils.openByTopic(ownerId, ownerType);
+		Counts counts = new Counts(countThreadsByTopic(ownerId, ownerType), ownerId, ownerType);
 		List<Map<String, Object>> items = CollaborationDbUtils.query(CollaborationDbUtils.page(
 				"SELECT " + SUMMARY_COLUMNS + " FROM BRAIN_TOPIC" + where + " ORDER BY NAME, TOPIC_ID", limit, offset),
-				rs -> mapSummary(rs, threads, openItems), params.toArray());
+				rs -> mapSummary(rs, counts), params.toArray());
 
 		Map<String, Object> page = new LinkedHashMap<>();
 		page.put("items", items);
@@ -132,13 +131,12 @@ public final class BrainTopicUtils {
 	}
 
 	public static Map<String, Object> getTopic(String ownerId, String ownerType, String topicId) {
-		Map<String, Integer> threads = Map.of(topicId, countThreads(ownerId, ownerType, topicId));
-		Map<String, Integer> openItems = WorkTaskUtils.openByTopic(ownerId, ownerType);
+		Counts counts = new Counts(Map.of(topicId, countThreads(ownerId, ownerType, topicId)), ownerId, ownerType);
 		Map<String, Object> topic = CollaborationDbUtils.queryOne(
 				"SELECT " + SUMMARY_COLUMNS + ", DESCRIPTION, KEYWORDS_JSON, CALENDAR_SERIES_JSON FROM BRAIN_TOPIC "
 						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?",
 				rs -> {
-					Map<String, Object> row = mapSummary(rs, threads, openItems);
+					Map<String, Object> row = mapSummary(rs, counts);
 					row.put("description", CollaborationDbUtils.getString(rs, "DESCRIPTION"));
 					row.put("keywords",
 							CollaborationDbUtils.parseList(CollaborationDbUtils.getString(rs, "KEYWORDS_JSON")));
@@ -200,6 +198,9 @@ public final class BrainTopicUtils {
 		if (changes.containsKey("status")) {
 			checkStatus(CollaborationDbUtils.asString(changes.get("status")));
 		}
+		if (changes.containsKey("color")) {
+			checkColor(CollaborationDbUtils.asString(changes.get("color")));
+		}
 		BrainPeopleUtils.requireAccount(ownerId, ownerType, CollaborationDbUtils.asString(changes.get("accountId")));
 
 		List<String> sets = new ArrayList<>();
@@ -251,16 +252,9 @@ public final class BrainTopicUtils {
 		}
 		CollaborationDbUtils.addSet(sets, params, "UPDATED_AT", now);
 		params.addAll(List.of(ownerId, ownerType, topicId));
-		String savedId = topicId;
-		boolean archive = ARCHIVED.equals(CollaborationDbUtils.asString(changes.get("status")));
-		CollaborationDbUtils.inTransaction(conn -> {
-			CollaborationDbUtils.update(conn, "UPDATE BRAIN_TOPIC SET " + String.join(", ", sets)
-					+ " WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?", params.toArray());
-			// an archived topic leaves its chats
-			if (archive) {
-				BrainTopicRoomUtils.removeRooms(conn, ownerId, ownerType, savedId);
-			}
-		});
+		// archiving keeps the topic's chat links, so a restore brings the chats back
+		CollaborationDbUtils.update("UPDATE BRAIN_TOPIC SET " + String.join(", ", sets)
+				+ " WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?", params.toArray());
 		return getTopic(ownerId, ownerType, topicId);
 	}
 
@@ -279,16 +273,10 @@ public final class BrainTopicUtils {
 			throw new IllegalArgumentException("A topic cannot be set back to suggested");
 		}
 		requireTopic(ownerId, ownerType, topicId);
-		CollaborationDbUtils.inTransaction(conn -> {
-			CollaborationDbUtils.update(conn,
-					"UPDATE BRAIN_TOPIC SET STATUS = ?, UPDATED_AT = ? "
-							+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?",
-					status, CollaborationDbUtils.now(), ownerId, ownerType, topicId);
-			// an archived topic leaves its chats
-			if (ARCHIVED.equals(status)) {
-				BrainTopicRoomUtils.removeRooms(conn, ownerId, ownerType, topicId);
-			}
-		});
+		// archiving keeps the topic's chat links, so a restore brings the chats back
+		CollaborationDbUtils.update("UPDATE BRAIN_TOPIC SET STATUS = ?, UPDATED_AT = ? "
+				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?", status, CollaborationDbUtils.now(), ownerId,
+				ownerType, topicId);
 		return getTopic(ownerId, ownerType, topicId);
 	}
 
@@ -692,6 +680,31 @@ public final class BrainTopicUtils {
 				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? GROUP BY TOPIC_ID", ownerId, ownerType);
 	}
 
+	// the files the owner linked to each topic
+	private static Map<String, Integer> countFilesByTopic(String ownerId, String ownerType) {
+		return countByTopic("SELECT TOPIC_ID, COUNT(*) FROM BRAIN_TOPIC_FILE "
+				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? GROUP BY TOPIC_ID", ownerId, ownerType);
+	}
+
+	// memories about each topic that the lists show: in use or waiting for the owner
+	private static Map<String, Integer> countMemoriesByTopic(String ownerId, String ownerType) {
+		return countByTopic("SELECT l.REF_ID, COUNT(DISTINCT l.MEMORY_ID) FROM BRAIN_MEMORY_LINK l "
+				+ "JOIN BRAIN_MEMORY m ON m.OWNER_ID = l.OWNER_ID AND m.OWNER_TYPE = l.OWNER_TYPE "
+				+ "AND m.MEMORY_ID = l.MEMORY_ID WHERE l.OWNER_ID = ? AND l.OWNER_TYPE = ? AND l.REF_TYPE = ? "
+				+ "AND m.STATE IN (?, ?) GROUP BY l.REF_ID", ownerId, ownerType, BrainMemoryUtils.TOPIC,
+				BrainMemoryUtils.ACTIVE, BrainMemoryUtils.SUGGESTED);
+	}
+
+	// the per-topic counts one response shows, each read once for all topics
+	private record Counts(Map<String, Integer> threads, Map<String, Integer> openItems, Map<String, Integer> chats,
+			Map<String, Integer> files, Map<String, Integer> memories) {
+		Counts(Map<String, Integer> threads, String ownerId, String ownerType) {
+			this(threads, WorkTaskUtils.openByTopic(ownerId, ownerType),
+					BrainTopicRoomUtils.activeChatsByTopic(ownerId, ownerType), countFilesByTopic(ownerId, ownerType),
+					countMemoriesByTopic(ownerId, ownerType));
+		}
+	}
+
 	private static Map<String, Integer> countByTopic(String sql, Object... params) {
 		Map<String, Integer> counts = new HashMap<>();
 		for (Pair<String, Integer> row : CollaborationDbUtils.query(sql, rs -> Pair.with(rs.getString(1), rs.getInt(2)),
@@ -703,12 +716,14 @@ public final class BrainTopicUtils {
 
 	// ---- mapping ----
 
-	private static Map<String, Object> mapSummary(ResultSet rs, Map<String, Integer> threads,
-			Map<String, Integer> openItems) throws SQLException {
+	private static Map<String, Object> mapSummary(ResultSet rs, Counts counts) throws SQLException {
 		String topicId = CollaborationDbUtils.getString(rs, "TOPIC_ID");
 		Map<String, Object> stats = new LinkedHashMap<>();
-		stats.put("threads", threads.getOrDefault(topicId, 0));
-		stats.put("openItems", openItems.getOrDefault(topicId, 0));
+		stats.put("threads", counts.threads().getOrDefault(topicId, 0));
+		stats.put("openItems", counts.openItems().getOrDefault(topicId, 0));
+		stats.put("chats", counts.chats().getOrDefault(topicId, 0));
+		stats.put("files", counts.files().getOrDefault(topicId, 0));
+		stats.put("memories", counts.memories().getOrDefault(topicId, 0));
 		stats.put("lastActivity", CollaborationDbUtils.getTimestamp(rs, "LAST_ACTIVITY_AT"));
 
 		Map<String, Object> row = new LinkedHashMap<>();
@@ -733,6 +748,13 @@ public final class BrainTopicUtils {
 		person.put("reason", CollaborationDbUtils.getString(rs, "REASON"));
 		person.put("vip", Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IS_VIP")));
 		return person;
+	}
+
+	// empty clears the color so the UI falls back to its own; anything else is a #rrggbb hex
+	static void checkColor(String color) {
+		if (color != null && !color.isEmpty() && !color.matches("#[0-9a-fA-F]{6}")) {
+			throw new IllegalArgumentException("A topic color is a #rrggbb hex value");
+		}
 	}
 
 	static void checkKind(String kind) {
