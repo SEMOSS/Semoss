@@ -667,7 +667,11 @@ public final class BrainThreadClassifier {
 							BrainFilingReasons.forLink(scores.topics(), bestId, vip))) {
 						return new Filing(null, confidence, "unassigned");
 					}
-					List<String> candidates = OTHER_TOPIC.equals(nextId) ? List.of(bestId) : List.of(bestId, nextId);
+					// a pick sure enough to file that is only held (no topic person on the thread) is asked about
+					// alone: the model was not torn, so a runner-up would be filler
+					boolean held = confidence >= ctx.fileAt();
+					List<String> candidates = held || OTHER_TOPIC.equals(nextId) ? List.of(bestId)
+							: List.of(bestId, nextId);
 					// the runner-up is linked too, so the owner can pick either one or both
 					if (candidates.size() > 1) {
 						link(ctx, threadId, nextId, "suggested", (int) Math.round(100 * ranked.get(1).getValue()),
