@@ -1494,7 +1494,7 @@ public final class UploadUtilities {
 		details.keySet().removeIf(CATALOG_NAME_KEY::equalsIgnoreCase);
 	}
 
-	static String escapeSmssPropertyValue(Object value) {
+	public static String escapeSmssPropertyValue(Object value) {
 		if (value == null) {
 			return "";
 		}

@@ -109,7 +109,7 @@ public class RESTFunctionEngineUnitTests {
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS)) {
 			u.when(Utility::getBaseFolder).thenReturn(baseFolder.toString());
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.open(testProps));
-			assertEquals("RESTFunctionEngine only supports GET, HEAD, POST, or PUT requests", e.getMessage());
+			assertEquals("Must provide HTTP_METHOD.", e.getMessage());
 		}
 	}
 
@@ -133,12 +133,66 @@ public class RESTFunctionEngineUnitTests {
 		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS)) {
 			u.when(Utility::getBaseFolder).thenReturn(baseFolder.toString());
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.open(testProps));
-			assertEquals("Must provide a URL", e.getMessage());
+			assertEquals("Must provide BASE_URL.", e.getMessage());
 		}
 	}
 
 	@Test
 	void testGetCatalogSubType() {
 		assertEquals("REST", engine.getCatalogSubType(null));
+	}
+
+	private static Properties legacyProps(String method, String url) {
+		Properties props = new Properties();
+		props.setProperty(Constants.ENGINE, "asdf-1234");
+		props.setProperty(Constants.ENGINE_ALIAS, "engine_name");
+		props.setProperty(IFunctionEngine.NAME_KEY, "function_name");
+		props.setProperty(IFunctionEngine.DESCRIPTION_KEY, "function_description");
+		props.setProperty("HTTP_METHOD", method);
+		props.setProperty("URL", url);
+		return props;
+	}
+
+	@Test
+	void anOriginalEngineIsReadAsAHostPathAndFixedQuery() {
+		Properties props = legacyProps("GET", "https://api.example.com:8443/v1/search?key=abc&mode=fast");
+		props.setProperty("HEADERS", "{\"X-Trace\":\"t\"}");
+		RESTFunctionEngine.Settings settings = RESTFunctionEngine.parse(props);
+		assertEquals("https://api.example.com:8443", settings.baseUrl());
+		assertEquals(RESTFunctionEngine.AuthType.NONE, settings.authType());
+		assertEquals("/v1/search", settings.template().path());
+		assertTrue(settings.template().isLegacy());
+		assertEquals(2, settings.template().query().size());
+		assertEquals("key", settings.template().query().get(0).name());
+		assertEquals("X-Trace", settings.template().headers().get(0).name());
+	}
+
+	@Test
+	void anOriginalEngineKeepsItsDeclaredParameters(@TempDir Path baseFolder) throws Exception {
+		Properties props = legacyProps("POST", "http://test.url/items");
+		props.setProperty(IFunctionEngine.PARAMETER_KEY,
+				"[{\"parameterName\":\"name\",\"parameterType\":\"String\",\"parameterDescription\":\"Who\"},"
+						+ "{\"parameterName\":\"count\",\"parameterType\":\"Integer\"}]");
+		props.setProperty(IFunctionEngine.REQUIRED_PARAMETER_KEY, "[\"name\"]");
+		props.setProperty("CONTENT_TYPE", "JSON");
+		try (MockedStatic<Utility> u = Mockito.mockStatic(Utility.class)) {
+			u.when(Utility::getBaseFolder).thenReturn(baseFolder.toString());
+			engine.open(props);
+		}
+		RESTFunctionEngine.Settings settings = engine.getSettings();
+		assertEquals(2, settings.template().parameters().size());
+		assertEquals("integer", settings.template().parameters().get(1).type());
+		assertTrue(settings.template().parameters().get(0).required());
+		assertTrue(!settings.template().parameters().get(1).required());
+		assertEquals("{\"name\":\"x\"}", new String(
+				settings.template().render(java.util.Map.of("name", "x")).body(), java.nio.charset.StandardCharsets.UTF_8));
+	}
+
+	@Test
+	void anOriginalEngineWithABadUrlIsRejected() {
+		assertThrows(IllegalArgumentException.class,
+				() -> RESTFunctionEngine.parse(legacyProps("GET", "ftp://test.url/x")));
+		assertThrows(IllegalArgumentException.class,
+				() -> RESTFunctionEngine.parse(legacyProps("GET", "https://user:pw@test.url/x")));
 	}
 }

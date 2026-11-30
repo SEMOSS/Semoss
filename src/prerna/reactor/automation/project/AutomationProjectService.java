@@ -54,10 +54,13 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.impl.function.RESTFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.automation.AutomationConstants;
+import prerna.reactor.function.RestFunctionEngineAccess;
 import prerna.reactor.automation.AutomationRuntime;
 import prerna.reactor.automation.definition.AutomationDefinitionService;
 import prerna.reactor.automation.definition.AutomationDefinitionValidator;
@@ -357,6 +360,18 @@ public final class AutomationProjectService {
 			if (actualType != expectedType) {
 				throw new IllegalArgumentException("Automation node '" + nodeId + "' requires a " + expectedType
 						+ " engine, but engineId '" + engineId + "' is a " + actualType + " engine.");
+			}
+			if (typedNode == AutomationNodeType.API_REQUEST) {
+				Object[] typeAndSubtype = SecurityEngineUtils.getEngineTypeAndSubtype(engineId);
+				boolean isRest = typeAndSubtype.length >= 2 && FunctionTypeEnum.REST.getFunctionName()
+						.equalsIgnoreCase(String.valueOf(typeAndSubtype[1]));
+				if (!isRest) {
+					throw new IllegalArgumentException("Automation API request node '" + nodeId
+							+ "' requires a REST function engine, but engineId '" + engineId + "' is not one.");
+				}
+				// The engine declares its parameters; check the node's values against them.
+				RESTFunctionEngine.Settings engine = RestFunctionEngineAccess.load(user, engineId);
+				AutomationDefinitionValidator.validateApiArguments(nodeId, config, engine.template().parameters());
 			}
 			if (typedNode == AutomationNodeType.CONTROL_JEV) {
 				Object[] typeAndSubtype = SecurityEngineUtils.getEngineTypeAndSubtype(engineId);

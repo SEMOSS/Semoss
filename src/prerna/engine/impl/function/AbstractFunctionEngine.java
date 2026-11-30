@@ -72,6 +72,10 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 		this.functionName = smssProp.getProperty(IFunctionEngine.NAME_KEY);
 		this.functionDescription = smssProp.getProperty(IFunctionEngine.DESCRIPTION_KEY);
 
+		// A reopened engine must not keep parameters from its previous settings.
+		this.parameters = null;
+		this.requiredParameters = null;
+
 		if (smssProp.containsKey(IFunctionEngine.PARAMETER_KEY)) {
 			try {
 				this.parameters = gson.fromJson(smssProp.getProperty(IFunctionEngine.PARAMETER_KEY),
@@ -247,7 +251,7 @@ public abstract class AbstractFunctionEngine extends AbstractEngine implements I
 
 		JSONArray requiredJSON = new JSONArray();
 		if (this.requiredParameters != null && !this.requiredParameters.isEmpty()) {
-			requiredJSON.put(this.requiredParameters);
+			this.requiredParameters.forEach(requiredJSON::put);
 		}
 		json.put("required", requiredJSON);
 
