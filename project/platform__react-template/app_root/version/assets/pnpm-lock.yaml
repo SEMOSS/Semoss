@@ -12,6 +12,9 @@ overrides:
   ip-address: 10.7.4
   fast-uri: 4.2.3
   hono: 4.13.11
+  undici@<7.30.2: ^7.30.2
+  minimatch@<11.0.1: ^11.0.1
+  systeminformation@<5.33.16: ^5.33.16
 
 importers:
 

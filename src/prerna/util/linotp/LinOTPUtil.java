@@ -81,6 +81,17 @@ public class LinOTPUtil {
 
 	private static final Logger classLogger = LogManager.getLogger(LinOTPUtil.class);
 
+	private static final String SKIP_HOSTNAME_VERIFY_KEY = "linotp_skip_hostname_verify";
+
+	// IL4: the LinOTP server's certificate chain and host name are always checked against the JVM truststore. dev lets an
+	// admin turn the host name check off with linotp_skip_hostname_verify, and that is not allowed here, so it is ignored
+	private static CloseableHttpClient newClient(SocialPropertiesUtil socialData) {
+		if (Boolean.parseBoolean(socialData.getProperty(SKIP_HOSTNAME_VERIFY_KEY, "false").trim())) {
+			classLogger.warn("{} is set but ignored on IL4: the LinOTP server's host name is always checked", SKIP_HOSTNAME_VERIFY_KEY);
+		}
+		return HttpClients.createDefault();
+	}
+
 	/**
 	 * 
 	 * @param request
@@ -183,7 +194,7 @@ public class LinOTPUtil {
 
 			// first, request for challenge request using user pin
 			// Create HTTP request via ssl port (https) and pass post parameters
-			try (CloseableHttpClient httpclient = HttpClients.custom().build()) {
+			try (CloseableHttpClient httpclient = newClient(socialData)) {
 				HttpPost httpPost = new HttpPost(requestURL);
 				List<NameValuePair> nvps = new ArrayList<NameValuePair>();
 				nvps.add(new BasicNameValuePair("user", username));
@@ -257,7 +268,7 @@ public class LinOTPUtil {
 		} else {
 			// subsequent challenge request with otp
 			// Create HTTP request via ssl port (https) and pass post parameters
-			try (CloseableHttpClient httpclient = HttpClients.custom().build()) {
+			try (CloseableHttpClient httpclient = newClient(socialData)) {
 				HttpPost httpPost = new HttpPost(requestURL);
 				HttpSession session = request.getSession();
 				username = (String) session.getAttribute(LINOTP_USERNAME);
@@ -462,7 +473,7 @@ public class LinOTPUtil {
 		context.setCookieStore(cstore);
 
 		// Create HTTP request via ssl port (https) and pass post parameters
-		try (CloseableHttpClient httpclient = HttpClients.custom().build()) {
+		try (CloseableHttpClient httpclient = newClient(socialData)) {
 			HttpPost httpPost = new HttpPost(requestURL);
 
 			List<NameValuePair> nvps = new ArrayList<NameValuePair>();
