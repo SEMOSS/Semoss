@@ -39,12 +39,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Vector;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.commons.io.FilenameUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.apache.logging.log4j.ThreadContext;
+
+import prerna.auth.User;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -449,7 +453,99 @@ public class InsightUtility {
 	}
 
 	/**
-	 * 
+	 * Caller context captured on the caller's thread so a child thread can run as the same
+	 * caller. Created by {@link #captureForChild} in trusted platform code; the fields are
+	 * private and inaccessible to project code.
+	 */
+	public static final class ChildInsightSetup {
+		private final Insight parent;
+		private final User user;
+		private final String sessionId;
+		private final String projectId;
+		private final Map<String, String> logContext;
+
+		private ChildInsightSetup(Insight parent, User user, String sessionId, String projectId,
+				Map<String, String> logContext) {
+			this.parent = parent;
+			this.user = user;
+			this.sessionId = sessionId;
+			this.projectId = projectId;
+			this.logContext = logContext;
+		}
+	}
+
+	/**
+	 * Captures the caller context from the current thread — user, session, project and
+	 * Log4j MDC — so a child thread can run as the same caller. Must be called on the
+	 * caller's thread, before the thread switches. Pass the result to
+	 * {@link #runAsChildInsight(ChildInsightSetup, Function)} on the child thread.
+	 *
+	 * <p>The session id is read here, in trusted platform code, because
+	 * {@link ThreadStore#getSessionId()} is blocked from project code by the sandbox.
+	 *
+	 * @param parent the caller's insight
+	 * @return an opaque context object whose fields are not accessible outside this class
+	 */
+	public static ChildInsightSetup captureForChild(Insight parent) {
+		return new ChildInsightSetup(parent, parent.getUser(), ThreadStore.getSessionId(),
+				parent.getContextProjectId(), ThreadContext.getImmutableContext());
+	}
+
+	/**
+	 * Runs work on the current thread as a child insight using context previously captured
+	 * by {@link #captureForChild} on the caller's thread.
+	 *
+	 * @param setup context captured by {@link #captureForChild} on the caller's thread
+	 * @param work  the work to run, given the child insight
+	 * @param <R>   the result type
+	 * @return what the work returned
+	 */
+	public static <R> R runAsChildInsight(ChildInsightSetup setup, Function<Insight, R> work) {
+		return runAsChildInsight(setup.parent, setup.user, setup.sessionId, setup.projectId, setup.logContext, work);
+	}
+
+	/**
+	 * Runs work on the current thread as a child of the given parent insight, with the
+	 * supplied user, session and project context. Sets up all thread-scoped state before
+	 * the work and clears it afterwards. The child insight is registered in the
+	 * {@link InsightStore} for the duration of the work and de-registered when it finishes.
+	 *
+	 * <p>Project-code threads use this to run model calls with a full SEMOSS thread
+	 * context. The {@link ThreadStore} setters that this method calls are blocked from
+	 * project code by the sandbox, so calling them here — in trusted platform code —
+	 * is the only way for a project-spawned thread to establish that context.
+	 *
+	 * @param parent     the caller's parent insight
+	 * @param user       the user to run as
+	 * @param sessionId  the caller's session id
+	 * @param projectId  the context project id, or null
+	 * @param logContext Log4j MDC context entries, or null
+	 * @param work       the work to run, given the child insight
+	 * @param <R>        the result type
+	 * @return what the work returned
+	 */
+	public static <R> R runAsChildInsight(Insight parent, User user, String sessionId, String projectId,
+			Map<String, String> logContext, Function<Insight, R> work) {
+		Insight child = new Insight();
+		transferDefaultVars(parent, child);
+		child.setContextProjectId(projectId);
+		InsightStore.getInstance().put(child);
+		if (logContext != null) ThreadContext.putAll(logContext);
+		ThreadStore.setUser(user);
+		ThreadStore.setSessionId(sessionId);
+		ThreadStore.setInsightId(child.getInsightId());
+		if (projectId != null) ThreadStore.setContextProjectIdOverride(projectId);
+		try {
+			return work.apply(child);
+		} finally {
+			ThreadStore.remove();
+			if (logContext != null) ThreadContext.clearAll();
+			InsightStore.getInstance().remove(child.getInsightId());
+		}
+	}
+
+	/**
+	 *
 	 * @param insight
 	 * @return
 	 */
