@@ -78,13 +78,13 @@ class AppChangesUnitTests {
         return user;
     }
     private IProject project() {
-        IProject project=mock(IProject.class);when(project.getProjectId()).thenReturn("app");when(project.getProjectName()).thenReturn("App");return project;
+        IProject project=mock(IProject.class);when(project.getProjectId()).thenReturn("app");when(project.getProjectName()).thenReturn("App");when(project.getProjectType()).thenReturn(IProject.PROJECT_TYPE.CODE);return project;
     }
     private AgentRunTarget target(Path source,IProject project) {return AgentRunTarget.project(project,source.resolve("assets").toString(),source.toString());}
     private final AgentHarnessResult completed=new AgentHarnessResult("Candidate ready",1,List.of());
 
     @Test void passingCandidateBuildIsTestedAndMergedWithoutExposingEditsEarly() throws Exception {
-        Path source=repository("passing",true);enable(source);String original=AppChangeRepository.head(source);var project=project();
+        Path source=repository("passing",true);String original=AppChangeRepository.head(source);var project=project();
         try(var utility=mockStatic(Utility.class,CALLS_REAL_METHODS)) {
             utility.when(()->Utility.getProject("app")).thenReturn(project);
             utility.when(Utility::getApplicationUrl).thenReturn("http://semoss-app-test.invalid/Monolith");
@@ -106,7 +106,7 @@ class AppChangesUnitTests {
         }
     }
     @Test void agentRunnerRoutesEditsAndPublishesTheActualGateOutcome() throws Exception {
-        Path source=repository("agent-runner",true);enable(source);var project=project();var actor=user("editor",AuthProvider.NATIVE);
+        Path source=repository("agent-runner",true);var project=project();var actor=user("editor",AuthProvider.NATIVE);
         var insight=mock(prerna.om.Insight.class);when(insight.getUser()).thenReturn(actor);when(insight.getInsightFolder()).thenReturn("original-room-folder");
         var room=mock(prerna.engine.impl.model.Room.class);when(room.getId()).thenReturn("room");when(room.getUserId()).thenReturn("editor");when(room.getModelId()).thenReturn("model");when(room.getOptionsMap()).thenReturn(new java.util.HashMap<>());
         var model=mock(prerna.engine.api.IModelEngine.class);var config=mock(prerna.reactor.agent.config.AgentConfig.class);
@@ -254,6 +254,38 @@ class AppChangesUnitTests {
         var portal=AppTestEnvironment.portal(candidate.resolve("assets/portals"));String commit=AppChangeRepository.commit(candidate,branch,author,portal);
         AppChangeRepository.merge(source,candidate,"master",branch,base,commit);
         assertTrue(Files.readString(source.resolve("assets/portals/index.html")).contains("Tested build"));
+    }
+    @Test void testedBranchesDefaultToMasterWithoutConfigurationAndIgnoreLegacyDisable() throws Exception {
+        Path source=repository("default-workflow",false);
+        Path store=source.getParent().resolve("app-tests/changes");
+        var defaults=AppChanges.configuration(store);
+        assertEquals(true,defaults.get("enabled"));assertEquals("master",defaults.get("baseBranch"));
+        assertFalse(Files.exists(store.resolve("configuration.json")));
+        AppTestRecordings.write(store.resolve("configuration.json"),Map.of("enabled",false));
+        assertEquals(true,AppChanges.configuration(store).get("enabled"));
+        try(var session=AppChanges.begin(target(source,project()),user("editor",AuthProvider.NATIVE),"semoss")) {
+            assertNotNull(session);assertNotEquals(source.toString(),session.target().getGitFolder());
+        }
+        assertThrows(IllegalArgumentException.class,()->AppChanges.save("app",Map.of("enabled",false)));
+    }
+    @Test void nonAppAndSystemProjectsDoNotAcquireTheDefaultAppGate() throws Exception {
+        Path source=repository("not-an-app",false);
+        IProject notebook=project();when(notebook.getProjectType()).thenReturn(IProject.PROJECT_TYPE.NOTEBOOK);
+        assertNull(AppChanges.begin(target(source,notebook),user("editor",AuthProvider.NATIVE),"semoss"));
+        IProject skill=project();when(skill.getProjectType()).thenReturn(IProject.PROJECT_TYPE.SKILL);
+        assertNull(AppChanges.begin(target(source,skill),user("editor",AuthProvider.NATIVE),"semoss"));
+        IProject system=project();when(system.getProjectId()).thenReturn("app-tests");
+        assertNull(AppChanges.begin(target(source,system),user("editor",AuthProvider.NATIVE),"semoss"));
+    }
+    @Test void defaultBuildUsesTheExistingRootOrClientPackageScript() throws Exception {
+        for(String layout:List.of("root","client")) {
+            Path assets=temporary.resolve("automatic-build-"+layout);Files.createDirectories(assets);
+            Path directory=layout.equals("client")?assets.resolve("client"):assets;Files.createDirectories(directory);
+            String script="node -e \"require('fs').writeFileSync('built.txt','built')\"";
+            Files.writeString(directory.resolve("package.json"),new com.google.gson.Gson().toJson(Map.of("scripts",Map.of("build",script))));
+            AppChanges.build(assets,"",temporary.resolve("logs/"+layout+".log"));
+            assertEquals("built",Files.readString(directory.resolve("built.txt")));
+        }
     }
     @Test void malformedWorkflowSettingsDoNotSilentlyDisableTheGate() throws Exception {
         Path source=repository("bad-settings",false);String original=AppChangeRepository.head(source);

@@ -53,7 +53,7 @@ import prerna.util.AppChangeScope;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
 
-/** Owns opt-in, local app change sessions. Only this coordinator may authorize a tested fast-forward. */
+/** Owns the default local app change workflow. Only this coordinator may authorize a tested fast-forward. */
 public final class AppChanges {
     private static final Gson JSON = new Gson();
     private static final Set<String> ACTIVE = ConcurrentHashMap.newKeySet();
@@ -80,12 +80,14 @@ public final class AppChanges {
     }
     static Map<String,Object> configuration(Path store) throws Exception {
         Map<String,Object> value = read(store.resolve("configuration.json"));
-        value.putIfAbsent("enabled", false); value.putIfAbsent("baseBranch", "master"); value.putIfAbsent("buildCommand", "");
+        value.putIfAbsent("enabled", true); value.putIfAbsent("baseBranch", "master"); value.putIfAbsent("buildCommand", "");
         if(!(value.get("enabled") instanceof Boolean) || !(value.get("baseBranch") instanceof String branch)
                 || !org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/"+branch)
                 || !(value.get("buildCommand") instanceof String command) || command.length()>2000
                 || value.containsKey("version") && (!(value.get("version") instanceof Number version) || version.intValue()!=1))
             throw new IllegalArgumentException("Invalid app change workflow configuration; refusing to bypass the merge gate");
+        // Retired opt-in values must not bypass the platform default for existing apps.
+        value.put("enabled", true);
         return value;
     }
     public static Map<String,Object> get(String project) throws Exception {
@@ -122,15 +124,16 @@ public final class AppChanges {
     }
     public static synchronized Map<String,Object> save(String project, Map<String,Object> values) throws Exception {
         if (active(project)) throw new IllegalArgumentException("Wait for the current app change to finish before changing its workflow settings");
-        if (!(values.get("enabled") instanceof Boolean)) throw new IllegalArgumentException("enabled must be true or false");
+        if (values.containsKey("enabled") && !Boolean.TRUE.equals(values.get("enabled")))
+            throw new IllegalArgumentException("Tested branches are always enabled for app chat and cannot be disabled");
         if(values.containsKey("baseBranch") && !(values.get("baseBranch") instanceof String) || values.containsKey("buildCommand") && !(values.get("buildCommand") instanceof String))throw new IllegalArgumentException("baseBranch and buildCommand must be strings");
         String branch = String.valueOf(values.getOrDefault("baseBranch", "master")).trim();
         String command = String.valueOf(values.getOrDefault("buildCommand", "")).trim();
         if (!org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/"+branch) || branch.equals("HEAD")) throw new IllegalArgumentException("Provide a valid base branch");
         if (command.length()>2000 || command.indexOf('\0')>=0) throw new IllegalArgumentException("Build command is invalid or too long");
-        if (Boolean.TRUE.equals(values.get("enabled")) && ClusterUtil.IS_CLUSTER) throw new IllegalArgumentException("Test-gated changes currently require a single SEMOSS server");
+        if (ClusterUtil.IS_CLUSTER) throw new IllegalArgumentException("Test-gated changes currently require a single SEMOSS server");
         Path store = storage(project);
-        AppTestRecordings.write(store.resolve("configuration.json"), Map.of("version",1,"enabled",values.get("enabled"),"baseBranch",branch,"buildCommand",command));
+        AppTestRecordings.write(store.resolve("configuration.json"), Map.of("version",1,"enabled",true,"baseBranch",branch,"buildCommand",command));
         return get(project);
     }
     public static synchronized Map<String,Object> abandon(String project, String owner) throws Exception {
@@ -151,12 +154,11 @@ public final class AppChanges {
 
     /** Runs before config/skill staging so every supported agent file tool sees the candidate root. */
     public static synchronized Session begin(AgentRunTarget target, User user, String harnessType) throws Exception {
-        if (!target.isProject()) return null;
+        if (!target.isAppProject()) return null;
         if (AppChangeScope.current()!=null) throw new IllegalArgumentException("Nested agent runs are unavailable during a tested app change");
         if (target.getGitFolder()==null) return null;
         Path store = Path.of(target.getGitFolder()).toAbsolutePath().getParent().resolve("app-tests/changes");
         Map<String,Object> config = configuration(store);
-        if (!Boolean.TRUE.equals(config.get("enabled"))) return null;
         if (ClusterUtil.IS_CLUSTER) throw new IllegalArgumentException("Test-gated changes currently require a single SEMOSS server");
         if (harnessType!=null && !harnessType.isBlank() && !harnessType.equals("semoss")) throw new IllegalArgumentException("Test-gated changes currently support the SEMOSS agent harness; external harnesses are not routed to candidates");
         for(String property:List.of("AGENT_DEFAULT_TOOLS_MCP_ID","AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID")) {
@@ -370,17 +372,24 @@ public final class AppChanges {
         }
     }
     static void build(Path assets,String command,Path log) throws Exception {
+        Path working=assets;
         if(command.isBlank()) {
-            Path manifest=assets.resolve("package.json");
-            if(Files.isRegularFile(manifest)) {
+            boolean found=false;
+            for(Path directory:List.of(assets,assets.resolve("client"))) {
+                Path manifest=directory.resolve("package.json");
+                if(!Files.isRegularFile(manifest))continue;
                 var json=com.google.gson.JsonParser.parseString(Files.readString(manifest)).getAsJsonObject();
-                if(json.has("scripts") && json.getAsJsonObject("scripts").has("build"))throw new IllegalArgumentException("Configure a build command for this app before merging source changes");
+                if(!json.has("scripts") || !json.get("scripts").isJsonObject() || !json.getAsJsonObject("scripts").has("build"))continue;
+                String manager=json.has("packageManager") && json.get("packageManager").isJsonPrimitive() ? json.get("packageManager").getAsString() : "";
+                command=manager.startsWith("pnpm@") || Files.isRegularFile(directory.resolve("pnpm-lock.yaml")) ? "pnpm run build"
+                        : manager.startsWith("yarn@") || Files.isRegularFile(directory.resolve("yarn.lock")) ? "yarn run build" : "npm run build";
+                working=directory;found=true;break;
             }
-            return;
+            if(!found)return; // Static HTML apps need no build command.
         }
         if(Boolean.parseBoolean(Utility.getDIHelperProperty(prerna.util.Constants.STRICT_SCRIPT_SOURCE)))throw new IllegalArgumentException("Candidate shell builds are disabled by the existing strict script source policy");
         boolean windows=System.getProperty("os.name").toLowerCase().contains("win");
-        Process process=new ProcessBuilder(windows?List.of("cmd","/c",command):List.of("/bin/sh","-c",command)).directory(assets.toFile()).redirectErrorStream(true).start();
+        Process process=new ProcessBuilder(windows?List.of("cmd","/c",command):List.of("/bin/sh","-c",command)).directory(working.toFile()).redirectErrorStream(true).start();
         Files.createDirectories(log.getParent());
         Thread reader=Thread.ofVirtual().start(()->{
             try(var input=process.getInputStream();var destination=Files.newOutputStream(log)) {

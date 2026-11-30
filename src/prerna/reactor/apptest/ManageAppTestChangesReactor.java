@@ -33,7 +33,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/** Configure and inspect the platform-owned candidate/build/test/merge gate. */
+/** Inspect the default candidate/build/test/merge workflow and manage advanced build/base overrides. */
 public class ManageAppTestChangesReactor extends AbstractAppTestReactor {
     public ManageAppTestChangesReactor() {
         keysToGet=new String[]{"project","action","configuration"};keyRequired=new int[]{1,0,0};
@@ -55,10 +55,10 @@ public class ManageAppTestChangesReactor extends AbstractAppTestReactor {
     }
     @Override public ReactorDefinition getReactorDefinition() {
         return super.getReactorDefinition()
-            .description("Configure optional test-gated SEMOSS app chat changes. Enabled chats use a private branch from the configured base, build and run all saved workflows, and fast-forward only the exact passing candidate. Failed candidates remain for the same owner to repair in chat. Single-server SEMOSS harness only; existing base edits, conflicts and missing/changed regression coverage block merging. No GitHub push is performed.")
+            .description("SEMOSS app chat uses tested branches automatically, based on master unless an advanced base override is saved. Inspect status, private build logs or retained candidates. App edits build and run all saved workflows, and fast-forward only the exact passing candidate. Failed candidates remain for the same owner to repair in chat. Single-server SEMOSS harness only; existing base edits, conflicts and missing/changed regression coverage block merging. No GitHub push is performed.")
             .key("project","Required app project ID")
             .key("action","get (default), save, testResult (last completed candidate run, possibly before current edits; never a merge authorization), buildLog (owner-only private diagnostic), or abandon. Abandon preserves files/branch but makes the next chat start a new candidate.")
-            .key("configuration",key->key.type(Map.class).description("For save: enabled boolean, baseBranch string (default master; select main when applicable), buildCommand string. Command runs in candidate assets with a two-minute limit; empty is allowed for static HTML apps without a build script. Requires installed build tools. Do not change workflow settings from a candidate chat."))
+            .key("configuration",key->key.type(Map.class).description("For advanced save: optional baseBranch string (default master) and buildCommand string. Tested branches cannot be disabled. An empty command automatically runs the build script in assets or assets/client using the package manager declared by the project or its lockfile; static HTML apps need no build. An explicit command runs in candidate assets with a two-minute limit. Requires installed build tools. Do not change workflow settings from a candidate chat."))
             .output(Map.class,"Target, configuration, active flag and latest change status/branch/commit/run IDs; private paths and build logs are excluded.");
     }
 }

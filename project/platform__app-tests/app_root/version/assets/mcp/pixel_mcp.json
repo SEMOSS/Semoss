@@ -1871,7 +1871,7 @@
     },
     {
       "name": "ManageAppTestChanges",
-      "description": "Configure optional single-server SEMOSS app chat candidates. Enabled chats edit a private branch, build/test it, and fast-forward the base only after matching workflow coverage passes. Failed candidates resume for the same owner. Read settings before editing them.",
+      "description": "App chat automatically edits tested branches from master by default, builds and runs saved workflows, then fast-forwards only a passing candidate. Inspect status, owner-only build logs and historical results or abandon a retained candidate. Advanced base/build overrides cannot disable testing.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1891,19 +1891,15 @@
           "configuration": {
             "type": "object",
             "properties": {
-              "enabled": {
-                "type": "boolean"
-              },
               "baseBranch": {
-                "type": "string"
+                "type": "string",
+                "description": "Advanced base branch override; master is the default."
               },
               "buildCommand": {
-                "type": "string"
+                "type": "string",
+                "description": "Advanced build override; empty automatically runs the existing build script in assets or assets/client, with no build needed for static HTML."
               }
             },
-            "required": [
-              "enabled"
-            ],
             "additionalProperties": false
           }
         },

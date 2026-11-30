@@ -145,6 +145,13 @@ public final class AgentRunTarget {
 		return project != null && !isUser();
 	}
 
+	/** Only app projects use automatic regression branches; skill/notebook/user assets keep their own lifecycle. */
+	public boolean isAppProject() {
+		if (!isProject() || prerna.util.SystemDefaultEngines.isSystemProject(getProjectId())) return false;
+		IProject.PROJECT_TYPE type = project.getProjectType();
+		return type == IProject.PROJECT_TYPE.CODE || type == IProject.PROJECT_TYPE.BLOCKS;
+	}
+
 	/**
 	 * Push the selected asset target to central storage when clustering is active.
 	 * Room messages are still synchronized separately by the runner/tool handlers.
