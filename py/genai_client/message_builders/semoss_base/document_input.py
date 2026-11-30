@@ -491,22 +491,26 @@ class DocumentInputProcessor:
             ),
             settings.max_tokens or 0,
         )
-        text_bytes = 256 + 32 * len(messages)
-        for message in messages:
-            payload = message.model_dump(mode="json", exclude={"media_content"})
-            if payload.get("parts"):
-                payload["parts"] = [
-                    part for part in payload["parts"] if part["type"] != "MEDIA"
-                ]
-            text_bytes += len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        prompt_tokens = text_bytes // ESTIMATE_BYTES_PER_TOKEN
+        prompt_tokens: Optional[int] = None
         if count_request_tokens is not None:
             try:
                 count = count_request_tokens(messages)
                 if count is not None:
                     prompt_tokens = count.tokens
             except Exception:
-                pass  # counting never fails the request; keep the estimate
+                pass  # counting never fails the request; fall back to estimate
+        if prompt_tokens is None:
+            text_bytes = 256 + 32 * len(messages)
+            for message in messages:
+                payload = message.model_dump(mode="json", exclude={"media_content"})
+                if payload.get("parts"):
+                    payload["parts"] = [
+                        part for part in payload["parts"] if part["type"] != "MEDIA"
+                    ]
+                text_bytes += len(
+                    json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                )
+            prompt_tokens = text_bytes // ESTIMATE_BYTES_PER_TOKEN
         if prompt_tokens + int(output_tokens) > settings.context_window:
             raise ContextBudgetError(
                 "The extracted documents and conversation exceed the conservative "
