@@ -85,7 +85,8 @@ public final class BrainTopicRoomUtils {
 		List<Map<String, Object>> topics = CollaborationDbUtils.query("SELECT r.TOPIC_ID, r.STATE, r.ORIGIN, "
 				+ "r.CHANGED_AT, t.NAME, t.COLOR FROM BRAIN_TOPIC_ROOM r JOIN BRAIN_TOPIC t ON t.OWNER_ID = r.OWNER_ID "
 				+ "AND t.OWNER_TYPE = r.OWNER_TYPE AND t.TOPIC_ID = r.TOPIC_ID "
-				+ "WHERE r.OWNER_ID = ? AND r.OWNER_TYPE = ? AND r.ROOM_ID = ? ORDER BY r.CHANGED_AT DESC, r.TOPIC_ID",
+				+ "WHERE r.OWNER_ID = ? AND r.OWNER_TYPE = ? AND r.ROOM_ID = ? AND t.STATUS <> ? "
+				+ "ORDER BY r.CHANGED_AT DESC, r.TOPIC_ID",
 				rs -> {
 					Map<String, Object> row = new LinkedHashMap<>();
 					row.put("topicId", CollaborationDbUtils.getString(rs, "TOPIC_ID"));
@@ -95,7 +96,7 @@ public final class BrainTopicRoomUtils {
 					row.put("origin", CollaborationDbUtils.getString(rs, "ORIGIN"));
 					row.put("changedAt", CollaborationDbUtils.getTimestamp(rs, "CHANGED_AT"));
 					return row;
-				}, owner.getValue0(), owner.getValue1(), chat.roomId());
+				}, owner.getValue0(), owner.getValue1(), chat.roomId(), BrainTopicUtils.ARCHIVED);
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("roomId", chat.roomId());
 		result.put("threadId", chat.threadId());
@@ -127,12 +128,13 @@ public final class BrainTopicRoomUtils {
 		// a guess never turns into a link the owner made; the next sync files the sent mail like any other
 		return CollaborationDbUtils.query("SELECT r.TOPIC_ID FROM BRAIN_TOPIC_ROOM r JOIN BRAIN_TOPIC t "
 				+ "ON t.OWNER_ID = r.OWNER_ID AND t.OWNER_TYPE = r.OWNER_TYPE AND t.TOPIC_ID = r.TOPIC_ID "
-				+ "WHERE r.OWNER_ID = ? AND r.OWNER_TYPE = ? AND r.ROOM_ID = ? AND r.STATE = ? "
+				+ "WHERE r.OWNER_ID = ? AND r.OWNER_TYPE = ? AND r.ROOM_ID = ? AND r.STATE = ? AND t.STATUS IN (?, ?) "
 				+ "AND (r.ORIGIN IS NULL OR r.ORIGIN NOT IN (?, ?) OR (r.ORIGIN = ? AND EXISTS (SELECT 1 FROM "
 				+ "BRAIN_THREAD_TOPIC l WHERE l.OWNER_ID = r.OWNER_ID AND l.OWNER_TYPE = r.OWNER_TYPE "
 				+ "AND l.THREAD_ID = ? AND l.TOPIC_ID = r.TOPIC_ID AND (l.SOURCE = ? OR l.CLASSIFIER_VERSION IN (?, ?))))) "
 				+ "ORDER BY r.TOPIC_ID", rs -> rs.getString("TOPIC_ID"), owner.getValue0(), owner.getValue1(),
-				chat.roomId(), LINKED, BrainChatTopics.BRAIN, THREAD, THREAD,
+				chat.roomId(), LINKED, BrainTopicUtils.ACTIVE, BrainTopicUtils.DORMANT, BrainChatTopics.BRAIN, THREAD,
+				THREAD,
 				chat.threadId() == null ? "" : chat.threadId(), BrainProfileUtils.YOU, BrainTopicOnboarding.VERSION,
 				BrainMailFolders.FILED);
 	}
@@ -141,6 +143,33 @@ public final class BrainTopicRoomUtils {
 	static Set<String> dismissed(String ownerId, String ownerType, String roomId) {
 		return new HashSet<>(CollaborationDbUtils.query("SELECT TOPIC_ID FROM BRAIN_TOPIC_ROOM" + OWNED_ROOM
 				+ " AND STATE = ?", rs -> rs.getString("TOPIC_ID"), ownerId, ownerType, roomId, DISMISSED));
+	}
+
+	// open chats linked to each topic, for the topic list; closed chats are not counted
+	static Map<String, Integer> activeChatsByTopic(String ownerId, String ownerType) {
+		Map<String, Set<String>> roomsByTopic = new HashMap<>();
+		for (String[] link : CollaborationDbUtils.query("SELECT TOPIC_ID, ROOM_ID FROM BRAIN_TOPIC_ROOM "
+				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND STATE = ?",
+				rs -> new String[] { rs.getString("TOPIC_ID"), rs.getString("ROOM_ID") }, ownerId, ownerType, LINKED)) {
+			roomsByTopic.computeIfAbsent(link[0], k -> new HashSet<>()).add(link[1]);
+		}
+		Map<String, Integer> counts = new HashMap<>();
+		if (roomsByTopic.isEmpty()) {
+			return counts;
+		}
+		Set<String> open = new HashSet<>();
+		Set<String> all = new HashSet<>();
+		roomsByTopic.values().forEach(all::addAll);
+		for (Map<String, Object> room : activeRooms(ownerId, new ArrayList<>(all))) {
+			open.add((String) room.get("roomId"));
+		}
+		roomsByTopic.forEach((topicId, rooms) -> {
+			rooms.retainAll(open);
+			if (!rooms.isEmpty()) {
+				counts.put(topicId, rooms.size());
+			}
+		});
+		return counts;
 	}
 
 	/** A topic's linked chats, most recently active first; closed chats are left out. */
@@ -288,7 +317,7 @@ public final class BrainTopicRoomUtils {
 				ownerType, sourceTopicId);
 	}
 
-	// archive and delete: the topic leaves every chat; restoring it does not bring the links back
+	// delete: the topic leaves every chat. Archive keeps the links so a restore brings the chats back
 	static void removeRooms(Connection conn, String ownerId, String ownerType, String topicId) throws SQLException {
 		CollaborationDbUtils.update(conn,
 				"DELETE FROM BRAIN_TOPIC_ROOM WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?", ownerId,
