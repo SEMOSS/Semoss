@@ -5,7 +5,7 @@ ARG BASE_TAG=latest
 ARG COPILOT_VERSION=latest
 
 #global argument for tomcat
-ARG TOMCAT_VERSION=11.0.27
+ARG TOMCAT_VERSION=11.0.29
 # Which tomcat-builder variant to base on. Empty = the standard image; pass
 #   --build-arg TOMCAT_TAG_SUFFIX=-fips
 # for the FIPS 140-3 variant. Only the SUFFIX crosses the workflow boundary, so
@@ -15,7 +15,7 @@ ARG TOMCAT_VERSION=11.0.27
 # boots cleanly while being non-compliant.
 ARG TOMCAT_TAG_SUFFIX=
 ARG JAVA_HOME=/usr/lib/jvm/zulu25
-ARG MAVEN_HOME=/opt/apache-maven-3.9.16
+ARG MAVEN_HOME=/opt/apache-maven-3.10.0
 
 #setting up the tomcat builder for later below. this is for env var expansion.
 FROM quay.io/semoss/tomcat-builder:${TOMCAT_VERSION}${TOMCAT_TAG_SUFFIX} AS tomcat_builder
@@ -102,6 +102,7 @@ ENV LC_ALL='en_US.UTF-8'
 
 COPY --from=tomcat_builder /usr/lib/jvm/zulu25 /usr/lib/jvm/zulu25
 COPY --from=tomcat_builder /usr/local/bin/copilot /usr/local/bin/copilot
+COPY --from=tomcat_builder /usr/bin/openshell /usr/local/bin/openshell
 
 RUN	yum update -y \
 	&& yum install -y git curl unzip lsof vim nano procps-ng ca-certificates tar gzip \
