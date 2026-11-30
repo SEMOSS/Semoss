@@ -31,6 +31,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -74,11 +75,7 @@ public final class BrainReviewUtils {
 
 	// ---- read ----
 
-	/**
-	 * Open reviews are newest first; resolved reviews are most recently resolved first.
-	 * Topic-choice reviews include data.candidateSignals keyed by topic id, capturing
-	 * the filing evidence when the question was last open. Older reviews may omit it.
-	 */
+	// open: newest first; resolved: most recently resolved first
 	public static Map<String, Object> listReview(User user, String status, int limit, int offset) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
@@ -90,6 +87,7 @@ public final class BrainReviewUtils {
 		List<Map<String, Object>> items = CollaborationDbUtils.query(CollaborationDbUtils
 				.page("SELECT " + REVIEW_COLUMNS + " FROM BRAIN_REVIEW" + where + order, limit, offset),
 				rs -> mapReview(rs, ownerId, ownerType), ownerId, ownerType, want);
+		addReasons(ownerId, ownerType, items);
 		Map<String, Object> page = new LinkedHashMap<>();
 		page.put("items", items);
 		page.put("total",
@@ -99,7 +97,37 @@ public final class BrainReviewUtils {
 
 	public static Map<String, Object> getReview(User user, String reviewId) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-		return requireReview(owner.getValue0(), owner.getValue1(), reviewId);
+		Map<String, Object> review = requireReview(owner.getValue0(), owner.getValue1(), reviewId);
+		addReasons(owner.getValue0(), owner.getValue1(), List.of(review));
+		return review;
+	}
+
+	// an open topic question shows why each candidate was suggested, read from the thread's links, not stored again
+	@SuppressWarnings("unchecked")
+	private static void addReasons(String ownerId, String ownerType, List<Map<String, Object>> reviews) {
+		Set<String> threads = new LinkedHashSet<>();
+		for (Map<String, Object> review : reviews) {
+			if (TOPIC_CHOICE.equals(review.get("kind")) && OPEN.equals(review.get("status"))
+					&& "thread".equals(review.get("refType"))) {
+				threads.add((String) review.get("refId"));
+			}
+		}
+		Map<String, List<Map<String, Object>>> links = BrainThreadUtils.links(ownerId, ownerType, threads, true);
+		for (Map<String, Object> review : reviews) {
+			Map<String, Object> data = (Map<String, Object>) review.get("data");
+			if (!threads.contains(review.get("refId")) || !(data.get("candidates") instanceof List<?> candidates)) {
+				continue;
+			}
+			Map<String, Object> reasons = new LinkedHashMap<>();
+			for (Map<String, Object> link : links.getOrDefault(review.get("refId"), List.of())) {
+				if (candidates.contains(link.get("topicId")) && link.get("reason") != null) {
+					reasons.put((String) link.get("topicId"), link.get("reason"));
+				}
+			}
+			if (!reasons.isEmpty()) {
+				data.put("reasons", reasons);
+			}
+		}
 	}
 
 	// ---- write ----

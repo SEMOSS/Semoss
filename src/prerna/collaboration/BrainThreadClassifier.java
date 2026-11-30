@@ -646,34 +646,32 @@ public final class BrainThreadClassifier {
 				// tie reads as no pick, so it stays unassigned instead of suggesting a topic
 				confidence = (int) Math.min(100, Math.round(900 * margin));
 			}
-			int baseConfidence = confidence;
-			// A VIP supports only the best topic after keyword weighting.
-			boolean topicVipApplied = vipTopics.contains(bestId) && !OTHER_TOPIC.equals(bestId);
-			if (topicVipApplied) {
+			// surer, never a different topic: the VIP only counts for the topic the model already ranks first
+			boolean vip = vipTopics.contains(bestId);
+			if (vip) {
 				confidence = Math.min(100, confidence + VIP_FILING_POINTS);
 			}
-			Map<String, Object> bestSignals = BrainFilingSignals.forLink(scores, bestId, baseConfidence,
-					confidence, topicVipApplied);
 			if (OTHER_TOPIC.equals(bestId)) {
 				band = "unassigned";
 			} else if (confidence >= ctx.fileAt() && !noneOfItsPeople(ctx, threadId, bestId)) {
 				band = "filed";
 				topicId = bestId;
-				if (!ctx.dryRun() && !link(ctx, threadId, bestId, "confirmed", confidence, bestSignals)) {
+				if (!ctx.dryRun() && !link(ctx, threadId, bestId, "confirmed", confidence,
+						BrainFilingReasons.forLink(scores.topics(), bestId, vip))) {
 					return new Filing(null, confidence, "unassigned");
 				}
 			} else if (confidence >= askAt && nextId != null) {
 				band = "asked";
 				if (!ctx.dryRun()) {
-					if (!link(ctx, threadId, bestId, "suggested", confidence, bestSignals)) {
+					if (!link(ctx, threadId, bestId, "suggested", confidence,
+							BrainFilingReasons.forLink(scores.topics(), bestId, vip))) {
 						return new Filing(null, confidence, "unassigned");
 					}
 					List<String> candidates = OTHER_TOPIC.equals(nextId) ? List.of(bestId) : List.of(bestId, nextId);
 					// the runner-up is linked too, so the owner can pick either one or both
 					if (candidates.size() > 1) {
-						int runnerUpConfidence = (int) Math.round(100 * ranked.get(1).getValue());
-						link(ctx, threadId, nextId, "suggested", runnerUpConfidence,
-								BrainFilingSignals.forLink(scores, nextId, runnerUpConfidence, runnerUpConfidence, false));
+						link(ctx, threadId, nextId, "suggested", (int) Math.round(100 * ranked.get(1).getValue()),
+								BrainFilingReasons.forLink(scores.topics(), nextId, false));
 					}
 					ask(ctx, threadId, candidates);
 				}
@@ -705,18 +703,9 @@ public final class BrainThreadClassifier {
 
 	// keyed by its candidates, so a new question replaces the open one; Brain's own close is undone, the owner's stands
 	private static void ask(Context ctx, String threadId, List<String> candidates) {
-		Map<String, Object> candidateSignals = new LinkedHashMap<>();
-		for (Map<String, Object> topicLink : BrainThreadUtils.getLinks(ctx.ownerId(), ctx.ownerType(), threadId)) {
-			if (topicLink.get("topicId") instanceof String id && candidates.contains(id)) {
-				candidateSignals.put(id, topicLink.get("signals"));
-			}
-		}
-		Map<String, Object> detail = new LinkedHashMap<>();
-		detail.put("candidates", candidates);
-		detail.put("candidateSignals", candidateSignals);
 		Map<?, ?> review = (Map<?, ?>) BrainReviewUtils.addReview(ctx.ownerId(), ctx.ownerType(),
 				BrainReviewUtils.TOPIC_CHOICE, "thread", threadId,
-				ctx.classifier().version() + ":" + String.join(",", candidates), detail)
+				ctx.classifier().version() + ":" + String.join(",", candidates), Map.of("candidates", candidates))
 				.get("review");
 		String questions = " WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND KIND = ? AND REF_TYPE = ? AND REF_ID = ?";
 		CollaborationDbUtils.update("UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ?" + questions
@@ -727,32 +716,15 @@ public final class BrainThreadClassifier {
 				+ questions + " AND REVIEW_ID = ? AND STATUS = ? AND RESOLVED_BY = ?", BrainReviewUtils.OPEN,
 				ctx.ownerId(), ctx.ownerType(), BrainReviewUtils.TOPIC_CHOICE, "thread", threadId, review.get("id"),
 				BrainReviewUtils.DISMISSED, WorkItemUtils.BRAIN);
-		CollaborationDbUtils.update("UPDATE BRAIN_REVIEW SET DETAIL_JSON = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-				+ "AND REVIEW_ID = ? AND STATUS = ?", CollaborationDbUtils.toJson(detail), ctx.ownerId(),
-				ctx.ownerType(), review.get("id"), BrainReviewUtils.OPEN);
 	}
 
 	private static BrainClassifier.Scores modelScores(Context ctx, String threadId, String subject,
 			List<Map<String, Object>> messages, boolean kept) {
-		BrainClassifier.ThreadInput thread = input(ctx, threadId, subject, messages, true,
-				BrainMailFolders.facts(ctx.ownerId(), ctx.ownerType(), threadId, ctx.folders()));
-		// Keep example subjects for the model without losing structured keyword/person evidence.
-		List<BrainClassifier.TopicOption> options = kept ? List.of()
-				: BrainTopicEvidence.describe(ctx.topics(), ctx.evidence(), threadId);
-		BrainClassifier.Scores scores = ctx.classifier().score(thread, options, ctx.insight());
-		List<BrainClassifier.Message> evidenceMessages = thread.messages();
-		// Jev's default window sends only the newest message to the model.
-		if (ctx.classifier() instanceof JevBrainClassifier && !thread.earlier() && !evidenceMessages.isEmpty()) {
-			evidenceMessages = List.of(evidenceMessages.get(evidenceMessages.size() - 1));
-		}
-		Set<String> senderIds = new HashSet<>();
-		for (int i = messages.size() - evidenceMessages.size(); i < messages.size(); i++) {
-			if (messages.get(i).get("fromId") instanceof String id) {
-				senderIds.add(id);
-			}
-		}
-		return BrainFilingSignals.apply(scores, options, subject, evidenceMessages, senderIds,
-				BrainThreadTopicDecisions.rejected(ctx.ownerId(), ctx.ownerType(), threadId));
+		return ctx.classifier().score(input(ctx, threadId, subject, messages, true,
+				BrainMailFolders.facts(ctx.ownerId(), ctx.ownerType(), threadId, ctx.folders())),
+				// each topic with what is filed under it, less this thread's own subject
+				kept ? List.of() : BrainTopicEvidence.describe(ctx.topics(), ctx.evidence(), threadId),
+				ctx.insight());
 	}
 
 	// Machine mail is left out of Work, but some of it is the cleanest ask there is: a ticket assigned to the
@@ -906,7 +878,7 @@ public final class BrainThreadClassifier {
 		return name == null || name.isBlank() ? address : name + " <" + address + ">";
 	}
 
-	// The default window, unless configured for this engine or set to 0 for newest-only scoring.
+	// the default, unless RDF_Map gives this engine a context window (or 0 for the newest message alone)
 	private static Window window(String engine) {
 		Map<String, Object> all = CollaborationDbUtils
 				.parseMap(Utility.getDIHelperProperty(Constants.COLLAB_CLASSIFIER_WINDOW));
@@ -1119,15 +1091,12 @@ public final class BrainThreadClassifier {
 				"self"));
 		BrainOrgDomains.Org ownOrg = BrainOrgDomains.load(ownerId, ownerType, myDomain);
 		Map<String, Set<String>> people = new HashMap<>();
-		Map<String, Set<String>> personIds = new HashMap<>();
 		Map<String, Set<String>> domains = new HashMap<>();
 		// the folders the owner keeps the topic's mail in
 		Map<String, List<String>> folders = BrainMailFolders.topicFolders(ownerId, ownerType);
-		CollaborationDbUtils.query("SELECT tp.TOPIC_ID, p.PERSON_ID, p.DISPLAY_NAME, p.EMAIL_NORM FROM BRAIN_TOPIC_PERSON tp JOIN "
+		CollaborationDbUtils.query("SELECT tp.TOPIC_ID, p.DISPLAY_NAME, p.EMAIL_NORM FROM BRAIN_TOPIC_PERSON tp JOIN "
 				+ "BRAIN_PERSON p ON p.OWNER_ID = tp.OWNER_ID AND p.OWNER_TYPE = tp.OWNER_TYPE AND p.PERSON_ID = tp.PERSON_ID "
 				+ "WHERE tp.OWNER_ID = ? AND tp.OWNER_TYPE = ? AND tp.STATE IN (?, ?) ORDER BY tp.CHANGED_AT", rs -> {
-					personIds.computeIfAbsent(rs.getString("TOPIC_ID"), k -> new LinkedHashSet<>())
-							.add(rs.getString("PERSON_ID"));
 					String name = CollaborationDbUtils.getString(rs, "DISPLAY_NAME");
 					if (name != null && !name.isBlank()) {
 						people.computeIfAbsent(rs.getString(1), k -> new LinkedHashSet<>()).add(name);
@@ -1177,9 +1146,7 @@ public final class BrainThreadClassifier {
 								.append(String.join(", ", CollaborationDbUtils.toStringList(keywords))).append('.');
 					}
 					return new BrainClassifier.TopicOption(rs.getString("TOPIC_ID"),
-							CollaborationDbUtils.getString(rs, "NAME"), describe.toString().trim(),
-							CollaborationDbUtils.toStringList(keywords),
-							new ArrayList<>(personIds.getOrDefault(topicId, Set.of())));
+							CollaborationDbUtils.getString(rs, "NAME"), describe.toString().trim());
 				}, ownerId, ownerType, BrainTopicUtils.ACTIVE, BrainTopicUtils.DORMANT);
 	}
 
@@ -1261,7 +1228,8 @@ public final class BrainThreadClassifier {
 		return linkKept(ownerId, ownerType, threadId, topicId, Map.of("folder", true), BrainMailFolders.FILED);
 	}
 
-	// Accepted proposals and folder filings share the same protections for owner decisions.
+	// files a thread under a topic on the owner's word (a folder they keep for it, a proposal they accepted): a
+	// guess of Brain's gives way, a thread the owner filed or refused for this topic, or an automated one, is left
 	static boolean linkKept(String ownerId, String ownerType, String threadId, String topicId,
 			Map<String, Object> signals, String version) {
 		Timestamp now = CollaborationDbUtils.now();
@@ -1333,7 +1301,7 @@ public final class BrainThreadClassifier {
 	// a classifier link replaces an earlier classifier link on the same topic, and a confirmed one also the topics
 	// Brain suggested before; the first link left is the primary
 	private static boolean link(Context ctx, String threadId, String topicId, String source, int confidence,
-			Map<String, Object> filingSignals) {
+			Map<String, Object> signals) {
 		Timestamp now = CollaborationDbUtils.now();
 		boolean[] written = { false };
 		boolean filed = "confirmed".equals(source);
@@ -1361,7 +1329,7 @@ public final class BrainThreadClassifier {
 							+ "SOURCE, CONFIDENCE, IS_PRIMARY, SIGNALS_JSON, CLASSIFIER_VERSION, CHANGED_BY, CHANGED_AT) "
 							+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 					ctx.ownerId(), ctx.ownerType(), threadId, topicId, source, confidence, !hasPrimary,
-					CollaborationDbUtils.toJson(filingSignals), ctx.classifier().version(), "brain", now);
+					CollaborationDbUtils.toJson(signals), ctx.classifier().version(), "brain", now);
 			written[0] = true;
 		});
 		if (written[0] && filed) {
@@ -1371,9 +1339,10 @@ public final class BrainThreadClassifier {
 		return written[0];
 	}
 
-	// Failed sorts are retried by sync up to this limit.
+	// sort attempts a thread may fail before it is left alone; each sync retries the ones still under this
 	static final int SORT_TRIES = 3;
 
+	// a failed sort counts one try, a sorted thread starts again from zero; the next sync reads the count
 	private static void recordSort(String ownerId, String ownerType, List<Result> results) {
 		for (Result r : results) {
 			if (r.error() != null) {

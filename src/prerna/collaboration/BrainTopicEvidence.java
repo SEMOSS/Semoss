@@ -193,8 +193,7 @@ final class BrainTopicEvidence {
 			}
 			described.add(subjects.isEmpty() ? topic
 					: new BrainClassifier.TopicOption(topic.id(), topic.name(),
-							(text + LABEL + String.join("; ", subjects) + ".").trim(),
-							topic.keywords(), topic.personIds()));
+							(text + LABEL + String.join("; ", subjects) + ".").trim()));
 		}
 		return described;
 	}

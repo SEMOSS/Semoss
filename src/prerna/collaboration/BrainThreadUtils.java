@@ -32,6 +32,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -41,6 +42,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.javatuples.Pair;
+import org.javatuples.Triplet;
 
 import prerna.auth.User;
 import prerna.om.Insight;
@@ -120,7 +122,7 @@ public final class BrainThreadUtils {
 					}
 					return row;
 				}, params.toArray());
-		addLinks(ownerId, ownerType, items);
+		addLinks(ownerId, ownerType, items, false);
 		if (detail) {
 			addParticipants(ownerId, ownerType, items);
 			addLatestMessage(ownerId, ownerType, items);
@@ -141,11 +143,7 @@ public final class BrainThreadUtils {
 		return page;
 	}
 
-	/**
-	 * Reads one owned thread with the same metadata as a detailed list row.
-	 * Each topicLinks entry includes signals: keyword matches, associated senders,
-	 * scores and the applied topic VIP boost. Older links may have legacy or null signals.
-	 */
+	/** Reads one owned thread with the same metadata as a detailed list row. */
 	public static Map<String, Object> getThread(User user, String threadId) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> thread = CollaborationDbUtils.queryOne(
@@ -160,7 +158,7 @@ public final class BrainThreadUtils {
 				}, owner.getValue0(), owner.getValue1(), threadId);
 		if (thread == null) throw new IllegalArgumentException("Thread not found");
 		List<Map<String, Object>> rows = List.of(thread);
-		addLinks(owner.getValue0(), owner.getValue1(), rows);
+		addLinks(owner.getValue0(), owner.getValue1(), rows, true);
 		addParticipants(owner.getValue0(), owner.getValue1(), rows);
 		addLatestMessage(owner.getValue0(), owner.getValue1(), rows);
 		thread.put("summaryCurrent", WorkThreadInsights.covers((String) thread.remove("summaryRef"),
@@ -169,7 +167,7 @@ public final class BrainThreadUtils {
 	}
 
 	static List<Map<String, Object>> getLinks(String ownerId, String ownerType, String threadId) {
-		return CollaborationDbUtils.query("SELECT TOPIC_ID, SOURCE, CONFIDENCE, IS_PRIMARY, SIGNALS_JSON FROM BRAIN_THREAD_TOPIC "
+		return CollaborationDbUtils.query("SELECT TOPIC_ID, SOURCE, CONFIDENCE, IS_PRIMARY FROM BRAIN_THREAD_TOPIC "
 				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ? ORDER BY IS_PRIMARY DESC, CONFIDENCE DESC, "
 				+ "TOPIC_ID", BrainThreadUtils::mapLink, ownerId, ownerType, threadId);
 	}
@@ -306,7 +304,7 @@ public final class BrainThreadUtils {
 				"SELECT " + THREAD_COLUMNS + ", " + OPEN_TOPIC_CHOICE + " AS NEEDS_CHOICE FROM BRAIN_THREAD t "
 						+ "WHERE t.OWNER_ID = ? AND t.OWNER_TYPE = ? AND t.THREAD_ID = ?",
 				BrainThreadUtils::mapThread, ownerId, ownerType, threadId);
-		addLinks(ownerId, ownerType, List.of(thread));
+		addLinks(ownerId, ownerType, List.of(thread), true);
 		return thread;
 	}
 
@@ -349,7 +347,7 @@ public final class BrainThreadUtils {
 				"SELECT " + THREAD_COLUMNS + ", " + OPEN_TOPIC_CHOICE + " AS NEEDS_CHOICE FROM BRAIN_THREAD t "
 						+ "WHERE t.OWNER_ID = ? AND t.OWNER_TYPE = ? AND t.THREAD_ID = ?",
 				BrainThreadUtils::mapThread, ownerId, ownerType, threadId);
-		addLinks(ownerId, ownerType, List.of(thread));
+		addLinks(ownerId, ownerType, List.of(thread), true);
 		result.put("thread", thread);
 		return result;
 	}
@@ -377,30 +375,87 @@ public final class BrainThreadUtils {
 				true, ownerId, ownerType, threadId, topicId);
 	}
 
-	// one query for every thread on the page
-	private static void addLinks(String ownerId, String ownerType, List<Map<String, Object>> threads) {
+	// one query for every thread on the page; reasons only when asked, so a long list does not pay for them
+	private static void addLinks(String ownerId, String ownerType, List<Map<String, Object>> threads,
+			boolean reasons) {
 		if (threads.isEmpty()) {
 			return;
 		}
-		Map<String, List<Map<String, Object>>> byThread = new HashMap<>();
-		List<Object> params = new ArrayList<>(List.of(ownerId, ownerType));
 		Set<String> ids = new HashSet<>();
 		for (Map<String, Object> thread : threads) {
 			ids.add((String) thread.get("id"));
 		}
-		params.addAll(ids);
-		for (Pair<String, Map<String, Object>> row : CollaborationDbUtils.query(
-				"SELECT THREAD_ID, TOPIC_ID, SOURCE, CONFIDENCE, IS_PRIMARY, SIGNALS_JSON FROM BRAIN_THREAD_TOPIC "
-						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID IN ("
-						+ CollaborationDbUtils.placeholders(ids.size()) + ") "
-						+ "ORDER BY IS_PRIMARY DESC, CONFIDENCE DESC, TOPIC_ID",
-				rs -> Pair.with(rs.getString("THREAD_ID"), mapLink(rs)), params.toArray())) {
-			byThread.computeIfAbsent(row.getValue0(), k -> new ArrayList<>()).add(row.getValue1());
-		}
+		Map<String, List<Map<String, Object>>> byThread = links(ownerId, ownerType, ids, reasons);
 		for (Map<String, Object> thread : threads) {
 			thread.put("topicLinks", byThread.getOrDefault(thread.get("id"), new ArrayList<>()));
 		}
 	}
+
+	// the links of these threads; with reasons, each also says why it was made (the stored scores, a topic VIP,
+	// and which of the topic's people are on the thread), in two queries however many threads
+	@SuppressWarnings("unchecked")
+	static Map<String, List<Map<String, Object>>> links(String ownerId, String ownerType,
+			Collection<String> threadIds, boolean reasons) {
+		Map<String, List<Map<String, Object>>> byThread = new HashMap<>();
+		if (threadIds.isEmpty()) {
+			return byThread;
+		}
+		List<Object> params = new ArrayList<>(List.of(ownerId, ownerType));
+		params.addAll(threadIds);
+		String in = " IN (" + CollaborationDbUtils.placeholders(threadIds.size()) + ") ";
+		for (Pair<String, Map<String, Object>> row : CollaborationDbUtils.query(
+				"SELECT THREAD_ID, TOPIC_ID, SOURCE, CONFIDENCE, IS_PRIMARY" + (reasons ? ", SIGNALS_JSON" : "")
+						+ " FROM BRAIN_THREAD_TOPIC "
+						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID" + in
+						+ "ORDER BY IS_PRIMARY DESC, CONFIDENCE DESC, TOPIC_ID",
+				rs -> {
+					Map<String, Object> link = mapLink(rs);
+					Map<String, Object> reason = !reasons ? null
+							: BrainFilingReasons.read(
+									CollaborationDbUtils.parseMap(CollaborationDbUtils.getString(rs, "SIGNALS_JSON")),
+									(String) link.get("topicId"));
+					if (reason != null) {
+						link.put("reason", reason);
+					}
+					return Pair.with(rs.getString("THREAD_ID"), link);
+				}, params.toArray())) {
+			byThread.computeIfAbsent(row.getValue0(), k -> new ArrayList<>()).add(row.getValue1());
+		}
+		if (!reasons || byThread.isEmpty()) {
+			return byThread;
+		}
+		List<Object> peopleParams = new ArrayList<>(List.of(ownerId, ownerType, BrainTopicUtils.MEMBER, "self"));
+		peopleParams.addAll(threadIds);
+		for (Triplet<String, String, String> row : CollaborationDbUtils.query(
+				"SELECT part.THREAD_ID, tp.TOPIC_ID, p.DISPLAY_NAME FROM BRAIN_THREAD_PARTICIPANT part "
+						+ "JOIN BRAIN_TOPIC_PERSON tp ON tp.OWNER_ID = part.OWNER_ID AND tp.OWNER_TYPE = part.OWNER_TYPE "
+						+ "AND tp.PERSON_ID = part.PERSON_ID JOIN BRAIN_PERSON p ON p.OWNER_ID = part.OWNER_ID "
+						+ "AND p.OWNER_TYPE = part.OWNER_TYPE AND p.PERSON_ID = part.PERSON_ID "
+						+ "WHERE part.OWNER_ID = ? AND part.OWNER_TYPE = ? AND tp.STATE = ? "
+						+ "AND (p.RELATIONSHIP IS NULL OR p.RELATIONSHIP <> ?) AND part.THREAD_ID" + in
+						+ "ORDER BY p.DISPLAY_NAME",
+				rs -> Triplet.with(rs.getString("THREAD_ID"), rs.getString("TOPIC_ID"),
+						CollaborationDbUtils.getString(rs, "DISPLAY_NAME")),
+				peopleParams.toArray())) {
+			if (row.getValue2() == null || row.getValue2().isBlank()) {
+				continue;
+			}
+			for (Map<String, Object> link : byThread.getOrDefault(row.getValue0(), List.of())) {
+				if (row.getValue1().equals(link.get("topicId"))) {
+					Map<String, Object> reason = (Map<String, Object>) link.computeIfAbsent("reason",
+							k -> new LinkedHashMap<String, Object>());
+					List<String> people = (List<String>) reason.computeIfAbsent("people", k -> new ArrayList<String>());
+					if (people.size() < PEOPLE_SHOWN) {
+						people.add(row.getValue2());
+					}
+				}
+			}
+		}
+		return byThread;
+	}
+
+	// a few names say it; more only grow the page
+	private static final int PEOPLE_SHOWN = 3;
 
 	private static void addParticipants(String ownerId, String ownerType, List<Map<String, Object>> threads) {
 		if (threads.isEmpty()) {
@@ -494,7 +549,6 @@ public final class BrainThreadUtils {
 		Integer confidence = CollaborationDbUtils.getInteger(rs, "CONFIDENCE");
 		link.put("confidence", confidence == null ? 0 : confidence);
 		link.put("primary", Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IS_PRIMARY")));
-		link.put("signals", CollaborationDbUtils.parseMap(CollaborationDbUtils.getString(rs, "SIGNALS_JSON")));
 		return link;
 	}
 
