@@ -118,7 +118,7 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 				.key(TOPIC, "Only threads in this topic, by name, when the id is not known; must match one topic")
 				.key(QUERY, "Optional. The names and key words to find, not a long sentence; they are matched against the "
 						+ "thread subject, summary, and people, and against the message text")
-				.key(PERSON, "Only threads with a person whose name or email contains this")
+				.key(PERSON, "Only threads with a person whose name or email contains every word of this, in any order")
 				.key(FROM, "Only threads with a message on or after this date (YYYY-MM-DD)")
 				.key(TO, "Only threads with a message on or before this date (YYYY-MM-DD)")
 				.key(LIMIT, "Best N threads, default 10, at most 25")
