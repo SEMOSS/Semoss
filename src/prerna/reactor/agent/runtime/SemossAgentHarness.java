@@ -266,7 +266,8 @@ public class SemossAgentHarness implements IAgentHarness {
 				? SemossHarnessPrompts.SYSTEM_PROMPT
 				: CollaborationRunMode.isRoutine(room) && ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH
 						? CollaborationPrompts.routinePrompt(CollaborationUtils.routineDelivery(room))
-						: CollaborationPrompts.BASE_PROMPT);
+						: CollaborationUtils.brainEnabled() ? CollaborationPrompts.BASE_PROMPT
+								: CollaborationPrompts.livePrompt());
 		composed.append("\n\n").append(DeferredAgentTools.PROMPT);
 		// Prompt block matches the tools exposed to this run.
 		if (canSpawn && !agentConfig.hasPptxWorkflow()) {

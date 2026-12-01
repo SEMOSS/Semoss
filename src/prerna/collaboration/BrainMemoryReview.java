@@ -234,7 +234,9 @@ public final class BrainMemoryReview {
 			// the people and topics this chat's runs recall for, so a memory links the way Remember links it
 			Room room = user.getRoomHash().get(roomId);
 			Scope scope = BrainMemoryRecall.scope(ownerId, ownerType, threadId,
-					room == null ? null : BrainTopicBrief.chatTopics(user, room));
+					CollaborationUtils.brainEnabled()
+							? (room == null ? null : BrainTopicBrief.chatTopics(user, room))
+							: List.of());
 			List<Turn> earlier = read.earlier().subList(Math.max(0, read.earlier().size() - CONTEXT_TURNS),
 					read.earlier().size());
 			Map<String, Ref> refs = new LinkedHashMap<>();
@@ -370,8 +372,10 @@ public final class BrainMemoryReview {
 		for (String personId : scope.people()) {
 			about.add(new Ref(BrainMemoryUtils.PERSON, personId));
 		}
-		for (String topicId : scope.topics()) {
-			about.add(new Ref(BrainMemoryUtils.TOPIC, topicId));
+		if (CollaborationUtils.brainEnabled()) {
+			for (String topicId : scope.topics()) {
+				about.add(new Ref(BrainMemoryUtils.TOPIC, topicId));
+			}
 		}
 		Map<Ref, String> names = BrainMemoryUtils.names(ownerId, ownerType, about);
 		List<Map<String, Object>> people = new ArrayList<>();
