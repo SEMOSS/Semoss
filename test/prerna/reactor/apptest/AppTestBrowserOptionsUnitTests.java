@@ -33,16 +33,38 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
+import prerna.util.Utility;
 
 class AppTestBrowserOptionsUnitTests {
     @Test void headlessRemainsTheDefaultAndCannotKeepAnInvisibleWindow() {
         assertTrue(AppTestBrowserOptions.DEFAULT.headless());
         assertFalse(AppTestBrowserOptions.DEFAULT.keepOpen());
         assertThrows(IllegalArgumentException.class, () -> new AppTestBrowserOptions(true, true));
-        assertDoesNotThrow(() -> new AppTestBrowserOptions(false, true));
         var reactor = new RunAppTestsReactor().getReactorDefinition();
         assertEquals(Boolean.class, reactor.getKey("headless").getType());
         assertEquals(Boolean.class, reactor.getKey("keepOpen").getType());
+    }
+
+    @Test void headedPlaybackRequiresTheExplicitInstanceCapability() {
+        try (var settings = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
+            settings.when(() -> Utility.getDIHelperProperty(AppTestBrowserPolicy.ALLOW_HEADED_PROPERTY)).thenReturn(null);
+            assertFalse(AppTestBrowserPolicy.allowsHeaded());
+            assertDoesNotThrow(() -> new AppTestBrowserOptions(true, false));
+            var missing = assertThrows(IllegalArgumentException.class, () -> new AppTestBrowserOptions(false, false));
+            assertTrue(missing.getMessage().contains("APP_TEST_ALLOW_HEADED"));
+            assertTrue(missing.getMessage().contains("headless=true"));
+            for (String disabled : java.util.List.of("", "false", "not-a-boolean", "1")) {
+                settings.when(() -> Utility.getDIHelperProperty(AppTestBrowserPolicy.ALLOW_HEADED_PROPERTY)).thenReturn(disabled);
+                assertFalse(AppTestBrowserPolicy.allowsHeaded());
+                assertThrows(IllegalArgumentException.class, () -> new AppTestBrowserOptions(false, true));
+            }
+            settings.when(() -> Utility.getDIHelperProperty(AppTestBrowserPolicy.ALLOW_HEADED_PROPERTY)).thenReturn(" TrUe ");
+            assertTrue(AppTestBrowserPolicy.allowsHeaded());
+            assertDoesNotThrow(() -> new AppTestBrowserOptions(false, true));
+            assertDoesNotThrow(() -> new AppTestBrowserOptions(false, false));
+            assertTrue(AppTestBrowserOptions.DEFAULT.headless());
+            assertFalse(AppTestBrowserOptions.DEFAULT.keepOpen());
+        }
     }
 
     @Test void inspectionEndsWhenTheWindowClosesAndReleasesThePrivateDatabase() {

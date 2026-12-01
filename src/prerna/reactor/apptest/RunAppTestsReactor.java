@@ -124,7 +124,7 @@ public class RunAppTestsReactor extends AbstractAppTestReactor {
 				.key(RECORDING_IDS, k -> k.list(String.class).description("Explicit recording UUIDs returned by ListAppTestRecordings for this app. Read only selected files. Mutually exclusive with suite and all=true."))
 				.key(ALL, k -> k.type(Boolean.class).description("Set true only for an intentional full regression run of this app. Mutually exclusive with recordingIds and suite; omission never selects all tests."))
 				.key(SCENARIO, "Development fixture only, requires APP_TEST_ALLOW_MOCKS=true; never verifies an app.")
-				.key(HEADLESS, k -> k.type(Boolean.class).description("Default true. Set false to open Chromium on the backend machine desktop, not a remote user browser. Requires an available graphical display and full Chromium installation."))
+				.key(HEADLESS, k -> k.type(Boolean.class).description("Default true. False requires APP_TEST_ALLOW_HEADED=true in RDF_Map.prop and opens Chromium on the backend desktop, not a remote user browser. Requires a graphical display and full Chromium installation."))
 				.key(KEEP_OPEN, k -> k.type(Boolean.class).description("Default false; requires headless=false. Retain only the final browser window for up to 60 seconds after results are published, or until it is closed manually. Further app runs wait until inspection ends. Inspection does not change the recorded result."))
 				.key(REPEAT, k -> k.type(Integer.class).description("Optional 1 to 5. Replays each recording this many times in fresh browsers; it passes only if every replay passes, and differing results are reported FLAKY."))
 				.output(Map.class, "Run id, explicit target, initial status and maximum repair attempts");

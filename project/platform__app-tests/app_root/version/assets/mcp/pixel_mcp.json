@@ -96,11 +96,11 @@
           },
           "headless": {
             "type": "boolean",
-            "description": "Default true. Set false to open Chromium on the backend machine desktop. Requires an available display and full Playwright Chromium installation."
+            "description": "Default true. False is permitted only when APP_TEST_ALLOW_HEADED=true in server RDF_Map.prop. Opens Chromium on the backend desktop, not in the remote user browser; a graphical session and full browser installation are required."
           },
           "keepOpen": {
             "type": "boolean",
-            "description": "Default false; requires headless=false. Keep only the final window open for up to 60 seconds after testing, or until manually closed. Inspection does not change the result; another app run waits until the window closes."
+            "description": "Default false; requires headless=false and server APP_TEST_ALLOW_HEADED=true. Keep only the final window open for up to 60 seconds, or until manually closed. Another app run waits until inspection ends; inspection does not change results."
           }
         },
         "required": [
