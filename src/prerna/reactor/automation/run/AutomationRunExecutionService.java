@@ -115,7 +115,7 @@ final class AutomationRunExecutionService {
 
 	private enum Handler {
 		START, CONDITION, JEV, LOOP, WAIT, APP_PIXEL, FUNCTION, STORAGE_LIST, DATABASE_WRITE, VECTOR_WRITE, MODEL,
-		STORAGE, AGENT, DATABASE_QUERY, VECTOR_SEARCH, STORAGE_DOWNLOAD, DATA_EXTRACT, PYTHON
+		STORAGE, AGENT, DATABASE_QUERY, VECTOR_SEARCH, STORAGE_DOWNLOAD, DATA_EXTRACT, CLEAN, PYTHON
 	}
 
 	private final Insight requestInsight;
@@ -352,6 +352,7 @@ final class AutomationRunExecutionService {
 			case VECTOR_SEARCH -> executeVectorSearchNode(projectId, runId, node, context, pixelExecutor);
 			case STORAGE_DOWNLOAD -> executeStorageDownloadNode(projectId, runId, node, context, pixelExecutor);
 			case DATA_EXTRACT -> executeDataExtractNode(projectId, runId, node, context, pixelExecutor);
+			case CLEAN -> executeCleanNode(projectId, runId, node, context);
 			case PYTHON -> executeNodeSource(projectId, runId, node, node, nodeSources.get(nodeId), context,
 					pythonExecutor, traceRoomIds.get(nodeId),
 					controlTargets.getOrDefault(nodeId, Map.of()).get(AutomationConstants.CONTROL_PORT_OUT));
@@ -414,6 +415,8 @@ final class AutomationRunExecutionService {
 		case AutomationConstants.NODE_VECTOR_SEARCH -> Handler.VECTOR_SEARCH;
 		case AutomationConstants.NODE_STORAGE_DOWNLOAD -> Handler.STORAGE_DOWNLOAD;
 		case AutomationConstants.NODE_DATA_EXTRACT -> Handler.DATA_EXTRACT;
+		case AutomationConstants.NODE_DATA_TRANSFORM -> Handler.CLEAN;
+		case AutomationConstants.NODE_CLEAN_PROCESS -> Handler.CLEAN;
 		case AutomationConstants.NODE_DEVELOPER_PYTHON -> Handler.PYTHON;
 		default -> throw new IllegalArgumentException("Unsupported Automation node type: " + type);
 		};
@@ -592,6 +595,7 @@ final class AutomationRunExecutionService {
 								iterationContext, pixelExecutor);
 						case DATA_EXTRACT ->
 							executeDataExtractNode(projectId, runId, executionNode, iterationContext, pixelExecutor);
+						case CLEAN -> executeCleanNode(projectId, runId, executionNode, iterationContext);
 						case PYTHON ->
 							executeNodeSource(projectId, runId, executionNode, executionNode, nodeSources.get(current),
 									iterationContext, pythonExecutor, bodyTraceRoomIds.get(current), null);
@@ -752,6 +756,39 @@ final class AutomationRunExecutionService {
 			return items;
 		}
 		throw new IllegalArgumentException("Loop node '" + loopNodeId + "' items must resolve to an array or list.");
+	}
+
+	@SuppressWarnings("unchecked")
+	private Map<String, Object> executeCleanNode(String projectId, String runId, Map<String, Object> node,
+			AutomationExecutionContext context) {
+		String nodeId = (String) node.get(AutomationConstants.NODE_FIELD_ID);
+		String outputVariable = (String) node.get(AutomationConstants.NODE_FIELD_OUTPUT_VAR);
+		Timestamp started = Utility.getSqlTimestampUTC(LocalDateTime.ofInstant(Instant.now(), ZoneOffset.UTC));
+		long startedMs = System.currentTimeMillis();
+		AutomationRunStore.markNodeRunning(runId, nodeId);
+		streamNodeProgress(runId, node, AutomationConstants.NODE_STATUS_RUNNING, null, null, null);
+		try {
+			Map<String, Object> config = (Map<String, Object>) node.get(AutomationConstants.NODE_FIELD_CONFIG);
+			AutomationFrameOutput.RegisteredFrame frame = AutomationCleanExecutor
+					.execute(context.insight(), outputVariable,
+							prerna.reactor.automation.definition.AutomationNodeType
+									.fromType((String) node.get(AutomationConstants.NODE_FIELD_TYPE)),
+							config, context.values(), nodeId);
+			AutomationTableCaptureService.TableCapture capture = AutomationTableCaptureService.capture(frame, nodeId);
+			Map<String, Object> result = persistNativeNodeResult(runId, projectId, node, frame.summary(), started,
+					startedMs, null, null, context.values(), AutomationConstants.OUTPUT_KIND_TABLE, capture);
+			if (AutomationConstants.NODE_STATUS_SUCCESS.equals(result.get(AutomationConstants.STATUS))) {
+				result = new LinkedHashMap<>(result);
+				result.put(AutomationConstants.RESULT_OUTPUT_VALUE, frame);
+			}
+			return result;
+		} catch (Exception error) {
+			long duration = System.currentTimeMillis() - startedMs;
+			String message = safeMessage(error);
+			AutomationRunStore.updateNodeFailed(runId, nodeId, started, duration, message);
+			streamNodeProgress(runId, node, AutomationConstants.NODE_STATUS_FAILED, duration, null, message);
+			throw error instanceof RuntimeException runtimeException ? runtimeException : new RuntimeException(error);
+		}
 	}
 
 	@SuppressWarnings("unchecked")
@@ -1630,7 +1667,8 @@ final class AutomationRunExecutionService {
 		String workspaceId = stringValue(config.get(AutomationConstants.CONFIG_WORKSPACE_ID));
 		RoomUtils.createRoomIfNotExists(roomId, executionInsight, null, null,
 				workspaceId == null ? null : workspaceId.trim(), generatedAgentRoomOptions(config), null, null, null);
-		// a Collaboration routine's reference documents go into the room before its agent starts
+		// a Collaboration routine's reference documents go into the room before its
+		// agent starts
 		String routineId = stringValue(config.get(AutomationConstants.CONFIG_ROUTINE_ID));
 		if (routineId != null && Boolean.TRUE.equals(config.get(AutomationConstants.CONFIG_COLLABORATION_ROUTINE))) {
 			try {
@@ -1642,8 +1680,9 @@ final class AutomationRunExecutionService {
 	}
 
 	/**
-	 * Room options a generated agent node asks for: extra skills and MCP tools (access is checked when the run loads
-	 * them) and the Collaboration routine flag, which only narrows what the run may do.
+	 * Room options a generated agent node asks for: extra skills and MCP tools
+	 * (access is checked when the run loads them) and the Collaboration routine
+	 * flag, which only narrows what the run may do.
 	 */
 	static Map<String, Object> generatedAgentRoomOptions(Map<String, Object> config) {
 		Map<String, Object> options = new LinkedHashMap<>();
@@ -1662,7 +1701,8 @@ final class AutomationRunExecutionService {
 			for (Object mcp : mcps) {
 				String mcpId = mcp instanceof Map<?, ?> ref ? stringValue(ref.get("id")) : null;
 				if (mcpId != null && !mcpId.isBlank()) {
-					// the room's own mcp shape: a run reads the id, the room's settings show the name and type
+					// the room's own mcp shape: a run reads the id, the room's settings show the
+					// name and type
 					Map<?, ?> ref = (Map<?, ?>) mcp;
 					refs.add(Map.of("id", mcpId.trim(), "name", String.valueOf(ref.get("name")), "type",
 							String.valueOf(ref.get("type"))));
