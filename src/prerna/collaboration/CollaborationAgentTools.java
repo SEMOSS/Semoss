@@ -73,7 +73,6 @@ import prerna.io.connector.ms.teams.MicrosoftTeamsListChatMessagesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListChatsReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListFilesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListTeamsReactor;
-import prerna.io.connector.ms.teams.MicrosoftTeamsSearchMessagesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsSendChatMessageReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsUploadFileReactor;
 import prerna.om.Insight;
@@ -194,7 +193,6 @@ public final class CollaborationAgentTools {
 		REACTORS.put("ListChats", MicrosoftTeamsListChatsReactor.class);
 		REACTORS.put("GetChat", MicrosoftTeamsGetChatReactor.class);
 		REACTORS.put("ListChatMessages", MicrosoftTeamsListChatMessagesReactor.class);
-		REACTORS.put("SearchTeamsMessages", MicrosoftTeamsSearchMessagesReactor.class);
 		REACTORS.put("GetChatMessage", MicrosoftTeamsGetChatMessageReactor.class);
 		REACTORS.put("SendChatMessage", MicrosoftTeamsSendChatMessageReactor.class);
 		REACTORS.put("DownloadMessageAttachment", MicrosoftTeamsDownloadMessageAttachmentReactor.class);
