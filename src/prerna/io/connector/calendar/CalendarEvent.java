@@ -97,9 +97,16 @@ public record CalendarEvent(String id, String subject, EventTime start, EventTim
 	public Map<String, Object> toListMap(boolean includeBody, int maxBodyChars, int maxAttendees) {
 		Map<String, Object> output = toMap(false, 0);
 		output.remove("reminderMinutesBeforeStart");
+		// links and series ids are long and a listing is not where they are used; GetEvent has them
+		output.remove("webLink");
+		output.remove("joinUrl");
+		output.remove("seriesId");
+		// the full count always, so a reader knows whether the list it was given is everyone
+		if (!this.attendees.isEmpty()) {
+			output.put("attendeeCount", this.attendees.size());
+		}
 		if (this.attendees.size() > maxAttendees) {
 			output.put("attendees", this.attendees.stream().limit(maxAttendees).map(EventAttendee::toMap).toList());
-			output.put("attendeeCount", this.attendees.size());
 			output.put("attendeesTruncated", true);
 		}
 		if (includeBody) {
