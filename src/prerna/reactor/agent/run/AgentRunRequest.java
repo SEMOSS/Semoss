@@ -191,7 +191,7 @@ public final class AgentRunRequest {
 		AgentUserContent.Normalized content = AgentUserContent.normalize(input, agentParamMap);
 		return new AgentRunRequest(roomId, content.command(), engineIdFallback, harnessType, workspaceId, maxTurns,
 				maxReflections, paramMap, content.params(), mediaInputPaths, mediaUrls, insight, resumeMode, parentRunId,
-				completionMode, ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel);
+				completionMode, ownerAuthType, continuationChildRunId, continuationDepth, humanExecutorLabel, label);
 	}
 
 	/** Builds a fresh same-room run that follows one detached child result. */
