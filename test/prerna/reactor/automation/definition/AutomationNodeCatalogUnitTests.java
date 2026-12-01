@@ -138,6 +138,10 @@ public class AutomationNodeCatalogUnitTests {
 		assertEquals("app", definition.toMap().get("category"));
 		assertEquals("", definition.defaultConfig().get("templateFile"));
 		assertEquals(List.of(), definition.defaultConfig().get("replacements"));
+		// every setting the run reads is in the schema clients are sent
+		assertEquals("", definition.defaultConfig().get("outputFileName"));
+		assertEquals(List.of("templateFile", "replacements", "outputFileName"), definition.configFields().stream()
+				.map(AutomationNodeDefinition.ConfigField::key).toList());
 		assertEquals(false, definition.nodeType().supportsCustomCode());
 	}
 

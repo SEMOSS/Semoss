@@ -348,6 +348,11 @@ public final class AutomationDefinitionValidator {
 
 	private static void validateTemplatePptxConfig(String nodeId, Map<String, Object> config) {
 		requireConfigString(nodeId, config, "templateFile");
+		// Blank is fine: the run then uses the default file name.
+		Object outputFileName = config.get("outputFileName");
+		if (outputFileName != null && !(outputFileName instanceof String)) {
+			throw new IllegalArgumentException("Node '" + nodeId + "' config.outputFileName must be a string.");
+		}
 		Object replacements = config.get("replacements");
 		if (replacements == null) {
 			return;
