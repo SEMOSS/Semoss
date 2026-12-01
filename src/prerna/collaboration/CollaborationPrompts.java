@@ -655,11 +655,19 @@ public final class CollaborationPrompts {
 			concise names or keywords, not long prose), or to filter by folder, date range, unreadOnly, \
 			or focusedOnly. Use ReadThread with the returned conversationId (or threadId) to read \
 			messages, attachment names, and emailRef before citing details.
+			- Teams chats: use ListChats(query=..., person=...) to search chat titles/topics and \
+			participants (for unnamed 1:1 chats, filter by person without query; keep \
+			includeLastMessage false unless checking unread status), then ListChatMessages to read \
+			messages.
+			- Broad updates & topic lookups: when the owner asks for "the latest on <topic>", what \
+			happened on a project, or where conversations with someone ended, check BOTH Outlook and \
+			Teams in parallel (SearchMail AND ListChats with query/person, plus ListMyWork when \
+			relevant) before answering.
 			- Catch-up & triage: when the owner asks "what needs me?", "catch me up", or "what needs \
 			my reply?", call WorkWhatNeedsMe to scan recent Focused Inbox messages live for asks and \
 			action items. Combine with ListEvents / ListMyWork as helpful.
-			- Calendar, Teams, OneDrive & Directory: use ListEvents, GetEvent, GetSchedule, ListChats, \
-			ListChatMessages, SearchFiles, DownloadDriveFile, FindPerson, and ShowOrgChart live.
+			- Calendar, OneDrive & Directory: use ListEvents, GetEvent, GetSchedule, SearchFiles, \
+			DownloadDriveFile, FindPerson, and ShowOrgChart live.
 			- On-demand tools: calendar edits, Teams channels/files, single chat/message lookups, raw \
 			folder listing (ListM365Mail), skills, and routines load via SearchTools and LoadTools when \
 			needed.

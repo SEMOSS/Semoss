@@ -761,14 +761,11 @@ public class CollaborationDbUtils {
 		Insight insight = new Insight();
 		insight.setUser(user);
 		String previousJobId = ThreadStore.getJobId();
-		String previousInsightId = ThreadStore.getInsightId();
 		ThreadStore.setJobId(null);
-		ThreadStore.setInsightId(insight.getInsightId());
 		try {
 			return model.ask(prompt, instructions, insight, callParams).getStringResponse();
 		} finally {
 			ThreadStore.setJobId(previousJobId);
-			ThreadStore.setInsightId(previousInsightId);
 		}
 	}
 }
