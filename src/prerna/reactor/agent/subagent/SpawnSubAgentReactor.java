@@ -177,7 +177,6 @@ public class SpawnSubAgentReactor extends AbstractReactor {
 						"Spawn a subagent AgentRun and return {runId, jobId, roomId, status, alias, label} as a JSON string. "
 								+ "Use jobId with WaitSubAgent / CheckSubAgentStatus.")
 				.key(ALIAS_KEY, "A label for the subagent, saved in its room's options and returned with the result.")
-				.key(LABEL_KEY, "A short display name describing this subagent's task, returned with the result.")
 				.key(CONTEXT_KEY,
 						"System prompt text for a subagent spawned without a workspaceId, used in place of the parent room's prompt. A subagent with a workspaceId uses its workspace's prompt.")
 				.key(ReactorKeysEnum.ENGINE,
