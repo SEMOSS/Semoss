@@ -286,7 +286,8 @@ public final class CollaborationAgentTools {
 			"[Brain: other mail, meetings, and chats that belong with a thread you already have]", "ListM365Mail",
 			"[Microsoft 365, direct: Outlook as it is now, outside Brain. Brain's never-ingest rules "
 					+ "and exclusions do NOT apply here, and mail Brain has not classified can show up. Use it after "
-					+ "SearchMail finds nothing, or when the owner asks about Outlook itself.]");
+					+ "SearchMail finds nothing, or when the owner asks about Outlook itself or about their Online "
+					+ "Archive, which Brain does not read.]");
 
 	private static volatile Map<String, JSONObject> toolsByName;
 
