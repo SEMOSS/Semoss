@@ -31,6 +31,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,9 +63,11 @@ import com.google.gson.JsonParser;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.om.InsightFile;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -80,14 +83,19 @@ import prerna.util.Utility;
  * Pixel usage:
  * TemplatePPTX(template_file="<path>", payload="<json>", fileName="<name>")
  *
- * Payload format — keys are PowerPoint shape names (set via Selection Pane):
+ * Payload format - keys are PowerPoint shape names (set via Selection Pane):
  * {
  * "slide_title": { "type": "text", "value": "Q3 Results" },
- * "company_logo": { "type": "image", "path": "/path/to/logo.png" },
+ * "company_logo": { "type": "image", "path": "images/logo.png" },
  * "sales_chart": { "type": "chart",
  * "categories": ["Jan","Feb","Mar"],
  * "series": [{"name":"Revenue","values":[100,200,150]}] }
  * }
+ *
+ * The template and every image are looked up in the insight folder first, then
+ * in the project assets folder. A reactor can be called by any signed in user,
+ * so no other path is ever opened and the deck is always written to the insight
+ * folder. A replacement that cannot be applied fails the call.
  */
 public class TemplatePPTXReactor extends AbstractReactor {
 
@@ -99,9 +107,23 @@ public class TemplatePPTXReactor extends AbstractReactor {
         this.keysToGet = new String[] {
                 ReactorKeysEnum.TEMPLATE_FILE.getKey(),
                 PAYLOAD_KEY,
-                ReactorKeysEnum.FILE_NAME.getKey(),
-                ReactorKeysEnum.FILE_PATH.getKey()
+                ReactorKeysEnum.FILE_NAME.getKey()
         };
+    }
+
+    @Override
+    public ReactorDefinition getReactorDefinition() {
+        return super.getReactorDefinition()
+                .description("Fills a PowerPoint template: replaces named shapes with text, images or chart data"
+                        + " and returns the generated .pptx file as a download.")
+                .key(ReactorKeysEnum.TEMPLATE_FILE, key -> key.required(true).description(
+                        "The .pptx template, as a path relative to the insight folder or the project assets folder"))
+                .key(PAYLOAD_KEY, key -> key.type(String.class).required(true).description(
+                        "A JSON object keyed by shape name. Each value is {type: text, value}, {type: image, path}"
+                                + " or {type: chart, categories, series: [{name, values}]}"))
+                .key(ReactorKeysEnum.FILE_NAME,
+                        "The name of the generated file, without its extension. A timestamp and .pptx are added")
+                .output(String.class, "The key to download the generated .pptx file with");
     }
 
     @Override
@@ -126,18 +148,12 @@ public class TemplatePPTXReactor extends AbstractReactor {
 
         String prefixName = keyValue.get(ReactorKeysEnum.FILE_NAME.getKey());
         String exportName = AbstractExportTxtReactor.getExportFileName(user, prefixName, "pptx");
-        String outputDir = keyValue.get(ReactorKeysEnum.FILE_PATH.getKey());
-        String fileLocation;
-        if (outputDir == null) {
-            fileLocation = this.insight.getInsightFolder() + DIR_SEPARATOR + exportName;
-            insightFile.setDeleteOnInsightClose(true);
-        } else {
-            fileLocation = Utility.normalizePath(outputDir) + DIR_SEPARATOR + exportName;
-            insightFile.setDeleteOnInsightClose(false);
-        }
+        // Always the insight folder: a caller must not pick a folder on the server.
+        String fileLocation = this.insight.getInsightFolder() + DIR_SEPARATOR + exportName;
+        insightFile.setDeleteOnInsightClose(true);
         insightFile.setFilePath(fileLocation);
 
-        File templateFile = resolveTemplateFile(rawTemplatePath);
+        File templateFile = resolveInputFile(rawTemplatePath, "Template file");
 
         try (FileInputStream fis = new FileInputStream(templateFile);
                 XMLSlideShow ppt = new XMLSlideShow(fis)) {
@@ -159,8 +175,10 @@ public class TemplatePPTXReactor extends AbstractReactor {
         return retNoun;
     }
 
-    // Resolve power point template file path: insight folder first, then project assets folder
-    File resolveTemplateFile(String rawValue) {
+    // Resolve a file the caller named (the template or an image): insight folder
+    // first, then project assets folder. The value comes from the caller, so
+    // nothing outside those two folders is ever opened.
+    File resolveInputFile(String rawValue, String label) {
 		String normalized = Utility.normalizePath(rawValue);
 
 		// Insight-relative file path
@@ -170,18 +188,25 @@ public class TemplatePPTXReactor extends AbstractReactor {
 			return insightRelative;
 		}
 
-		// OR the root of the project assets folder, so a pptx uploaded there can be used directly
+		// OR the project assets folder, so a file uploaded there can be used directly
 		String projectId = this.insight.getProjectId();
 		if (projectId != null && !projectId.isEmpty()) {
-			File assetsFolder = new File(Utility.normalizePath(AssetUtility.getProjectAssetsFolder(projectId)));
-			File assetFile = new File(assetsFolder, normalized);
-			if (assetFile.isFile() && isWithin(assetsFolder, assetFile)) {
-				return assetFile;
+			User user = this.insight.getUser();
+			boolean canEdit = SecurityProjectUtils.userCanEditProject(user, projectId);
+			if (canEdit || SecurityProjectUtils.userCanViewProject(user, projectId)) {
+				File assetsFolder = new File(Utility.normalizePath(AssetUtility.getProjectAssetsFolder(projectId)));
+				// view-only users read only the public folder, as in the other asset reactors
+				File readableFolder = canEdit ? assetsFolder
+						: new File(assetsFolder, Constants.PUBLIC_ASSETS_FOLDER);
+				File assetFile = new File(assetsFolder, normalized);
+				if (assetFile.isFile() && isWithin(readableFolder, assetFile)) {
+					return assetFile;
+				}
 			}
 		}
 
 		throw new IllegalArgumentException(
-				"Template file not found. Looked in insight folder: '"
+				label + " not found. Looked in insight folder: '"
 				+ insightRelative.getAbsolutePath()
 				+ "' and in the project assets folder for: '" + normalized + "'.");
 	}
@@ -208,30 +233,44 @@ public class TemplatePPTXReactor extends AbstractReactor {
         return map;
     }
 
-    // Match shapes in the template with the payload keys
+    // Match shapes in the template with the payload keys. A replacement that
+    // cannot be applied fails the call: a deck that quietly kept a placeholder
+    // would go out looking finished.
     void applyReplacements(XMLSlideShow ppt, Map<String, JsonObject> replacements) {
         Set<String> matched = new HashSet<>();
+        List<String> problems = new ArrayList<>();
         for (XSLFSlide slide : ppt.getSlides()) {
             for (XSLFShape shape : slide.getShapes()) {
                 String name = shape.getShapeName();
                 if (name != null && replacements.containsKey(name)) {
+                    matched.add(name);
                     JsonObject op = replacements.get(name);
                     String type = op.has("type") ? op.get("type").getAsString() : "";
                     try {
                         dispatch(slide, ppt, shape, type, op);
-                        matched.add(name);
                     } catch (Exception e) {
-                        classLogger.warn("Skipping shape '{}': {}", name, e.getMessage(), e);
+                        classLogger.warn("Could not replace shape '{}': {}", name, e.getMessage(), e);
+                        problems.add("'" + name + "': " + e.getMessage());
                     }
                 }
             }
         }
-        // warning when payload keys are never matched to any shape
         for (String key : replacements.keySet()) {
             if (!matched.contains(key)) {
-                classLogger.warn("No shape found in template for payload key: '{}'", key);
+                problems.add("'" + key + "': no shape with this name in the template");
             }
         }
+        if (!problems.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Could not replace " + problems.size() + " shape(s). " + String.join("; ", problems));
+        }
+    }
+
+    private static String requiredString(JsonObject op, String key) {
+        if (!op.has(key) || !op.get(key).isJsonPrimitive()) {
+            throw new IllegalArgumentException("'" + key + "' is required.");
+        }
+        return op.get(key).getAsString();
     }
 
     private void dispatch(XSLFSlide slide, XMLSlideShow ppt, XSLFShape shape,
@@ -241,13 +280,13 @@ public class TemplatePPTXReactor extends AbstractReactor {
                 if (!(shape instanceof XSLFTextShape)) {
                     throw new ClassCastException("Shape '" + shape.getShapeName() + "' is not a text shape.");
                 }
-                replaceText((XSLFTextShape) shape, op.get("value").getAsString());
+                replaceText((XSLFTextShape) shape, requiredString(op, "value"));
                 break;
             case "image":
                 if (!(shape instanceof XSLFPictureShape)) {
                     throw new ClassCastException("Shape '" + shape.getShapeName() + "' is not a picture shape.");
                 }
-                replaceImage(ppt, (XSLFPictureShape) shape, op.get("path").getAsString());
+                replaceImage(ppt, (XSLFPictureShape) shape, requiredString(op, "path"));
                 break;
             case "chart":
                 if (!(shape instanceof XSLFGraphicFrame)) {
@@ -292,20 +331,18 @@ public class TemplatePPTXReactor extends AbstractReactor {
         ctPara.getRArray(0).setT(newValue);
     }
 
-    // Image replacement — swaps blip embed reference, preserves anchor
+    // Image replacement - swaps blip embed reference, preserves anchor
     void replaceImage(XMLSlideShow ppt, XSLFPictureShape shape, String imagePath) throws IOException {
-        String safePath = Utility.normalizePath(imagePath);
-        File imgFile = new File(safePath);
-        if (!imgFile.exists()) {
-            throw new java.io.FileNotFoundException("Image not found: " + safePath);
-        }
+        // Never the path as the caller gave it: its bytes go into the deck the
+        // caller downloads, so that would hand out any file on the server.
+        File imgFile = resolveInputFile(imagePath, "Image");
 
         byte[] imgBytes = FileUtils.readFileToByteArray(imgFile);
-        PictureType ptype = detectPictureType(imagePath);
+        PictureType ptype = detectPictureType(imgFile.getName());
         XSLFPictureData newData = ppt.addPicture(imgBytes, ptype);
 
-        // Swap the blip reference in-place — anchor is unchanged to keep shape p
-        // sition
+        // Swap the blip reference in-place - anchor is unchanged to keep shape
+        // position
         org.openxmlformats.schemas.presentationml.x2006.main.CTPicture ctPic = (org.openxmlformats.schemas.presentationml.x2006.main.CTPicture) shape
                 .getXmlObject();
         org.openxmlformats.schemas.drawingml.x2006.main.CTBlip blip = ctPic.getBlipFill().getBlip();
@@ -359,13 +396,16 @@ public class TemplatePPTXReactor extends AbstractReactor {
         }
 
         JsonArray catArr = op.getAsJsonArray("categories");
+        JsonArray seriesArr = op.getAsJsonArray("series");
+        if (catArr == null || seriesArr == null) {
+            throw new IllegalArgumentException("'categories' and 'series' are required.");
+        }
         String[] categories = new String[catArr.size()];
         for (int i = 0; i < catArr.size(); i++) {
             categories[i] = catArr.get(i).getAsString();
         }
         XDDFDataSource<String> catSource = XDDFDataSourcesFactory.fromArray(categories);
 
-        JsonArray seriesArr = op.getAsJsonArray("series");
         List<XDDFChartData> chartDataList = chart.getChartSeries();
         if (chartDataList.isEmpty()) {
             throw new IllegalStateException(
@@ -382,15 +422,21 @@ public class TemplatePPTXReactor extends AbstractReactor {
             }
             XDDFNumericalDataSource<Double> valSource = XDDFDataSourcesFactory.fromArray(values);
 
+            XDDFChartData.Series series;
             if (s < chartData.getSeriesCount()) {
-                chartData.getSeries(s).replaceData(catSource, valSource);
+                series = chartData.getSeries(s);
+                series.replaceData(catSource, valSource);
             } else {
-                chartData.addSeries(catSource, valSource);
+                series = chartData.addSeries(catSource, valSource);
+            }
+            // The legend shows the series title, so it has to follow the new data.
+            if (seriesObj.has("name") && seriesObj.get("name").isJsonPrimitive()) {
+                series.setTitle(seriesObj.get("name").getAsString(), null);
             }
         }
 
         if (chartData.getSeriesCount() > seriesArr.size()) {
-            classLogger.warn("Chart '{}' has more series than payload — extra series left unchanged.",
+            classLogger.warn("Chart '{}' has more series than payload - extra series left unchanged.",
                     frame.getShapeName());
         }
 
