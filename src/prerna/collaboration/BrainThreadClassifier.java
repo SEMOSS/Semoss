@@ -250,6 +250,35 @@ public final class BrainThreadClassifier {
 		return summary(ctx.classifier().version(), false, results);
 	}
 
+	/** File one explicitly imported thread using the usual topic confidence and rejection policy. */
+	static void fileImportedThread(User user, Insight insight, String threadId) {
+		var owner = CollaborationDbUtils.ownerOf(user);
+		String ownerId = owner.getValue0();
+		String ownerType = owner.getValue1();
+		if (CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+				+ "AND THREAD_ID = ?", ownerId, ownerType, threadId)
+				|| topics(ownerId, ownerType).isEmpty()) {
+			return;
+		}
+		String folderTopic = BrainMailFolders.topicFor(ownerId, ownerType, threadId,
+				BrainMailFolders.linkedTopics(ownerId, ownerType));
+		if (folderTopic != null && linkFolder(ownerId, ownerType, threadId, folderTopic)) {
+			return;
+		}
+		Context ctx = context(user, insight, false);
+		Map<String, Object> read = BrainThreadMessages.read(user, ownerId, ownerType, threadId,
+				ctx.window().messages(), BrainMessageSource.current());
+		List<Map<String, Object>> messages = used(read);
+		if (messages.isEmpty()) {
+			return;
+		}
+		String subject = CollaborationDbUtils.queryOne("SELECT SUBJECT FROM BRAIN_THREAD WHERE OWNER_ID = ? "
+				+ "AND OWNER_TYPE = ? AND THREAD_ID = ?", rs -> CollaborationDbUtils.getString(rs, "SUBJECT"),
+				ownerId, ownerType, threadId);
+		fileTopic(ctx, threadId, modelScores(ctx, threadId, subject, messages, false), true,
+				vipTopics(ctx, (String) read.get("source"), messages));
+	}
+
 	@FunctionalInterface
 	private interface Task {
 		Result run(String threadId) throws Exception;

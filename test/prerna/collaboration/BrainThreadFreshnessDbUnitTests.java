@@ -30,6 +30,7 @@ package prerna.collaboration;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -173,6 +174,99 @@ class BrainThreadFreshnessDbUnitTests {
 
 		assertTrue(BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox)).isEmpty());
 		assertEquals(2, count("BRAIN_MESSAGE"));
+	}
+
+	@Test
+	void explicitChatImportFilesTheFullThreadAndLeavesSyncOff() throws Exception {
+		sql("UPDATE SOURCE_CONNECTION SET ENABLED = FALSE WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND SOURCE = 'email'",
+				ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		Map<String, Object> result = BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertNotNull(result.get("threadId"));
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD"));
+		assertEquals("topic-1", value("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC"));
+		assertEquals(false, value("SELECT ENABLED FROM SOURCE_CONNECTION WHERE SOURCE = 'email'"));
+		assertEquals(result, BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitChatImportCannotBypassNeverSender() throws Exception {
+		BrainRuleUtils.addRule(ownerId, ownerType, "never_sender", "kyle@aldercrest.com", null, null, null, null);
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(0, count("BRAIN_THREAD"));
+	}
+
+	@Test
+	void explicitChatImportCannotBypassNeverKeyword() throws Exception {
+		BrainRuleUtils.addRule(ownerId, ownerType, "never_keyword", "proposal", null, null, null, null);
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+	}
+
+	@Test
+	void explicitChatImportRejectsIncompleteConversationListing() throws Exception {
+		BrainMessageSource incomplete = new BrainMessageSource() {
+			@Override
+			public Map<String, Object> fetch(User user, String source, String conversationId, String graphId) {
+				return bodies.get(graphId);
+			}
+
+			@Override
+			public List<Map<String, Object>> conversationMessages(User user, java.util.Collection<String> ids,
+					int max, java.util.concurrent.atomic.AtomicInteger unread) {
+				unread.incrementAndGet();
+				return List.of(mailbox.get(0));
+			}
+		};
+		assertThrows(IllegalStateException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), incomplete));
+		assertEquals(0, count("BRAIN_MESSAGE"));
+	}
+
+	private BrainMailHeaderSource chatHeaders() {
+		return new BrainMailHeaderSource() {
+			@Override
+			public Map<String, Object> me(User user) throws Exception {
+				return headers.me(user);
+			}
+
+			@Override
+			public Map<String, Object> manager(User user) {
+				return null;
+			}
+
+			@Override
+			public List<Map<String, Object>> list(User user, String folder, Instant since, int max) {
+				return List.of();
+			}
+
+			@Override
+			public Map<String, Object> message(User user, String id) {
+				return mailbox.stream().filter(row -> id.equals(row.get("id"))).findFirst().orElse(null);
+			}
+		};
+	}
+
+	private BrainMessageSource chatMessages() {
+		return new BrainMessageSource() {
+			@Override
+			public Map<String, Object> fetch(User user, String source, String conversationId, String graphId) {
+				return bodies.get(graphId);
+			}
+
+			@Override
+			public List<Map<String, Object>> conversationMessages(User user, java.util.Collection<String> ids,
+					int max, java.util.concurrent.atomic.AtomicInteger unread) {
+				return mailbox.stream().filter(row -> ids.contains(row.get("conversationId"))).limit(max).toList();
+			}
+		};
 	}
 
 	@Test
