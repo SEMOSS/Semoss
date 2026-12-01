@@ -1632,7 +1632,7 @@ public final class AgentRunStore {
 	 * Add the executor and sub-agent-name fields a run card reads, parsed from the
 	 * run's persisted request. Keeps every read path consistent: lets a card tell a
 	 * person's task from an agent's, and (Issue 3857) surfaces the spawn-time job
-	 * label as {@code workspaceName} so the UI shows a real name
+	 * label as {@code label}, the same key a single run read uses, so the UI shows a real name
 	 * ("Read NIH mail from this week") instead of a generic "Agent run".
 	 *
 	 * @param run         the run map being built for the frontend
@@ -1643,7 +1643,7 @@ public final class AgentRunStore {
 		boolean human = request != null && request.isHumanExecutor();
 		run.put("executorType", human ? "HUMAN" : "AGENT");
 		run.put("executorLabel", human ? request.getHumanExecutorLabel() : null);
-		run.put("workspaceName", request == null ? null : request.getLabel());
+		run.put("label", request == null ? null : request.getLabel());
 	}
 
 	/**
