@@ -128,7 +128,8 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 							+ "first. Applies the owner's keep-out rules and excludes drafts, Deleted Items, and Junk. "
 							+ "Read a conversation with ReadThread using its conversationId (or threadId).")
 					.key(QUERY, "Optional. Names or key words to search across subject, body, and sender (not long prose)")
-					.key(PERSON, "Optional. Only conversations with a sender or recipient whose name or email matches")
+					.key(PERSON,
+							"Optional. Only conversations with a sender or recipient whose name, email, or domain (e.g. 'bofa.com') matches")
 					.key(FROM, "Optional. Only messages received on or after this date (YYYY-MM-DD)")
 					.key(TO, "Optional. Only messages received on or before this date (YYYY-MM-DD)")
 					.key(FOLDER, "Optional. Folder name or id (e.g. inbox, sentitems, archive, or 'all')")

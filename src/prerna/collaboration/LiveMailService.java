@@ -35,13 +35,14 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.hc.core5.util.Timeout;
 import org.apache.logging.log4j.LogManager;
@@ -82,6 +83,10 @@ public final class LiveMailService {
 
 	private static final Set<String> EXTRA_FILLER = Set.of("latest", "recent", "regarding", "concerning",
 			"anything", "everything", "something", "someone", "anyone");
+	private static final Pattern QUOTED = Pattern.compile("\"([^\"]{2,})\"");
+	private static final Pattern DOTTED_OR_EMAIL = Pattern.compile(
+			"@?[\\p{L}\\p{N}_+-]+(?:\\.[\\p{L}\\p{N}_+-]+)*@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)+"
+					+ "|@?[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)+");
 
 	private LiveMailService() {
 	}
@@ -102,8 +107,8 @@ public final class LiveMailService {
 		Instant afterInstant = after == null ? null : after.toLocalDateTime().toInstant(ZoneOffset.UTC);
 		Instant beforeInstant = before == null ? null : before.toLocalDateTime().toInstant(ZoneOffset.UTC);
 
-		List<String> phrases = BrainThreadFinder.phrases(query);
-		List<String> tokens = extractTokens(query, phrases);
+		List<String> phrases = extractExplicitPhrases(query);
+		List<String> tokens = extractTokens(query);
 		List<String> personWords = splitPersonWords(person);
 		boolean searching = !phrases.isEmpty() || !tokens.isEmpty() || !personWords.isEmpty();
 
@@ -221,6 +226,20 @@ public final class LiveMailService {
 		if (res.messages().isEmpty() && !queryClauses.isEmpty() && !personClauses.isEmpty()) {
 			// Fallback: person display name in mailbox may differ from query words; filter in memory
 			res = runSearchPages(user, token, folder, String.join(" AND ", queryClauses), after, before);
+		}
+		if (res.messages().isEmpty() && !phrases.isEmpty()) {
+			List<String> splitClauses = buildSearchClauses(List.of(), splitPhraseAndTokens(phrases, tokens));
+			for (String p : personClauses) {
+				if (splitClauses.size() < MAX_SEARCH_TERMS && !splitClauses.contains(p)) {
+					splitClauses.add(p);
+				}
+			}
+			if (!splitClauses.isEmpty()) {
+				res = runSearchPages(user, token, folder, String.join(" AND ", splitClauses), after, before);
+				if (res.messages().isEmpty() && splitClauses.size() > 1) {
+					res = runSearchPages(user, token, folder, String.join(" OR ", splitClauses), after, before);
+				}
+			}
 		} else if (res.messages().isEmpty() && combined.size() > 1) {
 			res = runSearchPages(user, token, folder, String.join(" OR ", combined), after, before);
 		}
@@ -354,19 +373,58 @@ public final class LiveMailService {
 
 	// ---- query / filter helpers ----
 
-	private static List<String> extractTokens(String query, List<String> phrases) {
-		List<String> strong = new ArrayList<>(BrainThreadFinder.strongTokens(query));
+	private static List<String> extractExplicitPhrases(String query) {
+		if (query == null || query.isBlank()) {
+			return List.of();
+		}
+		Set<String> out = new LinkedHashSet<>();
+		Matcher quoted = QUOTED.matcher(query);
+		while (quoted.find()) {
+			String clean = quoted.group(1).toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}.@_+-]+", " ").trim();
+			if (!clean.isEmpty()) {
+				out.add(clean);
+			}
+		}
+		return new ArrayList<>(out);
+	}
+
+	private static List<String> extractTokens(String query) {
+		if (query == null || query.isBlank()) {
+			return List.of();
+		}
+		String unquoted = QUOTED.matcher(query).replaceAll(" ");
+		Set<String> out = new LinkedHashSet<>();
+		StringBuilder remainder = new StringBuilder(unquoted);
+		Matcher m = DOTTED_OR_EMAIL.matcher(unquoted);
+		while (m.find()) {
+			String raw = m.group();
+			String norm = raw.startsWith("@") ? raw.substring(1) : raw;
+			String lower = norm.toLowerCase(Locale.ROOT);
+			int lastDot = lower.lastIndexOf('.');
+			boolean hasLetter = lower.chars().anyMatch(Character::isLetter);
+			boolean keep = lower.contains("@") || (hasLetter && lastDot > 0 && lower.length() - lastDot - 1 >= 2);
+			if (keep) {
+				out.add(lower);
+				for (int i = m.start(); i < m.end(); i++) {
+					remainder.setCharAt(i, ' ');
+				}
+			}
+		}
+		List<String> strong = new ArrayList<>(BrainThreadFinder.strongTokens(remainder.toString()));
 		List<String> nonFiller = new ArrayList<>(strong);
 		nonFiller.removeIf(EXTRA_FILLER::contains);
 		List<String> chosen = nonFiller.isEmpty() ? strong : nonFiller;
-		Set<String> coveredByPhrase = new HashSet<>();
+		out.addAll(chosen);
+		return new ArrayList<>(out);
+	}
+
+	private static List<String> splitPhraseAndTokens(List<String> phrases, List<String> tokens) {
+		Set<String> out = new LinkedHashSet<>();
 		for (String phrase : phrases) {
-			for (String w : phrase.split("\\s+")) {
-				coveredByPhrase.add(w);
-			}
+			out.addAll(extractTokens(phrase));
 		}
-		chosen.removeIf(coveredByPhrase::contains);
-		return chosen;
+		out.addAll(tokens);
+		return new ArrayList<>(out);
 	}
 
 	private static List<String> buildSearchClauses(List<String> phrases, List<String> tokens) {
@@ -397,13 +455,14 @@ public final class LiveMailService {
 			return List.of();
 		}
 		String trimmed = person.trim();
-		if (trimmed.contains("@")) {
+		if (trimmed.indexOf('@') > 0) {
 			String clean = sanitizeKql(trimmed);
 			return clean.isEmpty() ? List.of() : List.of("participants:" + clean);
 		}
 		List<String> clauses = new ArrayList<>();
 		for (String word : personWords) {
-			String clean = sanitizeKql(word);
+			String normalized = word.startsWith("@") ? word.substring(1) : word;
+			String clean = sanitizeKql(normalized);
 			if (!clean.isEmpty()) {
 				clauses.add(clean);
 			}
