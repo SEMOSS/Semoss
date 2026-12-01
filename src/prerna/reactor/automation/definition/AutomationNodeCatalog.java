@@ -184,9 +184,10 @@ public final class AutomationNodeCatalog {
 				controlInputs(), controlAndResultOutputs()));
 		definitions.add(definition(AutomationNodeType.EXPORT_TEMPLATE_PPTX, "Fill PowerPoint template",
 				"Replace named shapes in a PowerPoint template with text, images, or charts.",
-				orderedConfig("templateFile", "", "replacements", List.of()),
+				orderedConfig("templateFile", "", "replacements", List.of(), "outputFileName", ""),
 				List.of(field("templateFile", ConfigFieldType.STRING, "Template file", true, ""),
-						field("replacements", ConfigFieldType.JSON, "Replacements", false, List.of())),
+						field("replacements", ConfigFieldType.JSON, "Replacements", false, List.of()),
+						field("outputFileName", ConfigFieldType.STRING, "Output file name", false, "")),
 				controlInputs(), controlAndResultOutputs()));
 		definitions.add(
 				definition(AutomationNodeType.AGENT_RUN, "Run agent", "Run a configured SEMOSS agent with a prompt.",

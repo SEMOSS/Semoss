@@ -42,6 +42,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.javatuples.Pair;
 
@@ -241,10 +243,10 @@ public final class BrainThreadFinder {
 	public static Map<String, Object> searchAll(User user, String query, String person, String from, String to,
 			Integer limit) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-		return search(owner.getValue0(), owner.getValue1(), null, query, person, from, to, limit, user, false);
+		return search(owner.getValue0(), owner.getValue1(), null, query, person, from, to, limit, user, true);
 	}
 
-	// topics null means every thread; message text is searched only inside topics
+	// topics null means every thread, whose message text is searched by the mailbox's own words, without a model
 	private static Map<String, Object> search(String ownerId, String ownerType, List<String> topics, String query,
 			String person, String from, String to, Integer limit, User user, boolean bodies) {
 		boolean noPerson = person == null || person.isBlank();
@@ -282,8 +284,14 @@ public final class BrainThreadFinder {
 		List<ThreadRow> rows = loadThreads(ownerId, ownerType, candidates, topics != null);
 		Privacy privacy = Privacy.load(ownerId, ownerType, ids(rows));
 
-		List<String> tokens = tokens(query);
-		String personNeedle = noPerson ? null : person.trim().toLowerCase(Locale.ROOT);
+		List<String> tokens = strongTokens(query);
+		List<String> phrases = phrases(query);
+		List<Pattern> patterns = tokens.stream().map(BrainThreadFinder::wordPattern).toList();
+		// a thread must hold the phrase, or most of the words, so one stray word does not qualify it
+		int needed = Math.max(1, (2 * tokens.size() + 2) / 3);
+		// every word must be in the people text, so "First Last" finds "Last, First"
+		List<String> personWords = noPerson ? List.of()
+				: List.of(person.trim().toLowerCase(Locale.ROOT).split("[\\s,]+"));
 		List<Map<String, Object>> hits = new ArrayList<>();
 		// the threads that passed every filter but the words: the ones whose message text is searched
 		List<ThreadRow> eligible = new ArrayList<>();
@@ -296,7 +304,7 @@ public final class BrainThreadFinder {
 				continue;
 			}
 			String people = privacy.peopleText(row.id(), selfId);
-			if (personNeedle != null && !people.contains(personNeedle)) {
+			if (!personWords.stream().allMatch(people::contains)) {
 				continue;
 			}
 			eligible.add(row);
@@ -305,13 +313,28 @@ public final class BrainThreadFinder {
 			List<String> matched = new ArrayList<>();
 			double score = 0;
 			if (!tokens.isEmpty()) {
-				int inSubject = hits(subject, tokens);
-				int inSummary = hits(summary, tokens);
-				int inPeople = hits(people, tokens);
-				if (inSubject + inSummary + inPeople == 0) {
+				int inSubject = 0;
+				int inSummary = 0;
+				int inPeople = 0;
+				int found = 0;
+				for (Pattern pattern : patterns) {
+					boolean s = pattern.matcher(subject).find();
+					boolean m = pattern.matcher(summary).find();
+					boolean p = pattern.matcher(people).find();
+					inSubject += s ? 1 : 0;
+					inSummary += m ? 1 : 0;
+					inPeople += p ? 1 : 0;
+					found += s || m || p ? 1 : 0;
+				}
+				double phraseScore = 0;
+				for (String phrase : phrases) {
+					phraseScore += (hasPhrase(subject, phrase) ? 10 : 0) + (hasPhrase(people, phrase) ? 6 : 0)
+							+ (hasPhrase(summary, phrase) ? 5 : 0);
+				}
+				if (phraseScore == 0 && found < needed) {
 					continue;
 				}
-				score = 3 * inSubject + inSummary + 2 * inPeople;
+				score = 3 * inSubject + inSummary + 2 * inPeople + phraseScore;
 				if (inSubject > 0) {
 					matched.add("subject");
 				}
@@ -337,9 +360,9 @@ public final class BrainThreadFinder {
 			hits.add(item);
 		}
 		Map<String, Object> bodySearch = null;
-		if (bodies && topics != null && query != null && !query.isBlank()) {
+		if (bodies && query != null && !query.isBlank() && (topics != null || !bodyTokens(query).isEmpty())) {
 			bodySearch = addBodyMatches(user, ownerId, ownerType, eligible, query, bodyTokens(query), from, to, hits, privacy,
-					selfId, linkSource);
+					selfId, linkSource, topics == null);
 		}
 		hits.sort(Comparator.<Map<String, Object>>comparingDouble(i -> -((Number) i.get("score")).doubleValue())
 				.thenComparing(i -> String.valueOf(i.get("lastAt")), Comparator.reverseOrder()));
@@ -375,12 +398,16 @@ public final class BrainThreadFinder {
 	// far the search reached
 	private static Map<String, Object> addBodyMatches(User user, String ownerId, String ownerType,
 			List<ThreadRow> eligible, String question, List<String> tokens, String from, String to,
-			List<Map<String, Object>> hits, Privacy privacy, String selfId, Map<String, String> linkSource) {
+			List<Map<String, Object>> hits, Privacy privacy, String selfId, Map<String, String> linkSource,
+			boolean ownerWide) {
 		Map<String, Object> status = new LinkedHashMap<>();
 		BrainTopicBodySearch.Result result;
 		try {
-			result = BrainTopicJudge.search(user, ownerId, ownerType, ids(eligible), question, tokens, from, to,
-					privacy);
+			// all of the owner's threads are too many for a model to read: the mailbox's words, then the rules
+			result = ownerWide
+					? BrainTopicBodySearch.search(user, ownerId, ownerType, ids(eligible), tokens, from, to, privacy)
+					: BrainTopicJudge.search(user, ownerId, ownerType, ids(eligible), question, tokens, from, to,
+							privacy);
 		} catch (RuntimeException e) {
 			// a lapsed Microsoft sign-in too: what Brain stores is still returned, and the note says what is missing
 			status.put("status", BrainTopicBodySearch.UNAVAILABLE);
@@ -675,15 +702,54 @@ public final class BrainThreadFinder {
 		return out;
 	}
 
-	// how many different words appear in the text
-	private static int hits(String text, List<String> tokens) {
-		int count = 0;
-		for (String token : tokens) {
-			if (text.contains(token)) {
-				count++;
+	// the words that say what the owner is after, without how the question was asked; all of them when that leaves none
+	private static List<String> strongTokens(String query) {
+		List<String> strong = bodyTokens(query);
+		return strong.isEmpty() ? tokens(query) : strong;
+	}
+
+	// a word starts with the token; a short token must be the whole word, so "ai" does not find "air"
+	private static Pattern wordPattern(String token) {
+		return Pattern.compile("(?<![\\p{L}\\p{N}])" + Pattern.quote(token)
+				+ (token.length() <= 3 ? "(?![\\p{L}\\p{N}])" : ""));
+	}
+
+	private static final Pattern QUOTED = Pattern.compile("\"([^\"]{2,})\"");
+	// runs of capitalized words, which may be joined by of, and, for, the or de: Bank of America, Air Force AIMES
+	private static final Pattern NAME_RUN = Pattern.compile("\\p{Lu}[\\p{L}\\p{N}&.'-]*(?:\\s+(?:(?:of|and|for|the|de)\\s+)?\\p{Lu}[\\p{L}\\p{N}&.'-]*)+");
+
+	// names the owner typed: quoted text, and runs of capitalized words without a leading question word
+	static List<String> phrases(String query) {
+		Set<String> out = new LinkedHashSet<>();
+		if (query == null) {
+			return List.of();
+		}
+		Matcher quoted = QUOTED.matcher(query);
+		while (quoted.find()) {
+			out.add(phraseText(quoted.group(1)));
+		}
+		Matcher run = NAME_RUN.matcher(query);
+		while (run.find()) {
+			List<String> words = new ArrayList<>(List.of(run.group().split("\\s+")));
+			while (!words.isEmpty() && (QUESTION_WORDS.contains(lower(words.get(0)))
+					|| STOP_WORDS.contains(lower(words.get(0))))) {
+				words.remove(0);
+			}
+			if (words.size() >= 2) {
+				out.add(phraseText(String.join(" ", words)));
 			}
 		}
-		return count;
+		out.remove("");
+		return new ArrayList<>(out);
+	}
+
+	// lower case, with anything but letters and digits as single spaces
+	private static String phraseText(String text) {
+		return lower(text).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+	}
+
+	private static boolean hasPhrase(String text, String phrase) {
+		return !phrase.isEmpty() && (" " + phraseText(text) + " ").contains(" " + phrase + " ");
 	}
 
 	// a short stretch of the summary around the first word that matches

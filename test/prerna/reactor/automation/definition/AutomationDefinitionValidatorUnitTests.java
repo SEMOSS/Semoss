@@ -248,6 +248,11 @@ public class AutomationDefinitionValidatorUnitTests {
 				Map.of("shapeName", "Revenue", "type", "chart", "categories", List.of("A", "B"), "series",
 						List.of(Map.of("name", "2026", "values", List.of(1, 2.5))))));
 		validateTemplatePptx(templatePptxConfig());
+		for (String fileName : List.of("", "Q${quarter}_Report")) {
+			Map<String, Object> named = templatePptxConfig();
+			named.put("outputFileName", fileName);
+			validateTemplatePptx(named);
+		}
 		validateTemplatePptx(templatePptxConfig(Map.of("shapeName", "Revenue", "type", "chart", "categories",
 				"${labels}", "series", List.of(Map.of("name", "2026", "values", "${amounts}")))));
 	}
@@ -256,7 +261,9 @@ public class AutomationDefinitionValidatorUnitTests {
 	void rejectsInvalidTemplatePptxConfig() {
 		Map<String, Object> missingTemplate = templatePptxConfig();
 		missingTemplate.put("templateFile", " ");
-		List<Map<String, Object>> invalid = List.of(missingTemplate,
+		Map<String, Object> numericFileName = templatePptxConfig();
+		numericFileName.put("outputFileName", 2026);
+		List<Map<String, Object>> invalid = List.of(missingTemplate, numericFileName,
 				templatePptxConfig(Map.of("shapeName", "Title", "type", "video", "value", "x")),
 				templatePptxConfig(Map.of("shapeName", "", "type", "text", "value", "x")),
 				templatePptxConfig(Map.of("shapeName", "Title", "type", "text")),

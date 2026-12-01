@@ -109,13 +109,12 @@ class AutomationPixelExpressionRendererUnitTests {
 				List.of(text, blankText, image, chart));
 		Map<String, Object> scope = Map.of("quarter", 3, "labels", List.of("A", 2), "amounts", List.of(1, 2.5));
 
-		String expression = AutomationPixelExpressionRenderer.templatePptx(config, scope, "deck",
-				"C:\\runs\\insight-1");
+		String expression = AutomationPixelExpressionRenderer.templatePptx(config, scope, "deck");
 
+		// the image stays a relative path: the reactor resolves it, never an absolute one
 		String payload = "{\"Title\":{\"type\":\"text\",\"value\":\"Q3 \\\"results\\\"\"},"
 				+ "\"Subtitle\":{\"type\":\"text\",\"value\":\"\"},"
-				+ "\"Logo\":{\"type\":\"image\",\"path\":" + AutomationRuntimeUtils.GSON.toJson(
-						java.nio.file.Path.of("C:\\runs\\insight-1", "assets/logo.png").toString()) + "},"
+				+ "\"Logo\":{\"type\":\"image\",\"path\":\"assets/logo.png\"},"
 				+ "\"Revenue\":{\"type\":\"chart\",\"categories\":[\"A\",\"2\"],"
 				+ "\"series\":[{\"name\":\"2026\",\"values\":[1,2.5]}]}}";
 		assertEquals("TemplatePPTX(template_file=\"templates/deck.pptx\",payload="
@@ -130,7 +129,7 @@ class AutomationPixelExpressionRendererUnitTests {
 				"outputFileName", "Q${quarter}_Report");
 		Map<String, Object> scope = Map.of("quarter", 3);
 
-		String expression = AutomationPixelExpressionRenderer.templatePptx(config, scope, "deck", "/runs/1");
+		String expression = AutomationPixelExpressionRenderer.templatePptx(config, scope, "deck");
 
 		assertTrue(expression.contains(",fileName=\"Q3_Report\""), expression);
 	}
@@ -138,13 +137,12 @@ class AutomationPixelExpressionRendererUnitTests {
 	@Test
 	void omitsFileNameFromTemplatePptxExpressionWhenAbsentOrBlank() {
 		Map<String, Object> noFileName = Map.of("templateFile", "deck.pptx", "replacements", List.of());
-		String expression = AutomationPixelExpressionRenderer.templatePptx(noFileName, Map.of(), "deck", "/runs/1");
+		String expression = AutomationPixelExpressionRenderer.templatePptx(noFileName, Map.of(), "deck");
 		assertTrue(!expression.contains("fileName"), expression);
 
 		Map<String, Object> blankFileName = Map.of("templateFile", "deck.pptx", "replacements", List.of(),
 				"outputFileName", "   ");
-		String expressionBlank = AutomationPixelExpressionRenderer.templatePptx(blankFileName, Map.of(), "deck",
-				"/runs/1");
+		String expressionBlank = AutomationPixelExpressionRenderer.templatePptx(blankFileName, Map.of(), "deck");
 		assertTrue(!expressionBlank.contains("fileName"), expressionBlank);
 	}
 
@@ -154,13 +152,12 @@ class AutomationPixelExpressionRendererUnitTests {
 				"/")) {
 			Map<String, Object> config = Map.of("templateFile", path, "replacements", List.of());
 			assertThrows(IllegalArgumentException.class,
-					() -> AutomationPixelExpressionRenderer.templatePptx(config, Map.of(), "deck", "/runs/1"), path);
+					() -> AutomationPixelExpressionRenderer.templatePptx(config, Map.of(), "deck"), path);
 		}
 		Map<String, Object> escapingImage = Map.of("shapeName", "Logo", "type", "image", "value", "../logo.png");
 		assertThrows(IllegalArgumentException.class,
 				() -> AutomationPixelExpressionRenderer.templatePptx(
-						Map.of("templateFile", "deck.pptx", "replacements", List.of(escapingImage)), Map.of(), "deck",
-						"/runs/1"));
+						Map.of("templateFile", "deck.pptx", "replacements", List.of(escapingImage)), Map.of(), "deck"));
 	}
 
 	@Test
@@ -168,14 +165,13 @@ class AutomationPixelExpressionRendererUnitTests {
 		Map<String, Object> text = Map.of("shapeName", "Title", "type", "text", "value", "x");
 		assertThrows(IllegalArgumentException.class,
 				() -> AutomationPixelExpressionRenderer.templatePptx(
-						Map.of("templateFile", "deck.pptx", "replacements", List.of(text, text)), Map.of(), "deck",
-						"/runs/1"));
+						Map.of("templateFile", "deck.pptx", "replacements", List.of(text, text)), Map.of(), "deck"));
 		Map<String, Object> chart = Map.of("shapeName", "Revenue", "type", "chart", "categories", List.of("A"),
 				"series", List.of(Map.of("name", "2026", "values", "${amounts}")));
 		assertThrows(IllegalArgumentException.class,
 				() -> AutomationPixelExpressionRenderer.templatePptx(
 						Map.of("templateFile", "deck.pptx", "replacements", List.of(chart)),
-						Map.of("amounts", List.of("not a number")), "deck", "/runs/1"));
+						Map.of("amounts", List.of("not a number")), "deck"));
 	}
 
 	@Test
@@ -186,7 +182,7 @@ class AutomationPixelExpressionRendererUnitTests {
 		Map<String, Object> config = Map.of("templateFile", "deck.pptx", "replacements", List.of(chart));
 		Map<String, Object> scope = Map.of("labels", List.of("Q1", "Q2"), "amounts", List.of(1, 2), "bonus", 7);
 
-		String expression = AutomationPixelExpressionRenderer.templatePptx(config, scope, "deck", "/runs/1");
+		String expression = AutomationPixelExpressionRenderer.templatePptx(config, scope, "deck");
 
 		String payload = "{\"Revenue\":{\"type\":\"chart\",\"categories\":[\"Q1\",\"Q2\"],"
 				+ "\"series\":[{\"name\":\"Actual\",\"values\":[1,2]},"
@@ -202,18 +198,18 @@ class AutomationPixelExpressionRendererUnitTests {
 		assertThrows(IllegalArgumentException.class,
 				() -> AutomationPixelExpressionRenderer.templatePptx(
 						Map.of("templateFile", "deck.pptx", "replacements", List.of(categoriesRef)),
-						Map.of("labels", "Q1, Q2"), "deck", "/runs/1"));
+						Map.of("labels", "Q1, Q2"), "deck"));
 		assertThrows(IllegalArgumentException.class,
 				() -> AutomationPixelExpressionRenderer.templatePptx(
 						Map.of("templateFile", "deck.pptx", "replacements", List.of(categoriesRef)),
-						Map.of("labels", List.of(Map.of("a", 1))), "deck", "/runs/1"));
+						Map.of("labels", List.of(Map.of("a", 1))), "deck"));
 
 		Map<String, Object> valuesRef = Map.of("shapeName", "Revenue", "type", "chart", "categories", List.of("A"),
 				"series", List.of(Map.of("name", "2026", "values", "${amounts}")));
 		assertThrows(IllegalArgumentException.class,
 				() -> AutomationPixelExpressionRenderer.templatePptx(
 						Map.of("templateFile", "deck.pptx", "replacements", List.of(valuesRef)),
-						Map.of("amounts", 42), "deck", "/runs/1"));
+						Map.of("amounts", 42), "deck"));
 	}
 
 	@Test

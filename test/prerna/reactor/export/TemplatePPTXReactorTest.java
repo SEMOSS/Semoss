@@ -27,13 +27,24 @@
  *******************************************************************************/
 package prerna.reactor.export;
 
+import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.poi.sl.usermodel.PictureData.PictureType;
+import org.apache.poi.xddf.usermodel.chart.AxisPosition;
+import org.apache.poi.xddf.usermodel.chart.ChartTypes;
+import org.apache.poi.xddf.usermodel.chart.XDDFChartData;
+import org.apache.poi.xddf.usermodel.chart.XDDFDataSourcesFactory;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xslf.usermodel.XSLFChart;
+import org.apache.poi.xslf.usermodel.XSLFGraphicFrame;
+import org.apache.poi.xslf.usermodel.XSLFPictureData;
+import org.apache.poi.xslf.usermodel.XSLFPictureShape;
 import org.apache.poi.xslf.usermodel.XSLFShape;
 import org.apache.poi.xslf.usermodel.XSLFSlide;
 import org.apache.poi.xslf.usermodel.XSLFTextBox;
 import org.apache.poi.xslf.usermodel.XSLFTextShape;
+import org.openxmlformats.schemas.presentationml.x2006.main.CTPicture;
 import org.openxmlformats.schemas.presentationml.x2006.main.CTShape;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,13 +53,20 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.awt.geom.Rectangle2D;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,9 +79,11 @@ import static org.mockito.Mockito.when;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.om.Insight;
 import prerna.om.InsightFile;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -87,6 +107,23 @@ class TemplatePPTXReactorTest {
     @BeforeEach
     void setUp() {
         reactor = new TemplatePPTXReactor();
+    }
+
+    // =========================================================================
+    // getReactorDefinition
+    // =========================================================================
+
+    @Test
+    void getReactorDefinition_describesItsThreeKeys() {
+        ReactorDefinition definition = reactor.getReactorDefinition();
+
+        assertTrue(definition.getProblems().isEmpty(), definition.getProblems().toString());
+        assertNotNull(definition.getDescription());
+        assertEquals(3, definition.getKeys().size());
+        assertEquals(Boolean.TRUE, definition.getKey(ReactorKeysEnum.TEMPLATE_FILE.getKey()).getRequired());
+        assertEquals(Boolean.TRUE, definition.getKey(TemplatePPTXReactor.PAYLOAD_KEY).getRequired());
+        // a caller cannot choose where on the server the deck is written
+        assertNull(definition.getKey(ReactorKeysEnum.FILE_PATH.getKey()));
     }
 
     // =========================================================================
@@ -259,17 +296,20 @@ class TemplatePPTXReactorTest {
     }
 
     // =========================================================================
-    // applyReplacements — shape-not-found warning (no exception thrown)
+    // applyReplacements - a replacement that cannot be applied fails the call
     // =========================================================================
 
     @Test
-    void applyReplacements_unmatchedPayloadKey_doesNotThrow() throws IOException {
+    void applyReplacements_unmatchedPayloadKey_throwsNamingTheKey() throws IOException {
         try (XMLSlideShow ppt = new XMLSlideShow()) {
             ppt.createSlide(); // slide with no named shapes
             String json = "{\"nonexistent_shape\": {\"type\": \"text\", \"value\": \"X\"}}";
             Map<String, JsonObject> replacements = reactor.parsePayload(json);
-            // must not throw — just warn
-            assertDoesNotThrow(() -> reactor.applyReplacements(ppt, replacements));
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> reactor.applyReplacements(ppt, replacements));
+
+            assertTrue(e.getMessage().contains("nonexistent_shape"), e.getMessage());
         }
     }
 
@@ -308,7 +348,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void applyReplacements_unknownType_doesNotThrowButSkips() throws IOException {
+    void applyReplacements_unknownType_throwsAndLeavesTheShape() throws IOException {
         try (XMLSlideShow ppt = new XMLSlideShow()) {
             XSLFSlide slide = ppt.createSlide();
             XSLFTextBox box = slide.createTextBox();
@@ -317,11 +357,26 @@ class TemplatePPTXReactorTest {
             box.setText("original");
 
             String json = "{\"my_shape\": {\"type\": \"unknown_type\", \"value\": \"X\"}}";
-            // must not propagate — warn and skip
-            assertDoesNotThrow(() -> reactor.applyReplacements(ppt, reactor.parsePayload(json)));
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> reactor.applyReplacements(ppt, reactor.parsePayload(json)));
 
-            // original text should be unchanged since the replacement was skipped
+            // the failure names the shape, and it is not also reported as missing
+            assertTrue(e.getMessage().contains("my_shape"), e.getMessage());
+            assertTrue(e.getMessage().contains("1 shape(s)"), e.getMessage());
             assertEquals("original", box.getText());
+        }
+    }
+
+    @Test
+    void applyReplacements_textWithoutValue_throwsNamingTheMissingField() throws IOException {
+        try (XMLSlideShow ppt = new XMLSlideShow()) {
+            XSLFTextBox box = ppt.createSlide().createTextBox();
+            ((CTShape) box.getXmlObject()).getNvSpPr().getCNvPr().setName("title");
+
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> reactor.applyReplacements(ppt, reactor.parsePayload("{\"title\":{\"type\":\"text\"}}")));
+
+            assertTrue(e.getMessage().contains("'value' is required"), e.getMessage());
         }
     }
 
@@ -341,10 +396,114 @@ class TemplatePPTXReactorTest {
     }
 
     // =========================================================================
-    // resolveTemplateFile
+    // replaceImage - only files in the insight folder or the project assets
+    // =========================================================================
+
+    private static final byte[] PNG = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+
+    @Test
+    void replaceImage_fileInInsightFolder_isEmbedded(@TempDir Path tempDir) throws IOException {
+        // any bytes will do: the reactor stores the file as it is
+        byte[] logo = Arrays.copyOf(PNG, PNG.length + 1);
+        Files.write(tempDir.resolve("logo.png"), logo);
+
+        ByteArrayOutputStream generated = new ByteArrayOutputStream();
+        try (XMLSlideShow ppt = deckWithPicture("logo")) {
+            applyWithInsightFolder(tempDir, ppt, "{\"logo\":{\"type\":\"image\",\"path\":\"logo.png\"}}");
+            ppt.write(generated);
+        }
+
+        // read the generated deck back: the shape itself has to point at the new image
+        try (XMLSlideShow ppt = new XMLSlideShow(new ByteArrayInputStream(generated.toByteArray()))) {
+            XSLFPictureShape picture = (XSLFPictureShape) ppt.getSlides().get(0).getShapes().get(0);
+            assertArrayEquals(logo, picture.getPictureData().getData());
+        }
+    }
+
+    @Test
+    void replaceImage_fileOutsideTheInsightFolder_isRefused(@TempDir Path tempDir) throws IOException {
+        Path insightFolder = Files.createDirectories(tempDir.resolve("insight"));
+        byte[] secret = "db.password=secret".getBytes(StandardCharsets.UTF_8);
+        Path outside = Files.write(tempDir.resolve("server.properties"), secret);
+
+        try (XMLSlideShow ppt = deckWithPicture("logo")) {
+            for (String path : new String[] { outside.toString(), "../server.properties" }) {
+                String payload = "{\"logo\":{\"type\":\"image\",\"path\":" + new Gson().toJson(path) + "}}";
+
+                IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                        () -> applyWithInsightFolder(insightFolder, ppt, payload), path);
+
+                assertTrue(e.getMessage().contains("Image not found"), e.getMessage());
+            }
+            // the file's bytes never reach the deck the caller downloads
+            for (XSLFPictureData data : ppt.getPictureData()) {
+                assertFalse(Arrays.equals(secret, data.getData()));
+            }
+        }
+    }
+
+    private XMLSlideShow deckWithPicture(String shapeName) {
+        XMLSlideShow ppt = new XMLSlideShow();
+        XSLFPictureShape picture = ppt.createSlide().createPicture(ppt.addPicture(PNG, PictureType.PNG));
+        ((CTPicture) picture.getXmlObject()).getNvPicPr().getCNvPr().setName(shapeName);
+        return ppt;
+    }
+
+    private void applyWithInsightFolder(Path insightFolder, XMLSlideShow ppt, String payload) {
+        Insight insight = mock(Insight.class);
+        when(insight.getInsightFolder()).thenReturn(insightFolder.toString());
+        reactor.setInsight(insight);
+        try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
+            utility.when(() -> Utility.normalizePath(anyString()))
+                    .thenAnswer(invocation -> invocation.getArgument(0));
+            reactor.applyReplacements(ppt, reactor.parsePayload(payload));
+        }
+    }
+
+    // =========================================================================
+    // replaceChart
+    // =========================================================================
+
+    @Test
+    void replaceChart_replacesDataAndSeriesNames() throws IOException {
+        ByteArrayOutputStream template = new ByteArrayOutputStream();
+        try (XMLSlideShow ppt = new XMLSlideShow()) {
+            XSLFChart chart = ppt.createChart();
+            ppt.createSlide().addChart(chart, new Rectangle2D.Double(100000, 100000, 5000000, 3000000));
+            XDDFChartData data = chart.createData(ChartTypes.BAR, chart.createCategoryAxis(AxisPosition.BOTTOM),
+                    chart.createValueAxis(AxisPosition.LEFT));
+            data.addSeries(XDDFDataSourcesFactory.fromArray(new String[] { "A", "B" }),
+                    XDDFDataSourcesFactory.fromArray(new Double[] { 1.0, 2.0 })).setTitle("Template series", null);
+            chart.plot(data);
+            ppt.write(template);
+        }
+
+        // read back, as the reactor works on a deck opened from a file
+        try (XMLSlideShow ppt = new XMLSlideShow(new ByteArrayInputStream(template.toByteArray()))) {
+            XSLFGraphicFrame frame = (XSLFGraphicFrame) ppt.getSlides().get(0).getShapes().get(0);
+            JsonObject op = JsonParser.parseString("{\"type\":\"chart\",\"categories\":[\"Q1\",\"Q2\",\"Q3\"],"
+                    + "\"series\":[{\"name\":\"Revenue\",\"values\":[10,20,30]},"
+                    + "{\"name\":\"Cost\",\"values\":[4,5,6]}]}").getAsJsonObject();
+
+            reactor.replaceChart(frame, op);
+
+            XDDFChartData data = frame.getChart().getChartSeries().get(0);
+            assertEquals(2, data.getSeriesCount());
+            String xml = frame.getChart().getCTChart().xmlText();
+            assertTrue(xml.contains("Q3"), "categories are replaced");
+            assertTrue(xml.contains("<c:v>30"), "values are replaced");
+            // the legend follows the payload, for the replaced series and the added one
+            assertTrue(xml.contains("Revenue") && xml.contains("Cost"), "series are named from the payload");
+            assertFalse(xml.contains("Template series"), "the template's series name is gone");
+        }
+    }
+
+    // =========================================================================
+    // resolveInputFile
     // =========================================================================
     @Test
-    void resolveTemplateFile_insightRelativePath_returnsFileInInsightFolder(@TempDir Path tempDir)
+    void resolveInputFile_insightRelativePath_returnsFileInInsightFolder(@TempDir Path tempDir)
             throws IOException {
         java.nio.file.Files.createFile(tempDir.resolve("template.pptx"));
 
@@ -354,7 +513,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void resolveTemplateFile_insightRelativeSubfolder_returnsFileInInsightFolder(@TempDir Path tempDir)
+    void resolveInputFile_insightRelativeSubfolder_returnsFileInInsightFolder(@TempDir Path tempDir)
             throws IOException {
         java.nio.file.Files.createDirectories(tempDir.resolve("assets"));
         java.nio.file.Files.createFile(tempDir.resolve("assets").resolve("template.pptx"));
@@ -365,7 +524,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void resolveTemplateFile_notInInsightFolder_returnsFileFromProjectAssetsFolder(@TempDir Path tempDir)
+    void resolveInputFile_notInInsightFolder_returnsFileFromProjectAssetsFolder(@TempDir Path tempDir)
             throws IOException {
         Path insightFolder = java.nio.file.Files.createDirectories(tempDir.resolve("insight"));
         Path assetsFolder = java.nio.file.Files.createDirectories(tempDir.resolve("assets"));
@@ -377,7 +536,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void resolveTemplateFile_absolutePath_isNotUsed(@TempDir Path tempDir) throws IOException {
+    void resolveInputFile_absolutePath_isNotUsed(@TempDir Path tempDir) throws IOException {
         Path insightFolder = java.nio.file.Files.createDirectories(tempDir.resolve("insight"));
         Path assetsFolder = java.nio.file.Files.createDirectories(tempDir.resolve("assets"));
         Path template = java.nio.file.Files.createFile(tempDir.resolve("template.pptx"));
@@ -387,7 +546,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void resolveTemplateFile_parentTraversalOutOfAssetsFolder_throws(@TempDir Path tempDir) throws IOException {
+    void resolveInputFile_parentTraversalOutOfAssetsFolder_throws(@TempDir Path tempDir) throws IOException {
         Path insightFolder = java.nio.file.Files.createDirectories(tempDir.resolve("insight"));
         Path assetsFolder = java.nio.file.Files.createDirectories(tempDir.resolve("assets"));
         java.nio.file.Files.createFile(tempDir.resolve("secret.pptx"));
@@ -397,7 +556,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void resolveTemplateFile_missingRelativePath_throwsWithSearchedLocations(@TempDir Path tempDir) {
+    void resolveInputFile_missingRelativePath_throwsWithSearchedLocations(@TempDir Path tempDir) {
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
                 () -> resolveWithInsightFolder(tempDir, "missing.pptx"));
 
@@ -406,7 +565,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void resolveTemplateFile_normalizesRawValueBeforeLookup(@TempDir Path tempDir) throws IOException {
+    void resolveInputFile_normalizesRawValueBeforeLookup(@TempDir Path tempDir) throws IOException {
         java.nio.file.Files.createFile(tempDir.resolve("template.pptx"));
         Insight insight = mock(Insight.class);
         when(insight.getInsightFolder()).thenReturn(tempDir.toString());
@@ -415,25 +574,64 @@ class TemplatePPTXReactorTest {
         try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
             utility.when(() -> Utility.normalizePath("raw\\template.pptx")).thenReturn("template.pptx");
 
-            File resolved = reactor.resolveTemplateFile("raw\\template.pptx");
+            File resolved = reactor.resolveInputFile("raw\\template.pptx", "Template file");
 
             assertEquals(new File(tempDir.toFile(), "template.pptx"), resolved);
             utility.verify(() -> Utility.normalizePath("raw\\template.pptx"));
         }
     }
 
+    @Test
+    void resolveInputFile_viewOnlyUser_readsOnlyThePublicAssetsFolder(@TempDir Path tempDir) throws IOException {
+        Path insightFolder = Files.createDirectories(tempDir.resolve("insight"));
+        Path assetsFolder = Files.createDirectories(tempDir.resolve("assets"));
+        Path publicFolder = Files.createDirectories(assetsFolder.resolve("public"));
+        Files.createFile(assetsFolder.resolve("private.pptx"));
+        Files.createFile(publicFolder.resolve("shared.pptx"));
+
+        assertEquals(new File(publicFolder.toFile(), "shared.pptx"),
+                resolveWithProjectAssets(insightFolder, assetsFolder, "public/shared.pptx", false, true));
+        for (String outsidePublic : new String[] { "private.pptx", "public/../private.pptx" }) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> resolveWithProjectAssets(insightFolder, assetsFolder, outsidePublic, false, true),
+                    outsidePublic);
+        }
+    }
+
+    @Test
+    void resolveInputFile_userWithoutProjectAccess_doesNotReadProjectAssets(@TempDir Path tempDir)
+            throws IOException {
+        Path insightFolder = Files.createDirectories(tempDir.resolve("insight"));
+        Path assetsFolder = Files.createDirectories(tempDir.resolve("assets"));
+        Files.createDirectories(assetsFolder.resolve("public"));
+        Files.createFile(assetsFolder.resolve("public").resolve("shared.pptx"));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> resolveWithProjectAssets(insightFolder, assetsFolder, "public/shared.pptx", false, false));
+    }
+
     private File resolveWithProjectAssets(Path insightFolder, Path assetsFolder, String rawValue) {
+        return resolveWithProjectAssets(insightFolder, assetsFolder, rawValue, true, true);
+    }
+
+    private File resolveWithProjectAssets(Path insightFolder, Path assetsFolder, String rawValue, boolean canEdit,
+            boolean canView) {
+        User user = mock(User.class);
         Insight insight = mock(Insight.class);
         when(insight.getInsightFolder()).thenReturn(insightFolder.toString());
         when(insight.getProjectId()).thenReturn("project-id");
+        when(insight.getUser()).thenReturn(user);
         reactor.setInsight(insight);
         try (MockedStatic<Utility> utility = mockStatic(Utility.class);
-                MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class)) {
+                MockedStatic<AssetUtility> assets = mockStatic(AssetUtility.class);
+                MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class)) {
             utility.when(() -> Utility.normalizePath(anyString()))
                     .thenAnswer(invocation -> invocation.getArgument(0));
             assets.when(() -> AssetUtility.getProjectAssetsFolder("project-id"))
                     .thenReturn(assetsFolder.toString());
-            return reactor.resolveTemplateFile(rawValue);
+            security.when(() -> SecurityProjectUtils.userCanEditProject(user, "project-id")).thenReturn(canEdit);
+            security.when(() -> SecurityProjectUtils.userCanViewProject(user, "project-id")).thenReturn(canView);
+            return reactor.resolveInputFile(rawValue, "Template file");
         }
     }
 
@@ -444,7 +642,7 @@ class TemplatePPTXReactorTest {
         try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
             utility.when(() -> Utility.normalizePath(anyString()))
                     .thenAnswer(invocation -> invocation.getArgument(0));
-            return reactor.resolveTemplateFile(rawValue);
+            return reactor.resolveInputFile(rawValue, "Template file");
         }
     }
 
@@ -473,7 +671,7 @@ class TemplatePPTXReactorTest {
     }
 
     @Test
-    void execute_registersExplicitOutputFolderWithoutInsightCleanup(@TempDir Path tempDir) throws Exception {
+    void execute_ignoresAnOutputFolderFromTheCaller(@TempDir Path tempDir) throws Exception {
         Path insightFolder = tempDir.resolve("insight");
         Path outputFolder = tempDir.resolve("exports");
         java.nio.file.Files.createDirectories(insightFolder);
@@ -493,7 +691,11 @@ class TemplatePPTXReactorTest {
 
             NounMetadata result = reactor.execute();
 
-            assertSuccessfulExport(result, insight, outputFolder, false);
+            // the deck always lands in the insight folder, never where a caller says
+            assertSuccessfulExport(result, insight, insightFolder, true);
+            try (Stream<Path> written = Files.list(outputFolder)) {
+                assertEquals(0, written.count());
+            }
         }
     }
 

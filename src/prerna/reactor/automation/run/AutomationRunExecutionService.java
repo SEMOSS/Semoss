@@ -116,7 +116,8 @@ final class AutomationRunExecutionService {
 	private enum Handler {
 		START, CONDITION, JEV, LOOP, WAIT, APP_PIXEL, FUNCTION, STORAGE_LIST, DATABASE_WRITE, VECTOR_WRITE, MODEL,
 		STORAGE, AGENT, DATABASE_QUERY, VECTOR_SEARCH, STORAGE_DOWNLOAD, DATA_EXTRACT, PYTHON, TEMPLATE_PPTX
-			}
+	}
+
 	private final Insight requestInsight;
 	private final String requestSessionId;
 	private final String streamJobId;
@@ -799,8 +800,7 @@ final class AutomationRunExecutionService {
 		try {
 			Map<String, Object> config = (Map<String, Object>) node.get(AutomationConstants.NODE_FIELD_CONFIG);
 			Insight insight = context.insight();
-			String expression = AutomationPixelExpressionRenderer.templatePptx(config, context.values(), nodeId,
-					insight.getInsightFolder());
+			String expression = AutomationPixelExpressionRenderer.templatePptx(config, context.values(), nodeId);
 			Object downloadKey = pixelExecutor.execute(expression);
 			Map<String, Object> deck = AutomationPixelExpressionRenderer.templatePptxResult(downloadKey,
 					downloadKey instanceof String key ? insight.getExportFileLocation(key) : null, nodeId);

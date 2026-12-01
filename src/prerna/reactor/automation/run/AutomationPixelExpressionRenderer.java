@@ -80,12 +80,12 @@ final class AutomationPixelExpressionRenderer {
 	}
 
 	/**
-	 * Renders the {@code TemplatePPTX} call. The template is confined to the run
-	 * Insight's workspace, and the replacement list is translated into the
-	 * reactor's payload keyed by shape name.
+	 * Renders the {@code TemplatePPTX} call. The template and every image are
+	 * passed as relative paths, which the reactor looks up in the run Insight's
+	 * workspace and then in the project assets, and the replacement list is
+	 * translated into the reactor's payload keyed by shape name.
 	 */
-	static String templatePptx(Map<String, Object> config, Map<String, Object> scope, String nodeId,
-			String workspaceFolder) {
+	static String templatePptx(Map<String, Object> config, Map<String, Object> scope, String nodeId) {
 		String label = "PowerPoint template node '" + nodeId + "'";
 		String templateFile = workspaceRelativePath(
 				requiredString(config.get("templateFile"), scope, label + " templateFile"), label + " templateFile");
@@ -102,8 +102,7 @@ final class AutomationPixelExpressionRenderer {
 				throw new IllegalArgumentException(
 						label + " has more than one replacement for shape '" + shapeName + "'.");
 			}
-			payload.put(shapeName,
-					templatePptxOperation(replacement, scope, replacementLabel, workspaceFolder));
+			payload.put(shapeName, templatePptxOperation(replacement, scope, replacementLabel));
 		}
 		Object fileNameRaw = config.get("outputFileName");
 		String fileName = fileNameRaw != null ? interpolatedText(fileNameRaw, scope, label + " fileName") : null;
@@ -119,7 +118,7 @@ final class AutomationPixelExpressionRenderer {
 	}
 
 	private static Map<String, Object> templatePptxOperation(Map<?, ?> replacement, Map<String, Object> scope,
-			String label, String workspaceFolder) {
+			String label) {
 		Map<String, Object> operation = new LinkedHashMap<>();
 		Object type = replacement.get("type");
 		operation.put("type", type);
@@ -130,8 +129,8 @@ final class AutomationPixelExpressionRenderer {
 		} else if ("image".equals(type)) {
 			String imagePath = workspaceRelativePath(
 					requiredString(replacement.get("value"), scope, label + ".value"), label + ".value");
-			// The reactor opens image paths directly, so anchor them to the run workspace.
-			operation.put("path", java.nio.file.Path.of(workspaceFolder, imagePath).toString());
+			// Relative, like the template: the reactor resolves it and opens nothing else.
+			operation.put("path", imagePath);
 		} else if ("chart".equals(type)) {
 			operation.put("categories", chartCategories(
 					AutomationScopeResolver.resolveConfig(replacement.get("categories"), scope, label + ".categories"),
@@ -183,9 +182,10 @@ final class AutomationPixelExpressionRenderer {
 	}
 
 	/**
-	 * Keeps a template reference inside the run Insight's workspace: leading
-	 * separators are dropped so the reactor cannot fall back to an absolute server
-	 * path, and parent-directory or drive references are rejected.
+	 * Keeps a template or image reference relative, so the reactor can only look
+	 * it up in the run Insight's workspace or the project assets: leading
+	 * separators are dropped, and parent-directory or drive references are
+	 * rejected.
 	 */
 	private static String workspaceRelativePath(String path, String label) {
 		String normalized = path.trim().replace('\\', '/');

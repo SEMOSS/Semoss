@@ -154,8 +154,7 @@ public class WorkShowItemReactor extends AbstractCollaborationReactor {
 	private static Map<String, Object> chat(User user, String chatId) {
 		if (!CHAT_ID_PATTERN.matcher(chatId).matches()) {
 			throw new IllegalArgumentException(
-					"That is not a Teams chat id. Copy chatId exactly from ListChats, ListChatMessages, or "
-							+ "SearchTeamsMessages." + NOT_SHOWN);
+					"That is not a Teams chat id. Copy chatId exactly from ListChats or ListChatMessages." + NOT_SHOWN);
 		}
 		String token;
 		try {
@@ -240,8 +239,7 @@ public class WorkShowItemReactor extends AbstractCollaborationReactor {
 						"A whole email thread or Teams chat: its threadId from SearchMail or ReadThread. With emailRef, "
 								+ "the thread that email is on")
 				.key(CHAT_ID,
-						"A Teams chat that Brain does not hold: its chat id from ListChats, ListChatMessages, or "
-								+ "SearchTeamsMessages")
+						"A Teams chat that Brain does not hold: its chat id from ListChats or ListChatMessages")
 				.key(PATH,
 						"A file in this chat's working directory: the path a download returned, for example report.pdf");
 	}

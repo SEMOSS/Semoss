@@ -76,6 +76,8 @@ final class BrainTopicJudge {
 	static final String JUDGED = "judged";
 	static final String KEYWORDS = "keywords";
 	static final String CLASSIFIED = "classified";
+	// words (default): the mailbox's search plus the rules, no model; judged and classified keep the model paths
+	static final String MODE_SETTING = "COLLAB_TOPIC_SEARCH_MODE";
 
 	// the question is kept whole, but not without limit
 	private static final int MAX_QUESTION = 500;
@@ -203,12 +205,20 @@ final class BrainTopicJudge {
 		if (threadIds.isEmpty() || asked.isEmpty()) {
 			return new Result(Map.of(), BrainTopicBodySearch.SEARCHED, "");
 		}
+		String mode = String.valueOf(Utility.getDIHelperProperty(MODE_SETTING)).trim().toLowerCase(Locale.ROOT);
+		if (!JUDGED.equals(mode) && !CLASSIFIED.equals(mode)) {
+			if (terms.isEmpty()) {
+				return new Result(Map.of(), BrainTopicBodySearch.UNAVAILABLE,
+						"Message text was not searched: the question has no words to look for.");
+			}
+			return byWords(user, ownerId, ownerType, threadIds, terms, from, to, privacy, "");
+		}
 		List<Judge> judges = Judge.forUser(user);
 		StringBuilder failures = new StringBuilder();
 
 		// 1. the classifier scores every message of the topic against the question, and the text model quotes the
 		// likeliest; the words of the question are not used at all
-		Screener screener = Screener.forUser(user);
+		Screener screener = CLASSIFIED.equals(mode) ? Screener.forUser(user) : null;
 		if (screener != null) {
 			try {
 				return classified(screener, judges.isEmpty() ? null : judges.get(0), user, ownerId, ownerType,
@@ -280,7 +290,7 @@ final class BrainTopicJudge {
 		Map<String, Object> stats = new LinkedHashMap<>();
 		stats.put("mode", KEYWORDS);
 		stats.put("ms", Map.of("total", ms(started)));
-		String note = plain.note().isEmpty() ? why : why + " " + plain.note();
+		String note = why.isEmpty() ? plain.note() : plain.note().isEmpty() ? why : why + " " + plain.note();
 		return new Result(plain.hits(), plain.status(), note, stats);
 	}
 
