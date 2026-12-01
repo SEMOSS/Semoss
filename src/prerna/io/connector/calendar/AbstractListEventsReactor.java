@@ -70,7 +70,7 @@ public abstract class AbstractListEventsReactor extends AbstractCalendarReactor 
 	private static final Gson GSON = new Gson();
 
 	private static final String[] KEYS = { START, END, DAYS, TIME_ZONE, SUBJECT, LIMIT, OFFSET, INCLUDE_BODY,
-			MAX_BODY_CHARS, CALENDAR_ID, MAILBOX };
+			INCLUDE_CANCELLED, INCLUDE_ALL_ATTENDEES, MAX_BODY_CHARS, CALENDAR_ID, MAILBOX };
 
 	/**
 	 * What to read from a calendar.
@@ -119,6 +119,9 @@ public abstract class AbstractListEventsReactor extends AbstractCalendarReactor 
 			// a listing is usually about when rather than what, and a body each is the
 			// bulk of what comes back, so it is left out unless it is asked for
 			boolean includeBody = readBoolean(INCLUDE_BODY, false);
+			// a cancellation notice stays on the calendar until it is deleted; a listing is about what is on
+			boolean includeCancelled = readBoolean(INCLUDE_CANCELLED, false);
+			boolean allAttendees = readBoolean(INCLUDE_ALL_ATTENDEES, false);
 			ListEventsRequest request = new ListEventsRequest(readString(CALENDAR_ID), readString(MAILBOX), window[0],
 					window[1], readString(SUBJECT), readCount(LIMIT, DEFAULT_LIMIT, MAX_LIMIT), readOffset(),
 					includeBody);
@@ -130,9 +133,15 @@ public abstract class AbstractListEventsReactor extends AbstractCalendarReactor 
 
 			List<Map<String, Object>> events = new ArrayList<>();
 			int used = 0;
+			// events read from the provider, skipped ones included, so nextOffset is the first one not read
+			int consumed = 0;
 			for (CalendarEvent event : page.items()) {
-				Map<String, Object> row = event.inZone(event.toListMap(includeBody, maxBodyChars, LIST_MAX_ATTENDEES),
-						zone);
+				if (event.isCancelled() && !includeCancelled) {
+					consumed++;
+					continue;
+				}
+				Map<String, Object> row = event.inZone(event.toListMap(includeBody, maxBodyChars,
+						allAttendees ? Integer.MAX_VALUE : LIST_MAX_ATTENDEES), zone);
 				int size = GSON.toJson(row).length();
 				// always keep the first, so a page never comes back empty
 				if (!events.isEmpty() && used + size > LIST_OUTPUT_BUDGET_CHARS) {
@@ -140,8 +149,9 @@ public abstract class AbstractListEventsReactor extends AbstractCalendarReactor 
 				}
 				events.add(row);
 				used += size;
+				consumed++;
 			}
-			boolean truncated = events.size() < page.items().size();
+			boolean truncated = consumed < page.items().size();
 
 			Map<String, Object> output = new LinkedHashMap<>();
 			output.put(START, ConnectorTimes.format(request.start()));
@@ -149,9 +159,14 @@ public abstract class AbstractListEventsReactor extends AbstractCalendarReactor 
 			output.put(OFFSET, request.offset());
 			output.put("count", events.size());
 			output.put("hasMore", page.hasMore() || truncated);
+			if (page.hasMore() || truncated) {
+				output.put("nextOffset", request.offset() + consumed);
+			}
 			if (truncated) {
 				output.put("truncated", true);
-				output.put("nextOffset", request.offset() + events.size());
+			}
+			if (allAttendees) {
+				output.put("allAttendees", true);
 			}
 			output.put("events", events);
 			return output;
@@ -172,9 +187,10 @@ public abstract class AbstractListEventsReactor extends AbstractCalendarReactor 
 	protected final String describe() {
 		return "Read the events on a " + calendar()
 				+ ", the signed in user's own or one shared or delegated to them, earliest first, a page at a time. "
-				+ "List first, then read the few events you need in full with GetEvent. A listing shows at most "
-				+ LIST_MAX_ATTENDEES + " attendees per event and short bodies; a large page ends early with "
-				+ "truncated and nextOffset to continue from.";
+				+ "List first, then read the few events you need in full with GetEvent, which also has the join link "
+				+ "and every attendee. A listing leaves out canceled events, links, and most attendees, and has short "
+				+ "bodies; a large page ends early with truncated, and nextOffset says where to continue from. "
+				+ "The user's own calendar needs no calendarId, so there is no need to list calendars first.";
 	}
 
 	@Override
@@ -195,6 +211,11 @@ public abstract class AbstractListEventsReactor extends AbstractCalendarReactor 
 		case LIMIT:
 			return "Optional number of events to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
 					+ MAX_LIMIT + ".";
+		case INCLUDE_CANCELLED:
+			return "Optional boolean for whether canceled events come back. Defaults to false.";
+		case INCLUDE_ALL_ATTENDEES:
+			return "Optional boolean for every attendee of every event, with addresses. Defaults to false, which shows "
+					+ "a few attendees per event; use GetEvent for the full list of one event.";
 		case MAX_BODY_CHARS:
 			return "Optional longest body per event, up to " + LIST_BODY_CHARS_CAP + ". Defaults to "
 					+ LIST_MAX_BODY_CHARS + ".";

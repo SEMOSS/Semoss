@@ -343,7 +343,7 @@ def test_total_extraction_and_context_limits_do_not_truncate():
     processor._convert = Mock(return_value=ExtractedDocument("a" * 1000))
     original = messages()
     with pytest.raises(DocumentInputError, match="text budget"):
-        processor.prepare(original, settings(context_window=1200, max_tokens=500))
+        processor.prepare(original, settings(context_window=800, max_tokens=500))
     assert original[0].parts[1].type == "MEDIA"
 
 
@@ -356,7 +356,7 @@ def test_context_budget_includes_history_system_tools_and_output_override():
     with pytest.raises(DocumentInputError, match="text budget"):
         processor.prepare(
             original,
-            settings(context_window=3000, global_param_override={"max_tokens": 2000}),
+            settings(context_window=2500, global_param_override={"max_tokens": 2000}),
         )
 
 
@@ -380,7 +380,13 @@ def test_picture_notice_and_filename_are_in_text():
         return_value=ExtractedDocument("Readable text", pictures=2)
     )
     prepared = processor.prepare(messages(), settings())
-    assert "2 image(s) were not visually analyzed" in prepared[0].parts[1].text
+    assert prepared[0].parts[1].text == (
+        'Attached file: "report.pdf"\n'
+        "The full text of this file is included below.\n"
+        "Extraction note: 2 image(s) were not visually analyzed. "
+        "Extracted text does not preserve the visual layout.\n\n"
+        "Readable text"
+    )
 
 
 def test_client_setting_is_consumed_and_not_sent_to_sdk_or_provider(monkeypatch):
