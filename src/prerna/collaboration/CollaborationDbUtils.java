@@ -516,15 +516,17 @@ public class CollaborationDbUtils {
 		} catch (RuntimeException e) {
 			classLogger.error("Moving work item chats into WORK_TASK_ROOM failed; retrying next boot", e);
 		}
-		// Work Brain raised from routine results before imports kept them out; nothing
-		// matches once it is done
-		try {
-			BrainMailImport.dismissRoutineResultWork();
-		} catch (RuntimeException e) {
-			classLogger.error("Dismissing Work raised from routine results failed; retrying next boot", e);
+		if (CollaborationUtils.brainEnabled()) {
+			// Work Brain raised from routine results before imports kept them out; nothing
+			// matches once it is done
+			try {
+				BrainMailImport.dismissRoutineResultWork();
+			} catch (RuntimeException e) {
+				classLogger.error("Dismissing Work raised from routine results failed; retrying next boot", e);
+			}
+			BrainMailWebhook.startRenewals();
+			BrainSync.startSchedule();
 		}
-		BrainMailWebhook.startRenewals();
-		BrainSync.startSchedule();
 	}
 
 	/**

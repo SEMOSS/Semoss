@@ -50,7 +50,9 @@ public final class CollaborationMemoryRunHook implements IAgentRunHook {
 		User user = ctx.getInsight() == null ? null : ctx.getInsight().getUser();
 		if (user != null && CollaborationRunMode.isChat(room)) {
 			BrainMemoryReview.schedule(user, room.getId(), CollaborationUtils.threadIdOf(room));
-			BrainChatTopics.schedule(user, room.getId());
+			if (CollaborationUtils.brainEnabled()) {
+				BrainChatTopics.schedule(user, room.getId());
+			}
 		}
 	}
 }
