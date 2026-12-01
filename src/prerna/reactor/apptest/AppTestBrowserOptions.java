@@ -34,5 +34,6 @@ record AppTestBrowserOptions(boolean headless, boolean keepOpen) {
 
     AppTestBrowserOptions {
         if (headless && keepOpen) throw new IllegalArgumentException("keepOpen requires headless=false");
+        if (!headless) AppTestBrowserPolicy.requireHeadedAllowed();
     }
 }

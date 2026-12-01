@@ -70,7 +70,15 @@ Paths omit preview capabilities, URL credentials/query/fragment values and long 
 
 ## Optional headed playback
 
-Testing offers **Show browser window** (off by default) and **Keep final window open for up to 60 seconds**. Both apply to individual tests and Run All; the smoke tool remains available separately. Chromium opens on the backend machine desktop; for a laptop deployment this is a separate local window. No new JVM setting is required, but the backend needs a graphical session and the full Playwright Chromium browser installation. Remote users will not see a server desktop window.
+Headless is always the default. **Show browser window** and **Keep final window open for up to 60 seconds** are hidden unless the instance explicitly sets `APP_TEST_ALLOW_HEADED` to `true` in `RDF_Map.prop` (missing, false or invalid values disable headed playback). Both apply to individual tests and Run All; the smoke tool remains available separately. Chromium opens on the backend machine desktop; for a laptop deployment this is a separate local window. No new JVM setting is required, but the backend needs a graphical session and the full Playwright Chromium browser installation. Remote users will not see a server desktop window.
+
+To enable the controls on a backend desktop, add this property using the file's usual whitespace-separated format, reload the backend configuration (normally by restarting it), and refresh the UI:
+
+```properties
+APP_TEST_ALLOW_HEADED true
+```
+
+The existing server configuration endpoint exposes only `appTestAllowHeaded`, not the RDF settings themselves. UI requests stay headless unless this boolean is explicitly true. The backend also rejects headed arguments when disabled, so chat/tools cannot bypass the setting. Enabling it permits headed playback; it does not select headed mode by default or provide remote browser streaming.
 
 The corresponding tool arguments are `headless=false` and optionally `keepOpen=true`. Headless is the default and cannot be combined with keepOpen. Only the final attempt of the final selected test is retained. Results and test duration are finalized before inspection; the run's live `browserOpen`/`browserClosesAt` indicate the bounded inspection period. Close the window to finish inspection sooner. A second run for the app waits until inspection closes. Cleanup steps still execute before inspection, so the displayed state may reflect cleanup. Interacting afterwards does not rerun assertions or change the published result. Normal-mode interactions can still affect real app data; isolated H2 interactions remain private. All temporary resources close at the end of inspection.
 
