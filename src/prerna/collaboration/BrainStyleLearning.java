@@ -49,7 +49,6 @@ import prerna.collaboration.BrainMemoryReview.Turn;
 import prerna.engine.api.IModelEngine;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.outlook.MicrosoftOutlookMailHelper;
-import prerna.om.Insight;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -462,11 +461,8 @@ public final class BrainStyleLearning {
 		params.put("temperature", 0);
 		params.put("schema", schema);
 		for (int attempt = 1; attempt <= ATTEMPTS; attempt++) {
-			// an insight of its own: nothing goes through a room
-			Insight insight = new Insight();
-			insight.setUser(user);
 			Map<String, Object> answer = CollaborationDbUtils.firstJsonObject(
-					model.ask(prompt, instructions, insight, new LinkedHashMap<>(params)).getStringResponse());
+					CollaborationDbUtils.isolatedAsk(model, user, prompt, instructions, params));
 			if (answer != null && answer.containsKey(requiredKey)) {
 				return answer;
 			}

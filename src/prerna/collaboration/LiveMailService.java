@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.net.SocketTimeoutException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
@@ -55,6 +56,7 @@ import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.outlook.MicrosoftOutlookMailHelper;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.HttpHelperUtility;
+import prerna.security.HttpStatusException;
 
 /**
  * Live Microsoft Graph mail search and filtered listing used when COLLAB_BRAIN=false.
@@ -132,8 +134,7 @@ public final class LiveMailService {
 			FetchResult fetched = searching
 					? searchGraph(user, token, resolvedFolder, phrases, tokens, person, personWords, afterInstant,
 							beforeInstant)
-					: filterGraph(user, token, resolvedFolder, afterInstant, beforeInstant,
-							Boolean.TRUE.equals(unreadOnly), Boolean.TRUE.equals(focusedOnly));
+					: filterGraph(user, token, resolvedFolder, afterInstant, beforeInstant);
 			rawMessages = fetched.messages();
 			truncated = fetched.truncated();
 		}
@@ -279,7 +280,7 @@ public final class LiveMailService {
 				throw e;
 			} catch (Exception e) {
 				if (attempt.equals(kql)) {
-					throw new IllegalStateException("Live mail search failed: " + e.getMessage(), e);
+					throw mailFetchFailure("Live mail search", url, e);
 				}
 				classLogger.debug("Graph $search rejected date range, retrying without range: {}", e.getMessage());
 			}
@@ -287,35 +288,70 @@ public final class LiveMailService {
 		return new FetchResult(new ArrayList<>(), false);
 	}
 
-	private static FetchResult filterGraph(User user, String token, String folder, Instant after, Instant before,
-			boolean unreadOnly, boolean focusedOnly) {
+	private static FetchResult filterGraph(User user, String token, String folder, Instant after, Instant before) {
 		List<String> filters = new ArrayList<>();
-		filters.add("isDraft eq false");
 		if (after != null) {
 			filters.add("receivedDateTime ge " + DateTimeFormatter.ISO_INSTANT.format(after));
-		} else {
-			// Graph requires the $orderby property to lead $filter when filtering on other flags
-			filters.add("receivedDateTime ge 1900-01-01T00:00:00Z");
 		}
 		if (before != null) {
 			filters.add("receivedDateTime le " + DateTimeFormatter.ISO_INSTANT.format(before));
 		}
-		if (unreadOnly) {
-			filters.add("isRead eq false");
-		}
-		if (focusedOnly) {
-			filters.add("inferenceClassification eq 'focused'");
-		}
 		String prefix = BASE + (folder != null ? "/me/mailFolders/" + encode(folder) : "/me") + "/messages";
-		String url = prefix + "?$select=" + SELECT + "&$top=" + PAGE_SIZE + "&$filter="
-				+ encode(String.join(" and ", filters)) + "&$orderby=" + encode("receivedDateTime desc");
+		StringBuilder url = new StringBuilder(prefix).append("?$select=").append(SELECT).append("&$top=")
+				.append(PAGE_SIZE).append("&$orderby=").append(encode("receivedDateTime desc"));
+		if (!filters.isEmpty()) {
+			url.append("&$filter=").append(encode(String.join(" and ", filters)));
+		}
+		String requestUrl = url.toString();
 		try {
-			return BrainGraphMessageSource.inTurn(user, () -> fetchPages(token, url));
+			return BrainGraphMessageSource.inTurn(user, () -> fetchPages(token, requestUrl));
 		} catch (SemossPixelException e) {
 			throw e;
 		} catch (Exception e) {
-			throw new IllegalStateException("Live mail listing failed: " + e.getMessage(), e);
+			throw mailFetchFailure("Live mail listing", requestUrl, e);
 		}
+	}
+
+	private static IllegalStateException mailFetchFailure(String action, String url, Exception e) {
+		classLogger.warn("{} failed for Graph URL {}: {}", action, url, e.getMessage(), e);
+		for (Throwable t = e; t != null; t = t.getCause()) {
+			if (t instanceof SocketTimeoutException) {
+				return new IllegalStateException(
+						action + " timed out waiting for Microsoft 365. Please try again.");
+			}
+			if (t instanceof HttpStatusException hse) {
+				int code = hse.getStatusCode();
+				if (code == 401) {
+					return new IllegalStateException(
+							"Microsoft 365 sign-in expired. Please reconnect your Microsoft account.");
+				}
+				if (code == 403) {
+					return new IllegalStateException(
+							"Microsoft 365 denied access to mail. Check your Microsoft connection permissions.");
+				}
+				if (code == 404) {
+					return new IllegalStateException(action + " could not find that Outlook folder.");
+				}
+				if (code == 429) {
+					return new IllegalStateException(
+							"Microsoft 365 rate-limited mail requests. Please try again in a moment.");
+				}
+				if (code == 502 || code == 503 || code == 504) {
+					return new IllegalStateException(
+							"Microsoft 365 is temporarily unavailable. Please try again in a moment.");
+				}
+				return new IllegalStateException(action + " failed (Microsoft Graph HTTP " + code + ").");
+			}
+			String msg = t.getMessage();
+			if (msg != null) {
+				String lower = msg.toLowerCase(Locale.ROOT);
+				if (lower.contains("timed out") || lower.contains("timeout")) {
+					return new IllegalStateException(
+							action + " timed out waiting for Microsoft 365. Please try again.");
+				}
+			}
+		}
+		return new IllegalStateException(action + " could not reach Microsoft 365. Please try again.");
 	}
 
 	@SuppressWarnings("unchecked")

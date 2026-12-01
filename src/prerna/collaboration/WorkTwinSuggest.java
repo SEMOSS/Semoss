@@ -66,7 +66,6 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.io.connector.ms.teams.MicrosoftTeamsMessageHelper;
-import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.HttpHelperUtility;
@@ -795,11 +794,8 @@ public final class WorkTwinSuggest {
 			Map<String, Object> params = new LinkedHashMap<>();
 			params.put("temperature", 0);
 			params.put("schema", schema);
-			// an insight of its own: nothing goes through a room
-			Insight insight = new Insight();
-			insight.setUser(user);
-			Map<String, Object> answer = CollaborationDbUtils.firstJsonObject(
-					model.ask(CollaborationDbUtils.toJson(input), instructions, insight, params).getStringResponse());
+			Map<String, Object> answer = CollaborationDbUtils.firstJsonObject(CollaborationDbUtils
+					.isolatedAsk(model, user, CollaborationDbUtils.toJson(input), instructions, params));
 			if (answer != null && answer.containsKey(key)) {
 				return answer;
 			}

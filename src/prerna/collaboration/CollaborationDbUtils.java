@@ -43,6 +43,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -56,9 +57,12 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.User;
+import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.engine.impl.owl.AbstractOwlCreator.OwlIndex;
+import prerna.om.Insight;
+import prerna.om.ThreadStore;
 import prerna.util.ConnectionUtils;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -742,6 +746,29 @@ public class CollaborationDbUtils {
 		classLogger.info("Widening {}.{} from VARCHAR({}) to {}", table, column, current, type);
 		try (Statement stmt = conn.createStatement()) {
 			stmt.execute(sql);
+		}
+	}
+
+	/**
+	 * Runs an internal non-streaming model ask isolated from any active RunAgent
+	 * or Pixel job stream on {@link ThreadStore} so thinking and JSON deltas
+	 * never leak into a caller's chat room SSE stream.
+	 */
+	static String isolatedAsk(IModelEngine model, User user, String prompt, String instructions,
+			Map<String, Object> params) {
+		Map<String, Object> callParams = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
+		callParams.put("stream", Boolean.FALSE);
+		Insight insight = new Insight();
+		insight.setUser(user);
+		String previousJobId = ThreadStore.getJobId();
+		String previousInsightId = ThreadStore.getInsightId();
+		ThreadStore.setJobId(null);
+		ThreadStore.setInsightId(insight.getInsightId());
+		try {
+			return model.ask(prompt, instructions, insight, callParams).getStringResponse();
+		} finally {
+			ThreadStore.setJobId(previousJobId);
+			ThreadStore.setInsightId(previousInsightId);
 		}
 	}
 }

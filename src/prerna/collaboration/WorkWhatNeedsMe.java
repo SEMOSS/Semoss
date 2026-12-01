@@ -53,7 +53,6 @@ import prerna.engine.api.IModelEngine;
 import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
-import prerna.om.Insight;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -657,10 +656,8 @@ public final class WorkWhatNeedsMe {
 			if (effort != null && !effort.isBlank()) {
 				params.put("effort", effort.trim());
 			}
-			Insight insight = new Insight();
-			insight.setUser(user);
-			Map<String, Object> answer = CollaborationDbUtils.firstJsonObject(
-					model.ask(CollaborationDbUtils.toJson(input), instructions, insight, params).getStringResponse());
+			Map<String, Object> answer = CollaborationDbUtils.firstJsonObject(CollaborationDbUtils
+					.isolatedAsk(model, user, CollaborationDbUtils.toJson(input), instructions, params));
 			if (answer != null && answer.containsKey("asks")) {
 				return answer;
 			}
