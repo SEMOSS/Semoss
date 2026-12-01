@@ -116,6 +116,11 @@ final class BrainFixtureHeaderSource implements BrainMailHeaderSource {
 	}
 
 	@Override
+	public Map<String, Object> message(User user, String messageId) {
+		return messages.stream().filter(message -> messageId.equals(message.get("id"))).findFirst().orElse(null);
+	}
+
+	@Override
 	public List<Map<String, Object>> list(User user, String folder, Instant since, int max) {
 		List<Map<String, Object>> out = new ArrayList<>();
 		for (Map<String, Object> m : messages) {

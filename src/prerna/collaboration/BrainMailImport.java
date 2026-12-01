@@ -571,6 +571,8 @@ public final class BrainMailImport {
 		// a sync, a chat's pull or the webhook, whose messages are owed the after-import steps (not the onboarding
 		// import): each is marked SYNC_PENDING with its import, until BrainSync takes it
 		final boolean followUps;
+		// An explicit chat import is consent for these headers only, not for future syncs.
+		final boolean explicitMail;
 		// keys still marked by a run that was cut off: read again, such a message is owed its steps once more
 		final Set<String> pending = new HashSet<>();
 		// keys of the messages this run owes the after-import steps, new and pending ones
@@ -592,9 +594,14 @@ public final class BrainMailImport {
 		int unsaved;
 
 		Run(String ownerId, String ownerType, boolean followUps) {
+			this(ownerId, ownerType, followUps, false);
+		}
+
+		Run(String ownerId, String ownerType, boolean followUps, boolean explicitMail) {
 			this.ownerId = ownerId;
 			this.ownerType = ownerType;
 			this.followUps = followUps;
+			this.explicitMail = explicitMail;
 			this.rules = BrainRulesGate.activeRules(ownerId, ownerType);
 			this.sentByUs = BrainOwnMail.keys(ownerId, ownerType);
 			load(true);
@@ -766,7 +773,7 @@ public final class BrainMailImport {
 						"SELECT ENABLED FROM SOURCE_CONNECTION WHERE OWNER_ID = ? "
 								+ "AND OWNER_TYPE = ? AND SOURCE = ?",
 						rs -> CollaborationDbUtils.getBoolean(rs, "ENABLED"), ownerId, ownerType, s);
-				return new BrainRulesGate.Known(rules, Boolean.TRUE.equals(enabled), messages::get, people::get,
+				return new BrainRulesGate.Known(rules, Boolean.TRUE.equals(enabled) || (explicitMail && SOURCE.equals(s)), messages::get, people::get,
 						threadsByKey::get);
 			});
 		}
