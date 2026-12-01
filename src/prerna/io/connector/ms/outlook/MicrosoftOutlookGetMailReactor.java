@@ -55,12 +55,20 @@ import prerna.util.ValueUtils;
 public class MicrosoftOutlookGetMailReactor extends AbstractGetMailReactor {
 
 	@Override
+	protected boolean useLocalSource() {
+		return OutlookFixtureMail.enabled();
+	}
+
+	@Override
 	protected MailApp getMailApp() {
 		return MailApp.OUTLOOK;
 	}
 
 	@Override
 	protected MailMessage getMail(User user, GetMailRequest request) throws Exception {
+		if (useLocalSource()) {
+			return OutlookFixtureMail.get(request);
+		}
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 

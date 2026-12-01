@@ -39,7 +39,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import com.google.gson.Gson;
 
@@ -47,8 +46,6 @@ import prerna.auth.User;
 
 // local testing: serves messages from a brain-mail-v1 mail.json instead of Graph
 final class BrainFixtureMessageSource implements BrainMessageSource {
-
-	private static final Map<String, BrainFixtureMessageSource> LOADED = new ConcurrentHashMap<>();
 
 	private final Map<String, Map<String, Object>> byId = new HashMap<>();
 	// teams.json next to mail.json, by chat and message id
@@ -79,7 +76,7 @@ final class BrainFixtureMessageSource implements BrainMessageSource {
 	}
 
 	static BrainFixtureMessageSource of(String path) {
-		return LOADED.computeIfAbsent(path, BrainFixtureMessageSource::new);
+		return new BrainFixtureMessageSource(path);
 	}
 
 	@Override

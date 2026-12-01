@@ -37,7 +37,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import com.google.gson.Gson;
 
@@ -45,8 +44,6 @@ import prerna.auth.User;
 
 // local testing: headers from a brain-mail-v1 mail.json; the mailbox owner is whoever sent the Sent items
 final class BrainFixtureHeaderSource implements BrainMailHeaderSource {
-
-	private static final Map<String, BrainFixtureHeaderSource> LOADED = new ConcurrentHashMap<>();
 
 	private final List<Map<String, Object>> messages = new ArrayList<>();
 	// teams.json next to mail.json, Graph chat messages without members
@@ -91,7 +88,7 @@ final class BrainFixtureHeaderSource implements BrainMailHeaderSource {
 	}
 
 	static BrainFixtureHeaderSource of(String path) {
-		return LOADED.computeIfAbsent(path, BrainFixtureHeaderSource::new);
+		return new BrainFixtureHeaderSource(path);
 	}
 
 	@Override

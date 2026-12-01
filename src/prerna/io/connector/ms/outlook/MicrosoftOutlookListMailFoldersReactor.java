@@ -45,12 +45,20 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 public class MicrosoftOutlookListMailFoldersReactor extends AbstractListMailFoldersReactor {
 
 	@Override
+	protected boolean useLocalSource() {
+		return OutlookFixtureMail.enabled();
+	}
+
+	@Override
 	protected MailApp getMailApp() {
 		return MailApp.OUTLOOK;
 	}
 
 	@Override
 	protected ConnectorPage<MailFolder> listFolders(User user, int offset, int limit) throws Exception {
+		if (useLocalSource()) {
+			return OutlookFixtureMail.folders(offset, limit);
+		}
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 		// the inbox is named in the user's language, so it is told apart by its id

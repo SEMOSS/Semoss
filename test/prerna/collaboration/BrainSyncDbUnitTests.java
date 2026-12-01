@@ -83,6 +83,7 @@ import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.io.connector.ms.MicrosoftGraphCredentialStore;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.om.Insight;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -426,6 +427,121 @@ class BrainSyncDbUnitTests {
 			BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox));
 			pipeline.verify(() -> WorkPipeline.queue(any(), anyString(), anyString(), any()), never());
 		}
+	}
+
+	@Test
+	void openingNewMailImportsItsConversationAndImmediatelyClassifiesItWithoutDuplicates() throws Exception {
+		mailbox.add(email("G3", "conv-1", "RE: Impact Day", "colleague@test.com", "owner@test.com"));
+		BrainMailHeaderSource source = openedMailSource();
+		BrainMessageSource messages = openedConversation();
+		Insight insight = new Insight();
+		insight.setUser(user);
+		try (MockedStatic<BrainThreadClassifier> classifier = mockStatic(BrainThreadClassifier.class)) {
+			classifier.when(() -> BrainThreadClassifier.classify(any(), any(), any(), org.mockito.ArgumentMatchers.eq(false)))
+					.thenReturn(Map.of("errors", 0));
+			Map<String, Object> opened = BrainOpenEmail.open(user, insight, "G1", source, messages);
+			String threadId = (String) opened.get("threadId");
+			assertEquals(true, opened.get("classified"));
+			assertEquals(2, count("BRAIN_MESSAGE"));
+			assertEquals(1, count("BRAIN_THREAD"));
+			assertEquals(0, ((Number) value("SELECT COUNT(*) FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G2'")).intValue());
+			classifier.verify(() -> BrainThreadClassifier.classify(user, insight, List.of(threadId), false));
+
+			// A topic filed by the owner is kept and reopening costs no model call.
+			sql("INSERT INTO BRAIN_THREAD_TOPIC (OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, SOURCE) "
+					+ "VALUES (?, ?, ?, 'impact-day', 'manual')", ownerId, ownerType, threadId);
+			Map<String, Object> again = BrainOpenEmail.open(user, insight, "G1", source, messages);
+			assertEquals(false, again.get("classified"));
+			assertEquals(2, count("BRAIN_MESSAGE"));
+			classifier.verifyNoMoreInteractions();
+		}
+	}
+
+	@Test
+	void openingAlreadyImportedUnfiledMailTriesCurrentTopicsAndReportsClassifierFailure() throws Exception {
+		read(true);
+		try (MockedStatic<BrainThreadClassifier> classifier = mockStatic(BrainThreadClassifier.class)) {
+			classifier.when(() -> BrainThreadClassifier.classify(any(), any(), any(), org.mockito.ArgumentMatchers.eq(false)))
+					.thenReturn(Map.of("errors", 1, "errorReason", "Model unavailable"));
+			IllegalStateException failure = assertThrows(IllegalStateException.class,
+					() -> BrainOpenEmail.open(user, new Insight(), "G1", openedMailSource(), openedConversation()));
+			assertTrue(failure.getMessage().contains("Model unavailable"));
+			assertEquals(2, count("BRAIN_MESSAGE"));
+			classifier.when(() -> BrainThreadClassifier.classify(any(), any(), any(), org.mockito.ArgumentMatchers.eq(false)))
+					.thenReturn(Map.of("errors", 0));
+			assertEquals(true, BrainOpenEmail.open(user, new Insight(), "G1", openedMailSource(),
+					openedConversation()).get("classified"));
+			assertEquals(2, count("BRAIN_MESSAGE"));
+		}
+	}
+
+	@Test
+	void openingNeverIngestMailCannotBypassRulesOrCreateAThread() throws Exception {
+		sql("INSERT INTO BRAIN_RULE (OWNER_ID, OWNER_TYPE, RULE_ID, KIND, \"VALUE\") "
+				+ "VALUES (?, ?, 'blocked', 'never_sender', 'mes@test.com')", ownerId, ownerType);
+		try (MockedStatic<BrainThreadClassifier> classifier = mockStatic(BrainThreadClassifier.class)) {
+			assertThrows(IllegalArgumentException.class,
+					() -> BrainOpenEmail.open(user, new Insight(), "G1", openedMailSource(), openedConversation()));
+			assertEquals(0, count("BRAIN_THREAD"));
+			classifier.verifyNoInteractions();
+		}
+	}
+
+	@Test
+	void openingMailWithTheSourceOffDoesNotImportAnything() throws Exception {
+		sql("UPDATE SOURCE_CONNECTION SET ENABLED = FALSE");
+		assertThrows(IllegalStateException.class,
+				() -> BrainOpenEmail.open(user, new Insight(), "G1", openedMailSource(), openedConversation()));
+		assertEquals(0, count("BRAIN_MESSAGE"));
+	}
+
+	@Test
+	void openingADraftDoesNotIngestOrClassifyIt() throws Exception {
+		mailbox.get(0).put("isDraft", true);
+		try (MockedStatic<BrainThreadClassifier> classifier = mockStatic(BrainThreadClassifier.class)) {
+			assertThrows(IllegalArgumentException.class,
+					() -> BrainOpenEmail.open(user, new Insight(), "G1", openedMailSource(), openedConversation()));
+			assertEquals(0, count("BRAIN_MESSAGE"));
+			classifier.verifyNoInteractions();
+		}
+	}
+
+	private BrainMailHeaderSource openedMailSource() {
+		return new BrainMailHeaderSource() {
+			@Override
+			public Map<String, Object> me(User user) throws Exception {
+				return headers.me(user);
+			}
+
+			@Override
+			public Map<String, Object> manager(User user) {
+				return null;
+			}
+
+			@Override
+			public List<Map<String, Object>> list(User user, String folder, Instant since, int max) {
+				return List.of();
+			}
+
+			@Override
+			public Map<String, Object> message(User user, String id) {
+				return mailbox.stream().filter(message -> id.equals(message.get("id"))).findFirst().orElse(null);
+			}
+		};
+	}
+
+	private BrainMessageSource openedConversation() {
+		BrainMessageSource source = mock(BrainMessageSource.class);
+		try {
+			when(source.conversationMessages(any(), any(), org.mockito.ArgumentMatchers.anyInt(), any()))
+					.thenAnswer(call -> mailbox.stream()
+							.filter(message -> ((java.util.Collection<?>) call.getArgument(1))
+									.contains(message.get("conversationId")))
+							.toList());
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+		return source;
 	}
 
 	@Test
