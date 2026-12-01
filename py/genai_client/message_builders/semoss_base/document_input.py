@@ -12,9 +12,10 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path, PurePath
 from threading import RLock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable, Optional
 from urllib.parse import urlparse
 
+from ...usage_ceiling import ESTIMATE_BYTES_PER_TOKEN
 from .media_types import (
     decode_base64_text,
     is_text_mime_type,
@@ -32,6 +33,27 @@ DOCUMENT_FORMATS = {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
 }
+
+
+def attached_file_text(name: str, text: str, notice: str = "") -> str:
+    """Present an attachment's text to the model under its file name.
+
+    The name is quoted so embedded newlines cannot alter the header, and the
+    header states that the full text follows. The contents remain ordinary
+    user input.
+
+    Args:
+        name: The attachment's file name.
+        text: The attachment's full text.
+        notice: Extra header lines, each starting with a newline.
+
+    Returns:
+        The labeled text sent to the model in place of the attachment.
+    """
+    return (
+        f"Attached file: {json.dumps(name, ensure_ascii=False)}\n"
+        f"The full text of this file is included below.{notice}\n\n{text}"
+    )
 
 
 class DocumentInputError(ValueError):
@@ -114,6 +136,7 @@ class DocumentInputProcessor:
         input_modalities: list[str] | None = None,
         cache_scope: str | None = None,
         source_messages: list[dict] | None = None,
+        count_request_tokens: Optional[Callable[[list["SEMOSSMessage"]], Any]] = None,
     ) -> list["SEMOSSMessage"]:
         """Replace unsupported input documents, including those in prior turns.
 
@@ -217,7 +240,7 @@ class DocumentInputProcessor:
                 )
 
         if converted:
-            self._check_context_budget(prepared, settings)
+            self._check_context_budget(prepared, settings, count_request_tokens)
         return prepared
 
     def _prepare_media(
@@ -289,9 +312,7 @@ class DocumentInputProcessor:
                 f"\nExtraction note: {document.pictures} image(s) were not visually "
                 "analyzed. Extracted text does not preserve the visual layout."
             )
-        # Encode the filename as a quoted label so embedded newlines cannot alter
-        # the attachment header. The contents remain ordinary user input.
-        return f"Attached file: {json.dumps(name, ensure_ascii=False)}{notice}\n\n{document.text}"
+        return attached_file_text(name, document.text, notice)
 
     def _extract(
         self, raw: bytes, extension: str, scope: str | None
@@ -443,13 +464,16 @@ class DocumentInputProcessor:
 
     @staticmethod
     def _check_context_budget(
-        messages: list["SEMOSSMessage"], settings: "ModelSettings"
+        messages: list["SEMOSSMessage"],
+        settings: "ModelSettings",
+        count_request_tokens: Optional[Callable[[list["SEMOSSMessage"]], Any]] = None,
     ) -> None:
         """Conservative text-byte preflight; the endpoint's tokenizer is authoritative.
 
         Include history, system text, tool definitions/results and the requested
         output allowance. Never silently truncate attachments or conversation.
         Native media token costs remain the serving endpoint's responsibility.
+        Uses the client's tokenizer count when it has one, else bytes / 3.
         """
         if not settings.context_window:
             return
@@ -467,15 +491,27 @@ class DocumentInputProcessor:
             ),
             settings.max_tokens or 0,
         )
-        text_bytes = 256 + 32 * len(messages)
-        for message in messages:
-            payload = message.model_dump(mode="json", exclude={"media_content"})
-            if payload.get("parts"):
-                payload["parts"] = [
-                    part for part in payload["parts"] if part["type"] != "MEDIA"
-                ]
-            text_bytes += len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
-        if text_bytes + int(output_tokens) > settings.context_window:
+        prompt_tokens: Optional[int] = None
+        if count_request_tokens is not None:
+            try:
+                count = count_request_tokens(messages)
+                if count is not None:
+                    prompt_tokens = count.tokens
+            except Exception:
+                pass  # counting never fails the request; fall back to estimate
+        if prompt_tokens is None:
+            text_bytes = 256 + 32 * len(messages)
+            for message in messages:
+                payload = message.model_dump(mode="json", exclude={"media_content"})
+                if payload.get("parts"):
+                    payload["parts"] = [
+                        part for part in payload["parts"] if part["type"] != "MEDIA"
+                    ]
+                text_bytes += len(
+                    json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                )
+            prompt_tokens = text_bytes // ESTIMATE_BYTES_PER_TOKEN
+        if prompt_tokens + int(output_tokens) > settings.context_window:
             raise ContextBudgetError(
                 "The extracted documents and conversation exceed the conservative "
                 "text budget for this model. Attach fewer pages, start a new conversation, "
