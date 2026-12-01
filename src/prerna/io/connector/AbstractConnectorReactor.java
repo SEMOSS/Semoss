@@ -49,9 +49,18 @@ public abstract class AbstractConnectorReactor extends AbstractReactor {
 	 */
 	protected abstract NounMetadata executeAuthenticated();
 
+	/** Whether this read-only operation can use an explicitly configured local source. */
+	protected boolean useLocalSource() {
+		return false;
+	}
+
 	@Override
 	public final NounMetadata execute() {
-		requireLogin(getAuthProvider());
+		if (useLocalSource()) {
+			requireUser();
+		} else {
+			requireLogin(getAuthProvider());
+		}
 		return executeAuthenticated();
 	}
 }

@@ -51,12 +51,20 @@ public class MicrosoftOutlookListMailReactor extends AbstractListMailReactor {
 	private static final int MAX_TOP = 1000;
 
 	@Override
+	protected boolean useLocalSource() {
+		return OutlookFixtureMail.enabled();
+	}
+
+	@Override
 	protected MailApp getMailApp() {
 		return MailApp.OUTLOOK;
 	}
 
 	@Override
 	protected ConnectorPage<MailMessage> listMail(User user, ListMailRequest request) throws Exception {
+		if (useLocalSource()) {
+			return OutlookFixtureMail.list(request);
+		}
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 		MicrosoftOutlookMailHelper.MessageQuery query = new MicrosoftOutlookMailHelper.MessageQuery();
