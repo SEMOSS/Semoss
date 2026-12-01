@@ -931,6 +931,11 @@ class BrainSyncDbUnitTests {
 			// before the topic is made
 			assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null, "Lyft", null,
 					null, null, null, null, null, List.of("G9")));
+			// the Online Archive is only read live, so its mail is refused in words the owner can act on
+			assertEquals(
+					"An email in the Online Archive cannot be added to a topic. Move it into the mailbox in Outlook first",
+					assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null,
+							"Lyft", null, null, null, null, null, null, List.of("archive:G9"))).getMessage());
 			sql("UPDATE SOURCE_CONNECTION SET ENABLED = FALSE WHERE OWNER_ID = ? AND OWNER_TYPE = ?", ownerId,
 					ownerType);
 			assertTrue(assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null,
