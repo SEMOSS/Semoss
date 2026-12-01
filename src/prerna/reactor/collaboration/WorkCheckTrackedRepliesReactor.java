@@ -51,7 +51,7 @@ public class WorkCheckTrackedRepliesReactor extends AbstractCollaborationReactor
 		return super.getReactorDefinition().description(
 				"Checks open tracked Work items that link to admitted email conversations via batched Graph metadata "
 						+ "reads (0 LLM calls) and returns non-destructive suggestions when the owner replied last "
-						+ "(\"Looks answered — Mark done?\") or a waiting thread received a new reply")
+						+ "(\"Looks answered - Mark done?\") or a waiting thread received a new reply")
 				.noKeys()
 				.output(Map.class, "suggestions ({type, taskId, stepId, threadId, conversationId, title, subject, "
 						+ "latestAt, latestFrom, message}) and checked count");

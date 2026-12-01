@@ -486,10 +486,10 @@ public final class WorkWhatNeedsMe {
 
 			if (!isWaiting && ownerLast) {
 				suggestions.add(suggestion("looks_answered", target, latest, latestAt,
-						"Looks answered — Mark done?"));
+						"Looks answered - Mark done?"));
 			} else if (isWaiting && !ownerLast) {
 				suggestions.add(suggestion("reply_received", target, latest, latestAt,
-						"Reply received — Back in your court"));
+						"Reply received - Back in your court"));
 			}
 		}
 

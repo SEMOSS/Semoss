@@ -910,6 +910,11 @@ public final class WorkTwinSuggest {
 		return new TwinSeed(seed.toString(), existingKeys, defaultSinceDays);
 	}
 
+	private static final Pattern UUID_PATTERN = Pattern
+			.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+	private static final Pattern MSIP_LABEL_NAME = Pattern.compile("MSIP_Label_([^=;]+)_Name=([^;]+)",
+			Pattern.CASE_INSENSITIVE);
+
 	@SuppressWarnings("unchecked")
 	private static void attachSensitivityLabels(User user, String token, Map<String, Object> result) {
 		if (!(result.get("suggestions") instanceof List<?> list)) {
@@ -930,13 +935,17 @@ public final class WorkTwinSuggest {
 				label = readFileSensitivityLabel(token, CollaborationDbUtils.asString(suggestion.get("driveId")),
 						CollaborationDbUtils.asString(suggestion.get("id")));
 			}
-			if (label != null && !label.isBlank()) {
+			if (label != null && (label.isBlank() || isUuid(label))) {
+				label = null;
+			}
+			if (label != null) {
+				label = label.trim();
 				suggestion.put("sensitivityLabel", label);
 				String lower = label.toLowerCase(Locale.ROOT);
 				if (lower.contains("confidential") || lower.contains("restricted") || lower.contains("secret")
 						|| lower.contains("private") || lower.contains("client")) {
 					suggestion.put("sensitivityWarning",
-							"Sensitivity label \"" + label + "\" detected — verify sharing is permitted before copying.");
+							"Sensitivity label \"" + label + "\" detected. Verify sharing is permitted before copying.");
 				}
 			}
 		}
@@ -948,10 +957,12 @@ public final class WorkTwinSuggest {
 			if (msg == null) {
 				return null;
 			}
-			String direct = extractSensitivityName(msg.get("sensitivityLabel"));
+			Object rawLabel = msg.get("sensitivityLabel");
+			String direct = extractSensitivityName(rawLabel);
 			if (direct != null) {
 				return direct;
 			}
+			String targetLabelId = extractLabelId(rawLabel);
 			if (msg.get("internetMessageHeaders") instanceof List<?> headers) {
 				for (Object h : headers) {
 					if (!(h instanceof Map<?, ?> map)) {
@@ -963,12 +974,13 @@ public final class WorkTwinSuggest {
 						continue;
 					}
 					if ("msip_labels".equalsIgnoreCase(name)) {
-						Matcher m = Pattern.compile("MSIP_Label_[^=;]+_Name=([^;]+)").matcher(value);
-						if (m.find()) {
-							return m.group(1).trim();
+						String parsed = parseMsipLabelName(value, targetLabelId);
+						if (parsed != null) {
+							return parsed;
 						}
 					}
-					if ("sensitivity".equalsIgnoreCase(name) && !"normal".equalsIgnoreCase(value.trim())) {
+					if ("sensitivity".equalsIgnoreCase(name) && !"normal".equalsIgnoreCase(value.trim())
+							&& !isUuid(value.trim())) {
 						return value.trim();
 					}
 				}
@@ -1001,19 +1013,72 @@ public final class WorkTwinSuggest {
 	private static String extractSensitivityName(Object raw) {
 		if (raw instanceof Map<?, ?> map) {
 			String display = CollaborationDbUtils.asString(map.get("displayName"));
-			if (display != null && !display.isBlank()) {
+			if (display != null && !display.isBlank() && !isUuid(display)) {
 				return display.trim();
 			}
 			String name = CollaborationDbUtils.asString(map.get("name"));
-			if (name != null && !name.isBlank()) {
+			if (name != null && !name.isBlank() && !isUuid(name)) {
 				return name.trim();
 			}
-			String id = CollaborationDbUtils.asString(map.get("labelId"));
-			return id != null && !id.isBlank() ? id.trim() : null;
+			// Never fall back to raw labelId UUID; let msip_labels header parsing resolve the human-readable name
+			return null;
 		}
-		if (raw instanceof String s && !s.isBlank()) {
+		if (raw instanceof String s && !s.isBlank() && !isUuid(s)) {
 			return s.trim();
 		}
 		return null;
+	}
+
+	private static String extractLabelId(Object raw) {
+		if (raw instanceof Map<?, ?> map) {
+			String id = CollaborationDbUtils.asString(map.get("labelId"));
+			return id != null && !id.isBlank() ? id.trim() : null;
+		}
+		if (raw instanceof String s && isUuid(s)) {
+			return s.trim();
+		}
+		return null;
+	}
+
+	private static String parseMsipLabelName(String headerValue, String targetLabelId) {
+		if (headerValue == null || headerValue.isBlank()) {
+			return null;
+		}
+		String firstMatch = null;
+		String enabledMatch = null;
+		Matcher m = MSIP_LABEL_NAME.matcher(headerValue);
+		while (m.find()) {
+			String id = m.group(1).trim();
+			String name = cleanMsipName(m.group(2));
+			if (name == null || name.isBlank() || isUuid(name)) {
+				continue;
+			}
+			if (targetLabelId != null && targetLabelId.equalsIgnoreCase(id)) {
+				return name;
+			}
+			if (enabledMatch == null && headerValue.toLowerCase(Locale.ROOT)
+					.contains(("MSIP_Label_" + id + "_Enabled=true").toLowerCase(Locale.ROOT))) {
+				enabledMatch = name;
+			}
+			if (firstMatch == null) {
+				firstMatch = name;
+			}
+		}
+		return enabledMatch != null ? enabledMatch : firstMatch;
+	}
+
+	private static String cleanMsipName(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String trimmed = raw.trim();
+		if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+			trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+		}
+		return trimmed;
+	}
+
+	private static boolean isUuid(String value) {
+		return value != null && UUID_PATTERN.matcher(value.trim()).matches();
 	}
 }

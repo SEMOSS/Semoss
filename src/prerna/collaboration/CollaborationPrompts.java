@@ -716,7 +716,7 @@ public final class CollaborationPrompts {
 			- For a reply, omit to and cc unless the owner asked to change recipients. For a forward, \
 			set to and put only a brief note in message (Outlook attaches the original mail and files). \
 			For a new email, set to and subject (never prefix Re:/Fwd:), using verified addresses from \
-			the conversation or FindPerson — never guess an address.
+			the conversation or FindPerson; never guess an address.
 			- Write message in plain text (no Markdown, no quoted history), ending at the owner's first \
 			name; never append a signature block (the app adds theirs).
 			- When openEmail is present, pass openEmailId and only changed fields to edit it. When the \
