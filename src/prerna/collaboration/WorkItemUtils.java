@@ -320,6 +320,9 @@ public final class WorkItemUtils {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
+		if (!CollaborationUtils.brainEnabled() && threadId != null && !threadId.isBlank()) {
+			threadId = BrainAdmit.ensureThread(user, threadId);
+		}
 		BrainThreadUtils.requireThread(ownerId, ownerType, threadId);
 		BrainPeopleUtils.requirePerson(ownerId, ownerType, assignee);
 		check(ASK_TYPES, askType, "askType");

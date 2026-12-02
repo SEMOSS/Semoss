@@ -99,6 +99,8 @@ public final class WorkRoutineRoom {
 			kind = WorkEventPlanningRoutine.KIND;
 		} else if (WorkExpenseRoutine.ID.equals(routineId)) {
 			kind = WorkExpenseRoutine.KIND;
+		} else if (WorkWikiRoutine.ID.equals(routineId)) {
+			kind = WorkWikiRoutine.KIND;
 		} else if (routineId != null && !routineId.isBlank()) {
 			kind = WorkCustomRoutine.KIND;
 			customId = routineId.trim();
@@ -297,7 +299,7 @@ public final class WorkRoutineRoom {
 	private static List<WorkRoutine.Slot> slots(Pair<String, String> owner) {
 		List<WorkRoutine.Slot> slots = new ArrayList<>();
 		for (WorkRoutine.Kind kind : List.of(WorkInboxRoutine.KIND, WorkAgendaRoutine.KIND, WorkEventPlanningRoutine.KIND,
-				WorkExpenseRoutine.KIND)) {
+				WorkExpenseRoutine.KIND, WorkWikiRoutine.KIND)) {
 			slots.add(new WorkRoutine.Slot(kind, owner, null));
 		}
 		for (String routineId : WorkRoutine.routineIds(WorkCustomRoutine.KIND, owner)) {
