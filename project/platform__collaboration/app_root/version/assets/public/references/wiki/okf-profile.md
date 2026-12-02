@@ -38,14 +38,12 @@ sources:
     resource: /references/sources/karpathy-llm-wiki.md
     title: Karpathy LLM Wiki
 generated: { by: semoss-agent/llm-wiki, at: 2026-09-01T15:00:00Z }
-status: draft
 ---
 ```
 
 - `type` is lowercase: `concept`, `project`, `person`, `system`, `decision`, `analysis`, or `source`. Older pages may use `Concept`, `Analysis`, or `Source`; lint warns and they still work.
 - `generated` and `updated` are ISO 8601 timestamps with a UTC offset, never a bare date. `sources` is a block list of entries with a `resource`, or `[]` for a page from the owner's own notes.
-- Allowed lifecycle values are `draft`, `stable`, and `deprecated`.
-- Agent-created or materially revised pages default to `draft`.
+- There is no status field. Do not add `status` to new pages; an older page that carries one keeps working.
 - `generated.by` identifies the producer, not a verifier.
 - `verified` is optional and records only actual verification events. Never infer verification from fluent prose or successful file creation.
 - `stale_after`, when present, is an ISO 8601 timestamp with an explicit UTC offset.
@@ -69,14 +67,13 @@ Captured text is stored as an OKF concept under `references/sources/`:
 
 ```yaml
 ---
-type: Source
+type: source
 title: Source title
 description: Immutable capture of the source used by this wiki.
 resource: https://example.com/original
 captured_at: 2026-09-01T15:00:00Z
 sha256: BODY_SHA256
 generated: { by: semoss-agent/llm-wiki, at: 2026-09-01T15:00:00Z }
-status: stable
 ---
 
 Exact captured source text begins here.
@@ -86,7 +83,7 @@ For a Markdown `Source`, `sha256` is calculated over the UTF-8 body after the cl
 
 ## Conversation-derived knowledge
 
-Reusable user context may be represented without `sources` when no durable source exists. Label it in the body as user-provided context, retain `status: draft`, and do not invent a source URI, `verified` event, or objective confidence score.
+Reusable user context may be represented without `sources` when no durable source exists. Label it in the body as user-provided context, and do not invent a source URI, `verified` event, or objective confidence score.
 
 ## Log
 
