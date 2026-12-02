@@ -43,6 +43,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.function.Supplier;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -62,6 +64,7 @@ import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionProblem;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
+import prerna.auth.access.UserAccess;
 import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -93,6 +96,7 @@ import prerna.util.QueryExecutionUtility;
 import prerna.util.SandboxedClassLoading;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
 
 public final class SecurityAdminUtils extends AbstractSecurityUtils {
@@ -1610,7 +1614,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			Map<String, Object> engineMetadataFilter, String searchTerm, String limit, String offset,
 			Map<String, String> sortFields) {
 		return getAllEngineSettings(engineFilter, engineTypes, engineMetadataFilter, searchTerm, limit, offset,
-				sortFields, null, null, null);
+				sortFields, null, null, null, null);
 	}
 
 	/**
@@ -1633,19 +1637,24 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 *                             {@code DESC}; null or empty to sort by name. The
 	 *                             name sort uses the display name, else the name,
 	 *                             ignoring case
-	 * @param permissionUser       the id of the user whose grants
+	 * @param permissionUser       the login id of the user whose grants
 	 *                             {@code effectivePermissions} checks; when set,
-	 *                             each row also reports that user's direct grant as
-	 *                             {@code permission_user_permission} and their
-	 *                             custom groups' best grant as
+	 *                             each row also reports the highest level of that
+	 *                             user's own grants in effect as
+	 *                             {@code permission_user_permission} and of the
+	 *                             custom teams they are in now as
 	 *                             {@code permission_user_group_permission}
+	 * @param permissionUserType   the login type of {@code permissionUser}, such as
+	 *                             {@code NATIVE}; null matches the id alone
 	 * @param effectivePermissions keep only the engines on which
 	 *                             {@code permissionUser} holds one of these
-	 *                             {@link prerna.auth.AccessPermissionEnum} ids,
-	 *                             counting direct and custom group grants (identity
-	 *                             provider groups are known only while that user is
-	 *                             signed in), with a global engine counting as read
-	 *                             only; null or empty for no filter
+	 *                             {@link prerna.auth.AccessPermissionEnum} ids now,
+	 *                             counting their own and their custom teams' grants
+	 *                             in effect by the rules of
+	 *                             {@link CurrentPermissionLevel} (login provider
+	 *                             groups are known only while that user is signed
+	 *                             in), with a global engine counting as read only;
+	 *                             null or empty for no filter
 	 * @param createdBy            keep only the engines created by one of these
 	 *                             (login id, login type) pairs, as
 	 *                             {@link User#getUserIdAndType(User)} returns them;
@@ -1658,8 +1667,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 */
 	public List<Map<String, Object>> getAllEngineSettings(List<String> engineFilter, List<String> engineTypes,
 			Map<String, Object> engineMetadataFilter, String searchTerm, String limit, String offset,
-			Map<String, String> sortFields, String permissionUser, Collection<Integer> effectivePermissions,
-			Collection<Pair<String, String>> createdBy) {
+			Map<String, String> sortFields, String permissionUser, String permissionUserType,
+			Collection<Integer> effectivePermissions, Collection<Pair<String, String>> createdBy) {
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 
@@ -1696,8 +1705,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (engineTypes != null && !engineTypes.isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINETYPE", "==", engineTypes));
 		}
-		addPermissionUserFilters(qs, "ENGINE__ENGINEID", "ENGINE__GLOBAL", "ENGINEPERMISSION", "GROUPENGINEPERMISSION",
-				"ENGINEID", permissionUser, effectivePermissions);
+		addPermissionUserFilters(qs, PermissionTargetResource.TargetResourceType.ENGINE, "ENGINE__ENGINEID",
+				"ENGINE__GLOBAL", permissionUser, permissionUserType, effectivePermissions);
 		if (createdBy != null && !createdBy.isEmpty()) {
 			qs.addExplicitFilter(getCreatedByFilter("ENGINE__CREATEDBY", "ENGINE__CREATEDBYTYPE", createdBy));
 		}
@@ -1759,36 +1768,34 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Join one user's grants onto an admin resource list and, when levels are
-	 * given, keep only the resources on which that user holds one of them. The
-	 * user's direct grant and their custom groups' best grant are joined as
-	 * {@code permission_user_permission} and
-	 * {@code permission_user_group_permission}. Identity provider groups are only
-	 * known while that user is signed in, so they are not counted. Nothing is
+	 * Join one user's current levels onto an admin resource list and, when levels
+	 * are given, keep only the resources on which that user holds one of them now.
+	 * The highest level of the user's own grants in effect and of the custom teams
+	 * they are in now are joined as {@code permission_user_permission} and
+	 * {@code permission_user_group_permission}, by the rules of
+	 * {@link CurrentPermissionLevel#joinCurrentLevels}. Login provider groups are
+	 * only known while that user is signed in, so they are not counted. Nothing is
 	 * joined without a permission user.
 	 *
 	 * @param qs                   the admin list query
+	 * @param type                 {@code PROJECT} or {@code ENGINE}
 	 * @param resourceIdCol        the resource id column, such as
 	 *                             {@code PROJECT__PROJECTID}
 	 * @param globalCol            the resource's global flag, such as
 	 *                             {@code PROJECT__GLOBAL}
-	 * @param permissionTable      the user grant table, such as
-	 *                             {@code PROJECTPERMISSION}
-	 * @param groupPermissionTable the group grant table, such as
-	 *                             {@code GROUPPROJECTPERMISSION}
-	 * @param idColumn             the resource id column in both grant tables, such
-	 *                             as {@code PROJECTID}
-	 * @param permissionUser       the user whose grants to check; may be null
+	 * @param permissionUser       the login id of the user whose grants to check;
+	 *                             may be null
+	 * @param permissionUserType   that login's type; null matches the id alone
 	 * @param effectivePermissions the levels to keep; null or empty to only join
 	 * @throws IllegalArgumentException when levels are given without a permission
 	 *                                  user
 	 */
-	private static void addPermissionUserFilters(SelectQueryStruct qs, String resourceIdCol, String globalCol,
-			String permissionTable, String groupPermissionTable, String idColumn, String permissionUser,
+	private static void addPermissionUserFilters(SelectQueryStruct qs, PermissionTargetResource.TargetResourceType type,
+			String resourceIdCol, String globalCol, String permissionUser, String permissionUserType,
 			Collection<Integer> effectivePermissions) {
-		boolean hasUser = permissionUser != null && !permissionUser.trim().isEmpty();
+		String userId = ValueUtils.trimToNull(permissionUser);
 		boolean hasLevels = effectivePermissions != null && !effectivePermissions.isEmpty();
-		if (!hasUser) {
+		if (userId == null) {
 			if (hasLevels) {
 				throw new IllegalArgumentException("A permission filter needs the user whose permission it checks");
 			}
@@ -1796,8 +1803,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		}
 		String userAlias = "PERMISSION_USER_GRANTS";
 		String groupAlias = "PERMISSION_USER_GROUP_GRANTS";
-		addUserGrantJoins(qs, resourceIdCol, permissionTable, groupPermissionTable, idColumn, permissionUser.trim(),
-				userAlias, groupAlias);
+		CurrentPermissionLevel.joinCurrentLevels(qs, type, resourceIdCol, userId,
+				ValueUtils.trimToNull(permissionUserType), userAlias, groupAlias);
 
 		qs.addSelector(new QueryColumnSelector(userAlias + "__PERMISSION", "permission_user_permission"));
 		qs.addSelector(new QueryColumnSelector(groupAlias + "__PERMISSION", "permission_user_group_permission"));
@@ -1809,181 +1816,65 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Left joins one user's grants onto a resource query: the user's best direct
-	 * grant per resource as {@code <userAlias>__PERMISSION} and the best grant of
-	 * the custom groups the user belongs to as {@code <groupAlias>__PERMISSION}.
-	 * Either is null where the user has no such grant. Identity provider groups are
-	 * only known while that user is signed in, so they are not counted. Together
-	 * with {@link #getEffectivePermissionFilter} these give the user's effective
-	 * permission on each resource.
+	 * Every engine a person can use now, with the access each gives them and where
+	 * it comes from, by the rules the platform's own access checks read
+	 * ({@link CurrentPermissionLevel}): their own grants in effect, the grants of
+	 * the custom teams they are in now, and the public engines. Login provider
+	 * groups are only known while the person is signed in, so they are not counted.
 	 *
-	 * @param qs                   the resource query
-	 * @param resourceIdCol        the resource id column, such as
-	 *                             {@code PROJECT__PROJECTID}
-	 * @param permissionTable      the user grant table, such as
-	 *                             {@code PROJECTPERMISSION}
-	 * @param groupPermissionTable the group grant table, such as
-	 *                             {@code GROUPPROJECTPERMISSION}
-	 * @param idColumn             the resource id column in both grant tables, such
-	 *                             as {@code PROJECTID}
-	 * @param userId               the user whose grants to join; sanitized here
-	 * @param userAlias            the alias of the direct grant subquery
-	 * @param groupAlias           the alias of the group grant subquery
+	 * @param userId   the person's login id
+	 * @param userType the login's type, such as {@code NATIVE}; null or blank
+	 *                 matches the id alone
+	 * @return each engine id, in order, with the person's access to it
+	 * @throws IllegalArgumentException when no id is given, or the rows cannot be
+	 *                                  read
 	 */
-	static void addUserGrantJoins(SelectQueryStruct qs, String resourceIdCol, String permissionTable,
-			String groupPermissionTable, String idColumn, String userId, String userAlias, String groupAlias) {
-		String sanitizedUserId = Utility.inputSQLSanitizer(userId);
-
-		// the user's best direct grant per resource
-		{
-			SelectQueryStruct userQs = new SelectQueryStruct();
-			userQs.addSelector(new QueryColumnSelector(permissionTable + "__" + idColumn, idColumn));
-			userQs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
-					permissionTable + "__PERMISSION", "PERMISSION"));
-			userQs.addGroupBy(new QueryColumnSelector(permissionTable + "__" + idColumn, idColumn));
-			userQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter(permissionTable + "__USERID", "==", sanitizedUserId));
-			qs.addRelation(new SubqueryRelationship(userQs, userAlias, "left.outer.join",
-					new String[] { userAlias + "__" + idColumn, resourceIdCol, "=" }));
-		}
-
-		// the best grant of the custom groups the user belongs to, per resource
-		{
-			SelectQueryStruct membershipQs = new SelectQueryStruct();
-			membershipQs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__GROUPID"));
-			membershipQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__USERID", "==", sanitizedUserId));
-
-			SelectQueryStruct groupQs = new SelectQueryStruct();
-			groupQs.addSelector(new QueryColumnSelector(groupPermissionTable + "__" + idColumn, idColumn));
-			groupQs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
-					groupPermissionTable + "__PERMISSION", "PERMISSION"));
-			groupQs.addGroupBy(new QueryColumnSelector(groupPermissionTable + "__" + idColumn, idColumn));
-			groupQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter(groupPermissionTable + "__TYPE", "==", "CUSTOM"));
-			groupQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToSubQuery(groupPermissionTable + "__ID", "==", membershipQs));
-			qs.addRelation(new SubqueryRelationship(groupQs, groupAlias, "left.outer.join",
-					new String[] { groupAlias + "__" + idColumn, resourceIdCol, "=" }));
-		}
-	}
-
-	/** Where a user's effective permission on a catalog item comes from */
-	public enum CatalogAccessSource {
-		/** The user's own grant */
-		DIRECT,
-		/** A grant to a custom team the user belongs to */
-		TEAM,
-		/** The item is public, which gives everyone read only access */
-		PUBLIC
+	public static Map<String, UserAccess> getUserEngineAccess(String userId, String userType) {
+		return userAccess(PermissionTargetResource.TargetResourceType.ENGINE, userId, userType,
+				SecurityEngineUtils::getGlobalEngineIds);
 	}
 
 	/**
-	 * Every engine and project a user can use, with the user's effective permission
-	 * on each and where it comes from. The permission is the best (lowest) of the
-	 * user's own grant, their custom teams' best grant, and read only for a public
-	 * item, by the same rules as the admin lists' permission filter; a tie goes to
-	 * the user's own grant, then the team grant, then public. Identity provider
-	 * groups are only known while the user is signed in, so they are not counted.
+	 * Every project a person can use now, with the access each gives them and where
+	 * it comes from, by the rules the platform's own access checks read
+	 * ({@link CurrentPermissionLevel}): their own grants in effect, the grants of
+	 * the custom teams they are in now, and the public projects. Login provider
+	 * groups are only known while the person is signed in, so they are not counted.
 	 *
-	 * @param userId the user's id
-	 * @return each as id, kind (ENGINE or PROJECT), permission (1 owner, 2 edit, 3
-	 *         read only) and source (DIRECT, TEAM or PUBLIC), engines first, each
-	 *         kind by id
+	 * @param userId   the person's login id
+	 * @param userType the login's type, such as {@code NATIVE}; null or blank
+	 *                 matches the id alone
+	 * @return each project id, in order, with the person's access to it
+	 * @throws IllegalArgumentException when no id is given, or the rows cannot be
+	 *                                  read
 	 */
-	public static List<Map<String, Object>> getUserCatalogAccess(String userId) {
-		if (userId == null || userId.isBlank()) {
-			throw new IllegalArgumentException("A user id is required");
-		}
-		List<Map<String, Object>> access = new ArrayList<>();
-		access.addAll(readUserCatalogAccess("ENGINE", "ENGINE__ENGINEID", "ENGINE__GLOBAL", "ENGINEPERMISSION",
-				"GROUPENGINEPERMISSION", "ENGINEID", userId.trim()));
-		access.addAll(readUserCatalogAccess("PROJECT", "PROJECT__PROJECTID", "PROJECT__GLOBAL", "PROJECTPERMISSION",
-				"GROUPPROJECTPERMISSION", "PROJECTID", userId.trim()));
-		return access;
-	}
-
-	private static List<Map<String, Object>> readUserCatalogAccess(String kind, String resourceIdCol,
-			String globalCol, String permissionTable, String groupPermissionTable, String idColumn, String userId) {
-		String userAlias = "ACCESS_USER_GRANTS";
-		String groupAlias = "ACCESS_USER_GROUP_GRANTS";
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector(resourceIdCol, "resource_id"));
-		qs.addSelector(new QueryColumnSelector(globalCol, "is_global"));
-		qs.addSelector(new QueryColumnSelector(userAlias + "__PERMISSION", "user_permission"));
-		qs.addSelector(new QueryColumnSelector(groupAlias + "__PERMISSION", "group_permission"));
-		addUserGrantJoins(qs, resourceIdCol, permissionTable, groupPermissionTable, idColumn, userId, userAlias,
-				groupAlias);
-		qs.addExplicitFilter(getEffectivePermissionFilter(userAlias + "__PERMISSION", groupAlias + "__PERMISSION",
-				globalCol, List.of(AccessPermissionEnum.OWNER.getId(), AccessPermissionEnum.EDIT.getId(),
-						AccessPermissionEnum.READ_ONLY.getId())));
-		qs.addOrderBy(new QueryColumnOrderBySelector(resourceIdCol));
-
-		List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(SystemEngineRegistry.getSecurityDb(), qs);
-		List<Map<String, Object>> access = new ArrayList<>(rows.size());
-		for (Map<String, Object> row : rows) {
-			Map.Entry<Integer, CatalogAccessSource> best = effectiveAccess(toLevel(row.get("user_permission")),
-					toLevel(row.get("group_permission")), isTrue(row.get("is_global")));
-			if (best == null) {
-				continue;
-			}
-			Map<String, Object> item = new LinkedHashMap<>();
-			item.put("id", row.get("resource_id"));
-			item.put("kind", kind);
-			item.put("permission", best.getKey());
-			item.put("source", best.getValue().name());
-			access.add(item);
-		}
-		return access;
-	}
-
-	private static Integer toLevel(Object value) {
-		if (value instanceof Number number) {
-			return number.intValue();
-		}
-		if (value instanceof String text && !text.isBlank()) {
-			return Integer.valueOf(text.trim());
-		}
-		return null;
-	}
-
-	private static boolean isTrue(Object value) {
-		if (value instanceof Boolean bool) {
-			return bool;
-		}
-		if (value instanceof Number number) {
-			return number.intValue() != 0;
-		}
-		return value != null && Boolean.parseBoolean(value.toString());
+	public static Map<String, UserAccess> getUserProjectAccess(String userId, String userType) {
+		return userAccess(PermissionTargetResource.TargetResourceType.PROJECT, userId, userType,
+				SecurityProjectUtils::getGlobalProjectIds);
 	}
 
 	/**
-	 * The effective permission from a user's own grant, their teams' best grant and
-	 * whether the item is public: the lowest level, a tie going to the own grant,
-	 * then the team grant, then public.
+	 * Reads a person's access to every project or every engine, for
+	 * {@link #getUserEngineAccess} and {@link #getUserProjectAccess}.
 	 *
-	 * @param direct the user's own grant, or null
-	 * @param team   the user's teams' best grant, or null
-	 * @param global whether the item is public
-	 * @return the level and its source, or null when the user has no access
+	 * @param type      {@code PROJECT} or {@code ENGINE}
+	 * @param userId    the person's login id
+	 * @param userType  the login's type; null or blank matches the id alone
+	 * @param publicIds reads the ids of the public projects or engines
+	 * @return each id, in order, with the person's access to it
 	 */
-	static Map.Entry<Integer, CatalogAccessSource> effectiveAccess(Integer direct, Integer team, boolean global) {
-		Integer level = null;
-		CatalogAccessSource source = null;
-		if (direct != null) {
-			level = direct;
-			source = CatalogAccessSource.DIRECT;
+	private static Map<String, UserAccess> userAccess(PermissionTargetResource.TargetResourceType type, String userId,
+			String userType, Supplier<Set<String>> publicIds) {
+		Map<String, CurrentPermissionLevel.CurrentLevel> levels = CurrentPermissionLevel.levelsOf(type,
+				ValueUtils.requireNonBlank(userId, "A user id is required"), ValueUtils.trimToNull(userType));
+		Set<String> publicResources = publicIds.get();
+		Set<String> ids = new TreeSet<>(levels.keySet());
+		ids.addAll(publicResources);
+		Map<String, UserAccess> access = new LinkedHashMap<>();
+		for (String id : ids) {
+			access.put(id, CurrentPermissionLevel.accessOf(levels.get(id), () -> publicResources.contains(id)));
 		}
-		if (team != null && (level == null || team < level)) {
-			level = team;
-			source = CatalogAccessSource.TEAM;
-		}
-		int publicLevel = AccessPermissionEnum.READ_ONLY.getId();
-		if (global && (level == null || publicLevel < level)) {
-			level = publicLevel;
-			source = CatalogAccessSource.PUBLIC;
-		}
-		return level == null ? null : Map.entry(level, source);
+		return access;
 	}
 
 	/**
@@ -2007,7 +1898,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			Map<String, Object> projectMetadataFilter, String searchTerm, String limit, String offset,
 			Map<String, String> sortFields) {
 		return getAllProjectSettings(projectFilter, typeFilter, projectMetadataFilter, searchTerm, limit, offset,
-				sortFields, null, null, null);
+				sortFields, null, null, null, null);
 	}
 
 	/**
@@ -2032,20 +1923,24 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 *                              mapped to {@code ASC} or {@code DESC}; null or
 	 *                              empty to sort by name. The name sort uses the
 	 *                              display name, else the name, ignoring case
-	 * @param permissionUser        the id of the user whose grants
+	 * @param permissionUser        the login id of the user whose grants
 	 *                              {@code effectivePermissions} checks; when set,
-	 *                              each row also reports that user's direct grant
-	 *                              as {@code permission_user_permission} and their
-	 *                              custom groups' best grant as
+	 *                              each row also reports the highest level of that
+	 *                              user's own grants in effect as
+	 *                              {@code permission_user_permission} and of the
+	 *                              custom teams they are in now as
 	 *                              {@code permission_user_group_permission}
+	 * @param permissionUserType    the login type of {@code permissionUser}, such
+	 *                              as {@code NATIVE}; null matches the id alone
 	 * @param effectivePermissions  keep only the projects on which
 	 *                              {@code permissionUser} holds one of these
-	 *                              {@link prerna.auth.AccessPermissionEnum} ids,
-	 *                              counting direct and custom group grants
-	 *                              (identity provider groups are known only while
-	 *                              that user is signed in), with a global project
-	 *                              counting as read only; null or empty for no
-	 *                              filter
+	 *                              {@link prerna.auth.AccessPermissionEnum} ids
+	 *                              now, counting their own and their custom teams'
+	 *                              grants in effect by the rules of
+	 *                              {@link CurrentPermissionLevel} (login provider
+	 *                              groups are known only while that user is signed
+	 *                              in), with a global project counting as read
+	 *                              only; null or empty for no filter
 	 * @param createdBy             keep only the projects created by one of these
 	 *                              (login id, login type) pairs, as
 	 *                              {@link User#getUserIdAndType(User)} returns
@@ -2058,8 +1953,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 */
 	public List<Map<String, Object>> getAllProjectSettings(List<String> projectFilter, List<String> typeFilter,
 			Map<String, Object> projectMetadataFilter, String searchTerm, String limit, String offset,
-			Map<String, String> sortFields, String permissionUser, Collection<Integer> effectivePermissions,
-			Collection<Pair<String, String>> createdBy) {
+			Map<String, String> sortFields, String permissionUser, String permissionUserType,
+			Collection<Integer> effectivePermissions, Collection<Pair<String, String>> createdBy) {
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 
@@ -2102,8 +1997,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (typeFilter != null && !typeFilter.isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__TYPE", "==", typeFilter));
 		}
-		addPermissionUserFilters(qs, "PROJECT__PROJECTID", "PROJECT__GLOBAL", "PROJECTPERMISSION",
-				"GROUPPROJECTPERMISSION", "PROJECTID", permissionUser, effectivePermissions);
+		addPermissionUserFilters(qs, PermissionTargetResource.TargetResourceType.PROJECT, "PROJECT__PROJECTID",
+				"PROJECT__GLOBAL", permissionUser, permissionUserType, effectivePermissions);
 		if (createdBy != null && !createdBy.isEmpty()) {
 			qs.addExplicitFilter(getCreatedByFilter("PROJECT__CREATEDBY", "PROJECT__CREATEDBYTYPE", createdBy));
 		}

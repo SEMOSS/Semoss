@@ -954,17 +954,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
-		CurrentPermissionLevel.CurrentLevel current = CurrentPermissionLevel.levelOfOrNull(user,
-				PermissionTargetResource.engine(engineId));
-		if (current != null) {
-			for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
-				if (level.getId() == current.levelId()) {
-					return current.teamId() == null ? UserAccess.direct(level)
-							: UserAccess.team(level, current.teamId(), current.teamType());
-				}
-			}
-		}
-		return engineIsGlobal(engineId) ? UserAccess.publicRead() : null;
+		return CurrentPermissionLevel.accessOf(
+				CurrentPermissionLevel.levelOfOrNull(user, PermissionTargetResource.engine(engineId)),
+				() -> engineIsGlobal(engineId));
 	}
 
 	/**

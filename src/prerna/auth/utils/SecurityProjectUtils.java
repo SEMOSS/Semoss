@@ -58,7 +58,6 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.EngineGrantee;
-import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
 import prerna.auth.access.PermissionGrant;
@@ -67,7 +66,6 @@ import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
 import prerna.auth.access.UserAccess;
 import prerna.date.SemossDate;
-import prerna.engine.api.IEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -139,6 +137,28 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	public static final String DIGITAL_TWIN_METAKEY = "digital_twin";
 	/** Why sharing a Digital Twin beyond named people is refused. */
 	public static final String DIGITAL_TWIN_PEOPLE_ONLY = "A Digital Twin can only be shared with named people";
+
+	/**
+	 * A project's insights and their metadata as the security database keeps them,
+	 * read together for its insights database.
+	 */
+	private record StoredProjectInsights(List<StoredInsight> insights, List<StoredInsightMeta> metadata) {
+	}
+
+	/**
+	 * One of a project's insights as the security database keeps it.
+	 */
+	private record StoredInsight(String insightId, String insightName, String layout, boolean global, boolean cacheable,
+			int cacheMinutes, String cacheCron, LocalDateTime cachedOn, boolean cacheEncrypt, String recipe,
+			String schemaName) {
+	}
+
+	/**
+	 * One metadata value of one of a project's insights as the security database
+	 * keeps it.
+	 */
+	private record StoredInsightMeta(String insightId, String metaKey, String metaValue, int metaOrder) {
+	}
 
 	/**
 	 * Add an entire project into the security db - Expectation is not to call this
@@ -875,28 +895,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * A project's insights and their metadata as the security database keeps them,
-	 * read together for its insights database.
-	 */
-	private record StoredProjectInsights(List<StoredInsight> insights, List<StoredInsightMeta> metadata) {
-	}
-
-	/**
-	 * One of a project's insights as the security database keeps it.
-	 */
-	private record StoredInsight(String insightId, String insightName, String layout, boolean global, boolean cacheable,
-			int cacheMinutes, String cacheCron, LocalDateTime cachedOn, boolean cacheEncrypt, String recipe,
-			String schemaName) {
-	}
-
-	/**
-	 * One metadata value of one of a project's insights as the security database
-	 * keeps it.
-	 */
-	private record StoredInsightMeta(String insightId, String metaKey, String metaValue, int metaOrder) {
-	}
-
-	/**
 	 * This method is deprecated. Please do not use and expect an projectId for
 	 * input in your method.
 	 * 
@@ -1517,17 +1515,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
-		CurrentPermissionLevel.CurrentLevel current = CurrentPermissionLevel.levelOfOrNull(user,
-				PermissionTargetResource.project(projectId));
-		if (current != null) {
-			for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
-				if (level.getId() == current.levelId()) {
-					return current.teamId() == null ? UserAccess.direct(level)
-							: UserAccess.team(level, current.teamId(), current.teamType());
-				}
-			}
-		}
-		return projectIsGlobal(projectId) ? UserAccess.publicRead() : null;
+		return CurrentPermissionLevel.accessOf(
+				CurrentPermissionLevel.levelOfOrNull(user, PermissionTargetResource.project(projectId)),
+				() -> projectIsGlobal(projectId));
 	}
 
 	/**

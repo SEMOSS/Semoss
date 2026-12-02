@@ -28,7 +28,13 @@
 package prerna.auth.utils;
 
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -38,29 +44,77 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.PermissionTargetResource;
+import prerna.auth.access.PermissionTargetResource.TargetResourceType;
+import prerna.auth.access.UserAccess;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
+import prerna.query.querystruct.joins.SubqueryRelationship;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
+import prerna.query.querystruct.selectors.QueryFunctionHelper;
+import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.Utility;
 
 /**
  * The one definition of a user's access level on a project, an engine or an
  * insight now: the highest level among the grants in effect, given to them
- * directly or to a team they are in. The permissions of a batch's user, and the
+ * directly or to a team they are in. The permissions of a batch's user, the
  * {@code userCanEdit*} and {@code userIsOwner} checks of
  * {@link SecurityProjectUtils}, {@link SecurityEngineUtils} and
- * {@link SecurityInsightUtils} all read it, so they always agree. Reading it
- * changes nothing: grants that have ended are left out, not removed.
+ * {@link SecurityInsightUtils}, the access {@link UserAccess} reports, and the
+ * admin reads of another person's access on every project or engine
+ * ({@link #levelsOf} and {@link #joinCurrentLevels}) all read it, so they
+ * always agree. Reading it changes nothing: grants that have ended are left
+ * out, not removed.
  */
 final class CurrentPermissionLevel {
 
 	private static final Logger classLogger = LogManager.getLogger(CurrentPermissionLevel.class);
+
+	/**
+	 * A user's level on a project, an engine or an insight, and the team whose
+	 * grant gives it.
+	 *
+	 * @param levelId  the level's id
+	 * @param teamId   the team whose grant gives the level, or null when it is the
+	 *                 user's own
+	 * @param teamType that team's type, or null
+	 */
+	record CurrentLevel(int levelId, String teamId, String teamType) {
+	}
+
+	/**
+	 * The permission tables of one kind of resource: the grants given to people,
+	 * the grants given to teams, and the column both keep the resource's id in.
+	 *
+	 * @param userTable the grants given to people, such as {@code ENGINEPERMISSION}
+	 * @param teamTable the grants given to teams, such as
+	 *                  {@code GROUPENGINEPERMISSION}
+	 * @param idColumn  the resource's id column in both, such as {@code ENGINEID}
+	 */
+	private record GrantTables(String userTable, String teamTable, String idColumn) {
+
+		/**
+		 * The permission tables of a project, an engine or an insight.
+		 *
+		 * @param type the kind of resource
+		 * @return its tables, or null for a kind that has no level, such as a team
+		 */
+		private static GrantTables of(TargetResourceType type) {
+			return switch (type) {
+			case PROJECT -> new GrantTables("PROJECTPERMISSION", "GROUPPROJECTPERMISSION", "PROJECTID");
+			case ENGINE -> new GrantTables("ENGINEPERMISSION", "GROUPENGINEPERMISSION", "ENGINEID");
+			case INSIGHT -> new GrantTables("USERINSIGHTPERMISSION", "GROUPINSIGHTPERMISSION", "INSIGHTID");
+			default -> null;
+			};
+		}
+	}
 
 	private CurrentPermissionLevel() {
 
@@ -147,58 +201,180 @@ final class CurrentPermissionLevel {
 		if (user == null) {
 			return null;
 		}
-		String userTable;
-		String groupTable;
-		switch (target.getResourceType()) {
-		case PROJECT:
-			userTable = "PROJECTPERMISSION";
-			groupTable = "GROUPPROJECTPERMISSION";
-			break;
-		case ENGINE:
-			userTable = "ENGINEPERMISSION";
-			groupTable = "GROUPENGINEPERMISSION";
-			break;
-		case INSIGHT:
+		if (target.getResourceType() == TargetResourceType.INSIGHT) {
 			CurrentLevel projectLevel = levelOf(user, PermissionTargetResource.project(target.getProjectId()));
 			if (projectLevel != null && AccessPermissionEnum.isOwner(projectLevel.levelId())) {
 				return projectLevel;
 			}
-			userTable = "USERINSIGHTPERMISSION";
-			groupTable = "GROUPINSIGHTPERMISSION";
-			break;
-		default:
+		}
+		GrantTables tables = GrantTables.of(target.getResourceType());
+		if (tables == null) {
 			return null;
 		}
 
-		SelectQueryStruct ownLevels = currentLevelsQuery(userTable, target);
-		ownLevels.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userTable + "__USERID", "==",
+		SelectQueryStruct ownLevels = currentLevelsQuery(tables.userTable(), target);
+		ownLevels.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==",
 				AbstractSecurityUtils.getUserFiltersQs(user)));
 		Integer own = highestLevel(ownLevels, target);
 
-		IQueryFilter teams = currentTeamsFilter(user, groupTable);
+		CurrentLevel team = null;
+		IQueryFilter teams = currentTeamsFilter(user, tables.teamTable());
 		if (teams != null) {
-			SelectQueryStruct teamLevels = currentLevelsQuery(groupTable, target);
-			teamLevels.addSelector(new QueryColumnSelector(groupTable + "__ID"));
-			teamLevels.addSelector(new QueryColumnSelector(groupTable + "__TYPE"));
+			SelectQueryStruct teamLevels = currentLevelsQuery(tables.teamTable(), target);
+			teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__ID"));
+			teamLevels.addSelector(new QueryColumnSelector(tables.teamTable() + "__TYPE"));
 			teamLevels.addExplicitFilter(teams);
-			CurrentLevel team = highestTeamLevel(teamLevels, target);
-			if (team != null && (own == null || team.levelId() < own)) {
-				return team;
-			}
+			team = highestTeamLevel(teamLevels, target);
 		}
-		return own == null ? null : new CurrentLevel(own, null, null);
+		return higherOf(own, team);
 	}
 
 	/**
-	 * A user's level on a project, an engine or an insight, and the team whose
-	 * grant gives it.
+	 * Reads a person's current level on every project or every engine they hold a
+	 * grant on, by the rules {@link #levelOf} reads one target with, for a person
+	 * who need not be signed in: their own grants, and the grants of the custom
+	 * teams they are in now. Login provider groups are known only from a signed in
+	 * session, so their grants are not counted. Reads two queries whatever the
+	 * number of projects or engines.
 	 *
-	 * @param levelId  the level's id
-	 * @param teamId   the team whose grant gives the level, or null when it is the
-	 *                 user's own
-	 * @param teamType that team's type, or null
+	 * @param type     {@link TargetResourceType#PROJECT} or
+	 *                 {@link TargetResourceType#ENGINE}
+	 * @param userId   the person's login id
+	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
+	 *                 alone
+	 * @return the level in effect on each project or engine id, with the team that
+	 *         gives it
+	 * @throws IllegalArgumentException when the type is neither, or the rows cannot
+	 *                                  be read
 	 */
-	record CurrentLevel(int levelId, String teamId, String teamType) {
+	static Map<String, CurrentLevel> levelsOf(TargetResourceType type, String userId, String userType) {
+		GrantTables tables = everyResourceTables(type);
+		String userTable = tables.userTable();
+		SelectQueryStruct ownGrants = new SelectQueryStruct();
+		ownGrants.addSelector(new QueryColumnSelector(userTable + "__" + tables.idColumn()));
+		ownGrants.addSelector(new QueryColumnSelector(userTable + "__PERMISSION"));
+		ownGrants.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userTable + "__USERID", "==", userId));
+		keepGrantsInEffect(ownGrants, userTable);
+
+		String teamTable = tables.teamTable();
+		SelectQueryStruct teamGrants = new SelectQueryStruct();
+		teamGrants.addSelector(new QueryColumnSelector(teamTable + "__" + tables.idColumn()));
+		teamGrants.addSelector(new QueryColumnSelector(teamTable + "__PERMISSION"));
+		teamGrants.addSelector(new QueryColumnSelector(teamTable + "__ID"));
+		teamGrants.addSelector(new QueryColumnSelector(teamTable + "__TYPE"));
+		teamGrants.addExplicitFilter(customTeamsFilter(teamTable, userId, userType));
+		keepGrantsInEffect(teamGrants, teamTable);
+
+		String logged = "the access of " + Utility.cleanLogString(userId);
+		String shown = "the access of " + userId;
+		Map<String, Integer> ownLevels = new HashMap<>();
+		readRows(ownGrants, logged, shown,
+				values -> ownLevels.compute(String.valueOf(values[0]), (id, best) -> higherLevel(best, values[1])));
+		Map<String, CurrentLevel> teamLevels = new HashMap<>();
+		readRows(teamGrants, logged, shown, values -> teamLevels.compute(String.valueOf(values[0]),
+				(id, best) -> higherTeamLevel(best, values[1], values[2], values[3])));
+
+		Set<String> ids = new HashSet<>(ownLevels.keySet());
+		ids.addAll(teamLevels.keySet());
+		Map<String, CurrentLevel> levels = new HashMap<>();
+		for (String id : ids) {
+			CurrentLevel level = higherOf(ownLevels.get(id), teamLevels.get(id));
+			if (level != null) {
+				levels.put(id, level);
+			}
+		}
+		return levels;
+	}
+
+	/**
+	 * Left joins a person's current levels onto a query of projects or engines, by
+	 * the rules {@link #levelsOf} reads them with: the highest level of their own
+	 * grants as {@code <ownAlias>__PERMISSION}, and the highest level of the custom
+	 * teams they are in now as {@code <teamAlias>__PERMISSION}. Either is null on a
+	 * project or engine they hold no such grant on. With
+	 * {@link AbstractSecurityUtils#getEffectivePermissionFilter} they give the
+	 * level in effect inside the query, so a list can be filtered and paged on it.
+	 *
+	 * @param qs            the query of projects or engines
+	 * @param type          {@link TargetResourceType#PROJECT} or
+	 *                      {@link TargetResourceType#ENGINE}
+	 * @param resourceIdCol the query's project or engine id column, such as
+	 *                      {@code PROJECT__PROJECTID}
+	 * @param userId        the person's login id
+	 * @param userType      the login's type, such as {@code NATIVE}; null matches
+	 *                      the id alone
+	 * @param ownAlias      the alias of the joined own grants
+	 * @param teamAlias     the alias of the joined team grants
+	 * @throws IllegalArgumentException when the type is neither
+	 */
+	static void joinCurrentLevels(SelectQueryStruct qs, TargetResourceType type, String resourceIdCol, String userId,
+			String userType, String ownAlias, String teamAlias) {
+		GrantTables tables = everyResourceTables(type);
+		String idColumn = tables.idColumn();
+
+		SelectQueryStruct own = highestLevelPerResource(tables.userTable(), idColumn);
+		own.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==", userId));
+		qs.addRelation(new SubqueryRelationship(own, ownAlias, "left.outer.join",
+				new String[] { ownAlias + "__" + idColumn, resourceIdCol, "=" }));
+
+		SelectQueryStruct team = highestLevelPerResource(tables.teamTable(), idColumn);
+		team.addExplicitFilter(customTeamsFilter(tables.teamTable(), userId, userType));
+		qs.addRelation(new SubqueryRelationship(team, teamAlias, "left.outer.join",
+				new String[] { teamAlias + "__" + idColumn, resourceIdCol, "=" }));
+	}
+
+	/**
+	 * The access a level in effect gives a person, and where it comes from: their
+	 * own grant, a team's grant, or read only on a public project or engine they
+	 * hold no grant on. Every grant gives at least read only, so a grant is
+	 * reported over the resource being public. A level that is not 1, 2 or 3
+	 * counts as no grant, as {@link #canEdit} and {@link #isOwner} read it.
+	 *
+	 * @param level    the level in effect, or null for none
+	 * @param isPublic whether the resource is public, read only when there is no
+	 *                 level
+	 * @return the access, or null when the person has none
+	 */
+	static UserAccess accessOf(CurrentLevel level, BooleanSupplier isPublic) {
+		if (level != null) {
+			AccessPermissionEnum permission = AccessPermissionEnum.findById(level.levelId());
+			if (permission != null) {
+				return level.teamId() == null ? UserAccess.direct(permission)
+						: UserAccess.team(permission, level.teamId(), level.teamType());
+			}
+		}
+		return isPublic.getAsBoolean() ? UserAccess.publicRead() : null;
+	}
+
+	/**
+	 * The permission tables of the kinds of resource whose levels are read for
+	 * every resource at once.
+	 *
+	 * @param type the kind of resource
+	 * @return the tables of a project or an engine
+	 * @throws IllegalArgumentException for any other kind, such as an insight,
+	 *                                  whose level depends on its project
+	 */
+	private static GrantTables everyResourceTables(TargetResourceType type) {
+		if (type != TargetResourceType.PROJECT && type != TargetResourceType.ENGINE) {
+			throw new IllegalArgumentException("Levels are read for every project or every engine, not every " + type);
+		}
+		return GrantTables.of(type);
+	}
+
+	/**
+	 * The higher of a person's own level and their best team's. The team's wins
+	 * only when it is higher, so the person's own grant wins a tie.
+	 *
+	 * @param own  the highest level of the person's own grants, or null for none
+	 * @param team the highest team level and its team, or null for none
+	 * @return the level in effect and the team that gives it, or null for neither
+	 */
+	private static CurrentLevel higherOf(Integer own, CurrentLevel team) {
+		if (team != null && (own == null || team.levelId() < own)) {
+			return team;
+		}
+		return own == null ? null : new CurrentLevel(own, null, null);
 	}
 
 	/**
@@ -212,10 +388,40 @@ final class CurrentPermissionLevel {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(table + "__PERMISSION"));
 		filterToTarget(qs, table, target);
+		keepGrantsInEffect(qs, table);
+		return qs;
+	}
+
+	/**
+	 * Builds a query for the highest level in a user or group permission table on
+	 * each resource, from the grants in effect: the resource's id as
+	 * {@code idColumn} and its highest level, the lowest id, as {@code PERMISSION}.
+	 *
+	 * @param table    the permission table
+	 * @param idColumn its resource id column
+	 * @return the query, to filter to a person or their teams
+	 */
+	private static SelectQueryStruct highestLevelPerResource(String table, String idColumn) {
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector(table + "__" + idColumn, idColumn));
+		qs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN, table + "__PERMISSION",
+				"PERMISSION"));
+		qs.addGroupBy(new QueryColumnSelector(table + "__" + idColumn, idColumn));
+		keepGrantsInEffect(qs, table);
+		return qs;
+	}
+
+	/**
+	 * Keeps a query on a user or group permission table to the grants in effect
+	 * now: rows with a level whose grant has not ended.
+	 *
+	 * @param qs    the query
+	 * @param table the permission table it reads
+	 */
+	private static void keepGrantsInEffect(SelectQueryStruct qs, String table) {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter(table + "__PERMISSION", "!=", null, PixelDataType.NULL_VALUE));
 		qs.addExplicitFilter(AbstractSecurityUtils.getUnexpiredFilter(table + "__ENDDATE"));
-		return qs;
 	}
 
 	/**
@@ -271,6 +477,45 @@ final class CurrentPermissionLevel {
 	}
 
 	/**
+	 * Builds a filter on a group permission table for the custom teams a login is
+	 * in now, as {@link #currentMembershipsQuery} reads them.
+	 *
+	 * @param teamTable the group permission table
+	 * @param userId    the login's id
+	 * @param userType  the login's type; null matches the id alone
+	 * @return a filter for the rows of those custom teams
+	 */
+	private static IQueryFilter customTeamsFilter(String teamTable, String userId, String userType) {
+		AndQueryFilter customTeams = new AndQueryFilter();
+		customTeams.addFilter(SimpleQueryFilter.makeColToValFilter(teamTable + "__TYPE", "==",
+				SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE));
+		customTeams.addFilter(SimpleQueryFilter.makeColToSubQuery(teamTable + "__ID", "==",
+				currentMembershipsQuery(userId, userType)));
+		return customTeams;
+	}
+
+	/**
+	 * Builds a query for the custom teams a login is in now: its memberships, by
+	 * the login's id and type, that have not ended.
+	 *
+	 * @param userId   the login's id
+	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
+	 *                 alone
+	 * @return a query selecting each team's id,
+	 *         {@code CUSTOMGROUPASSIGNMENT__GROUPID}
+	 */
+	static SelectQueryStruct currentMembershipsQuery(String userId, String userType) {
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__GROUPID"));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__USERID", "==", userId));
+		if (userType != null) {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__TYPE", "==", userType));
+		}
+		qs.addExplicitFilter(AbstractSecurityUtils.getUnexpiredFilter("CUSTOMGROUPASSIGNMENT__ENDDATE"));
+		return qs;
+	}
+
+	/**
 	 * Whether the user can open at least one insight of a project now: a public
 	 * insight, or one given to them directly or to a login provider group or custom
 	 * team they are in. A grant, or a membership of a custom team, that has ended
@@ -322,9 +567,7 @@ final class CurrentPermissionLevel {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(table + "__INSIGHTID"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(table + "__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(table + "__PERMISSION", "!=", null, PixelDataType.NULL_VALUE));
-		qs.addExplicitFilter(AbstractSecurityUtils.getUnexpiredFilter(table + "__ENDDATE"));
+		keepGrantsInEffect(qs, table);
 		return qs;
 	}
 
@@ -338,13 +581,11 @@ final class CurrentPermissionLevel {
 	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
 	static boolean hasAnyGrant(PermissionTargetResource target) {
-		List<String> tables = switch (target.getResourceType()) {
-		case PROJECT -> List.of("PROJECTPERMISSION", "GROUPPROJECTPERMISSION");
-		case ENGINE -> List.of("ENGINEPERMISSION", "GROUPENGINEPERMISSION");
-		case INSIGHT -> List.of("USERINSIGHTPERMISSION", "GROUPINSIGHTPERMISSION");
-		default -> List.of();
-		};
-		for (String table : tables) {
+		GrantTables tables = GrantTables.of(target.getResourceType());
+		if (tables == null) {
+			return false;
+		}
+		for (String table : List.of(tables.userTable(), tables.teamTable())) {
 			SelectQueryStruct qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector(table + "__PERMISSION"));
 			filterToTarget(qs, table, target);
@@ -367,13 +608,6 @@ final class CurrentPermissionLevel {
 	}
 
 	/**
-	 * Runs the query on the security database and keeps the highest level it reads.
-	 *
-	 * @return the highest level the query reads, where a lower id is a higher
-	 *         level, or null when it reads none
-	 * @throws IllegalArgumentException when the rows cannot be read
-	 */
-	/**
 	 * Reads the highest level among a team permission query's rows, with the team
 	 * that holds it: the first such team when several hold the same level.
 	 *
@@ -383,35 +617,77 @@ final class CurrentPermissionLevel {
 	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
 	private static CurrentLevel highestTeamLevel(SelectQueryStruct qs, PermissionTargetResource target) {
-		CurrentLevel best = null;
+		CurrentLevel[] best = new CurrentLevel[1];
+		readRows(qs, "the user's access to " + target.describe(), "your access to " + target.describe(),
+				values -> best[0] = higherTeamLevel(best[0], values[0], values[1], values[2]));
+		return best[0];
+	}
+
+	/**
+	 * Runs the query on the security database and keeps the highest level it reads.
+	 *
+	 * @param qs     a query selecting the level
+	 * @param target the target, for the error
+	 * @return the highest level the query reads, where a lower id is a higher
+	 *         level, or null when it reads none
+	 * @throws IllegalArgumentException when the rows cannot be read
+	 */
+	private static Integer highestLevel(SelectQueryStruct qs, PermissionTargetResource target) {
+		Integer[] best = new Integer[1];
+		readRows(qs, "the user's access to " + target.describe(), "your access to " + target.describe(),
+				values -> best[0] = higherLevel(best[0], values[0]));
+		return best[0];
+	}
+
+	/**
+	 * Runs a query on the security database and hands each row's values on.
+	 *
+	 * @param qs     the query
+	 * @param logged what the query reads, for the log when it fails
+	 * @param shown  what the query reads, for the error when it fails
+	 * @param row    takes each row's values, in the order the query selects them
+	 * @throws IllegalArgumentException when the rows cannot be read
+	 */
+	private static void readRows(SelectQueryStruct qs, String logged, String shown, Consumer<Object[]> row) {
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
 				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
 			while (wrapper.hasNext()) {
-				Object[] values = wrapper.next().getValues();
-				if (values[0] instanceof Number number && (best == null || number.intValue() < best.levelId())) {
-					best = new CurrentLevel(number.intValue(), String.valueOf(values[1]), String.valueOf(values[2]));
-				}
+				row.accept(wrapper.next().getValues());
 			}
 		} catch (Exception e) {
-			classLogger.error("Could not read the user's access to {}", target.describe(), e);
-			throw new IllegalArgumentException("Could not read your access to " + target.describe());
+			classLogger.error("Could not read {}", logged, e);
+			throw new IllegalArgumentException("Could not read " + shown);
+		}
+	}
+
+	/**
+	 * The higher of the best level read so far and a row's level, where a lower id
+	 * is a higher level. A row with no level changes nothing.
+	 *
+	 * @param best  the best level so far, or null
+	 * @param level the row's level
+	 * @return the higher level
+	 */
+	private static Integer higherLevel(Integer best, Object level) {
+		if (level instanceof Number number && (best == null || number.intValue() < best)) {
+			return number.intValue();
 		}
 		return best;
 	}
 
-	private static Integer highestLevel(SelectQueryStruct qs, PermissionTargetResource target) {
-		Integer best = null;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
-				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
-			while (wrapper.hasNext()) {
-				Object value = wrapper.next().getValues()[0];
-				if (value instanceof Number number && (best == null || number.intValue() < best)) {
-					best = number.intValue();
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Could not read the user's access to {}", target.describe(), e);
-			throw new IllegalArgumentException("Could not read your access to " + target.describe());
+	/**
+	 * The higher of the best team level read so far and a team row's level, with
+	 * the team that holds it. The team read first keeps a tie.
+	 *
+	 * @param best     the best team level so far, or null
+	 * @param level    the row's level
+	 * @param teamId   the row's team
+	 * @param teamType that team's type
+	 * @return the higher team level
+	 */
+	private static CurrentLevel higherTeamLevel(CurrentLevel best, Object level, Object teamId, Object teamType) {
+		if (level instanceof Number number && (best == null || number.intValue() < best.levelId())) {
+			return new CurrentLevel(number.intValue(), String.valueOf(teamId), String.valueOf(teamType));
 		}
 		return best;
 	}

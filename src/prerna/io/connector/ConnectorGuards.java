@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.io.connector;
 
 import java.io.IOException;
@@ -39,7 +66,8 @@ public final class ConnectorGuards {
 				URI root = new URI(base);
 				String basePath = root.getRawPath() == null ? "" : root.getRawPath();
 				String linkPath = parsed.getRawPath() == null ? "" : parsed.getRawPath();
-				// scheme and host compare case-insensitively, the path must be below the base path
+				// scheme and host compare case-insensitively, the path must be below the base
+				// path
 				if (parsed.getScheme() != null && parsed.getScheme().equalsIgnoreCase(root.getScheme())
 						&& parsed.getHost() != null && parsed.getHost().equalsIgnoreCase(root.getHost())
 						&& effectivePort(parsed) == effectivePort(root) && parsed.getUserInfo() == null
@@ -55,8 +83,8 @@ public final class ConnectorGuards {
 	}
 
 	/**
-	 * A pre-authenticated link, which is called without the token, has to be a plain
-	 * https address.
+	 * A pre-authenticated link, which is called without the token, has to be a
+	 * plain https address.
 	 *
 	 * @param link the link the service returned
 	 * @return the link, trimmed
@@ -118,7 +146,8 @@ public final class ConnectorGuards {
 		}
 		Path base = root.toAbsolutePath().normalize();
 		try {
-			// real path of the nearest existing part, so a root that is not created yet still compares true
+			// real path of the nearest existing part, so a root that is not created yet
+			// still compares true
 			Path existingRoot = base;
 			while (existingRoot != null && !Files.exists(existingRoot)) {
 				existingRoot = existingRoot.getParent();

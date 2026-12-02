@@ -28,11 +28,16 @@
 package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,21 +48,31 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.access.UserAccess;
 import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
+import prerna.auth.utils.reactors.admin.AdminGetUserCatalogAccessReactor;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.om.Insight;
 import prerna.reactor.security.AdminGetCatalogDependencyGraphReactor;
+import prerna.sablecc2.om.NounStore;
+import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 /**
  * The admin dependency map's reads against a disposable security database: the
- * whole graph and a traced one, and a user's effective access to every item.
+ * whole graph and a traced one, and a person's access to every engine and
+ * project, which matches the access checks of a signed in person.
  */
 public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+
+	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
 
 	private IRDBMSEngine securityDb;
 	private List<String> tables = new ArrayList<>();
@@ -86,7 +101,8 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createEngine("lonely", "Lonely", IEngine.CATALOG_TYPE.DATABASE, admin);
 		UnitTestSecurityAuthUtils.createProjectOfType("agent1", "Agent", "WORKSPACE", admin);
 		SecurityEngineUtils.updateEngineMetadata(admin, "vector1", Map.of("description", "Some vectors"));
-		// agent1 -> vector1 -> model1, agent1 -> model1 (automatic), agent1 -> gone (a deleted skill)
+		// agent1 -> vector1 -> model1, agent1 -> model1 (automatic), agent1 -> gone (a
+		// deleted skill)
 		SecurityCatalogDependencyUtils.setManualDependencies(admin, "agent1", "WORKSPACE",
 				List.of(new Dependency("vector1", "VECTOR")));
 		SecurityCatalogDependencyUtils.addAutomaticDependencies(admin, "vector1", "VECTOR",
@@ -107,18 +123,23 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 				});
 	}
 
-	@SuppressWarnings("unchecked")
 	private static Map<String, Map<String, Object>> byId(Object rows) {
+		assertTrue(rows instanceof List<?>);
 		Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
 		for (Object row : (List<?>) rows) {
-			Map<String, Object> map = (Map<String, Object>) row;
-			byId.put((String) map.get("id"), map);
+			Map<String, Object> map = asMap(row);
+			byId.put(String.valueOf(map.get("id")), map);
 		}
 		return byId;
 	}
 
+	private static Map<String, Object> asMap(Object value) {
+		Map<String, Object> map = ValueUtils.toStringKeyMap(value);
+		assertNotNull(map);
+		return map;
+	}
+
 	@Test
-	@SuppressWarnings("unchecked")
 	void theWholeGraphHasEveryItemAndLink() throws Exception {
 		createGraph();
 		Map<String, Object> graph = AdminGetCatalogDependencyGraphReactor.buildGraph(null, Direction.BOTH, null);
@@ -163,7 +184,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		assertEquals("adminid", embedder.get("addedBy"));
 		assertEquals(false, edges.get("agent1|vector1|MANUAL").get("isAutomatic"));
 
-		Map<String, Object> stats = (Map<String, Object>) graph.get("stats");
+		Map<String, Object> stats = asMap(graph.get("stats"));
 		assertEquals(5, stats.get("nodes"));
 		assertEquals(4, stats.get("edges"));
 		assertEquals(3, stats.get("automatic"));
@@ -173,7 +194,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		assertEquals(0, stats.get("cycles"));
 		assertEquals(1, stats.get("components"));
 		assertEquals(Map.of("width", 240, "height", 64), graph.get("nodeSize"));
-		Map<String, Object> bounds = (Map<String, Object>) graph.get("bounds");
+		Map<String, Object> bounds = asMap(graph.get("bounds"));
 		assertTrue(((Number) bounds.get("width")).doubleValue() >= 240);
 	}
 
@@ -195,15 +216,13 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	///
-	/// getUserCatalogAccess
+	/// getUserEngineAccess and getUserProjectAccess
 	///
 
 	@Test
-	void effectiveAccessTakesTheBestGrantAndNamesItsSource() throws Exception {
+	void aPersonsAccessTakesTheHighestGrantAndMatchesTheSignedInCheck() throws Exception {
 		User member = UnitTestSecurityAuthUtils.createUser("member", false);
-		AdminSecurityGroupUtils groups = AdminSecurityGroupUtils.getInstance(admin);
-		groups.addGroup(admin, "team", "CUSTOM", "catalog access team");
-		groups.addUserToGroup(admin, "team", "memberid", AuthProvider.NATIVE.getLabel(), null);
+		AdminSecurityGroupUtils groups = joinTeam();
 
 		// direct edit
 		UnitTestSecurityAuthUtils.createEngine("direct", "Direct", admin);
@@ -227,39 +246,122 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", admin);
 		groups.addGroupProjectPermission(admin, "team", "CUSTOM", "teamproject", 3, null);
 
-		Map<String, Map<String, Object>> access = byId(SecurityAdminUtils.getUserCatalogAccess("memberid"));
-		assertEquals(Set.of("direct", "team", "tie", "public", "publicdirect", "teamproject"), access.keySet());
-		assertAccess(access.get("direct"), "ENGINE", 2, "DIRECT");
-		assertAccess(access.get("team"), "ENGINE", 1, "TEAM");
-		assertAccess(access.get("tie"), "ENGINE", 2, "DIRECT");
-		assertAccess(access.get("public"), "ENGINE", 3, "PUBLIC");
-		assertAccess(access.get("publicdirect"), "ENGINE", 3, "DIRECT");
-		assertAccess(access.get("teamproject"), "PROJECT", 3, "TEAM");
-		assertFalse(access.containsKey("hidden"));
+		Map<String, UserAccess> engines = SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE);
+		assertEquals(List.of("direct", "public", "publicdirect", "team", "tie"), new ArrayList<>(engines.keySet()));
+		assertEquals(UserAccess.direct(AccessPermissionEnum.EDIT), engines.get("direct"));
+		assertEquals(UserAccess.team(AccessPermissionEnum.OWNER, "team", "CUSTOM"), engines.get("team"));
+		assertEquals(UserAccess.direct(AccessPermissionEnum.EDIT), engines.get("tie"));
+		assertEquals(UserAccess.publicRead(), engines.get("public"));
+		assertEquals(UserAccess.direct(AccessPermissionEnum.READ_ONLY), engines.get("publicdirect"));
+		for (String engineId : List.of("direct", "team", "tie", "public", "publicdirect", "hidden")) {
+			assertEquals(SecurityEngineUtils.getCurrentUserEngineAccess(member, engineId), engines.get(engineId),
+					engineId);
+		}
+
+		Map<String, UserAccess> projects = SecurityAdminUtils.getUserProjectAccess("memberid", NATIVE);
+		assertEquals(Map.of("teamproject", UserAccess.team(AccessPermissionEnum.READ_ONLY, "team", "CUSTOM")),
+				projects);
+		assertEquals(SecurityProjectUtils.getCurrentUserProjectAccess(member, "teamproject"),
+				projects.get("teamproject"));
 
 		// the owner of everything
-		Map<String, Map<String, Object>> adminAccess = byId(SecurityAdminUtils.getUserCatalogAccess("adminid"));
-		assertAccess(adminAccess.get("hidden"), "ENGINE", 1, "DIRECT");
-		assertTrue(member != null);
+		assertEquals(UserAccess.direct(AccessPermissionEnum.OWNER),
+				SecurityAdminUtils.getUserEngineAccess("adminid", NATIVE).get("hidden"));
 	}
 
 	@Test
-	void effectiveAccessRules() {
-		assertNull(SecurityAdminUtils.effectiveAccess(null, null, false));
-		assertEquals(Map.entry(3, SecurityAdminUtils.CatalogAccessSource.PUBLIC),
-				SecurityAdminUtils.effectiveAccess(null, null, true));
-		assertEquals(Map.entry(2, SecurityAdminUtils.CatalogAccessSource.TEAM),
-				SecurityAdminUtils.effectiveAccess(3, 2, true));
-		assertEquals(Map.entry(1, SecurityAdminUtils.CatalogAccessSource.DIRECT),
-				SecurityAdminUtils.effectiveAccess(1, 1, true));
-		assertEquals(Map.entry(3, SecurityAdminUtils.CatalogAccessSource.TEAM),
-				SecurityAdminUtils.effectiveAccess(null, 3, true));
-		assertThrows(IllegalArgumentException.class, () -> SecurityAdminUtils.getUserCatalogAccess(" "));
+	void endedGrantsAndEndedTeamMembershipsDoNotCount() throws Exception {
+		User member = UnitTestSecurityAuthUtils.createUser("member", false);
+		AdminSecurityGroupUtils groups = joinTeam();
+		UnitTestSecurityAuthUtils.createEngine("ended", "Ended", admin);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "memberid", "ended", "EDIT");
+		UnitTestSecurityAuthUtils.createEngine("teamonly", "Team Only", admin);
+		groups.addGroupEnginePermission(admin, "team", "CUSTOM", "teamonly", 2, null);
+		assertEquals(Set.of("ended", "teamonly"), SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE).keySet());
+
+		endYesterday("UPDATE ENGINEPERMISSION SET ENDDATE=? WHERE USERID=? AND ENGINEID=?", "memberid", "ended");
+		endYesterday("UPDATE CUSTOMGROUPASSIGNMENT SET ENDDATE=? WHERE USERID=? AND GROUPID=?", "memberid", "team");
+
+		assertTrue(SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE).isEmpty());
+		assertNull(SecurityEngineUtils.getCurrentUserEngineAccess(member, "ended"));
+		assertNull(SecurityEngineUtils.getCurrentUserEngineAccess(member, "teamonly"));
 	}
 
-	private static void assertAccess(Map<String, Object> row, String kind, int permission, String source) {
-		assertEquals(kind, row.get("kind"));
-		assertEquals(permission, row.get("permission"));
-		assertEquals(source, row.get("source"));
+	@Test
+	void aTeamCountsOnlyForTheLoginTypeThatJoinedIt() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("member", false);
+		AdminSecurityGroupUtils groups = joinTeam();
+		UnitTestSecurityAuthUtils.createEngine("teamonly", "Team Only", admin);
+		groups.addGroupEnginePermission(admin, "team", "CUSTOM", "teamonly", 2, null);
+
+		assertEquals(Set.of("teamonly"), SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE).keySet());
+		assertEquals(Set.of("teamonly"), SecurityAdminUtils.getUserEngineAccess("memberid", " ").keySet());
+		assertTrue(SecurityAdminUtils.getUserEngineAccess("memberid", AuthProvider.MICROSOFT.getLabel()).isEmpty());
+	}
+
+	@Test
+	void aUserIdIsRequired() {
+		assertThrows(IllegalArgumentException.class, () -> SecurityAdminUtils.getUserEngineAccess(" ", NATIVE));
+		assertThrows(IllegalArgumentException.class, () -> SecurityAdminUtils.getUserProjectAccess(null, null));
+	}
+
+	@Test
+	void theReactorListsEnginesThenProjectsWithTheTeamThatGivesEach() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("member", false);
+		AdminSecurityGroupUtils groups = joinTeam();
+		UnitTestSecurityAuthUtils.createEngine("teamonly", "Team Only", admin);
+		groups.addGroupEnginePermission(admin, "team", "CUSTOM", "teamonly", 2, null);
+		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", admin);
+		groups.addGroupProjectPermission(admin, "team", "CUSTOM", "teamproject", 3, null);
+
+		AdminGetUserCatalogAccessReactor reactor = new AdminGetUserCatalogAccessReactor();
+		Insight insight = mock(Insight.class);
+		when(insight.getUser()).thenReturn(admin);
+		reactor.setInsight(insight);
+		NounStore nouns = new NounStore("AdminGetUserCatalogAccess");
+		nouns.makeGenRowStruct("userId").add("memberid", PixelDataType.CONST_STRING);
+		nouns.makeGenRowStruct("userType").add(NATIVE, PixelDataType.CONST_STRING);
+		reactor.setNounStore(nouns);
+
+		Map<String, Object> result = asMap(reactor.execute().getValue());
+		assertEquals("memberid", result.get("userId"));
+		assertEquals(NATIVE, result.get("userType"));
+		List<Map<String, Object>> rows = new ArrayList<>(byId(result.get("access")).values());
+		assertEquals(List.of(
+				Map.of("id", "teamonly", "kind", "ENGINE", "permission", 2, "source", "TEAM", "teamId", "team",
+						"teamType", "CUSTOM"),
+				Map.of("id", "teamproject", "kind", "PROJECT", "permission", 3, "source", "TEAM", "teamId", "team",
+						"teamType", "CUSTOM")),
+				rows);
+	}
+
+	/**
+	 * Makes the custom team {@code team} and adds the native login {@code memberid}
+	 * to it.
+	 *
+	 * @return the admin's group utilities, to give the team access
+	 */
+	private AdminSecurityGroupUtils joinTeam() throws Exception {
+		AdminSecurityGroupUtils groups = AdminSecurityGroupUtils.getInstance(admin);
+		groups.addGroup(admin, "team", "CUSTOM", "catalog access team");
+		groups.addUserToGroup(admin, "team", "memberid", NATIVE, null);
+		return groups;
+	}
+
+	/**
+	 * Ends a grant or a team membership a day ago.
+	 *
+	 * @param update the update, setting ENDDATE for one user id and one resource or
+	 *               team id
+	 * @param userId the user id
+	 * @param id     the resource or team id
+	 */
+	private void endYesterday(String update, String userId, String id) throws Exception {
+		Timestamp yesterday = Timestamp.from(Instant.now().minus(1, ChronoUnit.DAYS));
+		QueryExecutionUtility.executeUpdate(securityDb, update, ps -> {
+			ps.setTimestamp(1, yesterday);
+			ps.setString(2, userId);
+			ps.setString(3, id);
+		});
 	}
 }
