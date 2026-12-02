@@ -61,7 +61,7 @@ public class ResourceBugsReactor extends AbstractReactor {
 				.description("List grouped bugs for an engine or project. Requires resource ownership or administrator access.")
 				.key("scope", "The resource kind, ENGINE or PROJECT.")
 				.key("id", "The unique ID of the engine or project.")
-				.key("classification", "CONFIRMED or NEEDS_REVIEW. Defaults to CONFIRMED.")
+				.key("classification", "ALL, CONFIRMED, NEEDS_REVIEW or OPERATIONAL. Defaults to CONFIRMED.")
 				.key("page", "Zero-based page number. Defaults to 0.")
 				.output(java.util.Map.class, "Capture availability, grouped issues and whether another page is available.");
 	}
