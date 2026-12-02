@@ -1313,7 +1313,23 @@ public class ReactorFactory {
 		}
 
 		// ughhh... idk what you are trying to do
-		throw new IllegalArgumentException("Cannot find reactor for keyword = " + reactorId);
+		throw new UnknownReactorException(reactorId);
+	}
+
+	/** Signals a reactor lookup failure while preserving the existing Pixel message. */
+	public static final class UnknownReactorException extends IllegalArgumentException {
+		private static final long serialVersionUID = 1L;
+		private final String keyword;
+
+		private UnknownReactorException(String reactorId) {
+			super("Cannot find reactor for keyword = " + reactorId);
+			this.keyword = reactorId;
+		}
+
+		/** Returns the reactor identifier requested by the Pixel operation. */
+		public String getKeyword() {
+			return this.keyword;
+		}
 	}
 
 	/**
