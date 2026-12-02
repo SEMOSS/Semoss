@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.util.sandbox;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -45,6 +46,8 @@ import java.util.Set;
  * testable.
  */
 final class NonoCommandBuilder {
+
+	private static final String DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin";
 
 	private NonoCommandBuilder() {
 		// static utility
@@ -73,7 +76,7 @@ final class NonoCommandBuilder {
 	static List<String> forPythonWorker(Options opts, NonoWorkspace workspace, Path serverDirectory, String pythonExe,
 			String pyBase, String port, String prefix, String timeout, String loggerLevel, Path udsPath,
 			Path secretsDir) {
-		List<String> cmd = basePrefix(opts, workspace);
+		List<String> cmd = basePrefix(opts, workspace, false);
 		cmd.add("--allow");
 		cmd.add(serverDirectory.toAbsolutePath().normalize().toString());
 		cmd.add("--read");
@@ -120,7 +123,7 @@ final class NonoCommandBuilder {
 	 * Builds the {@code nono run} command for a one-shot shell command ({@code ISandbox#exec}).
 	 */
 	static List<String> forShellExec(Options opts, NonoWorkspace workspace, Path workingDir, String command) {
-		List<String> cmd = basePrefix(opts, workspace);
+		List<String> cmd = basePrefix(opts, workspace, true);
 		if (workingDir != null) {
 			Path norm = workingDir.toAbsolutePath().normalize();
 			if (!norm.startsWith(workspace.rwRoot()) && !norm.startsWith(workspace.roRoot())) {
@@ -151,9 +154,9 @@ final class NonoCommandBuilder {
 		if (scrubEnv) {
 			SandboxEnv.scrub(env);
 		}
-		if (sandboxPath != null && !sandboxPath.isBlank()) {
-			env.put("PATH", sandboxPath);
-		}
+		String existingPath = env.get("PATH");
+		String basePath = (existingPath != null && !existingPath.isBlank()) ? existingPath : DEFAULT_PATH;
+		env.put("PATH", prependPath(sandboxPath, basePath));
 		env.put("TMPDIR", workspace.tmpDir().toString());
 		// Keep HOME outside any --allow dir so nono's protected state root ($HOME/.local/state/nono)
 		// never overlaps a writable grant.
@@ -164,10 +167,32 @@ final class NonoCommandBuilder {
 		}
 	}
 
-	private static List<String> basePrefix(Options opts, NonoWorkspace workspace) {
+	private static String prependPath(String prefix, String existingPath) {
+		Set<String> entries = new LinkedHashSet<>();
+		addPathEntries(entries, prefix);
+		addPathEntries(entries, existingPath);
+		return String.join(File.pathSeparator, entries);
+	}
+
+	private static void addPathEntries(Set<String> entries, String path) {
+		if (path == null || path.isBlank()) {
+			return;
+		}
+		for (String part : path.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+			String trimmed = part.trim();
+			if (!trimmed.isEmpty()) {
+				entries.add(trimmed);
+			}
+		}
+	}
+
+	private static List<String> basePrefix(Options opts, NonoWorkspace workspace, boolean silent) {
 		List<String> cmd = new ArrayList<>();
 		cmd.add(opts.nonoCli() == null || opts.nonoCli().isBlank() ? "nono" : opts.nonoCli());
 		cmd.add("run");
+		if (silent) {
+			cmd.add("--silent");
+		}
 		cmd.add("--no-diagnostics");
 		cmd.add("--no-rollback");
 

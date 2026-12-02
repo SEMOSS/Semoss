@@ -18,6 +18,7 @@ template. A key with no template line cannot be set from the environment.
 | `PY_SERVER_USER` | same name | `setPy.sh` |
 | `AGENT_SANDBOX_*` | see script | `setSandbox.sh` |
 | `OPENSHELL_*` | none yet: set them in `RDF_Map.prop` | - |
+| `NONO_*` | none yet: set them in `RDF_Map.prop` | - |
 
 ## Which sandbox you get
 
@@ -28,6 +29,7 @@ Two keys decide. `CHROOT_ENABLE` says whether user python is jailed at all; `SAN
 | `false` (default) | any | No jail. User python runs as a child of Tomcat. |
 | `true` | unset, `FAKECHROOT`, or any other value | fakechroot jail |
 | `true` | `NAMESPACE` (legacy `NSJAIL`) | namespace jail, `py/sandbox_launcher.py` |
+| `true` | `NONO` | Landlock/Seatbelt process jail via `nono` CLI, see [nono_sandbox.md](nono_sandbox.md) |
 | `true` | `OPENSHELL` | one OpenShell sandbox per user, see [executor_sandbox.md](executor_sandbox.md) |
 
 `SANDBOX_MODE=OFF` and `SANDBOX_MODE=SECCOMP_ONLY` are not modes. They behave as `FAKECHROOT`, and
@@ -43,7 +45,7 @@ sandbox, which is separate from the user-code jail).
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `CHROOT_ENABLE` | `false` | Master switch for jailing user python, the agent bash tool and project-reactor file access |
-| `SANDBOX_MODE` | `FAKECHROOT` | `FAKECHROOT`, `NAMESPACE` (alias `NSJAIL`) or `OPENSHELL` |
+| `SANDBOX_MODE` | `FAKECHROOT` | `FAKECHROOT`, `NAMESPACE` (alias `NSJAIL`), `NONO` or `OPENSHELL` |
 | `CHROOT_DIR` | none | Folder holding each user's chroot folder and the shared template. Required when `CHROOT_ENABLE` is true |
 | `SANDBOX_PATH` | none | Executable directories visible inside the jail, separated by the OS path separator |
 | `ULIMIT_PROCESS` | none | Virtual memory cap in KB (`ulimit -v`) for workers. Not used by `OPENSHELL`; see `OPENSHELL_MEMORY` |
@@ -64,6 +66,17 @@ sandbox, which is separate from the user-code jail).
 | `SANDBOX_IO_DIR` | `${java.io.tmpdir}/semoss-sandbox` | Folder for the jail, io and control sockets. Keep it short: AF_UNIX paths are limited to about 108 bytes |
 | `NAMESPACE_SCRUB_ENV` | `true` | `true` starts the python and node jails with only the kept environment variables; `false` passes the server's whole environment, secrets included |
 | `NAMESPACE_EXEC_FALLBACK` | `fakechroot` | One-shot commands have no namespace jail: `fakechroot` runs them in the user's chroot, `refuse` fails them |
+
+### nono
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `NONO_CLI` | `nono` | Path to the `nono` CLI binary (`>= 0.80.0`) |
+| `NONO_ROOT_DIR` | `<userChrootFolder>/.nono-sandbox` | Base directory holding per-user `rw/`, `ro/`, `tmp/`, `home/`, `io/`, and host-only `secrets/` |
+| `NONO_ALLOW_DOMAINS` | none | Comma-separated hostnames reachable through `nono`'s egress proxy; when unset and `SANDBOX_ALLOW_NETWORK` is false, network is blocked (`--block-net`) |
+| `NONO_SCRUB_ENV` | `true` | `true` scrubs Tomcat's environment down to `SandboxEnv` kept variables before launching `nono` |
+| `NONO_READ_PATHS` | none | Extra comma-separated host paths granted read-only (`--read`) inside `nono` |
+| `NONO_PHANTOM_SECRETS` | `true` | `true` injects `SANDBOX_SECRETS` via `nono`'s TLS-intercepting proxy (phantom tokens only in Python); `false` falls back to read-only `JailSecrets` files |
 
 ### OpenShell
 
@@ -86,8 +99,10 @@ sandbox, which is separate from the user-code jail).
 | `OPENSHELL_WORKER_MAX_CLIENTS` | `16` | Connections one user's worker serves at once |
 
 Per-project secrets are not server settings. They are `SANDBOX_SECRETS` and `SANDBOX_SECRET_<NAME>`
-in the project's own `.smss`; see [executor_sandbox.md](executor_sandbox.md#app-secrets). They work in
-every sandbox mode: OpenShell brokers them as placeholders, and the fakechroot and namespace jails
+in the project's own `.smss`; see [executor_sandbox.md](executor_sandbox.md#app-secrets) and
+[nono_sandbox.md](nono_sandbox.md#app-secrets-phantom-token-tls-proxy). They work in
+every sandbox mode: OpenShell and `NONO` (with `NONO_PHANTOM_SECRETS=true`) broker them as
+placeholders/phantom tokens via an outbound proxy, while the fakechroot and namespace jails
 hand the code the values themselves. The shared sandbox registry uses the `REDIS_*` keys.
 
 ### Agent CLI sandbox
@@ -110,6 +125,8 @@ This is how it works today. Where the child inherits Tomcat's environment, any s
 | fakechroot one-shot command | Scrubbed: only `HOME=/home/default` and `PATH` |
 | namespace python worker | Scrubbed to the kept variables (`NAMESPACE_SCRUB_ENV`, default on), `PATH` from `SANDBOX_PATH` |
 | namespace node worker | Scrubbed to the kept variables (`NAMESPACE_SCRUB_ENV`, default on) |
+| nono python worker | Scrubbed to the kept variables (`NONO_SCRUB_ENV`, default on), `SANDBOX_PATH` prepended to `PATH`, `TMPDIR`/`HOME` pinned; project secrets arrive as 64-hex phantom tokens |
+| nono one-shot command | Scrubbed to the kept variables (`NONO_SCRUB_ENV`, default on), `SANDBOX_PATH` prepended to `PATH`, `TMPDIR`/`HOME` pinned |
 | OpenShell worker | Only what OpenShell sets, plus `PATH`; project secrets arrive as placeholders |
 | unjailed python, node, java workers, one-shot commands | Inherited in full |
 | agent CLI | The `SEMOSS_SANDBOX_*` variables are added; the `LD_*` and `DYLD_*` removal list is defined but not yet applied |
@@ -125,14 +142,14 @@ Code that grants a folder, starts a worker or runs a command asks the user's san
 check the mode: `user.getSandbox()` returns an `ISandbox` (`prerna.util.sandbox`). The mode is turned
 into a backend in one place, `SandboxFactory`.
 
-| | host | fakechroot | namespace | OpenShell |
-| --- | --- | --- | --- | --- |
-| Python worker | child of the server | fakechroot jail | namespace jail | OpenShell sandbox |
-| Node worker | child of the server | child of the server | namespace jail | child of the server |
-| Java worker | child of the server | fakechroot jail | fakechroot jail | fakechroot jail |
-| One-shot command | host shell | fakechroot | fakechroot (or refused, see `NAMESPACE_EXEC_FALLBACK`) | `openshell sandbox exec` |
-| Grant a folder or project | nothing to do | chroot symlink | live mount and symlink | upload |
-| Revoke | no | yes | yes | no |
+| | host | fakechroot | namespace | nono | OpenShell |
+| --- | --- | --- | --- | --- | --- |
+| Python worker | child of the server | fakechroot jail | namespace jail | `nono` jail (Landlock/Seatbelt) | OpenShell sandbox |
+| Node worker | child of the server | child of the server | namespace jail | child of the server | child of the server |
+| Java worker | child of the server | fakechroot jail | fakechroot jail | fakechroot jail | fakechroot jail |
+| One-shot command | host shell | fakechroot | fakechroot (or refused, see `NAMESPACE_EXEC_FALLBACK`) | `nono run --silent` | `openshell sandbox exec` |
+| Grant a folder or project | nothing to do | chroot symlink | live mount and symlink | deposit into `rw/` or `ro/` | upload |
+| Revoke | no | yes | yes | yes (delete deposit) | no |
 
 The rows where a backend runs a worker "the way it always has" (Node outside the namespace jail,
 Java in every jail mode) are logged once at first use. A backend that was asked for never falls

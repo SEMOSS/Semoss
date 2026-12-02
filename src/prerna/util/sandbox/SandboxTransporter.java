@@ -120,6 +120,15 @@ public interface SandboxTransporter {
 	}
 
 	/**
+	 * Refreshes deposited copies in the sandbox with any files created or updated more recently on
+	 * the host (e.g. by Java-side {@code WriteFile} / {@code EditFile} / {@code WriteObjectToFile}).
+	 * Backends that do not mirror host files locally do nothing.
+	 */
+	default void refreshFromHost() {
+		// no-op by default
+	}
+
+	/**
 	 * Best-effort teardown.
 	 *
 	 * @return true if the collaborator released cleanly

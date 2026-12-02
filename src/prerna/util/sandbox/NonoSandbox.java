@@ -189,6 +189,9 @@ public final class NonoSandbox extends AbstractSandbox {
 		try {
 			String tag = "sh_" + Utility.getRandomString(5);
 			NonoWorkspace workspace = createWorkspace(tag);
+			if (helper.getTransporter() instanceof NonoTransporter nonoTransporter) {
+				nonoTransporter.refreshFromHost();
+			}
 			Path requested = workingDir != null && !workingDir.isBlank()
 					? Paths.get(Utility.normalizePath(workingDir)).toAbsolutePath().normalize()
 					: workspace.rwRoot();

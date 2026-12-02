@@ -1,0 +1,129 @@
+# nono sandbox (`SANDBOX_MODE=NONO`)
+
+How user code runs when SEMOSS is configured with `CHROOT_ENABLE=true` and `SANDBOX_MODE=NONO`,
+what the kernel enforces, how files sync between the host and the sandbox, and how project secrets
+are injected without ever entering Python.
+
+This is an opt-in backend alongside `FAKECHROOT`, `NAMESPACE`, and `OPENSHELL`. With any other
+`SANDBOX_MODE`, none of this code runs.
+
+## Why it exists
+
+`NAMESPACE` requires Linux user namespaces (often disabled on managed Kubernetes or hardened hosts),
+and `OPENSHELL` requires an external container gateway and two containers per user. `NONO` provides
+a **kernel-enforced, in-container process jail** backed by the [`nono`](https://nono.sh) CLI:
+
+- **Linux**: Landlock LSM (filesystem confinement) + seccomp-bpf (network lockdown / proxy enforcement).
+- **macOS**: Apple Seatbelt (`sandbox-exec`).
+- **No root, no `CAP_SYS_ADMIN`, no user namespaces, no sidecar daemon.** Works on EKS, AKS, GKE
+  Standard, ECS, standard Docker containers, local Linux, and macOS.
+- **Fail-closed**: if `nono` is missing or the worker fails to start, SEMOSS throws rather than
+  falling back to an unjailed child process.
+
+## Per-user workspace layout
+
+Because Landlock rulesets are immutable once a process starts, `NonoSandbox` pre-grants a fixed set
+of per-user directories under `<NONO_ROOT_DIR>/<user>` (default `<userChrootFolder>/.nono-sandbox`):
+
+```text
+<nonoRoot>/
+├── rw/       # --allow (read+write): editable projects, rooms, insight scratch dirs
+├── ro/       # --read  (read-only):  viewer-only projects (omits custom reactors/portals/.git)
+├── tmp/      # --allow (read+write): pinned as TMPDIR so host /tmp is never widened
+├── home/     # pinned as HOME (outside --allow so $HOME/.local/state/nono never overlaps rw/)
+├── io/       # --allow-unix-socket-dir-bind: short AF_UNIX socket + console.txt
+└── secrets/  # HOST-ONLY (0600 files + generated nono profile JSON; NEVER granted to nono)
+```
+
+Everything outside these paths and the system/venv read-only grants (e.g., `RDF_Map.prop`, other
+users' workspaces, `secrets/`, host `/tmp`) returns `EACCES` from the kernel.
+
+## Dynamic grants, revocation, and write-back
+
+`NonoTransporter` implements `SandboxTransporter` for live mid-session grants without restarting
+the persistent Python worker:
+
+- **Grant (editor)**: copies the host directory/file into `rw/` and records the deposit.
+- **Grant (viewer)**: copies into `ro/`, skipping `SymlinkHelper.isLeftOutOfCopy` folders (custom
+  reactor source, compiled classes, portals, `.git`). Permission upgrades/downgrades automatically
+  delete the opposite copy.
+- **Revoke**: deletes the deposited copy from `rw/` and `ro/` immediately.
+- **Path resolution**: `ISandbox.resolvePath(hostPath)` maps host paths (including not-yet-created
+  subpaths under a deposited root) to their sandbox deposit path for `PyTranslator` (`ROOT`,
+  `APP_ROOT`, `USER_ROOT`, `asset_paths`), `MCPUtility`, `PySourceReactor`, `LoadPyFromFileReactor`,
+  and `PandasFrame`.
+- **Host → sandbox refresh**: before `exec()`, `PyTranslator`, and `LoadPyFromFile`, any host file
+  created or modified more recently than its sandbox copy (e.g., by `WriteFile`, `EditFile`,
+  `PublishProject`, or `WriteObjectToFile`) is synced forward into the deposit.
+- **Sandbox → host write-back**: after Python execution, worker shutdown, or `exec()`, files
+  created or modified inside `rw/` (`sandboxMtime > hostMtime`) are copied back to the host.
+  - Newer host files are **never** overwritten by older sandbox copies.
+  - Symbolic links inside `rw/` and `__pycache__` directories are skipped so a sandboxed process
+    cannot redirect write-back to an arbitrary host path.
+
+## Network policy
+
+Network access is **fail-closed (`--block-net`)** by default:
+
+| Configuration | `nono` flag | Effect |
+| --- | --- | --- |
+| Default (neither set) | `--block-net` | All outbound sockets blocked by seccomp (`EPERM`) |
+| `NONO_ALLOW_DOMAINS` set | `--allow-domain <host>` | Only listed hostnames reachable through `nono`'s proxy |
+| `SANDBOX_ALLOW_NETWORK=true` | `--allow-net` | Unrestricted outbound network |
+| Project has `SANDBOX_SECRETS` (`NONO_PHANTOM_SECRETS=true`) | `--profile <generated.json>` | TLS-intercepting proxy allowing declared secret hosts + `NONO_ALLOW_DOMAINS` |
+
+## App secrets (phantom-token TLS proxy)
+
+When `NONO_PHANTOM_SECRETS=true` (the default), project secrets declared via `SANDBOX_SECRETS` and
+`SANDBOX_SECRET_<NAME>` in a project's `.smss` never enter the Python process:
+
+1. `NonoSecrets` writes each real secret value to a host-only `0600` file under `<nonoRoot>/secrets/`
+   (not granted to `nono` — kernel-blocked with `EACCES` inside the jail).
+2. `NonoSecrets` generates a per-session `nono` profile JSON with `network.custom_credentials`
+   pointing at the host-only file (`file://...`) and the declared upstream host(s).
+3. `nono` starts its local TLS-intercepting proxy, injects an ephemeral CA (`SSL_CERT_FILE`,
+   `REQUESTS_CA_BUNDLE`, `HTTPS_PROXY`), and exposes only a **64-hex phantom token** in the child
+   environment.
+4. `smss_secrets.secret("NAME")` returns the phantom token. Printing or logging it reveals only the
+   random placeholder; when the process sends an HTTPS request to the declared host, `nono`'s proxy
+   swaps the phantom token for the real secret outbound. Requests to undeclared hosts are refused.
+
+`SANDBOX_SECRETS` entries remain backwards-compatible with OpenShell and also accept optional
+injection fields (`inject_mode`: `header` | `query_param` | `basic_auth` | `url_path`,
+`inject_header`, `credential_format`, `query_param_name`):
+
+```properties
+SANDBOX_SECRETS	[{"name":"OPENWEATHER_API_KEY","hosts":["api.openweathermap.org"],"inject_mode":"query_param","query_param_name":"appid"}]
+SANDBOX_SECRET_OPENWEATHER_API_KEY	<real-key>
+```
+
+Setting `NONO_PHANTOM_SECRETS=false` falls back to read-only `JailSecrets` files (the same
+file-based secret mechanism used by `FAKECHROOT` and `NAMESPACE`).
+
+## Configuration
+
+Prerequisites: install `nono` (`>= 0.80.0`) on the server host/container (default binary `nono` on
+`PATH`, or set `NONO_CLI`).
+
+Example `RDF_Map.prop`:
+
+```properties
+CHROOT_ENABLE	true
+SANDBOX_MODE	NONO
+NONO_CLI	/usr/bin/nono
+NONO_ALLOW_DOMAINS	api.openweathermap.org,pypi.org
+NONO_SCRUB_ENV	true
+NONO_PHANTOM_SECRETS	true
+```
+
+See [sandbox_configuration.md](sandbox_configuration.md#nono) for the full list of `NONO_*` keys.
+
+## Known limits
+
+- **Mid-session secret-bearing project loads**: `nono`'s TLS proxy credential routes are loaded at
+  worker start. If a user starts a Python worker *before* opening a project that declares
+  `SANDBOX_SECRETS`, the worker must restart to pick up the new proxy route.
+- **Java workers**: Java workers do not run under `nono` and fall back to `FakechrootSandbox`
+  (logged once).
+- **One-shot commands**: `NonoSandbox.exec()` runs `/bin/bash -c` directly under `nono run --silent`,
+  prepending `SANDBOX_PATH` to `PATH` and syncing changes back to the host on exit.

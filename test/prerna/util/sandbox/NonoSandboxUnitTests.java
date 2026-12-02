@@ -357,6 +357,56 @@ class NonoSandboxUnitTests {
 				bundle.phantomEnvJson());
 	}
 
+	@Test
+	void configureEnvironmentPrependsSandboxPathAndShellExecIsSilent(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		java.util.Map<String, String> env = new java.util.HashMap<>();
+		env.put("PATH", "/usr/bin:/bin");
+		env.put("SECRET_TOKEN", "should-be-scrubbed");
+
+		NonoCommandBuilder.configureEnvironment(env, ws, true, "/usr/lib/python/semossvenv/bin");
+		assertFalse(env.containsKey("SECRET_TOKEN"));
+		assertEquals("/usr/lib/python/semossvenv/bin:/usr/bin:/bin", env.get("PATH"));
+
+		List<String> shellCmd = NonoCommandBuilder.forShellExec(
+				new NonoCommandBuilder.Options("nono", false, List.of(), List.of()), ws, ws.rwRoot(), "ls -la");
+		assertTrue(shellCmd.contains("--silent"), "shell exec should suppress nono startup banner");
+	}
+
+	@Test
+	void syncBackNeverOverwritesNewerHostEditAndRefreshFromHostSyncsForward(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+
+		Path hostDir = temp.resolve("proj");
+		Files.createDirectories(hostDir.resolve("portals"));
+		Path hostIndex = hostDir.resolve("portals/index.html");
+		Files.writeString(hostIndex, "<html>old template (short)</html>");
+		Files.setLastModifiedTime(hostIndex, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
+
+		assertTrue(transporter.transport(hostDir.toString(), false));
+		Path sandboxIndex = Path.of(transporter.resolveSandboxPath(hostIndex.toString()));
+		assertEquals("<html>old template (short)</html>", Files.readString(sandboxIndex));
+
+		// Simulate WriteFile editing the host file directly with newer mtime and different size
+		String updated = "<html>brand new prime sieve app with much more content</html>";
+		Files.writeString(hostIndex, updated);
+		Files.setLastModifiedTime(hostIndex, java.nio.file.attribute.FileTime.fromMillis(1_700_000_010_000L));
+
+		// Post-Python syncBack must NOT revert the newer host file
+		assertEquals(0, transporter.syncBack(hostDir.toString()));
+		assertEquals(updated, Files.readString(hostIndex));
+		assertEquals(updated, Files.readString(sandboxIndex));
+
+		// Simulate WriteObjectToFile creating a new host file after initial deposit
+		Path tempPy = hostDir.resolve("temp_script.py");
+		Files.writeString(tempPy, "x = 42\n");
+		transporter.refreshFromHost();
+		Path sandboxTempPy = Path.of(transporter.resolveSandboxPath(tempPy.toString()));
+		assertTrue(Files.exists(sandboxTempPy));
+		assertEquals("x = 42\n", Files.readString(sandboxTempPy));
+	}
+
 	private static String shellQuote(String s) {
 		return "'" + s.replace("'", "'\"'\"'") + "'";
 	}

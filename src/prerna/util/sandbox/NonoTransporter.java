@@ -184,9 +184,10 @@ public final class NonoTransporter implements SandboxTransporter {
 			return 0;
 		}
 		if (Files.isRegularFile(sandboxPath, LinkOption.NOFOLLOW_LINKS)) {
-			if (shouldWriteBack(sandboxPath, hostPath)) {
+			if (shouldWriteBack(sandboxPath, hostPath, rec.depositedAtMillis())) {
 				Files.createDirectories(hostPath.getParent());
-				Files.copy(sandboxPath, hostPath, StandardCopyOption.REPLACE_EXISTING);
+				Files.copy(sandboxPath, hostPath, StandardCopyOption.REPLACE_EXISTING,
+						StandardCopyOption.COPY_ATTRIBUTES);
 				return 1;
 			}
 			return 0;
@@ -211,10 +212,14 @@ public final class NonoTransporter implements SandboxTransporter {
 				if (!dest.startsWith(hostPath)) {
 					return FileVisitResult.CONTINUE;
 				}
-				if (shouldWriteBack(file, dest)) {
+				if (shouldWriteBack(file, dest, rec.depositedAtMillis())) {
 					Files.createDirectories(dest.getParent());
-					Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING);
+					Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
 					count[0]++;
+				} else if (isHostNewer(file, dest)) {
+					// Host file was updated more recently (e.g. WriteFile/EditFile/PublishProject);
+					// keep the sandbox copy in sync instead of clobbering the host.
+					Files.copy(dest, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
 				}
 				return FileVisitResult.CONTINUE;
 			}
@@ -222,7 +227,7 @@ public final class NonoTransporter implements SandboxTransporter {
 		return count[0];
 	}
 
-	private static boolean shouldWriteBack(Path sandboxFile, Path hostFile) throws IOException {
+	private static boolean shouldWriteBack(Path sandboxFile, Path hostFile, long depositedAtMillis) throws IOException {
 		if (!Files.exists(hostFile, LinkOption.NOFOLLOW_LINKS)) {
 			return true;
 		}
@@ -234,7 +239,81 @@ public final class NonoTransporter implements SandboxTransporter {
 		if (sMtime > hMtime) {
 			return true;
 		}
-		return Files.size(sandboxFile) != Files.size(hostFile);
+		if (hMtime > sMtime) {
+			// Never overwrite a newer host edit with a stale sandbox copy.
+			return false;
+		}
+		// Equal mtime: only write back if the sandbox file was modified at/after deposit and differs in size.
+		return sMtime >= depositedAtMillis && Files.size(sandboxFile) != Files.size(hostFile);
+	}
+
+	private static boolean isHostNewer(Path sandboxFile, Path hostFile) throws IOException {
+		if (!Files.exists(hostFile, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(hostFile)
+				|| !Files.isRegularFile(hostFile)) {
+			return false;
+		}
+		return Files.getLastModifiedTime(hostFile).toMillis() > Files.getLastModifiedTime(sandboxFile).toMillis();
+	}
+
+	@Override
+	public synchronized void refreshFromHost() {
+		for (DepositRecord rec : deposits.values()) {
+			try {
+				refreshRecordFromHost(rec);
+			} catch (IOException e) {
+				classLogger.debug("Failed to refresh nono deposit {} from host", rec.hostPath(), e);
+			}
+		}
+	}
+
+	private static void refreshRecordFromHost(DepositRecord rec) throws IOException {
+		Path hostPath = rec.hostPath();
+		Path sandboxPath = rec.sandboxPath();
+		if (!Files.exists(hostPath, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		if (Files.isRegularFile(hostPath, LinkOption.NOFOLLOW_LINKS)) {
+			if (!Files.exists(sandboxPath, LinkOption.NOFOLLOW_LINKS) || isHostNewer(sandboxPath, hostPath)) {
+				Files.createDirectories(sandboxPath.getParent());
+				Files.copy(hostPath, sandboxPath, StandardCopyOption.REPLACE_EXISTING,
+						StandardCopyOption.COPY_ATTRIBUTES);
+			}
+			return;
+		}
+		if (!Files.isDirectory(hostPath)) {
+			return;
+		}
+		Files.walkFileTree(hostPath, new SimpleFileVisitor<Path>() {
+			@Override
+			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+				if (attrs.isSymbolicLink() || "__pycache__".equals(dir.getFileName().toString())) {
+					return FileVisitResult.SKIP_SUBTREE;
+				}
+				Path rel = hostPath.relativize(dir);
+				if (rec.viewOnly() && !rel.toString().isEmpty() && SymlinkHelper.isLeftOutOfCopy(rel)) {
+					return FileVisitResult.SKIP_SUBTREE;
+				}
+				Files.createDirectories(sandboxPath.resolve(rel));
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+				if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
+					return FileVisitResult.CONTINUE;
+				}
+				Path rel = hostPath.relativize(file);
+				Path dest = sandboxPath.resolve(rel).normalize();
+				if (!dest.startsWith(sandboxPath)) {
+					return FileVisitResult.CONTINUE;
+				}
+				if (!Files.exists(dest, LinkOption.NOFOLLOW_LINKS) || isHostNewer(dest, file)) {
+					Files.createDirectories(dest.getParent());
+					Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+				}
+				return FileVisitResult.CONTINUE;
+			}
+		});
 	}
 
 	private static void copyTree(Path source, Path target, boolean viewOnly) throws IOException {
