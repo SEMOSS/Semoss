@@ -155,15 +155,21 @@ class NonoSandboxUnitTests {
 		assertTrue(domainCmd.contains("pypi.org"));
 		assertTrue(domainCmd.contains("api.openweathermap.org"));
 
-		// Environment scrubbing pins TMPDIR and HOME inside rw/.tmp
+		// Environment scrubbing pins TMPDIR and HOME inside workspace and sets secrets file when given
+		Path secretsDir = Files.createDirectories(temp.resolve("sandbox-secrets"));
 		Map<String, String> env = new HashMap<>();
 		env.put("PATH", "/usr/bin:/bin");
 		env.put("AWS_SECRET_ACCESS_KEY", "super-secret");
 		env.put("TMPDIR", "/tmp");
-		NonoCommandBuilder.configureEnvironment(env, ws, true, null);
+		NonoCommandBuilder.configureEnvironment(env, ws, true, null, secretsDir);
 		assertNull(env.get("AWS_SECRET_ACCESS_KEY"));
 		assertEquals(ws.tmpDir().toString(), env.get("TMPDIR"));
 		assertEquals(ws.homeDir().toString(), env.get("HOME"));
+		assertEquals(secretsDir.resolve(JailSecrets.FILE).toString(), env.get("SEMOSS_SANDBOX_SECRETS_FILE"));
+
+		List<String> cmdWithSecrets = NonoCommandBuilder.forPythonWorker(blocked, ws, serverDir, "/usr/bin/python3",
+				pyBase.toString(), "9999", "p_test", "-1", "INFO", uds, secretsDir);
+		assertTrue(cmdWithSecrets.contains(secretsDir.toString()));
 	}
 
 	@Test

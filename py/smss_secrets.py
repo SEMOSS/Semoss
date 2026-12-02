@@ -38,8 +38,13 @@ def _project_key(project_id):
 def _load():
     # In a jail, read only the jail's own file. The OpenShell file is in the shared insight cache,
     # which other users can write to, so a jail never falls back to it.
-    in_jail = os.path.isdir(os.path.dirname(_JAIL_SECRETS))
-    path = _JAIL_SECRETS if in_jail else _PLACEHOLDERS
+    # NONO shares the host mount namespace, so the user's read-only secrets file is passed via env.
+    env_path = os.environ.get("SEMOSS_SANDBOX_SECRETS_FILE")
+    if env_path:
+        path = env_path
+    else:
+        in_jail = os.path.isdir(os.path.dirname(_JAIL_SECRETS))
+        path = _JAIL_SECRETS if in_jail else _PLACEHOLDERS
     try:
         with open(path) as f:
             return json.load(f)

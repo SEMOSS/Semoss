@@ -58,11 +58,26 @@ final class NonoCommandBuilder {
 	 */
 	static List<String> forPythonWorker(Options opts, NonoWorkspace workspace, Path serverDirectory, String pythonExe,
 			String pyBase, String port, String prefix, String timeout, String loggerLevel, Path udsPath) {
+		return forPythonWorker(opts, workspace, serverDirectory, pythonExe, pyBase, port, prefix, timeout, loggerLevel,
+				udsPath, null);
+	}
+
+	/**
+	 * Builds the {@code nono run} command for a persistent Python socket worker, optionally granting
+	 * read-only access to the user's {@link JailSecrets} folder.
+	 */
+	static List<String> forPythonWorker(Options opts, NonoWorkspace workspace, Path serverDirectory, String pythonExe,
+			String pyBase, String port, String prefix, String timeout, String loggerLevel, Path udsPath,
+			Path secretsDir) {
 		List<String> cmd = basePrefix(opts, workspace);
 		cmd.add("--allow");
 		cmd.add(serverDirectory.toAbsolutePath().normalize().toString());
 		cmd.add("--read");
 		cmd.add(Paths.get(pyBase).toAbsolutePath().normalize().toString());
+		if (secretsDir != null) {
+			cmd.add("--read");
+			cmd.add(secretsDir.toAbsolutePath().normalize().toString());
+		}
 
 		// If the Python executable lives inside a venv (e.g. /usr/lib/python/semossvenv/bin/python),
 		// grant read-only access to the venv root so stdlib/site-packages are importable.
@@ -124,6 +139,11 @@ final class NonoCommandBuilder {
 	 */
 	static void configureEnvironment(Map<String, String> env, NonoWorkspace workspace, boolean scrubEnv,
 			String sandboxPath) {
+		configureEnvironment(env, workspace, scrubEnv, sandboxPath, null);
+	}
+
+	static void configureEnvironment(Map<String, String> env, NonoWorkspace workspace, boolean scrubEnv,
+			String sandboxPath, Path secretsDir) {
 		if (scrubEnv) {
 			SandboxEnv.scrub(env);
 		}
@@ -134,6 +154,10 @@ final class NonoCommandBuilder {
 		// Keep HOME outside any --allow dir so nono's protected state root ($HOME/.local/state/nono)
 		// never overlaps a writable grant.
 		env.put("HOME", workspace.homeDir().toString());
+		if (secretsDir != null) {
+			env.put("SEMOSS_SANDBOX_SECRETS_FILE",
+					secretsDir.toAbsolutePath().normalize().resolve(JailSecrets.FILE).toString());
+		}
 	}
 
 	private static List<String> basePrefix(Options opts, NonoWorkspace workspace) {

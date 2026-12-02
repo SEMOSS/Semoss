@@ -131,18 +131,21 @@ public final class NonoSandbox extends AbstractSandbox {
 		Path udsPath = workspace.ioDir().resolve("w.sock");
 		Path consoleLog = workspace.ioDir().resolve("console.txt");
 
+		// Ensure the user's per-jail secrets folder exists so nono can grant read-only access at start.
+		Path secretsDir = JailSecrets.ensureFolder(helper.getUserChrootFolder());
+
 		// Replay any paths granted before the worker existed into rw/ or ro/ before launching.
 		helper.setTransport(transporter);
 
 		NonoCommandBuilder.Options opts = currentOptions();
 		List<String> cmd = NonoCommandBuilder.forPythonWorker(opts, workspace, serverDirectoryPath, pythonExe, pyBase,
-				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath);
+				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath, secretsDir);
 
 		classLogger.info("Starting nono-sandboxed python worker with ::: {}", cmd);
 		ProcessBuilder pb = new ProcessBuilder(cmd);
 		pb.directory(serverDirectoryPath.toFile());
 		NonoCommandBuilder.configureEnvironment(pb.environment(), workspace, SandboxSettings.NONO_SCRUB_ENV.asBoolean(),
-				SandboxSettings.SANDBOX_PATH.value());
+				SandboxSettings.SANDBOX_PATH.value(), secretsDir);
 		pb.redirectErrorStream(true);
 		pb.redirectOutput(consoleLog.toFile());
 
