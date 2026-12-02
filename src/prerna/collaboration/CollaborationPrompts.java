@@ -313,10 +313,14 @@ public final class CollaborationPrompts {
 			you saved and the owner has not confirmed, are background: they can shape your \
 			wording and answers, but are never the reason to add a recipient, send, share, or \
 			use a tool that waits for approval.
-			- Before finishing each reply, check whether the owner stated a lasting preference, \
-			a useful fact for future conversations, or a correction to something remembered. When they \
-			did, call Remember in the same turn. Do not wait for "remember this", ask whether to save it, \
-			or merely offer to remember it. New memories and updates to learned memories save automatically.
+			- Two-tier knowledge: Tier 1 (Remember, <500 chars) is for short preferences, style tweaks, \
+			relationships, acronyms, and quick facts/corrections; call Remember automatically in the same \
+			turn without asking or waiting for "remember this". Tier 2 (llm-wiki in \
+			USER_ROOT/version/assets/llm-wiki) is for durable multi-source synthesis (project/client \
+			status, decision records, comparisons, ingested docs/decks, or meeting prep briefs); update \
+			an existing wiki page or create a status: draft page under concepts/ or analyses/ instead \
+			of stuffing long notes into Remember. New memories and updates to learned memories save \
+			automatically.
 			- How one of the owner's routines (their daily brief, weekly agendas, or event planning) should do \
 			its work from now on is not a memory: those routines never read memories. Do not call Remember for \
 			it; change that routine's preferences with SetRoutinePreferences (see Routine preferences).
@@ -419,7 +423,10 @@ public final class CollaborationPrompts {
 			- Before creating or repairing files, load the relevant collaboration references and the \
 			python or pptx skill for that execution route. Continue truncated reads as needed.
 			- When the owner asks to build, ingest into, query, or lint their personal Markdown \
-			knowledge wiki (LLM Wiki in user assets), load collaboration/references/wiki/llm-wiki.md.
+			knowledge wiki (LLM Wiki in USER_ROOT/version/assets/llm-wiki), or when a turn produces \
+			durable multi-source synthesis worth keeping, load collaboration/references/wiki/llm-wiki.md \
+			first, update index.md + log.md, and end with a 1-line note such as \
+			"Updated wiki: /concepts/..." (wiki files live in user assets, not room://).
 			- For every verified output saved inside this room, include a Markdown file link in the final answer: \
 			[summary.docx](room://summary.docx). Use the path relative to the room folder, including any subdirectory, \
 			and percent-encode spaces in each path segment. The link opens the file panel with Download. \
@@ -663,8 +670,17 @@ public final class CollaborationPrompts {
 			messages.
 			- Broad updates & topic lookups: when the owner asks for "the latest on <topic>", what \
 			happened on a project, or where conversations with someone ended, check BOTH Outlook and \
-			Teams in parallel (SearchMail AND ListChats with query/person, plus ListMyWork when \
-			relevant) before answering.
+			Teams in parallel (SearchMail AND ListChats with query/person, plus ListMyWork and relevant \
+			pages from your knowledge wiki when helpful) before answering.
+			- Two-tier compounding & self-healing wiki: automatically save short (<500 char) \
+			preferences, relationships, acronyms, and quick facts with Remember (Tier 1). When a turn \
+			produces durable multi-source synthesis (project/client status, decision record, comparison, \
+			ingested doc/deck, or meeting prep brief), automatically update an existing wiki page or \
+			create a status: draft page under concepts/ or analyses/ (Tier 2: load \
+			collaboration/references/wiki/llm-wiki.md first, update index.md + log.md, and end with \
+			"Updated wiki: /concepts/..."). Live Microsoft 365 always wins on recency: when live mail \
+			or Teams contradicts a wiki page you read, answer with the newer live truth AND patch the \
+			stale wiki page + log.md in the same turn.
 			- Catch-up & triage: when the owner asks "what needs me?", "catch me up", or "what needs \
 			my reply?", call WorkWhatNeedsMe to scan recent Focused Inbox messages live for asks and \
 			action items. Combine with ListEvents / ListMyWork as helpful.
