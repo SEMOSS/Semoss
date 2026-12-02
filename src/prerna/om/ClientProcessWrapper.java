@@ -2078,7 +2078,7 @@ public class ClientProcessWrapper {
 	 * @return the absolute path to the Python executable
 	 * @throws NullPointerException if no Python home is configured
 	 */
-	private static String getPythonExecutable() {
+	public static String getPythonExecutable() {
 		String py = System.getenv(Settings.PYTHONHOME);
 		if (py == null) {
 			py = Utility.getDIHelperProperty(Settings.PYTHONHOME);

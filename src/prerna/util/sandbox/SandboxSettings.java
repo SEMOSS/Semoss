@@ -70,6 +70,8 @@ public final class SandboxSettings {
 		FAKECHROOT,
 		/** Namespace jail ({@code py/sandbox_launcher.py}) with a control-socket injector. */
 		NAMESPACE,
+		/** In-container Landlock/Seatbelt process jail backed by the {@code nono} CLI. */
+		NONO,
 		/** External sandbox (OpenShell) created ahead of the worker; no in-process jail. */
 		OPENSHELL
 	}
@@ -80,6 +82,7 @@ public final class SandboxSettings {
 		COMMON,
 		FAKECHROOT,
 		NAMESPACE,
+		NONO,
 		OPENSHELL,
 		/** The agent CLI sandbox (Claude Code, Copilot), separate from the user-code jail. */
 		AGENT
@@ -131,7 +134,7 @@ public final class SandboxSettings {
 	public static final Key CHROOT_ENABLE = add(Constants.CHROOT_ENABLE, "false", Scope.COMMON,
 			"Master switch: jail user python, the agent bash tool and project-reactor file access");
 	public static final Key SANDBOX_MODE = add(Constants.SANDBOX_MODE, Mode.FAKECHROOT.name(), Scope.COMMON,
-			"FAKECHROOT, NAMESPACE (alias NSJAIL) or OPENSHELL; anything else, including OFF, means FAKECHROOT");
+			"FAKECHROOT, NAMESPACE (alias NSJAIL), NONO or OPENSHELL; anything else, including OFF, means FAKECHROOT");
 	public static final Key CHROOT_DIR = add(Constants.CHROOT_DIR, "", Scope.COMMON,
 			"Folder holding each user's chroot folder and the shared template; required when CHROOT_ENABLE is true");
 	public static final Key SANDBOX_PATH = add(Constants.SANDBOX_PATH, "", Scope.COMMON,
@@ -162,6 +165,19 @@ public final class SandboxSettings {
 	public static final Key NAMESPACE_EXEC_FALLBACK = add("NAMESPACE_EXEC_FALLBACK", "fakechroot", Scope.NAMESPACE,
 			"One-shot commands have no namespace jail: fakechroot runs them in the user's chroot, "
 					+ "refuse fails them");
+
+	// ------------------------------------------------------------------ nono
+
+	public static final Key NONO_CLI = add("NONO_CLI", "nono", Scope.NONO,
+			"Path to the nono CLI binary");
+	public static final Key NONO_ROOT_DIR = add("NONO_ROOT_DIR", "", Scope.NONO,
+			"Parent directory for per-user nono rw/ro workspaces; defaults to <userChroot>/.nono-sandbox");
+	public static final Key NONO_ALLOW_DOMAINS = add("NONO_ALLOW_DOMAINS", "", Scope.NONO,
+			"Comma-separated egress domains allowed through nono's proxy; empty uses --block-net unless SANDBOX_ALLOW_NETWORK=true");
+	public static final Key NONO_SCRUB_ENV = add("NONO_SCRUB_ENV", "true", Scope.NONO,
+			"true starts nono-jailed workers and commands with only the kept environment variables");
+	public static final Key NONO_READ_PATHS = add("NONO_READ_PATHS", "", Scope.NONO,
+			"Extra comma-separated host paths granted read-only inside nono sandboxes");
 
 	// ------------------------------------------------------------------ openshell
 
@@ -236,6 +252,9 @@ public final class SandboxSettings {
 		}
 		if (Constants.SANDBOX_MODE_OPENSHELL.equalsIgnoreCase(mode)) {
 			return Mode.OPENSHELL;
+		}
+		if (Constants.SANDBOX_MODE_NONO.equalsIgnoreCase(mode)) {
+			return Mode.NONO;
 		}
 		if ("NAMESPACE".equalsIgnoreCase(mode) || "NSJAIL".equalsIgnoreCase(mode)) {
 			return Mode.NAMESPACE;

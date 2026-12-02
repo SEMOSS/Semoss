@@ -1,0 +1,247 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
+package prerna.util.sandbox;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class NonoSandboxUnitTests {
+
+	@Test
+	void workspaceCreatesLayoutAndMapsPathsSafely(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("user-nono"), temp.resolve("io"));
+		assertTrue(Files.isDirectory(ws.rwRoot()));
+		assertTrue(Files.isDirectory(ws.roRoot()));
+		assertTrue(Files.isDirectory(ws.tmpDir()));
+		assertTrue(Files.isDirectory(ws.ioDir()));
+
+		Path host = temp.resolve("project/Foo");
+		Path rwDest = ws.depositPath(host.toString(), false);
+		Path roDest = ws.depositPath(host.toString(), true);
+		assertTrue(rwDest.startsWith(ws.rwRoot()));
+		assertTrue(roDest.startsWith(ws.roRoot()));
+		assertNull(ws.resolveDeposited(host.toString()));
+
+		assertThrows(IllegalArgumentException.class, () -> ws.depositPath("/", false));
+	}
+
+	@Test
+	void transporterDepositsViewOnlyAndUpgradesToEditorAndRevokes(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("nono"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+
+		Path proj = temp.resolve("project/App1");
+		Files.createDirectories(proj.resolve("version/assets"));
+		Files.createDirectories(proj.resolve("version/.git"));
+		Files.writeString(proj.resolve("version/assets/app.py"), "print('hi')\n");
+		Files.writeString(proj.resolve("version/.git/HEAD"), "ref: refs/heads/main\n");
+
+		// View-only deposit goes into ro/ and omits .git
+		assertTrue(transporter.transport(proj.toString(), true));
+		Path roCopy = ws.depositPath(proj.toString(), true);
+		assertTrue(Files.exists(roCopy.resolve("version/assets/app.py")));
+		assertFalse(Files.exists(roCopy.resolve("version/.git/HEAD")));
+		assertEquals(roCopy, ws.resolveDeposited(proj.toString()));
+
+		// Upgrade to editor moves deposit into rw/ and removes ro/ copy
+		assertTrue(transporter.transport(proj.toString(), false));
+		Path rwCopy = ws.depositPath(proj.toString(), false);
+		assertTrue(Files.exists(rwCopy.resolve("version/assets/app.py")));
+		assertTrue(Files.exists(rwCopy.resolve("version/.git/HEAD")));
+		assertFalse(Files.exists(roCopy));
+		assertEquals(rwCopy, ws.resolveDeposited(proj.toString()));
+
+		// Revoke removes the deposit
+		assertTrue(transporter.revoke(proj.toString()));
+		assertFalse(Files.exists(rwCopy));
+		assertNull(ws.resolveDeposited(proj.toString()));
+	}
+
+	@Test
+	void transporterSyncBackCopiesEditsAndSkipsSymlinks(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("nono"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+
+		Path proj = temp.resolve("project/App2");
+		Files.createDirectories(proj);
+		Files.writeString(proj.resolve("data.txt"), "v1");
+
+		Path outsideSecret = temp.resolve("outside.txt");
+		Files.writeString(outsideSecret, "do-not-overwrite");
+
+		assertTrue(transporter.transport(proj.toString(), false));
+		Path rwCopy = ws.depositPath(proj.toString(), false);
+
+		// Simulate worker modifying existing file, creating new file, and planting a symlink
+		Files.writeString(rwCopy.resolve("data.txt"), "v2-edited-by-worker");
+		Files.writeString(rwCopy.resolve("new_output.csv"), "a,b\n1,2\n");
+		Files.createSymbolicLink(rwCopy.resolve("evil_link.txt"), outsideSecret);
+
+		int synced = transporter.syncBack(proj.toString());
+		assertEquals(2, synced);
+		assertEquals("v2-edited-by-worker", Files.readString(proj.resolve("data.txt")));
+		assertEquals("a,b\n1,2\n", Files.readString(proj.resolve("new_output.csv")));
+		assertFalse(Files.exists(proj.resolve("evil_link.txt")));
+		assertEquals("do-not-overwrite", Files.readString(outsideSecret));
+	}
+
+	@Test
+	void commandBuilderEnforcesNetworkAndTmpdirPolicy(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("nono"), temp.resolve("io"));
+		Path serverDir = Files.createDirectories(ws.rwRoot().resolve("a1"));
+		Path pyBase = Files.createDirectories(temp.resolve("py"));
+		Path uds = ws.ioDir().resolve("w.sock");
+
+		// Default: fail-closed --block-net
+		NonoCommandBuilder.Options blocked = new NonoCommandBuilder.Options("nono", false, List.of(), List.of());
+		List<String> cmd = NonoCommandBuilder.forPythonWorker(blocked, ws, serverDir, "/usr/bin/python3",
+				pyBase.toString(), "9999", "p_test", "-1", "INFO", uds);
+		assertEquals("nono", cmd.get(0));
+		assertEquals("run", cmd.get(1));
+		assertTrue(cmd.contains("--block-net"));
+		assertFalse(cmd.contains("--allow-net"));
+		assertTrue(cmd.contains("--allow-unix-socket-dir-bind"));
+		assertTrue(cmd.contains(ws.ioDir().toString()));
+		assertTrue(cmd.contains("--uds-path"));
+		assertTrue(cmd.contains(uds.toString()));
+
+		// Domain allowlist overrides --block-net and --allow-net
+		NonoCommandBuilder.Options domains = new NonoCommandBuilder.Options("nono", false,
+				List.of("pypi.org", "api.openweathermap.org"), List.of());
+		List<String> domainCmd = NonoCommandBuilder.forShellExec(domains, ws, serverDir, "echo hi");
+		assertFalse(domainCmd.contains("--block-net"));
+		assertTrue(domainCmd.contains("--allow-domain"));
+		assertTrue(domainCmd.contains("pypi.org"));
+		assertTrue(domainCmd.contains("api.openweathermap.org"));
+
+		// Environment scrubbing pins TMPDIR and HOME inside rw/.tmp
+		Map<String, String> env = new HashMap<>();
+		env.put("PATH", "/usr/bin:/bin");
+		env.put("AWS_SECRET_ACCESS_KEY", "super-secret");
+		env.put("TMPDIR", "/tmp");
+		NonoCommandBuilder.configureEnvironment(env, ws, true, null);
+		assertNull(env.get("AWS_SECRET_ACCESS_KEY"));
+		assertEquals(ws.tmpDir().toString(), env.get("TMPDIR"));
+		assertEquals(ws.homeDir().toString(), env.get("HOME"));
+	}
+
+	@Test
+	void liveNonoEnforcesLandlockReadWriteReadOnlyAndBlockNet(@TempDir Path temp) throws Exception {
+		Assumptions.assumeTrue(isNonoAvailable(), "nono CLI or Landlock not available in this environment");
+
+		// Use a workspace under user home cache (not /tmp) to avoid host /tmp implicit grants
+		Path base = Files.createTempDirectory(
+				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-junit-");
+		try {
+			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
+			NonoTransporter transporter = new NonoTransporter(ws);
+
+			Path secretFile = base.resolve("host-secret.txt");
+			Files.writeString(secretFile, "HOST-SECRET-VALUE");
+
+			Path rwProj = Files.createDirectories(base.resolve("proj-rw"));
+			Files.writeString(rwProj.resolve("in.txt"), "hello-rw");
+			Path roProj = Files.createDirectories(base.resolve("proj-ro"));
+			Files.writeString(roProj.resolve("readme.txt"), "hello-ro");
+
+			assertTrue(transporter.transport(rwProj.toString(), false));
+			assertTrue(transporter.transport(roProj.toString(), true));
+			Path rwDeposited = ws.depositPath(rwProj.toString(), false);
+			Path roDeposited = ws.depositPath(roProj.toString(), true);
+
+			String script = String.join("\n",
+					"set -u",
+					// 1. Secret outside grants must fail
+					"if cat '" + secretFile + "' >/dev/null 2>&1; then echo FAIL_SECRET_READ; exit 10; fi",
+					"echo OK_SECRET_BLOCKED",
+					// 2. Read deposited RO file succeeds, write to RO dir fails
+					"RO_VAL=$(cat '" + roDeposited.resolve("readme.txt") + "')",
+					"test \"$RO_VAL\" = 'hello-ro' || { echo FAIL_RO_READ; exit 11; }",
+					"if echo bad > '" + roDeposited.resolve("mut.txt") + "' 2>/dev/null; then echo FAIL_RO_WRITE; exit 12; fi",
+					"echo OK_RO_ENFORCED",
+					// 3. Read + write in deposited RW dir succeeds
+					"RW_VAL=$(cat '" + rwDeposited.resolve("in.txt") + "')",
+					"test \"$RW_VAL\" = 'hello-rw' || { echo FAIL_RW_READ; exit 13; }",
+					"printf 'from-nono' > '" + rwDeposited.resolve("out.txt") + "'",
+					"echo OK_RW_WRITE");
+
+			NonoCommandBuilder.Options opts = new NonoCommandBuilder.Options("nono", false, List.of(), List.of());
+			List<String> cmd = NonoCommandBuilder.forShellExec(opts, ws, ws.rwRoot(), script);
+			ProcessBuilder pb = new ProcessBuilder(cmd);
+			pb.directory(ws.rwRoot().toFile());
+			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
+			pb.redirectErrorStream(true);
+
+			Process p = pb.start();
+			String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			assertTrue(p.waitFor(15, TimeUnit.SECONDS), "nono command timed out: " + out);
+			assertEquals(0, p.exitValue(), "nono probe failed:\n" + out);
+			assertTrue(out.contains("OK_SECRET_BLOCKED"), out);
+			assertTrue(out.contains("OK_RO_ENFORCED"), out);
+			assertTrue(out.contains("OK_RW_WRITE"), out);
+
+			// Sync back should bring out.txt to the host project directory
+			assertEquals(1, transporter.syncBack(rwProj.toString()));
+			assertEquals("from-nono", Files.readString(rwProj.resolve("out.txt")));
+			assertNotNull(ws.resolveDeposited(rwProj.toString()));
+		} finally {
+			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
+		}
+	}
+
+	private static boolean isNonoAvailable() {
+		try {
+			Process p = new ProcessBuilder("nono", "--version").redirectErrorStream(true).start();
+			if (!p.waitFor(5, TimeUnit.SECONDS) || p.exitValue() != 0) {
+				return false;
+			}
+			// Verify Landlock is actually usable in this test environment
+			Process probe = new ProcessBuilder("nono", "run", "--no-diagnostics", "--no-rollback", "--block-net", "--",
+					"/bin/true").redirectErrorStream(true).start();
+			return probe.waitFor(10, TimeUnit.SECONDS) && probe.exitValue() == 0;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+}

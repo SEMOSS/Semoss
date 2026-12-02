@@ -84,6 +84,17 @@ public interface SandboxTransporter {
 	boolean transport(String absPath, boolean viewOnly);
 
 	/**
+	 * Withdraws a previously transported path when the backend supports revocation (e.g., deleting a
+	 * local deposit in {@code NONO} mode). Backends that cannot revoke return {@code false}.
+	 *
+	 * @param absPath host path, already normalised
+	 * @return true if a grant was withdrawn
+	 */
+	default boolean revoke(String absPath) {
+		return false;
+	}
+
+	/**
 	 * Best-effort teardown.
 	 *
 	 * @return true if the collaborator released cleanly

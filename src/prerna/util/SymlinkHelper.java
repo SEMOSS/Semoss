@@ -197,6 +197,12 @@ public class SymlinkHelper {
 		}
 		String path = Utility.normalizePath(absPath);
 		boolean withdrawn = false;
+		if (sandboxMode == SandboxSettings.Mode.NONO) {
+			activeTransports.remove(path);
+			if (transporter != null && transporter.revoke(path)) {
+				withdrawn = true;
+			}
+		}
 		if (activeInjects.remove(path) != null) {
 			withdrawn = true;
 			if (injector != null) {
@@ -612,9 +618,10 @@ public class SymlinkHelper {
 			}
 			return;
 		}
-		if (sandboxMode == SandboxSettings.Mode.OPENSHELL) {
-			// The Python worker lives in the sandbox and gets the folder sent there. The Java worker
-			// has no OpenShell sandbox and runs in the local fakechroot, so the link is made here too.
+		if (sandboxMode == SandboxSettings.Mode.OPENSHELL || sandboxMode == SandboxSettings.Mode.NONO) {
+			// The Python worker lives in the sandbox and gets the folder sent/deposited there.
+			// The Java worker has no OpenShell/nono sandbox and runs in the local fakechroot,
+			// so the link is made here too.
 			transport(sourceDirName, false);
 			createChrootSymlink(sourceDirName);
 			return;
@@ -753,13 +760,16 @@ public class SymlinkHelper {
 	}
 
 	private synchronized void placeProject(User user, String projectId, String appRoot) {
-		if (sandboxMode == SandboxSettings.Mode.OPENSHELL) {
-			// The sandbox has its own filesystem; the host chroot (symlink or viewer copy) is
+		if (sandboxMode == SandboxSettings.Mode.OPENSHELL || sandboxMode == SandboxSettings.Mode.NONO) {
+			// The sandbox has its own workspace; the host chroot (symlink or viewer copy) is
 			// invisible to it. A user who can only view the project gets the same copy as in
 			// the other modes, without the folders it leaves out. Write-back is gated by the
 			// user's edit permission separately. The local placement below still runs, because
-			// the Java worker has no OpenShell sandbox and runs in the local fakechroot.
+			// the Java worker runs in the local fakechroot.
 			transport(appRoot, !SecurityProjectUtils.userCanEditProject(user, projectId));
+			if (sandboxMode == SandboxSettings.Mode.NONO) {
+				placeSandboxSecrets(projectId);
+			}
 		} else {
 			placeSandboxSecrets(projectId);
 		}
