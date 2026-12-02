@@ -442,8 +442,10 @@ public class SemossAgentHarness implements IAgentHarness {
 				}
 				// playground only (checked inside): the theme's pre-chat tool result goes in front
 				// of the first message; the UI keeps showing what the user typed
-				String preChatNote = (!focusedEdit && !agentConfig.hasPptxWorkflow()) ? PreChatContext
-						.noteForFirstMessage(room, ctx.getInsight(), PlaygroundThemeUtils.getPlaygroundPreChatTool()) : null;
+				String preChatNote = (room.usesPlaygroundSystemPromptWrapper() && !focusedEdit && !agentConfig.hasPptxWorkflow())
+						? PreChatContext.noteForFirstMessage(room, ctx.getInsight(),
+								PlaygroundThemeUtils.getPlaygroundPreChatTool())
+						: null;
 				// Compaction messages are implementation history, not messages produced by this
 				// run. Start run tagging after any automatic compaction messages.
 				runMessageStartIndex = room.getMessages().size();
