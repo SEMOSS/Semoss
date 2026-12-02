@@ -139,6 +139,9 @@ public final class BrainThreadClassifier {
 	// same as classify, as a background job polled with BrainGetJob(kind=classify);
 	// results stay out of the job row
 	public static Map<String, Object> start(User user, List<String> threadIds) {
+		if (!CollaborationUtils.brainEnabled()) {
+			throw new IllegalArgumentException("Thread classification is off in live mode.");
+		}
 		// fail here, not inside the job, when no model is set or the caller cannot use
 		// it
 		requireEngine(user);
@@ -180,6 +183,9 @@ public final class BrainThreadClassifier {
 
 	/** Topic-review provenance is retained on the filing job for exact resume/retry. */
 	static Map<String, Object> startTopics(User user, Map<String, Object> provenance) {
+		if (!CollaborationUtils.brainEnabled()) {
+			throw new IllegalArgumentException("Topics are off in live mode.");
+		}
 		requireEngine(user);
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> params = new LinkedHashMap<>(provenance);
@@ -296,6 +302,11 @@ public final class BrainThreadClassifier {
 
 	static Map<String, Object> classify(User user, Insight insight, List<String> threadIds, boolean dryRun,
 			Progress progress) {
+		if (!CollaborationUtils.brainEnabled()) {
+			Map<String, Object> skipped = summary("live", dryRun, List.of());
+			skipped.put("skipped", "live");
+			return skipped;
+		}
 		Context ctx = context(user, insight, dryRun);
 		String ownerId = ctx.ownerId();
 		String ownerType = ctx.ownerType();
