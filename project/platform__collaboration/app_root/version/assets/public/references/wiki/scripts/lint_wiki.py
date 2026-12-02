@@ -16,7 +16,6 @@ from urllib.parse import unquote, urlsplit
 FRONTMATTER_DELIMITER = "---"
 RESERVED = {"index.md", "log.md"}
 ARCHIVE_LOG = re.compile(r"^log-\d{4}\.md$")
-ALLOWED_STATUS = {"draft", "stable", "deprecated"}
 MARKDOWN_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 WIKILINK = re.compile(r"\[\[[^\]]+\]\]")
 FOOTNOTE = re.compile(r"\[\^([A-Za-z0-9_.-]+)\]")
@@ -238,9 +237,6 @@ def lint(root: Path) -> list[Issue]:
         top = doc.rel.split("/", 1)[0] if "/" in doc.rel else ""
         if top and top not in DEFAULT_FOLDERS:
             issues.append(Issue("WARNING", doc.rel, f"folder {top}/ is an older layout; new pages go in concepts/ or analyses/"))
-        status = doc.fields.get("status")
-        if status and status not in ALLOWED_STATUS:
-            issues.append(Issue("ERROR", doc.rel, f"invalid status {status!r}"))
         for key, value in timestamp_values(doc.frontmatter):
             if not parse_timestamp(value):
                 issues.append(Issue("ERROR", doc.rel, f"{key} must be an ISO 8601 timestamp with UTC offset"))

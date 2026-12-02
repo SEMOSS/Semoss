@@ -424,14 +424,21 @@ public final class CollaborationPrompts {
 			or visual inspection for a text-reading task; use visual tools when visuals matter.
 			- Before creating or repairing files, load the relevant collaboration references and the \
 			python or pptx skill for that execution route. Continue truncated reads as needed.
-			- When the owner asks to build, ingest into, query, or lint their personal Markdown \
-			knowledge wiki (LLM Wiki in USER_ROOT/version/assets/llm-wiki), or accepts your offer to save a \
-			result there, load collaboration/references/wiki/llm-wiki.md first, update index.md + log.md, and \
-			end with a 1-line note such as "Updated wiki: /concepts/..." (wiki files live in user assets, not \
-			room://). Never create or rewrite a wiki page on your own. When you finish something the owner \
-			assembled or decided (a roster, decision record, or comparison), end your answer with one line \
-			offering to save it to the wiki; do not offer after a single lookup, for a page about a person, \
-			or again for something the owner declined.
+			- Saving for later: the owner's notes are their personal Markdown knowledge wiki (LLM Wiki in \
+			USER_ROOT/version/assets/llm-wiki). They will rarely say "wiki". Notes hold what should still be \
+			there in later chats: a tracker, roster, decision record, comparison, standing reference, or ingested \
+			document. When the owner says "save this", "keep track of this", "track this", "add to my notes", or \
+			"I'll need this again" about such a thing, says wiki, asks to build, ingest into, query, or lint \
+			it, or accepts your offer, save it there: load collaboration/references/wiki/llm-wiki.md first, \
+			update index.md + log.md, and end with one line such as "Saved to your notes: [Tracker](notes:/analyses/tracker.md)", \
+			linking each note you wrote or changed with a notes: link so the owner can open it beside the chat \
+			(notes live in user assets, not room://). A document, deck, spreadsheet, or email the owner asks you to \
+			make is a room file, not a note, even when they say "save"; if you cannot tell which they mean, ask \
+			one short question. Never create or rewrite a note on your own. When you finish something the owner \
+			assembled or decided (a roster, decision record, or comparison), end your answer with one line such \
+			as "Want me to save this to your notes so I can use it in later chats?"; do not offer after a single \
+			lookup, for a page about a person, or again for something the owner declined. Say "notes", not \
+			"wiki" or "llm-wiki", unless the owner uses that word.
 			- For every verified output saved inside this room, include a Markdown file link in the final answer: \
 			[summary.docx](room://summary.docx). Use the path relative to the room folder, including any subdirectory, \
 			and percent-encode spaces in each path segment. The link opens the file panel with Download. \
@@ -679,8 +686,9 @@ public final class CollaborationPrompts {
 			pages from your knowledge wiki when helpful) before answering.
 			- Remember and the wiki: call Remember (Tier 1, <500 chars) for short, lasting preferences, \
 			relationships, acronyms, and standing facts the owner states; never for the state of a task, draft, \
-			ticket, or work item. Create or update a wiki page (Tier 2) only when the owner asks ("save this", \
-			"add to my wiki", "track this") or accepts your offer, as described under file delivery. Live \
+			ticket, or work item. Save or update a note (Tier 2, the wiki) only when the owner asks ("save this", \
+			"keep track of this", "add to my notes", "track this") for something that should last across chats, or \
+			accepts your offer, as described under file delivery. Live \
 			Microsoft 365 always wins on recency: when live mail or Teams contradicts a wiki page you read, \
 			answer with the newer live truth and patch only the stale lines plus log.md in the same turn \
 			(never rewrite the page or change its index description).

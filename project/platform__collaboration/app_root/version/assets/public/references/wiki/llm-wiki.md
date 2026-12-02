@@ -90,7 +90,7 @@ both `collaboration` and standalone `llm-wiki` tools:
      ones there. Who someone is and how they write live in Brain and Memory, not here; a person
      page holds only judgment about working with them.
    - Use lowercase kebab-case filenames, required YAML frontmatter (`type`, `title`,
-     `description`, `tags`, `sources`, `generated`, `status: draft|stable|deprecated`),
+     `description`, `tags`, `sources`, `generated`),
      root-relative standard Markdown links (`/concepts/retrieval.md`), and matching `[^id]`
      footnotes. Do not use Obsidian `[[wikilinks]]`.
    - Aim for meaningful outbound cross-links (2+ per compiled page where relevant) so related
@@ -128,11 +128,14 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
      then load `documents/read-and-extract.md` and extract clean Markdown text with
      `from smssutil import get_document_markdown` (pass `os.path.join(_root, filename)`).
 2. Capture durable non-mail files under `references/sources/` using `wiki.capture_source(...)`
-   or `wiki.capture_binary(os.path.join(_root, name), ...)`.
+   or `wiki.capture_binary(os.path.join(_root, name), ...)`. Capture what the owner wants kept at
+   any size: binaries are stored as files, not in git, so do not skip one to keep the wiki small.
+   Pass `resource` only for a real original location (a message URI or OneDrive link); otherwise
+   leave it out. Never invent a URL.
 3. Cross-reference against existing pages (`wiki.search(...)` + `wiki.read(...)`):
    - Update existing pages (in any folder the wiki already has) before creating new pages. Keep existing human-confirmed sections intact.
-   - Surface contradictions explicitly (preserve both dated positions and sources, set
-     `status: draft`, and report the conflict to the owner) rather than silently overwriting.
+   - Surface contradictions explicitly (preserve both dated positions and sources,
+     and report the conflict to the owner) rather than silently overwriting.
 4. Add `sources[]` + matching `[^id]` footnotes, update `index.md` (and any sub-index), call `wiki.prepend_log(...)` listing every changed path, and run
    `wiki.lint()`.
 5. Report all created/modified bundle paths and any unresolved contradictions.
@@ -147,11 +150,11 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
 4. When you finish something the owner assembled or decided (a roster, decision record, or
    comparison), end with one line offering to save it; write it only when the owner asks or
    accepts. To save: update an owning page or create a focused page under
-   `analyses/` (or `concepts/` for a durable topic) with `status: draft`, update `index.md` +
+   `analyses/` (or `concepts/` for a durable topic), update `index.md` +
    `log.md`, and run `wiki.lint()`. Never offer after a greeting, one-off chatter, a single
    lookup, or for a page about a person. When live M365 contradicts a page you read, patch only
    the stale lines and log it; never rewrite the page. Tell the owner which
-   wiki files changed.
+   notes changed, each as a link they can open: `[Title](notes:/analyses/page.md)`.
 
 ### 4. Maintain and lint
 
@@ -162,10 +165,12 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
    - Check contradictions and stale claims against newer sources or live M365 threads.
    - Review `orphans` (compiled pages with zero inbound cross-links) and weave in useful links
      or flag empty stubs.
-   - Archive superseded pages with `status: deprecated` and a link to the replacement while
-     preserving paths so old links keep resolving.
+   - Retire a superseded page by pointing its top line to the replacement, while
+     preserving its path so old links keep resolving.
    - Call `wiki.rotate_log()` when `log.md` grows past ~500 entries.
-4. Record a `Lint` entry with `wiki.prepend_log(...)` summarizing counts and fixes.
+4. A page linked only from `index.md` is reported as an orphan; with a small wiki that is
+   expected, so do not mention it to the owner unless a page is missing from the index.
+5. Record a `Lint` entry with `wiki.prepend_log(...)` summarizing counts and fixes.
 
 ## Memory (`Remember`) vs Wiki (`llm-wiki`) boundary
 

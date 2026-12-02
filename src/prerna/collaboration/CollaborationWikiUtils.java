@@ -112,8 +112,15 @@ public final class CollaborationWikiUtils {
 		String pattern = repo.relativize(root).toString().replace('\\', '/');
 		synchronized (wikiLock(user)) {
 			try (Git git = Git.open(repo.toFile())) {
-				// the second add stages deletions of pages the repository already tracks
-				git.add().addFilepattern(pattern).call();
+				// text pages only: a captured PDF or Office file would stay in the repository's history for good
+				try (Stream<Path> walk = Files.walk(root)) {
+					for (Path file : walk.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+							.filter(p -> !isHiddenRel(root, p)).filter(CollaborationWikiUtils::isTextFile).toList()) {
+						git.add().addFilepattern(pattern + "/" + root.relativize(file).toString().replace('\\', '/'))
+								.call();
+					}
+				}
+				// stages deletions and edits of what the repository already tracks
 				git.add().setUpdate(true).addFilepattern(pattern).call();
 				Status status = git.status().addPath(pattern).call();
 				if (status.getAdded().isEmpty() && status.getChanged().isEmpty() && status.getRemoved().isEmpty()) {
@@ -128,6 +135,13 @@ public final class CollaborationWikiUtils {
 				classLogger.error("A change to the wiki could not be recorded in git", e);
 			}
 		}
+	}
+
+	/** Pages and notes the wiki keeps in git; a binary capture is not. */
+	private static boolean isTextFile(Path file) {
+		String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+		return name.endsWith(".md") || name.endsWith(".txt") || name.endsWith(".json") || name.endsWith(".yaml")
+				|| name.endsWith(".yml") || name.endsWith(".csv");
 	}
 
 	/** Whether {@code index.md} exists in the owner's user-asset wiki bundle. */
@@ -162,8 +176,8 @@ public final class CollaborationWikiUtils {
 				if (indexOnly) {
 					return "";
 				}
-				return "## Your knowledge wiki (USER_ROOT/version/assets/llm-wiki)\n"
-						+ "Not initialized yet. When the owner asks to start a wiki or to save something to it, load "
+				return "## Your notes (personal knowledge wiki, USER_ROOT/version/assets/llm-wiki)\n"
+						+ "Not initialized yet. When the owner asks to save something for later chats or to start a wiki, load "
 						+ "collaboration/references/wiki/llm-wiki.md and initialize it with wiki.init(...).";
 			}
 			String raw = Files.readString(index, StandardCharsets.UTF_8);
@@ -171,7 +185,7 @@ public final class CollaborationWikiUtils {
 			if (indexOnly) {
 				return "## Owner's knowledge wiki index\n" + capped;
 			}
-			return "## Your knowledge wiki (USER_ROOT/version/assets/llm-wiki)\n"
+			return "## Your notes (personal knowledge wiki, USER_ROOT/version/assets/llm-wiki)\n"
 					+ "Read relevant pages alongside live Microsoft 365 tools when they help. When the owner asks to save or "
 					+ "update something here, load collaboration/references/wiki/llm-wiki.md first.\n\n" + capped;
 		} catch (IOException | RuntimeException e) {
@@ -277,13 +291,20 @@ public final class CollaborationWikiUtils {
 			Path root = requireWikiDir(user);
 			Path target = resolveSafe(root, relPath);
 			String rel = normalizeRel(root, target);
-			if (isReadonly(rel)) {
-				throw new IllegalArgumentException("Source captures under references/sources/ cannot be deleted: " + rel);
-			}
 			if (isSystemFile(rel)) {
 				throw new IllegalArgumentException("System wiki file cannot be deleted: " + rel);
 			}
 			try {
+				// a source the owner deletes takes the file it describes with it; only the owner's own delete gets here
+				if (isReadonly(rel) && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+					String resource = parseFrontmatter(Files.readString(target, StandardCharsets.UTF_8)).get("resource");
+					if (resource != null && resource.startsWith("/") && !resource.toLowerCase(Locale.ROOT).endsWith(".md")) {
+						Path binary = resolveSafe(root, resource);
+						if (isReadonly(normalizeRel(root, binary))) {
+							Files.deleteIfExists(binary);
+						}
+					}
+				}
 				boolean deleted = Files.deleteIfExists(target);
 				if (deleted && logEntry != null && !logEntry.isBlank()) {
 					prependLogLocked(root, logEntry);
@@ -300,6 +321,30 @@ public final class CollaborationWikiUtils {
 		synchronized (wikiLock(user)) {
 			Path root = requireWikiDir(user);
 			ensureInitializedLocked(root, title, domain);
+		}
+	}
+
+	/**
+	 * Starts the owner's notes at the end of setup: the folders, a schema, and an index titled with their first name,
+	 * scoped to their role when they gave one. Does nothing when the notes exist; a problem is logged and no more.
+	 */
+	public static void startNotes(User user) {
+		try {
+			if (user == null || exists(user)) {
+				return;
+			}
+			Map<String, Object> profile = BrainProfileUtils.getProfile(user);
+			String name = profile == null || profile.get("name") == null ? "" : String.valueOf(profile.get("name")).trim();
+			String first = name.isEmpty() ? "" : name.split("\\s+")[0];
+			Object role = profile == null || !(profile.get("role") instanceof Map<?, ?> r) ? null : r.get("value");
+			String title = first.isEmpty() ? "My notes" : first + "'s notes";
+			String domain = role == null || String.valueOf(role).isBlank()
+					? "What the owner has asked Collaboration to keep for later chats."
+					: "What the owner has asked Collaboration to keep for later chats, as a " + role + ".";
+			ensureInitialized(user, title, domain);
+			snapshot(user, "notes: start");
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not start the owner's notes", e);
 		}
 	}
 
@@ -388,7 +433,7 @@ public final class CollaborationWikiUtils {
 
 			String schema = String.join("\n", "---", "type: Wiki Schema", "title: Wiki Schema",
 					"description: Scope, page types, naming, and maintenance conventions for " + safeTitle + ".",
-					"tags: [governance]", "generated: { by: " + GENERATOR + ", at: " + now + " }", "status: draft",
+					"tags: [governance]", "generated: { by: " + GENERATOR + ", at: " + now + " }",
 					"---", "", "# Wiki Schema", "", "## Domain", "", safeDomain, "", "## Page types", "",
 					"- `concepts/` - durable topics, people, projects, and systems.",
 					"- `analyses/` - synthesized answers, comparisons, and decisions worth keeping.",
