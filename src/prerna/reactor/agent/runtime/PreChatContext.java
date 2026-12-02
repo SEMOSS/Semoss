@@ -40,6 +40,7 @@ import org.json.JSONObject;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
+import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.Room;
 import prerna.om.Insight;
 import prerna.reactor.agent.mcp.MCPUtility;
@@ -47,24 +48,10 @@ import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
- * Runs one toolbox tool when a room is set up, before its first message, and
- * returns the result as a note that goes in front of that message's text. The
- * model reads it; the UI shows only what the user typed ({@code uiText}).
- * <p>
- * Two surfaces use it:
- * <ul>
- * <li>the {@code semoss} agent harness, when the deployment replaces the default
- * agent tools ({@code AGENT_DEFAULT_TOOLS_MCP_ID}) and names a pre-chat tool
- * ({@code AGENT_DEFAULT_TOOLS_PRE_CHAT_TOOL});</li>
- * <li>Playground chat, from {@code playground.preChatTool} in the active theme
- * map.</li>
- * </ul>
- * The tool runs through {@link MCPUtility#executeTool}, so the caller's access to
- * the toolbox is checked and the toolbox's own {@code SMSS_FUNCTION_NAME} mapping
- * applies. A tool that is missing, {@code disabled} or {@code ask} is skipped:
- * nothing is shown to approve before the first message. Every failure is logged
- * and skipped, so the chat carries on as it would without the feature, and the
- * model can still call the tool itself.
+ * Playground only: runs one toolbox tool before a room's first message and
+ * returns its result as a note that goes in front of that message's text. The
+ * model reads it; the UI shows only what the user typed (uiText). Configured by
+ * playground.preChatTool in the active theme. Failures are logged and skipped.
  */
 public final class PreChatContext {
 
@@ -95,14 +82,6 @@ public final class PreChatContext {
 		}
 
 		/**
-		 * Builds a spec for one toolbox, or returns {@code null} when the toolbox or
-		 * tool is blank.
-		 */
-		public static Spec of(String toolboxId, String tool, Map<String, Object> args, Integer maxChars) {
-			return anyOf(toolboxId == null ? List.of() : java.util.Arrays.asList(toolboxId), tool, args, maxChars);
-		}
-
-		/**
 		 * Builds a spec that looks for the tool in each toolbox in turn, or returns
 		 * {@code null} when no toolbox id is given or the tool is blank. Blank and
 		 * repeated ids are dropped.
@@ -126,17 +105,14 @@ public final class PreChatContext {
 	}
 
 	/**
-	 * Runs the tool and returns its result as a system-prompt note when the room
-	 * has no messages yet. Used by playground chat, where the result is injected
-	 * into the first message's system prompt rather than stored as a hidden pair.
-	 *
-	 * @param room    room about to receive its first message
-	 * @param insight caller insight; must be unbound or bound to {@code room}
-	 * @param spec    tool to run; {@code null} returns {@code null}
-	 * @return formatted note to append to the system prompt, or {@code null} to skip
+	 * Runs the tool when the room is a top-level playground room with no messages
+	 * yet, and returns the note to put in front of the first user message, or null
+	 * to skip. Sub-agent rooms inherit the playground project id, so they are
+	 * skipped by their parent room id.
 	 */
-	public static String runForSystemPrompt(Room room, Insight insight, Spec spec) {
-		if (spec == null || room == null || insight == null || !room.getMessages().isEmpty()) {
+	public static String noteForFirstMessage(Room room, Insight insight, Spec spec) {
+		if (spec == null || room == null || insight == null || !room.usesPlaygroundSystemPromptWrapper()
+				|| room.getParentRoomId() != null || !room.getMessages().isEmpty()) {
 			return null;
 		}
 		try {
@@ -147,21 +123,7 @@ public final class PreChatContext {
 		}
 	}
 
-	/**
-	 * Shared tool-execution core: binds the insight to the room if needed, finds
-	 * the tool in the configured toolboxes, runs it, and returns the formatted note
-	 * string, or {@code null} when the tool should be skipped.
-	 */
 	private static String runTool(Room room, Insight insight, Spec spec) {
-		String boundRoomId = trimToNull(insight.getRoomId());
-		if (boundRoomId == null) {
-			insight.setRoomForInsight(room);
-		} else if (!boundRoomId.equals(room.getId())) {
-			logger.warn("PreChatContext: skipped {} for room={}: insight is bound to room={}", spec.tool(),
-					room.getId(), boundRoomId);
-			return null;
-		}
-
 		String toolboxId = null;
 		JSONObject tool = null;
 		for (String candidate : spec.toolboxIds()) {
@@ -188,10 +150,21 @@ public final class PreChatContext {
 		String functionName = meta != null ? meta.optString(MCPUtility.SMSS_FUNCTION_NAME, spec.tool())
 				: spec.tool();
 
+		// bind only once we know the tool will run
+		String boundRoomId = trimToNull(insight.getRoomId());
+		if (boundRoomId == null) {
+			insight.setRoomForInsight(room);
+		} else if (!boundRoomId.equals(room.getId())) {
+			logger.warn("PreChatContext: skipped {} for room={}: insight is bound to room={}", spec.tool(),
+					room.getId(), boundRoomId);
+			return null;
+		}
+
 		long start = System.currentTimeMillis();
-		Object raw = MCPUtility.executeTool(toolboxId, functionName, new LinkedHashMap<>(spec.args()), insight);
-		String output = stringify(raw);
-		if (output == null || output.isBlank() || output.startsWith("Error:")) {
+		ToolExecutionResult result = MCPUtility.executeToolResult(toolboxId, functionName,
+				new LinkedHashMap<>(spec.args()), insight);
+		String output = result.isSuccess() ? stringify(result.getOutput()) : null;
+		if (output == null || output.isBlank()) {
 			logger.warn("PreChatContext: skipped room={}: tool {} returned no usable result", room.getId(),
 					spec.tool());
 			return null;
@@ -209,7 +182,7 @@ public final class PreChatContext {
 		String body = truncated ? output.substring(0, maxChars) : output;
 		StringBuilder sb = new StringBuilder();
 		sb.append("<pre_chat_context tool=\"").append(xmlEscape(toolName)).append("\">\n");
-		sb.append(body);
+		sb.append(body.replace("</pre_chat_context", "&lt;/pre_chat_context"));
 		if (truncated) {
 			sb.append("\n[truncated: ").append(output.length() - maxChars).append(" more characters]");
 		}
@@ -238,35 +211,6 @@ public final class PreChatContext {
 			return s;
 		}
 		return GSON.toJson(raw);
-	}
-
-	/**
-	 * Parses a JSON object of tool arguments; blank or invalid input yields an
-	 * empty map.
-	 */
-	static Map<String, Object> parseArgs(String json) {
-		json = trimToNull(json);
-		if (json == null) {
-			return Collections.emptyMap();
-		}
-		try {
-			return new JSONObject(json).toMap();
-		} catch (Exception e) {
-			logger.warn("PreChatContext: ignoring invalid tool arguments: {}", e.getMessage());
-			return Collections.emptyMap();
-		}
-	}
-
-	static Integer parseInt(String value) {
-		value = trimToNull(value);
-		if (value == null) {
-			return null;
-		}
-		try {
-			return Integer.valueOf(value);
-		} catch (NumberFormatException e) {
-			return null;
-		}
 	}
 
 	private static String trimToNull(String s) {

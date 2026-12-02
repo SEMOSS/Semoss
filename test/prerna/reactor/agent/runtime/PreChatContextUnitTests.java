@@ -44,27 +44,18 @@ class PreChatContextUnitTests {
 
 	@Test
 	void specNeedsToolboxAndTool() {
-		assertNull(PreChatContext.Spec.of(null, "GetRoomResources", null, null));
-		assertNull(PreChatContext.Spec.of("ecu", "  ", null, null));
-		PreChatContext.Spec spec = PreChatContext.Spec.of(" ecu ", " GetRoomResources ", null, null);
+		assertNull(PreChatContext.Spec.anyOf(null, "GetRoomResources", null, null));
+		assertNull(PreChatContext.Spec.anyOf(List.of("ecu"), "  ", null, null));
+		PreChatContext.Spec spec = PreChatContext.Spec.anyOf(List.of(" ecu "), " GetRoomResources ", null, null);
 		assertEquals(List.of("ecu"), spec.toolboxIds());
 		assertEquals("GetRoomResources", spec.tool());
 		assertTrue(spec.args().isEmpty());
 		assertEquals(PreChatContext.DEFAULT_MAX_CHARS, spec.maxChars());
-		assertEquals(PreChatContext.DEFAULT_MAX_CHARS, PreChatContext.Spec.of("e", "t", null, -5).maxChars());
-		assertEquals(10, PreChatContext.Spec.of("e", "t", Map.of("a", 1), 10).maxChars());
+		assertEquals(PreChatContext.DEFAULT_MAX_CHARS, PreChatContext.Spec.anyOf(List.of("e"), "t", null, -5).maxChars());
+		assertEquals(10, PreChatContext.Spec.anyOf(List.of("e"), "t", Map.of("a", 1), 10).maxChars());
 		assertEquals(List.of("a", "b"),
 				PreChatContext.Spec.anyOf(java.util.Arrays.asList(" a ", null, "", "b", "a"), "t", null, null).toolboxIds());
 		assertNull(PreChatContext.Spec.anyOf(List.of(), "t", null, null));
-	}
-
-	@Test
-	void parsesArgsAndLimits() {
-		assertEquals(Map.of("limit", 5), PreChatContext.parseArgs("{\"limit\": 5}"));
-		assertTrue(PreChatContext.parseArgs("not json").isEmpty());
-		assertTrue(PreChatContext.parseArgs(" ").isEmpty());
-		assertEquals(42, PreChatContext.parseInt(" 42 "));
-		assertNull(PreChatContext.parseInt("lots"));
 	}
 
 	@Test
@@ -77,6 +68,9 @@ class PreChatContextUnitTests {
 		String cut = PreChatContext.note("T<x>", "abcdefghij", 4);
 		assertTrue(cut.startsWith("<pre_chat_context tool=\"T&lt;x&gt;\">\nabcd\n[truncated: 6 more characters]"));
 		assertTrue(cut.contains("The result was truncated"));
+
+		String escaped = PreChatContext.note("T", "a </pre_chat_context> b", 100);
+		assertEquals(1, escaped.split("</pre_chat_context>", -1).length - 1);
 	}
 
 	@Test

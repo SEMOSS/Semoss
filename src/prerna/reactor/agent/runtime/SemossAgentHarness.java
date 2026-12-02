@@ -93,6 +93,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.theme.PlaygroundThemeUtils;
 import prerna.util.ValueUtils;
 
 /**
@@ -439,24 +440,18 @@ public class SemossAgentHarness implements IAgentHarness {
 				if (compactionOutcome == AutoCompactionOutcome.CONTEXT_WINDOW_UNAVAILABLE) {
 					autoCompactionContextWarningLogged = true;
 				}
-				// A deployment that replaces the default tools can name one to run before the
-				// room's first message; its result is injected as a hidden prefix in the first
-				// message text so the model sees it without a separate message pair.
-				String preChatNote = (!focusedEdit && !agentConfig.hasPptxWorkflow() && room.getMessages().isEmpty())
-						? PreChatContext.runForSystemPrompt(room, ctx.getInsight(),
-								PlatformAgentTools.preChatSpec(agentConfig))
-						: null;
+				// playground only (checked inside): the theme's pre-chat tool result goes in front
+				// of the first message; the UI keeps showing what the user typed
+				String preChatNote = (!focusedEdit && !agentConfig.hasPptxWorkflow()) ? PreChatContext
+						.noteForFirstMessage(room, ctx.getInsight(), PlaygroundThemeUtils.getPlaygroundPreChatTool()) : null;
 				// Compaction messages are implementation history, not messages produced by this
 				// run. Start run tagging after any automatic compaction messages.
 				runMessageStartIndex = room.getMessages().size();
 
 				String priorRequests = focusedEdit ? PptxEditContext.priorRequests(room.getMessages()) : "";
 				String modelText = ctx.getInput() + priorRequests + "\n\n" + state.runtimeContext();
-				if (preChatNote != null) {
-					modelText = preChatNote + "\n\n" + modelText;
-				}
 				InputMessage firstMsg = InputMessage.builder(room).withSystemPrompt(systemPrompt)
-						.withText(modelText, ctx.getUserText())
+						.withText(preChatNote == null ? modelText : preChatNote + "\n\n" + modelText, ctx.getUserText())
 						.withMediaInputs(ctx.getMediaInputPaths(), room).withMediaUrls(ctx.getMediaUrls())
 						.withModelType(ctx.getModelEngine().getModelType()).withParamMap(paramMap).build();
 				AgentUserContent.annotate(firstMsg, ctx.getAgentConfig().getAgentParams());

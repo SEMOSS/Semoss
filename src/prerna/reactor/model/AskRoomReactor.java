@@ -103,14 +103,12 @@ public class AskRoomReactor extends AbstractReactor {
 		if (projectIdOverride != null) {
 			room.setProjectId(projectIdOverride);
 		}
-		// Run the pre-chat tool and prepend its result to the first user message as
-		// a hidden prefix: the model sees it, the UI shows only the user's question.
-		// Nothing is added to room history.
-		String preChatNote = responseParts == null
-				? PreChatContext.runForSystemPrompt(room, this.insight, getPreChatTool())
-				: null;
 		String givenSystemPrompt = room.getSystemPromptForModel();
 		List<String> copiedMedia = RoomUtils.copyFilesToRoomFolder(inputMedia, room, insight);
+		// pre-chat note goes in front of the first user message; the UI keeps showing the question
+		String preChatNote = responseParts == null
+				? PreChatContext.noteForFirstMessage(room, this.insight, getPreChatTool())
+				: null;
 
 		InputMessage.Builder msgBuilder = InputMessage.builder(room).withSystemPrompt(givenSystemPrompt)
 				.withMediaInputs(copiedMedia, room).withMediaUrls(inputMediaURLs)
@@ -164,10 +162,7 @@ public class AskRoomReactor extends AbstractReactor {
 		return null;
 	}
 
-	/**
-	 * Returns the tool to run once, before a new room's first message, or
-	 * {@code null} for none. Its result is stored as a hidden note for the model.
-	 */
+	/** Tool to run before a new room's first message, or null for none. Playground only. */
 	protected PreChatContext.Spec getPreChatTool() {
 		return null;
 	}
