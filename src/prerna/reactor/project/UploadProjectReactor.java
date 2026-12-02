@@ -44,7 +44,6 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
@@ -196,6 +195,15 @@ public class UploadProjectReactor extends AbstractReactor {
 				exception.setContinueThreadOfExecution(false);
 				throw exception;
 			}
+			try {
+				AbstractSecurityUtils.requireNoEngineWithId(projectId);
+			} catch (IllegalArgumentException e) {
+				cleanUpFolders(randomTempUnzipF);
+				SemossPixelException exception = new SemossPixelException(
+						NounMetadata.getErrorNounMessage(e.getMessage()));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
 
 			logger.info("{}) Done", step);
 			step++;
@@ -250,8 +258,7 @@ public class UploadProjectReactor extends AbstractReactor {
 		}
 
 		try {
-			InternalUtility.setProjectSmssPath(projectId,
-					finalProjectSmssF.getAbsolutePath());
+			InternalUtility.setProjectSmssPath(projectId, finalProjectSmssF.getAbsolutePath());
 
 			// ensure PROJECT_DISPLAY_NAME is present in the smss file
 			// if not present, seed it from PROJECT_ALIAS so the file stays consistent
@@ -278,7 +285,7 @@ public class UploadProjectReactor extends AbstractReactor {
 					Map<String, Object> metadata = (Map<String, Object>) GsonUtility.readJsonFileToObject(metadataFile,
 							new TypeToken<Map<String, Object>>() {
 							}.getType());
-					SecurityProjectUtils.updateProjectMetadata(projectId, metadata);
+					SecurityProjectUtils.updateProjectMetadata(user, projectId, metadata);
 					// delete this file since values can update and file is dynamically generated on
 					// export
 					metadataFile.delete();
@@ -331,15 +338,14 @@ public class UploadProjectReactor extends AbstractReactor {
 					UploadUtilities.removeProjectFromDIHelper(projectId);
 				}
 				// delete from security
-				SecurityProjectUtils.deleteProject(projectId);
+				if (SecurityProjectUtils.containsProjectId(projectId)) {
+					SecurityProjectUtils.deleteProject(user, projectId);
+				}
 			}
 		}
 
 		// add user as engine owner
-		List<AuthProvider> logins = user.getLogins();
-		for (AuthProvider ap : logins) {
-			SecurityProjectUtils.addProjectOwner(user, projectId, user.getAccessToken(ap).getId());
-		}
+		SecurityProjectUtils.addProjectOwner(user, projectId);
 
 		ClusterUtil.pushProject(projectId);
 		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_UPLOAD, projectId, projectName,

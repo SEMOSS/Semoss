@@ -30,6 +30,7 @@ package prerna.reactor.agent.runtime;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -40,10 +41,15 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.file.Path;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import prerna.engine.impl.pipeline.AgentRunOperation;
+import prerna.util.AppChangeScope;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.IToolHook;
 
@@ -102,6 +108,39 @@ class HarnessToolExecutorHookTest {
 		fireAfterTool = HarnessToolExecutor.class.getDeclaredMethod("fireAfterTool", List.class, AgentRunContext.class,
 				parsedCls, outcomeCls, long.class, int.class);
 		fireAfterTool.setAccessible(true);
+	}
+
+	@Test
+	void parallelToolRestoresBothAgentPermissionsAndCandidateScope() throws Exception {
+		Class<?> threadContext = Class.forName("prerna.reactor.agent.runtime.HarnessToolExecutor$AgentThreadContext");
+		Method capture = threadContext.getDeclaredMethod("capture");
+		capture.setAccessible(true);
+		Method call = threadContext.getDeclaredMethod("call", Supplier.class);
+		call.setAccessible(true);
+		var candidate = new AppChangeScope.Context("app", "owner:NATIVE", "change", Path.of("candidate"));
+		Object snapshot;
+		try (var agent = AgentRunOperation.begin("test-agent"); var scope = AppChangeScope.enter(candidate)) {
+			snapshot = capture.invoke(null);
+		}
+		assertNull(AgentRunOperation.runningAgent());
+		assertNull(AppChangeScope.current());
+		try (var executor = Executors.newSingleThreadExecutor()) {
+			executor.submit(() -> {
+				assertNull(AgentRunOperation.runningAgent());
+				assertNull(AppChangeScope.current());
+				try {
+					assertEquals("done", call.invoke(snapshot, (Supplier<String>) () -> {
+						assertEquals("test-agent", AgentRunOperation.runningAgent());
+						assertSame(candidate, AppChangeScope.current("app"));
+						return "done";
+					}));
+				} finally {
+					assertNull(AgentRunOperation.runningAgent());
+					assertNull(AppChangeScope.current());
+				}
+				return null;
+			}).get();
+		}
 	}
 
 	// ---------- beforeTool ----------

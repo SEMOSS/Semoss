@@ -110,17 +110,21 @@ public final class BrainAttachments {
 	static Map<String, Object> stage(User user, String ownerId, String ownerType, String folder, String threadId,
 			String messageId, String attachmentId, String attachmentName, String fileName, boolean includeText,
 			BrainMessageSource messages, long maxBytes) {
+		String conversationId = CollaborationUtils.brainEnabled() ? null
+				: BrainThreadMessages.resolveConversationId(ownerId, ownerType, threadId);
 		// the email first: a copy staged from an older email on the thread is not a revised file of the same name
 		if ((attachmentId == null || attachmentId.isBlank()) && attachmentName != null && !attachmentName.isBlank()) {
-			messageId = emailWithFile(user, ownerId, ownerType, threadId, messageId, attachmentName, messages);
+			messageId = emailWithFile(user, ownerId, ownerType, threadId, conversationId, messageId, attachmentName,
+					messages);
 		}
-		Map<String, Object> reused = reuse(user, ownerId, ownerType, folder, threadId, messageId, attachmentId,
-				attachmentName, includeText, messages);
+		Map<String, Object> reused = reuse(user, ownerId, ownerType, folder, threadId, conversationId, messageId,
+				attachmentId, attachmentName, includeText, messages);
 		if (reused != null) {
 			return reused;
 		}
-		BrainThreadMessages.Readable email = BrainThreadMessages.readable(user, ownerId, ownerType, threadId,
-				messageId, messages);
+		BrainThreadMessages.Readable email = conversationId != null
+				? BrainThreadMessages.liveReadable(user, conversationId, messageId, messages)
+				: BrainThreadMessages.readable(user, ownerId, ownerType, threadId, messageId, messages);
 		if (email == null) {
 			throw new IllegalArgumentException("This email is not available in the thread.");
 		}
@@ -219,8 +223,8 @@ public final class BrainAttachments {
 	// the attachment this chat already downloaded, so asking again reuses the file instead of Graph;
 	// the email must still pass today's rules, as for a fresh download
 	private static Map<String, Object> reuse(User user, String ownerId, String ownerType, String folder,
-			String threadId, String messageId, String attachmentId, String attachmentName, boolean includeText,
-			BrainMessageSource messages) {
+			String threadId, String conversationId, String messageId, String attachmentId, String attachmentName,
+			boolean includeText, BrainMessageSource messages) {
 		Path dir = Path.of(folder).toAbsolutePath().normalize();
 		Map<String, Object> entry = staged(dir, threadId, messageId, attachmentId, attachmentName);
 		if (entry == null) {
@@ -230,8 +234,11 @@ public final class BrainAttachments {
 		if (!dir.equals(path.getParent()) || !Files.isRegularFile(path)) {
 			return null;
 		}
-		BrainThreadMessages.Readable email = BrainThreadMessages.readable(user, ownerId, ownerType, threadId,
-				String.valueOf(entry.get("messageId")), messages);
+		BrainThreadMessages.Readable email = conversationId != null
+				? BrainThreadMessages.liveReadable(user, conversationId, String.valueOf(entry.get("messageId")),
+						messages)
+				: BrainThreadMessages.readable(user, ownerId, ownerType, threadId,
+						String.valueOf(entry.get("messageId")), messages);
 		if (email == null) {
 			throw new IllegalArgumentException("This email is not available in the thread.");
 		}
@@ -370,8 +377,9 @@ public final class BrainAttachments {
 	 * passed id is returned unchanged when it is on the thread or nothing matches.
 	 */
 	private static String emailWithFile(User user, String ownerId, String ownerType, String threadId,
-			String messageId, String attachmentName, BrainMessageSource messages) {
-		List<String> ids = BrainThreadMessages.emailGraphIds(ownerId, ownerType, threadId);
+			String conversationId, String messageId, String attachmentName, BrainMessageSource messages) {
+		List<String> ids = conversationId != null ? BrainThreadMessages.liveEmailGraphIds(user, conversationId)
+				: BrainThreadMessages.emailGraphIds(ownerId, ownerType, threadId);
 		if (ids.isEmpty() || messageId != null && ids.stream().anyMatch(messageId::equalsIgnoreCase)) {
 			return messageId;
 		}

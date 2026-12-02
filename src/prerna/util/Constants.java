@@ -767,6 +767,12 @@ public class Constants {
 	public static final String SANDBOX_IO_DIR = "SANDBOX_IO_DIR";
 	// Colon/semicolon-separated executable directories exposed inside sandboxes
 	public static final String SANDBOX_PATH = "SANDBOX_PATH";
+	// When true, user Python workers share the host network namespace so they
+	// can reach external services (APIs, databases, etc.). The namespace sandbox
+	// still applies filesystem isolation, capability drop, and seccomp; only the
+	// CLONE_NEWNET isolation and the AF_UNIX-only socket restriction are lifted.
+	// Default false (empty netns, no outbound network).
+	public static final String SANDBOX_ALLOW_NETWORK = "SANDBOX_ALLOW_NETWORK";
 
 	// which type of R connection to use
 	public static final String USE_R = "USE_R";
@@ -1060,6 +1066,16 @@ public class Constants {
 	// MCP
 	public static final String MCP_ENABLED = "MCP_ENABLED";
 
+	// Remote MCP client/transport tuning
+	/** How long (seconds) the client waits for a tool-call or list response. Default: 60. */
+	public static final String MCP_CLIENT_REQUEST_TIMEOUT_SECONDS = "MCP_CLIENT_REQUEST_TIMEOUT_SECONDS";
+	/** How long (seconds) the client waits for the MCP initialize handshake. Default: 20. */
+	public static final String MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS = "MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS";
+	/** How long (seconds) the transport waits to establish a TCP/TLS connection. Default: 10. */
+	public static final String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
+	/** Maximum inbound message size in MiB. Default: 16. */
+	public static final String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
+
 	// web search platform MCP; it needs a SearXNG service, so each instance turns
 	// it on in RDF_Map
 	public static final String WEB_SEARCH_ENABLED = "WEB_SEARCH_ENABLED";
@@ -1071,6 +1087,8 @@ public class Constants {
 	// collaboration db (Brain and Work)
 	public static final String COLLABORATION_DATABASE_ENABLED = "COLLABORATION_DATABASE_ENABLED";
 	public static final String COLLABORATION_DB = "Collaboration";
+	// true (default) = legacy Brain ingestion, Topics, and auto-built Work; false = live mode
+	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";
@@ -1090,6 +1108,8 @@ public class Constants {
 	public static final String COLLAB_WORK_EXTRACT_PARALLEL = "COLLAB_WORK_EXTRACT_PARALLEL";
 	// reasoning effort sent with Work's model calls (low, medium, high); unset sends none
 	public static final String COLLAB_WORK_REASONING_EFFORT = "COLLAB_WORK_REASONING_EFFORT";
+	// reasoning effort for grouping candidates into work items; unset uses COLLAB_WORK_REASONING_EFFORT
+	public static final String COLLAB_WORK_GROUP_EFFORT = "COLLAB_WORK_GROUP_EFFORT";
 	// "false" keeps a done claim to steps of its own thread; otherwise it may finish a step on another thread of the
 	// topic when it names the same thing
 	public static final String COLLAB_WORK_CLOSE_ACROSS = "COLLAB_WORK_CLOSE_ACROSS";

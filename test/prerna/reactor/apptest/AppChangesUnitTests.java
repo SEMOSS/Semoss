@@ -216,7 +216,7 @@ class AppChangesUnitTests {
         var execute=type.getDeclaredMethod("executeToolSafely",parsedType,prerna.reactor.agent.AgentRunContext.class,Map.class,String.class,java.util.concurrent.atomic.AtomicInteger.class);execute.setAccessible(true);
         try(var scope=AppChangeScope.enter(new AppChangeScope.Context("app","NATIVE:editor","change",temporary))) {
             assertTrue(((List<?>)asks.invoke(null,List.of(call))).isEmpty());
-            Object denied=execute.invoke(null,parsed,null,Map.of(),null,new java.util.concurrent.atomic.AtomicInteger());
+            Object denied=execute.invoke(null,parsed,mock(prerna.reactor.agent.AgentRunContext.class),Map.of(),null,new java.util.concurrent.atomic.AtomicInteger());
             var success=denied.getClass().getDeclaredField("success");success.setAccessible(true);assertEquals(false,success.get(denied));
         }
         assertTrue(AppChanges.supportsMcpTool("RunAppTests"));assertFalse(AppChanges.supportsMcpTool("GitHubPushProject"));

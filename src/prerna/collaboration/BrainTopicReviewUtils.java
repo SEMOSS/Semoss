@@ -36,12 +36,23 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 
 /** Owner-scoped, resumable topic setup. Draft writes and apply receipts use optimistic revisions. */
 public final class BrainTopicReviewUtils {
+	private static final Logger classLogger = LogManager.getLogger(BrainTopicReviewUtils.class);
+	// topics whose conversations are found at once when the owner listed their work up front
+	private static final int FIND_LANES = 15;
+	private static final long WAIT_FOR_MAIL_MS = 15 * 60 * 1000L;
 	private static final int MAX_TOPICS = 100;
 	public static final String MAP_KIND = "topic_map";
 	private static final String COLUMNS = "REVIEW_ID, REVISION, DRAFT_JSON, APPLIED_REVISION, RESULT_JSON, "
@@ -52,8 +63,17 @@ public final class BrainTopicReviewUtils {
 	private BrainTopicReviewUtils() {
 	}
 
+	private static void requireBrainEnabled() {
+		if (!CollaborationUtils.brainEnabled()) {
+			throw new IllegalArgumentException("Topic review is off in live mode.");
+		}
+	}
+
 	/** Read without generating suggestions or changing topic profiles. */
 	public static Map<String, Object> get(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return envelope(user, null);
+		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> review = read(owner.getValue0(), owner.getValue1(), false);
 		if (review != null) {
@@ -66,6 +86,7 @@ public final class BrainTopicReviewUtils {
 
 	/** Optional contextual suggestions. The model runs outside the transaction; no draft or room is changed. */
 	public static Map<String, Object> suggestOrganization(User user, String reviewId, int revision) {
+		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> context = new LinkedHashMap<>();
 		CollaborationDbUtils.batch(conn -> {
@@ -81,24 +102,27 @@ public final class BrainTopicReviewUtils {
 		return result;
 	}
 
-	/** One onboarding chat turn. Read-only: it returns a reply and proposed draft changes for the owner. */
-	public static Map<String, Object> chat(User user, String reviewId, int revision, Object messages) {
-		List<Map<String, Object>> turns = new ArrayList<>();
-		for (Map<String, Object> message : maps(messages)) {
-			String role = text(message.get("role"), "Message role", 20);
-			if (!Set.of("owner", "assistant").contains(role)) throw new IllegalArgumentException("Each message is from the owner or the assistant");
-			turns.add(Map.of("role", role, "text", text(message.get("text"), "Message", 4000)));
-		}
-		if (turns.isEmpty() || !"owner".equals(turns.get(turns.size() - 1).get("role"))) throw new IllegalArgumentException("Write a message for the assistant");
-		List<Map<String, Object>> recent = new ArrayList<>(turns.subList(Math.max(0, turns.size() - 20), turns.size()));
+	/** The owner's words as drafts of the topics to set up, one per line they wrote. Read-only. */
+	public static Map<String, Object> startBuild(User user, String reviewId, int revision, String text) {
+		requireBrainEnabled();
+		String words = text(text, "What you wrote", 6000).trim();
+		if (words.isEmpty()) throw new IllegalArgumentException("Write the topics you want to set up");
 		var owner = CollaborationDbUtils.ownerOf(user);
-		Map<String, Object> context = new LinkedHashMap<>();
-		CollaborationDbUtils.batch(conn -> {
-			Map<String, Object> review = requireReview(owner.getValue0(), owner.getValue1(), reviewId, true);
-			requireRevision(review, revision);
-			context.putAll(BrainTopicReviewChat.context(owner.getValue0(), owner.getValue1(), review, recent));
-		});
-		Map<String, Object> result = new LinkedHashMap<>(BrainTopicReviewChat.ask(user, context));
+		Map<String, Object> review = requireReview(owner.getValue0(), owner.getValue1(), reviewId, false);
+		requireRevision(review, revision);
+		Map<String, Object> result = new LinkedHashMap<>(BrainTopicBuilder.start(user, owner.getValue0(), owner.getValue1(), review, words));
+		result.put("reviewId", reviewId);
+		result.put("revision", revision);
+		return result;
+	}
+
+	/** The conversations that fit a topic being set up, best first, for the owner to keep or turn down. Read-only. */
+	public static Map<String, Object> findThreads(User user, String reviewId, int revision, Map<String, Object> profile) {
+		requireBrainEnabled();
+		var owner = CollaborationDbUtils.ownerOf(user);
+		Map<String, Object> review = requireReview(owner.getValue0(), owner.getValue1(), reviewId, false);
+		requireRevision(review, revision);
+		Map<String, Object> result = new LinkedHashMap<>(BrainTopicBuilder.find(user, owner.getValue0(), owner.getValue1(), review, profile));
 		result.put("reviewId", reviewId);
 		result.put("revision", revision);
 		return result;
@@ -106,6 +130,7 @@ public final class BrainTopicReviewUtils {
 
 	/** How many of the owner's conversations involve these people, for a live count while shaping a topic. */
 	public static Map<String, Object> reach(User user, Object people) {
+		requireBrainEnabled();
 		List<String> ids = strings(people);
 		if (ids.size() > 60) throw new IllegalArgumentException("Count at most 60 people at a time");
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -140,6 +165,7 @@ public final class BrainTopicReviewUtils {
 
 	/** Preview the exact impact for manually chosen groups or assistant proposals. */
 	public static Map<String, Object> previewOrganization(User user, String reviewId, int revision, Object groups) {
+		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		List<Map<String, Object>> requested = BrainTopicReviewStructure.groups(groups);
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -155,6 +181,7 @@ public final class BrainTopicReviewUtils {
 	/** Read bounded real metadata without applying the suggestion's provisional membership. */
 	public static Map<String, Object> evidence(User user, String reviewId, int revision, String topicKey,
 			String query, int offset, int limit) {
+		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> result = new LinkedHashMap<>();
 		CollaborationDbUtils.batch(conn -> {
@@ -168,6 +195,7 @@ public final class BrainTopicReviewUtils {
 	/** One revision-checked, idempotent draft correction; profiles and real links wait for final apply. */
 	public static Map<String, Object> change(User user, String reviewId, int revision, String operationId,
 			Map<String, Object> operation) {
+		requireBrainEnabled();
 		if (revision < 1) {
 			throw conflict();
 		}
@@ -202,6 +230,7 @@ public final class BrainTopicReviewUtils {
 	/** Initialize once, or resume the same draft. Generation is outside the database transaction. */
 	/** The review draft, or the job building it: the topic map is made once, in the background. */
 	public static Map<String, Object> start(User user) {
+		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -236,6 +265,7 @@ public final class BrainTopicReviewUtils {
 
 	/** Start (or join) the job that builds the first draft; after a sort it runs on its own. */
 	public static Map<String, Object> startMap(User user) {
+		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		return CollaborationJobUtils.start(owner.getValue0(), owner.getValue1(), MAP_KIND, Map.of(),
 				job -> build(user, job));
@@ -243,6 +273,9 @@ public final class BrainTopicReviewUtils {
 
 	/** After the onboarding sort: build the topic map while the owner looks at the sorted mail. */
 	public static void prepare(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		if (read(owner.getValue0(), owner.getValue1(), false) == null) {
 			startMap(user);
@@ -254,6 +287,17 @@ public final class BrainTopicReviewUtils {
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
+		// a mail sync (one runs after every server start) must finish first; wait for it rather than fail
+		long until = System.currentTimeMillis() + WAIT_FOR_MAIL_MS;
+		while (CollaborationJobUtils.anyRunning(ownerId, ownerType, MAP_KIND) && System.currentTimeMillis() < until) {
+			job.step("waiting", 1);
+			try {
+				Thread.sleep(3000);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				break;
+			}
+		}
 		job.step("reading", 2);
 		Map<String, Object> suggestions = BrainTopicSuggest.topics(user, false, job);
 		List<Map<String, Object>> topics = new ArrayList<>();
@@ -289,6 +333,12 @@ public final class BrainTopicReviewUtils {
 		}
 		draft.put("topics", topics);
 		draft.put("modelError", Objects.toString(suggestions.get("modelError"), ""));
+		// the owner's own words come first: one card per line, its conversations already found
+		String context = BrainProfileUtils.workContext(ownerId, ownerType);
+		if (!context.isEmpty()) {
+			draft.put("guidance", context);
+			if (BrainTopicModel.engine(user) != null) draft.put("prebuilt", prebuild(user, ownerId, ownerType, draft, context, job));
+		}
 		job.step("saving", 95);
 		synchronized (CollaborationDbUtils.ownerLock("topic-onboarding", ownerId, ownerType)) {
 			// a draft made meanwhile wins; this map is dropped
@@ -304,7 +354,75 @@ public final class BrainTopicReviewUtils {
 	}
 
 	/** Keep an area's topics separate (split) or as one topic again. */
+	// cards the builder opens with; a line whose search fails is found again when its card opens
+	private static Map<String, Object> prebuild(User user, String ownerId, String ownerType, Map<String, Object> draft,
+			String context, CollaborationJobUtils.Job job) {
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("text", context);
+		Map<String, Object> review = Map.of("draft", draft);
+		List<Map<String, Object>> cards;
+		try {
+			job.step("drafting", 84);
+			Map<String, Object> started = BrainTopicBuilder.start(user, ownerId, ownerType, review, context);
+			cards = maps(started.get("topics"));
+			out.put("reply", Objects.toString(started.get("reply"), ""));
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not draft topics from the owner's work context", e);
+			out.put("error", e instanceof IllegalArgumentException ? e.getMessage() : "Brain could not draft your topics. Try again.");
+			out.put("topics", List.of());
+			return out;
+		}
+		job.count("topics", cards.size());
+		job.count("topicsFound", 0);
+		job.step("finding", 86);
+		AtomicInteger done = new AtomicInteger();
+		List<Map<String, Object>> rows = new ArrayList<>();
+		ExecutorService lanes = Executors.newFixedThreadPool(Math.max(1, Math.min(FIND_LANES, cards.size())));
+		try {
+			List<Future<Map<String, Object>>> finds = new ArrayList<>();
+			for (Map<String, Object> card : cards) {
+				Map<String, Object> profile = new LinkedHashMap<>();
+				profile.put("name", card.get("name"));
+				profile.put("description", card.get("description"));
+				profile.put("clues", card.get("clues"));
+				profile.put("people", maps(card.get("people")).stream().map(person -> person.get("id")).toList());
+				profile.put("suggestionKeys", maps(card.get("suggestions")).stream().map(row -> row.get("key")).toList());
+				// the owner's other lines, so a conversation that fits one of them better is not pre-ticked here
+				profile.put("otherTopics", cards.stream().filter(other -> other != card).map(other -> Map.of(
+						"name", Objects.toString(other.get("name"), ""), "description", Objects.toString(other.get("description"), ""),
+						"clues", other.get("clues") == null ? List.of() : other.get("clues"))).toList());
+				finds.add(lanes.submit(() -> {
+					try {
+						return BrainTopicBuilder.find(user, ownerId, ownerType, review, profile);
+					} finally {
+						job.count("topicsFound", done.incrementAndGet());
+						job.tick("finding", 86 + 8 * done.get() / cards.size());
+					}
+				}));
+			}
+			for (int i = 0; i < cards.size(); i++) {
+				Map<String, Object> row = new LinkedHashMap<>();
+				row.put("draft", cards.get(i));
+				try {
+					row.put("found", finds.get(i).get());
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					row.put("found", null);
+				} catch (Exception e) {
+					classLogger.warn("Could not find conversations for a topic from the owner's work context", e);
+					row.put("found", null);
+				}
+				rows.add(row);
+			}
+		} finally {
+			lanes.shutdownNow();
+		}
+		out.put("topics", rows);
+		return out;
+	}
+
 	public static Map<String, Object> area(User user, String reviewId, int revision, String areaKey, boolean split) {
+		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -343,6 +461,7 @@ public final class BrainTopicReviewUtils {
 
 	/** Save editable profile fields only; source evidence and persisted topic IDs remain server-owned. */
 	public static Map<String, Object> save(User user, String reviewId, int revision, Map<String, Object> changes) {
+		requireBrainEnabled();
 		if (revision < 1) {
 			throw conflict();
 		}
@@ -384,6 +503,7 @@ public final class BrainTopicReviewUtils {
 
 	/** Atomically keep/edit/create/remove topics, record their IDs, then start or resume exact filing. */
 	public static Map<String, Object> apply(User user, String reviewId, int revision, boolean retryFiling) {
+		requireBrainEnabled();
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -399,6 +519,7 @@ public final class BrainTopicReviewUtils {
 						throw new IllegalArgumentException("Import or sorting is still running. Your review draft is saved; try again after it finishes.");
 					}
 					Map<String, Object> draft = map(current.get("draft"));
+					discardDroppedBuildCorrections(draft);
 					BrainTopicReviewProfiles.initialize(ownerId, ownerType, draft);
 					current.put("draft", draft);
 					BrainTopicReviewProfiles.validate(ownerId, ownerType, draft);
@@ -567,6 +688,27 @@ public final class BrainTopicReviewUtils {
 		CollaborationDbUtils.update("UPDATE BRAIN_TOPIC_REVIEW SET FILING_JOB_ID = ?, UPDATED_AT = ? "
 				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REVIEW_ID = ? AND APPLIED_REVISION = ?", jobId,
 				CollaborationDbUtils.now(), ownerId, ownerType, reviewId, revision);
+	}
+
+	/** A skipped builder card contributes no links, rejections, or exclusive version checks to final filing. */
+	static void discardDroppedBuildCorrections(Map<String, Object> draft) {
+		Set<String> dropped = new HashSet<>();
+		for (Map<String, Object> topic : maps(draft.get("topics"))) {
+			if (Boolean.TRUE.equals(topic.get("built")) && Boolean.FALSE.equals(topic.get("keep"))
+					&& topic.get("mergedIntoKey") == null) dropped.add((String) topic.get("key"));
+		}
+		if (dropped.isEmpty()) return;
+		List<Map<String, Object>> kept = new ArrayList<>();
+		Set<String> droppedThreads = new HashSet<>();
+		for (Map<String, Object> row : maps(draft.get("corrections"))) {
+			if (dropped.contains(row.get("topicKey"))) droppedThreads.add((String) row.get("threadId"));
+			else kept.add(row);
+		}
+		kept.forEach(row -> droppedThreads.remove(row.get("threadId")));
+		Map<String, Object> versions = map(draft.get("baseVersions"));
+		droppedThreads.forEach(versions::remove);
+		draft.put("corrections", kept);
+		draft.put("baseVersions", versions);
 	}
 
 	private static List<Map<String, Object>> normalize(String ownerId, String ownerType, Object value,
