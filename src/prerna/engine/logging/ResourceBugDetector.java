@@ -28,7 +28,10 @@
 package prerna.engine.logging;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -41,7 +44,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IEngine;
+import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
+import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.pipeline.EngineAccessRefusedException;
+import prerna.sablecc2.om.execptions.SemossModelEngineException;
+import prerna.tcp.client.ResponseTimeoutException;
 import prerna.util.SandboxedClassLoading;
 import prerna.util.Utility;
 
@@ -172,40 +179,81 @@ public final class ResourceBugDetector {
 
 	static Reason classify(List<Throwable> chain) {
 		for (Throwable cause : chain) {
-			if (cause instanceof IllegalArgumentException || cause instanceof SecurityException
+			if (cause instanceof SecurityException
 					|| cause instanceof EngineAccessRefusedException || cause instanceof IllegalAccessException
 					|| cause instanceof CancellationException || cause instanceof InterruptedException
-					|| cause instanceof TimeoutException || cause instanceof IOException || cause instanceof SQLException) {
+					|| (cause instanceof InterruptedIOException && !(cause instanceof SocketTimeoutException))) {
 				return null;
 			}
 		}
+		for (Throwable cause : chain) {
+			if (cause instanceof ModelUsageLimitException limit) {
+				return limit.isUnavailable() ? Reason.USAGE_CHECK_UNAVAILABLE : null;
+			}
+			if (cause instanceof SemossModelEngineException model
+					&& model.getErrorResponse() instanceof AskErrorModelEngineResponse response) {
+				return providerReason(response);
+			}
+		}
+		Reason fallback = null;
 		for (Throwable cause : chain.reversed()) {
-			Reason reason = unexpected(cause);
-			if (reason != null) {
+			Reason reason = reasonOf(cause);
+			if (reason == Reason.IO_FAILURE || reason == Reason.DATABASE_ERROR) {
+				if (fallback == null) {
+					fallback = reason;
+				}
+			} else if (reason != null) {
 				return reason;
 			}
 		}
-		return null;
+		if (fallback != null) {
+			return fallback;
+		}
+		// Plain argument errors often come from existing validators. A wrapper around a
+		// specific failure should not hide the underlying reason.
+		return chain.isEmpty() || chain.getLast() instanceof IllegalArgumentException
+				? null : Reason.UNCLASSIFIED_FAILURE;
 	}
 
-	private static Reason unexpected(Throwable failure) {
+	private static Reason providerReason(AskErrorModelEngineResponse response) {
+		if (response.isContextOverflow() || response.callDoesNotFit()) {
+			return null;
+		}
+		int status = response.getCode();
+		if (status == 429) {
+			return Reason.PROVIDER_THROTTLED;
+		}
+		return status >= 500 && status < 600 ? Reason.PROVIDER_UNAVAILABLE : Reason.PROVIDER_ERROR;
+	}
+
+	private static Reason reasonOf(Throwable failure) {
 		return switch (failure) {
 		case NullPointerException ignored -> Reason.UNEXPECTED_NULL;
 		case ClassCastException ignored -> Reason.UNEXPECTED_TYPE;
 		case IndexOutOfBoundsException ignored -> Reason.UNEXPECTED_INDEX;
 		case AssertionError ignored -> Reason.FAILED_ASSERTION;
+		case TimeoutException ignored -> Reason.OPERATION_TIMEOUT;
+		case ResponseTimeoutException ignored -> Reason.OPERATION_TIMEOUT;
+		case SocketTimeoutException ignored -> Reason.OPERATION_TIMEOUT;
+		case SQLTimeoutException ignored -> Reason.OPERATION_TIMEOUT;
+		case SQLException sql -> sql.getSQLState() != null && sql.getSQLState().startsWith("08")
+				? Reason.DATABASE_UNAVAILABLE : Reason.DATABASE_ERROR;
+		case IOException ignored -> Reason.IO_FAILURE;
 		default -> null;
 		};
 	}
 
 	private static String failureSite(List<Throwable> chain, Reason reason) {
+		Throwable source = chain.getLast();
 		for (Throwable cause : chain.reversed()) {
-			if (reason == unexpected(cause)) {
-				StackTraceElement[] frames = cause.getStackTrace();
-				return frames.length == 0 ? "" : frames[0].getClassName() + "." + frames[0].getMethodName();
+			if (reason == reasonOf(cause)) {
+				source = cause;
+				break;
 			}
 		}
-		return "";
+		StackTraceElement[] frames = source.getStackTrace();
+		String site = frames.length == 0 ? "" : frames[0].getClassName() + "." + frames[0].getMethodName();
+		return reason == Reason.UNCLASSIFIED_FAILURE ? source.getClass().getName() + ":" + site : site;
 	}
 
 	private static void persist(ResourceBugStore.Scope scope, String id, String impact, String operation, Reason reason,
@@ -227,10 +275,24 @@ public final class ResourceBugDetector {
 		UNEXPECTED_TYPE,
 		UNEXPECTED_INDEX,
 		FAILED_ASSERTION,
-		PORTAL_ASSET_PATH;
+		PORTAL_ASSET_PATH,
+		UNCLASSIFIED_FAILURE,
+		PROVIDER_ERROR,
+		DATABASE_ERROR,
+		IO_FAILURE,
+		OPERATION_TIMEOUT,
+		USAGE_CHECK_UNAVAILABLE,
+		PROVIDER_THROTTLED,
+		PROVIDER_UNAVAILABLE,
+		DATABASE_UNAVAILABLE;
 
 		String classification() {
-			return this == PORTAL_ASSET_PATH ? "CONFIRMED" : "NEEDS_REVIEW";
+			return switch (this) {
+			case PORTAL_ASSET_PATH -> "CONFIRMED";
+			case OPERATION_TIMEOUT, USAGE_CHECK_UNAVAILABLE, PROVIDER_THROTTLED, PROVIDER_UNAVAILABLE,
+					DATABASE_UNAVAILABLE -> "OPERATIONAL";
+			default -> "NEEDS_REVIEW";
+			};
 		}
 	}
 }

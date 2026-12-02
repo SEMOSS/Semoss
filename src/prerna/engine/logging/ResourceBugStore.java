@@ -32,6 +32,7 @@ import java.time.Instant;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -53,6 +54,7 @@ public final class ResourceBugStore {
 	static final String TABLE = "RESOURCE_BUG_OCCURRENCE";
 	static final int PAGE_SIZE = 25;
 	private static final int MAX_PAGE = 1000;
+	private static final Set<String> CLASSIFICATIONS = Set.of("ALL", "CONFIRMED", "NEEDS_REVIEW", "OPERATIONAL");
 	private static final String INSERT = """
 			INSERT INTO RESOURCE_BUG_OCCURRENCE
 				(OCCURRENCE_ID, RESOURCE_KIND, RESOURCE_ID, IMPACT_PROJECT_ID, FINGERPRINT, OPERATION_NAME,
@@ -97,7 +99,7 @@ public final class ResourceBugStore {
 			throw new IllegalArgumentException("Use scope ENGINE or PROJECT and a numeric page.");
 		}
 		if (!validId(id) || page < 0 || page > MAX_PAGE
-				|| !("CONFIRMED".equals(classification) || "NEEDS_REVIEW".equals(classification))) {
+				|| classification == null || !CLASSIFICATIONS.contains(classification)) {
 			throw new IllegalArgumentException("A valid resource ID, classification and page are required.");
 		}
 		if (user == null || !(SecurityAdminUtils.userIsAdmin(user) || (scope == Scope.ENGINE
@@ -118,30 +120,38 @@ public final class ResourceBugStore {
 			throws Exception {
 		String filter = scope == Scope.ENGINE ? "RESOURCE_KIND = 'ENGINE' AND RESOURCE_ID = ?"
 				: "((RESOURCE_KIND = 'PROJECT' AND RESOURCE_ID = ?) OR IMPACT_PROJECT_ID = ?)";
+		boolean all = "ALL".equals(classification);
 		StringBuilder sql = new StringBuilder("""
-				SELECT FINGERPRINT, RESOURCE_KIND, OPERATION_NAME, REASON_CODE,
+				SELECT FINGERPRINT, RESOURCE_KIND, OPERATION_NAME, REASON_CODE, CLASSIFICATION,
 				       MIN(OCCURRED_AT) AS FIRST_SEEN, MAX(OCCURRED_AT) AS LAST_SEEN,
 				       COUNT(DISTINCT OCCURRENCE_ID) AS OCCURRENCES
 				FROM RESOURCE_BUG_OCCURRENCE
-				WHERE CLASSIFICATION = ? AND
+				WHERE
 				""");
+		if (!all) {
+			sql.append("CLASSIFICATION = ? AND ");
+		}
 		sql.append(filter).append("""
 
-				GROUP BY FINGERPRINT, RESOURCE_KIND, OPERATION_NAME, REASON_CODE
-				ORDER BY LAST_SEEN DESC, FINGERPRINT ASC
+				GROUP BY FINGERPRINT, RESOURCE_KIND, OPERATION_NAME, REASON_CODE, CLASSIFICATION
+				ORDER BY LAST_SEEN DESC, FINGERPRINT ASC, CLASSIFICATION ASC
 				""");
 		String query = db.getQueryUtil().addLimitOffsetToQuery(sql, PAGE_SIZE + 1L, (long) page * PAGE_SIZE).toString();
 		List<Map<String, Object>> rows = QueryExecutionUtility.queryList(db, query, ps -> {
 			ps.setQueryTimeout(5);
-			ps.setString(1, classification);
-			ps.setString(2, id);
+			int parameter = 1;
+			if (!all) {
+				ps.setString(parameter++, classification);
+			}
+			ps.setString(parameter++, id);
 			if (scope == Scope.PROJECT) {
-				ps.setString(3, id);
+				ps.setString(parameter, id);
 			}
 		}, rs -> Map.of(
 				"id", rs.getString("FINGERPRINT"),
 				"operation", rs.getString("OPERATION_NAME"),
 				"reason", rs.getString("REASON_CODE"),
+				"classification", rs.getString("CLASSIFICATION"),
 				"firstSeen", rs.getTimestamp("FIRST_SEEN", utcCalendar()).toInstant().toString(),
 				"lastSeen", rs.getTimestamp("LAST_SEEN", utcCalendar()).toInstant().toString(),
 				"occurrences", rs.getLong("OCCURRENCES"),
