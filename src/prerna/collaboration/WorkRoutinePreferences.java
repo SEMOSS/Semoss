@@ -59,7 +59,9 @@ public final class WorkRoutinePreferences {
 					+ "with CreateRoutine and delivery brief, which the brief runs and prints under its name."),
 			new Routine(WorkAgendaRoutine.KIND, "the agendas' topics, columns, length and language."),
 			new Routine(WorkEventPlanningRoutine.KIND, "how each sitting's lineup is planned (topics, presenters, "
-					+ "minutes) and what its digest says."));
+					+ "minutes) and what its digest says."),
+			new Routine(WorkWikiRoutine.KIND, "which wiki pages, mail, or topics to focus on or skip during "
+					+ "weekly wiki maintenance, and how its report is formatted."));
 
 	/** The ids of the routines that take preferences. */
 	public static final List<String> ROUTINE_IDS = ROUTINES.stream().map(routine -> routine.kind().id()).toList();
