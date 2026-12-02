@@ -66,8 +66,10 @@ sandbox, which is separate from the user-code jail).
 | `NAMESPACE_EXEC_FALLBACK` | `fakechroot` | One-shot commands have no namespace jail: `fakechroot` runs them in the user's chroot, `refuse` fails them |
 | `NAMESPACE_SHARE_INSIGHT_CACHE` | `true` | `true` gives every python jail the whole insight cache folder read-write. `false` grants only the worker's own folder, each insight's folder as it opens, and the CSV import folder read-only. See [Insight cache sharing](#insight-cache-sharing) |
 | `NAMESPACE_PID_NAMESPACE` | `false` | `true` runs the python worker in its own PID namespace. See [Process isolation](#process-isolation) |
+| `NAMESPACE_READONLY_JAIL_ROOT` | `false` | `true` makes the jail's own root and empty project folders read-only for the worker, so it cannot fill the server's disk under them. `/tmp`, the insight folder and granted folders keep their access. The python worker then starts in its insight folder and `HOME` falls back to `/tmp`. See [Process isolation](#process-isolation) |
+| `NAMESPACE_START_IN_INSIGHT_FOLDER` | `false` | `true` starts an insight's first python execution in the insight's folder instead of the jail root `/`, unless a project assets folder applies. Later executions continue from where the last one ended |
 | `NAMESPACE_BASE_RO_PATHS` | none (built-in `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`) | Comma-separated absolute host paths, files or folders, bound read-only into the python jail instead of the built-in list. The python install must be covered. See [Base mounts and read-only enforcement](#base-mounts-and-read-only-enforcement) |
-| `NAMESPACE_REQUIRE_RO` | `false` | `true` fails the jail's start, or a read-only grant, when a bind that should be read-only cannot be made so. `false` logs a warning in the worker console (`console.txt`) and carries on |
+| `NAMESPACE_REQUIRE_RO` | `false` | `true` fails the jail's start, or a read-only grant, when a bind that should be read-only cannot be made so. `false` logs a warning in the worker console (`console.txt`) and carries on. The shared `py/` folder is always strict, whatever this says |
 | `NAMESPACE_MASK_BINARIES` | `false` | `true` hides `/usr/bin`, `/usr/sbin`, `/usr/local/bin`, `/usr/local/sbin`, `/bin` and `/sbin` in the python jail except the allowlisted names. See [Narrowing the jail's filesystem](#narrowing-the-jails-filesystem) |
 | `NAMESPACE_BINARY_ALLOWLIST` | `env,sh,ldconfig` | Comma-separated binary names kept by `NAMESPACE_MASK_BINARIES`. A configured value replaces the default |
 | `NAMESPACE_MINIMAL_ETC` | `false` | `true` binds only the allowlisted entries of `/etc` into the python jail instead of all of it |
@@ -130,15 +132,18 @@ never mounted in the jail, and the network, loopback and filesystem views are un
 
 What to expect:
 
-- The worker is **pid 1** (`os.getpid()` returns 1). The kernel ignores default-action signals sent
-  to a namespace's init from inside it, so user code cannot kill the worker with `os.kill`, and the
-  `kill(pid, 0)` probe finds nothing else to signal.
-- **Shutdown still works.** Java's SIGTERM to the worker is ignored for the same reason, so the
-  launcher asks the kernel to SIGKILL the worker when the launcher exits (`PR_SET_PDEATHSIG`). Java
-  stops the launcher right after the worker, which ends the worker and everything else in the
-  namespace, including subprocesses user code left running (today those can outlive the worker).
-- **Zombies are not reaped.** An orphaned child of user code is reparented to the worker, which does
-  not wait on it. It lingers until the worker ends. If that matters, add a small init as pid 1.
+- A small **init is pid 1** of the namespace and the worker is its child (`os.getpid()` returns 2).
+  The `kill(pid, 0)` probe finds only the init to signal, and signalling it is harmless: the kernel
+  drops default-action signals sent to a namespace's init from inside it.
+- **Shutdown is graceful.** Java's SIGTERM to the launcher is caught: the launcher sends SIGTERM to
+  the init, which forwards it to the worker, and waits up to 5 seconds before it SIGKILLs the init
+  (which takes the whole namespace with it). Subprocesses user code left running end with the jail
+  (today those can outlive the worker).
+- **Backstop.** The init asks the kernel to SIGKILL it if the launcher dies outright
+  (`PR_SET_PDEATHSIG`), so a launcher killed without a chance to clean up leaves nothing behind.
+- **Orphans are reaped.** A child of user code that outlives its parent is reparented to the init,
+  which waits on it, so nothing lingers as a zombie. When the worker exits, the init kills and reaps
+  whatever it left and exits with the worker's status.
 - Host tools (`ps`, `kubectl exec ... ps`) still show host pids, and `ClientProcessWrapper` signals
   the launcher by host pid as before.
 - If the platform cannot create a PID namespace (for example a sandboxed runtime without it), the
@@ -146,6 +151,14 @@ What to expect:
 - It applies to the python worker only, not the node worker.
 
 Check it with `python py/sandbox_launcher.py --self-test --pid-ns`.
+
+`NAMESPACE_READONLY_JAIL_ROOT=true` (launcher flag `--ro-skeleton`) closes a related gap. The jail's
+root and the empty project folders in it live on the server's disk with no quota, and by default the
+worker can write there. With the flag they are read-only for the worker only: `/tmp`, the insight
+folder and every folder granted later keep their own access, and the launcher still creates mount
+points in its own view. The python worker then starts in its insight folder instead of `/`, and
+`HOME` falls back to `/tmp` when it is not writable, for libraries that cache under `~`.
+Check it with `python py/sandbox_launcher.py --self-test --ro-skeleton`.
 
 #### Base mounts and read-only enforcement
 
@@ -156,6 +169,8 @@ root-owned `/usr` that is harmless, but the worker runs as the uid that owns `py
 left the globally shared `py/` writable. The remount now repeats the mount's existing flags and checks the
 result. A bind that is still writable is logged as `WARNING: ... could not be made read-only` in the
 worker console; set `NAMESPACE_REQUIRE_RO=true` to refuse to start (or refuse the grant) instead.
+The shared `py/` folder is the exception: the jail never starts with a writable `py/`, whatever that
+setting says.
 `python py/sandbox_launcher.py --self-test` asserts that `py/` and a read-only grant reject writes.
 
 `NAMESPACE_BASE_RO_PATHS` replaces the built-in system folders. Only what you list (plus `py/`, the

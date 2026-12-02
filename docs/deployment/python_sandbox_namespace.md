@@ -301,9 +301,11 @@ gVisor. The launcher's self-test (`--self-test`) passes on gVisor.
 | `CHROOT_DIR` | `diHelper.properties` | _(required when `CHROOT_ENABLE=true`)_ | Parent directory for per-user chroot folders; still used to name the `SymlinkHelper` path in namespace mode |
 | `ULIMIT_PROCESS` | `diHelper.properties` | _(unset)_ | Virtual memory ceiling in KB passed to `ulimit -v` before launch (non-Windows only) |
 | `NAMESPACE_SHARE_INSIGHT_CACHE` | `diHelper.properties` | `true` | `false` stops granting the whole insight cache (other users' and engines' scratch folders) read-write; only the worker's folder, opened insights and the CSV import folder (read-only) are visible |
-| `NAMESPACE_PID_NAMESPACE` | `diHelper.properties` | `false` | Passes `--pid-ns`: the worker is pid 1 of its own PID namespace and cannot signal the JVM or other users' workers |
+| `NAMESPACE_PID_NAMESPACE` | `diHelper.properties` | `false` | Passes `--pid-ns`: a small init is pid 1 of the worker's own PID namespace; the worker cannot signal the JVM or other users' workers, stop signals are forwarded, and orphans are reaped |
+| `NAMESPACE_READONLY_JAIL_ROOT` | `diHelper.properties` | `false` | Passes `--ro-skeleton`: the jail's root and empty project folders are read-only for the worker; it starts in its insight folder and `HOME` falls back to `/tmp` |
+| `NAMESPACE_START_IN_INSIGHT_FOLDER` | `diHelper.properties` | `false` | Passes `--start_in_insight_folder` to the worker: an insight's first execution starts in its insight folder (bound rw in the jail) instead of `/` |
 | `NAMESPACE_BASE_RO_PATHS` | `diHelper.properties` | _(unset = built-in `/usr /bin /sbin /lib* /etc`)_ | Passes `--no-default-ro` and one `--extra-ro` per path: only these are bound read-only |
-| `NAMESPACE_REQUIRE_RO` | `diHelper.properties` | `false` | Passes `--require-ro`: a bind that cannot be made read-only (such as `py/`) fails the launch instead of logging a warning |
+| `NAMESPACE_REQUIRE_RO` | `diHelper.properties` | `false` | Passes `--require-ro`: any bind that cannot be made read-only fails the launch instead of logging a warning. `py/` is always strict |
 | `NAMESPACE_MASK_BINARIES` | `diHelper.properties` | `false` | `true` passes `--mask-bins`: `/usr/bin`, `/usr/sbin`, `/usr/local/{bin,sbin}`, `/bin`, `/sbin` show only the allowlisted names |
 | `NAMESPACE_BINARY_ALLOWLIST` | `diHelper.properties` | `env,sh,ldconfig` | Names kept by `--mask-bins` (`--allow-bin`); replaces the default |
 | `NAMESPACE_MINIMAL_ETC` | `diHelper.properties` | `false` | `true` passes `--minimal-etc`: `/etc` shows only the allowlisted entries |

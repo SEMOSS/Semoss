@@ -65,11 +65,13 @@ import os
 import platform
 import posixpath
 import shutil
+import signal
 import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 
@@ -228,7 +230,10 @@ DEFAULT_ETC_ALLOW = [
 ]
 
 
-def _bind(src, tgt, ro):
+def _bind(src, tgt, ro, strict=False):
+    """Bind `src` at `tgt`. `strict` makes a bind that cannot be made read-only
+    fatal even without --require-ro; it is for the worker code every python on
+    the server runs, where a writable copy is an escape."""
     # a file source needs a file mount point, and MS_REC only applies to folders
     if os.path.isdir(src):
         os.makedirs(tgt, exist_ok=True)
@@ -239,7 +244,7 @@ def _bind(src, tgt, ro):
         rec = 0
     _chk(_mount(src, tgt, "", MS_BIND | rec), "bind %s" % src)
     if ro and not _remount_ro(tgt, rec=bool(rec)):
-        _ro_failed(tgt)
+        _ro_failed(tgt, force=strict)
 
 
 # --require-ro: a bind that cannot be made read-only stops the launch (or the
@@ -277,10 +282,10 @@ def _remount_ro(tgt, rec=True):
         return False
 
 
-def _ro_failed(path):
+def _ro_failed(path, force=False):
     msg = "%s could not be made read-only" % path
-    if _STRICT_RO:
-        raise OSError(errno.EROFS, msg)
+    if _STRICT_RO or force:
+        raise OSError(errno.EROFS, msg + "; refusing to start the sandbox")
     sys.stderr.write("WARNING: %s; code in the jail can modify it "
                      "(--require-ro stops the launch instead)\n" % msg)
 
@@ -340,7 +345,8 @@ def _minimal_etc(jail, etc_allow):
 
 
 def build_jail(jail, ro_paths, rw_paths, inject_roots,
-               mask_bin_dirs=None, allow_bins=None, etc_allow=None):
+               mask_bin_dirs=None, allow_bins=None, etc_allow=None,
+               strict_ro_paths=()):
     """Construct the interpreter's minimal root under `jail` (runs in the
     supervisor, before the fork).
 
@@ -353,7 +359,8 @@ def build_jail(jail, ro_paths, rw_paths, inject_roots,
 
     Optional narrowing, off when left None: `mask_bin_dirs` are hidden behind
     an empty tmpfs that holds only the `allow_bins` names; `etc_allow` swaps the
-    whole-/etc bind for a tmpfs holding only those /etc entries."""
+    whole-/etc bind for a tmpfs holding only those /etc entries. A path in
+    `strict_ro_paths` that cannot be made read-only stops the build."""
     if etc_allow is not None:
         ro_paths = [p for p in ro_paths if p != "/etc"]
     os.makedirs(jail, exist_ok=True)
@@ -372,7 +379,7 @@ def build_jail(jail, ro_paths, rw_paths, inject_roots,
 
     for p in ro_paths:
         if os.path.exists(p):
-            _bind(p, jail + p, ro=True)
+            _bind(p, jail + p, ro=True, strict=p in strict_ro_paths)
 
     # after the ro binds: the folders being masked must already be in the jail
     for d in (mask_bin_dirs or []):
@@ -407,14 +414,25 @@ def build_jail(jail, ro_paths, rw_paths, inject_roots,
     os.makedirs(os.path.join(jail, "oldroot"), exist_ok=True)
 
 
-def enter_jail(jail, inject_roots, unshare_net):
+def enter_jail(jail, inject_roots, unshare_net, ro_skeleton=False):
     """Run in the interpreter (child): own mount ns, mark inject-roots SLAVE
     (so supervisor injects flow IN but our changes never flow back OUT), pivot
-    into the minimal root, detach the old root, optionally drop the network."""
+    into the minimal root, detach the old root, optionally drop the network.
+
+    `ro_skeleton` also makes the jail's own folders read-only: its root and the
+    empty inject-root skeletons live on the host disk with no quota, so the
+    interpreter could otherwise fill it. Only these mounts change, and only in
+    this namespace: /tmp, the rw binds and every folder injected later keep
+    their own access, and the supervisor still creates mount points in its
+    rw view."""
     _chk(libc.unshare(CLONE_NEWNS), "child unshare(CLONE_NEWNS)")
     for root in inject_roots:
         _chk(_mount("none", jail + root, "", MS_SLAVE),
              "child make-slave inject-root %s" % root)
+    if ro_skeleton:
+        for tgt in [jail] + [jail + root for root in inject_roots]:
+            if not _remount_ro(tgt, rec=False):
+                _ro_failed(tgt)
     if unshare_net:
         # empty network namespace -> no route off the box.  AF_UNIX still works
         # (it is filesystem-based), which is why the broker<->worker channel
@@ -655,10 +673,13 @@ def _self_test(args):
     with open(os.path.join(pyfolder, "marker"), "w") as f:
         f.write("PY_DATA")
     ro_paths.append(pyfolder)
-    build_jail(jail, ro_paths, rw_paths=[], inject_roots=inject_roots, **opts)
+    # strict, as the real worker code is: a py/ that stays writable fails the test
+    build_jail(jail, ro_paths, rw_paths=[], inject_roots=inject_roots,
+               strict_ro_paths=[pyfolder], **opts)
 
     c2p_r, c2p_w = os.pipe()
     p2c_r, p2c_w = os.pipe()
+    supervisor_pid = os.getpid()
     if args.pid_ns:
         _chk(libc.unshare(CLONE_NEWPID), "supervisor unshare(CLONE_NEWPID)")
     pid = os.fork()
@@ -667,8 +688,12 @@ def _self_test(args):
     if pid == 0:
         os.close(c2p_r)
         os.close(p2c_w)
-        enter_jail(jail, inject_roots, unshare_net=True)
+        if args.pid_ns:
+            _chk(libc.prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0), "prctl(PR_SET_PDEATHSIG)")
+        enter_jail(jail, inject_roots, unshare_net=True, ro_skeleton=args.ro_skeleton)
         harden()
+        if args.pid_ns:
+            _start_init()  # returns in the worker; this process stays as pid 1
         x = 1  # in-memory REPL state; must survive every injection
 
         def emit(s):
@@ -706,13 +731,19 @@ def _self_test(args):
                     emit("READ_FAIL %s (%s)" % (p, type(ex).__name__))
             elif line == "PIDS":
                 others = 0
-                for other in range(2, 65536):
+                for other in range(1, 65536):
+                    if other == os.getpid():
+                        continue
                     try:
                         os.kill(other, 0)  # signal 0: existence and permission check only
                         others += 1
                     except OSError:
                         pass
                 emit("PIDS pid=%d others=%d" % (os.getpid(), others))
+            elif line.startswith("SIGNAL0 "):
+                # signal 0 only checks whether the process can be signalled
+                rc = libc.kill(int(line[8:]), 0)
+                emit("SIGNAL0 rc=%d errno=%d" % (rc, ctypes.get_errno()))
             elif line.startswith("LISTDIR "):
                 try:
                     emit("LISTDIR %s" % ",".join(sorted(os.listdir(line[8:]))))
@@ -847,7 +878,20 @@ def _self_test(args):
     if args.pid_ns:
         print("--- opt-in: worker has its own PID namespace ---")
         send("PIDS")
-        P(recv() == "PIDS pid=1 others=0", "worker is pid 1 and can signal no other process")
+        P(recv() == "PIDS pid=2 others=1",
+          "worker is pid 2 under an init (pid 1) and can signal nothing else")
+        send("SIGNAL0 %d" % supervisor_pid)
+        P(recv() == "SIGNAL0 rc=-1 errno=%d" % errno.ESRCH,
+          "a process outside the jail (stands in for Tomcat) cannot be signalled")
+
+    if args.ro_skeleton:
+        print("--- opt-in: the jail's own folders are read-only ---")
+        send("WRITE /fill.bin")
+        P(recv().startswith("WRITE_FAIL"), "jail root is read-only")
+        send("WRITE /projects/fill.bin")
+        P(recv().startswith("WRITE_FAIL"), "inject-root skeleton is read-only")
+        send("WRITE /tmp/scratch.txt")
+        P(recv() == "WRITE_OK", "private /tmp is still writable")
 
     print("--- shared py/ folder: readable, never writable ---")
     if pyroot.startswith("/tmp/"):
@@ -875,6 +919,10 @@ def _self_test(args):
     send("READ /projects/projectB/data.csv")
     P(recv() == "READ_OK /projects/projectB/data.csv=B_DATA",
       "interpreter reads projectB live after injection")
+    if args.ro_skeleton:
+        send("WRITE /projects/projectB/out.txt")
+        P(recv() == "WRITE_OK",
+          "a folder injected rw stays writable under the read-only skeleton")
 
     print("--- mid-session grant: inject a NEVER-staged project (live) ---")
     inject(jail, os.path.join(backing, "projectC"), "/projects/projectC", "rw")
@@ -921,6 +969,91 @@ def _self_test(args):
 # control socket.  (Plumbing is in place; exercised once Java sends commands
 # over the UDS channel -- plan steps 6c/6d.)
 # ===========================================================================
+# How long a stopped supervisor waits for the jail before killing it.
+STOP_GRACE_SECONDS = 5.0
+_stop_deadline = [None]
+
+
+def _stop_on_signal(child_pid):
+    """In the supervisor (--pid-ns only): a stop signal (Java's Process.destroy
+    is SIGTERM) stops the jail instead of only the supervisor. The jail's init
+    is the supervisor's child, so the supervisor stays to reap it -- dying first
+    would leave init a zombie of whatever adopts it."""
+    def stop(signum, _frame):
+        if _stop_deadline[0] is None:
+            _stop_deadline[0] = time.monotonic() + STOP_GRACE_SECONDS
+            try:
+                os.kill(child_pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, stop)
+
+
+def _jail_exited(child_pid):
+    """Reap the jail's child if it has exited; past the stop grace, kill it
+    (SIGKILL on a PID namespace's init takes the whole namespace with it)."""
+    wpid, _ = os.waitpid(child_pid, os.WNOHANG)
+    if wpid == child_pid:
+        return True
+    if _stop_deadline[0] is not None and time.monotonic() > _stop_deadline[0]:
+        try:
+            os.kill(child_pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return False
+
+
+# signals Java (Process.destroy) and an operator may send; PID 1 ignores any
+# signal it has no handler for, so init forwards them to the worker
+_FORWARDED_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP,
+                      signal.SIGQUIT, signal.SIGUSR1, signal.SIGUSR2)
+
+
+def _start_init():
+    """--pid-ns: make the calling process PID 1 of the jail's PID namespace.
+    Forks the worker as its child and returns IN THE WORKER; the caller stays
+    behind as init and never returns. Init forwards stop signals to the worker
+    (the kernel drops any signal PID 1 has no handler for, so a worker that was
+    PID 1 itself would ignore Java's SIGTERM), reaps orphans, and exits with the
+    worker's status. When PID 1 exits the kernel kills everything left in the
+    namespace."""
+    worker = os.fork()
+    if worker == 0:
+        for sig in _FORWARDED_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+        return
+
+    def forward(signum, _frame):
+        try:
+            os.kill(worker, signum)
+        except OSError:
+            pass
+
+    for sig in _FORWARDED_SIGNALS:
+        signal.signal(sig, forward)
+    while True:
+        try:
+            pid, status = os.waitpid(-1, 0)
+        except ChildProcessError:
+            os._exit(0)
+        if pid == worker:
+            code = os.waitstatus_to_exitcode(status)
+            # stop and reap whatever the worker left behind before leaving, so
+            # nothing in the namespace outlives it as a zombie
+            try:
+                os.kill(-1, signal.SIGKILL)
+            except OSError:
+                pass
+            while True:
+                try:
+                    os.waitpid(-1, 0)
+                except ChildProcessError:
+                    break
+            os._exit(code if code >= 0 else 128 - code)
+
+
 def _serve_control(jail, inject_roots, control_sock, child_pid, source_only_roots=()):
     """Supervisor loop: accept line commands from Java and (un)mount projects.
     Protocol (tab-separated, newline-terminated): one reply line per command.
@@ -946,8 +1079,7 @@ def _serve_control(jail, inject_roots, control_sock, child_pid, source_only_root
     try:
         while True:
             # exit when the interpreter is gone
-            wpid, _ = os.waitpid(child_pid, os.WNOHANG)
-            if wpid == child_pid:
+            if _jail_exited(child_pid):
                 break
             try:
                 conn, _ = srv.accept()
@@ -1084,7 +1216,11 @@ def _real_mode(args):
     # later remove) a throwaway tmpdir ourselves.
     own_jail = not args.jail_root
     jail = args.jail_root or tempfile.mkdtemp(prefix="sbx-jail-")
-    build_jail(jail, ro, rw, inject_roots, **_hardening_opts(args))
+    # the worker code must really be read-only whatever --require-ro says: every
+    # python on the server runs it, so a writable copy here is an escape
+    strict_ro = [os.path.abspath(args.py_folder)] if args.py_folder else []
+    build_jail(jail, ro, rw, inject_roots, strict_ro_paths=strict_ro,
+               **_hardening_opts(args))
 
     if args.no_default_ro:
         # without the default folders nothing else brings the interpreter in
@@ -1108,43 +1244,27 @@ def _real_mode(args):
     child_pid = os.fork()
     if child_pid == 0:
         if args.pid_ns:
-            # pid 1 of its namespace ignores the SIGTERM Java sends (the kernel drops
-            # default-action signals for a namespace's init), so tie the worker's life
-            # to the supervisor's. When pid 1 dies the kernel kills the rest of the
-            # namespace with it, user subprocesses included.
+            # the kernel kills the rest of the namespace when its pid 1 dies, so
+            # tie init's life to the supervisor's: if the supervisor is killed
+            # outright (SIGKILL after a stop it ignored), nothing is left behind
             _chk(libc.prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0), "prctl(PR_SET_PDEATHSIG)")
-        enter_jail(jail, inject_roots, unshare_net=_unshare_net)
+        enter_jail(jail, inject_roots, unshare_net=_unshare_net,
+                   ro_skeleton=args.ro_skeleton)
         harden(unshare_net_already_done=_unshare_net)
-        if args.exec_cmd:
-            # alternate worker runtime (e.g. the node agent worker); the exec
-            # target must be visible inside the jail (DEFAULT_RO_PATHS or an
-            # --extra-ro bind)
-            # node agent code runs in worker_threads, which cannot chdir, so
-            # start the worker in its insight folder (bound rw at the same
-            # absolute path inside the jail) instead of the pivot root "/"
-            if args.insight_folder:
-                try:
-                    os.chdir(os.path.abspath(args.insight_folder))
-                except OSError:
-                    pass
-            exe = args.exec_cmd
-            cmd = [exe]
-            if args.exec_script:
-                cmd.append(args.exec_script)
-            cmd += gaas_args
-            os.execv(exe, cmd)
-        else:
-            py = sys.executable
-            cmd = [py, os.path.join(args.py_folder or "/usr/lib/semoss/py",
-                                    "gaas_tcp_socket_server.py")]
-            cmd += gaas_args
-            os.execv(py, cmd)
+        if args.pid_ns:
+            _start_init()  # returns in the worker; this process stays as pid 1
+        _exec_worker(args, gaas_args)
         os._exit(127)  # unreachable
 
+    if args.pid_ns:
+        _stop_on_signal(child_pid)
     try:
         if args.control_socket:
             _serve_control(jail, inject_roots, args.control_socket, child_pid,
                            [p for p in args.inject_source_root if p])
+        elif args.pid_ns:
+            while not _jail_exited(child_pid):
+                time.sleep(0.2)
         else:
             os.waitpid(child_pid, 0)
     finally:
@@ -1153,6 +1273,42 @@ def _real_mode(args):
         if own_jail:
             _umount2(jail, MNT_DETACH)
             shutil.rmtree(jail, ignore_errors=True)
+
+
+def _exec_worker(args, gaas_args):
+    """Exec the worker, in the jail and hardened."""
+    # node agent code runs in worker_threads, which cannot chdir, so the node
+    # worker starts in its insight folder (bound rw at the same absolute path
+    # inside the jail) instead of the pivot root "/". With --ro-skeleton "/" is
+    # also unwritable, so the python worker starts there too.
+    if args.insight_folder and (args.exec_cmd or args.ro_skeleton):
+        try:
+            os.chdir(os.path.abspath(args.insight_folder))
+        except OSError:
+            pass
+    if args.ro_skeleton:
+        # the server's HOME is not passed in and the jail root is read-only, so
+        # give libraries that cache under ~ (matplotlib, fontconfig, ...) the
+        # jail's private /tmp
+        home = os.environ.get("HOME")
+        if not home or not os.path.isdir(home) or not os.access(home, os.W_OK):
+            os.environ["HOME"] = "/tmp"
+    if args.exec_cmd:
+        # alternate worker runtime (e.g. the node agent worker); the exec
+        # target must be visible inside the jail (DEFAULT_RO_PATHS or an
+        # --extra-ro bind)
+        exe = args.exec_cmd
+        cmd = [exe]
+        if args.exec_script:
+            cmd.append(args.exec_script)
+        cmd += gaas_args
+        os.execv(exe, cmd)
+    else:
+        py = sys.executable
+        cmd = [py, os.path.join(args.py_folder or "/usr/lib/semoss/py",
+                                "gaas_tcp_socket_server.py")]
+        cmd += gaas_args
+        os.execv(py, cmd)
 
 
 # ---------------------------------------------------------------------------
@@ -1199,7 +1355,16 @@ def parse_args():
     p.add_argument("--pid-ns", action="store_true",
                    help="run the worker in its own PID namespace so it sees and can "
                         "signal only its own processes (default: it shares the "
-                        "pod's, and can signal every process of the same uid)")
+                        "pod's, and can signal every process of the same uid). A "
+                        "small init is pid 1 and the worker its child: init "
+                        "forwards stop signals, reaps orphans, and the supervisor "
+                        "stops the jail gracefully")
+    p.add_argument("--ro-skeleton", action="store_true",
+                   help="make the jail's own root and the empty inject-root folders "
+                        "read-only for the worker, so it cannot fill the host disk "
+                        "under them (/tmp, rw binds and injected folders keep "
+                        "their access); the python worker then starts in the "
+                        "insight folder and HOME falls back to /tmp")
     p.add_argument("--require-ro", action="store_true",
                    help="fail the launch (or the INJECT) when a bind that should "
                         "be read-only cannot be made so, instead of warning")

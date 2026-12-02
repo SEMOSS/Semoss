@@ -1243,6 +1243,8 @@ class TCPServerHandler(socketserver.BaseRequestHandler):
                 # If no CWD is stored for the insight, default to the first asset path
                 if asset_paths and isinstance(asset_paths, list) and asset_paths:
                     target_cwd = asset_paths[0]
+                elif getattr(self.server, "start_in_insight_folder", False):
+                    target_cwd = self.insight_folder
 
             if target_cwd:
                 try:
