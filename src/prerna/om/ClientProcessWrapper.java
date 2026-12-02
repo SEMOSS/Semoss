@@ -1656,6 +1656,9 @@ public class ClientProcessWrapper {
 			commands.add(loggerLevel);
 			commands.add("--uds-path");
 			commands.add(udsPath);
+			if (SandboxSettings.NAMESPACE_START_IN_INSIGHT_FOLDER.asBoolean()) {
+				commands.add("--start_in_insight_folder");
+			}
 
 			if (!SystemUtils.IS_OS_WINDOWS
 					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
@@ -2133,6 +2136,9 @@ public class ClientProcessWrapper {
 	private static void addNamespaceOptions(List<String> commands) {
 		if (SandboxSettings.NAMESPACE_PID_NAMESPACE.asBoolean()) {
 			commands.add("--pid-ns");
+		}
+		if (SandboxSettings.NAMESPACE_READONLY_JAIL_ROOT.asBoolean()) {
+			commands.add("--ro-skeleton");
 		}
 		String basePaths = SandboxSettings.NAMESPACE_BASE_RO_PATHS.configured();
 		if (basePaths != null) {

@@ -168,15 +168,26 @@ public final class SandboxSettings {
 					+ "folder, each insight's folder as it opens, and the CSV import folder (read-only in the jail)");
 	public static final Key NAMESPACE_PID_NAMESPACE =add("NAMESPACE_PID_NAMESPACE", "false", Scope.NAMESPACE,
 			"true runs the python worker in its own PID namespace, so it sees and can signal only its own processes "
-					+ "instead of every process of the pod's uid, the JVM included; the worker is then pid 1, and "
-					+ "ends when its launcher ends");
+					+ "instead of every process of the pod's uid, the JVM included; a small init is then pid 1 and "
+					+ "the worker runs under it, so stop signals reach the worker, orphaned processes are reaped, and "
+					+ "the whole jail ends when its launcher does");
+	public static final Key NAMESPACE_READONLY_JAIL_ROOT = add("NAMESPACE_READONLY_JAIL_ROOT", "false", Scope.NAMESPACE,
+			"true makes the python jail's own root and empty project folders read-only for the worker, so it cannot "
+					+ "fill the server's disk under them; its /tmp, its insight folder and the folders granted to it keep "
+					+ "their access. The worker then starts in its insight folder and HOME falls back to /tmp");
+	public static final Key NAMESPACE_START_IN_INSIGHT_FOLDER = add("NAMESPACE_START_IN_INSIGHT_FOLDER", "false",
+			Scope.NAMESPACE,
+			"true makes the python worker's first execution in an insight start in the insight's folder, when "
+					+ "no project assets folder applies; false starts it at the jail root /. Later executions "
+					+ "continue from wherever the previous one left off");
 	public static final Key NAMESPACE_BASE_RO_PATHS =add("NAMESPACE_BASE_RO_PATHS", "", Scope.NAMESPACE,
 			"Comma-separated absolute host paths, files or folders, bound read-only into the python jail in place of "
 					+ "the built-in /usr, /bin, /sbin, /lib*, /etc; empty keeps the built-in list. The python install "
 					+ "must be covered, or the worker cannot start");
 	public static final Key NAMESPACE_REQUIRE_RO = add("NAMESPACE_REQUIRE_RO", "false", Scope.NAMESPACE,
 			"true fails the python jail's start, or a read-only grant, when a bind that should be read-only cannot "
-					+ "be made so; false logs a warning in the worker console and carries on");
+					+ "be made so; false logs a warning in the worker console and carries on. The shared py/ folder "
+					+ "is always strict: the jail refuses to start if py/ cannot be made read-only");
 	public static final Key NAMESPACE_MASK_BINARIES =add("NAMESPACE_MASK_BINARIES", "false", Scope.NAMESPACE,
 			"true hides /usr/bin, /usr/sbin, /usr/local/bin, /usr/local/sbin, /bin and /sbin in the python jail "
 					+ "except the NAMESPACE_BINARY_ALLOWLIST names; it hides them from listings and PATH lookups "

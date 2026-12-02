@@ -47,6 +47,7 @@ class Server(socketserver.ThreadingTCPServer):
         uds_path=None,
         engine_owned=False,
         persist=False,
+        start_in_insight_folder=False,
     ):
         self.logger = logging.getLogger("SocketServer")
         self.logger.debug("__init__")
@@ -67,6 +68,7 @@ class Server(socketserver.ThreadingTCPServer):
         self.prefix = prefix
         # engine owned processes run platform code, not a user's python code
         self.engine_owned = engine_owned
+        self.start_in_insight_folder = start_in_insight_folder
 
         self.monitor = threading.Condition()
         self.timed_out = False
@@ -285,6 +287,13 @@ def parse_args():
         "(used by the namespace sandbox, whose empty netns makes TCP "
         "loopback unreachable)",
     )
+    parser.add_argument(
+        "--start_in_insight_folder",
+        action="store_true",
+        help="Run an execution that has no remembered directory and no project "
+        "assets folder from --insight_folder instead of the process's own "
+        "directory (the jail root in the namespace sandbox).",
+    )
     return parser.parse_args()
 
 
@@ -344,4 +353,5 @@ if __name__ == "__main__":
         uds_path=args.uds_path,
         engine_owned=args.engine_owned,
         persist=args.persist,
+        start_in_insight_folder=args.start_in_insight_folder,
     )
