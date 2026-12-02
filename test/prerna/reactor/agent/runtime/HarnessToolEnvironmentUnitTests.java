@@ -44,12 +44,18 @@ class HarnessToolEnvironmentUnitTests {
 	@TempDir
 	Path agentFiles;
 
+	// spacing as on dev, before toolboxes
 	@Test
-	void describesBuiltInToolsWhenTheyAreTheDefaults() {
+	void keepsDefaultSpacingWithBuiltInTools() {
 		String block = SemossAgentHarness.toolEnvironmentBlock(false, false, null);
-		assertTrue(block.startsWith("## Tool environment\n- BashCommand, when enabled, allows: "));
-		assertTrue(block.contains("tool result.\n\n- In ExecutePythonCode"));
-		assertTrue(block.contains("destination.\n\n- node, npm, and npx are unavailable through BashCommand."));
+		assertTrue(block.startsWith("\n## Tool environment\n- BashCommand, when enabled, allows: "));
+		assertTrue(block.contains("tool result.\n- In ExecutePythonCode"));
+		assertTrue(block.contains("destination.\n- node, npm, and npx are unavailable through BashCommand."));
+		assertTrue(block.endsWith("when available."));
+
+		String both = SemossAgentHarness.toolEnvironmentBlock(false, true, CollaborationPrompts.FILES_PROMPT);
+		assertTrue(both.contains("destination.\n\n" + CollaborationPrompts.FILES_PROMPT
+				+ "\n- node, npm, npx and ExecuteNodeCode are unavailable"));
 	}
 
 	@Test
@@ -57,20 +63,21 @@ class HarnessToolEnvironmentUnitTests {
 		assertEquals("", SemossAgentHarness.toolEnvironmentBlock(true, false, null));
 
 		String pptx = SemossAgentHarness.toolEnvironmentBlock(true, true, null);
-		assertTrue(pptx.startsWith("## Tool environment\n- node, npm, npx and ExecuteNodeCode are unavailable"));
-		assertTrue(pptx.contains("BuildPptx"));
+		assertTrue(pptx.startsWith("\n\n## Tool environment\n- node, npm, npx and ExecuteNodeCode are unavailable"));
 		assertFalse(pptx.contains("BashCommand"));
 		assertFalse(pptx.contains("ExecutePythonCode"));
 
-		String collaboration = SemossAgentHarness.toolEnvironmentBlock(true, false,
-				CollaborationPrompts.FILES_PROMPT);
-		assertEquals(CollaborationPrompts.FILES_PROMPT, collaboration);
+		assertEquals("\n\n" + CollaborationPrompts.FILES_PROMPT,
+				SemossAgentHarness.toolEnvironmentBlock(true, false, CollaborationPrompts.FILES_PROMPT));
 	}
 
+	// PPTX notes get their own heading, not the Collaboration one
 	@Test
-	void keepsCollaborationNotesBetweenBuiltInSections() {
-		String block = SemossAgentHarness.toolEnvironmentBlock(false, false, CollaborationPrompts.FILES_PROMPT);
-		assertTrue(block.contains("destination.\n\n" + CollaborationPrompts.FILES_PROMPT + "\n\n- node, npm"));
+	void separatesPptxNotesFromCollaborationNotesUnderAToolbox() {
+		String block = SemossAgentHarness.toolEnvironmentBlock(true, true, CollaborationPrompts.FILES_PROMPT);
+		assertTrue(block.startsWith("\n\n" + CollaborationPrompts.FILES_PROMPT
+				+ "\n\n## Tool environment\n- node, npm, npx and ExecuteNodeCode are unavailable"));
+		assertFalse(block.contains("BashCommand"));
 	}
 
 	@Test

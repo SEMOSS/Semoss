@@ -1311,40 +1311,26 @@ public class SemossAgentHarness implements IAgentHarness {
 					- Do not substitute the room id or another project id for the target project id.\
 					""");
 		}
-		String toolEnvironment = toolEnvironmentBlock(PlatformAgentTools.defaultToolsReplaced(),
+		// the Collaboration prompt carries its file notes itself; other agents in a
+		// Collaboration room get them here
+		sb.append(toolEnvironmentBlock(PlatformAgentTools.defaultToolsReplaced(),
 				ctx.getAgentConfig().hasPptxWorkflow(),
-				// the Collaboration prompt carries this itself; other agents in a Collaboration
-				// room get it here
 				CollaborationUtils.isCollaborationRoom(room) && !collaborationBaseline(ctx, room)
 						? CollaborationPrompts.FILES_PROMPT
-						: null);
-		if (!toolEnvironment.isEmpty()) {
-			sb.append("\n\n").append(toolEnvironment);
-		}
+						: null));
 		return sb.toString();
 	}
 
-	/**
-	 * The "Tool environment" section of the runtime context. Its notes on the
-	 * built-in tools (BashCommand, ExecutePythonCode, ExecuteNodeCode and the file
-	 * tools) are left out when a toolbox replaces them; notes on harness-owned
-	 * PPTX workflow tools and Collaboration file delivery stay. Empty when nothing
-	 * applies.
-	 *
-	 * @param builtInToolsReplaced whether {@code AGENT_DEFAULT_TOOLS_MCP_ID} replaces
-	 *                             the built-in tools
-	 * @param pptxWorkflow         whether this run uses the PPTX workflow tools
-	 * @param collaborationFiles   Collaboration file-delivery notes, or {@code null}
-	 */
+	// Runtime context tail, appended as is; when a toolbox replaces the built-in tools only the
+	// PPTX workflow and Collaboration file notes stay (see PlatformAgentTools.defaultToolsReplaced)
 	static String toolEnvironmentBlock(boolean builtInToolsReplaced, boolean pptxWorkflow,
 			String collaborationFiles) {
 		StringBuilder sb = new StringBuilder();
 		if (!builtInToolsReplaced) {
-			sb.append("""
+			sb.append("\n## Tool environment\n").append("""
 					- BashCommand, when enabled, allows: %s. One command per call; no pipes, chaining, redirects, \
 					$(), backticks, absolute paths, ~ paths, or .. . \
 					Use working-directory-relative paths and read output from the tool result.
-
 					- In ExecutePythonCode, import Path from pathlib and smss_get_runtime_var from smssutil. \
 					Resolve each output as Path(smss_get_runtime_var("ROOT")) / "<filename>". \
 					Python's current directory may differ from ROOT. Do not change the shared process directory.
@@ -1352,40 +1338,35 @@ public class SemossAgentHarness implements IAgentHarness {
 					Also reopen binary documents with a format-appropriate reader at the exact ROOT destination.\
 					""".formatted(PlatformAgentToolHandlers.describeAllowedCommands()));
 		}
+		// its own section, with its own heading
 		if (collaborationFiles != null && !collaborationFiles.isEmpty()) {
-			appendSection(sb, collaborationFiles);
+			sb.append("\n\n").append(collaborationFiles);
 		}
+		String nodeNotes = null;
 		if (pptxWorkflow) {
-			appendSection(sb, """
+			nodeNotes = """
 					- node, npm, npx and ExecuteNodeCode are unavailable to the author. \
 					Save a single async IIFE as build-deck.js and call BuildPptx.
 					- For existing decks, call PreparePptxEdit first. \
 					Use its protected inputSnapshot and the editing helper; do not reconstruct the deck.
 					- ROOT is the working directory inside BuildPptx. \
 					Put all declarations inside the IIFE and await all asynchronous work.\
-					""");
+					""";
 		} else if (!builtInToolsReplaced) {
-			appendSection(sb, """
+			nodeNotes = """
 					- node, npm, and npx are unavailable through BashCommand. Use ExecuteNodeCode for JavaScript.
 					- Each ExecuteNodeCode call must be one (async () => { ... })() with every require and declaration inside it. \
 					Top-level declarations collide with earlier calls. Await all work; use globalThis for durable state.
 					- In ExecuteNodeCode, ROOT is the working directory and relative paths resolve there. \
 					Write outputs with path.join(ROOT, "<exact filename>"). \
 					APP_ROOT and USER_ROOT identify project and user assets when available.\
-					""");
+					""";
 		}
-		if (sb.length() == 0) {
-			return "";
+		if (nodeNotes != null) {
+			// built-in notes continue the section above; otherwise the notes open their own
+			sb.append(builtInToolsReplaced ? "\n\n## Tool environment\n" : "\n").append(nodeNotes);
 		}
-		// Collaboration file delivery has its own heading
-		return sb.charAt(0) == '#' ? sb.toString() : "## Tool environment\n" + sb;
-	}
-
-	private static void appendSection(StringBuilder sb, String text) {
-		if (sb.length() > 0) {
-			sb.append("\n\n");
-		}
-		sb.append(text);
+		return sb.toString();
 	}
 
 	private static String firstNonBlank(Object... values) {
@@ -1662,8 +1643,8 @@ public class SemossAgentHarness implements IAgentHarness {
 	 * off or when a toolbox replaces them.
 	 *
 	 * @param useDefaultTools      whether the agent uses the default tools
-	 * @param builtInToolsReplaced whether {@code AGENT_DEFAULT_TOOLS_MCP_ID} replaces
-	 *                             the built-in tools
+	 * @param builtInToolsReplaced whether {@code AGENT_DEFAULT_TOOLS_MCP_ID} (or its fallback
+	 *                             {@code AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID}) replaces the built-in tools
 	 * @param agentFilesDir        the folder of the agent's own files, or {@code null}
 	 */
 	static String agentFilesBlock(boolean useDefaultTools, boolean builtInToolsReplaced, String agentFilesDir) {
