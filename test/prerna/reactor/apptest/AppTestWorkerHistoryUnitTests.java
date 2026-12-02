@@ -31,7 +31,7 @@ class AppTestWorkerHistoryUnitTests {
         var projectProperties=helper.getDeclaredMethod("getProjectProp"); projectProperties.setAccessible(true);
         Properties projects=(Properties)projectProperties.invoke(instance.invoke(null));
         Object oldProject=projects.get("history-worker");
-        
+
         IProject project=mock(IProject.class);
         when(project.getCatalogType()).thenReturn(prerna.engine.api.IEngine.CATALOG_TYPE.PROJECT);
         when(project.getEngineId()).thenReturn("history-worker");
