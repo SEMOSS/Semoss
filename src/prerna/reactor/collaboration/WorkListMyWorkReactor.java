@@ -30,28 +30,41 @@ package prerna.reactor.collaboration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import prerna.auth.User;
+import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.WorkTaskUtils;
+import prerna.collaboration.WorkWhatNeedsMe;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkListMyWork(status=["open"], topicId=["..."], includeSuggested=[false]);
+// WorkListMyWork(status=["open"], topicId=["..."], includeSuggested=[false], checkReplies=[false]);
 public class WorkListMyWorkReactor extends AbstractWorkTaskReactor {
 	private static final String STATUS = "status";
 	private static final String TOPIC_ID = "topicId";
 	private static final String INCLUDE_SUGGESTED = "includeSuggested";
+	private static final String CHECK_REPLIES = "checkReplies";
 
 	public WorkListMyWorkReactor() {
-		this.keysToGet = new String[] { STATUS, TOPIC_ID, INCLUDE_SUGGESTED };
-		this.keyRequired = new int[] { 0, 0, 0 };
+		this.keysToGet = new String[] { STATUS, TOPIC_ID, INCLUDE_SUGGESTED, CHECK_REPLIES };
+		this.keyRequired = new int[] { 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
+		User user = getUser();
 		Map<String, Object> filter = new LinkedHashMap<>();
 		filter.put("status", getString(STATUS));
 		filter.put("topicId", getString(TOPIC_ID));
 		filter.put("includeSuggested", Boolean.TRUE.equals(getBoolean(INCLUDE_SUGGESTED)));
-		return mapResult(WorkTaskUtils.listMyWork(getUser(), filter));
+		Map<String, Object> result = WorkTaskUtils.listMyWork(user, filter);
+		if (!CollaborationUtils.brainEnabled() && Boolean.TRUE.equals(getBoolean(CHECK_REPLIES))) {
+			try {
+				result.put("replyCheck", WorkWhatNeedsMe.checkTrackedReplies(user));
+			} catch (RuntimeException e) {
+				result.put("replyCheck", Map.of("suggestions", java.util.List.of(), "error", e.getMessage()));
+			}
+		}
+		return mapResult(result);
 	}
 
 	@Override
@@ -62,6 +75,8 @@ public class WorkListMyWorkReactor extends AbstractWorkTaskReactor {
 						+ "It does not list mail waiting on a reply; use SearchMail for that")
 				.key(STATUS, "open (default), done, or all").key(TOPIC_ID, "Only work items under this topic")
 				.key(INCLUDE_SUGGESTED, key -> key.type(Boolean.class).description(
-						"Also list the steps Brain pulled from mail that no work item holds yet; they are often noise"));
+						"Also list the steps Brain pulled from mail that no work item holds yet; they are often noise"))
+				.key(CHECK_REPLIES, key -> key.type(Boolean.class).description(
+						"In live mode, check admitted email threads via Graph metadata (0 LLM calls) for reply suggestions"));
 	}
 }

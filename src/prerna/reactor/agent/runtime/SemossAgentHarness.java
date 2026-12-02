@@ -49,6 +49,7 @@ import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationPrompts;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationUtils;
+import prerna.collaboration.CollaborationWikiUtils;
 import prerna.collaboration.WorkRoutinePreferences;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
@@ -266,7 +267,8 @@ public class SemossAgentHarness implements IAgentHarness {
 				? SemossHarnessPrompts.SYSTEM_PROMPT
 				: CollaborationRunMode.isRoutine(room) && ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH
 						? CollaborationPrompts.routinePrompt(CollaborationUtils.routineDelivery(room))
-						: CollaborationPrompts.BASE_PROMPT);
+						: CollaborationUtils.brainEnabled() ? CollaborationPrompts.BASE_PROMPT
+								: CollaborationPrompts.livePrompt());
 		composed.append("\n\n").append(DeferredAgentTools.PROMPT);
 		// Prompt block matches the tools exposed to this run.
 		if (canSpawn && !agentConfig.hasPptxWorkflow()) {
@@ -330,6 +332,13 @@ public class SemossAgentHarness implements IAgentHarness {
 			String memoryBlock = BrainMemoryRecall.promptBlock(ctx.getInsight().getUser(), room);
 			if (memoryBlock != null) {
 				composed.append("\n\n").append(memoryBlock);
+			}
+			if (memoryBlock != null || !CollaborationUtils.brainEnabled()) {
+				String wikiBlock = CollaborationWikiUtils.promptBlock(ctx.getInsight().getUser(),
+						CollaborationRunMode.isRoutine(room));
+				if (wikiBlock != null && !wikiBlock.isBlank()) {
+					composed.append("\n\n").append(wikiBlock);
+				}
 			}
 			// the owner's chat: the routines that read preferences, never memories, and their current text
 			String routineBlock = WorkRoutinePreferences.promptBlock(ctx.getInsight().getUser(), room);

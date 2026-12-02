@@ -53,7 +53,7 @@ public class WorkListRoutineRunsReactor extends AbstractCollaborationReactor {
 				"Lists the signed-in user's past runs of one routine, newest first: when each started and finished, "
 						+ "whether it was scheduled or run by hand, completed, failed or running, and whether it has output to discuss")
 				.key(ROUTINE_ID,
-						"Routine id: inbox-daily-brief, weekly-meeting-agendas, event-planning, expense-review, or the id of "
+						"Routine id: inbox-daily-brief, weekly-meeting-agendas, event-planning, expense-review, wiki-maintenance, or the id of "
 								+ "one of the owner's own routines");
 	}
 }

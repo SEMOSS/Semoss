@@ -696,14 +696,14 @@ public final class BrainThreadFinder {
 	}
 
 	// the words the body search may use to find and show passages: without the filler of a question
-	private static List<String> bodyTokens(String query) {
+	static List<String> bodyTokens(String query) {
 		List<String> out = new ArrayList<>(tokens(query));
 		out.removeIf(QUESTION_WORDS::contains);
 		return out;
 	}
 
 	// the words that say what the owner is after, without how the question was asked; all of them when that leaves none
-	private static List<String> strongTokens(String query) {
+	static List<String> strongTokens(String query) {
 		List<String> strong = bodyTokens(query);
 		return strong.isEmpty() ? tokens(query) : strong;
 	}

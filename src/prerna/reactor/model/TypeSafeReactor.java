@@ -27,7 +27,12 @@
  *******************************************************************************/
 package prerna.reactor.model;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -49,10 +54,12 @@ import prerna.util.Utility;
  */
 public class TypeSafeReactor extends AbstractReactor {
 
+	private static final String IMAGES_KEY = "images";
+
 	public TypeSafeReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), "state", "questions",
-				ReactorKeysEnum.PARAM_VALUES_MAP.getKey() };
-		this.keyRequired = new int[] { 1, 1, 1, 0 };
+				ReactorKeysEnum.PARAM_VALUES_MAP.getKey(), IMAGES_KEY };
+		this.keyRequired = new int[] { 1, 1, 1, 0, 0 };
 	}
 
 	@Override
@@ -70,8 +77,50 @@ public class TypeSafeReactor extends AbstractReactor {
 		Object state = getInput(1);
 		Map<String, Object> questions = getMapInput(2, true);
 		Map<String, Object> parameters = getMapInput(3, false);
-		TypeSafeModelEngineResponse response = engine.evaluate(state, questions, this.insight, parameters);
+		Map<String, String> images = getImages();
+		TypeSafeModelEngineResponse response = engine.evaluate(state, questions, images, this.insight, parameters);
 		return new NounMetadata(response.toMap(), PixelDataType.MAP, PixelOperationType.OPERATION);
+	}
+
+	// images only by name: alias -> insight file, data URI, or raw base64
+	private Map<String, String> getImages() {
+		GenRowStruct row = this.store.getGenRowStruct(IMAGES_KEY);
+		if (row == null || row.isEmpty()) {
+			return null;
+		}
+		Object value = getInput(4);
+		if (!(value instanceof Map<?, ?> map) || map.isEmpty()) {
+			throw new IllegalArgumentException(IMAGES_KEY + " must be a nonempty map of alias to image");
+		}
+		Map<String, String> images = new LinkedHashMap<>();
+		for (Map.Entry<?, ?> entry : map.entrySet()) {
+			if (!(entry.getKey() instanceof String alias) || !(entry.getValue() instanceof String image)) {
+				throw new IllegalArgumentException(IMAGES_KEY + " must map string aliases to string images");
+			}
+			images.put(alias, toBase64(image));
+		}
+		return images;
+	}
+
+	private String toBase64(String image) {
+		if (image.startsWith("data:")) {
+			int comma = image.indexOf(',');
+			if (comma < 0) {
+				throw new IllegalArgumentException("Malformed image data URI");
+			}
+			return image.substring(comma + 1);
+		}
+		// a file inside the insight folder; anything else is taken as raw base64
+		try {
+			File folder = new File(this.insight.getInsightFolder()).getCanonicalFile();
+			File file = new File(this.insight.getAbsoluteInsightFolderPath(image)).getCanonicalFile();
+			if (file.isFile() && file.toPath().startsWith(folder.toPath())) {
+				return Base64.getEncoder().encodeToString(Files.readAllBytes(file.toPath()));
+			}
+		} catch (IOException | RuntimeException e) {
+			// not a readable insight file, fall through to raw base64
+		}
+		return image;
 	}
 
 	private Object getInput(int index) {
@@ -125,6 +174,8 @@ public class TypeSafeReactor extends AbstractReactor {
 						"Text, a map, or a list to evaluate. List state can be nested in a map to preserve its shape.")
 				.key("questions",
 						"Map of question names to objects with type (choice, score, noul), instructions, and criteria.")
+				.key(IMAGES_KEY,
+						"Optional map of alias to image (insight file name, data URI, or base64). The state or questions refer to an image by its alias, for example <image_1>.")
 				.key(ReactorKeysEnum.PARAM_VALUES_MAP,
 						"Optional timeout (seconds) and max_retries; model selection comes from the engine.");
 	}

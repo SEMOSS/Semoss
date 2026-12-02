@@ -42,35 +42,39 @@ public class WorkSuggestTwinKnowledgeReactor extends AbstractCollaborationReacto
 	private static final String PROMPT = "prompt";
 	private static final String KINDS = "kinds";
 	private static final String SINCE_DAYS = "sinceDays";
+	private static final String TWIN_ID = "twinId";
+	private static final String EXCLUDE_EXISTING = "excludeExisting";
 
 	public WorkSuggestTwinKnowledgeReactor() {
-		this.keysToGet = new String[] { PROMPT, KINDS, SINCE_DAYS };
-		this.keyRequired = new int[] { 1, 0, 0 };
+		this.keysToGet = new String[] { PROMPT, KINDS, SINCE_DAYS, TWIN_ID, EXCLUDE_EXISTING };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		return mapResult(WorkTwinSuggest.suggest(getUser(), getString(PROMPT), getNounAsStringList(KINDS),
-				getInt(SINCE_DAYS)));
+				getInt(SINCE_DAYS), getString(TWIN_ID), getBoolean(EXCLUDE_EXISTING)));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Suggests emails, Teams chats and files for the signed-in user's Digital Twin: searches their own "
-						+ "Outlook mailbox, Teams chats and OneDrive for what the prompt describes, and returns "
+						+ "Outlook mailbox, Teams chats and OneDrive for what the prompt or twin describes, and returns "
 						+ "the ones that fit with the reason for each. Nothing is copied or saved; the caller "
 						+ "copies in the ones the user picks")
-				.key(PROMPT, "What the Digital Twin should know, in the user's words, up to 1000 characters")
+				.key(PROMPT, "Optional when twinId is provided; what the Digital Twin should know, up to 1000 characters")
 				.key(KINDS, key -> key.type(List.class).description("Optional kinds to look for: email, chat and "
 						+ "file. Only the places that hold them are searched: Outlook, Teams chats and OneDrive. "
 						+ "All three when left out"))
 				.key(SINCE_DAYS, key -> key.type(Integer.class)
-						.description("Optional number of days back to look. Any time when left out"))
+						.description("Optional number of days back to look. Defaults to days since last twin copy when twinId is given"))
+				.key(TWIN_ID, "Optional Digital Twin projectId to seed search from its description/sources and filter already-copied items")
+				.key(EXCLUDE_EXISTING, key -> key.type(Boolean.class)
+						.description("Optional; excludes items already in twin-sources.json (defaults to true when twinId is passed)"))
 				.output(Map.class, "suggestions, the best first, each with kind (email, chat or file), id (an "
 						+ "email's conversationId, a chatId, or a drive item id with its driveId), title, from, "
-						+ "date, preview and reason, and where it is known person, whose picture to show: an "
-						+ "email's sender by email, a one on one chat's other person by userId or email; and "
-						+ "notes, one for each place that could not be searched or was searched only in part");
+						+ "date, preview, reason, optional sensitivityLabel/sensitivityWarning, and where it is known person; "
+						+ "and notes, one for each place that could not be searched or was searched only in part");
 	}
 }
