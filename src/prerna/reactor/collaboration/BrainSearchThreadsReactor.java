@@ -37,6 +37,8 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.collaboration.BrainThreadFinder;
 import prerna.collaboration.BrainTopicBrief;
+import prerna.collaboration.CollaborationUtils;
+import prerna.collaboration.LiveMailService;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -52,17 +54,30 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 	private static final String PERSON = "person";
 	private static final String FROM = "from";
 	private static final String TO = "to";
+	private static final String FOLDER = "folder";
+	private static final String UNREAD_ONLY = "unreadOnly";
+	private static final String FOCUSED_ONLY = "focusedOnly";
 	private static final String LIMIT = "limit";
 	private static final String ALL_TOPICS = "allTopics";
 
 	public BrainSearchThreadsReactor() {
-		this.keysToGet = new String[] { TOPIC_ID, TOPIC, QUERY, PERSON, FROM, TO, LIMIT, ALL_TOPICS };
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0 };
+		if (CollaborationUtils.brainEnabled()) {
+			this.keysToGet = new String[] { TOPIC_ID, TOPIC, QUERY, PERSON, FROM, TO, LIMIT, ALL_TOPICS };
+			this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0 };
+		} else {
+			this.keysToGet = new String[] { QUERY, PERSON, FROM, TO, FOLDER, UNREAD_ONLY, FOCUSED_ONLY, LIMIT };
+			this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0 };
+		}
 	}
 
 	@Override
 	public NounMetadata execute() {
 		User user = getUser();
+		if (!CollaborationUtils.brainEnabled()) {
+			return mapResult(LiveMailService.search(user, getString(QUERY), getString(PERSON), getString(FROM),
+					getString(TO), getString(FOLDER), getBoolean(UNREAD_ONLY), getBoolean(FOCUSED_ONLY),
+					getIntFromKeyOrCurRow(LIMIT)));
+		}
 		String topicId = getString(TOPIC_ID);
 		String topic = getString(TOPIC);
 		// a topic limits the search to the threads in it
@@ -106,6 +121,23 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return super.getReactorDefinition().description(
+					"Searches the owner's Microsoft 365 mail live (subject, body, and participants) or lists recent "
+							+ "messages by folder, date, unread status, or Focused Inbox, grouped by conversationId, newest "
+							+ "first. Applies the owner's keep-out rules and excludes drafts, Deleted Items, and Junk. "
+							+ "Read a conversation with ReadThread using its conversationId (or threadId).")
+					.key(QUERY, "Optional. Names or key words to search across subject, body, and sender (not long prose)")
+					.key(PERSON,
+							"Optional. Only conversations with a sender or recipient whose name, email, or domain (e.g. 'bofa.com') matches")
+					.key(FROM, "Optional. Only messages received on or after this date (YYYY-MM-DD)")
+					.key(TO, "Optional. Only messages received on or before this date (YYYY-MM-DD)")
+					.key(FOLDER, "Optional. Folder name or id (e.g. inbox, sentitems, archive, or 'all')")
+					.key(UNREAD_ONLY, key -> key.type(Boolean.class).description("true to return only unread mail"))
+					.key(FOCUSED_ONLY,
+							key -> key.type(Boolean.class).description("true to return only Focused Inbox mail"))
+					.key(LIMIT, "Max conversations to return, default 10, at most 25");
+		}
 		return super.getReactorDefinition().description(
 				"Finds threads in the owner's Brain by words in the subject, summary, or people, by person, or by date, "
 						+ "newest first; each result names its topics. Pass a topic to look only inside it, and with nothing "

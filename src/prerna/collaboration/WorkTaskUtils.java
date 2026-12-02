@@ -330,7 +330,20 @@ public final class WorkTaskUtils {
 		}
 		// topics the owner says it is not about
 		List<String> removeTopicIds = strings(args.get("removeTopicIds"));
-		List<String> threadIds = strings(args.get("threadIds"));
+		List<String> rawThreadIds = strings(args.get("threadIds"));
+		final List<String> threadIds;
+		if (!CollaborationUtils.brainEnabled() && !rawThreadIds.isEmpty()) {
+			List<String> resolved = new ArrayList<>(rawThreadIds.size());
+			for (String threadId : rawThreadIds) {
+				String admitted = BrainAdmit.ensureThread(user, threadId);
+				if (admitted != null && !resolved.contains(admitted)) {
+					resolved.add(admitted);
+				}
+			}
+			threadIds = resolved;
+		} else {
+			threadIds = rawThreadIds;
+		}
 		for (String threadId : threadIds) {
 			BrainThreadUtils.requireThread(ownerId, ownerType, threadId);
 		}
@@ -421,7 +434,10 @@ public final class WorkTaskUtils {
 			throw new IllegalArgumentException("Step text is required");
 		}
 		String taskId = blankToNull(args.get("taskId"));
-		String threadId = blankToNull(args.get("threadId"));
+		String rawThreadId = blankToNull(args.get("threadId"));
+		final String threadId = rawThreadId != null && !CollaborationUtils.brainEnabled()
+				? BrainAdmit.ensureThread(user, rawThreadId)
+				: rawThreadId;
 		String topicId = blankToNull(args.get("topicId"));
 		String assignee = blankToNull(args.get("assigneeId"));
 		String kind = lower(args.get("kind"));
@@ -879,8 +895,10 @@ public final class WorkTaskUtils {
 					}
 					return null;
 				}, ownerId, ownerType);
-		outside(ownerId, ownerType).forEach(thread -> out.computeIfPresent(thread,
-				(t, verdict) -> ASIDE.contains(verdict) ? verdict : OUTSIDE));
+		if (CollaborationUtils.brainEnabled()) {
+			outside(ownerId, ownerType).forEach(thread -> out.computeIfPresent(thread,
+					(t, verdict) -> ASIDE.contains(verdict) ? verdict : OUTSIDE));
+		}
 		return out;
 	}
 

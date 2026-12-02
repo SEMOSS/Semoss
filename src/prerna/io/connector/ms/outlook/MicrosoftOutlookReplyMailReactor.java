@@ -71,6 +71,7 @@ public class MicrosoftOutlookReplyMailReactor extends AbstractReplyMailReactor {
 
 	/** Writes the reply as a draft in the thread of the message it answers; shared with SaveDraft's replyTo. */
 	static ComposedMail draftReplyFor(User user, ReplyMailRequest request) throws Exception {
+		MicrosoftOutlookArchive.requireMain(request.id());
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 		// the files are read before anything is written to the mailbox, so one that

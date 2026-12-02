@@ -78,8 +78,8 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 			+ "parentFolderId,isDraft,bodyPreview";
 	private static final int RETRIES = 3;
 	private static final long MAX_WAIT_MS = 10000;
-	private static final String MAIL_SELECT = "subject,from,toRecipients,ccRecipients,body,uniqueBody,receivedDateTime,"
-			+ "conversationId,webLink,hasAttachments";
+	private static final String MAIL_SELECT = "id,subject,from,toRecipients,ccRecipients,body,uniqueBody,"
+			+ "receivedDateTime,conversationId,webLink,hasAttachments,isDraft,parentFolderId,internetMessageId";
 	// the base attachment properties only, so a listing never carries file bytes
 	private static final String ATTACHMENT_SELECT = "id,name,contentType,size,isInline";
 
@@ -96,7 +96,7 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 	}
 
 	// runs the work once this owner's other Graph calls are done
-	private static <T> T inTurn(User user, Callable<T> work) throws Exception {
+	static <T> T inTurn(User user, Callable<T> work) throws Exception {
 		String key;
 		try {
 			key = CollaborationDbUtils.ownerOf(user).getValue0();

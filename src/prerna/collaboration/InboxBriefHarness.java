@@ -50,7 +50,11 @@ public final class InboxBriefHarness implements IAgentHarness {
 
 	@Override
 	public AgentHarnessResult execute(AgentRunContext ctx) {
-		InputMessage input = InputMessage.builder(ctx.getRoom()).withSystemPrompt(INSTRUCTIONS)
+		String wikiBlock = CollaborationUtils.brainEnabled() ? ""
+				: CollaborationWikiUtils.promptBlock(ctx.getInsight().getUser(), true);
+		String systemPrompt = (wikiBlock == null || wikiBlock.isBlank()) ? INSTRUCTIONS
+				: INSTRUCTIONS + "\n\n" + wikiBlock;
+		InputMessage input = InputMessage.builder(ctx.getRoom()).withSystemPrompt(systemPrompt)
 				.withText(ctx.getInput(), "Create my daily inbox brief.")
 				.withModelType(ctx.getModelEngine().getModelType()).withParamMap(Map.of()).build();
 		input.setAgentRun(new AgentRunMessageContext(ctx.getRunId(), "input"));
