@@ -32,6 +32,7 @@ import java.util.Map;
 import prerna.auth.User;
 import prerna.collaboration.BrainDraftFormat;
 import prerna.collaboration.BrainThreadMessages;
+import prerna.collaboration.CollaborationUtils;
 import prerna.io.connector.mail.AbstractReplyMailReactor.ReplyMailRequest;
 import prerna.io.connector.mail.AbstractSaveDraftReactor;
 import prerna.io.connector.mail.ComposedMail;
@@ -99,7 +100,9 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 		}
 		Map<String, Object> email = BrainThreadMessages.composeSource(user, id);
 		if (email == null || !(email.get("id") instanceof String outlookId)) {
-			throw new IllegalArgumentException("That emailRef is not in your Brain; pass an id or emailRef a read returned.");
+			throw new IllegalArgumentException(CollaborationUtils.brainEnabled()
+					? "That emailRef is not in your Brain; pass an id or emailRef a read returned."
+					: "That emailRef could not be found or is hidden by your rules; pass an id or emailRef a read returned.");
 		}
 		return outlookId;
 	}

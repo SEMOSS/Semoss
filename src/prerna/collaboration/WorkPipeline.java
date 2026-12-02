@@ -241,7 +241,7 @@ public final class WorkPipeline {
 
 	/** After a sync: the threads with new mail, in the background. */
 	public static void queue(User user, String ownerId, String ownerType, Collection<String> threadIds) {
-		if (threadIds == null || threadIds.isEmpty()) {
+		if (!CollaborationUtils.brainEnabled() || threadIds == null || threadIds.isEmpty()) {
 			return;
 		}
 		String engine;
@@ -348,6 +348,9 @@ public final class WorkPipeline {
 	 * threads and reads each of them again from the start.
 	 */
 	public static Map<String, Object> backfill(User user, int days, boolean replaceOld) {
+		if (!CollaborationUtils.brainEnabled()) {
+			throw new IllegalArgumentException("Background work-item build is off in live mode.");
+		}
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -431,6 +434,9 @@ public final class WorkPipeline {
 
 	/** Where the owner's last build stands. */
 	public static Map<String, Object> status(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Map.of("pending", 0, "state", "done", "skipped", "live");
+		}
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Map<String, Object> run = RUNS.get(key(owner.getValue0(), owner.getValue1()));
 		Map<String, Object> out = new LinkedHashMap<>();
@@ -1402,6 +1408,9 @@ public final class WorkPipeline {
 	 * progress.
 	 */
 	public static Map<String, Object> tidyAll(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			throw new IllegalArgumentException("Background work-item tidying is off in live mode.");
+		}
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -1517,6 +1526,9 @@ public final class WorkPipeline {
 	 * the owner's sync runs finish a build that was cut off.
 	 */
 	public static void firstBuild(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		try {
 			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 			String ownerId = owner.getValue0();

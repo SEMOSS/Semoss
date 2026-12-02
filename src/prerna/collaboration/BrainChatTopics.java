@@ -86,7 +86,8 @@ public final class BrainChatTopics {
 
 	/** After a run in the owner's chat: score it once the turn has settled. Does nothing without a classifier. */
 	public static void schedule(User user, String roomId) {
-		if (user == null || roomId == null || BrainThreadClassifier.platformEngine() == null) {
+		if (!CollaborationUtils.brainEnabled() || user == null || roomId == null
+				|| BrainThreadClassifier.platformEngine() == null) {
 			return;
 		}
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -112,6 +113,9 @@ public final class BrainChatTopics {
 
 	/** Scores the chat now and applies the result: { roomId, topicId, confidence, action }. */
 	static Map<String, Object> classify(User user, String roomId) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Map.of("roomId", roomId == null ? "" : roomId, "action", "none", "skipped", "live");
+		}
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();

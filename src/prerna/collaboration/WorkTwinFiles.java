@@ -38,6 +38,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -137,6 +138,137 @@ public final class WorkTwinFiles {
 		classLogger.info("Digital Twin file added from a chat: bytes={}", source.toFile().length());
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("file", "agent:/" + saved);
+		return out;
+	}
+
+	/**
+	 * Copies selected Markdown pages from the signed-in owner's {@code llm-wiki}
+	 * into a shared Digital Twin's {@code public/files/} folder using the same
+	 * lock, validation, placeholder cleanup, git commit, and cluster push path.
+	 */
+	public static Map<String, Object> addWikiPages(User user, String twinId, List<String> paths) {
+		if (!canManage(user, twinId)) {
+			throw new IllegalArgumentException("Digital Twin " + twinId + " does not exist or is not yours to change");
+		}
+		if (paths == null || paths.isEmpty()) {
+			throw new IllegalArgumentException("Select at least one wiki page");
+		}
+		IProject project = Utility.getProject(twinId);
+		if (project == null) {
+			throw new IllegalArgumentException("The Digital Twin could not be opened");
+		}
+		Path folder = filesFolder(project);
+		boolean strict = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE));
+
+		record LoadedPage(String path, String title, String content, String fileName) {
+		}
+
+		List<LoadedPage> toCopy = new ArrayList<>();
+		List<Map<String, Object>> items = new ArrayList<>();
+		Set<String> seenPaths = new LinkedHashSet<>();
+		int skipped = 0;
+
+		for (String rawPath : paths) {
+			if (rawPath == null || rawPath.isBlank()) {
+				continue;
+			}
+			Map<String, Object> page;
+			try {
+				page = CollaborationWikiUtils.readPage(user, rawPath);
+			} catch (IllegalArgumentException e) {
+				skipped++;
+				Map<String, Object> item = new LinkedHashMap<>();
+				item.put("path", rawPath.trim());
+				item.put("status", "skipped");
+				item.put("reason", e.getMessage());
+				items.add(item);
+				continue;
+			}
+			String pagePath = String.valueOf(page.get("path"));
+			if (!seenPaths.add(pagePath)) {
+				skipped++;
+				Map<String, Object> item = new LinkedHashMap<>();
+				item.put("path", pagePath);
+				item.put("status", "skipped");
+				item.put("reason", "duplicate");
+				items.add(item);
+				continue;
+			}
+			String fileName = Path.of(pagePath).getFileName().toString();
+			FileSystemUtil.validateAssetFiles(List.of(FOLDER + "/" + fileName), strict);
+			toCopy.add(new LoadedPage(pagePath, String.valueOf(page.get("title")),
+					String.valueOf(page.get("content")), fileName));
+		}
+
+		if (toCopy.isEmpty()) {
+			Map<String, Object> out = new LinkedHashMap<>();
+			out.put("added", 0);
+			out.put("skipped", skipped);
+			out.put("items", items);
+			return out;
+		}
+
+		int addedCount = 0;
+		List<String> addedRelPaths = new ArrayList<>();
+		Path stagingDir = null;
+		ReentrantLock lock = ProjectSyncUtility.getProjectLock(twinId);
+		lock.lock();
+		try {
+			stagingDir = Files.createTempDirectory("wiki-twin-");
+			for (LoadedPage page : toCopy) {
+				String requested = FOLDER + "/" + page.fileName();
+				Path existing = folder.resolve(requested).normalize();
+				if (existing.startsWith(folder) && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)) {
+					String current = Files.readString(existing, StandardCharsets.UTF_8);
+					if (current.equals(page.content())) {
+						skipped++;
+						Map<String, Object> item = new LinkedHashMap<>();
+						item.put("path", page.path());
+						item.put("title", page.title());
+						item.put("file", "agent:/" + requested);
+						item.put("status", "skipped");
+						item.put("reason", "already_present");
+						items.add(item);
+						continue;
+					}
+				}
+				Path stagedFile = stagingDir.resolve(page.fileName());
+				Files.writeString(stagedFile, page.content(), StandardCharsets.UTF_8);
+				File written = FileSystemUtil.copyResolvedFile(stagedFile.toString(),
+						folder.resolve(requested).toString(), false);
+				String saved = FileSystemUtil.siblingPath(requested, written.getName());
+				addedRelPaths.add(saved);
+				addedCount++;
+				Map<String, Object> item = new LinkedHashMap<>();
+				item.put("path", page.path());
+				item.put("title", page.title());
+				item.put("file", "agent:/" + saved);
+				item.put("status", "added");
+				items.add(item);
+			}
+			if (!addedRelPaths.isEmpty()) {
+				List<String> dropped = List.of();
+				try {
+					dropped = dropPlaceholders(folder);
+				} catch (IOException e) {
+					classLogger.warn("A Digital Twin's placeholder files could not be removed: {}", e.toString());
+				}
+				record(user, project, folder, addedRelPaths, dropped,
+						"add: " + addedRelPaths.size() + " wiki page(s)");
+			}
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not copy wiki pages to the Digital Twin: " + e.getMessage(), e);
+		} finally {
+			if (stagingDir != null) {
+				FileUtils.deleteQuietly(stagingDir.toFile());
+			}
+			lock.unlock();
+		}
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("added", addedCount);
+		out.put("skipped", skipped);
+		out.put("items", items);
 		return out;
 	}
 
