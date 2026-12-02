@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 
+import org.apache.hc.core5.http.ContentType;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
@@ -56,11 +57,15 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
+import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
+import prerna.io.connector.ms.onedrive.MicrosoftOneDriveItemMapper;
 import prerna.io.connector.ms.teams.MicrosoftTeamsMessageHelper;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
+import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
@@ -114,9 +119,11 @@ public final class WorkTwinUpdates {
 	static final int PER_THREAD = 100;
 	// the newest messages of a chat that are read, which is what a copy of it holds
 	static final int CHAT_MESSAGES = 50;
-	// shortcut: one Graph read per file, one after another, so a check stops at this many; send them as $batch
-	// requests (it takes 20) when twins come to hold more files than this
-	static final int MAX_FILE_READS = 200;
+	// Graph $batch takes 20 file state requests per call
+	static final int FILE_BATCH = 20;
+	static final int MAX_FILE_READS = 1000;
+	private static final int FILE_BATCH_RETRIES = 3;
+	private static final String GRAPH_BASE = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0";
 
 	private static final String LOCK = "twin-copies";
 
@@ -153,6 +160,15 @@ public final class WorkTwinUpdates {
 
 		/** What its drive holds for a file now; null when it is not there. */
 		Map<String, Object> file(String driveId, String itemId) throws Exception;
+
+		/**
+		 * Optional batch read of drive files, keyed by {@code (driveId|itemId)} to
+		 * state map, {@link WorkTwinUpdates#GONE}, or {@link WorkTwinUpdates#UNKNOWN}.
+		 * Returns {@code null} when batching is not supported (falls back to {@link #file}).
+		 */
+		default Map<String, Object> filesBatch(List<Copy> targets) {
+			return null;
+		}
 	}
 
 	private record Row(String id, String projectId, String key, Instant copiedAt, String change, Instant sourceAt,
@@ -273,6 +289,11 @@ public final class WorkTwinUpdates {
 				@Override
 				public Map<String, Object> file(String driveId, String itemId) throws Exception {
 					return MicrosoftOneDriveHelper.fileState(token(user), driveId, itemId, null);
+				}
+
+				@Override
+				public Map<String, Object> filesBatch(List<Copy> targets) {
+					return fetchFilesBatch(user, targets);
 				}
 			};
 			// only a copied thread needs the folders, and reading them walks the mailbox when they are old
@@ -608,27 +629,36 @@ public final class WorkTwinUpdates {
 
 	private static List<Finding> files(List<Copy> copies, Source source) {
 		List<Finding> findings = new ArrayList<>();
+		if (copies.isEmpty()) {
+			return findings;
+		}
 		// each file's state, or GONE, or UNKNOWN when it could not be read
-		Map<String, Object> read = new HashMap<>();
-		int reads = 0;
-		boolean silent = false;
-		for (Copy copy : copies) {
-			String id = (copy.driveId() == null ? "" : copy.driveId()) + '|' + copy.key();
-			if (!read.containsKey(id)) {
-				Object answer = UNKNOWN;
-				if (!silent && reads < MAX_FILE_READS) {
-					reads++;
-					try {
-						Map<String, Object> state = source.file(copy.driveId(), copy.key());
-						answer = state == null ? GONE : state;
-					} catch (Exception e) {
-						classLogger.warn("A Digital Twin check could not read a copied file's state", e);
-						// Graph did not answer, and the files after this one would only wait for the same
-						silent = e.getMessage() == null || !e.getMessage().contains(" returned HTTP ");
+		Map<String, Object> read = source.filesBatch(copies);
+		if (read == null) {
+			read = new HashMap<>();
+			int reads = 0;
+			boolean silent = false;
+			for (Copy copy : copies) {
+				String id = fileKey(copy);
+				if (!read.containsKey(id)) {
+					Object answer = UNKNOWN;
+					if (!silent && reads < MAX_FILE_READS) {
+						reads++;
+						try {
+							Map<String, Object> state = source.file(copy.driveId(), copy.key());
+							answer = state == null ? GONE : state;
+						} catch (Exception e) {
+							classLogger.warn("A Digital Twin check could not read a copied file's state", e);
+							// Graph did not answer, and the files after this one would only wait for the same
+							silent = e.getMessage() == null || !e.getMessage().contains(" returned HTTP ");
+						}
 					}
+					read.put(id, answer);
 				}
-				read.put(id, answer);
 			}
+		}
+		for (Copy copy : copies) {
+			String id = fileKey(copy);
 			if (!(read.get(id) instanceof Map<?, ?> state)) {
 				// an id the record names no drive for was looked for in the owner's own drive, and a file of another
 				// drive is not there either: that says nothing about the original
@@ -652,6 +682,117 @@ public final class WorkTwinUpdates {
 			}
 		}
 		return findings;
+	}
+
+	private static String fileKey(Copy copy) {
+		return (copy.driveId() == null ? "" : copy.driveId()) + '|' + copy.key();
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> fetchFilesBatch(User user, List<Copy> copies) {
+		Map<String, Copy> unique = new LinkedHashMap<>();
+		for (Copy copy : copies) {
+			String id = fileKey(copy);
+			if (!unique.containsKey(id) && unique.size() < MAX_FILE_READS) {
+				unique.put(id, copy);
+			}
+		}
+		Map<String, Object> out = new HashMap<>();
+		if (unique.isEmpty()) {
+			return out;
+		}
+		List<Map.Entry<String, Copy>> targets = new ArrayList<>(unique.entrySet());
+		boolean silent = false;
+		for (int start = 0; start < targets.size(); start += FILE_BATCH) {
+			int end = Math.min(targets.size(), start + FILE_BATCH);
+			if (silent) {
+				for (int i = start; i < end; i++) {
+					out.put(targets.get(i).getKey(), UNKNOWN);
+				}
+				continue;
+			}
+			Map<String, Map<String, Object>> pending = new LinkedHashMap<>();
+			Map<String, Map.Entry<String, Copy>> byReqId = new HashMap<>();
+			for (int i = start; i < end; i++) {
+				Map.Entry<String, Copy> entry = targets.get(i);
+				Copy copy = entry.getValue();
+				String reqId = String.valueOf(i - start);
+				try {
+					String url = (copy.driveId() == null || copy.driveId().isBlank())
+							? "/me/drive/items/" + ConnectorGuards.segment(copy.key())
+							: "/drives/" + ConnectorGuards.segment(copy.driveId()) + "/items/"
+									+ ConnectorGuards.segment(copy.key());
+					pending.put(reqId, Map.of("id", reqId, "method", "GET", "url", url));
+					byReqId.put(reqId, entry);
+				} catch (RuntimeException e) {
+					out.put(entry.getKey(), UNKNOWN);
+				}
+			}
+			Map<String, Integer> retries = new HashMap<>();
+			while (!pending.isEmpty()) {
+				Map<String, Object> reply;
+				try {
+					String token = token(user);
+					reply = CollaborationDbUtils.parseMap(HttpHelperUtility.postRequestStringBody(
+							GRAPH_BASE + "/$batch", MicrosoftLoginUtils.getBearerHeader(token),
+							CollaborationDbUtils.toJson(Map.of("requests", new ArrayList<>(pending.values()))),
+							ContentType.APPLICATION_JSON, null, null, null, BrainGraphHeaderSource.TIMEOUT));
+				} catch (RuntimeException e) {
+					if (e.getMessage() != null && e.getMessage().contains("Microsoft")) {
+						throw e;
+					}
+					classLogger.warn("A Digital Twin $batch file check failed", e);
+					silent = e.getMessage() == null || !e.getMessage().contains(" returned HTTP ");
+					for (String reqId : pending.keySet()) {
+						out.put(byReqId.get(reqId).getKey(), UNKNOWN);
+					}
+					break;
+				}
+				Map<String, Map<String, Object>> answered = new HashMap<>();
+				if (reply != null && reply.get("responses") instanceof List<?> list) {
+					for (Object r : list) {
+						if (r instanceof Map<?, ?> resp) {
+							answered.put(String.valueOf(resp.get("id")), (Map<String, Object>) resp);
+						}
+					}
+				}
+				Map<String, Map<String, Object>> next = new LinkedHashMap<>();
+				long wait = 0;
+				for (Map.Entry<String, Map<String, Object>> req : pending.entrySet()) {
+					String reqId = req.getKey();
+					Map.Entry<String, Copy> target = byReqId.get(reqId);
+					Map<String, Object> resp = answered.get(reqId);
+					int status = resp != null && resp.get("status") instanceof Number n ? n.intValue() : 0;
+					if (resp != null && (status == 429 || status >= 500)
+							&& retries.getOrDefault(reqId, 0) < FILE_BATCH_RETRIES) {
+						int attempt = retries.merge(reqId, 1, Integer::sum) - 1;
+						next.put(reqId, req.getValue());
+						wait = Math.max(wait, Math.min(10_000L, 1000L * (1L << attempt)));
+					} else if (status == 200 && resp.get("body") instanceof Map<?, ?> body) {
+						out.put(target.getKey(),
+								MicrosoftOneDriveItemMapper.toDriveItem((Map<String, Object>) body,
+										target.getValue().driveId()));
+					} else if (status == 404) {
+						out.put(target.getKey(), GONE);
+					} else {
+						out.put(target.getKey(), UNKNOWN);
+					}
+				}
+				pending = next;
+				if (wait > 0 && !pending.isEmpty()) {
+					try {
+						Thread.sleep(wait);
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						for (String reqId : pending.keySet()) {
+							out.put(byReqId.get(reqId).getKey(), UNKNOWN);
+						}
+						return out;
+					}
+				}
+			}
+		}
+		return out;
 	}
 
 	private static void put(Map<String, Object> detail, String key, String value) {
