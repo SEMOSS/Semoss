@@ -131,13 +131,24 @@ public final class NonoSandbox extends AbstractSandbox {
 		Path udsPath = workspace.ioDir().resolve("w.sock");
 		Path consoleLog = workspace.ioDir().resolve("console.txt");
 
-		// Ensure the user's per-jail secrets folder exists so nono can grant read-only access at start.
-		Path secretsDir = JailSecrets.ensureFolder(helper.getUserChrootFolder());
-
 		// Replay any paths granted before the worker existed into rw/ or ro/ before launching.
 		helper.setTransport(transporter);
 
-		NonoCommandBuilder.Options opts = currentOptions();
+		boolean phantomSecrets = SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
+		NonoCommandBuilder.Options baseOpts = currentOptions();
+		NonoSecrets.Bundle secretBundle = null;
+		Path secretsDir = null;
+		if (phantomSecrets) {
+			secretBundle = NonoSecrets.prepareForProjects(workspace, prefix, helper.getActiveProjectIds(),
+					baseOpts.allowDomains());
+		} else {
+			secretsDir = JailSecrets.ensureFolder(helper.getUserChrootFolder());
+		}
+
+		NonoCommandBuilder.Options opts = (secretBundle != null && secretBundle.hasSecrets())
+				? new NonoCommandBuilder.Options(baseOpts.nonoCli(), baseOpts.allowNetwork(), baseOpts.allowDomains(),
+						baseOpts.extraReadPaths(), secretBundle.profilePath())
+				: baseOpts;
 		List<String> cmd = NonoCommandBuilder.forPythonWorker(opts, workspace, serverDirectoryPath, pythonExe, pyBase,
 				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath, secretsDir);
 
@@ -146,6 +157,10 @@ public final class NonoSandbox extends AbstractSandbox {
 		pb.directory(serverDirectoryPath.toFile());
 		NonoCommandBuilder.configureEnvironment(pb.environment(), workspace, SandboxSettings.NONO_SCRUB_ENV.asBoolean(),
 				SandboxSettings.SANDBOX_PATH.value(), secretsDir);
+		if (phantomSecrets) {
+			pb.environment().put("SEMOSS_NONO_PHANTOM_SECRETS",
+					secretBundle != null ? secretBundle.phantomEnvJson() : "{}");
+		}
 		pb.redirectErrorStream(true);
 		pb.redirectOutput(consoleLog.toFile());
 

@@ -331,6 +331,32 @@ class NonoSandboxUnitTests {
 		}
 	}
 
+	@Test
+	void nonoSecretsGeneratesHostOnlyFilesAndProfileWithPhantomEnvMap(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		java.util.Properties props = new java.util.Properties();
+		props.setProperty("SANDBOX_SECRETS",
+				"[{\"name\":\"OPENWEATHER_API_KEY\",\"hosts\":[\"api.openweathermap.org\"],\"inject_mode\":\"query_param\",\"query_param_name\":\"appid\"}]");
+		props.setProperty("SANDBOX_SECRET_OPENWEATHER_API_KEY", "super-real-api-key-999");
+
+		List<NonoSecrets.SecretSpec> specs = NonoSecrets.parseProjectSecrets("c6643a1d-6a21-486c-a534-7c4b582438e1",
+				props);
+		assertEquals(1, specs.size());
+		assertEquals("query_param", specs.get(0).injectMode());
+		assertEquals("appid", specs.get(0).queryParamName());
+
+		NonoSecrets.Bundle bundle = NonoSecrets.prepare(ws, "test1", specs, List.of("pypi.org"));
+		assertTrue(bundle.hasSecrets());
+		assertTrue(Files.exists(bundle.profilePath()));
+		String profileJson = Files.readString(bundle.profilePath());
+		assertTrue(profileJson.contains("api.openweathermap.org"));
+		assertTrue(profileJson.contains("pypi.org"));
+		assertTrue(profileJson.contains("\"query_param_name\": \"appid\""));
+		assertFalse(profileJson.contains("super-real-api-key-999"), "real secret must stay in 0600 file, not profile");
+		assertEquals("{\"c6643a1d\":{\"OPENWEATHER_API_KEY\":\"OPENWEATHER_API_KEY__c6643a1d\"}}",
+				bundle.phantomEnvJson());
+	}
+
 	private static String shellQuote(String s) {
 		return "'" + s.replace("'", "'\"'\"'") + "'";
 	}

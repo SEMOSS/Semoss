@@ -35,10 +35,38 @@ def _project_key(project_id):
     return re.sub(r"[^a-z0-9]", "", project_id.lower())[:8]
 
 
+def _load_nono_phantoms():
+    raw = os.environ.get("SEMOSS_NONO_PHANTOM_SECRETS")
+    if raw is None:
+        return None
+    try:
+        mapping = json.loads(raw)
+    except ValueError:
+        return {}
+    loaded = {}
+    for proj_key, secrets_map in mapping.items():
+        if not isinstance(secrets_map, dict):
+            continue
+        resolved = {}
+        for name, env_var in secrets_map.items():
+            val = os.environ.get(env_var)
+            if val:
+                resolved[name] = val
+        if resolved:
+            loaded[proj_key] = resolved
+    return loaded
+
+
 def _load():
+    # NONO phantom-token proxy mode: return only the session phantom tokens injected by nono's
+    # supervisor into the process environment. Real secret values never enter the sandbox.
+    phantoms = _load_nono_phantoms()
+    if phantoms is not None:
+        return phantoms or None
+
     # In a jail, read only the jail's own file. The OpenShell file is in the shared insight cache,
     # which other users can write to, so a jail never falls back to it.
-    # NONO shares the host mount namespace, so the user's read-only secrets file is passed via env.
+    # NONO (when phantom proxy is disabled) passes the user's read-only secrets file via env.
     env_path = os.environ.get("SEMOSS_SANDBOX_SECRETS_FILE")
     if env_path:
         path = env_path

@@ -50,7 +50,11 @@ final class NonoCommandBuilder {
 		// static utility
 	}
 
-	record Options(String nonoCli, boolean allowNetwork, List<String> allowDomains, List<String> extraReadPaths) {
+	record Options(String nonoCli, boolean allowNetwork, List<String> allowDomains, List<String> extraReadPaths,
+			Path profilePath) {
+		Options(String nonoCli, boolean allowNetwork, List<String> allowDomains, List<String> extraReadPaths) {
+			this(nonoCli, allowNetwork, allowDomains, extraReadPaths, null);
+		}
 	}
 
 	/**
@@ -167,17 +171,23 @@ final class NonoCommandBuilder {
 		cmd.add("--no-diagnostics");
 		cmd.add("--no-rollback");
 
-		// Network policy: fail-closed (--block-net) unless allowDomains or allowNetwork is enabled.
-		List<String> domains = cleanList(opts.allowDomains());
-		if (!domains.isEmpty()) {
-			for (String domain : domains) {
-				cmd.add("--allow-domain");
-				cmd.add(domain);
-			}
-		} else if (opts.allowNetwork()) {
-			cmd.add("--allow-net");
+		if (opts.profilePath() != null) {
+			// Profile configures network.allow_domain + phantom-token custom_credentials + TLS proxy.
+			cmd.add("--profile");
+			cmd.add(opts.profilePath().toAbsolutePath().normalize().toString());
 		} else {
-			cmd.add("--block-net");
+			// Network policy: fail-closed (--block-net) unless allowDomains or allowNetwork is enabled.
+			List<String> domains = cleanList(opts.allowDomains());
+			if (!domains.isEmpty()) {
+				for (String domain : domains) {
+					cmd.add("--allow-domain");
+					cmd.add(domain);
+				}
+			} else if (opts.allowNetwork()) {
+				cmd.add("--allow-net");
+			} else {
+				cmd.add("--block-net");
+			}
 		}
 
 		cmd.add("--allow");

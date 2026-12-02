@@ -178,6 +178,8 @@ public final class SandboxSettings {
 			"true starts nono-jailed workers and commands with only the kept environment variables");
 	public static final Key NONO_READ_PATHS = add("NONO_READ_PATHS", "", Scope.NONO,
 			"Extra comma-separated host paths granted read-only inside nono sandboxes");
+	public static final Key NONO_PHANTOM_SECRETS = add("NONO_PHANTOM_SECRETS", "true", Scope.NONO,
+			"true brokers SANDBOX_SECRETS through nono's TLS-intercepting proxy using phantom tokens so raw values never enter Python");
 
 	// ------------------------------------------------------------------ openshell
 

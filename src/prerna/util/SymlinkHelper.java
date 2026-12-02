@@ -105,7 +105,13 @@ public class SymlinkHelper {
 	 * tree would be re-transferred on every request.
 	 */
 	private final Map<String, Boolean> activeTransports = new ConcurrentHashMap<>();
+	private final Set<String> activeProjectIds = ConcurrentHashMap.newKeySet();
 	private SandboxTransporter transporter;
+
+	/** Project IDs granted to this helper so far (used by NONO phantom-token profile generation). */
+	public Set<String> getActiveProjectIds() {
+		return Set.copyOf(activeProjectIds);
+	}
 
 	/**
 	 * Paths this helper has handed to the sandbox, in the order they were first
@@ -771,8 +777,9 @@ public class SymlinkHelper {
 			// the other modes, without the folders it leaves out. Write-back is gated by the
 			// user's edit permission separately. The local placement below still runs, because
 			// the Java worker runs in the local fakechroot.
+			activeProjectIds.add(projectId);
 			transport(appRoot, !SecurityProjectUtils.userCanEditProject(user, projectId));
-			if (sandboxMode == SandboxSettings.Mode.NONO) {
+			if (sandboxMode == SandboxSettings.Mode.NONO && !SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean()) {
 				placeSandboxSecrets(projectId);
 			}
 		} else {
