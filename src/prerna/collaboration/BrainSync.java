@@ -119,6 +119,12 @@ public final class BrainSync {
 
 	/** Starts (or returns the running) sync job; fails when onboarding has not imported mail yet. */
 	public static Map<String, Object> start(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			Map<String, Object> skipped = new LinkedHashMap<>();
+			skipped.put("status", CollaborationJobUtils.DONE);
+			skipped.put("skipped", "live");
+			return skipped;
+		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -264,6 +270,9 @@ public final class BrainSync {
 	 * mail waits for the next sync, whose window this does not move). Returns the threads that got mail.
 	 */
 	public static Set<String> pullNewMail(User user) throws Exception {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Set.of();
+		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		return pullNewMail(user, owner.getValue0(), owner.getValue1(), BrainMailHeaderSource.current(), Instant.now(),
 				PULL_FOR_READ);
@@ -271,6 +280,9 @@ public final class BrainSync {
 
 	static Set<String> pullNewMail(User user, String ownerId, String ownerType, BrainMailHeaderSource source,
 			Instant now, String purpose) throws Exception {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Set.of();
+		}
 		String owner = ownerType + ":" + ownerId;
 		if (!pullDue(purpose, ownerId, ownerType, now) || !canIngest(ownerId, ownerType)) {
 			return Set.of();
@@ -301,6 +313,9 @@ public final class BrainSync {
 
 	// whether a pull for this purpose may read the mailbox now; callers check it before handing one to a pool
 	static boolean pullDue(String purpose, String ownerId, String ownerType, Instant now) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return false;
+		}
 		Instant tried = PULL_TRIED.get(purpose + "|" + ownerType + ":" + ownerId);
 		return tried == null || !tried.plus(PULL_EVERY).isAfter(now);
 	}
@@ -312,6 +327,9 @@ public final class BrainSync {
 	 */
 	static Set<String> importHeaders(User user, String ownerId, String ownerType, BrainMailHeaderSource source,
 			List<Map<String, Object>> headers) throws Exception {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Set.of();
+		}
 		Map<String, Map<String, Object>> unseen = new LinkedHashMap<>();
 		for (Map<String, Object> header : headers) {
 			String messageId = BrainMailImport.messageId(header);
@@ -407,6 +425,9 @@ public final class BrainSync {
 
 	/** Looks every 5 minutes for enrolled owners due a sync; once per server, and not where the scheduler is off. */
 	public static void startSchedule() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		if (!Utility.schedulerForceDisable() && SCHEDULED.compareAndSet(false, true)) {
 			SCHEDULE.scheduleWithFixedDelay(BrainSync::syncAll, FIRST.toMinutes(), TICK.toMinutes(), TimeUnit.MINUTES);
 		}
@@ -415,6 +436,9 @@ public final class BrainSync {
 	// shortcut: per server, like the owner locks, the jobs' ALIVE set and BrainMailWebhook.renewAll; before running
 	// more than one server, move this tick onto the clustered SEMOSS scheduler and give COLLAB_JOB a heartbeat
 	static void syncAll() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		try {
 			if (!CollaborationDbUtils.isInitalized()) {
 				return;

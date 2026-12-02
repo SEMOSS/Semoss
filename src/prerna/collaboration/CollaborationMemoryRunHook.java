@@ -36,7 +36,7 @@ import prerna.reactor.agent.IAgentRunHook;
 /**
  * Added by AgentConfigLoader to every root run in an assistant room: once the run finishes, it asks for a
  * review of the chat (BrainMemoryReview), which waits for the chat to go quiet first, and for a topic check of
- * the chat (BrainChatTopics).
+ * the chat (BrainChatTopics). It also commits what the run changed in the owner's wiki.
  */
 public final class CollaborationMemoryRunHook implements IAgentRunHook {
 
@@ -48,9 +48,17 @@ public final class CollaborationMemoryRunHook implements IAgentRunHook {
 		}
 		Room room = ctx.getRoom();
 		User user = ctx.getInsight() == null ? null : ctx.getInsight().getUser();
+		if (user != null && CollaborationRunMode.of(room) != null) {
+			// the agent writes the wiki from its sandbox, so what a run changed is committed here
+			CollaborationWikiUtils.snapshot(user, "wiki: update from run in room " + room.getId());
+		}
 		if (user != null && CollaborationRunMode.isChat(room)) {
 			BrainMemoryReview.schedule(user, room.getId(), CollaborationUtils.threadIdOf(room));
-			BrainChatTopics.schedule(user, room.getId());
+			if (CollaborationUtils.brainEnabled()) {
+				BrainChatTopics.schedule(user, room.getId());
+			} else {
+				CollaborationWikiCompounder.schedule(user, room, ctx, result);
+			}
 		}
 	}
 }
