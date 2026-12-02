@@ -43,6 +43,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -56,9 +57,12 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.User;
+import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.engine.impl.owl.AbstractOwlCreator.OwlIndex;
+import prerna.om.Insight;
+import prerna.om.ThreadStore;
 import prerna.util.ConnectionUtils;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -516,15 +520,17 @@ public class CollaborationDbUtils {
 		} catch (RuntimeException e) {
 			classLogger.error("Moving work item chats into WORK_TASK_ROOM failed; retrying next boot", e);
 		}
-		// Work Brain raised from routine results before imports kept them out; nothing
-		// matches once it is done
-		try {
-			BrainMailImport.dismissRoutineResultWork();
-		} catch (RuntimeException e) {
-			classLogger.error("Dismissing Work raised from routine results failed; retrying next boot", e);
+		if (CollaborationUtils.brainEnabled()) {
+			// Work Brain raised from routine results before imports kept them out; nothing
+			// matches once it is done
+			try {
+				BrainMailImport.dismissRoutineResultWork();
+			} catch (RuntimeException e) {
+				classLogger.error("Dismissing Work raised from routine results failed; retrying next boot", e);
+			}
+			BrainMailWebhook.startRenewals();
+			BrainSync.startSchedule();
 		}
-		BrainMailWebhook.startRenewals();
-		BrainSync.startSchedule();
 	}
 
 	/**
@@ -546,7 +552,7 @@ public class CollaborationDbUtils {
 			// and run claims.
 			var queryUtil = collaborationDb.getQueryUtil();
 			for (String routineTable : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
-					"WORK_EVENT_PLANNING_ROUTINE")) {
+					"WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE")) {
 				String routineIndex = routineTable + "_OWNER_UNIQUE";
 				if (queryUtil.allowIfExistsIndexSyntax() || !queryUtil.indexExists(collaborationDb, routineIndex,
 						routineTable, collaborationDb.getDatabase(), collaborationDb.getSchema())) {
@@ -579,6 +585,7 @@ public class CollaborationDbUtils {
 					// brain: you
 					OwlIndex.of("BRAIN_PROFILE_OWNER_INDEX", "BRAIN_PROFILE", "OWNER_ID", "OWNER_TYPE"),
 					OwlIndex.of("BRAIN_SETTINGS_OWNER_INDEX", "BRAIN_SETTINGS", "OWNER_ID", "OWNER_TYPE"),
+					OwlIndex.of("BRAIN_PERSONA_OWNER_INDEX", "BRAIN_PERSONA", "OWNER_ID", "OWNER_TYPE"),
 
 					// brain: people
 					OwlIndex.of("BRAIN_ACCOUNT_OWNER_INDEX", "BRAIN_ACCOUNT", "OWNER_ID", "OWNER_TYPE"),
@@ -702,7 +709,9 @@ public class CollaborationDbUtils {
 					OwlIndex.of("WORK_CANDIDATE_THREAD_ID_INDEX", "WORK_CANDIDATE", "OWNER_ID", "OWNER_TYPE",
 							"THREAD_ID"),
 					OwlIndex.of("WORK_STEP_EVIDENCE_STEP_ID_INDEX", "WORK_STEP_EVIDENCE", "OWNER_ID", "OWNER_TYPE",
-							"STEP_ID")));
+							"STEP_ID"),
+					OwlIndex.of("WORK_TWIN_COPY_COPY_ID_INDEX", "WORK_TWIN_COPY", "OWNER_ID", "OWNER_TYPE",
+							"COPY_ID")));
 
 			if (!conn.getAutoCommit()) {
 				conn.commit();
@@ -737,6 +746,26 @@ public class CollaborationDbUtils {
 		classLogger.info("Widening {}.{} from VARCHAR({}) to {}", table, column, current, type);
 		try (Statement stmt = conn.createStatement()) {
 			stmt.execute(sql);
+		}
+	}
+
+	/**
+	 * Runs an internal non-streaming model ask isolated from any active RunAgent
+	 * or Pixel job stream on {@link ThreadStore} so thinking and JSON deltas
+	 * never leak into a caller's chat room SSE stream.
+	 */
+	static String isolatedAsk(IModelEngine model, User user, String prompt, String instructions,
+			Map<String, Object> params) {
+		Map<String, Object> callParams = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
+		callParams.put("stream", Boolean.FALSE);
+		Insight insight = new Insight();
+		insight.setUser(user);
+		String previousJobId = ThreadStore.getJobId();
+		ThreadStore.setJobId(null);
+		try {
+			return model.ask(prompt, instructions, insight, callParams).getStringResponse();
+		} finally {
+			ThreadStore.setJobId(previousJobId);
 		}
 	}
 }

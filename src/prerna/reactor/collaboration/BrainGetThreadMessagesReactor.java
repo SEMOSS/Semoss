@@ -30,6 +30,7 @@ package prerna.reactor.collaboration;
 import prerna.auth.User;
 import prerna.collaboration.BrainThreadBrief;
 import prerna.collaboration.BrainThreadMessages;
+import prerna.collaboration.CollaborationUtils;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
@@ -37,23 +38,34 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class BrainGetThreadMessagesReactor extends AbstractCollaborationReactor {
 
 	private static final String THREAD_ID = "threadId";
+	private static final String CONVERSATION_ID = "conversationId";
 	private static final String LIMIT = "limit";
 	private static final String REFRESH = "refresh";
 
 	public BrainGetThreadMessagesReactor() {
-		this.keysToGet = new String[] { THREAD_ID, LIMIT, "includeDisplayBody", "cursor", "includeAttachments",
-				REFRESH };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0 };
+		if (CollaborationUtils.brainEnabled()) {
+			this.keysToGet = new String[] { THREAD_ID, LIMIT, "includeDisplayBody", "cursor", "includeAttachments",
+					REFRESH };
+			this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0 };
+		} else {
+			this.keysToGet = new String[] { THREAD_ID, CONVERSATION_ID, LIMIT, "includeDisplayBody", "cursor",
+					"includeAttachments" };
+			this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0 };
+		}
 	}
 
 	@Override
 	public NounMetadata execute() {
 		User user = getUser();
 		String threadId = getString(THREAD_ID);
-		if (threadId == null) {
-			throw new IllegalArgumentException("Must pass a threadId");
+		if ((threadId == null || threadId.isBlank()) && !CollaborationUtils.brainEnabled()) {
+			threadId = getString(CONVERSATION_ID);
 		}
-		if (Boolean.parseBoolean(getString(REFRESH))) {
+		if (threadId == null || threadId.isBlank()) {
+			throw new IllegalArgumentException(
+					CollaborationUtils.brainEnabled() ? "Must pass a threadId" : "Must pass a conversationId or threadId");
+		}
+		if (CollaborationUtils.brainEnabled() && Boolean.parseBoolean(getString(REFRESH))) {
 			BrainThreadBrief.pullBeforeRead(user);
 		}
 		return mapResult(BrainThreadMessages.read(user, threadId, getIntFromKeyOrCurRow(LIMIT),
@@ -63,6 +75,20 @@ public class BrainGetThreadMessagesReactor extends AbstractCollaborationReactor 
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return super.getReactorDefinition().description(
+					"Reads an email conversation's messages live from Microsoft 365 as clean text; keep-out rules, "
+							+ "drafts, and skipped folders are filtered out. Returns each message's emailRef (for "
+							+ "ComposeEmail/ShowItem) and attachment metadata. Accepts conversationId or threadId.")
+					.key(THREAD_ID, "Conversation id (conversationId) or admitted threadId from SearchMail")
+					.key(CONVERSATION_ID, "Optional alias for threadId: Graph conversationId from SearchMail")
+					.key(LIMIT, "Most recent N messages, default 20, at most 100")
+					.key("includeDisplayBody",
+							"Include bounded source display bodies after keep-out rules pass; defaults to false.")
+					.key("cursor", "Opaque continuation from the previous page, scoped to this conversation.")
+					.key("includeAttachments",
+							"List each email's attachments by name and id, without their bytes; defaults to false.");
+		}
 		return super.getReactorDefinition().description(
 				"Reads a Brain thread's latest messages as clean text, fetched live; never-ingest senders are left out. "
 						+ "In the owner's assistant chat, pass the chosen email's emailRef to ComposeEmail for replies or forwards. "

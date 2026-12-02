@@ -38,10 +38,11 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 
 /**
  * Downloads a file attached to a message in the signed in user's own Microsoft
- * 365 mailbox into the insight folder.
+ * 365 mailbox or their Online Archive into the insight folder.
  *
  * <p>
- * Required delegated Microsoft Graph scope: {@code Mail.Read}.
+ * Required delegated Microsoft Graph scope: {@code Mail.Read}, and
+ * {@code User.Read.All} to read the Online Archive.
  * </p>
  */
 public class MicrosoftOutlookDownloadAttachmentReactor extends AbstractDownloadAttachmentReactor {
@@ -56,9 +57,11 @@ public class MicrosoftOutlookDownloadAttachmentReactor extends AbstractDownloadA
 	@Override
 	protected MailAttachmentContent downloadAttachment(User user, String id, String attachmentId) throws Exception {
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
-		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
-		Map<String, Object> chosen = findAttachment(helper.listAttachmentSummaries(accessToken, null, id),
-				attachmentId);
+		// the main mailbox, or the Online Archive for a message listed from it
+		MicrosoftOutlookArchive.Read read = MicrosoftOutlookArchive.read(accessToken, id);
+		MicrosoftOutlookMailHelper helper = read.helper();
+		Map<String, Object> chosen = findAttachment(
+				helper.listAttachmentSummaries(accessToken, read.mailbox(), read.id()), attachmentId);
 		if (chosen == null) {
 			return null;
 		}
@@ -71,7 +74,8 @@ public class MicrosoftOutlookDownloadAttachmentReactor extends AbstractDownloadA
 			MicrosoftOutlookMailHelper.checkDownloadSize(size.longValue(), name);
 		}
 		// only the one attachment is read with its bytes
-		byte[] bytes = helper.getAttachmentBytes(accessToken, null, id, String.valueOf(chosen.get("id")), name);
+		byte[] bytes = helper.getAttachmentBytes(accessToken, read.mailbox(), read.id(),
+				String.valueOf(chosen.get("id")), name);
 		return new MailAttachmentContent(String.valueOf(chosen.get("id")), name,
 				chosen.get("contentType") == null ? null : chosen.get("contentType").toString(), bytes);
 	}

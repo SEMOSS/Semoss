@@ -138,12 +138,15 @@ public final class BrainTopicSuggest {
 	 * not wait for it. Returns whether a look was started.
 	 */
 	public static boolean watch(User user, String ownerId, String ownerType) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return false;
+		}
 		if (BrainTopicModel.engine(user) == null || !CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_SETTINGS WHERE "
 				+ "OWNER_ID = ? AND OWNER_TYPE = ? AND SETUP_DONE_AT IS NOT NULL", ownerId, ownerType)) {
 			return false;
 		}
 		Map<String, Object> last = CollaborationJobUtils.latest(ownerId, ownerType, FRESH_KIND);
-		Timestamp lastAt = last == null ? null : (Timestamp) last.get("startedAt");
+		Timestamp lastAt = last == null ? null : CollaborationDbUtils.toTimestamp(last.get("startedAt"), "startedAt");
 		Timestamp now = CollaborationDbUtils.now();
 		// the owner's own choice (Settings) comes before the instance's
 		Integer own = CollaborationDbUtils.queryOne("SELECT TOPIC_WATCH_HOURS FROM BRAIN_SETTINGS WHERE OWNER_ID = ? AND "
@@ -231,6 +234,9 @@ public final class BrainTopicSuggest {
 
 	private static Map<String, Object> suggest(User user, boolean writeTopics, boolean dryRun,
 			CollaborationJobUtils.Job job, boolean fresh) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Map.of("accounts", List.of(), "topics", List.of(), "skipped", "live");
+		}
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();

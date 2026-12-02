@@ -27,39 +27,28 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import prerna.collaboration.BrainTopicReviewUtils;
+import java.util.Map;
+
+import prerna.collaboration.CollaborationWikiUtils;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-import java.util.Map;
-
-/**
- * One onboarding chat turn over the topic draft. Read-only; the owner applies
- * proposed changes through the draft.
- */
-public class BrainTopicReviewChatReactor extends AbstractCollaborationReactor {
-	public BrainTopicReviewChatReactor() {
-		this.keysToGet = new String[] { "reviewId", "revision", "chat" };
-		this.keyRequired = new int[] { 1, 1, 1 };
+// WorkListWikiPages();
+public class WorkListWikiPagesReactor extends AbstractCollaborationReactor {
+	public WorkListWikiPagesReactor() {
+		this.keysToGet = new String[] {};
 	}
 
 	@Override
 	public NounMetadata execute() {
-		Integer revision = getIntFromKeyOrCurRow("revision");
-		var chat = getMapFromKeyOrCurRow("chat");
-		if (revision == null || chat == null)
-			throw new IllegalArgumentException("Pass the saved review revision and the chat messages");
-		return mapResult(BrainTopicReviewUtils.chat(getUser(), getString("reviewId"), revision, chat.get("messages")));
+		return mapResult(CollaborationWikiUtils.listBundle(getUser()));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Onboarding setup chat: given chat.messages (role owner or assistant, text), returns a reply and proposed topic draft changes (add_topic, edit_topic, keep, skip, combine) using only the draft's topic keys and the owner's own people; no writes")
-				.key("chat", key -> key.type(Map.class).description(
-						"A map whose messages list holds the conversation so far, each message with a role (owner or assistant) and text. The last message must be from the owner."))
-				.key("reviewId", "The id of the signed-in user's topic review.")
-				.key("revision", key -> key.type(Integer.class).description(
-						"The review revision the caller last read. The call fails when the saved review has changed since."));
+				"Lists all Markdown pages and recent log entries in the signed-in user's personal knowledge wiki (llm-wiki)")
+				.noKeys()
+				.output(Map.class, "Wiki bundle metadata: exists, pageCount, pages, recentLog");
 	}
 }
