@@ -243,6 +243,12 @@ class NonoSandboxUnitTests {
 		String mapped = transporter.resolveSandboxPath(proj.toString());
 		assertEquals(ws.depositPath(proj.toString(), false).toString(), mapped);
 
+		// Existing subpath and not-yet-created output subpath both resolve under the deposit
+		assertEquals(Path.of(mapped, "note.txt").toString(),
+				transporter.resolveSandboxPath(proj.resolve("note.txt").toString()));
+		assertEquals(Path.of(mapped, "subdir/new.output").toString(),
+				transporter.resolveSandboxPath(proj.resolve("subdir/new.output").toString()));
+
 		Files.writeString(Path.of(mapped).resolve("note.txt"), "updated");
 		assertEquals(1, transporter.fetchBack(proj.toString()));
 		assertEquals("updated", Files.readString(proj.resolve("note.txt")));

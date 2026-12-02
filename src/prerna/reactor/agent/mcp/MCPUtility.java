@@ -364,6 +364,9 @@ public final class MCPUtility {
 			User user = insight.getUser();
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				user.getSandbox().grantProject(user, engine.getEngineId());
+				if (pyt == null) {
+					pyFolderLoc = user.getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
+				}
 			}
 		}
 		if (pyt == null) {

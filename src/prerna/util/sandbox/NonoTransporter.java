@@ -273,12 +273,33 @@ public final class NonoTransporter implements SandboxTransporter {
 	}
 
 	@Override
-	public String resolveSandboxPath(String hostAbsPath) {
+	public synchronized String resolveSandboxPath(String hostAbsPath) {
 		if (hostAbsPath == null || hostAbsPath.isBlank()) {
 			return hostAbsPath;
 		}
 		Path resolved = workspace.resolveDeposited(hostAbsPath);
-		return resolved != null ? resolved.toString() : hostAbsPath;
+		if (resolved != null) {
+			return resolved.toString();
+		}
+		// Handle paths that do not exist yet (e.g. an output file about to be created)
+		// beneath an already-deposited root: pick the longest matching host ancestor.
+		Path requested = Paths.get(hostAbsPath).toAbsolutePath().normalize();
+		DepositRecord best = null;
+		int bestLen = -1;
+		for (DepositRecord rec : deposits.values()) {
+			if (requested.startsWith(rec.hostPath())) {
+				int len = rec.hostPath().toString().length();
+				if (len > bestLen) {
+					best = rec;
+					bestLen = len;
+				}
+			}
+		}
+		if (best != null) {
+			Path rel = best.hostPath().relativize(requested);
+			return best.sandboxPath().resolve(rel).normalize().toString();
+		}
+		return hostAbsPath;
 	}
 
 	@Override

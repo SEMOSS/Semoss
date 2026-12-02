@@ -85,7 +85,8 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 		}
 
 		// if we have a chroot, mount the project for that user.
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+		boolean chrootEnabled = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE));
+		if (chrootEnabled) {
 			// get the app_root folder for the project
 			this.insight.getUser().getSandbox().grantFolder(assetFolder);
 		}
@@ -97,9 +98,15 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 		}
 
 		String assetOutput = assetFolder + "/" + name + ".output";
+		String pyPath = path;
+		String pyAssetOutput = assetOutput;
+		if (chrootEnabled) {
+			pyPath = this.insight.getUser().getSandbox().resolvePath(path).replace("\\", "/");
+			pyAssetOutput = this.insight.getUser().getSandbox().resolvePath(assetOutput).replace("\\", "/");
+		}
 
 		PyTranslator pyt = this.insight.getPyTranslator();
-		pyt.runScript("smssutil.runwrapper('" + path + "', '" + assetOutput + "', '" + assetOutput + "', globals())");
+		pyt.runScript("smssutil.runwrapper('" + pyPath + "', '" + pyAssetOutput + "', '" + pyAssetOutput + "', globals())");
 
 		List<NounMetadata> outputs = new Vector<NounMetadata>(1);
 		outputs.add(new NounMetadata(true, PixelDataType.BOOLEAN));

@@ -237,6 +237,16 @@ public class PandasFrame extends AbstractTableDataFrame {
 			String importNumpyS = new StringBuilder(NUMPY_IMPORT_STRING).toString();
 			// generate the script
 			String fileLocation = newFile.getAbsolutePath();
+			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+				Insight in = this.pyTranslator.getGlobalStoreInsight();
+				if (in != null && in.getUser() != null) {
+					prerna.util.sandbox.ISandbox sandbox = in.getUser().getSandbox();
+					if (sandbox.capabilities().needsSync()) {
+						sandbox.grantFolder(fileLocation);
+					}
+					fileLocation = sandbox.resolvePath(fileLocation);
+				}
+			}
 			String loadS = PandasSyntaxHelper.getJsonFileRead(PANDAS_IMPORT_VAR, NUMPY_IMPORT_VAR, fileLocation,
 					tableName, dataTypeMap);
 
