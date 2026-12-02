@@ -227,7 +227,7 @@ It only applies to top-level playground rooms (`SYSTEM__PLAYGROUND`), whether th
 [PreChatContext](../../src/prerna/reactor/agent/runtime/PreChatContext.java) runs it:
 
 - The tool runs through `MCPUtility.executeToolResult`, so the user's access to the toolbox is checked and `SMSS_FUNCTION_NAME` applies.
-- A tool that is missing, `disabled` or `ask` is skipped; nothing is shown to approve before the first message.
+- A tool that is missing, `disabled`, or not explicitly marked `auto` (`ask`, a missing or unknown `SMSS_MCP_EXECUTION`) is skipped; nothing is shown to approve before the first message.
 - It runs after the first message's attachments are copied into the room folder, so they are visible to the tool.
 - The insight must be unbound or bound to the room; an unbound insight is bound to the room just before the tool runs.
 - The result is cut to `maxChars` (default 60,000) and wrapped in `<pre_chat_context tool="...">` with a note telling the model it need not call the tool again unless something changed.

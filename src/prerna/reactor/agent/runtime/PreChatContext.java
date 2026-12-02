@@ -143,8 +143,9 @@ public final class PreChatContext {
 			return null;
 		}
 		JSONObject meta = tool.optJSONObject("_meta");
-		if (meta != null && MCPExecution.ASK.getValue().equalsIgnoreCase(meta.optString(MCPUtility.SMSS_MCP_EXECUTION))) {
-			logger.warn("PreChatContext: skipped room={}: tool {} needs user approval", room.getId(), spec.tool());
+		if (!autoExecutes(tool)) {
+			logger.warn("PreChatContext: skipped room={}: tool {} is not marked auto, so it needs approval",
+					room.getId(), spec.tool());
 			return null;
 		}
 		String functionName = meta != null ? meta.optString(MCPUtility.SMSS_FUNCTION_NAME, spec.tool())
@@ -172,6 +173,13 @@ public final class PreChatContext {
 		logger.info("PreChatContext: room={} toolbox={} tool={} chars={} ms={}", room.getId(), toolboxId,
 				spec.tool(), output.length(), System.currentTimeMillis() - start);
 		return note(spec.tool(), output, spec.maxChars());
+	}
+
+	// normal dispatch treats a missing or unknown execution mode as ask, so only an explicit auto runs here
+	static boolean autoExecutes(JSONObject tool) {
+		JSONObject meta = tool == null ? null : tool.optJSONObject("_meta");
+		return meta != null
+				&& MCPExecution.fromValue(meta.optString(MCPUtility.SMSS_MCP_EXECUTION, null)) == MCPExecution.AUTO;
 	}
 
 	/**

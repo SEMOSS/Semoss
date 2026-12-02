@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Map;
 
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 
 import prerna.sablecc2.om.PixelDataType;
@@ -56,6 +57,18 @@ class PreChatContextUnitTests {
 		assertEquals(List.of("a", "b"),
 				PreChatContext.Spec.anyOf(java.util.Arrays.asList(" a ", null, "", "b", "a"), "t", null, null).toolboxIds());
 		assertNull(PreChatContext.Spec.anyOf(List.of(), "t", null, null));
+	}
+
+	@Test
+	void onlyExplicitAutoRunsWithoutApproval() {
+		assertTrue(PreChatContext.autoExecutes(new JSONObject("{\"_meta\":{\"SMSS_MCP_EXECUTION\":\"auto\"}}")));
+		assertTrue(PreChatContext.autoExecutes(new JSONObject("{\"_meta\":{\"SMSS_MCP_EXECUTION\":\"AUTO\"}}")));
+		assertFalse(PreChatContext.autoExecutes(new JSONObject("{\"name\":\"t\"}")));
+		assertFalse(PreChatContext.autoExecutes(new JSONObject("{\"_meta\":{}}")));
+		assertFalse(PreChatContext.autoExecutes(new JSONObject("{\"_meta\":{\"SMSS_MCP_EXECUTION\":\"ask\"}}")));
+		assertFalse(PreChatContext.autoExecutes(new JSONObject("{\"_meta\":{\"SMSS_MCP_EXECUTION\":\"disabled\"}}")));
+		assertFalse(PreChatContext.autoExecutes(new JSONObject("{\"_meta\":{\"SMSS_MCP_EXECUTION\":\"maybe\"}}")));
+		assertFalse(PreChatContext.autoExecutes(null));
 	}
 
 	@Test
