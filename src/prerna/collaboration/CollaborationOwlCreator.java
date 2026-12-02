@@ -116,7 +116,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 		// job. The first four tables hold one row per owner (a unique index); WORK_CUSTOM_ROUTINE
 		// holds many per owner, told apart by ROUTINE_ID (null in the others)
 		for (String routine : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
-				"WORK_EVENT_PLANNING_ROUTINE", "WORK_CUSTOM_ROUTINE")) {
+				"WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE", "WORK_CUSTOM_ROUTINE")) {
 			addTable(routine, Arrays.asList(
 					OWNER_ID, OWNER_TYPE,
 					Pair.with("ROUTINE_ID", VARCHAR_50),
@@ -159,6 +159,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				// the learned proposal waiting for the owner's review; never used when drafting
 				Pair.with("STYLE_PENDING_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("STYLE_LEARNED_AT", TIMESTAMP_DATATYPE_NAME),
+				// what the owner wrote about their work at onboarding, one area per line; it seeds their topics
+				Pair.with("WORK_CONTEXT", CLOB_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// the owner's Brain settings, made on first read. Brain files a thread under its best topic
 		// at FILE_AT confidence or more and asks the owner at ASK_AT or more (0 to 100, defaults 85
@@ -816,6 +818,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("ASSIGNEE", VARCHAR_50),
 				Pair.with("ASKED_BY", VARCHAR_50),
 				Pair.with("ADDRESSING_JSON", CLOB_DATATYPE_NAME),
+				// only to attend a meeting, call or event on DUE_AT: nothing to do once that day has passed
+				Pair.with("ATTEND", BOOLEAN_DATATYPE_NAME),
 				Pair.with("TOPIC_ID", VARCHAR_50),
 				// evidence, new_step, new_task, closes, waiting_on, update or drop, and what it pointed at
 				Pair.with("RESULT", VARCHAR_20),

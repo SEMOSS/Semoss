@@ -144,6 +144,17 @@ public final class BrainThreadRoomUtils {
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
 		Chat chat = BrainTopicRoomUtils.requireChat(user, roomId);
+		if (!CollaborationUtils.brainEnabled() && threadId != null && !threadId.isBlank()) {
+			if (remove) {
+				String existing = BrainAdmit.findAdmittedThreadId(ownerId, ownerType, threadId);
+				if (existing == null) {
+					return listRoomThreads(user, chat.roomId(), false);
+				}
+				threadId = existing;
+			} else {
+				threadId = BrainAdmit.ensureThread(user, threadId);
+			}
+		}
 		requireThreadId(ownerId, ownerType, threadId);
 		String state = remove ? REMOVED : LINKED;
 		synchronized (CollaborationDbUtils.ownerLock(LOCK, ownerId, ownerType)) {

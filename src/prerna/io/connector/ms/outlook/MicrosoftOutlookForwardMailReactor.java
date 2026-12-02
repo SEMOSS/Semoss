@@ -62,6 +62,7 @@ public class MicrosoftOutlookForwardMailReactor extends AbstractForwardMailReact
 
 	@Override
 	protected ComposedMail draftForward(User user, ForwardMailRequest request) throws Exception {
+		MicrosoftOutlookArchive.requireMain(request.id());
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 		// the files are read before anything is written to the mailbox, so one that

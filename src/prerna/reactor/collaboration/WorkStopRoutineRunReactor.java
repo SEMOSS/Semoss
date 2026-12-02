@@ -54,7 +54,7 @@ public class WorkStopRoutineRunReactor extends AbstractCollaborationReactor {
 		return super.getReactorDefinition().description(
 				"Stops the running run of one of the signed-in user's routines, with its agent, so it can be run again")
 				.key(ROUTINE_ID,
-						"Routine id: inbox-daily-brief, weekly-meeting-agendas, event-planning, expense-review, or the id of "
+						"Routine id: inbox-daily-brief, weekly-meeting-agendas, event-planning, expense-review, wiki-maintenance, or the id of "
 								+ "one of the owner's own routines");
 	}
 }

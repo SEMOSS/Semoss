@@ -103,7 +103,8 @@ public final class BrainMailWebhook {
 	 * in user while it runs, so the engines it calls check their access and their usage limits apply.
 	 */
 	public static void onMail(Subscription subscription, String changeType, String messageId) {
-		if (!CREATED.equalsIgnoreCase(changeType) || messageId == null || !CollaborationDbUtils.isInitalized()) {
+		if (!CollaborationUtils.brainEnabled() || !CREATED.equalsIgnoreCase(changeType) || messageId == null
+				|| !CollaborationDbUtils.isInitalized()) {
 			return;
 		}
 		try {
@@ -208,6 +209,9 @@ public final class BrainMailWebhook {
 	 * Graph cannot reach this server, and for an hour after a failed attempt.
 	 */
 	public static void ensureSubscribed(User user) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		AccessToken microsoft = user == null ? null : user.getAccessToken(AuthProvider.MICROSOFT);
 		if (microsoft == null || microsoft.getId() == null || !MicrosoftGraphSubscriptionClient.isPubliclyReachable()
 				|| !MicrosoftGraphSubscriptionClient.hasScopeFor(RESOURCES.get(0))) {
@@ -311,6 +315,9 @@ public final class BrainMailWebhook {
 
 	/** Renews Collaboration's subscriptions every hour with their stored tokens; once per server. */
 	public static void startRenewals() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		if (RENEWING.compareAndSet(false, true)) {
 			RENEWALS.scheduleWithFixedDelay(BrainMailWebhook::renewAll, 10, 60, TimeUnit.MINUTES);
 		}

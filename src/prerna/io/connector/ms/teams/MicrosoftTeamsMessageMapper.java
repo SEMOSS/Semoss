@@ -610,7 +610,7 @@ public class MicrosoftTeamsMessageMapper {
 	 * @param lastReadDateTime    when the user last read the chat
 	 * @return true when the last message is newer than the last read
 	 */
-	private static boolean isUnread(String lastMessageDateTime, String lastReadDateTime) {
+	static boolean isUnread(String lastMessageDateTime, String lastReadDateTime) {
 		if (lastMessageDateTime == null) {
 			return false;
 		}
