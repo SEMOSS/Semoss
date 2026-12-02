@@ -59,7 +59,7 @@ public class WorkRunWikiRoutineReactor extends AbstractCollaborationReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Runs the signed-in user's weekly wiki maintenance routine on its selected day, or now on the scheduler with now=true")
+				"Runs the signed-in user's weekly notes maintenance routine on its selected day, or now on the scheduler with now=true")
 				.key(NOW, "Start a run now, off the schedule")
 				.key(MANUAL, "Set by the scheduler on the run that now=true started");
 	}
