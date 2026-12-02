@@ -39,13 +39,17 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.Room;
+import prerna.io.connector.ConnectorScopeAccess;
 import prerna.io.connector.ms.calendar.MicrosoftCalendarCreateEventReactor;
 import prerna.io.connector.ms.calendar.MicrosoftCalendarDeleteEventReactor;
 import prerna.io.connector.ms.calendar.MicrosoftCalendarGetEventReactor;
+import prerna.io.connector.ms.calendar.MicrosoftCalendarGetMeetingTranscriptReactor;
 import prerna.io.connector.ms.calendar.MicrosoftCalendarGetScheduleReactor;
+import prerna.io.connector.ms.calendar.MicrosoftCalendarHelper;
 import prerna.io.connector.ms.calendar.MicrosoftCalendarListCalendarsReactor;
 import prerna.io.connector.ms.calendar.MicrosoftCalendarListEventsReactor;
 import prerna.io.connector.ms.calendar.MicrosoftCalendarRespondToEventReactor;
@@ -69,7 +73,6 @@ import prerna.io.connector.ms.teams.MicrosoftTeamsListChatMessagesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListChatsReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListFilesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListTeamsReactor;
-import prerna.io.connector.ms.teams.MicrosoftTeamsSearchMessagesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsSendChatMessageReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsUploadFileReactor;
 import prerna.om.Insight;
@@ -99,9 +102,12 @@ import prerna.reactor.collaboration.WorkOpenSkillReactor;
 import prerna.reactor.collaboration.WorkPublishSkillReactor;
 import prerna.reactor.collaboration.WorkSaveCustomRoutineReactor;
 import prerna.reactor.collaboration.WorkSaveRoutinePreferencesReactor;
+import prerna.reactor.collaboration.WorkRemoveFromTwinReactor;
+import prerna.reactor.collaboration.WorkSaveToTwinReactor;
 import prerna.reactor.collaboration.WorkSaveWorkReactor;
 import prerna.reactor.collaboration.WorkSendEmailReactor;
 import prerna.reactor.collaboration.WorkShowItemReactor;
+import prerna.reactor.collaboration.WorkShowOrgChartReactor;
 import prerna.reactor.collaboration.WorkUpdateStepReactor;
 import prerna.reactor.collaboration.WorkUseSkillInAssistantReactor;
 
@@ -125,12 +131,19 @@ public final class CollaborationAgentTools {
 	 */
 	public static final String TOOL_KIND = "semoss_collaboration_tool";
 
+	// These tools are handed only to a twin in its owner's chat.
+	private static final List<String> TWIN_FILE_TOOLS = List.of("SaveToDigitalTwin", "RemoveFromDigitalTwin");
+	public static final String TWIN_APPROVAL_PROJECT = "SMSS_TWIN_APPROVAL_PROJECT";
+
 	// tool name the model sees -> reactor it runs
 	private static final Map<String, Class<? extends AbstractReactor>> REACTORS = new LinkedHashMap<>();
 	static {
 		REACTORS.put("ListCalendars", MicrosoftCalendarListCalendarsReactor.class);
 		REACTORS.put("ListEvents", MicrosoftCalendarListEventsReactor.class);
 		REACTORS.put("GetEvent", MicrosoftCalendarGetEventReactor.class);
+		// what was said in an event's Teams meeting; offered only where the sign in asks
+		// for its scope (see TRANSCRIPT_TOOL)
+		REACTORS.put("GetMeetingTranscript", MicrosoftCalendarGetMeetingTranscriptReactor.class);
 		REACTORS.put("GetSchedule", MicrosoftCalendarGetScheduleReactor.class);
 		REACTORS.put("CreateEvent", MicrosoftCalendarCreateEventReactor.class);
 		REACTORS.put("UpdateEvent", MicrosoftCalendarUpdateEventReactor.class);
@@ -171,6 +184,7 @@ public final class CollaborationAgentTools {
 		// puts one found email, thread, Teams chat, or room file beside the owner's
 		// chat, on request
 		REACTORS.put("ShowItem", WorkShowItemReactor.class);
+		REACTORS.put("ShowOrgChart", WorkShowOrgChartReactor.class);
 		REACTORS.put("ListTeams", MicrosoftTeamsListTeamsReactor.class);
 		REACTORS.put("ListChannels", MicrosoftTeamsListChannelsReactor.class);
 		REACTORS.put("ListChannelFiles", MicrosoftTeamsListFilesReactor.class);
@@ -179,7 +193,6 @@ public final class CollaborationAgentTools {
 		REACTORS.put("ListChats", MicrosoftTeamsListChatsReactor.class);
 		REACTORS.put("GetChat", MicrosoftTeamsGetChatReactor.class);
 		REACTORS.put("ListChatMessages", MicrosoftTeamsListChatMessagesReactor.class);
-		REACTORS.put("SearchTeamsMessages", MicrosoftTeamsSearchMessagesReactor.class);
 		REACTORS.put("GetChatMessage", MicrosoftTeamsGetChatMessageReactor.class);
 		REACTORS.put("SendChatMessage", MicrosoftTeamsSendChatMessageReactor.class);
 		REACTORS.put("DownloadMessageAttachment", MicrosoftTeamsDownloadMessageAttachmentReactor.class);
@@ -211,6 +224,8 @@ public final class CollaborationAgentTools {
 		REACTORS.put("PublishSkill", WorkPublishSkillReactor.class);
 		REACTORS.put("UseSkillInAssistant", WorkUseSkillInAssistantReactor.class);
 		REACTORS.put("DeleteMySkill", WorkDeleteMySkillReactor.class);
+		REACTORS.put("SaveToDigitalTwin", WorkSaveToTwinReactor.class);
+		REACTORS.put("RemoveFromDigitalTwin", WorkRemoveFromTwinReactor.class);
 	}
 
 	private static final Set<String> MEMORY_TOOLS = Set.of("Remember", "Forget", "SearchMemories");
@@ -223,10 +238,8 @@ public final class CollaborationAgentTools {
 	// times the model writes are read in the owner's zone too: CreateEvent at 09:00 with no zone was 09:00 UTC
 	private static final Set<String> ZONED_TOOLS = Set.of("ListEvents", "GetEvent", "CreateEvent", "UpdateEvent");
 
-	// tools about the chat itself: only for the owner's chat at the root of the
-	// run, never a routine;
-	// ShowItem needs the owner's chat on screen to show anything
-	private static final Set<String> CHAT_TOOLS = Set.of("TagTopic", "ShowItem");
+	// These tools display or change the owner's current chat.
+	private static final Set<String> CHAT_TOOLS = Set.of("TagTopic", "ShowItem", "ShowOrgChart");
 
 	// the email editor is open in the owner's chat; a routine has none, its
 	// delivery step sends the result
@@ -242,6 +255,11 @@ public final class CollaborationAgentTools {
 			"SetRoutinePreferences", "ListMySkills", "OpenSkill", "PublishSkill", "UseSkillInAssistant",
 			"DeleteMySkill");
 
+	// reading a transcript takes a Microsoft scope an administrator consents to, and
+	// until the sign in asks for it every call is refused, so it is offered only
+	// where the sign in does
+	private static final String TRANSCRIPT_TOOL = "GetMeetingTranscript";
+
 	// tools the model loads on demand (SearchTools/LoadTools): direct Microsoft 365
 	// mail after Brain's own search,
 	// calendar changes, Teams channels and their files, one Teams chat or message
@@ -250,8 +268,37 @@ public final class CollaborationAgentTools {
 			"DeleteEvent", "RespondToEvent", "ListChannels", "ListChannelFiles", "DownloadChannelFile",
 			"UploadChannelFile", "GetChat", "GetChatMessage", "ListMySkills", "OpenSkill", "PublishSkill",
 			"UseSkillInAssistant", "EditTopic", "EditThread", "ListRoutines", "ManageRoutine");
+
+	private static final Set<String> LIVE_DROPPED = Set.of("ListTopics", "EditTopic", "TagTopic", "RelatedThreads",
+			"EditThread");
+
+	private static final Map<String, String> LIVE_WORK_DESCRIPTIONS = Map.of(
+			"ListMyWork",
+			"The owner's tracked to-do list: their open work items (outcomes they are driving), each with its open "
+					+ "steps, plus loose steps. Use it when the owner asks what is on their plate, for their to-do "
+					+ "list, or what they owe someone. For mail waiting on a reply, use WorkWhatNeedsMe or SearchMail.",
+			"GetWork",
+			"One of the owner's tracked work items in full: every step and its status, the timeline of updates and "
+					+ "decisions, and linked threads.",
+			"SaveWork",
+			"Creates or changes one of the owner's tracked work items: an outcome they are driving (add single asks "
+					+ "with AddStep). Leave out taskId to create one with a title. Pass taskId to rename it, set status "
+					+ "(active, waiting, blocked, done, dropped), next step, who it waits on, due date, or add a note.",
+			"AddStep",
+			"Adds a to-do step to the owner's tracked list when they ask (\"add X to my list\", \"remind me to Y by "
+					+ "Friday\"): under a work item when it serves one, or as a standalone step. A step for someone else "
+					+ "(assigneeId) is something the owner is waiting on.",
+			"UpdateStep",
+			"Changes a step on the owner's tracked list when they say what happened: mark it done, dropped, or waiting, "
+					+ "with an outcome note; change its text or due date; or move it under a work item.");
+
+	private static final Set<String> LIVE_STRIPPED_WORK_PARAMS = Set.of("topicId", "topicIds", "removeTopicIds",
+			"includeSuggested");
+
 	// what the chat card calls a tool when its words alone would not say it
-	private static final Map<String, String> TITLES = Map.of("ShowItem", "Open Beside Chat");
+	private static final Map<String, String> TITLES = Map.of("ShowItem", "Open Beside Chat", "UseSkillInAssistant",
+			"Digital Twin Skills", "SaveToDigitalTwin", "Add a File to This Twin", "RemoveFromDigitalTwin",
+			"Remove a File From This Twin", "WorkWhatNeedsMe", "What Needs Me");
 
 	// said first in a mail tool's description, so the model knows which side of
 	// Brain it is on
@@ -266,9 +313,25 @@ public final class CollaborationAgentTools {
 			"[Brain: other mail, meetings, and chats that belong with a thread you already have]", "ListM365Mail",
 			"[Microsoft 365, direct: Outlook as it is now, outside Brain. Brain's never-ingest rules "
 					+ "and exclusions do NOT apply here, and mail Brain has not classified can show up. Use it after "
-					+ "SearchMail finds nothing, or when the owner asks about Outlook itself.]");
+					+ "SearchMail finds nothing, or when the owner asks about Outlook itself or about their Online "
+					+ "Archive, which Brain does not read.]");
 
-	private static volatile Map<String, JSONObject> toolsByName;
+	private static final Map<String, String> LIVE_SOURCE_NOTES = Map.of(
+			"ListMyWork", "[Work: the owner's tracked to-do list and work items]",
+			"SaveDraft", "[Outlook: saves a draft in the owner's drafts folder for them to review; it never sends]",
+			"SearchMail",
+			"[Microsoft 365, live: searches the owner's mail across subject, body, and participants, or filters by "
+					+ "folder, dates, unreadOnly, or focusedOnly, with keep-out rules applied]",
+			"ReadThread",
+			"[Microsoft 365, live: reads an email conversation's messages as clean text with keep-out rules applied]",
+			"WorkWhatNeedsMe",
+			"[Microsoft 365, live: scans recent Focused Inbox mail on demand for asks needing the owner's reply or action]",
+			"ListM365Mail",
+			"[Microsoft 365, raw folder listing: lists messages directly from a specific Outlook folder. Use "
+					+ "SearchMail for searching, person lookup, or keep-out-filtered reads.]");
+
+	private static volatile Map<String, JSONObject> legacyToolsByName;
+	private static volatile Map<String, JSONObject> liveToolsByName;
 
 	private CollaborationAgentTools() {
 	}
@@ -317,14 +380,48 @@ public final class CollaborationAgentTools {
 	}
 
 	private static List<Map<String, Object>> definitions(boolean memory, boolean chat, boolean owner) {
+		boolean transcripts = transcriptsRequested();
 		List<Map<String, Object>> tools = new ArrayList<>();
 		for (Map.Entry<String, JSONObject> tool : tools().entrySet()) {
 			if ((memory || !MEMORY_TOOLS.contains(tool.getKey())) && (chat || !CHAT_TOOLS.contains(tool.getKey()))
-					&& (owner || !OWNER_TOOLS.contains(tool.getKey()))) {
+					&& (owner || !OWNER_TOOLS.contains(tool.getKey()))
+					&& (transcripts || !TRANSCRIPT_TOOL.equals(tool.getKey()))
+					&& !isTwinFileTool(tool.getKey())) {
 				tools.add(tool.getValue().toMap());
 			}
 		}
 		return tools;
+	}
+
+	/** The approved file tools for an owner's chat, bound to the twin that requested the changes. */
+	public static List<Map<String, Object>> twinFileTools(String twinId) {
+		List<Map<String, Object>> result = new ArrayList<>();
+		for (String name : TWIN_FILE_TOOLS) {
+			JSONObject tool = tools().get(name);
+			if (tool == null) {
+				return List.of();
+			}
+			Map<String, Object> definition = tool.toMap();
+			Map<String, Object> meta = tool.getJSONObject("_meta").toMap();
+			meta.put(TWIN_APPROVAL_PROJECT, twinId);
+			definition.put("_meta", meta);
+			result.add(definition);
+		}
+		return result;
+	}
+
+	/**
+	 * Whether the deployment's Microsoft sign in asks for the scope a meeting
+	 * transcript is read with.
+	 */
+	static boolean transcriptsRequested() {
+		try {
+			return ConnectorScopeAccess.requestsAnyScope(AuthProvider.MICROSOFT,
+					List.of(MicrosoftCalendarHelper.TRANSCRIPT_SCOPE));
+		} catch (RuntimeException e) {
+			// no sign in settings to read, so nothing was asked for
+			return false;
+		}
 	}
 
 	@SuppressWarnings("unchecked")
@@ -345,6 +442,11 @@ public final class CollaborationAgentTools {
 
 	public static boolean isTool(String toolName) {
 		return toolName != null && tools().containsKey(toolName);
+	}
+
+	/** Whether this tool changes shared files in a Digital Twin owner's own chat. */
+	public static boolean isTwinFileTool(String toolName) {
+		return toolName != null && TWIN_FILE_TOOLS.contains(toolName);
 	}
 
 	/** Whether a stored pending action's _meta came from one of these tools. */
@@ -441,23 +543,37 @@ public final class CollaborationAgentTools {
 	}
 
 	private static Map<String, JSONObject> tools() {
-		Map<String, JSONObject> loaded = toolsByName;
+		boolean brainEnabled = CollaborationUtils.brainEnabled();
+		Map<String, JSONObject> loaded = brainEnabled ? legacyToolsByName : liveToolsByName;
 		if (loaded == null) {
 			synchronized (CollaborationAgentTools.class) {
-				if (toolsByName == null) {
-					toolsByName = load();
+				if (brainEnabled) {
+					if (legacyToolsByName == null) {
+						legacyToolsByName = load(true);
+					}
+					loaded = legacyToolsByName;
+				} else {
+					if (liveToolsByName == null) {
+						liveToolsByName = load(false);
+					}
+					loaded = liveToolsByName;
 				}
-				loaded = toolsByName;
 			}
 		}
 		return loaded;
 	}
 
-	private static Map<String, JSONObject> load() {
+	private static Map<String, JSONObject> load(boolean brainEnabled) {
 		// reactor descriptions name other reactors; the model knows them by tool name
 		Map<String, String> toolNameOf = new LinkedHashMap<>();
 		Map<String, JSONObject> built = new LinkedHashMap<>();
-		REACTORS.forEach((name, type) -> {
+		Map<String, Class<? extends AbstractReactor>> registry = new LinkedHashMap<>(REACTORS);
+		if (!brainEnabled) {
+			LIVE_DROPPED.forEach(registry::remove);
+			registerOptionalLiveReactor(registry, "WorkWhatNeedsMe",
+					"prerna.reactor.collaboration.WorkWhatNeedsMeReactor");
+		}
+		registry.forEach((name, type) -> {
 			try {
 				JSONObject tool = type.getDeclaredConstructor().newInstance().asMcpTool();
 				JSONObject meta = tool.optJSONObject("_meta");
@@ -483,12 +599,20 @@ public final class CollaborationAgentTools {
 			return built;
 		}
 		Pattern reactorName = Pattern.compile("\\b(" + String.join("|", toolNameOf.keySet()) + ")\\b");
+		Map<String, String> notes = brainEnabled ? SOURCE_NOTES : LIVE_SOURCE_NOTES;
 		for (JSONObject tool : built.values()) {
-			String note = SOURCE_NOTES.get(tool.getString("name"));
+			String name = tool.getString("name");
+			String note = notes.get(name);
+			String baseDescription = !brainEnabled && LIVE_WORK_DESCRIPTIONS.containsKey(name)
+					? LIVE_WORK_DESCRIPTIONS.get(name)
+					: tool.getString("description");
 			tool.put("description",
-					(note == null ? "" : note + " ") + renamed(tool.getString("description"), reactorName, toolNameOf));
+					(note == null ? "" : note + " ") + renamed(baseDescription, reactorName, toolNameOf));
 			JSONObject properties = tool.getJSONObject("inputSchema").optJSONObject("properties");
 			if (properties != null) {
+				if (!brainEnabled && LIVE_WORK_DESCRIPTIONS.containsKey(name)) {
+					LIVE_STRIPPED_WORK_PARAMS.forEach(properties::remove);
+				}
 				for (String key : properties.keySet()) {
 					JSONObject property = properties.getJSONObject(key);
 					property.put("description", renamed(property.optString("description"), reactorName, toolNameOf));
@@ -504,12 +628,24 @@ public final class CollaborationAgentTools {
 			// native view.
 			if (ui.optString(MCPUtility.UI_RESOURCE_URI).isBlank()) {
 				ui.put(MCPUtility.UI_RESOURCE_URI,
-						MCPUtility.UI_COMPONENT_SCHEME + "collaboration/tool?tool=" + tool.getString("name"));
+						MCPUtility.UI_COMPONENT_SCHEME + "collaboration/tool?tool=" + name);
 			}
 			// System tools have no MCP project to query for their approval fields.
 			meta.put("SMSS_TOOL_INPUT_SCHEMA", new JSONObject(tool.getJSONObject("inputSchema").toString()));
 		}
 		return built;
+	}
+
+	private static void registerOptionalLiveReactor(Map<String, Class<? extends AbstractReactor>> registry,
+			String toolName, String className) {
+		try {
+			Class<?> clazz = Class.forName(className);
+			if (AbstractReactor.class.isAssignableFrom(clazz)) {
+				registry.put(toolName, clazz.asSubclass(AbstractReactor.class));
+			}
+		} catch (ClassNotFoundException e) {
+			classLogger.debug("Live collaboration tool {} ({}) is not available yet", toolName, className);
+		}
 	}
 
 	private static String renamed(String text, Pattern reactorName, Map<String, String> toolNameOf) {
