@@ -164,6 +164,7 @@ public final class WorkEventPlanningRoutine {
 		inputs.put("folder", FOLDER);
 		// the same model the run already checked the owner can use before starting
 		inputs.put("plan_model", text(Utility.getDIHelperProperty(Constants.COLLAB_LLM_ENGINE_ID)));
+		inputs.put("brain_enabled", CollaborationUtils.brainEnabled());
 		return inputs;
 	}
 

@@ -103,6 +103,9 @@ public final class BrainMailImport {
 	 * owner is on. Returns how many steps, asks and work items. Re-runnable; once done, nothing matches.
 	 */
 	static int[] dismissRoutineResultWork() {
+		if (!CollaborationUtils.brainEnabled()) {
+			return new int[] { 0, 0, 0 };
+		}
 		Map<String, String[]> threads = new LinkedHashMap<>();
 		String thread = "SELECT t.OWNER_ID, t.OWNER_TYPE, t.THREAD_ID, t.SUBJECT FROM BRAIN_THREAD t JOIN ";
 		String on = " ON w.OWNER_ID = t.OWNER_ID AND w.OWNER_TYPE = t.OWNER_TYPE AND w.THREAD_ID = t.THREAD_ID WHERE ";
@@ -185,6 +188,9 @@ public final class BrainMailImport {
 	 * setting.
 	 */
 	public static Map<String, Object> start(User user, int days, Boolean teams) {
+		if (!CollaborationUtils.brainEnabled()) {
+			throw new IllegalArgumentException("Mailbox import is off in live mode.");
+		}
 		if (days < 1 || days > MAX_DAYS) {
 			throw new IllegalArgumentException("days must be 1 to " + MAX_DAYS);
 		}

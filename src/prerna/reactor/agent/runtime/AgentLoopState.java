@@ -107,7 +107,8 @@ public final class AgentLoopState {
     String systemPrompt() { return systemPrompt; }
 
     String runtimeContext() {
-        String topics = topicRoom == null ? null : BrainTopicBrief.runtimeNote(topicUser, topicRoom);
+        String topics = (topicRoom == null || !CollaborationUtils.brainEnabled()) ? null
+                : BrainTopicBrief.runtimeNote(topicUser, topicRoom);
         String threads = threadBrief == null ? null : threadBrief.next();
         String work = topicRoom == null ? null : prerna.collaboration.WorkTaskBrief.runtimeNote(topicUser, topicRoom);
         String files = driveFiles == null ? null : driveFiles.next();
