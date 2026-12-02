@@ -60,7 +60,7 @@ import prerna.util.AssetUtility;
 /**
  * Helpers for the owner's persistent OKF v0.2 Markdown knowledge wiki stored at
  * {@code USER_ROOT/version/assets/llm-wiki}. Provides safe Java CRUD for reactors,
- * prompt index injection, and post-turn compounding without escaping user assets.
+ * prompt index injection, and git snapshots without escaping user assets.
  */
 public final class CollaborationWikiUtils {
 
@@ -141,24 +141,6 @@ public final class CollaborationWikiUtils {
 		}
 	}
 
-	/** Last modified timestamp of {@code log.md}, or {@link Instant#EPOCH} when absent. */
-	public static Instant lastLogModified(User user) {
-		try {
-			Path dir = wikiDir(user);
-			if (dir == null) {
-				return Instant.EPOCH;
-			}
-			Path log = dir.resolve("log.md");
-			if (!Files.isRegularFile(log, LinkOption.NOFOLLOW_LINKS)) {
-				return Instant.EPOCH;
-			}
-			return Files.getLastModifiedTime(log, LinkOption.NOFOLLOW_LINKS).toInstant();
-		} catch (IOException | RuntimeException e) {
-			classLogger.debug("Could not read wiki log mtime: {}", e.getMessage());
-			return Instant.EPOCH;
-		}
-	}
-
 	/** Prompt section injected for interactive Collaboration chats (index + tool/skill hint). */
 	public static String promptBlock(User user) {
 		return promptBlock(user, false);
@@ -181,9 +163,8 @@ public final class CollaborationWikiUtils {
 					return "";
 				}
 				return "## Your knowledge wiki (USER_ROOT/version/assets/llm-wiki)\n"
-						+ "Not initialized yet. When the owner asks to start a wiki or a turn produces "
-						+ "durable multi-source knowledge worth keeping, load collaboration/references/wiki/llm-wiki.md "
-						+ "and initialize it with wiki.init(...).";
+						+ "Not initialized yet. When the owner asks to start a wiki or to save something to it, load "
+						+ "collaboration/references/wiki/llm-wiki.md and initialize it with wiki.init(...).";
 			}
 			String raw = Files.readString(index, StandardCharsets.UTF_8);
 			String capped = capIndex(raw);
@@ -191,8 +172,8 @@ public final class CollaborationWikiUtils {
 				return "## Owner's knowledge wiki index\n" + capped;
 			}
 			return "## Your knowledge wiki (USER_ROOT/version/assets/llm-wiki)\n"
-					+ "Read relevant pages alongside live Microsoft 365 tools when they help, and update or file "
-					+ "durable synthesis by loading collaboration/references/wiki/llm-wiki.md.\n\n" + capped;
+					+ "Read relevant pages alongside live Microsoft 365 tools when they help. When the owner asks to save or "
+					+ "update something here, load collaboration/references/wiki/llm-wiki.md first.\n\n" + capped;
 		} catch (IOException | RuntimeException e) {
 			classLogger.warn("Could not read wiki index for prompt injection: {}", e.getMessage());
 			return "";

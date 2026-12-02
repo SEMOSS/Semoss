@@ -137,18 +137,21 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
    `wiki.lint()`.
 5. Report all created/modified bundle paths and any unresolved contradictions.
 
-### 3. Query and auto-compound
+### 3. Query and compound on request
 
 1. Run `wiki.orient()` and `wiki.search(...)`, then read relevant compiled pages.
 2. When the question depends on recent activity or details missing from the wiki, supplement
    in parallel with live M365 search (`SearchMail`, `ListChats`, `SearchFiles`, `ListEvents`).
 3. Give a grounded, cited answer distinguishing compiled wiki facts, live M365 updates, and
    inference.
-4. File durable syntheses, comparisons, or decisions back into the wiki when they would be
-   expensive to recreate (update an owning page or create a focused page under `analyses/`
-   (or `concepts/` for a durable topic) with `status: draft`, update `index.md` + `log.md`, and run `wiki.lint()`).
-   Do not file greetings, one-off chatter, or transient lookups. Tell the owner which wiki
-   files changed.
+4. When you finish something the owner assembled or decided (a roster, decision record, or
+   comparison), end with one line offering to save it; write it only when the owner asks or
+   accepts. To save: update an owning page or create a focused page under
+   `analyses/` (or `concepts/` for a durable topic) with `status: draft`, update `index.md` +
+   `log.md`, and run `wiki.lint()`. Never offer after a greeting, one-off chatter, a single
+   lookup, or for a page about a person. When live M365 contradicts a page you read, patch only
+   the stale lines and log it; never rewrite the page. Tell the owner which
+   wiki files changed.
 
 ### 4. Maintain and lint
 
@@ -168,7 +171,7 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
 
 - Keep `Remember` (`BRAIN_MEMORY`) for short (<500 character) cross-chat preferences, quick
   working rules, and light pointers (such as noting the owner keeps a work wiki).
-- Keep `llm-wiki` for rich, multi-source compiled pages: contact dossiers, project histories,
+- Keep `llm-wiki` for rich, multi-source compiled pages: project histories,
   system designs, comparisons, and long-form analyses. Do not mirror long wiki content into
   `Remember`.
 
