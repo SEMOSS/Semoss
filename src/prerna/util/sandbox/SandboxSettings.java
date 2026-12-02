@@ -279,6 +279,11 @@ public final class SandboxSettings {
 		return chrootEnabled() && mode() == Mode.OPENSHELL;
 	}
 
+	/** Whether user-scoped nono sandboxes apply: jailing is on and the mode is NONO. */
+	public static boolean nonoEnabled() {
+		return chrootEnabled() && mode() == Mode.NONO;
+	}
+
 	// ------------------------------------------------------------------ logging
 
 	private static final AtomicBoolean LOGGED = new AtomicBoolean(false);
