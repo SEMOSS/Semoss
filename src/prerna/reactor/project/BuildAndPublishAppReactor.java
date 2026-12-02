@@ -56,6 +56,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.engine.logging.ResourceBugDetector;
 import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectPortalsHelper;
@@ -168,6 +169,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 			// is still the published one.
 			String absoluteAsset = findAbsoluteAssetUrl(portalsDir);
 			if (absoluteAsset != null) {
+				ResourceBugDetector.observeUnservablePortal(projectId);
 				classLogger.warn(
 						"BuildAndPublishApp: absolute asset url '{}' in {}/{} for project {}; skipping publish",
 						absoluteAsset, Constants.PORTALS_FOLDER, INDEX_HTML, projectId);
@@ -194,6 +196,7 @@ public class BuildAndPublishAppReactor extends AbstractReactor {
 					PixelDataType.CONST_STRING, PixelOperationType.SUCCESS);
 
 		} catch (Exception e) {
+			ResourceBugDetector.observeProjectBuildFailure(projectId, e);
 			classLogger.error("BuildAndPublishApp failed for project {}", projectId, e);
 			return getError(e.getMessage());
 		} finally {
