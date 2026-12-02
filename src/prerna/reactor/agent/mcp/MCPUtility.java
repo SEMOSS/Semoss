@@ -350,6 +350,7 @@ public final class MCPUtility {
 		}
 
 		PyTranslator pyt = null;
+		boolean useUserSandbox = false;
 		if (engine instanceof IProject) {
 			String pyEngine = "user";
 			if (engine.getSmssProp().containsKey(Constants.USE_PYTHON)) {
@@ -364,13 +365,15 @@ public final class MCPUtility {
 			User user = insight.getUser();
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				user.getSandbox().grantProject(user, engine.getEngineId());
-				if (pyt == null) {
-					pyFolderLoc = user.getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
-				}
+				useUserSandbox = (pyt == null);
 			}
 		}
 		if (pyt == null) {
 			pyt = insight.getPyTranslator();
+		}
+		// Resolve after the worker is started so cold-start deposits have been replayed.
+		if (useUserSandbox) {
+			pyFolderLoc = insight.getUser().getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
 		}
 
 		// Use a scope-namespaced alias so concurrent calls for different scopes

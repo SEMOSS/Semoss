@@ -98,6 +98,8 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 		}
 
 		String assetOutput = assetFolder + "/" + name + ".output";
+		PyTranslator pyt = this.insight.getPyTranslator();
+		// Resolve after the worker is started so cold-start deposits have been replayed.
 		String pyPath = path;
 		String pyAssetOutput = assetOutput;
 		if (chrootEnabled) {
@@ -105,7 +107,6 @@ public class PySourceReactor extends AbstractPyFrameReactor {
 			pyAssetOutput = this.insight.getUser().getSandbox().resolvePath(assetOutput).replace("\\", "/");
 		}
 
-		PyTranslator pyt = this.insight.getPyTranslator();
 		pyt.runScript("smssutil.runwrapper('" + pyPath + "', '" + pyAssetOutput + "', '" + pyAssetOutput + "', globals())");
 
 		List<NounMetadata> outputs = new Vector<NounMetadata>(1);
