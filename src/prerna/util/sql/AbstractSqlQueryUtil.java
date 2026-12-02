@@ -131,6 +131,8 @@ public abstract class AbstractSqlQueryUtil {
 	public static final String HTTP_PATH = "httpPath";
 	public static final String UID = "UID";
 	public static final String PWD = "PWD";
+	public static final String AUTH_TYPE = "authType";
+	public static final String AZURE_TENANT_ID = "azureTenantId";
 	// semoss
 	public static final String PROTOCOL = "protocol";
 	public static final String ENDPOINT = "endpoint";
