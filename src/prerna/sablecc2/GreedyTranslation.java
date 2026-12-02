@@ -68,6 +68,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.options.TaskOptions;
+import prerna.engine.logging.ResourceBugDetector;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.insight.InsightUtility;
 
@@ -95,6 +96,7 @@ public class GreedyTranslation extends LazyTranslation {
 		for (int pixelstep = 0; pixelstep < size; pixelstep++) {
 			if (!this.runner.isCancelRequested()) {
 				PRoutine e = copy.get(pixelstep);
+				var capture = ResourceBugDetector.openPixelStep();
 				try {
 					// we will start to keep track of some metadata
 					// at the start of each pixel being processed
@@ -136,6 +138,8 @@ public class GreedyTranslation extends LazyTranslation {
 					planner.addVariable(this.resultKey,
 							new NounMetadata(ex.getMessage(), PixelDataType.ERROR, PixelOperationType.ERROR));
 					postProcess(e.toString().trim());
+				} finally {
+					capture.close();
 				}
 			}
 		}
@@ -522,6 +526,9 @@ public class GreedyTranslation extends LazyTranslation {
 	@Override
 	protected void trackError(String pixel, boolean meta, Exception ex) {
 		super.trackError(pixel, meta, ex);
+		if (!this.runner.isCancelRequested() && this.curReactor != null) {
+			ResourceBugDetector.observePixelFailure(this.curReactor.getClass(), ex);
+		}
 		this.auditedFailureResultKey = this.resultKey;
 		UserAuditTrailUtils.recordPixelFailure(this.insight, pixel, reactorName(this.curReactor), ex, null);
 	}

@@ -29,6 +29,7 @@ package prerna.engine.logging;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 import org.javatuples.Pair;
 
@@ -38,7 +39,23 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
 
 	public AuditLogsDbOwlCreator(AbstractSqlQueryUtil queryUtil) {
+		this(queryUtil, true);
+	}
+
+	AuditLogsDbOwlCreator(AbstractSqlQueryUtil queryUtil, boolean systemDatabase) {
 		super(queryUtil);
+		if (systemDatabase) {
+			addTable(ResourceBugStore.TABLE, List.of(
+					Pair.with("OCCURRENCE_ID", "VARCHAR(36)"),
+					Pair.with("RESOURCE_KIND", "VARCHAR(12)"),
+					Pair.with("RESOURCE_ID", "VARCHAR(255)"),
+					Pair.with("IMPACT_PROJECT_ID", "VARCHAR(255)"),
+					Pair.with("FINGERPRINT", "VARCHAR(64)"),
+					Pair.with("OPERATION_NAME", "VARCHAR(255)"),
+					Pair.with("REASON_CODE", "VARCHAR(50)"),
+					Pair.with("CLASSIFICATION", "VARCHAR(20)"),
+					Pair.with("OCCURRED_AT", queryUtil.getDateWithTimeDataType())));
+		}
 	}
 
 	@Override

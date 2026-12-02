@@ -71,6 +71,7 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.responses.AbstractModelEngineResponse;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
+import prerna.engine.logging.ResourceBugDetector;
 import prerna.logging.IgnoreEngineLogging;
 import prerna.logging.LoggingEngineSerializer;
 import prerna.logging.LoggingIReactorSerializer;
@@ -235,7 +236,7 @@ public class PipelineInvocationHandler implements InvocationHandler {
 			throw refusal;
 		}
 		EngineCallPermission.State previous = EngineCallPermission.begin(this.answering, decision.grantee());
-		try {
+		try (var capture = ResourceBugDetector.openProxyCall()) {
 			return invokeWithPipeline(method, args, decision);
 		} finally {
 			EngineCallPermission.restore(previous);
@@ -354,6 +355,24 @@ public class PipelineInvocationHandler implements InvocationHandler {
 		return values;
 	}
 
+	private Object invokeObservedMethod(Method method, Object[] args, EngineAccessDecision decision) throws Throwable {
+		try {
+			return this.engineInvoker.invoke(method, args);
+		} catch (InvocationTargetException e) {
+			ResourceBugDetector.observeProxyFailure(this.catalogType, this.engineId, method.getName(),
+					() -> callingProject(args, decision), e.getTargetException());
+			throw e;
+		}
+	}
+
+	private static String callingProject(Object[] args, EngineAccessDecision decision) {
+		if (decision.grantee() != null && decision.grantee().isApp()) {
+			return decision.grantee().engineId();
+		}
+		Insight insight = contextInsight(args);
+		return insight == null ? null : insight.getContextProjectId();
+	}
+
 	/**
 	 * Passes a call the access check let through on to the engine, with the
 	 * engine's pipeline and its audit log around it.
@@ -419,7 +438,7 @@ public class PipelineInvocationHandler implements InvocationHandler {
 				String requestSnapshot = keepInputOutput ? serializeAuditPayload(method, args, null, false) : null;
 				Instant start = Instant.now();
 				try {
-					result = this.engineInvoker.invoke(method, args);
+					result = invokeObservedMethod(method, args, decision);
 					return result;
 				} catch (InvocationTargetException e) {
 					success = false;
@@ -557,7 +576,7 @@ public class PipelineInvocationHandler implements InvocationHandler {
 				String requestSnapshot = keepInputOutput ? serializeAuditPayload(method, args, null, false) : null;
 				Instant start = Instant.now();
 				try {
-					result = this.engineInvoker.invoke(method, args);
+					result = invokeObservedMethod(method, args, decision);
 				} catch (InvocationTargetException e) {
 					success = false;
 					result = e.getTargetException();

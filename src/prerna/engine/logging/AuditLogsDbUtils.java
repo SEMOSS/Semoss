@@ -75,7 +75,7 @@ public class AuditLogsDbUtils {
 
 	public static void loadAuditLogsDatabase() throws Exception {
 		IRDBMSEngine auditLogsDb = SystemEngineRegistry.getAuditLogsDb();
-		initEngineAsAuditDatabase(auditLogsDb);
+		initEngineAsAuditDatabase(auditLogsDb, true);
 		initialized = true;
 	}
 
@@ -93,8 +93,13 @@ public class AuditLogsDbUtils {
 	 * @param auditLogsDb
 	 * @throws Exception
 	 */
-	public static synchronized void initEngineAsAuditDatabase(IRDBMSEngine auditLogsDb) throws Exception {
-		AuditLogsDbOwlCreator owlCreator = new AuditLogsDbOwlCreator(auditLogsDb.getQueryUtil());
+	public static void initEngineAsAuditDatabase(IRDBMSEngine auditLogsDb) throws Exception {
+		initEngineAsAuditDatabase(auditLogsDb, false);
+	}
+
+	private static synchronized void initEngineAsAuditDatabase(IRDBMSEngine auditLogsDb, boolean systemDatabase)
+			throws Exception {
+		AuditLogsDbOwlCreator owlCreator = new AuditLogsDbOwlCreator(auditLogsDb.getQueryUtil(), systemDatabase);
 		if (owlCreator.needsRemake(auditLogsDb)) {
 			owlCreator.remakeOwl(auditLogsDb);
 		}
@@ -117,6 +122,14 @@ public class AuditLogsDbUtils {
 							OwlIndex.of("AUDIT_LOGS__ENGINE_TS_INDEX", "AUDIT_LOGS", "ENGINE_ID", "LOG_TIMESTAMP"),
 							OwlIndex.of("AUDIT_LOGS__SESSION_ID_INDEX", "AUDIT_LOGS", "SESSION_ID"),
 							OwlIndex.of("AUDIT_LOGS__ROOM_ID_INDEX", "AUDIT_LOGS", "ROOM_ID")));
+
+			if (systemDatabase) {
+				AbstractOwlCreator.syncIndexes(auditLogsDb, conn,
+						List.of(OwlIndex.of("RESOURCE_BUG_SCOPE_INDEX", ResourceBugStore.TABLE, "RESOURCE_KIND",
+								"RESOURCE_ID", "CLASSIFICATION", "OCCURRED_AT"),
+								OwlIndex.of("RESOURCE_BUG_IMPACT_INDEX", ResourceBugStore.TABLE, "IMPACT_PROJECT_ID",
+										"CLASSIFICATION", "OCCURRED_AT")));
+			}
 
 			if (!conn.getAutoCommit()) {
 				conn.commit();
