@@ -68,6 +68,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
 import prerna.sablecc2.om.task.options.TaskOptions;
+import prerna.engine.logging.ProjectErrorStore;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.insight.InsightUtility;
 
@@ -523,6 +524,10 @@ public class GreedyTranslation extends LazyTranslation {
 	protected void trackError(String pixel, boolean meta, Exception ex) {
 		super.trackError(pixel, meta, ex);
 		this.auditedFailureResultKey = this.resultKey;
+		if (!this.runner.isCancellationException(ex)) {
+			ProjectErrorStore.recordPixel(this.insight, operationName(), pixel, ex, null,
+					ex instanceof SemossPixelException pixelError && !pixelError.isContinueThreadOfExecution());
+		}
 		UserAuditTrailUtils.recordPixelFailure(this.insight, pixel, reactorName(this.curReactor), ex, null);
 	}
 
@@ -568,14 +573,21 @@ public class GreedyTranslation extends LazyTranslation {
 		if (alreadyAudited) {
 			return;
 		}
-		boolean isError = noun.getNounType() == PixelDataType.ERROR
-				|| (noun.getOpType() != null && noun.getOpType().contains(PixelOperationType.ERROR));
-		if (!isError) {
+		NounMetadata error = this.runner.findErrorResult(noun);
+		if (error == null) {
 			return;
 		}
-		Object value = noun.getValue();
-		UserAuditTrailUtils.recordPixelFailure(this.insight, pixelExpression, reactorName(this.curReactor), null,
-				value == null ? null : String.valueOf(value));
+		Object value = error.getValue();
+		ProjectErrorStore.recordPixel(this.insight, operationName(), pixelExpression, null, value, false);
+		if (error == noun) {
+			UserAuditTrailUtils.recordPixelFailure(this.insight, pixelExpression, reactorName(this.curReactor), null,
+					value == null ? null : String.valueOf(value));
+		}
+	}
+
+	private String operationName() {
+		String[] pixel = this.curReactor == null ? null : this.curReactor.getPixel();
+		return pixel == null || pixel.length == 0 ? null : pixel[0];
 	}
 
 	private static String reactorName(IReactor reactor) {
