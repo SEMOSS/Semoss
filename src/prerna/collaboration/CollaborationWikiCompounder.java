@@ -48,6 +48,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -83,8 +84,13 @@ public final class CollaborationWikiCompounder {
 	private static final int MAX_OWNER_CHARS = 2000;
 	private static final int MAX_ASSISTANT_CHARS = 6000;
 	private static final String GENERATOR = "semoss-agent/llm-wiki";
+	// new pages go in the first two; the rest are older layouts, whose pages may still be updated
+	private static final Set<String> DEFAULT_PREFIXES = Set.of("concepts/", "analyses/");
 	private static final Set<String> ALLOWED_PREFIXES = Set.of("concepts/", "analyses/", "people/", "projects/",
 			"comparisons/", "profile/");
+	// a runaway guard: no new page once this many drafts were touched in the last day
+	private static final int MAX_RECENT_DRAFTS = 8;
+	private static final Pattern DRAFT_STATUS = Pattern.compile("(?m)^status\\s*:\\s*[\"']?draft[\"']?\\s*$");
 	private static final Pattern VALID_PATH = Pattern.compile("^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)*\\.md$");
 	private static final Pattern TRIVIAL_PROMPT = Pattern.compile(
 			"^(?:hi|hello|hey|thanks|thank you|ok|okay|got it|sounds good|yes|no|sure|cool|great|bye)[!.? ]*$",
@@ -109,8 +115,8 @@ public final class CollaborationWikiCompounder {
 			- the synthesis relies on secrets, passwords, tokens, or speculative claims.
 
 			Otherwise return {"action":"upsert","path":"concepts/topic-slug.md","title":"Topic Title","summary":"One-line summary","content":"full markdown","logEntry":"**Update**: ..."}:
-			- path MUST be lowercase kebab-case under concepts/, analyses/, people/, projects/, comparisons/, or profile/, ending in .md. Never use references/sources/, index.md, log.md, or schema.md.
-			- content MUST start with YAML frontmatter containing type, title, description, tags, sources, generated, and status: draft, followed by clean Markdown with root-relative links (/concepts/...md) and no [[wikilinks]].
+			- path MUST be lowercase kebab-case under concepts/ (durable topics, people, projects, systems) or analyses/ (a synthesis or decision), ending in .md. Update a page the index already lists rather than adding a near copy. Never use references/sources/, index.md, log.md, or schema.md, and never a new folder.
+			- content MUST start with YAML frontmatter containing type (lowercase: concept, project, person, system, decision, or analysis), title, description, tags, sources, generated, and status: draft, followed by clean Markdown with root-relative links (/concepts/...md) and no [[wikilinks]].
 			- logEntry should be a single concise bullet line without leading dash.
 			""";
 
@@ -282,9 +288,11 @@ public final class CollaborationWikiCompounder {
 		}
 
 		Path wikiDir = CollaborationWikiUtils.wikiDir(user);
+		boolean existed = false;
 		if (wikiDir != null) {
 			Path existing = wikiDir.resolve(path).normalize();
 			if (existing.startsWith(wikiDir) && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)) {
+				existed = true;
 				try {
 					String current = Files.readString(existing, java.nio.charset.StandardCharsets.UTF_8);
 					if (STABLE_STATUS.matcher(current).find()) {
@@ -297,11 +305,43 @@ public final class CollaborationWikiCompounder {
 			}
 		}
 
+		if (!existed && (DEFAULT_PREFIXES.stream().noneMatch(path::startsWith) || recentDrafts(wikiDir) >= MAX_RECENT_DRAFTS)) {
+			classLogger.debug("Not adding wiki page {}: outside the default folders or too many recent drafts", path);
+			return;
+		}
+
 		String enforced = enforceDraftStatus(rawContent, path, title, summary);
 		CollaborationWikiUtils.ensureInitialized(user, null, null);
 		CollaborationWikiUtils.writePage(user, path, enforced, logEntry);
 		CollaborationWikiUtils.ensureIndexEntry(user, path, title, summary);
+		CollaborationWikiUtils.snapshot(user, "wiki: compound " + path);
 		classLogger.info("Auto-compounded draft wiki page {} for room {}", path, roomId);
+	}
+
+	// draft pages written in the last day
+	private static int recentDrafts(Path wikiDir) {
+		if (wikiDir == null) {
+			return 0;
+		}
+		Instant since = Instant.now().minus(1, ChronoUnit.DAYS);
+		int count = 0;
+		for (String folder : DEFAULT_PREFIXES) {
+			Path dir = wikiDir.resolve(folder);
+			if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+				continue;
+			}
+			try (Stream<Path> files = Files.walk(dir)) {
+				for (Path file : (Iterable<Path>) files.filter(f -> f.toString().endsWith(".md"))::iterator) {
+					if (Files.getLastModifiedTime(file).toInstant().isAfter(since)
+							&& DRAFT_STATUS.matcher(Files.readString(file, java.nio.charset.StandardCharsets.UTF_8)).find()) {
+						count++;
+					}
+				}
+			} catch (Exception e) {
+				classLogger.debug("Could not count recent wiki drafts under {}", dir, e);
+			}
+		}
+		return count;
 	}
 
 	private static Pair<String, String> extractTurn(User user, String roomId, String inputId, String outputId) {

@@ -42,6 +42,8 @@ status: draft
 ---
 ```
 
+- `type` is lowercase: `concept`, `project`, `person`, `system`, `decision`, `analysis`, or `source`. Older pages may use `Concept`, `Analysis`, or `Source`; lint warns and they still work.
+- `generated` and `updated` are ISO 8601 timestamps with a UTC offset, never a bare date. `sources` is a block list of entries with a `resource`, or `[]` for a page from the owner's own notes.
 - Allowed lifecycle values are `draft`, `stable`, and `deprecated`.
 - Agent-created or materially revised pages default to `draft`.
 - `generated.by` identifies the producer, not a verifier.

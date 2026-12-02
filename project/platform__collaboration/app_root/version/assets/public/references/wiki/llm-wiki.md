@@ -82,9 +82,13 @@ both `collaboration` and standalone `llm-wiki` tools:
      `https://graph.microsoft.com/v1.0/me/messages/<id>` or chat/message identifier) in
      `sources[]` and matching `[^id]` footnotes.
 2. **Layer 2 - Compiled Wiki Pages**:
-   - Organize pages according to `schema.md`: for example `profile/` (`me.md`,
-     `writing-style.md`), `people/<givenname-surname>.md`, `concepts/`, `projects/`,
-     `analyses/`, and `comparisons/` (add folders only when needed).
+   - Put new pages in `concepts/` (durable topics: projects, people, systems) or `analyses/`
+     (a dated synthesis, comparison, or decision). Do not add other folders; say what a page is
+     with its lowercase `type` (`concept`, `project`, `person`, `system`, `decision`,
+     `analysis`, or `source`). A wiki made earlier may have `people/`, `projects/`,
+     `profile/`, or `comparisons/`: keep updating those pages in place, but do not create new
+     ones there. Who someone is and how they write live in Brain and Memory, not here; a person
+     page holds only judgment about working with them.
    - Use lowercase kebab-case filenames, required YAML frontmatter (`type`, `title`,
      `description`, `tags`, `sources`, `generated`, `status: draft|stable|deprecated`),
      root-relative standard Markdown links (`/concepts/retrieval.md`), and matching `[^id]`
@@ -94,7 +98,7 @@ both `collaboration` and standalone `llm-wiki` tools:
 3. **Layer 3 - Control and Navigation (`schema.md`, `index.md`, `log.md`)**:
    - `schema.md`: domain scope, page types, naming conventions, tag vocabulary, and rules.
    - `index.md`: `okf_version: "0.2"` frontmatter and categorized catalog linking every compiled
-     page (directly or via a linked sub-index such as `people/index.md`).
+     page (directly or via a linked sub-index).
    - `log.md`: newest-first chronological log under `## YYYY-MM-DD` headings using concise
      labels (`Initialization`, `Ingest`, `Update`, `Query`, `Curation`, `Lint`, `Deprecation`).
 
@@ -126,12 +130,10 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
 2. Capture durable non-mail files under `references/sources/` using `wiki.capture_source(...)`
    or `wiki.capture_binary(os.path.join(_root, name), ...)`.
 3. Cross-reference against existing pages (`wiki.search(...)` + `wiki.read(...)`):
-   - Update existing `people/`, `concepts/`, `projects/`, or `profile/` pages before creating
-     new pages. Keep existing human-confirmed sections intact.
+   - Update existing pages (in any folder the wiki already has) before creating new pages. Keep existing human-confirmed sections intact.
    - Surface contradictions explicitly (preserve both dated positions and sources, set
      `status: draft`, and report the conflict to the owner) rather than silently overwriting.
-4. Add `sources[]` + matching `[^id]` footnotes, update `index.md` (and sub-indexes such as
-   `people/index.md`), call `wiki.prepend_log(...)` listing every changed path, and run
+4. Add `sources[]` + matching `[^id]` footnotes, update `index.md` (and any sub-index), call `wiki.prepend_log(...)` listing every changed path, and run
    `wiki.lint()`.
 5. Report all created/modified bundle paths and any unresolved contradictions.
 
@@ -144,7 +146,7 @@ domain and initial tag vocabulary. Do not pre-generate empty placeholder concept
    inference.
 4. File durable syntheses, comparisons, or decisions back into the wiki when they would be
    expensive to recreate (update an owning page or create a focused page under `analyses/`
-   or `comparisons/` with `status: draft`, update `index.md` + `log.md`, and run `wiki.lint()`).
+   (or `concepts/` for a durable topic) with `status: draft`, update `index.md` + `log.md`, and run `wiki.lint()`).
    Do not file greetings, one-off chatter, or transient lookups. Tell the owner which wiki
    files changed.
 

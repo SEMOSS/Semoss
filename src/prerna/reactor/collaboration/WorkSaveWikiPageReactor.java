@@ -55,6 +55,7 @@ public class WorkSaveWikiPageReactor extends AbstractCollaborationReactor {
 		String normalizedPath = saved.get("path") instanceof String p ? p : null;
 		String title = saved.get("title") instanceof String t ? t : null;
 		CollaborationWikiUtils.ensureIndexEntry(user, normalizedPath, title, null);
+		CollaborationWikiUtils.snapshot(user, "wiki: save " + normalizedPath);
 		return mapResult(saved);
 	}
 

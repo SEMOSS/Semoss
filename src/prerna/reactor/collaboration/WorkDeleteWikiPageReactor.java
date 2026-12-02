@@ -49,6 +49,9 @@ public class WorkDeleteWikiPageReactor extends AbstractCollaborationReactor {
 		String cleanPath = rawPath == null ? "" : rawPath.trim().replace('\\', '/').replaceFirst("^/+", "");
 		boolean deleted = CollaborationWikiUtils.deletePage(getUser(), rawPath,
 				"Deleted in Settings: /" + cleanPath);
+		if (deleted) {
+			CollaborationWikiUtils.snapshot(getUser(), "wiki: delete " + cleanPath);
+		}
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("deleted", deleted);
 		out.put("path", cleanPath);

@@ -23,6 +23,10 @@ FOOTNOTE = re.compile(r"\[\^([A-Za-z0-9_.-]+)\]")
 FOOTNOTE_DEFINITION = re.compile(r"(?m)^\[\^([A-Za-z0-9_.-]+)\]:")
 INDEX_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+\.md(?:#[^)]*)?)\)")
 KEBAB_PATH = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+PAGE_TYPES = ("concept", "project", "person", "system", "decision", "analysis", "source")
+DEFAULT_FOLDERS = {"concepts", "analyses", "references"}
+SCALAR_TIMESTAMP = re.compile(r"^(generated|updated)[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
+INLINE_SOURCES = re.compile(r"^sources[ \t]*:[ \t]*(\S.*?)[ \t]*$", re.M)
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
@@ -105,6 +109,24 @@ def timestamp_values(frontmatter: str | None) -> list[tuple[str, str]]:
         if pair not in values:
             values.append(pair)
     return values
+
+
+def scalar_timestamps(frontmatter: str | None) -> list[tuple[str, str]]:
+    """generated/updated written as one value (a bare date, say); the { by, at } form is read by timestamp_values."""
+    if frontmatter is None:
+        return []
+    values = [(m.group(1), m.group(2)) for m in SCALAR_TIMESTAMP.finditer(frontmatter)]
+    return [(key, value) for key, value in values if not value.startswith("{")]
+
+
+def inline_sources(frontmatter: str | None) -> str | None:
+    """A sources value on the same line (sources: [a, b]), which carries no resource; [] is fine."""
+    if frontmatter is None:
+        return None
+    match = INLINE_SOURCES.search(frontmatter)
+    if match is None or match.group(1) in {"[]", "null", "~"}:
+        return None
+    return match.group(1)
 
 
 def source_entries(frontmatter: str | None) -> list[dict[str, str]]:
@@ -206,12 +228,29 @@ def lint(root: Path) -> list[Issue]:
             continue
         if not doc.fields.get("type"):
             issues.append(Issue("ERROR", doc.rel, "concept frontmatter is missing required type"))
+        kind = doc.fields.get("type", "")
+        slug = kind.lower().replace(" ", "-")
+        if kind and doc.rel != "schema.md":
+            if slug not in PAGE_TYPES:
+                issues.append(Issue("WARNING", doc.rel, f"type {kind!r} is not one of: {', '.join(PAGE_TYPES)}"))
+            elif kind != slug:
+                issues.append(Issue("WARNING", doc.rel, f"type {kind!r} should be lowercase: {slug!r}"))
+        top = doc.rel.split("/", 1)[0] if "/" in doc.rel else ""
+        if top and top not in DEFAULT_FOLDERS:
+            issues.append(Issue("WARNING", doc.rel, f"folder {top}/ is an older layout; new pages go in concepts/ or analyses/"))
         status = doc.fields.get("status")
         if status and status not in ALLOWED_STATUS:
             issues.append(Issue("ERROR", doc.rel, f"invalid status {status!r}"))
         for key, value in timestamp_values(doc.frontmatter):
             if not parse_timestamp(value):
                 issues.append(Issue("ERROR", doc.rel, f"{key} must be an ISO 8601 timestamp with UTC offset"))
+
+        for key, value in scalar_timestamps(doc.frontmatter):
+            if not parse_timestamp(value):
+                issues.append(Issue("ERROR", doc.rel, f"{key} must be an ISO 8601 timestamp with UTC offset"))
+        listed = inline_sources(doc.frontmatter)
+        if listed is not None:
+            issues.append(Issue("ERROR", doc.rel, "sources must be a block list of entries with a resource, not " + listed))
 
         entries = source_entries(doc.frontmatter)
         source_ids: set[str] = set()

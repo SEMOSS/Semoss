@@ -49,8 +49,11 @@ import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.Status;
 import org.javatuples.Pair;
 
+import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.util.AssetUtility;
 
@@ -91,6 +94,40 @@ public final class CollaborationWikiUtils {
 			return null;
 		}
 		return Path.of(assetsFolder, WIKI_DIR).toAbsolutePath().normalize();
+	}
+
+	/**
+	 * Commits what changed under the wiki to the owner's asset repository (version/), so any edit, by the agent or by
+	 * hand, can be reverted. A problem is logged and no more. Only the wiki folder is committed.
+	 */
+	public static void snapshot(User user, String message) {
+		Path root = wikiDir(user);
+		if (root == null || !Files.isRegularFile(root.resolve("index.md"), LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		Path repo = root.getParent() == null ? null : root.getParent().getParent();
+		if (repo == null || !Files.isDirectory(repo.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		String pattern = repo.relativize(root).toString().replace('\\', '/');
+		synchronized (wikiLock(user)) {
+			try (Git git = Git.open(repo.toFile())) {
+				// the second add stages deletions of pages the repository already tracks
+				git.add().addFilepattern(pattern).call();
+				git.add().setUpdate(true).addFilepattern(pattern).call();
+				Status status = git.status().addPath(pattern).call();
+				if (status.getAdded().isEmpty() && status.getChanged().isEmpty() && status.getRemoved().isEmpty()) {
+					return;
+				}
+				AccessToken login = user.getAccessToken(user.getPrimaryLogin());
+				String author = login == null || login.getResolvedUsername() == null ? "SEMOSS"
+						: login.getResolvedUsername();
+				String email = login == null || login.getEmail() == null ? "semoss@semoss.org" : login.getEmail();
+				git.commit().setOnly(pattern).setMessage(message).setAuthor(author, email).call();
+			} catch (Exception e) {
+				classLogger.error("A change to the wiki could not be recorded in git", e);
+			}
+		}
 	}
 
 	/** Whether {@code index.md} exists in the owner's user-asset wiki bundle. */
@@ -374,7 +411,9 @@ public final class CollaborationWikiUtils {
 					"---", "", "# Wiki Schema", "", "## Domain", "", safeDomain, "", "## Page types", "",
 					"- `concepts/` - durable topics, people, projects, and systems.",
 					"- `analyses/` - synthesized answers, comparisons, and decisions worth keeping.",
-					"- `references/sources/` - immutable source captures.", "", "## Naming", "",
+					"- `references/sources/` - immutable source captures.", "", "## Types", "",
+					"Set `type` in frontmatter, lowercase: concept, project, person, system, decision, analysis, or source.",
+					"", "## Naming", "",
 					"Lowercase kebab-case filenames. Standard Markdown links rooted at `/`.", "");
 			Files.writeString(root.resolve("schema.md"), schema, StandardCharsets.UTF_8);
 
