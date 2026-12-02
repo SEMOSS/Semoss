@@ -195,7 +195,7 @@ public final class NonoTransporter implements SandboxTransporter {
 		Files.walkFileTree(sandboxPath, new SimpleFileVisitor<Path>() {
 			@Override
 			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-				if (attrs.isSymbolicLink()) {
+				if (attrs.isSymbolicLink() || "__pycache__".equals(dir.getFileName().toString())) {
 					return FileVisitResult.SKIP_SUBTREE;
 				}
 				return FileVisitResult.CONTINUE;
@@ -265,6 +265,20 @@ public final class NonoTransporter implements SandboxTransporter {
 				return FileVisitResult.CONTINUE;
 			}
 		});
+	}
+
+	@Override
+	public int fetchBack(String absPath) throws IOException {
+		return syncBack(absPath);
+	}
+
+	@Override
+	public String resolveSandboxPath(String hostAbsPath) {
+		if (hostAbsPath == null || hostAbsPath.isBlank()) {
+			return hostAbsPath;
+		}
+		Path resolved = workspace.resolveDeposited(hostAbsPath);
+		return resolved != null ? resolved.toString() : hostAbsPath;
 	}
 
 	@Override

@@ -211,8 +211,7 @@ class NonoSandboxUnitTests {
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.directory(ws.rwRoot().toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
-			pb.redirectErrorStream(true);
-
+			// Keep stderr separate so nono's startup banner does not mix into Python's stdout protocol.
 			Process p = pb.start();
 			String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
 			assertTrue(p.waitFor(15, TimeUnit.SECONDS), "nono command timed out: " + out);
@@ -228,6 +227,100 @@ class NonoSandboxUnitTests {
 		} finally {
 			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
 		}
+	}
+
+	@Test
+	void transporterResolveSandboxPathAndFetchBack(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("nono"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+		Path proj = Files.createDirectories(temp.resolve("project/App3"));
+		Files.writeString(proj.resolve("note.txt"), "initial");
+
+		// Before deposit, resolves to host path unchanged
+		assertEquals(proj.toString(), transporter.resolveSandboxPath(proj.toString()));
+
+		assertTrue(transporter.transport(proj.toString(), false));
+		String mapped = transporter.resolveSandboxPath(proj.toString());
+		assertEquals(ws.depositPath(proj.toString(), false).toString(), mapped);
+
+		Files.writeString(Path.of(mapped).resolve("note.txt"), "updated");
+		assertEquals(1, transporter.fetchBack(proj.toString()));
+		assertEquals("updated", Files.readString(proj.resolve("note.txt")));
+	}
+
+	@Test
+	void liveNonoStatefulPythonWorkerMidSessionDepositAndRevoke() throws Exception {
+		Assumptions.assumeTrue(isNonoAvailable(), "nono CLI or Landlock not available in this environment");
+		Assumptions.assumeTrue(Files.exists(Path.of("/usr/bin/python3")), "/usr/bin/python3 required");
+
+		Path base = Files.createTempDirectory(
+				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-py-");
+		try {
+			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
+			NonoTransporter transporter = new NonoTransporter(ws);
+			Path dynProj = Files.createDirectories(base.resolve("dyn-proj"));
+			Files.writeString(dynProj.resolve("dyn_helper.py"), "ANSWER = 99\n");
+
+			String pyScript = String.join("\n",
+					"import os, socket, sys",
+					"x = 123",
+					"print('READY', flush=True)",
+					"dep = sys.stdin.readline().strip()",
+					"sys.path.insert(0, dep)",
+					"import dyn_helper",
+					"assert x == 123 and dyn_helper.ANSWER == 99",
+					"with open(os.path.join(dep, 'created.txt'), 'w') as f: f.write('live-edit')",
+					"try:",
+					"    s = socket.create_connection(('1.1.1.1', 443), timeout=1)",
+					"    s.close()",
+					"    print('FAIL_NET', flush=True); sys.exit(20)",
+					"except OSError:",
+					"    pass",
+					"print('PHASE2_OK', flush=True)",
+					"sys.stdin.readline()",
+					"assert not os.path.exists(os.path.join(dep, 'dyn_helper.py'))",
+					"print('REVOKE_OK', flush=True)");
+
+			NonoCommandBuilder.Options opts = new NonoCommandBuilder.Options("nono", false, List.of(), List.of());
+			List<String> cmd = NonoCommandBuilder.forShellExec(opts, ws, ws.rwRoot(),
+					"/usr/bin/python3 -u -c " + shellQuote(pyScript));
+			ProcessBuilder pb = new ProcessBuilder(cmd);
+			pb.directory(ws.rwRoot().toFile());
+			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
+			// Keep stderr separate so nono's startup banner does not mix into Python's stdout protocol.
+			Process p = pb.start();
+			try (var reader = new java.io.BufferedReader(
+					new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+					var writer = new java.io.BufferedWriter(
+							new java.io.OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8))) {
+				assertEquals("READY", reader.readLine());
+
+				// Mid-session deposit while Python is alive
+				assertTrue(transporter.transport(dynProj.toString(), false));
+				String deposited = transporter.resolveSandboxPath(dynProj.toString());
+				writer.write(deposited + "\n");
+				writer.flush();
+
+				assertEquals("PHASE2_OK", reader.readLine());
+				assertEquals(1, transporter.fetchBack(dynProj.toString()));
+				assertEquals("live-edit", Files.readString(dynProj.resolve("created.txt")));
+
+				// Mid-session revoke
+				assertTrue(transporter.revoke(dynProj.toString()));
+				writer.write("CHECK_REVOKE\n");
+				writer.flush();
+
+				assertEquals("REVOKE_OK", reader.readLine());
+			}
+			assertTrue(p.waitFor(10, TimeUnit.SECONDS));
+			assertEquals(0, p.exitValue());
+		} finally {
+			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
+		}
+	}
+
+	private static String shellQuote(String s) {
+		return "'" + s.replace("'", "'\"'\"'") + "'";
 	}
 
 	private static boolean isNonoAvailable() {

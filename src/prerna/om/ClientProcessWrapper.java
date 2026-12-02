@@ -394,8 +394,12 @@ public class ClientProcessWrapper {
 	 * @return number of files written back
 	 */
 	public int fetchBackChangedPaths() {
-		if (this.openshell == null || this.chrootSymlinkHelper == null) {
+		if (this.chrootSymlinkHelper == null) {
 			return 0;
+		}
+		if (this.openshell == null) {
+			// NONO deposits files locally on disk; a local walk is cheap and needs no tar/watcher.
+			return isLocalTransporterSync() ? fetchBackTransportedRoots() : 0;
 		}
 		fetchBackLock.lock();
 		try {
@@ -702,7 +706,7 @@ public class ClientProcessWrapper {
 	 * @return number of files written back
 	 */
 	public int fetchBackTransportedRoots() {
-		if (this.openshell == null || this.chrootSymlinkHelper == null) {
+		if (this.chrootSymlinkHelper == null || (this.openshell == null && !isLocalTransporterSync())) {
 			return 0;
 		}
 		fetchBackLock.lock();
@@ -713,9 +717,18 @@ public class ClientProcessWrapper {
 		}
 	}
 
+	private boolean isLocalTransporterSync() {
+		return this.chrootSymlinkHelper != null
+				&& this.chrootSymlinkHelper.getSandboxMode() == prerna.util.sandbox.SandboxSettings.Mode.NONO
+				&& this.chrootSymlinkHelper.getTransporter() != null;
+	}
+
 	private int fetchBackTransportedRootsLocked() {
 		int total = 0;
 		boolean failed = false;
+		prerna.util.sandbox.SandboxTransporter localTransporter = this.openshell == null
+				? this.chrootSymlinkHelper.getTransporter()
+				: null;
 		for (String path : this.chrootSymlinkHelper.getTransportedPaths()) {
 			String normalized = Utility.normalizePath(path);
 			// Only the user-facing roots. Engine and runtime trees are never written by
@@ -724,7 +737,8 @@ public class ClientProcessWrapper {
 				continue;
 			}
 			try {
-				int written = this.openshell.fetchBack(path);
+				int written = this.openshell != null ? this.openshell.fetchBack(path)
+						: localTransporter.fetchBack(path);
 				if (written > 0) {
 					this.unpublishedRoots.add(normalized);
 				}
@@ -744,10 +758,10 @@ public class ClientProcessWrapper {
 		try {
 			this.lastShutdownCleansUp = cleanUpFolder;
 			this.shutdownCount++;
-			// OPENSHELL: the last reconcile must run while the sandbox is still alive. A
+			// OPENSHELL / NONO: the last reconcile must run while the sandbox is still alive. A
 			// session-scoped worker is the sandbox's main process, so stopping the socket
 			// below ends the sandbox, and a capture attempted after that finds it Completed.
-			if (this.openshell != null) {
+			if (this.openshell != null || isLocalTransporterSync()) {
 				try {
 					fetchBackTransportedRoots();
 					publishWrittenRoots(true);

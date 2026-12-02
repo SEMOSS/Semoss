@@ -80,6 +80,27 @@ public final class NonoSandbox extends AbstractSandbox {
 	}
 
 	@Override
+	public String resolvePath(String hostAbsPath) {
+		if (hostAbsPath == null || hostAbsPath.isBlank()) {
+			return hostAbsPath;
+		}
+		SandboxTransporter transporter = helper.getTransporter();
+		if (transporter != null) {
+			return transporter.resolveSandboxPath(hostAbsPath);
+		}
+		try {
+			Path userRoot = NonoWorkspace.rootForUser(SandboxSettings.NONO_ROOT_DIR.configured(),
+					helper.getUserChrootFolder());
+			NonoWorkspace ws = new NonoWorkspace(userRoot, userRoot.resolve("io"));
+			Path deposited = ws.resolveDeposited(hostAbsPath);
+			return deposited != null ? deposited.toString() : hostAbsPath;
+		} catch (IOException e) {
+			classLogger.debug("Could not resolve nono deposited path for {}", hostAbsPath, e);
+			return hostAbsPath;
+		}
+	}
+
+	@Override
 	public WorkerHandle spawnWorker(WorkerSpec spec) throws IOException {
 		switch (spec.kind()) {
 		case PYTHON:
@@ -190,6 +211,13 @@ public final class NonoSandbox extends AbstractSandbox {
 			}
 			gobbler.join(1_000);
 			FileUtils.deleteQuietly(workspace.ioDir().toFile());
+			if (helper.getTransporter() instanceof NonoTransporter nonoTransporter) {
+				try {
+					nonoTransporter.syncBackAll();
+				} catch (IOException syncErr) {
+					classLogger.warn("nono write-back after exec failed", syncErr);
+				}
+			}
 			String output = out.toString(StandardCharsets.UTF_8);
 			return new ExecResult(proc.exitValue() == 0, output, null);
 		} catch (Exception e) {

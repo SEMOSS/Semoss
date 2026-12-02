@@ -253,6 +253,11 @@ public class SymlinkHelper {
 		}
 	}
 
+	/** Returns the active sandbox transporter, or null when none is wired. */
+	public synchronized SandboxTransporter getTransporter() {
+		return this.transporter;
+	}
+
 	/**
 	 * Rebinds the user whose permissions decide how a project is placed. A helper that all of
 	 * one user's sessions share is rebound to the session that asked most recently.

@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.util.sandbox;
 
+import java.io.IOException;
+
 import prerna.util.SymlinkHelper;
 
 /**
@@ -92,6 +94,29 @@ public interface SandboxTransporter {
 	 */
 	default boolean revoke(String absPath) {
 		return false;
+	}
+
+	/**
+	 * Copies modified or newly created files for a previously transported read-write root back to
+	 * the host. Backends that manage write-back elsewhere return {@code 0}.
+	 *
+	 * @param absPath host path, already normalised
+	 * @return number of files written back to the host
+	 * @throws IOException when write-back fails
+	 */
+	default int fetchBack(String absPath) throws IOException {
+		return 0;
+	}
+
+	/**
+	 * Maps a host path to the path visible inside the sandbox. Backends whose sandbox uses the
+	 * same absolute paths as the host return {@code hostAbsPath} unchanged.
+	 *
+	 * @param hostAbsPath absolute host path
+	 * @return path usable inside the sandbox
+	 */
+	default String resolveSandboxPath(String hostAbsPath) {
+		return hostAbsPath;
 	}
 
 	/**
