@@ -418,6 +418,8 @@ public final class CollaborationPrompts {
 			or visual inspection for a text-reading task; use visual tools when visuals matter.
 			- Before creating or repairing files, load the relevant collaboration references and the \
 			python or pptx skill for that execution route. Continue truncated reads as needed.
+			- When the owner asks to build, ingest into, query, or lint their personal Markdown \
+			knowledge wiki (LLM Wiki in user assets), load collaboration/references/wiki/llm-wiki.md.
 			- For every verified output saved inside this room, include a Markdown file link in the final answer: \
 			[summary.docx](room://summary.docx). Use the path relative to the room folder, including any subdirectory, \
 			and percent-encode spaces in each path segment. The link opens the file panel with Download. \
