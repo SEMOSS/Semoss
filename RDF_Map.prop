@@ -213,6 +213,8 @@ USER_TRACKING_METHOD	GEOIP2
 # ------------------------------------------------------------
 COLLAB_CLASSIFIER_ENGINE_ID
 COLLAB_LLM_ENGINE_ID
+# Brain pre-ingestion, Topics, and background auto-built Work (true default; false = live mode)
+COLLAB_BRAIN	true
 
 # ------------------------------------------------------------
 # Agents
@@ -390,6 +392,3 @@ MYSQL_KEYWORDS KEY,VALUES
 SQL_SERVER_KEYWORDS GROUP
 
 PROBHIBITED_HEADERS	ALL,CHECK,CONSTRAINT,CROSS,CURRENT_DATE,CURRENT_TIME,CURRENT_TIMESTAMP,DISTINCT,EXCEPT,EXISTS,FALSE,FETCH,FOR,FOREIGN,FROM,FULL,HAVING,INNER,INTERSECT,IS,JOIN,LIKE,LIMIT,MINUS,NATURAL,NOT,NULL,OFFSET,ON,ORDER,PRIMARY,ROWNUM,SELECT,SYSDATE,SYSTIME,SYSTIMESTAMP,TODAY,TRUE,UNION,UNIQUE,WHERE,WITH
-
-# Collaboration Brain pre-ingestion, Topics, and background auto-built Work (true default; false = live mode)
-COLLAB_BRAIN	true
