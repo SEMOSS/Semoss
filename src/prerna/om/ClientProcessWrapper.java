@@ -1619,7 +1619,7 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = Utility.getDIHelperProperty(Constants.SANDBOX_IO_DIR);
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.configured();
 			if (Strings.isNullOrEmpty(ioRoot)) {
 				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
 			}
@@ -1664,11 +1664,11 @@ public class ClientProcessWrapper {
 			commands.add("--jail-root");
 			commands.add(jailDir);
 			addSandboxPathMounts(commands);
-			// When SANDBOX_ALLOW_NETWORK=true the launcher skips CLONE_NEWNET so
+			// When NAMESPACE_ALLOW_NETWORK=true the launcher skips CLONE_NEWNET so
 			// user code can reach external services. Filesystem isolation, capability
 			// drop, and seccomp still apply; only the empty-netns and the AF_UNIX-
 			// only socket restriction are lifted.
-			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.SANDBOX_ALLOW_NETWORK))) {
+			if (SandboxSettings.NAMESPACE_ALLOW_NETWORK.asBoolean()) {
 				commands.add("--no-net");
 			}
 			commands.add("--");
@@ -1969,7 +1969,7 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = Utility.getDIHelperProperty(Constants.SANDBOX_IO_DIR);
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.configured();
 			if (Strings.isNullOrEmpty(ioRoot)) {
 				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
 			}

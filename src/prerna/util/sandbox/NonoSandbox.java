@@ -150,6 +150,10 @@ public final class NonoSandbox extends AbstractSandbox {
 
 		boolean phantomSecrets = SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
 		NonoCommandBuilder.Options baseOpts = currentOptions();
+		classLogger.info("nono network: {}", NonoCommandBuilder.describeNetwork(baseOpts));
+		if (baseOpts.allowNetwork() && baseOpts.allowDomains() != null && !baseOpts.allowDomains().isEmpty()) {
+			classLogger.warn("NONO_ALLOW_ALL_NETWORK=true, so NONO_ALLOW_DOMAINS {} is ignored", baseOpts.allowDomains());
+		}
 		NonoSecrets.Bundle secretBundle = null;
 		Path baseProfilePath = null;
 		Path secretsDir = null;
@@ -170,6 +174,10 @@ public final class NonoSandbox extends AbstractSandbox {
 		} else if (phantomSecrets) {
 			secretBundle = NonoSecrets.prepareForProjects(workspace, prefix, helper.getActiveProjectIds(),
 					baseOpts.allowNetwork(), baseOpts.allowDomains());
+			if (baseOpts.allowNetwork() && secretBundle != null && secretBundle.hasSecrets()) {
+				classLogger.warn("Project SANDBOX_SECRETS are active, so this worker is limited to the secret hosts "
+						+ "even though NONO_ALLOW_ALL_NETWORK=true (set NONO_PHANTOM_SECRETS=false to keep all network)");
+			}
 		} else {
 			secretsDir = JailSecrets.ensureFolder(helper.getUserChrootFolder());
 		}
@@ -432,7 +440,7 @@ public final class NonoSandbox extends AbstractSandbox {
 	private NonoWorkspace createWorkspace(String tag) throws IOException {
 		Path userRoot = NonoWorkspace.rootForUser(SandboxSettings.NONO_ROOT_DIR.configured(),
 				helper.getUserChrootFolder());
-		String ioRootStr = SandboxSettings.SANDBOX_IO_DIR.configured();
+		String ioRootStr = SandboxSettings.NONO_IO_DIR.configured();
 		Path ioParent = (ioRootStr != null && !ioRootStr.isBlank())
 				? Paths.get(ioRootStr).toAbsolutePath().normalize()
 				: userRoot.resolve("io");
@@ -449,6 +457,12 @@ public final class NonoSandbox extends AbstractSandbox {
 	 */
 	static boolean secretProxyApplies(boolean phantomSecrets, NonoCommandBuilder.Options baseOpts) {
 		if (!phantomSecrets || !SandboxSettings.NONO_SECRET_PROXY.asBoolean()) {
+			return false;
+		}
+		if (baseOpts.allowNetwork()) {
+			if (WARNED_PROXY.compareAndSet(false, true)) {
+				classLogger.warn("NONO_SECRET_PROXY is ignored while NONO_ALLOW_ALL_NETWORK=true");
+			}
 			return false;
 		}
 		if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux")) {
@@ -484,7 +498,7 @@ public final class NonoSandbox extends AbstractSandbox {
 	}
 
 	private static NonoCommandBuilder.Options currentOptions() {
-		boolean allowNet = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.SANDBOX_ALLOW_NETWORK));
+		boolean allowNet = SandboxSettings.NONO_ALLOW_ALL_NETWORK.asBoolean();
 		return new NonoCommandBuilder.Options(SandboxSettings.NONO_CLI.value(), allowNet,
 				NonoCommandBuilder.parseCsv(SandboxSettings.NONO_ALLOW_DOMAINS.configured()),
 				NonoCommandBuilder.parseCsv(SandboxSettings.NONO_READ_PATHS.configured()));

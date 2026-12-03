@@ -253,15 +253,15 @@ final class NonoCommandBuilder {
 			cmd.add(opts.profilePath().toAbsolutePath().normalize().toString());
 		}
 		if (!opts.profileConfiguresNetwork()) {
-			// Network policy: fail-closed (--block-net) unless allowDomains or allowNetwork is enabled.
+			// Network policy: NONO_ALLOW_ALL_NETWORK wins, then NONO_ALLOW_DOMAINS, else fail-closed.
 			List<String> domains = cleanList(opts.allowDomains());
-			if (!domains.isEmpty()) {
+			if (opts.allowNetwork()) {
+				cmd.add("--allow-net");
+			} else if (!domains.isEmpty()) {
 				for (String domain : domains) {
 					cmd.add("--allow-domain");
 					cmd.add(domain);
 				}
-			} else if (opts.allowNetwork()) {
-				cmd.add("--allow-net");
 			} else {
 				cmd.add("--block-net");
 			}
@@ -317,6 +317,16 @@ final class NonoCommandBuilder {
 			}
 		}
 		return new ArrayList<>(out);
+	}
+
+	/** One-line summary of the network policy these options produce, for the startup log. */
+	static String describeNetwork(Options opts) {
+		if (opts.allowNetwork()) {
+			return "ALL (NONO_ALLOW_ALL_NETWORK=true)";
+		}
+		List<String> domains = cleanList(opts.allowDomains());
+		return domains.isEmpty() ? "BLOCKED (no NONO_ALLOW_ALL_NETWORK, no NONO_ALLOW_DOMAINS)"
+				: "only " + domains + " (NONO_ALLOW_DOMAINS)";
 	}
 
 	private static List<String> cleanList(List<String> in) {

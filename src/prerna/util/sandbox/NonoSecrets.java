@@ -282,7 +282,7 @@ public final class NonoSecrets {
 
 		if (!allowNetwork && cleanAdminDomains.isEmpty()) {
 			classLogger.warn(
-					"Ignoring {} project sandbox secret(s) because network is blocked (SANDBOX_ALLOW_NETWORK=false and NONO_ALLOW_DOMAINS is empty)",
+					"Ignoring {} project sandbox secret(s) because network is blocked (NONO_ALLOW_ALL_NETWORK=false and NONO_ALLOW_DOMAINS is empty)",
 					specs.size());
 			return new Bundle(null, Map.of(), List.of());
 		}
