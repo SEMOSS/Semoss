@@ -1203,10 +1203,11 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Deletes an engine's rows from the security database: the engine, who can use
-	 * it, the apps it was given to, preferences, metadata, model metadata, access
-	 * requests and usage limits. The user needs to own the engine; the user who
-	 * created it can also delete it before anyone is given access to it, which is
-	 * how a failed creation is cleaned up.
+	 * it, the engines and projects it depends on, the apps it was given to,
+	 * preferences, metadata, model metadata, access requests and usage limits. The
+	 * items that depend on the engine keep their links to it. The user needs to own
+	 * the engine; the user who created it can also delete it before anyone is given
+	 * access to it, which is how a failed creation is cleaned up.
 	 *
 	 * @param user     the signed in user, or null for the platform's own work
 	 * @param engineId the engine
@@ -1218,7 +1219,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		List<String> deletes = new ArrayList<>();
 		deletes.add("DELETE FROM ENGINE WHERE ENGINEID=?");
 		deletes.add("DELETE FROM ENGINEPERMISSION WHERE ENGINEID=?");
-		// the dependencies the engine owns; others that depend on it keep theirs
 		deletes.add("DELETE FROM CATALOGDEPENDENCIES WHERE CATALOGID=?");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND (ENGINETYPE IS NULL OR ENGINETYPE <> '"
 				+ PermissionSubject.PROJECT_TYPE + "')");

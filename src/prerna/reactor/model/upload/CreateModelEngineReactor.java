@@ -39,7 +39,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
@@ -48,7 +47,9 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -165,8 +166,7 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			model.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(modelId, modelName, model, smssFile);
 			SecurityEngineUtils.addEngine(modelId, global, user);
-			// a model router's router.json names the models it sends to
-			Object routerConfig = modelDetails.get(prerna.engine.impl.model.ModelRouterEngine.ROUTER_CONFIG_JSON);
+			Object routerConfig = modelDetails.get(ModelRouterEngine.ROUTER_CONFIG_JSON);
 			if (routerConfig instanceof String routerJson) {
 				CatalogDependencyDerivation.syncRouterJson(user, modelId, routerJson);
 			}

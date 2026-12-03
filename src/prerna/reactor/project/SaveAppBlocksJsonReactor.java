@@ -43,7 +43,6 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -51,6 +50,7 @@ import prerna.project.api.IProject;
 import prerna.project.impl.ProjectPortalsHelper;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyResync;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;

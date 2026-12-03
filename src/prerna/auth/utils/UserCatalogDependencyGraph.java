@@ -39,7 +39,6 @@ import java.util.Set;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.UserAccess;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
 import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
 import prerna.auth.utils.CatalogDependencyReader.DescriptionsAndTags;
@@ -113,8 +112,8 @@ public final class UserCatalogDependencyGraph {
 	 *         each node one of them uses
 	 * @throws IllegalStateException when the graph cannot be read
 	 */
-	public static Map<String, Object> read(User user, String catalogId, String catalogType, Direction direction,
-			Integer depth) {
+	public static Map<String, Object> read(User user, String catalogId, String catalogType,
+			CatalogDependencyDirection direction, Integer depth) {
 		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor(user);
 		Map<String, PlacedNode> placedNodeById = new LinkedHashMap<>();
 		placedNodeById.put(catalogId, new PlacedNode(Side.ROOT, 0, catalogType));
@@ -124,7 +123,7 @@ public final class UserCatalogDependencyGraph {
 		Set<String> idsUsedByHiddenDependents = new LinkedHashSet<>();
 		int nearestHiddenDepth = 0;
 
-		if (direction != Direction.DEPENDENTS) {
+		if (direction != CatalogDependencyDirection.DEPENDENTS) {
 			CatalogDependencyReader.walkDependenciesOf(catalogId, depth, (link, linkDepth) -> {
 				placedNodeById.putIfAbsent(link.dependencyId(),
 						new PlacedNode(Side.USES, linkDepth, link.dependencyType()));
@@ -133,7 +132,7 @@ public final class UserCatalogDependencyGraph {
 			});
 		}
 
-		if (direction != Direction.DEPENDENCIES) {
+		if (direction != CatalogDependencyDirection.DEPENDENCIES) {
 			Set<String> reachedIds = new HashSet<>(Set.of(catalogId));
 			Set<String> shownIds = new HashSet<>(Set.of(catalogId));
 			List<String> currentLevelIds = List.of(catalogId);

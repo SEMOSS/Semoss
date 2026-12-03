@@ -49,7 +49,6 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
@@ -109,7 +108,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		SecurityEngineUtils.setEngineGlobal(admin, MODEL, true);
 		SecurityEngineUtils.updateEngineMetadata(admin, MODEL, Map.of("description", "A model"));
 
-		Map<String, Object> graph = UserCatalogDependencyGraph.read(member, VECTOR, VECTOR_TYPE, Direction.BOTH, null);
+		Map<String, Object> graph = UserCatalogDependencyGraph.read(member, VECTOR, VECTOR_TYPE,
+				CatalogDependencyDirection.BOTH, null);
 
 		assertEquals(VECTOR, graph.get("root"));
 		assertEquals(0, graph.get("hiddenCount"));
@@ -160,7 +160,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 	void anItemPrivateToTheUserHasOnlyItsIdAndTypeAndNothingBelowItIsRead() throws Exception {
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
 
-		Map<String, Object> graph = UserCatalogDependencyGraph.read(member, AGENT, AGENT_TYPE, Direction.BOTH, null);
+		Map<String, Object> graph = UserCatalogDependencyGraph.read(member, AGENT, AGENT_TYPE,
+				CatalogDependencyDirection.BOTH, null);
 
 		Map<String, Map<String, Object>> nodes = byId(graph.get("nodes"));
 		assertEquals(List.of(AGENT, VECTOR), new ArrayList<>(nodes.keySet()));
@@ -180,8 +181,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
 		SecurityEngineUtils.setEngineDiscoverable(admin, VECTOR, true);
 
-		Map<String, Map<String, Object>> nodes = byId(
-				UserCatalogDependencyGraph.read(member, AGENT, AGENT_TYPE, Direction.BOTH, null).get("nodes"));
+		Map<String, Map<String, Object>> nodes = byId(UserCatalogDependencyGraph
+				.read(member, AGENT, AGENT_TYPE, CatalogDependencyDirection.BOTH, null).get("nodes"));
 		assertEquals(List.of(AGENT, VECTOR), new ArrayList<>(nodes.keySet()));
 		Map<String, Object> vector = nodes.get(VECTOR);
 		assertEquals(false, vector.get("isPrivate"));
@@ -194,7 +195,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		SecurityEngineUtils.setUserAccessRequest(MEMBER_ID, NATIVE, VECTOR, "to read it",
 				AccessPermissionEnum.READ_ONLY.getId(), member);
 
-		nodes = byId(UserCatalogDependencyGraph.read(member, AGENT, AGENT_TYPE, Direction.BOTH, null).get("nodes"));
+		nodes = byId(UserCatalogDependencyGraph.read(member, AGENT, AGENT_TYPE, CatalogDependencyDirection.BOTH, null)
+				.get("nodes"));
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(), nodes.get(VECTOR).get("requestedPermission"));
 	}
 
@@ -205,8 +207,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, MEMBER_ID, MODEL, READ_ONLY);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
 
-		Map<String, Object> graph = UserCatalogDependencyGraph.read(member, MODEL, MODEL_TYPE, Direction.DEPENDENTS,
-				null);
+		Map<String, Object> graph = UserCatalogDependencyGraph.read(member, MODEL, MODEL_TYPE,
+				CatalogDependencyDirection.DEPENDENTS, null);
 
 		assertEquals(2, graph.get("hiddenCount"));
 		Map<String, Map<String, Object>> nodes = byId(graph.get("nodes"));
@@ -243,14 +245,14 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 			SecurityEngineUtils.setEngineGranteePermission(admin, AGENT, "PROJECT", VECTOR, "EDIT", null);
 		}
 
-		Map<String, Object> asReader = byId(
-				UserCatalogDependencyGraph.read(member, AGENT, AGENT_TYPE, Direction.DEPENDENCIES, null).get("edges"))
+		Map<String, Object> asReader = byId(UserCatalogDependencyGraph
+				.read(member, AGENT, AGENT_TYPE, CatalogDependencyDirection.DEPENDENCIES, null).get("edges"))
 				.get("agent1|vector1|KNOWLEDGE");
 		assertEquals(true, asReader.get("isDelegated"));
 		assertNull(asReader.get("delegatedPermission"));
 
-		Map<String, Map<String, Object>> asOwner = byId(
-				UserCatalogDependencyGraph.read(admin, AGENT, AGENT_TYPE, Direction.DEPENDENCIES, null).get("edges"));
+		Map<String, Map<String, Object>> asOwner = byId(UserCatalogDependencyGraph
+				.read(admin, AGENT, AGENT_TYPE, CatalogDependencyDirection.DEPENDENCIES, null).get("edges"));
 		assertEquals(true, asOwner.get("agent1|vector1|KNOWLEDGE").get("isDelegated"));
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
 				asOwner.get("agent1|vector1|KNOWLEDGE").get("delegatedPermission"));
@@ -259,13 +261,18 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 
 	@Test
 	void theDirectionAndTheDepthLimitTheWalk() {
-		assertEquals(List.of(AGENT, VECTOR), idsOf(admin, AGENT, AGENT_TYPE, Direction.DEPENDENCIES, 1));
-		assertEquals(List.of(AGENT, VECTOR, MODEL), idsOf(admin, AGENT, AGENT_TYPE, Direction.DEPENDENCIES, null));
-		assertEquals(List.of(VECTOR, MODEL), idsOf(admin, VECTOR, VECTOR_TYPE, Direction.DEPENDENCIES, null));
-		assertEquals(List.of(VECTOR, AGENT), idsOf(admin, VECTOR, VECTOR_TYPE, Direction.DEPENDENTS, null));
-		assertEquals(List.of(MODEL, VECTOR), idsOf(admin, MODEL, MODEL_TYPE, Direction.DEPENDENTS, 1));
-		assertEquals(List.of(MODEL, VECTOR, AGENT), idsOf(admin, MODEL, MODEL_TYPE, Direction.BOTH, null));
-		assertEquals(List.of(MODEL), idsOf(admin, MODEL, MODEL_TYPE, Direction.BOTH, 0));
+		assertEquals(List.of(AGENT, VECTOR),
+				idsOf(admin, AGENT, AGENT_TYPE, CatalogDependencyDirection.DEPENDENCIES, 1));
+		assertEquals(List.of(AGENT, VECTOR, MODEL),
+				idsOf(admin, AGENT, AGENT_TYPE, CatalogDependencyDirection.DEPENDENCIES, null));
+		assertEquals(List.of(VECTOR, MODEL),
+				idsOf(admin, VECTOR, VECTOR_TYPE, CatalogDependencyDirection.DEPENDENCIES, null));
+		assertEquals(List.of(VECTOR, AGENT),
+				idsOf(admin, VECTOR, VECTOR_TYPE, CatalogDependencyDirection.DEPENDENTS, null));
+		assertEquals(List.of(MODEL, VECTOR), idsOf(admin, MODEL, MODEL_TYPE, CatalogDependencyDirection.DEPENDENTS, 1));
+		assertEquals(List.of(MODEL, VECTOR, AGENT),
+				idsOf(admin, MODEL, MODEL_TYPE, CatalogDependencyDirection.BOTH, null));
+		assertEquals(List.of(MODEL), idsOf(admin, MODEL, MODEL_TYPE, CatalogDependencyDirection.BOTH, 0));
 	}
 
 	@Test
@@ -274,7 +281,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		uses(AGENT, AGENT_TYPE, "agent2", AGENT_TYPE, CatalogDependencyRole.SUBAGENT, null);
 		uses("agent2", AGENT_TYPE, AGENT, AGENT_TYPE, CatalogDependencyRole.SUBAGENT, null);
 
-		Map<String, Object> graph = UserCatalogDependencyGraph.read(admin, AGENT, AGENT_TYPE, Direction.BOTH, null);
+		Map<String, Object> graph = UserCatalogDependencyGraph.read(admin, AGENT, AGENT_TYPE,
+				CatalogDependencyDirection.BOTH, null);
 
 		assertEquals(List.of(AGENT, "agent2", VECTOR, MODEL), new ArrayList<>(byId(graph.get("nodes")).keySet()));
 		assertEquals(Set.of("agent1|agent2|SUBAGENT", "agent2|agent1|SUBAGENT", "agent1|vector1|KNOWLEDGE",
@@ -308,8 +316,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 	 * @param depth       how far, or null
 	 * @return the ids
 	 */
-	private static List<String> idsOf(User user, String catalogId, String catalogType, Direction direction,
-			Integer depth) {
+	private static List<String> idsOf(User user, String catalogId, String catalogType,
+			CatalogDependencyDirection direction, Integer depth) {
 		return new ArrayList<>(
 				byId(UserCatalogDependencyGraph.read(user, catalogId, catalogType, direction, depth).get("nodes"))
 						.keySet());

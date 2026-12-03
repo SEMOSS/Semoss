@@ -49,7 +49,6 @@ import org.json.JSONObject;
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
@@ -61,6 +60,7 @@ import prerna.reactor.ReactorDefinition;
 import prerna.reactor.interceptor.GenericGuardrailInputReactor;
 import prerna.reactor.interceptor.GenericGuardrailOutputReactor;
 import prerna.reactor.interceptor.PipelineReactorUtils;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -78,7 +78,9 @@ import prerna.util.Utility;
  * when missing. An empty pipelines map removes all guardrails. The optional
  * hitLimits list says how many hits of which checks close the room or lock the
  * user out of the engine; it names checks by the checkId each check's params
- * hold. Requires edit access to the engine.
+ * hold. Requires edit access to the engine. Once the file is written, the
+ * guardrail engines it names are recorded as the engine's catalog dependencies
+ * before the steps that can still fail.
  *
  * Note pixel map literals deliver numeric values as doubles (1 arrives as 1.0);
  * directParameters values are written as provided.
@@ -193,8 +195,6 @@ public class UpdateEngineGuardrailConfigReactor extends AbstractEngineGuardrailC
 		} finally {
 			lock.unlock();
 		}
-		// record the guardrails before anything that can fail, since the configuration
-		// is saved already
 		CatalogDependencyDerivation.syncGuardrails(user, engine.getEngineId(), engine.getCatalogType().name(),
 				validated.pipelines());
 		releaseLocksOfRemovedLimits(user, engine, validated.hitLimits());

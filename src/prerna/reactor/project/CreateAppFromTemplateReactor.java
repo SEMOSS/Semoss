@@ -194,9 +194,6 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 					}
 				}
 
-				// each resource is kept with its own engine type or project type, read from
-				// the security database
-				// the clone depends on what the template does, each link as it is
 				SecurityCatalogDependencyUtils.recordAfterSave(newProjectId,
 						() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, newProjectId,
 								SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId),

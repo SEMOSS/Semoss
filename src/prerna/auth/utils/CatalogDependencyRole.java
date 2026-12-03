@@ -41,9 +41,9 @@ import prerna.util.ValueUtils;
  * A role whose links all read the same holds the words for them
  * ({@link #fixedDescription()}), kept in CATALOGDEPENDENCIES.DESCRIPTION. The
  * words of a {@link #GUARDRAIL}, a {@link #ROUTE_MODEL} and an
- * {@link #AUTOMATION_NODE} link say where the dependency is used, so
- * {@link CatalogDependencyDerivation} writes them for each link, and a user
- * writes the words of a {@link #MANUAL} one.
+ * {@link #AUTOMATION_NODE} link say where the dependency is used, so they are
+ * written for each link as it is derived, and a user writes the words of a
+ * {@link #MANUAL} one.
  * </p>
  */
 public enum CatalogDependencyRole {

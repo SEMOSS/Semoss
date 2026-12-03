@@ -25,15 +25,17 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.reactor.security;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -41,9 +43,13 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.Gson;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.vector.ProxyVectorDatabaseEngine;
+import prerna.project.api.IProject;
 import prerna.project.impl.notebook.INotebookHelper;
 import prerna.util.Constants;
 import prerna.util.ValueUtils;
@@ -190,7 +196,11 @@ public final class CatalogDependencyDerivation {
 	 * The engines an engine's smss names: a guardrail's judge model or vector
 	 * database; a vector database's embedding model, keyword model, document
 	 * processor function, or a proxy's target vector database; and a function's
-	 * Google or S3 bucket storage engine or image description model.
+	 * Google or S3 bucket storage engine or image description model. A vector
+	 * database reads its embedding model from {@link #EMBEDDER_ENGINE_ID}, or from
+	 * the older {@link #ENCODER_ID} when that is not set, and calls its document
+	 * processor function only when the custom processor is on, so the same holds
+	 * here.
 	 *
 	 * @param engineType the engine's type, such as GUARDRAIL
 	 * @param smss       its smss properties or creation details
@@ -202,20 +212,17 @@ public final class CatalogDependencyDerivation {
 			return new ArrayList<>();
 		}
 		List<UntypedDependency> untyped = new ArrayList<>();
-		String type = engineType.trim().toUpperCase(java.util.Locale.ROOT);
+		String type = engineType.trim().toUpperCase(Locale.ROOT);
 		if (IEngine.CATALOG_TYPE.GUARDRAIL.name().equals(type)) {
 			add(untyped, ValueUtils.trimToNull(smss.get(MODEL_ENGINE_ID)), CatalogDependencyRole.JUDGE_MODEL);
 			add(untyped, ValueUtils.trimToNull(smss.get(VECTOR_ENGINE_ID)), CatalogDependencyRole.TOPIC_VECTOR);
 		} else if (IEngine.CATALOG_TYPE.VECTOR.name().equals(type)) {
-			// the vector database falls back to the legacy key only when the current one
-			// is not set
 			String embedderId = ValueUtils.trimToNull(smss.get(EMBEDDER_ENGINE_ID));
 			if (embedderId == null) {
 				embedderId = ValueUtils.trimToNull(smss.get(ENCODER_ID));
 			}
 			add(untyped, embedderId, CatalogDependencyRole.EMBEDDER);
 			add(untyped, ValueUtils.trimToNull(smss.get(KEYWORD_ENGINE_ID)), CatalogDependencyRole.KEYWORD_ENGINE);
-			// the processor function is called only when the custom processor is on
 			if (Boolean.parseBoolean(ValueUtils.trimToNull(smss.get(CUSTOM_DOCUMENT_PROCESSOR)))) {
 				add(untyped, ValueUtils.trimToNull(smss.get(CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID)),
 						CatalogDependencyRole.DOCUMENT_PROCESSOR);
@@ -501,13 +508,12 @@ public final class CatalogDependencyDerivation {
 	 * @param nodes     the saved definition's nodes
 	 */
 	public static void syncAutomation(User user, String projectId, Collection<? extends Map<?, ?>> nodes) {
-		sync(user, projectId, prerna.project.api.IProject.PROJECT_TYPE.AUTOMATION.name(),
-				List.of(CatalogDependencyRole.AUTOMATION_NODE),
+		sync(user, projectId, IProject.PROJECT_TYPE.AUTOMATION.name(), List.of(CatalogDependencyRole.AUTOMATION_NODE),
 				() -> fromAutomationNodes(nodes, CatalogTypes::readTypesOf));
 	}
 
 	private static void sync(User user, String catalogId, String catalogType, List<CatalogDependencyRole> roles,
-			java.util.function.Supplier<List<Dependency>> derive) {
+			Supplier<List<Dependency>> derive) {
 		SecurityCatalogDependencyUtils.recordAfterSave(catalogId, () -> SecurityCatalogDependencyUtils
 				.syncAutomaticDependencies(user, catalogId, catalogType, roles, derive.get()));
 	}

@@ -25,11 +25,10 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.reactor.masterdatabase.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -42,15 +41,13 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
-import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
-import prerna.auth.utils.CatalogDependencyGraphLayout.LayoutEdge;
-import prerna.auth.utils.CatalogDependencyGraphLayout.LayoutNode;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Position;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Result;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutEdge;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutNode;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Position;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Result;
 
 /**
- * The admin dependency map's layout, cycle detection and tracing, without a
- * database.
+ * The admin dependency map's layout and cycle detection, without a database.
  */
 public class CatalogDependencyGraphLayoutUnitTests {
 
@@ -151,10 +148,13 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		}
 	}
 
+	/**
+	 * The sample has four linked components: a, a chain; b, a star; c, a cycle; and
+	 * d, a self loop.
+	 */
 	@Test
 	void componentsAreNumberedLargestFirstAndDoNotOverlap() {
 		Result result = CatalogDependencyGraphLayout.layout(sampleNodes(), sampleEdges());
-		// a chain, b star, c cycle, d self loop
 		assertEquals(4, result.componentCount());
 		assertEquals(0, result.components().get("a1"));
 		assertEquals(1, result.components().get("b1"));
@@ -177,6 +177,10 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		}
 	}
 
+	/**
+	 * ENGINE:DATABASE comes before PROJECT:SKILL, each type on its own row and each
+	 * row by name.
+	 */
 	@Test
 	void isolatedNodesComeLastGroupedByTypeThenName() {
 		Result result = CatalogDependencyGraphLayout.layout(sampleNodes(), sampleEdges());
@@ -193,7 +197,6 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		for (String id : List.of("i1", "i2", "i3", "i4")) {
 			assertTrue(result.positions().get(id).y() >= lowestLinked, id + " is not below the components");
 		}
-		// ENGINE:DATABASE before PROJECT:SKILL, each by name, each type on its own row
 		Position alpha = result.positions().get("i3");
 		Position beta = result.positions().get("i2");
 		Position eta = result.positions().get("i4");
@@ -205,6 +208,9 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		assertTrue(eta.y() > alpha.y());
 	}
 
+	/**
+	 * The grid starts at the top left and is wider than it is tall.
+	 */
 	@Test
 	void onlyIsolatedNodesFormAGridFromZero() {
 		List<LayoutNode> nodes = new ArrayList<>();
@@ -216,7 +222,6 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		assertEquals(0, result.componentCount());
 		assertNoOverlaps(result.positions());
 		assertEquals(new Position(0, 0), result.positions().get("n00"));
-		// wider than tall
 		assertTrue(result.width() > result.height());
 	}
 
@@ -243,6 +248,9 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		assertEquals(1, result.isolatedCount());
 	}
 
+	/**
+	 * Below the threshold the same graph is separated with Rectangles instead.
+	 */
 	@Test
 	void aComponentAboveTheThresholdIsSnappedToAGrid() {
 		List<LayoutNode> nodes = new ArrayList<>();
@@ -263,7 +271,6 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		}
 		assertEquals(grid.positions(), CatalogDependencyGraphLayout.layout(nodes, edges, 10).positions());
 
-		// below the threshold the same graph is separated with Rectangles instead
 		Result separated = CatalogDependencyGraphLayout.layout(nodes, edges, 1_000);
 		assertNoOverlaps(separated.positions());
 	}
@@ -286,64 +293,5 @@ public class CatalogDependencyGraphLayoutUnitTests {
 				CatalogDependencyGraphLayout.seedOf(List.of("a", "b")));
 		assertFalse(CatalogDependencyGraphLayout.seedOf(List.of("a", "b")) == CatalogDependencyGraphLayout
 				.seedOf(List.of("ab")));
-	}
-
-	///
-	/// trace
-	///
-
-	/**
-	 * root depends on d1, d1 on d2; u1 depends on root, u2 on u1; u1 also depends
-	 * on side
-	 */
-	private static List<LayoutEdge> traceEdges() {
-		return List.of(edge("root", "d1"), edge("d1", "d2"), edge("u1", "root"), edge("u2", "u1"), edge("u1", "side"),
-				edge("other", "unrelated"));
-	}
-
-	@Test
-	void traceFollowsDependencies() {
-		assertEquals(Set.of("root", "d1", "d2"),
-				CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.DEPENDENCIES, null));
-		assertEquals(Set.of("root", "d1"),
-				CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.DEPENDENCIES, 1));
-		assertEquals(Set.of("root"),
-				CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.DEPENDENCIES, 0));
-	}
-
-	@Test
-	void traceFollowsDependents() {
-		assertEquals(Set.of("root", "u1", "u2"),
-				CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.DEPENDENTS, null));
-		assertEquals(Set.of("root", "u1"),
-				CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.DEPENDENTS, 1));
-	}
-
-	@Test
-	void traceBothFollowsEachDirectionOnItsOwn() {
-		// side is a dependency of a dependent, so it is not reached
-		assertEquals(Set.of("root", "d1", "d2", "u1", "u2"),
-				CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.BOTH, null));
-		assertEquals(Set.of("root", "d1", "u1"),
-				CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.BOTH, 1));
-	}
-
-	@Test
-	void traceHandlesCyclesAndKeepsTheLinksAmongTheNodes() {
-		List<LayoutEdge> edges = List.of(edge("a", "b"), edge("b", "a"), edge("b", "c"));
-		Set<String> reached = CatalogDependencyGraphLayout.trace(edges, "a", Direction.DEPENDENCIES, null);
-		assertEquals(Set.of("a", "b", "c"), reached);
-		assertEquals(3, CatalogDependencyGraphLayout.edgesAmong(edges, reached).size());
-		assertEquals(List.of(edge("a", "b"), edge("b", "a")),
-				CatalogDependencyGraphLayout.edgesAmong(edges, Set.of("a", "b")));
-	}
-
-	@Test
-	void directionParsing() {
-		assertEquals(Direction.BOTH, Direction.parse(null));
-		assertEquals(Direction.DEPENDENTS, Direction.parse(" dependents "));
-		assertThrows(IllegalArgumentException.class, () -> Direction.parse("UP"));
-		assertThrows(IllegalArgumentException.class,
-				() -> CatalogDependencyGraphLayout.trace(traceEdges(), "root", Direction.BOTH, -1));
 	}
 }

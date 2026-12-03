@@ -17,7 +17,6 @@ import org.mockito.MockedStatic;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
-import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.util.ValueUtils;
 

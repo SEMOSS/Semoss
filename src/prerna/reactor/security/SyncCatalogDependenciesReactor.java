@@ -34,7 +34,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;

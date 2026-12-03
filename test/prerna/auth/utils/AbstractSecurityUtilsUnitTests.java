@@ -474,6 +474,11 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		}
 	}
 
+	/**
+	 * The old rows include one with no type, ones with the generic PROJECT type, a
+	 * repeat and a dependency that is gone. A second start, or another server
+	 * starting at the same time, moves nothing.
+	 */
 	@Test
 	void testInitialize_movesProjectDependenciesToCatalogDependenciesWithTheirTypes() throws Exception {
 		execute("CREATE TABLE PROJECTDEPENDENCIES (PROJECTID VARCHAR(255), ENGINEID VARCHAR(255), "
@@ -482,8 +487,6 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME, TYPE) VALUES (?,?,?)", "app", "app", "CODE");
 		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME, TYPE) VALUES (?,?,?)", "skill1", "skill1", "SKILL");
 		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME) VALUES (?,?)", "legacy", "legacy");
-		// a missing type, the generic PROJECT type,
-		// a repeat, and a dependency that is gone
 		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID) VALUES (?,?)", "app", "engine1");
 		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID, ENGINETYPE) VALUES (?,?,?)", "app", "skill1",
 				"PROJECT");
@@ -502,7 +505,6 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		assertFalse(securityDb.getQueryUtil().tableExists(securityDb, "PROJECTDEPENDENCIES", securityDb.getDatabase(),
 				securityDb.getSchema()));
 
-		// a second start, or another server starting at the same time, moves nothing
 		AbstractSecurityUtils.initialize();
 		assertEquals(3, count("SELECT COUNT(*) FROM CATALOGDEPENDENCIES"));
 	}

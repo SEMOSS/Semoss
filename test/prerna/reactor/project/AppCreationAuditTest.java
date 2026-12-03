@@ -48,7 +48,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -56,6 +55,7 @@ import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.project.impl.ProjectPortalsHelper;
+import prerna.reactor.security.CatalogDependencyResync;
 import prerna.reactor.security.SetProjectMetadataReactor;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;

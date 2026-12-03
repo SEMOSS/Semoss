@@ -302,7 +302,6 @@ public class UploadProjectReactor extends AbstractReactor {
 					// GsonUtility.readJsonFileToObject(dependenciesFile, new
 					// TypeToken<List<String>>() {}.getType());
 					if (projectDependencies != null && !projectDependencies.isEmpty()) {
-						// reads exports from this release and older ones, with each type
 						recordExportedDependencies(user, projectId, projectDependencies);
 					}
 					// delete this file since values can update and file is dynamically generated on
@@ -354,10 +353,6 @@ public class UploadProjectReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param fileToDelete
-	 */
-	/**
 	 * Records the dependencies an uploaded project's export listed. The upload has
 	 * already happened, so a failure is logged and does not fail it.
 	 *
@@ -373,6 +368,11 @@ public class UploadProjectReactor extends AbstractReactor {
 						SecurityCatalogDependencyUtils.fromExported(exportedDependencies)));
 	}
 
+	/**
+	 * Deletes each file or folder that exists, logging the ones it cannot delete.
+	 *
+	 * @param fileToDelete the files and folders to delete
+	 */
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {
 			if (f != null && f.exists()) {

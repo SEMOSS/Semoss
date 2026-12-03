@@ -29,16 +29,20 @@ package prerna.auth.utils;
 
 import java.io.File;
 import java.sql.Connection;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -428,7 +432,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Removes one automatic dependency of a catalog item, under one role. The
-	 * manual dependencies on the same engine or project are kept.
+	 * manual dependencies on the same engine or project are kept, apart from a row
+	 * from before IS_AUTOMATIC, which the same save most likely wrote, so it is
+	 * removed with it.
 	 *
 	 * @param catalogId    the engine id or project id
 	 * @param dependencyId the engine id or project id
@@ -445,7 +451,6 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 						ps.setBoolean(3, true);
 						ps.setString(4, role.name());
 					});
-			// a row from before the column was most likely written by the same save
 			deleteRowsWithNoAutomaticFlagForIds(connection, catalogId, List.of(dependencyId));
 		});
 	}
@@ -513,7 +518,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		Set<String> names = new HashSet<>();
 		for (Dependency dependency : manual) {
 			String name = dependency.name();
-			if (name != null && !names.add(name.toLowerCase(java.util.Locale.ROOT))) {
+			if (name != null && !names.add(name.toLowerCase(Locale.ROOT))) {
 				throw new IllegalArgumentException(
 						"Two dependencies are named '" + name + "'; each name must be unique");
 			}
@@ -545,7 +550,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	private static void deleteAutomatic(Connection connection, String catalogId, List<String> roleNames)
 			throws Exception {
-		String placeholders = String.join(", ", java.util.Collections.nCopies(roleNames.size(), "?"));
+		String placeholders = String.join(", ", Collections.nCopies(roleNames.size(), "?"));
 		QueryExecutionUtility.executeUpdate(connection,
 				"DELETE FROM " + TABLE + " WHERE CATALOGID=? AND IS_AUTOMATIC = ? AND ROLE IN (" + placeholders + ")",
 				ps -> {
@@ -725,7 +730,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		AccessToken token = user == null ? null : user.getPrimaryLoginToken();
 		String userId = token == null ? null : token.getId();
 		String userType = token == null ? null : token.getProvider().getLabel();
-		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
+		Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
 		String query = "INSERT INTO " + TABLE
 				+ " (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE, USERID, TYPE, DATEADDED, IS_AUTOMATIC, ROLE, NAME, DESCRIPTION)"
 				+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
@@ -776,6 +781,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		return all;
 	}
 
+	/**
+	 * The engines and projects a catalog item depends on directly, each once,
+	 * though a dependency with more than one role has a row for each role
+	 *
+	 * @param catalogId the engine id or project id
+	 * @return each as parent_id, catalog_id and catalog_type
+	 */
 	private static List<Map<String, Object>> getDirectDependencies(String catalogId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -783,7 +795,6 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYID", "catalog_id"));
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYTYPE", "catalog_type"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CATALOGDEPENDENCIES__CATALOGID", "==", catalogId));
-		// a dependency with more than one role has a row for each; it is one dependency
 		qs.setDistinct(true);
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
@@ -815,7 +826,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	private static void walkDependencies(String catalogId, boolean subdependencies, Set<String> visited,
-			List<Map<String, Object>> all, java.util.function.Function<String, List<Map<String, Object>>> direct) {
+			List<Map<String, Object>> all, Function<String, List<Map<String, Object>>> direct) {
 		if (!visited.add(catalogId)) {
 			return;
 		}
@@ -948,14 +959,14 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Adds the selectors, joins and filter every detail query shares: the
-	 * dependency, its type, and its name, subtype, date created, discoverable and
-	 * global from ENGINE or PROJECT
+	 * dependency and its type; the link itself, one row per role, with whether it
+	 * is automatic, its role, name and description; and the dependency's name,
+	 * subtype, date created, discoverable and global from ENGINE or PROJECT
 	 */
 	private static void addDetailSelectors(SelectQueryStruct qs, String catalogId) {
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__CATALOGID", "parent_id"));
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYID", "catalog_id"));
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYTYPE", "catalog_type"));
-		// the link itself: one row per role
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__IS_AUTOMATIC", "is_automatic"));
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__ROLE", "role"));
 		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__NAME", "dependency_name"));
@@ -981,35 +992,35 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Gives a person the requested access to the engines and projects a project
-	 * depends on, or asks their owners for it. A dependency that gives the project
-	 * a delegated permission, or that the person already holds at that level
+	 * Gives a person the requested access to the engines and projects a catalog
+	 * item depends on, or asks their owners for it. A dependency that gives the
+	 * item a delegated permission, or that the person already holds at that level
 	 * themselves or through a custom team, is left as it is. On a model, a person
 	 * added gets no usage limit, and a person whose access changes keeps theirs.
 	 *
 	 * @param requester           the user asking
-	 * @param projectId           the project
+	 * @param catalogId           the engine id or project id
 	 * @param newUserId           the person
 	 * @param newUserType         the person's login type
 	 * @param requestedPermission the level, by name
 	 * @param endDate             when the access ends, or null
 	 * @return the engines and projects by what was done for each
 	 */
-	public static Map<String, Object> giveAccessToDependencies(User requester, String projectId, String newUserId,
+	public static Map<String, Object> giveAccessToDependencies(User requester, String catalogId, String newUserId,
 			String newUserType, String requestedPermission, String endDate) {
-		return giveAccessToEachDependency(requester, projectId, newUserId, newUserType, requestedPermission, endDate,
+		return giveAccessToEachDependency(requester, catalogId, newUserId, newUserType, requestedPermission, endDate,
 				null);
 	}
 
 	/**
-	 * Gives a person the requested access to the engines and projects a project
-	 * depends on, or asks their owners for it. A dependency that gives the project
-	 * a delegated permission, or that the person already holds at that level
+	 * Gives a person the requested access to the engines and projects a catalog
+	 * item depends on, or asks their owners for it. A dependency that gives the
+	 * item a delegated permission, or that the person already holds at that level
 	 * themselves or through a custom team, is left as it is. Only a model's owners
 	 * set a limit that differs from the current one.
 	 *
 	 * @param requester           the user asking
-	 * @param projectId           the project
+	 * @param catalogId           the engine id or project id
 	 * @param newUserId           the person
 	 * @param newUserType         the person's login type
 	 * @param requestedPermission the level, by name
@@ -1018,9 +1029,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 *                            or changed, or null for no limit defined
 	 * @return the engines and projects by what was done for each
 	 */
-	public static Map<String, Object> giveAccessToDependencies(User requester, String projectId, String newUserId,
+	public static Map<String, Object> giveAccessToDependencies(User requester, String catalogId, String newUserId,
 			String newUserType, String requestedPermission, String endDate, ModelUsageLimit usageLimit) {
-		return giveAccessToEachDependency(requester, projectId, newUserId, newUserType, requestedPermission, endDate,
+		return giveAccessToEachDependency(requester, catalogId, newUserId, newUserType, requestedPermission, endDate,
 				new PermissionGrant().withUsageLimit(usageLimit));
 	}
 
@@ -1043,23 +1054,23 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Does the work of both giveAccessToDependencies methods, for each engine and
-	 * project the project depends on. A dependency is left as it is when the person
-	 * needs nothing of their own on it: it gives the project a delegated permission
-	 * on every link between them, the person holds the requested level or higher
-	 * themselves, a custom team they are in gives it, or the person has already
-	 * asked for that level. Otherwise the person is given the requested level, or
-	 * an access request is filed for the dependency's owners when the requester is
-	 * Read-Only or has no access there. The requester's level counts the teams they
-	 * are in. These grants do not go through the endpoints that check a
-	 * dependency's admin-only add setting, so a requester who is not an admin is
-	 * refused here on a dependency that has it on.
+	 * project the catalog item depends on. A dependency is left as it is when the
+	 * person needs nothing of their own on it: it gives the item a delegated
+	 * permission on every link between them, the person holds the requested level
+	 * or higher themselves, a custom team they are in gives it, or the person has
+	 * already asked for that level. Otherwise the person is given the requested
+	 * level, or an access request is filed for the dependency's owners when the
+	 * requester is Read-Only or has no access there. The requester's level counts
+	 * the teams they are in. These grants do not go through the endpoints that
+	 * check a dependency's admin-only add setting, so a requester who is not an
+	 * admin is refused here on a dependency that has it on.
 	 *
 	 * @param limit the person's model usage limit on the models: a grant that gives
 	 *              {@code usageLimit}
 	 *              ({@link PermissionGrant#isUsageLimitGiven()}), or null for none,
 	 *              so a person whose access changes keeps theirs
 	 */
-	private static Map<String, Object> giveAccessToEachDependency(User requester, String projectId, String newUserId,
+	private static Map<String, Object> giveAccessToEachDependency(User requester, String catalogId, String newUserId,
 			String newUserType, String requestedPermission, String endDate, PermissionGrant limit) {
 		int requestedLevelId = AccessPermissionEnum.getIdByPermission(requestedPermission);
 		boolean requesterIsAdmin = SecurityAdminUtils.userIsAdmin(requester);
@@ -1072,7 +1083,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		List<String> accessGranted = new ArrayList<>();
 		List<String> couldNotAddRequest = new ArrayList<>();
 
-		List<DependencyLink> links = CatalogDependencyReader.readDependenciesOf(List.of(projectId));
+		List<DependencyLink> links = CatalogDependencyReader.readDependenciesOf(List.of(catalogId));
 		Set<String> reachedThroughDelegation = dependenciesReachedThroughDelegation(links);
 		Map<String, String> typeByDependencyId = new LinkedHashMap<>();
 		for (DependencyLink link : links) {
@@ -1085,7 +1096,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			if (reachedThroughDelegation.contains(dependencyId)) {
 				delegated.add(dependencyId);
 				classLogger.info("{} gives {} a delegated permission, so the user needs no access of their own",
-						dependencyId, projectId);
+						dependencyId, catalogId);
 				continue;
 			}
 

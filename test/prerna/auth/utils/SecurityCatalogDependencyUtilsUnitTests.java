@@ -37,9 +37,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,6 +55,8 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
+import prerna.reactor.security.CatalogDependencyDerivation;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
 /**
@@ -138,6 +143,10 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals(2, SecurityCatalogDependencyUtils.getDependencyDetails("function1").size());
 	}
 
+	/**
+	 * Saving the automation again keeps the manual dependency, and setting the
+	 * manual dependencies keeps the automatic one.
+	 */
 	@Test
 	void manualAndAutomaticDependenciesAreSavedApart() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "automation1", "AUTOMATION",
@@ -146,13 +155,12 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 				List.of(CatalogDependencyRole.AUTOMATION_NODE),
 				List.of(automatic("model1", "MODEL", CatalogDependencyRole.AUTOMATION_NODE)));
 
-		// saving the automation again keeps the manual one
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "automation1", "AUTOMATION",
 				List.of(CatalogDependencyRole.AUTOMATION_NODE),
 				List.of(automatic("function1", "FUNCTION", CatalogDependencyRole.AUTOMATION_NODE)));
 		Map<String, Map<String, Object>> byId = byCatalogId(
 				SecurityCatalogDependencyUtils.getDependencyDetails("automation1"));
-		assertEquals(java.util.Set.of("database1", "function1"), byId.keySet());
+		assertEquals(Set.of("database1", "function1"), byId.keySet());
 		assertEquals(false, byId.get("database1").get("is_automatic"));
 		assertEquals("MANUAL", byId.get("database1").get("role"));
 		assertEquals("salesDb", byId.get("database1").get("dependency_name"));
@@ -161,7 +169,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals("AUTOMATION_NODE", byId.get("function1").get("role"));
 		assertNull(byId.get("function1").get("dependency_name"));
 
-		// and setting the manual ones keeps the automatic one
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "automation1", "AUTOMATION", List.of());
 		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencies("automation1")));
 	}
@@ -176,8 +183,8 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 				CatalogDependencyDerivation.ROUTER_ROLES,
 				List.of(automatic("function1", "FUNCTION", CatalogDependencyRole.ROUTE_MODEL)));
 
-		assertEquals(java.util.Set.of("guardrail1", "function1"),
-				new java.util.HashSet<>(ids(SecurityCatalogDependencyUtils.getDependencies("model1"))));
+		assertEquals(Set.of("guardrail1", "function1"),
+				new HashSet<>(ids(SecurityCatalogDependencyUtils.getDependencies("model1"))));
 		assertThrows(IllegalArgumentException.class,
 				() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "model1", "MODEL",
 						List.of(CatalogDependencyRole.GUARDRAIL),
@@ -197,10 +204,10 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 	@Test
 	void anAutomaticDependencyReplacesARowFromBeforeTheColumn() throws Exception {
-		prerna.util.QueryExecutionUtility.executeUpdate(securityDb,
+		QueryExecutionUtility.executeUpdate(securityDb,
 				"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
 						+ "VALUES ('automation1', 'AUTOMATION', 'model1', 'MODEL')",
-				prerna.util.QueryExecutionUtility.NO_PARAMETERS);
+				QueryExecutionUtility.NO_PARAMETERS);
 		Map<String, Object> legacy = SecurityCatalogDependencyUtils.getDependencyDetails("automation1").get(0);
 		assertEquals(false, legacy.get("is_automatic"));
 		assertEquals("MANUAL", legacy.get("role"));
@@ -251,9 +258,12 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertTrue(exported.contains(automatic("model1", "MODEL", CatalogDependencyRole.AUTOMATION_NODE)));
 	}
 
+	/**
+	 * A clone gets every link, automatic and manual, as EngineCloneUtility copies
+	 * them, and the source keeps its own.
+	 */
 	@Test
 	void aCloneGetsTheSourcesLinksAsTheyAre() {
-		// as EngineCloneUtility copies them: every link, automatic and manual
 		UnitTestSecurityAuthUtils.createEngine("guardrail1", "Guardrail", IEngine.CATALOG_TYPE.GUARDRAIL, owner);
 		UnitTestSecurityAuthUtils.createEngine("guardrail2", "Guardrail Copy", IEngine.CATALOG_TYPE.GUARDRAIL, owner);
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "guardrail1", "GUARDRAIL",
@@ -268,16 +278,19 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 		Map<String, Map<String, Object>> byId = byCatalogId(
 				SecurityCatalogDependencyUtils.getDependencyDetails("guardrail2"));
-		assertEquals(java.util.Set.of("model1", "database1"), byId.keySet());
+		assertEquals(Set.of("model1", "database1"), byId.keySet());
 		assertEquals("JUDGE_MODEL", byId.get("model1").get("role"));
 		assertEquals(true, byId.get("model1").get("is_automatic"));
 		assertEquals("MANUAL", byId.get("database1").get("role"));
 		assertEquals("policies", byId.get("database1").get("dependency_name"));
 		assertEquals("Policy tables", byId.get("database1").get("dependency_description"));
-		// the source keeps its own
 		assertEquals(2, SecurityCatalogDependencyUtils.getDependencyDetails("guardrail1").size());
 	}
 
+	/**
+	 * Each item is listed once: the skill, its model, and the function itself where
+	 * the cycle closes.
+	 */
 	@Test
 	void getDependencies_followsEnginesAndProjectsAndEndsOnACycle() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
@@ -287,10 +300,8 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 		List<Map<String, Object>> all = SecurityCatalogDependencyUtils.getDependencies("function1", true);
 
-		// each item once: the skill, its model, and the function itself where the cycle
-		// closes
 		assertEquals(3, all.size());
-		assertEquals(java.util.Set.of("skill1", "model1", "function1"), new java.util.HashSet<>(ids(all)));
+		assertEquals(Set.of("skill1", "model1", "function1"), new HashSet<>(ids(all)));
 	}
 
 	@Test
@@ -350,7 +361,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	void resolveDependencies_readsEachIdOnceInOrderAndCollectsTheOnesWithNoType() {
 		List<String> failed = new ArrayList<>();
 		List<Dependency> dependencies = SecurityCatalogDependencyUtils
-				.resolveDependencies(java.util.Arrays.asList("skill1", "missing", "function1", "skill1", null), failed);
+				.resolveDependencies(Arrays.asList("skill1", "missing", "function1", "skill1", null), failed);
 
 		assertEquals(List.of("skill1", "function1"), dependencies.stream().map(Dependency::id).toList());
 		assertEquals(List.of("SKILL", "FUNCTION"), dependencies.stream().map(Dependency::type).toList());
@@ -413,6 +424,10 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencyDetails("automation1")));
 	}
 
+	/**
+	 * The skill that depends on the deleted engine still lists it, so validating
+	 * the skill shows it is gone.
+	 */
 	@Test
 	void deletingAnEngineRemovesTheDependenciesItOwned() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
@@ -423,7 +438,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		SecurityEngineUtils.deleteEngine(owner, "function1");
 
 		assertTrue(SecurityCatalogDependencyUtils.getDependencies("function1").isEmpty());
-		// the skill still lists it, so validating the skill shows it is gone
 		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencies("skill1")));
 	}
 
@@ -460,10 +474,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		}
 		return byId;
 	}
-
-	///
-	/// giveAccessToDependencies
-	///
 
 	@Test
 	void givingAccess_leavesADependencyThatGivesTheProjectADelegatedPermission() throws Exception {
@@ -556,6 +566,10 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
 	}
 
+	/**
+	 * The sharer holds nothing on the database, so its owners are asked, and asking
+	 * again reports the request that waits.
+	 */
 	@Test
 	void givingAccess_reportsARequestThatAlreadyWaitsOnAnEngine() throws Exception {
 		User sharer = UnitTestSecurityAuthUtils.createUser("sharer", false);
@@ -564,7 +578,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
 				List.of(new Dependency("database1", "DATABASE")));
 
-		// the sharer holds nothing on the database, so its owners are asked
 		Map<String, Object> first = SecurityCatalogDependencyUtils.giveAccessToDependencies(sharer, "app1", "readerid",
 				"NATIVE", "READ_ONLY", null);
 		assertEquals(List.of("database1"), first.get("newRequestAdded"));
@@ -602,10 +615,11 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	void givingAccess_readsAStoredTypeThatIsNoLongerACatalogTypeAsAnEngines() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("reader", false);
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
-		prerna.util.QueryExecutionUtility.executeUpdate(securityDb,
-				"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
-						+ "VALUES ('app1', 'CODE', 'database1', 'RETIRED')",
-				prerna.util.QueryExecutionUtility.NO_PARAMETERS);
+		QueryExecutionUtility
+				.executeUpdate(securityDb,
+						"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
+								+ "VALUES ('app1', 'CODE', 'database1', 'RETIRED')",
+						QueryExecutionUtility.NO_PARAMETERS);
 
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1", "readerid",
 				"NATIVE", "READ_ONLY", null);
@@ -646,8 +660,8 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 	private String queryString(String sql) {
 		try {
-			return prerna.util.QueryExecutionUtility.queryOne(securityDb, sql,
-					prerna.util.QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getString(1));
+			return QueryExecutionUtility.queryOne(securityDb, sql, QueryExecutionUtility.NO_PARAMETERS,
+					rs -> rs.getString(1));
 		} catch (Exception e) {
 			throw new IllegalStateException(e);
 		}

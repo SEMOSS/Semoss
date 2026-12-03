@@ -30,8 +30,7 @@ package prerna.reactor.security;
 import java.util.Map;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyGraphLayout;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
+import prerna.auth.utils.CatalogDependencyDirection;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.UserCatalogDependencyGraph;
 import prerna.reactor.AbstractReactor;
@@ -64,8 +63,8 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
-		Direction direction = Direction.parse(this.keyValue.get(DIRECTION));
-		Integer depth = CatalogDependencyGraphLayout.parseDepth(this.keyValue.get(DEPTH));
+		CatalogDependencyDirection direction = CatalogDependencyDirection.parse(this.keyValue.get(DIRECTION));
+		Integer depth = ValueUtils.parseNonNegativeWholeNumber(this.keyValue.get(DEPTH), DEPTH);
 		return new NounMetadata(UserCatalogDependencyGraph.read(user, catalogId, catalogType, direction, depth),
 				PixelDataType.MAP);
 	}

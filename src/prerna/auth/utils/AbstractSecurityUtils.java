@@ -1602,14 +1602,6 @@ public abstract class AbstractSecurityUtils {
 			}
 
 			// CATALOGDEPENDENCIES
-			// an engine or a project (the catalog item) and the engines and projects it
-			// depends on, each kept with its own engine type or project type.
-			// IS_AUTOMATIC: true when a save reactor wrote it from the item's own
-			// configuration, false for a manual one a user set, null for a row from
-			// before the column (read as manual). ROLE: why the link exists, MANUAL for a
-			// manual one. NAME: a manual link's key, unique per item. DESCRIPTION: what
-			// the link is for, in words.
-			// TYPE is the login type of USERID.
 			colNames = new String[] { "CATALOGID", "CATALOGTYPE", "DEPENDENCYID", "DEPENDENCYTYPE", "USERID", "TYPE",
 					"DATEADDED", "IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION" };
 			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
@@ -1658,8 +1650,6 @@ public abstract class AbstractSecurityUtils {
 					securityDb.insertData(sql);
 				}
 			}
-			// move the rows of PROJECTDEPENDENCIES, from before an engine could own
-			// dependencies, and drop it
 			CatalogDependenciesMigration.migrate(securityDb);
 
 			/**

@@ -56,7 +56,6 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
@@ -65,6 +64,7 @@ import prerna.reactor.automation.AutomationConstants;
 import prerna.reactor.automation.definition.AutomationDefinitionService;
 import prerna.reactor.automation.definition.AutomationDefinitionValidator;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
 

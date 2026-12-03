@@ -25,11 +25,10 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.reactor.masterdatabase.util;
 
 import java.awt.geom.Rectangle2D;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -39,7 +38,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
@@ -56,10 +54,6 @@ import org.graphstream.graph.implementations.MultiGraph;
 import org.graphstream.ui.layout.Layout;
 import org.graphstream.ui.layout.springbox.implementations.SpringBox;
 
-import prerna.reactor.masterdatabase.util.GenerateMetamodelLayout;
-import prerna.reactor.masterdatabase.util.Rectangles;
-import prerna.util.ValueUtils;
-
 /**
  * Lays out the catalog dependency graph for the admin dependency map: a
  * position in pixels for every engine and project, which weakly connected
@@ -73,6 +67,7 @@ import prerna.util.ValueUtils;
  * SpringBox, scaled to pixels and separated so no two boxes overlap. The
  * components are then shelf packed, largest first, to roughly a 16:9 area, and
  * the nodes without any link follow below as one block, grouped by type.
+ * </p>
  */
 public final class CatalogDependencyGraphLayout {
 
@@ -113,101 +108,54 @@ public final class CatalogDependencyGraphLayout {
 	public record Position(double x, double y) {
 	}
 
-	/** Which way to follow the links from a node */
-	public enum Direction {
-		/** What it depends on, and what those depend on */
-		DEPENDENCIES,
-		/** What depends on it, and what depends on those */
-		DEPENDENTS,
-		/** Both */
-		BOTH;
+	/**
+	 * The laid out graph.
+	 *
+	 * @param positions      each node's top left corner, by id
+	 * @param components     each node's component, by id: 0 for the largest, in the
+	 *                       order they are packed, and -1 for a node without any
+	 *                       link
+	 * @param inCycleEdges   the ids of the links that are part of a cycle, a link
+	 *                       to itself included
+	 * @param cycles         how many cycles there are: each set of two or more
+	 *                       nodes that all reach each other, and each node that
+	 *                       links to itself outside such a set
+	 * @param componentCount how many components have at least one link
+	 * @param isolatedCount  how many nodes have no link
+	 * @param width          the width of the whole layout, in pixels
+	 * @param height         the height of the whole layout, in pixels
+	 */
+	public record Result(Map<String, Position> positions, Map<String, Integer> components, Set<String> inCycleEdges,
+			int cycles, int componentCount, int isolatedCount, double width, double height) {
 
 		/**
-		 * @param value the direction, in any case; null or blank for BOTH
-		 * @return the direction
-		 * @throws IllegalArgumentException when it is none of them
+		 * Keeps the positions, components and links in cycles read only, in their
+		 * order.
 		 */
-		public static Direction parse(String value) {
-			if (ValueUtils.isBlank(value)) {
-				return BOTH;
-			}
-			try {
-				return valueOf(value.trim().toUpperCase(Locale.ROOT));
-			} catch (IllegalArgumentException e) {
-				throw new IllegalArgumentException(
-						"Unknown direction '" + value + "'. Use DEPENDENCIES, DEPENDENTS or BOTH");
-			}
+		public Result {
+			positions = Collections.unmodifiableMap(positions);
+			components = Collections.unmodifiableMap(components);
+			inCycleEdges = Collections.unmodifiableSet(inCycleEdges);
 		}
 	}
 
-	/** The laid out graph */
-	public static final class Result {
-		private final Map<String, Position> positions;
-		private final Map<String, Integer> components;
-		private final Set<String> inCycleEdges;
-		private final int cycles;
-		private final int componentCount;
-		private final int isolatedCount;
-		private final double width;
-		private final double height;
+	/**
+	 * The cycles of a graph.
+	 *
+	 * @param inCycleEdges the ids of the links that are part of a cycle
+	 * @param count        how many cycles there are
+	 */
+	private record Cycles(Set<String> inCycleEdges, int count) {
+	}
 
-		Result(Map<String, Position> positions, Map<String, Integer> components, Set<String> inCycleEdges, int cycles,
-				int componentCount, int isolatedCount, double width, double height) {
-			this.positions = Collections.unmodifiableMap(positions);
-			this.components = Collections.unmodifiableMap(components);
-			this.inCycleEdges = Collections.unmodifiableSet(inCycleEdges);
-			this.cycles = cycles;
-			this.componentCount = componentCount;
-			this.isolatedCount = isolatedCount;
-			this.width = width;
-			this.height = height;
-		}
-
-		/** Each node's top left corner, by id */
-		public Map<String, Position> positions() {
-			return positions;
-		}
-
-		/**
-		 * Each node's component, by id: 0 for the largest, in the order they are
-		 * packed, and -1 for a node without any link
-		 */
-		public Map<String, Integer> components() {
-			return components;
-		}
-
-		/** The ids of the links that are part of a cycle, a link to itself included */
-		public Set<String> inCycleEdges() {
-			return inCycleEdges;
-		}
-
-		/**
-		 * How many cycles there are: each set of two or more nodes that all reach each
-		 * other, and each node that links to itself outside such a set
-		 */
-		public int cycles() {
-			return cycles;
-		}
-
-		/** How many components have at least one link */
-		public int componentCount() {
-			return componentCount;
-		}
-
-		/** How many nodes have no link */
-		public int isolatedCount() {
-			return isolatedCount;
-		}
-
-		/** The width of the whole layout, in pixels */
-		public double width() {
-			return width;
-		}
-
-		/** The height of the whole layout, in pixels */
-		public double height() {
-			return height;
-		}
+	/**
+	 * Where the shelf packed components end.
+	 *
+	 * @param componentCount how many components were packed
+	 * @param width          the right edge of the widest shelf
+	 * @param bottom         the bottom of the last shelf
+	 */
+	private record Packing(int componentCount, double width, double bottom) {
 	}
 
 	private CatalogDependencyGraphLayout() {
@@ -228,7 +176,9 @@ public final class CatalogDependencyGraphLayout {
 	}
 
 	/**
-	 * Lays out a graph
+	 * Lays out a graph: finds its cycles and components, lays out each component,
+	 * packs the components, places the nodes without a link below them, and moves
+	 * the whole so its top left is at 0, 0.
 	 *
 	 * @param nodes         the nodes; a repeated id is kept once
 	 * @param edges         the links; a repeated id is kept once, and one whose
@@ -237,33 +187,115 @@ public final class CatalogDependencyGraphLayout {
 	 * @return the layout
 	 */
 	static Result layout(Collection<LayoutNode> nodes, Collection<LayoutEdge> edges, int gridThreshold) {
-		// sorted so the graph is built the same way whatever order they came in
-		TreeMap<String, LayoutNode> byId = new TreeMap<>();
-		for (LayoutNode node : nodes) {
-			byId.putIfAbsent(node.id(), node);
+		TreeMap<String, LayoutNode> nodeById = sortedNodes(nodes);
+		TreeMap<String, LayoutEdge> edgeById = sortedEdgesBetween(edges, nodeById.keySet());
+		Set<String> linkedIds = linkedIds(edgeById.values());
+
+		Graph graph = buildGraph(nodeById.keySet(), edgeById.values());
+		Cycles cycles = findCycles(graph, nodeById.keySet(), edgeById.values());
+		List<List<String>> components = linkedComponents(graph, linkedIds);
+		graph.clear();
+
+		List<Map<String, Position>> placedComponents = new ArrayList<>();
+		for (List<String> ids : components) {
+			placedComponents.add(layoutComponent(ids, edgeById.values(), gridThreshold));
 		}
-		TreeMap<String, LayoutEdge> edgesById = new TreeMap<>();
+		Map<String, Position> positions = new LinkedHashMap<>();
+		Map<String, Integer> componentOf = new LinkedHashMap<>();
+		Packing packing = packComponents(placedComponents, positions, componentOf);
+		List<LayoutNode> isolated = isolatedNodes(nodeById.values(), linkedIds);
+		placeIsolated(isolated, packing, positions, componentOf);
+
+		Map<String, Position> moved = normalize(positions);
+		double[] size = extent(moved);
+		return new Result(moved, componentOf, cycles.inCycleEdges(), cycles.count(), components.size(), isolated.size(),
+				size[0], size[1]);
+	}
+
+	/**
+	 * The nodes by id, sorted so the graph is built the same way whatever order
+	 * they came in.
+	 *
+	 * @param nodes the nodes; a repeated id is kept once
+	 * @return each node by its id
+	 */
+	private static TreeMap<String, LayoutNode> sortedNodes(Collection<LayoutNode> nodes) {
+		TreeMap<String, LayoutNode> nodeById = new TreeMap<>();
+		for (LayoutNode node : nodes) {
+			nodeById.putIfAbsent(node.id(), node);
+		}
+		return nodeById;
+	}
+
+	/**
+	 * The links whose ends are both nodes, by id, sorted so the graph is built the
+	 * same way whatever order they came in.
+	 *
+	 * @param edges   the links; a repeated id is kept once
+	 * @param nodeIds the ids of the nodes
+	 * @return each link kept by its id
+	 */
+	private static TreeMap<String, LayoutEdge> sortedEdgesBetween(Collection<LayoutEdge> edges, Set<String> nodeIds) {
+		TreeMap<String, LayoutEdge> edgeById = new TreeMap<>();
 		for (LayoutEdge edge : edges) {
-			if (byId.containsKey(edge.source()) && byId.containsKey(edge.target())) {
-				edgesById.putIfAbsent(edge.id(), edge);
+			if (nodeIds.contains(edge.source()) && nodeIds.contains(edge.target())) {
+				edgeById.putIfAbsent(edge.id(), edge);
 			}
 		}
+		return edgeById;
+	}
 
+	/**
+	 * The ids of the nodes at either end of a link.
+	 *
+	 * @param edges the links
+	 * @return the ids of the nodes that have a link
+	 */
+	private static Set<String> linkedIds(Collection<LayoutEdge> edges) {
+		Set<String> linked = new HashSet<>();
+		for (LayoutEdge edge : edges) {
+			linked.add(edge.source());
+			linked.add(edge.target());
+		}
+		return linked;
+	}
+
+	/**
+	 * A directed graph of the nodes and links.
+	 *
+	 * @param nodeIds the ids of the nodes
+	 * @param edges   the links, each between two of the nodes
+	 * @return the graph; the caller clears it when done
+	 */
+	private static Graph buildGraph(Collection<String> nodeIds, Collection<LayoutEdge> edges) {
 		Graph graph = new MultiGraph("catalog-dependencies");
-		for (String id : byId.keySet()) {
+		for (String id : nodeIds) {
 			graph.addNode(id);
 		}
-		for (LayoutEdge edge : edgesById.values()) {
+		for (LayoutEdge edge : edges) {
 			graph.addEdge(edge.id(), edge.source(), edge.target(), true);
 		}
+		return graph;
+	}
 
-		// cycles
+	/**
+	 * Finds the links that are part of a cycle: a link from a node to itself, and a
+	 * link inside a strongly connected component of two or more nodes (Tarjan's
+	 * algorithm). Each such component is one cycle, and so is each node that links
+	 * to itself outside one.
+	 *
+	 * @param graph   the graph of the nodes and links
+	 * @param nodeIds the ids of the nodes
+	 * @param edges   the links
+	 * @return the links in a cycle and how many cycles there are
+	 */
+	private static Cycles findCycles(Graph graph, Collection<String> nodeIds, Collection<LayoutEdge> edges) {
 		TarjanStronglyConnectedComponents tarjan = new TarjanStronglyConnectedComponents();
 		tarjan.init(graph);
 		tarjan.compute();
 		Map<String, Object> sccOf = new HashMap<>();
 		Map<Object, Integer> sccSize = new HashMap<>();
-		for (String id : byId.keySet()) {
+		for (String id : nodeIds) {
 			Object scc = graph.getNode(id).getAttribute(tarjan.getSCCIndexAttribute());
 			sccOf.put(id, scc);
 			sccSize.merge(scc, 1, Integer::sum);
@@ -271,7 +303,7 @@ public final class CatalogDependencyGraphLayout {
 		Set<String> inCycle = new LinkedHashSet<>();
 		Set<Object> cyclicSccs = new HashSet<>();
 		Set<String> selfLoopNodes = new HashSet<>();
-		for (LayoutEdge edge : edgesById.values()) {
+		for (LayoutEdge edge : edges) {
 			if (edge.source().equals(edge.target())) {
 				inCycle.add(edge.id());
 				selfLoopNodes.add(edge.source());
@@ -283,19 +315,25 @@ public final class CatalogDependencyGraphLayout {
 				cyclicSccs.add(scc);
 			}
 		}
-		int cycles = cyclicSccs.size();
+		int count = cyclicSccs.size();
 		for (String id : selfLoopNodes) {
 			if (sccSize.get(sccOf.get(id)) <= 1) {
-				cycles++;
+				count++;
 			}
 		}
+		return new Cycles(inCycle, count);
+	}
 
-		// components, by the links in either direction
-		Set<String> linked = new HashSet<>();
-		for (LayoutEdge edge : edgesById.values()) {
-			linked.add(edge.source());
-			linked.add(edge.target());
-		}
+	/**
+	 * The weakly connected components of the nodes that have a link, by the links
+	 * in either direction.
+	 *
+	 * @param graph     the graph of the nodes and links
+	 * @param linkedIds the ids of the nodes that have a link
+	 * @return each component's node ids, sorted; the largest component first, and
+	 *         components of one size by their first id
+	 */
+	private static List<List<String>> linkedComponents(Graph graph, Set<String> linkedIds) {
 		ConnectedComponents connected = new ConnectedComponents(graph);
 		connected.compute();
 		List<List<String>> components = new ArrayList<>();
@@ -304,7 +342,7 @@ public final class CatalogDependencyGraphLayout {
 			for (Node node : component.getNodeSet()) {
 				ids.add(node.getId());
 			}
-			if (ids.size() == 1 && !linked.contains(ids.get(0))) {
+			if (ids.size() == 1 && !linkedIds.contains(ids.get(0))) {
 				continue;
 			}
 			Collections.sort(ids);
@@ -312,16 +350,79 @@ public final class CatalogDependencyGraphLayout {
 		}
 		connected.terminate();
 		components.sort(Comparator.comparingInt((List<String> ids) -> -ids.size()).thenComparing(ids -> ids.get(0)));
+		return components;
+	}
 
-		List<Map<String, Position>> placedComponents = new ArrayList<>();
-		for (List<String> ids : components) {
-			placedComponents.add(layoutComponent(ids, edgesById.values(), gridThreshold));
+	/**
+	 * Lays out one component with a seeded SpringBox, scaled to pixels, and
+	 * separates its boxes. SpringBox's y grows upwards and the page's downwards, so
+	 * y is turned over.
+	 *
+	 * @param ids           the component's node ids, sorted
+	 * @param allEdges      the links of the whole graph
+	 * @param gridThreshold above this many nodes the component is snapped to a grid
+	 * @return each node's top left corner, with the component's top left at 0, 0
+	 */
+	private static Map<String, Position> layoutComponent(List<String> ids, Collection<LayoutEdge> allEdges,
+			int gridThreshold) {
+		Map<String, Position> placed = new LinkedHashMap<>();
+		if (ids.size() == 1) {
+			placed.put(ids.get(0), new Position(0, 0));
+			return placed;
 		}
+		Set<String> members = new HashSet<>(ids);
+		Graph graph = new MultiGraph("component");
+		Layout layout = new SpringBox(false, new Random(seedOf(ids)));
+		graph.addSink(layout);
+		layout.addAttributeSink(graph);
+		for (String id : ids) {
+			graph.addNode(id);
+		}
+		for (LayoutEdge edge : allEdges) {
+			if (!edge.source().equals(edge.target()) && members.contains(edge.source())) {
+				graph.addEdge(edge.id(), edge.source(), edge.target());
+			}
+		}
+		GenerateMetamodelLayout.computeLayout(layout);
 
-		Map<String, Position> positions = new LinkedHashMap<>();
-		Map<String, Integer> componentOf = new LinkedHashMap<>();
+		Map<String, double[]> scaled = new LinkedHashMap<>();
+		for (String id : ids) {
+			double[] position = Toolkit.nodePosition(graph.getNode(id));
+			scaled.put(id, new double[] { position[0] * SCALE_X, -position[1] * SCALE_Y });
+		}
+		graph.removeSink(layout);
+		layout.removeAttributeSink(graph);
+		graph.clear();
 
-		// shelf pack the components, largest first
+		if (ids.size() > gridThreshold) {
+			placed.putAll(snapToGrid(scaled));
+		} else {
+			Map<String, Rectangle2D> rectangles = new LinkedHashMap<>();
+			for (Map.Entry<String, double[]> entry : scaled.entrySet()) {
+				rectangles.put(entry.getKey(),
+						new Rectangle2D.Double(entry.getValue()[0], entry.getValue()[1], CELL_WIDTH, CELL_HEIGHT));
+			}
+			Map<String, Rectangle2D> fixed = new Rectangles().fix(rectangles);
+			for (String id : ids) {
+				Rectangle2D rectangle = fixed.get(id);
+				placed.put(id, new Position(rectangle.getX(), rectangle.getY()));
+			}
+		}
+		return normalize(placed);
+	}
+
+	/**
+	 * Shelf packs the laid out components in order, largest first: left to right on
+	 * a shelf, and a new shelf below when the next one would pass a width that
+	 * makes the whole about 16:9.
+	 *
+	 * @param placedComponents each component's positions, from 0, 0
+	 * @param positions        receives each node's top left corner
+	 * @param componentOf      receives each node's component, its index in the list
+	 * @return where the packed components end
+	 */
+	private static Packing packComponents(List<Map<String, Position>> placedComponents, Map<String, Position> positions,
+			Map<String, Integer> componentOf) {
 		double totalArea = 0;
 		double widest = 0;
 		List<double[]> sizes = new ArrayList<>();
@@ -351,122 +452,74 @@ public final class CatalogDependencyGraphLayout {
 			x += size[0] + COMPONENT_GAP;
 			shelfHeight = Math.max(shelfHeight, size[1]);
 		}
-		double packedBottom = placedComponents.isEmpty() ? 0 : y + shelfHeight;
+		return new Packing(placedComponents.size(), packedWidth, y + shelfHeight);
+	}
 
-		// the nodes without links, as one block grouped by type
+	/**
+	 * The nodes without a link, by type, then by name ignoring case, then by id.
+	 *
+	 * @param nodes     the nodes
+	 * @param linkedIds the ids of the nodes that have a link
+	 * @return the nodes without a link, in that order
+	 */
+	private static List<LayoutNode> isolatedNodes(Collection<LayoutNode> nodes, Set<String> linkedIds) {
 		List<LayoutNode> isolated = new ArrayList<>();
-		for (LayoutNode node : byId.values()) {
-			if (!linked.contains(node.id())) {
+		for (LayoutNode node : nodes) {
+			if (!linkedIds.contains(node.id())) {
 				isolated.add(node);
 			}
 		}
 		isolated.sort(Comparator.comparing((LayoutNode node) -> Objects.toString(node.type(), ""))
 				.thenComparing(node -> node.name() == null ? node.id() : node.name(), String.CASE_INSENSITIVE_ORDER)
 				.thenComparing(LayoutNode::id));
-		if (!isolated.isEmpty()) {
-			double blockWidth = placedComponents.isEmpty()
-					? Math.sqrt(isolated.size() * CELL_WIDTH * CELL_HEIGHT * ASPECT)
-					: Math.max(packedWidth, CELL_WIDTH);
-			int columns = Math.max(1, (int) Math.floor((blockWidth + NODE_GAP) / CELL_WIDTH));
-			double top = placedComponents.isEmpty() ? 0 : packedBottom + COMPONENT_GAP;
-			int row = 0;
-			int column = 0;
-			String type = null;
-			boolean first = true;
-			for (LayoutNode node : isolated) {
-				String nodeType = Objects.toString(node.type(), "");
-				// each type starts its own row
-				if (!first && (column >= columns || !nodeType.equals(type))) {
-					row++;
-					column = 0;
-				}
-				first = false;
-				type = nodeType;
-				positions.put(node.id(), new Position(column * CELL_WIDTH, top + row * CELL_HEIGHT));
-				componentOf.put(node.id(), -1);
-				column++;
-			}
-		}
-
-		// normalized so the top left is 0, 0
-		double minX = Double.POSITIVE_INFINITY;
-		double minY = Double.POSITIVE_INFINITY;
-		for (Position position : positions.values()) {
-			minX = Math.min(minX, position.x());
-			minY = Math.min(minY, position.y());
-		}
-		double width = 0;
-		double height = 0;
-		if (!positions.isEmpty()) {
-			for (Map.Entry<String, Position> entry : positions.entrySet()) {
-				Position moved = new Position(entry.getValue().x() - minX, entry.getValue().y() - minY);
-				entry.setValue(moved);
-				width = Math.max(width, moved.x() + NODE_WIDTH);
-				height = Math.max(height, moved.y() + NODE_HEIGHT);
-			}
-		}
-		graph.clear();
-		return new Result(positions, componentOf, inCycle, cycles, components.size(), isolated.size(), width, height);
+		return isolated;
 	}
 
 	/**
-	 * Lays out one component with a seeded SpringBox and separates its boxes
+	 * Places the nodes without a link as one block of rows, each type starting a
+	 * row of its own. The block is below the packed components and as wide as they
+	 * are, or, with no components, at the top left and about 16:9.
 	 *
-	 * @return each node's top left corner, with the component's top left at 0, 0
+	 * @param isolated    the nodes without a link, in order
+	 * @param packing     where the packed components end
+	 * @param positions   receives each node's top left corner
+	 * @param componentOf receives -1 for each node
 	 */
-	private static Map<String, Position> layoutComponent(List<String> ids, Collection<LayoutEdge> allEdges,
-			int gridThreshold) {
-		Map<String, Position> placed = new LinkedHashMap<>();
-		if (ids.size() == 1) {
-			placed.put(ids.get(0), new Position(0, 0));
-			return placed;
+	private static void placeIsolated(List<LayoutNode> isolated, Packing packing, Map<String, Position> positions,
+			Map<String, Integer> componentOf) {
+		if (isolated.isEmpty()) {
+			return;
 		}
-		Set<String> members = new HashSet<>(ids);
-		Graph graph = new MultiGraph("component");
-		Layout layout = new SpringBox(false, new Random(seedOf(ids)));
-		graph.addSink(layout);
-		layout.addAttributeSink(graph);
-		for (String id : ids) {
-			graph.addNode(id);
-		}
-		for (LayoutEdge edge : allEdges) {
-			if (!edge.source().equals(edge.target()) && members.contains(edge.source())) {
-				graph.addEdge(edge.id(), edge.source(), edge.target());
+		boolean belowComponents = packing.componentCount() > 0;
+		double blockWidth = belowComponents ? Math.max(packing.width(), CELL_WIDTH)
+				: Math.sqrt(isolated.size() * CELL_WIDTH * CELL_HEIGHT * ASPECT);
+		int columns = Math.max(1, (int) Math.floor((blockWidth + NODE_GAP) / CELL_WIDTH));
+		double top = belowComponents ? packing.bottom() + COMPONENT_GAP : 0;
+		int row = 0;
+		int column = 0;
+		String type = null;
+		boolean first = true;
+		for (LayoutNode node : isolated) {
+			String nodeType = Objects.toString(node.type(), "");
+			if (!first && (column >= columns || !nodeType.equals(type))) {
+				row++;
+				column = 0;
 			}
+			first = false;
+			type = nodeType;
+			positions.put(node.id(), new Position(column * CELL_WIDTH, top + row * CELL_HEIGHT));
+			componentOf.put(node.id(), -1);
+			column++;
 		}
-		GenerateMetamodelLayout.computeLayout(layout);
-
-		Map<String, double[]> scaled = new LinkedHashMap<>();
-		for (String id : ids) {
-			double[] position = Toolkit.nodePosition(graph.getNode(id));
-			// SpringBox's y grows upwards, the page's downwards
-			scaled.put(id, new double[] { position[0] * SCALE_X, -position[1] * SCALE_Y });
-		}
-		graph.removeSink(layout);
-		layout.removeAttributeSink(graph);
-		graph.clear();
-
-		if (ids.size() > gridThreshold) {
-			placed.putAll(snapToGrid(scaled));
-		} else {
-			Map<String, Rectangle2D> rectangles = new LinkedHashMap<>();
-			for (Map.Entry<String, double[]> entry : scaled.entrySet()) {
-				rectangles.put(entry.getKey(),
-						new Rectangle2D.Double(entry.getValue()[0], entry.getValue()[1], CELL_WIDTH, CELL_HEIGHT));
-			}
-			Map<String, Rectangle2D> fixed = new Rectangles().fix(rectangles);
-			for (String id : ids) {
-				Rectangle2D rectangle = fixed.get(id);
-				placed.put(id, new Position(rectangle.getX(), rectangle.getY()));
-			}
-		}
-		return normalize(placed);
 	}
 
 	/**
 	 * Snaps each node to the nearest cell of a grid of node sized cells, moving one
 	 * whose cell is taken to the nearest free one. Nodes are placed from the top
 	 * left, so the result does not depend on the map's order.
+	 *
+	 * @param scaled each node's position in pixels, as x and y, by id
+	 * @return each node's top left corner, by id
 	 */
 	static Map<String, Position> snapToGrid(Map<String, double[]> scaled) {
 		List<Map.Entry<String, double[]>> order = new ArrayList<>(scaled.entrySet());
@@ -515,6 +568,12 @@ public final class CatalogDependencyGraphLayout {
 		return (row << 32) ^ (column & 0xffffffffL);
 	}
 
+	/**
+	 * Moves positions so the top left of them all is at 0, 0.
+	 *
+	 * @param placed each node's top left corner, by id
+	 * @return the same nodes moved, in the same order
+	 */
 	private static Map<String, Position> normalize(Map<String, Position> placed) {
 		double minX = Double.POSITIVE_INFINITY;
 		double minY = Double.POSITIVE_INFINITY;
@@ -529,7 +588,7 @@ public final class CatalogDependencyGraphLayout {
 		return normalized;
 	}
 
-	/** The width and height of a component's boxes, from 0, 0 */
+	/** The width and height of a set of boxes, from 0, 0 */
 	private static double[] extent(Map<String, Position> placed) {
 		double width = 0;
 		double height = 0;
@@ -554,99 +613,6 @@ public final class CatalogDependencyGraphLayout {
 			hash *= 0x100000001b3L;
 		}
 		return hash;
-	}
-
-	/**
-	 * Reads how many links to follow from a node, as a request sends it.
-	 *
-	 * @param value the depth as sent, or null
-	 * @return the depth, or null for no limit
-	 * @throws IllegalArgumentException when it is not a whole number, or is
-	 *                                  negative
-	 */
-	public static Integer parseDepth(String value) {
-		Integer depth;
-		try {
-			depth = ValueUtils.parseWholeNumber(value);
-		} catch (NumberFormatException e) {
-			throw new IllegalArgumentException("The depth must be a whole number, not '" + value + "'");
-		}
-		if (depth != null && depth < 0) {
-			throw new IllegalArgumentException("The depth cannot be negative");
-		}
-		return depth;
-	}
-
-	/**
-	 * The nodes reached from a root by following the links: what it depends on,
-	 * what depends on it, or both, each followed on its own so BOTH does not wander
-	 * from a dependency up to its other dependents.
-	 *
-	 * @param edges     the links
-	 * @param root      the node to start from, always in the result
-	 * @param direction which way to follow the links
-	 * @param depth     how many links to follow at most; null for no limit
-	 * @return the root and the nodes reached, in the order they were reached
-	 */
-	public static Set<String> trace(Collection<LayoutEdge> edges, String root, Direction direction, Integer depth) {
-		if (depth != null && depth < 0) {
-			throw new IllegalArgumentException("The depth cannot be negative");
-		}
-		Map<String, List<String>> dependencies = new TreeMap<>();
-		Map<String, List<String>> dependents = new TreeMap<>();
-		for (LayoutEdge edge : edges) {
-			dependencies.computeIfAbsent(edge.source(), key -> new ArrayList<>()).add(edge.target());
-			dependents.computeIfAbsent(edge.target(), key -> new ArrayList<>()).add(edge.source());
-		}
-		Set<String> reached = new LinkedHashSet<>();
-		reached.add(root);
-		if (direction != Direction.DEPENDENTS) {
-			reached.addAll(breadthFirst(dependencies, root, depth));
-		}
-		if (direction != Direction.DEPENDENCIES) {
-			reached.addAll(breadthFirst(dependents, root, depth));
-		}
-		return reached;
-	}
-
-	private static Set<String> breadthFirst(Map<String, List<String>> next, String root, Integer depth) {
-		Map<String, Integer> distance = new LinkedHashMap<>();
-		distance.put(root, 0);
-		ArrayDeque<String> queue = new ArrayDeque<>();
-		queue.add(root);
-		while (!queue.isEmpty()) {
-			String id = queue.poll();
-			int at = distance.get(id);
-			if (depth != null && at >= depth) {
-				continue;
-			}
-			List<String> neighbours = new ArrayList<>(next.getOrDefault(id, List.of()));
-			Collections.sort(neighbours);
-			for (String neighbour : neighbours) {
-				if (!distance.containsKey(neighbour)) {
-					distance.put(neighbour, at + 1);
-					queue.add(neighbour);
-				}
-			}
-		}
-		return distance.keySet();
-	}
-
-	/**
-	 * The links among a set of nodes
-	 *
-	 * @param edges the links
-	 * @param nodes the node ids to keep
-	 * @return the links whose ends are both kept
-	 */
-	public static List<LayoutEdge> edgesAmong(Collection<LayoutEdge> edges, Set<String> nodes) {
-		List<LayoutEdge> among = new ArrayList<>();
-		for (LayoutEdge edge : edges) {
-			if (nodes.contains(edge.source()) && nodes.contains(edge.target())) {
-				among.add(edge);
-			}
-		}
-		return among;
 	}
 
 }

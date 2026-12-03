@@ -51,7 +51,6 @@ import org.javatuples.Pair;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -63,6 +62,7 @@ import prerna.reactor.automation.AutomationRuntime;
 import prerna.reactor.automation.definition.AutomationDefinitionService;
 import prerna.reactor.automation.definition.AutomationDefinitionValidator;
 import prerna.reactor.automation.definition.AutomationNodeType;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.util.AssetUtility;
 import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
@@ -243,6 +243,16 @@ public final class AutomationProjectService {
 	 * so they retain the same locking, validation, and persistence behavior as an
 	 * ordinary save.
 	 *
+	 * <p>
+	 * Every save path comes through here, so the automation's catalog dependencies
+	 * follow step edits and version restores as well as a full save. They are
+	 * synced from every node, the nodes in a loop body included, once the project
+	 * lock is released, and a sync that fails is logged while the save stands. The
+	 * definition returned is read back after the save, the same normalized
+	 * aggregate a later GetAutomation call reads, so the optimistic concurrency
+	 * token stays stable.
+	 * </p>
+	 *
 	 * @param projectId        project ID
 	 * @param definitionJson   canonical graph JSON
 	 * @param nodeSources      source by non-start node ID
@@ -276,16 +286,10 @@ public final class AutomationProjectService {
 					definitionJson, nodeSources);
 			AutomationMcpSync.sync(projectId, files.definition(), user);
 			syncDefinitionAssets(projectId, user, commitMessage);
-			// Read back the same normalized aggregate a subsequent GetAutomation call will
-			// read. This keeps the optimistic-concurrency token stable after Save.
 			saved = AutomationDefinitionService.load(projectId);
 		} finally {
 			projectLock.unlock();
 		}
-		// Every save path funnels through here, so the dependency map follows granular
-		// step edits and version restores as well as a full save. allNodes carries the
-		// nodes nested in a loop body, and the sync logs rather than throws, so it can
-		// neither fail nor delay the save it records.
 		CatalogDependencyDerivation.syncAutomation(user, projectId, AutomationRuntime.allNodes(validated));
 		return saved;
 	}

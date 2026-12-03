@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.reactor.security;
 
 import java.io.File;
 import java.io.IOException;
@@ -46,6 +46,9 @@ import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.ModelRouterEngine;
@@ -132,7 +135,6 @@ public final class CatalogDependencyResync {
 		case BLOCKS -> resyncBlocks(user, catalogId);
 		case CODE -> resyncCode(user, catalogId);
 		default -> {
-			// nothing is derived from its configuration
 		}
 		}
 	}
@@ -163,7 +165,9 @@ public final class CatalogDependencyResync {
 	 * Records an engine's automatic dependencies from its smss and the files in its
 	 * folder, without loading the engine, as an upload has them: its smss
 	 * references, the guardrails its pipeline.json runs and, for a model router,
-	 * the routes in its router.json.
+	 * the routes in its router.json. It reads the same files
+	 * {@link EngineProxyFactory#pipelineFile} and
+	 * {@link ModelRouterEngine#resolveConfigFile} find for a loaded engine.
 	 *
 	 * @param user       who uploads, recorded on each row
 	 * @param engineId   the engine id
@@ -180,8 +184,6 @@ public final class CatalogDependencyResync {
 		if (engineType == null || smss == null) {
 			return;
 		}
-		// the same files EngineProxyFactory.pipelineFile and
-		// ModelRouterEngine.resolveConfigFile find for the loaded engine
 		String assetsFolder = EngineUtility.getSpecificEngineAssetsFolder(engineType, engineId, engineName);
 		String pipelineName = pipelineFileName(smss);
 		File pipelineFile = pipelineName == null ? null
@@ -343,7 +345,9 @@ public final class CatalogDependencyResync {
 
 	/**
 	 * The engines, apps and agents an automation's nodes use. A workflow with no
-	 * nodes records none.
+	 * nodes records none. A missing definition file is refused before the read,
+	 * since {@link AutomationDefinitionService#load} gives an empty workflow for
+	 * it, which would clear the nodes.
 	 *
 	 * @throws IllegalStateException when the automation, or its saved definition,
 	 *                               cannot be found or parsed
@@ -353,8 +357,6 @@ public final class CatalogDependencyResync {
 		if (project == null) {
 			throw new IllegalStateException("Automation " + projectId + " could not be loaded");
 		}
-		// AutomationDefinitionService.load gives an empty workflow when the file is
-		// missing, which would clear the nodes
 		File definitionFile = new File(AssetUtility.getProjectAssetsFolder(project.getProjectName(), projectId),
 				AutomationConstants.AUTOMATION_PYTHON_DEFINITION_FILE_NAME);
 		if (!definitionFile.isFile()) {
@@ -387,7 +389,9 @@ public final class CatalogDependencyResync {
 
 	/**
 	 * A blocks app's BLOCK_ENGINE dependencies, read from its saved blocks json. An
-	 * app with no blocks json records none.
+	 * app with no blocks json records none. The file is read here rather than
+	 * through {@link IProject#getEngineDependencies()}, which gives null both for
+	 * no blocks json and for one it cannot read.
 	 *
 	 * @param user      who asks or who saved the blocks, recorded on each row
 	 * @param projectId the app's id
@@ -400,8 +404,6 @@ public final class CatalogDependencyResync {
 		if (project == null) {
 			throw new IllegalStateException("Blocks app " + projectId + " could not be loaded");
 		}
-		// read the file here: Project.getEngineDependencies gives null both for no
-		// blocks json and for one it cannot read
 		File blocksFile = new File(AssetUtility.getProjectPortalsFolder(project.getProjectName(), projectId),
 				IProject.BLOCK_FILE_NAME);
 		Map<String, String> engineIdByVariable = null;

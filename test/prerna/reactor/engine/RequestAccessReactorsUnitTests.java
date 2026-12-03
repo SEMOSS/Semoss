@@ -61,6 +61,10 @@ class RequestAccessReactorsUnitTests extends AbstractReactorPermissionUnitTestsS
 		assertNull(SecurityEngineUtils.getUserWaitingAccessRequest(this.requester, ENGINE));
 	}
 
+	/**
+	 * Asking again for the same level is refused, and another level is a new
+	 * request.
+	 */
 	@Test
 	void askingTwiceForTheSameLevelOnAnEngineIsRefused() throws Exception {
 		SecurityEngineUtils.setEngineDiscoverable(this.owner, ENGINE, true);
@@ -72,7 +76,6 @@ class RequestAccessReactorsUnitTests extends AbstractReactorPermissionUnitTestsS
 				() -> run(new RequestEngineReactor(), this.requester, request));
 		assertTrue(again.getMessage().contains("has already requested access to this engine"));
 
-		// another level is a new request
 		assertTrue(String
 				.valueOf(run(new RequestEngineReactor(), this.requester, Map.of("engine", ENGINE, "permission", "EDIT"))
 						.getValue())
@@ -80,6 +83,10 @@ class RequestAccessReactorsUnitTests extends AbstractReactorPermissionUnitTestsS
 		assertEquals("EDIT", SecurityEngineUtils.getUserWaitingAccessRequest(this.requester, ENGINE).get("permission"));
 	}
 
+	/**
+	 * The level a team gives is not the person's own, so they may ask for a higher
+	 * one or for that same level.
+	 */
 	@Test
 	void aPersonATeamGivesAccessMayAskForALevelOfTheirOwn() throws Exception {
 		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(this.admin);
@@ -96,7 +103,6 @@ class RequestAccessReactorsUnitTests extends AbstractReactorPermissionUnitTestsS
 		assertTrue(higher.contains(REQUESTED));
 		assertEquals("EDIT", SecurityEngineUtils.getUserWaitingAccessRequest(this.requester, ENGINE).get("permission"));
 
-		// the level the team gives is not their own, so they may ask for it too
 		String same = String.valueOf(
 				run(new RequestProjectReactor(), this.requester, Map.of("project", PROJECT, "permission", "READ_ONLY"))
 						.getValue());

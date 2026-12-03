@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.reactor.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,6 +40,8 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.project.impl.notebook.INotebookHelper;
 
@@ -90,6 +92,9 @@ public class CatalogDependencyDerivationUnitTests {
 		assertTrue(CatalogDependencyDerivation.fromGuardrailPipelines(Map.of(), TYPES).isEmpty());
 	}
 
+	/**
+	 * A key that names nothing, or a key of another engine type, is no dependency.
+	 */
 	@Test
 	void smss_givesAGuardrailsJudgeAndVectorAndAVectorsEmbedder() {
 		List<Dependency> guardrail = CatalogDependencyDerivation.fromSmss("GUARDRAIL",
@@ -106,13 +111,16 @@ public class CatalogDependencyDerivationUnitTests {
 				Map.of("GOOGLE_BUCKET_ENGINEID", "bucket1"), TYPES);
 		assertEquals("STORAGE", function.get(0).type());
 
-		// a key that names nothing, or a key of another engine type, is no dependency
 		assertTrue(CatalogDependencyDerivation.fromSmss("GUARDRAIL", Map.of("MODEL_ENGINE_ID", "missing"), TYPES)
 				.isEmpty());
 		assertTrue(CatalogDependencyDerivation.fromSmss("MODEL", Map.of("EMBEDDER_ENGINE_ID", "embedder1"), TYPES)
 				.isEmpty());
 	}
 
+	/**
+	 * The processor function counts only when the custom processor is on, and an
+	 * empty keyword model, as the vector database writes back, is none.
+	 */
 	@Test
 	void smss_givesAVectorsKeywordModelDocumentProcessorAndProxyTarget() {
 		List<Dependency> vector = CatalogDependencyDerivation.fromSmss("VECTOR",
@@ -127,8 +135,6 @@ public class CatalogDependencyDerivationUnitTests {
 		assertEquals("VECTOR", vector.get(3).type());
 		assertTrue(CatalogDependencyDerivation.SMSS_ROLES.containsAll(vector.stream().map(Dependency::role).toList()));
 
-		// the processor function is used only when the custom processor is on, and an
-		// empty keyword model, as the vector database writes back, is none
 		List<Dependency> processorOff = CatalogDependencyDerivation.fromSmss("VECTOR", Map.of("EMBEDDER_ENGINE_ID",
 				"embedder1", "KEYWORD_ENGINE_ID", "", "CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID", "processor1"), TYPES);
 		assertEquals(List.of(CatalogDependencyRole.EMBEDDER), processorOff.stream().map(Dependency::role).toList());
@@ -160,6 +166,9 @@ public class CatalogDependencyDerivationUnitTests {
 		assertEquals(List.of("encoder1"), blankEmbedder.stream().map(Dependency::id).toList());
 	}
 
+	/**
+	 * A vector database key on a function is no dependency.
+	 */
 	@Test
 	void smss_givesAFunctionsS3BucketAndImageModel() {
 		List<Dependency> textract = CatalogDependencyDerivation.fromSmss("FUNCTION",
@@ -174,7 +183,6 @@ public class CatalogDependencyDerivationUnitTests {
 		assertEquals(CatalogDependencyRole.IMAGE_MODEL, image.get(0).role());
 		assertEquals("MODEL", image.get(0).type());
 
-		// a vector key on a function is no dependency
 		assertTrue(CatalogDependencyDerivation.fromSmss("FUNCTION", Map.of("KEYWORD_ENGINE_ID", "keywords1"), TYPES)
 				.isEmpty());
 	}

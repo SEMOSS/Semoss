@@ -667,7 +667,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Updates a project's name, type, cost and global flag on the caller's
-	 * connection, in its transaction.
+	 * connection, in its transaction. A project type is kept current in
+	 * CATALOGDEPENDENCIES too, on the links the project has and the links to it.
 	 *
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction
@@ -683,7 +684,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			ps.setBoolean(parameterIndex++, global);
 			ps.setString(parameterIndex++, projectId);
 		});
-		// keep the project's type current where it owns or is a catalog dependency
 		String catalogType = CatalogTypes.normalizeOrNull(projectType);
 		if (CatalogTypes.isProjectType(catalogType)) {
 			QueryExecutionUtility.executeUpdate(connection,

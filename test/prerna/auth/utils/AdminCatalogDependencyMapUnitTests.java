@@ -55,7 +55,6 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.UserAccess;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.utils.reactors.admin.AdminGetUserCatalogAccessReactor;
 import prerna.engine.api.IEngine;
@@ -95,18 +94,16 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
-	///
-	/// AdminCatalogDependencyGraph
-	///
-
+	/**
+	 * agent1 depends on vector1 (manual), on model1 (automatic) and on gone, a
+	 * deleted skill; vector1 depends on model1; lonely has no links.
+	 */
 	private void createGraph() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine("model1", "Model", IEngine.CATALOG_TYPE.MODEL, admin);
 		UnitTestSecurityAuthUtils.createEngine("vector1", "Vector", IEngine.CATALOG_TYPE.VECTOR, admin);
 		UnitTestSecurityAuthUtils.createEngine("lonely", "Lonely", IEngine.CATALOG_TYPE.DATABASE, admin);
 		UnitTestSecurityAuthUtils.createProjectOfType("agent1", "Agent", "WORKSPACE", admin);
 		SecurityEngineUtils.updateEngineMetadata(admin, "vector1", Map.of("description", "Some vectors"));
-		// agent1 -> vector1 -> model1, agent1 -> model1 (automatic), agent1 -> gone (a
-		// deleted skill)
 		SecurityCatalogDependencyUtils.setManualDependencies(admin, "agent1", "WORKSPACE",
 				List.of(new Dependency("vector1", "VECTOR")));
 		SecurityCatalogDependencyUtils.addAutomaticDependencies(admin, "vector1", "VECTOR",
@@ -146,7 +143,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 	@Test
 	void theWholeGraphHasEveryItemAndLink() throws Exception {
 		createGraph();
-		Map<String, Object> graph = AdminCatalogDependencyGraph.read(null, Direction.BOTH, null);
+		Map<String, Object> graph = AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null);
 
 		Map<String, Map<String, Object>> nodes = byId(graph.get("nodes"));
 		assertEquals(Set.of("model1", "vector1", "lonely", "agent1", "gone"), nodes.keySet());
@@ -232,7 +229,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		SecurityProjectUtils.setProjectGranteePermission(admin, "agent1", "PROJECT", "skill1", "READ_ONLY", null);
 
 		Map<String, Map<String, Object>> edges = byId(
-				AdminCatalogDependencyGraph.read(null, Direction.BOTH, null).get("edges"));
+				AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null).get("edges"));
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				edges.get("vector1|model1|EMBEDDER").get("delegatedPermission"));
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
@@ -249,7 +246,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 				"model1");
 		SecurityModelUsageLimitUtils.markChanged();
 
-		edges = byId(AdminCatalogDependencyGraph.read(null, Direction.BOTH, null).get("edges"));
+		edges = byId(AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null).get("edges"));
 		assertNull(edges.get("agent1|model1|AGENT_MODEL").get("delegatedPermission"));
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				edges.get("vector1|model1|EMBEDDER").get("delegatedPermission"));
@@ -258,16 +255,18 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 	@Test
 	void aTracedGraphHasOnlyWhatTheItemReaches() throws Exception {
 		createGraph();
-		Map<String, Object> dependents = AdminCatalogDependencyGraph.read("model1", Direction.DEPENDENTS, 1);
+		Map<String, Object> dependents = AdminCatalogDependencyGraph.read("model1",
+				CatalogDependencyDirection.DEPENDENTS, 1);
 		assertEquals(Set.of("model1", "vector1", "agent1"), byId(dependents.get("nodes")).keySet());
 		assertEquals(Set.of("vector1|model1|EMBEDDER", "agent1|model1|AGENT_MODEL", "agent1|vector1|MANUAL"),
 				byId(dependents.get("edges")).keySet());
 
-		Map<String, Object> dependencies = AdminCatalogDependencyGraph.read("vector1", Direction.DEPENDENCIES, null);
+		Map<String, Object> dependencies = AdminCatalogDependencyGraph.read("vector1",
+				CatalogDependencyDirection.DEPENDENCIES, null);
 		assertEquals(Set.of("vector1", "model1"), byId(dependencies.get("nodes")).keySet());
 
 		assertThrows(IllegalArgumentException.class,
-				() -> AdminCatalogDependencyGraph.read("nothing", Direction.BOTH, null));
+				() -> AdminCatalogDependencyGraph.read("nothing", CatalogDependencyDirection.BOTH, null));
 	}
 
 	@Test
@@ -286,7 +285,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 					ps.setBoolean(7, false);
 				});
 
-		Map<String, Object> graph = AdminCatalogDependencyGraph.read(null, Direction.BOTH, null);
+		Map<String, Object> graph = AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null);
 
 		assertEquals(Set.of("agent1|vector1|MANUAL", "vector1|model1|EMBEDDER", "agent1|model1|AGENT_MODEL",
 				"agent1|gone|SKILL"), byId(graph.get("edges")).keySet());
@@ -314,41 +313,37 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		}
 
 		Map<String, Map<String, Object>> nodes = byId(
-				AdminCatalogDependencyGraph.read(null, Direction.BOTH, null).get("nodes"));
+				AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null).get("nodes"));
 
 		assertEquals("Written first", nodes.get("agent1").get("description"));
 		assertEquals("Some vectors", nodes.get("vector1").get("description"));
 		assertNull(nodes.get("model1").get("description"));
 	}
 
-	///
-	/// getUserEngineAccess and getUserProjectAccess
-	///
-
+	/**
+	 * Each engine is one case: direct, an edit grant; team, a read only grant under
+	 * the team's owner grant, which wins; tie, an edit grant from both, where the
+	 * direct one wins; public, public and nothing else; publicdirect, public with a
+	 * direct read only grant, which wins the tie; hidden, no access. teamproject is
+	 * a project the team gives read only, and the admin owns everything.
+	 */
 	@Test
 	void aPersonsAccessTakesTheHighestGrantAndMatchesTheSignedInCheck() throws Exception {
 		User member = UnitTestSecurityAuthUtils.createUser("member", false);
 		AdminSecurityGroupUtils groups = joinTeam();
 
-		// direct edit
 		UnitTestSecurityAuthUtils.createEngine("direct", "Direct", admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "memberid", "direct", "EDIT");
-		// team owner beats direct read only
 		UnitTestSecurityAuthUtils.createEngine("team", "Team", admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "memberid", "team", "READ_ONLY");
 		groups.addGroupEnginePermission(admin, "team", "CUSTOM", "team", 1, null);
-		// direct wins a tie with the team
 		UnitTestSecurityAuthUtils.createEngine("tie", "Tie", admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "memberid", "tie", "EDIT");
 		groups.addGroupEnginePermission(admin, "team", "CUSTOM", "tie", 2, null);
-		// public, nothing else
 		UnitTestSecurityAuthUtils.createEngineGlobal("public", "Public", admin);
-		// public with a direct read only: direct wins the tie
 		UnitTestSecurityAuthUtils.createEngineGlobal("publicdirect", "Public Direct", admin);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "memberid", "publicdirect", "READ_ONLY");
-		// no access
 		UnitTestSecurityAuthUtils.createEngine("hidden", "Hidden", admin);
-		// a project through the team
 		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", admin);
 		groups.addGroupProjectPermission(admin, "team", "CUSTOM", "teamproject", 3, null);
 
@@ -370,7 +365,6 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		assertEquals(SecurityProjectUtils.getCurrentUserProjectAccess(member, "teamproject"),
 				projects.get("teamproject"));
 
-		// the owner of everything
 		assertEquals(UserAccess.direct(AccessPermissionEnum.OWNER),
 				SecurityAdminUtils.getUserEngineAccess("adminid", NATIVE).get("hidden"));
 	}

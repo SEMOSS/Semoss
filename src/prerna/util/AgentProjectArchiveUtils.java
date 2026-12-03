@@ -154,9 +154,11 @@ public final class AgentProjectArchiveUtils {
 
 	/**
 	 * Restore the exported dependencies with their types, including non-UUID
-	 * platform projects such as platform skills. Types are read from the security
-	 * database when it has the item. A write that fails is logged and does not fail
-	 * the import.
+	 * platform projects such as platform skills. Exports from this release give
+	 * catalog_id and catalog_type, older ones engine_id and engine_type, and the
+	 * link (its role, name, description and whether it is automatic) is read from
+	 * the exports that have it. Types are read from the security database when it
+	 * has the item. A write that fails is logged and does not fail the import.
 	 */
 	public static void importDependencies(File directory, String projectName, String projectId, User user)
 			throws IOException {
@@ -169,12 +171,9 @@ public final class AgentProjectArchiveUtils {
 			for (JsonElement element : JsonParser.parseReader(reader).getAsJsonArray()) {
 				JsonObject dependency = element.getAsJsonObject();
 				Map<String, Object> row = new HashMap<>();
-				// this release exports catalog_id and catalog_type, older ones engine_id and
-				// engine_type
 				boolean current = dependency.has("catalog_id");
 				row.put("catalog_id", string(dependency, current ? "catalog_id" : "engine_id", true));
 				row.put("catalog_type", string(dependency, current ? "catalog_type" : "engine_type", true));
-				// the link, from exports that have it
 				for (String key : new String[] { "role", "dependency_name", "dependency_description" }) {
 					JsonElement value = dependency.get(key);
 					if (value != null && !value.isJsonNull()) {

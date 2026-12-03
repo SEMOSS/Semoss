@@ -59,7 +59,10 @@ import prerna.util.ValueUtils;
  * (this includes the built-in platform skill projects, whose ids are their
  * folder names, e.g. {@code database}). Inserts a {@code WORKSPACE_RESOURCE__}
  * row with {@code RESOURCE_TYPE='SKILL'} and mirrors it into
- * {@code CONFIG_JSON.skills[]}. Authorization piggybacks on project
+ * {@code CONFIG_JSON.skills[]} and into CATALOGDEPENDENCIES, as an automatic
+ * dependency of the workspace with the role {@code SKILL}. The
+ * {@code WORKSPACE_RESOURCE__} row is the source of truth, so a mirror that
+ * fails is a warning in the reply. Authorization piggybacks on project
  * permissions: edit on the workspace, view on the skill. Idempotent.
  *
  * <p>
@@ -141,9 +144,6 @@ public class AttachSkillToWorkspaceReactor extends AbstractReactor {
 				response.put("warning", "Skill attached but CONFIG_JSON sync failed: " + mirrorEx.getMessage());
 			}
 
-			// Mirror the attachment into CATALOGDEPENDENCIES so the skill shows up as a
-			// dependency of the workspace alongside MCP engines/projects; one already
-			// there is kept. Best-effort - WORKSPACE_RESOURCE row is the source of truth.
 			try {
 				SecurityCatalogDependencyUtils.addAutomaticDependencies(user, workspaceId,
 						IProject.PROJECT_TYPE.WORKSPACE.name(), List.of(SecurityCatalogDependencyUtils.Dependency

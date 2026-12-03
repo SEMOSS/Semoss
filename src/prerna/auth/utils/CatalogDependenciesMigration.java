@@ -150,16 +150,17 @@ final class CatalogDependenciesMigration {
 	}
 
 	/**
-	 * The move, in the caller's transaction
+	 * The move, in the caller's transaction. It locks the rows of
+	 * PROJECTDEPENDENCIES, so another server's move waits for this one, copies each
+	 * row that CATALOGDEPENDENCIES does not have already, with the specific types,
+	 * and drops PROJECTDEPENDENCIES.
 	 *
 	 * @return how many dependencies were copied and how many rows left out
 	 */
 	private static int[] move(Connection connection, AbstractSqlQueryUtil queryUtil) throws Exception {
-		// 1. lock the rows to move, so another server's move waits for this one
 		QueryExecutionUtility.executeUpdate(connection, "UPDATE " + OLD_TABLE + " SET TYPE = TYPE",
 				QueryExecutionUtility.NO_PARAMETERS);
 
-		// 2. copy each row that is not there already, with the specific types
 		Set<String> existing = new HashSet<>(QueryExecutionUtility.queryList(connection, SELECT_NEW_KEYS,
 				QueryExecutionUtility.NO_PARAMETERS, rs -> key(rs.getString(1), rs.getString(2))));
 		List<Object[]> rows = QueryExecutionUtility
@@ -194,7 +195,6 @@ final class CatalogDependenciesMigration {
 			});
 		}
 
-		// 3. drop the old table in the same transaction
 		QueryExecutionUtility.executeUpdate(connection, queryUtil.dropTable(OLD_TABLE),
 				QueryExecutionUtility.NO_PARAMETERS);
 		return new int[] { toInsert.size(), oldRowCount - toInsert.size() };

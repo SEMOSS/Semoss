@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.reactor.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -44,6 +44,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -58,6 +59,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -108,8 +112,6 @@ class CatalogDependencyResyncUnitTests {
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(any(), any(), any(),
 				anyCollection(), anyCollection()), never());
 	}
-
-	// ---------------------------------------------------------------- agents
 
 	@Test
 	void anAgentWhoseConfigCannotBeParsedThrowsAndWritesNothing() {
@@ -194,8 +196,6 @@ class CatalogDependencyResyncUnitTests {
 				written.getValue().stream().map(Dependency::role).toList());
 	}
 
-	// ----------------------------------------------------------- automations
-
 	@Test
 	void anAutomationWhoseDefinitionCannotBeParsedThrowsAndWritesNothing(@TempDir Path assets) throws Exception {
 		Files.writeString(assets.resolve(AutomationConstants.AUTOMATION_PYTHON_DEFINITION_FILE_NAME), "{not json");
@@ -238,8 +238,6 @@ class CatalogDependencyResyncUnitTests {
 		folders.when(() -> AssetUtility.getProjectAssetsFolder("auto1")).thenReturn(assets.toString());
 		folders.when(() -> AssetUtility.getProjectAssetsFolder("Flow", "auto1")).thenReturn(assets.toString());
 	}
-
-	// ----------------------------------------------------------- blocks apps
 
 	@Test
 	void aBlocksAppWhoseBlocksCannotBeParsedThrowsAndWritesNothing(@TempDir Path portals) throws Exception {
@@ -301,8 +299,6 @@ class CatalogDependencyResyncUnitTests {
 				List.of(CatalogDependencyRole.BLOCK_ENGINE), List.of()), times(1));
 	}
 
-	// ------------------------------------------------------------- code apps
-
 	/**
 	 * The scan of the files read each id's type, so the resync reads none.
 	 */
@@ -354,8 +350,6 @@ class CatalogDependencyResyncUnitTests {
 		verifyNothingWritten();
 	}
 
-	// ---------------------------------------------------------------- engines
-
 	@Test
 	void anEngineIsWrittenOnceWithItsSmssAndGuardrailRoles(@TempDir Path folder) throws Exception {
 		File pipeline = folder.resolve("pipeline.json").toFile();
@@ -376,7 +370,7 @@ class CatalogDependencyResyncUnitTests {
 		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("vector1"),
 				eq("VECTOR"), roles.capture(), written.capture()), times(1));
-		Set<CatalogDependencyRole> expected = new java.util.LinkedHashSet<>(CatalogDependencyDerivation.SMSS_ROLES);
+		Set<CatalogDependencyRole> expected = new LinkedHashSet<>(CatalogDependencyDerivation.SMSS_ROLES);
 		expected.add(CatalogDependencyRole.GUARDRAIL);
 		assertEquals(expected, Set.copyOf(roles.getValue()));
 		assertEquals(List.of(CatalogDependencyRole.EMBEDDER, CatalogDependencyRole.GUARDRAIL),
@@ -403,6 +397,10 @@ class CatalogDependencyResyncUnitTests {
 		assertTrue(roles.getValue().contains(CatalogDependencyRole.GUARDRAIL));
 	}
 
+	/**
+	 * Only the smss roles are synced: a guardrail's own pipeline is not a guardrail
+	 * it depends on.
+	 */
 	@Test
 	void aGuardrailLeavesTheGuardrailRoleAlone() throws Exception {
 		Properties smss = new Properties();
@@ -414,8 +412,6 @@ class CatalogDependencyResyncUnitTests {
 		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("guard1"),
 				eq("GUARDRAIL"), roles.capture(), anyCollection()), times(1));
-		// only the smss roles: a guardrail's own
-		// pipeline is not a guardrail it depends on
 		assertEquals(Set.copyOf(CatalogDependencyDerivation.SMSS_ROLES), Set.copyOf(roles.getValue()));
 	}
 

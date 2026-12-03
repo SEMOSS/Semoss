@@ -73,10 +73,6 @@ public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
 	}
 
-	///
-	/// A type a caller gives
-	///
-
 	@Test
 	void theTypesAreTheEngineTypesWithoutVenvAndTheProjectTypes() {
 		assertEquals(ENGINE_TYPES.size(), CatalogTypes.engineTypes().size());
@@ -99,10 +95,6 @@ public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		assertTrue(assertThrows(IllegalArgumentException.class, () -> CatalogTypes.normalize("Venv")).getMessage()
 				.startsWith("Unknown catalog type 'Venv'. Use one of "));
 	}
-
-	///
-	/// Any text, such as a type a row holds
-	///
 
 	@Test
 	void normalizeOrNull_answersNullWhereNormalizeRefuses() {
@@ -161,10 +153,6 @@ public class CatalogTypesUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 			assertEquals("INSIGHTS", CatalogTypes.projectTypeOrInsights(notAType), notAType);
 		}
 	}
-
-	///
-	/// The types of ids
-	///
 
 	@Test
 	void readTypesOf_readsEnginesAndProjectsAndLeavesOutAnIdWithNoCatalogType() {

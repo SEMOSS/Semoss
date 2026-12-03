@@ -1,9 +1,13 @@
 package prerna.auth.utils;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,12 +15,12 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 import prerna.auth.AccessPermissionEnum;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
-import prerna.auth.utils.CatalogDependencyGraphLayout.LayoutEdge;
-import prerna.auth.utils.CatalogDependencyGraphLayout.LayoutNode;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Position;
 import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutEdge;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutNode;
+import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Position;
 
 /**
  * The catalog dependency graph of the whole platform, for an admin: every
@@ -79,7 +83,7 @@ public final class AdminCatalogDependencyGraph {
 	 *                                  start from
 	 * @throws IllegalStateException    when the graph cannot be read
 	 */
-	public static Map<String, Object> read(String catalogId, Direction direction, Integer depth) {
+	public static Map<String, Object> read(String catalogId, CatalogDependencyDirection direction, Integer depth) {
 		Map<String, CatalogItem> catalogItemById = CatalogDependencyReader.readAllCatalogItems();
 		Map<String, DependencyLink> linkByEdgeId = new TreeMap<>();
 		for (DependencyLink link : CatalogDependencyReader.readAllLinks()) {
@@ -108,8 +112,8 @@ public final class AdminCatalogDependencyGraph {
 			if (!catalogItemById.containsKey(catalogId) && !linkedTypeById.containsKey(catalogId)) {
 				throw new IllegalArgumentException("No engine or project has the id " + catalogId);
 			}
-			shownIds = new TreeSet<>(CatalogDependencyGraphLayout.trace(allEdges, catalogId, direction, depth));
-			shownEdges = CatalogDependencyGraphLayout.edgesAmong(allEdges, shownIds);
+			shownIds = new TreeSet<>(trace(allEdges, catalogId, direction, depth));
+			shownEdges = edgesAmong(allEdges, shownIds);
 		}
 
 		List<ShownNode> shownNodes = new ArrayList<>(shownIds.size());
@@ -185,6 +189,89 @@ public final class AdminCatalogDependencyGraph {
 		graph.put("bounds", bounds);
 		graph.put("nodeSize", nodeSize);
 		return graph;
+	}
+
+	/**
+	 * The nodes reached from a root by following the links: what it depends on,
+	 * what depends on it, or both, each followed on its own so BOTH does not wander
+	 * from a dependency up to its other dependents.
+	 *
+	 * @param edges     the links
+	 * @param root      the node to start from, always in the result
+	 * @param direction which way to follow the links
+	 * @param depth     how many links to follow at most; null for no limit
+	 * @return the root and the nodes reached, in the order they were reached
+	 * @throws IllegalArgumentException when the depth is negative
+	 */
+	static Set<String> trace(Collection<LayoutEdge> edges, String root, CatalogDependencyDirection direction,
+			Integer depth) {
+		if (depth != null && depth < 0) {
+			throw new IllegalArgumentException("The depth cannot be negative");
+		}
+		Map<String, List<String>> dependencies = new TreeMap<>();
+		Map<String, List<String>> dependents = new TreeMap<>();
+		for (LayoutEdge edge : edges) {
+			dependencies.computeIfAbsent(edge.source(), key -> new ArrayList<>()).add(edge.target());
+			dependents.computeIfAbsent(edge.target(), key -> new ArrayList<>()).add(edge.source());
+		}
+		Set<String> reached = new LinkedHashSet<>();
+		reached.add(root);
+		if (direction != CatalogDependencyDirection.DEPENDENTS) {
+			reached.addAll(breadthFirst(dependencies, root, depth));
+		}
+		if (direction != CatalogDependencyDirection.DEPENDENCIES) {
+			reached.addAll(breadthFirst(dependents, root, depth));
+		}
+		return reached;
+	}
+
+	/**
+	 * The nodes reached from a root one way, nearest first, the neighbours of each
+	 * node in id order.
+	 *
+	 * @param next  the nodes each node leads to, by id
+	 * @param root  the node to start from
+	 * @param depth how many links to follow at most; null for no limit
+	 * @return the root and the nodes reached, in the order they were reached
+	 */
+	private static Set<String> breadthFirst(Map<String, List<String>> next, String root, Integer depth) {
+		Map<String, Integer> distance = new LinkedHashMap<>();
+		distance.put(root, 0);
+		ArrayDeque<String> queue = new ArrayDeque<>();
+		queue.add(root);
+		while (!queue.isEmpty()) {
+			String id = queue.poll();
+			int at = distance.get(id);
+			if (depth != null && at >= depth) {
+				continue;
+			}
+			List<String> neighbours = new ArrayList<>(next.getOrDefault(id, List.of()));
+			Collections.sort(neighbours);
+			for (String neighbour : neighbours) {
+				if (!distance.containsKey(neighbour)) {
+					distance.put(neighbour, at + 1);
+					queue.add(neighbour);
+				}
+			}
+		}
+		return distance.keySet();
+	}
+
+	/**
+	 * The links among a set of nodes.
+	 *
+	 * @param edges the links
+	 * @param nodes the node ids to keep
+	 * @return the links whose ends are both kept
+	 */
+	static List<LayoutEdge> edgesAmong(Collection<LayoutEdge> edges, Set<String> nodes) {
+		List<LayoutEdge> among = new ArrayList<>();
+		for (LayoutEdge edge : edges) {
+			if (nodes.contains(edge.source()) && nodes.contains(edge.target())) {
+				among.add(edge);
+			}
+		}
+		return among;
 	}
 
 	/**

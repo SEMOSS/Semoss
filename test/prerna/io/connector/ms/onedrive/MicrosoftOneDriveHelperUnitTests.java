@@ -351,6 +351,11 @@ class MicrosoftOneDriveHelperUnitTests {
 		assertEquals("c1", MicrosoftOneDriveSources.read(copy()).version());
 	}
 
+	/**
+	 * Fetched with no headers, the link is all it takes to read the file, so a
+	 * failure does not quote it. The owner's token is only ever sent to a Graph
+	 * address, where a failure names the address like any other.
+	 */
 	@Test
 	void aFailedFetchOfALinkThatSignsItselfDoesNotQuoteTheLink() {
 		String link = "https://files.example/download?tempauth=secret";
@@ -359,11 +364,8 @@ class MicrosoftOneDriveHelperUnitTests {
 				.thenThrow(new IllegalArgumentException("GET request to " + link + " returned HTTP 503"));
 		File deck = folder.resolve("Deck.pptx").toFile();
 
-		// fetched with no headers, the link is all it takes to read the file
 		assertEquals("GET request to the download link returned HTTP 503", assertThrows(IllegalArgumentException.class,
 				() -> MicrosoftOneDriveHelper.download(link, null, deck, "Deck.pptx")).getMessage());
-		// the owner's token is only ever sent to a Graph address, where a failure names
-		// the address like any other
 		String graphLink = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/me/drive/items/1/content";
 		http.when(() -> HttpHelperUtility.getRequestFileDownload(eq(graphLink), any(), isNull(), isNull(), isNull(),
 				anyString(), anyString()))

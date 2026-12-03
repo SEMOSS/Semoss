@@ -493,6 +493,10 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	/// getCurrentProjectLevelOfPerson
 	///
 
+	/**
+	 * A person's level comes from their own grant or a custom team, and a public
+	 * project gives a person no level of their own.
+	 */
 	@Test
 	void testGetCurrentProjectLevelOfPerson_ownGrantAndCustomTeams() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
@@ -511,7 +515,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		assertEquals(AccessPermissionEnum.EDIT,
 				SecurityProjectUtils.getCurrentProjectLevelOfPerson("user2id", "NATIVE", "testProjectId"));
-		// the project being public gives the person no level of their own
 		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
 		assertNull(SecurityProjectUtils.getCurrentProjectLevelOfPerson("nobodyid", "NATIVE", "testProjectId"));
 	}
@@ -1400,6 +1403,10 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		assertNull(permission);
 	}
 
+	/**
+	 * The same id under another login type is another person, with no request, and
+	 * no login type matches the id alone.
+	 */
 	@Test
 	void testGetUserAccessRequestProjectPermission_isOfTheLoginTypeAsked() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
@@ -1409,11 +1416,9 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		SecurityProjectUtils.setUserAccessRequest("user2id", "NATIVE", "testProjectId", "to read it",
 				AccessPermissionEnum.READ_ONLY.getId(), user2);
 
-		// the same id under another login type is another person, with no request
 		assertNull(SecurityProjectUtils.getUserAccessRequestProjectPermission("user2id", "GOOGLE", "testProjectId"));
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				SecurityProjectUtils.getUserAccessRequestProjectPermission("user2id", "NATIVE", "testProjectId"));
-		// no login type matches the id alone
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				SecurityProjectUtils.getUserAccessRequestProjectPermission("user2id", null, "testProjectId"));
 	}

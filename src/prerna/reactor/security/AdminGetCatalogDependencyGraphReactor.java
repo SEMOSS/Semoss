@@ -31,8 +31,7 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.auth.utils.AdminCatalogDependencyGraph;
-import prerna.auth.utils.CatalogDependencyGraphLayout;
-import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
+import prerna.auth.utils.CatalogDependencyDirection;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -66,11 +65,11 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 					"User is not an admin and does not have access. Please login as an admin");
 		}
 		String catalogId = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()));
-		Direction direction = Direction.BOTH;
+		CatalogDependencyDirection direction = CatalogDependencyDirection.BOTH;
 		Integer depth = null;
 		if (catalogId != null) {
-			direction = Direction.parse(this.keyValue.get(DIRECTION));
-			depth = CatalogDependencyGraphLayout.parseDepth(this.keyValue.get(DEPTH));
+			direction = CatalogDependencyDirection.parse(this.keyValue.get(DIRECTION));
+			depth = ValueUtils.parseNonNegativeWholeNumber(this.keyValue.get(DEPTH), DEPTH);
 		}
 		return new NounMetadata(AdminCatalogDependencyGraph.read(catalogId, direction, depth), PixelDataType.MAP);
 	}
