@@ -394,8 +394,12 @@ public class ClientProcessWrapper {
 	 * @return number of files written back
 	 */
 	public int fetchBackChangedPaths() {
-		if (this.openshell == null || this.chrootSymlinkHelper == null) {
+		if (this.chrootSymlinkHelper == null) {
 			return 0;
+		}
+		if (this.openshell == null) {
+			// NONO deposits files locally on disk; a local walk is cheap and needs no tar/watcher.
+			return isLocalTransporterSync() ? fetchBackTransportedRoots() : 0;
 		}
 		fetchBackLock.lock();
 		try {
@@ -592,15 +596,15 @@ public class ClientProcessWrapper {
 	 * @param normalized absolute user-asset root
 	 * @return true when the asset belongs to this user
 	 */
-	private boolean isOwnUserAsset(String normalized) {
+	private static boolean isOwnUserAsset(prerna.auth.User user, String normalized) {
 		String assetId = TransportedRoots.userAssetIdOf(normalized);
-		if (this.user == null) {
+		if (user == null) {
 			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
 			return false;
 		}
 		try {
-			for (prerna.auth.AuthProvider provider : this.user.getLogins()) {
-				if (assetId.equals(this.user.getAssetProjectId(provider))) {
+			for (prerna.auth.AuthProvider provider : user.getLogins()) {
+				if (assetId.equals(user.getAssetProjectId(provider))) {
 					return true;
 				}
 			}
@@ -609,7 +613,7 @@ public class ClientProcessWrapper {
 			return false;
 		}
 		classLogger.warn("Refusing write-back into {}: asset {} does not belong to {}", normalized, assetId,
-				prerna.auth.User.getSingleLogginName(this.user));
+				prerna.auth.User.getSingleLogginName(user));
 		return false;
 	}
 
@@ -621,24 +625,24 @@ public class ClientProcessWrapper {
 	 * @param normalized absolute room root
 	 * @return true when the session's user owns the room
 	 */
-	private boolean canWriteRoom(String normalized) {
+	private static boolean canWriteRoom(prerna.auth.User user, String normalized) {
 		String roomId = TransportedRoots.roomIdOf(normalized);
-		if (this.user == null) {
+		if (user == null) {
 			classLogger.warn("Refusing write-back into room {}: no user is bound to this process", roomId);
 			return false;
 		}
 		try {
 			// A login can be any of the providers the user authenticated with; the room was
 			// created under one of them.
-			for (prerna.auth.AuthProvider provider : this.user.getLogins()) {
-				prerna.auth.AccessToken token = this.user.getAccessToken(provider);
+			for (prerna.auth.AuthProvider provider : user.getLogins()) {
+				prerna.auth.AccessToken token = user.getAccessToken(provider);
 				if (token != null && prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils
 						.doCheckRoomExistsForUser(roomId, token.getId())) {
 					return true;
 				}
 			}
 			classLogger.warn("Refusing write-back into room {}: user {} does not own it", roomId,
-					prerna.auth.User.getSingleLogginName(this.user));
+					prerna.auth.User.getSingleLogginName(user));
 			return false;
 		} catch (Exception e) {
 			classLogger.warn("Could not resolve ownership of room {}; refusing write-back", roomId, e);
@@ -658,28 +662,36 @@ public class ClientProcessWrapper {
 	 * @return true when write-back into this root is allowed
 	 */
 	private boolean canWriteBack(String normalized) {
+		return canWriteBack(this.user, normalized);
+	}
+
+	/**
+	 * Static permission gate shared by {@link ClientProcessWrapper} and {@link prerna.util.sandbox.NonoSandbox}
+	 * so both Python and shell write-backs enforce the exact same room/asset/project edit checks.
+	 */
+	public static boolean canWriteBack(prerna.auth.User user, String normalized) {
 		if (TransportedRoots.isRoom(normalized)) {
-			return canWriteRoom(normalized);
+			return canWriteRoom(user, normalized);
 		}
 		if (TransportedRoots.isUserAsset(normalized)) {
-			return isOwnUserAsset(normalized);
+			return isOwnUserAsset(user, normalized);
 		}
 		String projectId = TransportedRoots.projectIdOf(normalized);
 		if (projectId == null) {
 			classLogger.warn("Refusing write-back into {}: unrecognised root space", normalized);
 			return false;
 		}
-		if (this.user == null) {
+		if (user == null) {
 			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
 			return false;
 		}
 		try {
 			// The same check SymlinkHelper.symlinkProject uses to grant the project
 			// read-write: write-back must never answer that question differently.
-			boolean allowed = prerna.auth.utils.SecurityProjectUtils.userCanEditProject(this.user, projectId);
+			boolean allowed = prerna.auth.utils.SecurityProjectUtils.userCanEditProject(user, projectId);
 			if (!allowed) {
 				classLogger.warn("Refusing write-back into {}: user {} cannot edit project {}", normalized,
-						prerna.auth.User.getSingleLogginName(this.user), projectId);
+						prerna.auth.User.getSingleLogginName(user), projectId);
 			}
 			return allowed;
 		} catch (Exception e) {
@@ -702,7 +714,7 @@ public class ClientProcessWrapper {
 	 * @return number of files written back
 	 */
 	public int fetchBackTransportedRoots() {
-		if (this.openshell == null || this.chrootSymlinkHelper == null) {
+		if (this.chrootSymlinkHelper == null || (this.openshell == null && !isLocalTransporterSync())) {
 			return 0;
 		}
 		fetchBackLock.lock();
@@ -713,9 +725,18 @@ public class ClientProcessWrapper {
 		}
 	}
 
+	private boolean isLocalTransporterSync() {
+		return this.chrootSymlinkHelper != null
+				&& this.chrootSymlinkHelper.getSandboxMode() == prerna.util.sandbox.SandboxSettings.Mode.NONO
+				&& this.chrootSymlinkHelper.getTransporter() != null;
+	}
+
 	private int fetchBackTransportedRootsLocked() {
 		int total = 0;
 		boolean failed = false;
+		prerna.util.sandbox.SandboxTransporter localTransporter = this.openshell == null
+				? this.chrootSymlinkHelper.getTransporter()
+				: null;
 		for (String path : this.chrootSymlinkHelper.getTransportedPaths()) {
 			String normalized = Utility.normalizePath(path);
 			// Only the user-facing roots. Engine and runtime trees are never written by
@@ -724,7 +745,8 @@ public class ClientProcessWrapper {
 				continue;
 			}
 			try {
-				int written = this.openshell.fetchBack(path);
+				int written = this.openshell != null ? this.openshell.fetchBack(path)
+						: localTransporter.fetchBack(path);
 				if (written > 0) {
 					this.unpublishedRoots.add(normalized);
 				}
@@ -744,10 +766,10 @@ public class ClientProcessWrapper {
 		try {
 			this.lastShutdownCleansUp = cleanUpFolder;
 			this.shutdownCount++;
-			// OPENSHELL: the last reconcile must run while the sandbox is still alive. A
+			// OPENSHELL / NONO: the last reconcile must run while the sandbox is still alive. A
 			// session-scoped worker is the sandbox's main process, so stopping the socket
 			// below ends the sandbox, and a capture attempted after that finds it Completed.
-			if (this.openshell != null) {
+			if (this.openshell != null || isLocalTransporterSync()) {
 				try {
 					fetchBackTransportedRoots();
 					publishWrittenRoots(true);
@@ -961,6 +983,17 @@ public class ClientProcessWrapper {
 	public String deliverResultFile(String hostPath) throws IOException {
 		OpenShellTransport current = this.openshell;
 		return current == null ? hostPath : current.pushScratchFile(Paths.get(hostPath));
+	}
+
+	/**
+	 * @return the tmp folder a nono worker may read and write, or null outside nono mode
+	 */
+	public java.nio.file.Path nonoResultDir() {
+		if (!isLocalTransporterSync()) {
+			return null;
+		}
+		prerna.util.sandbox.SandboxTransporter current = this.chrootSymlinkHelper.getTransporter();
+		return current instanceof prerna.util.sandbox.NonoTransporter nono ? nono.workspace().tmpDir() : null;
 	}
 
 	/**
@@ -1586,10 +1619,7 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = Utility.getDIHelperProperty(Constants.SANDBOX_IO_DIR);
-			if (Strings.isNullOrEmpty(ioRoot)) {
-				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
-			}
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
 			// AF_UNIX socket paths are limited by sockaddr_un.sun_path (commonly
 			// 108 bytes), so keep runtime folder/socket names short even when the
 			// user chroot folder name is long and human-readable.
@@ -1631,11 +1661,11 @@ public class ClientProcessWrapper {
 			commands.add("--jail-root");
 			commands.add(jailDir);
 			addSandboxPathMounts(commands);
-			// When SANDBOX_ALLOW_NETWORK=true the launcher skips CLONE_NEWNET so
+			// When NAMESPACE_ALLOW_NETWORK=true the launcher skips CLONE_NEWNET so
 			// user code can reach external services. Filesystem isolation, capability
 			// drop, and seccomp still apply; only the empty-netns and the AF_UNIX-
 			// only socket restriction are lifted.
-			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.SANDBOX_ALLOW_NETWORK))) {
+			if (SandboxSettings.NAMESPACE_ALLOW_NETWORK.asBoolean()) {
 				commands.add("--no-net");
 			}
 			commands.add("--");
@@ -1936,10 +1966,7 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = Utility.getDIHelperProperty(Constants.SANDBOX_IO_DIR);
-			if (Strings.isNullOrEmpty(ioRoot)) {
-				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
-			}
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
 			// AF_UNIX socket paths are limited by sockaddr_un.sun_path, so keep
 			// runtime folder/socket names short (same convention as the py path)
 			String sourceName = Strings.isNullOrEmpty(ioDirName) ? prefix
@@ -2078,7 +2105,7 @@ public class ClientProcessWrapper {
 	 * @return the absolute path to the Python executable
 	 * @throws NullPointerException if no Python home is configured
 	 */
-	private static String getPythonExecutable() {
+	public static String getPythonExecutable() {
 		String py = System.getenv(Settings.PYTHONHOME);
 		if (py == null) {
 			py = Utility.getDIHelperProperty(Settings.PYTHONHOME);

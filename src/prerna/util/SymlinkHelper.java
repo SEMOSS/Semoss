@@ -105,7 +105,13 @@ public class SymlinkHelper {
 	 * tree would be re-transferred on every request.
 	 */
 	private final Map<String, Boolean> activeTransports = new ConcurrentHashMap<>();
+	private final Set<String> activeProjectIds = ConcurrentHashMap.newKeySet();
 	private SandboxTransporter transporter;
+
+	/** Project IDs granted to this helper so far (used by NONO phantom-token profile generation). */
+	public Set<String> getActiveProjectIds() {
+		return Set.copyOf(activeProjectIds);
+	}
 
 	/**
 	 * Paths this helper has handed to the sandbox, in the order they were first
@@ -197,6 +203,12 @@ public class SymlinkHelper {
 		}
 		String path = Utility.normalizePath(absPath);
 		boolean withdrawn = false;
+		if (sandboxMode == SandboxSettings.Mode.NONO) {
+			activeTransports.remove(path);
+			if (transporter != null && transporter.revoke(path)) {
+				withdrawn = true;
+			}
+		}
 		if (activeInjects.remove(path) != null) {
 			withdrawn = true;
 			if (injector != null) {
@@ -247,6 +259,11 @@ public class SymlinkHelper {
 		}
 	}
 
+	/** Returns the active sandbox transporter, or null when none is wired. */
+	public synchronized SandboxTransporter getTransporter() {
+		return this.transporter;
+	}
+
 	/**
 	 * Rebinds the user whose permissions decide how a project is placed. A helper that all of
 	 * one user's sessions share is rebound to the session that asked most recently.
@@ -255,6 +272,11 @@ public class SymlinkHelper {
 	 */
 	public void setUser(User user) {
 		this.user = user;
+	}
+
+	/** Returns the user bound to this helper, or {@code null} when unbound. */
+	public User getUser() {
+		return this.user;
 	}
 
 	/**
@@ -612,9 +634,10 @@ public class SymlinkHelper {
 			}
 			return;
 		}
-		if (sandboxMode == SandboxSettings.Mode.OPENSHELL) {
-			// The Python worker lives in the sandbox and gets the folder sent there. The Java worker
-			// has no OpenShell sandbox and runs in the local fakechroot, so the link is made here too.
+		if (sandboxMode == SandboxSettings.Mode.OPENSHELL || sandboxMode == SandboxSettings.Mode.NONO) {
+			// The Python worker lives in the sandbox and gets the folder sent/deposited there.
+			// The Java worker has no OpenShell/nono sandbox and runs in the local fakechroot,
+			// so the link is made here too.
 			transport(sourceDirName, false);
 			createChrootSymlink(sourceDirName);
 			return;
@@ -753,13 +776,21 @@ public class SymlinkHelper {
 	}
 
 	private synchronized void placeProject(User user, String projectId, String appRoot) {
-		if (sandboxMode == SandboxSettings.Mode.OPENSHELL) {
-			// The sandbox has its own filesystem; the host chroot (symlink or viewer copy) is
+		if (sandboxMode == SandboxSettings.Mode.OPENSHELL || sandboxMode == SandboxSettings.Mode.NONO) {
+			// The sandbox has its own workspace; the host chroot (symlink or viewer copy) is
 			// invisible to it. A user who can only view the project gets the same copy as in
 			// the other modes, without the folders it leaves out. Write-back is gated by the
 			// user's edit permission separately. The local placement below still runs, because
-			// the Java worker has no OpenShell sandbox and runs in the local fakechroot.
+			// the Java worker runs in the local fakechroot.
+			activeProjectIds.add(projectId);
 			transport(appRoot, !SecurityProjectUtils.userCanEditProject(user, projectId));
+			if (sandboxMode == SandboxSettings.Mode.NONO && !SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean()) {
+				placeSandboxSecrets(projectId);
+			}
+			if (sandboxMode == SandboxSettings.Mode.NONO && transporter != null) {
+				// a running worker's secret proxy picks up this project's SANDBOX_SECRETS, if any
+				transporter.projectActivated(projectId);
+			}
 		} else {
 			placeSandboxSecrets(projectId);
 		}

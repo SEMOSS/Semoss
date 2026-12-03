@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -67,6 +69,71 @@ class SecretTests(unittest.TestCase):
         py_folder = Path(smss_secrets.__file__).resolve().parent
         self.assertEqual(str(py_folder.parent / "sandbox-secrets" / "secrets.json"),
                          os.path.realpath(self.saved[0]))
+
+
+class NonoSecretProxyTests(unittest.TestCase):
+    """NONO with NONO_SECRET_PROXY: a live map file names the secrets a standalone proxy serves."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.map = Path(self.folder.name) / "secret-map.json"
+        self.saved_env = os.environ.get("SEMOSS_NONO_SECRET_MAP")
+        self.saved_wait = smss_secrets._NONO_PROXY_WAIT_SECONDS
+        os.environ["SEMOSS_NONO_SECRET_MAP"] = str(self.map)
+
+    def tearDown(self):
+        smss_secrets._NONO_PROXY_WAIT_SECONDS = self.saved_wait
+        if self.saved_env is None:
+            os.environ.pop("SEMOSS_NONO_SECRET_MAP", None)
+        else:
+            os.environ["SEMOSS_NONO_SECRET_MAP"] = self.saved_env
+        self.folder.cleanup()
+
+    def test_it_returns_the_placeholder_the_proxy_swaps_for_the_value(self):
+        self.map.write_text(json.dumps({"1234abcd": {"NCBI_API_KEY": "nono-proxy-managed"}}))
+
+        self.assertEqual("nono-proxy-managed", smss_secrets.secret("NCBI_API_KEY"))
+
+    def test_a_project_loaded_after_the_worker_started_is_seen_without_a_restart(self):
+        smss_secrets._NONO_PROXY_WAIT_SECONDS = 5.0
+        self.map.write_text("{}")  # the worker started before the project was loaded
+
+        def load_project_later():
+            time.sleep(0.6)
+            self.map.write_text(json.dumps({"1234abcd": {"NCBI_API_KEY": "nono-proxy-managed"}}))
+
+        loader = threading.Thread(target=load_project_later)
+        loader.start()
+        try:
+            self.assertEqual("nono-proxy-managed", smss_secrets.secret("NCBI_API_KEY"))
+        finally:
+            loader.join()
+
+    def test_a_secret_that_never_appears_fails_after_the_wait(self):
+        smss_secrets._NONO_PROXY_WAIT_SECONDS = 0.4
+        self.map.write_text("{}")
+
+        started = time.monotonic()
+        with self.assertRaisesRegex(KeyError, "not a secret of any loaded project"):
+            smss_secrets.secret("NCBI_API_KEY")
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+
+    def test_a_missing_or_unreadable_map_is_an_empty_map_not_a_crash(self):
+        smss_secrets._NONO_PROXY_WAIT_SECONDS = 0.0
+        with self.assertRaisesRegex(KeyError, "not a secret of any loaded project"):
+            smss_secrets.secret("NCBI_API_KEY")
+        self.map.write_text("not json")
+        with self.assertRaisesRegex(KeyError, "not a secret of any loaded project"):
+            smss_secrets.secret("NCBI_API_KEY")
+
+    def test_other_modes_do_not_wait(self):
+        os.environ.pop("SEMOSS_NONO_SECRET_MAP", None)
+        smss_secrets._NONO_PROXY_WAIT_SECONDS = 5.0
+
+        started = time.monotonic()
+        with self.assertRaises(KeyError):
+            smss_secrets.secret("NCBI_API_KEY")
+        self.assertLess(time.monotonic() - started, 1.0)
 
 
 if __name__ == "__main__":
