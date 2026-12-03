@@ -59,6 +59,9 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersException;
 import prerna.om.IStringExportProcessor;
 import prerna.om.Insight;
+import prerna.om.ThreadStore;
+import prerna.auth.User;
+import prerna.util.insight.InsightUtility;
 import prerna.poi.main.helper.excel.ExcelSheetFileIterator;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.PandasInterpreter;
@@ -82,6 +85,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 
 	public static final String NUMPY_IMPORT_VAR = "np";
 	public static final String NUMPY_IMPORT_STRING = "import numpy as " + NUMPY_IMPORT_VAR;
+
+	/** Folder in a session's cache folder where the worker writes a query export. */
+	static final String EXPORT_FOLDER = "_export";
 
 	static Map<String, SemossDataType> pyS = new HashMap<>();
 	static Map<String, Object> pyJ = new HashMap<>();
@@ -1071,6 +1077,35 @@ public class PandasFrame extends AbstractTableDataFrame {
 		}
 	}
 
+	/**
+	 * Where the Python worker writes a query export for Java to read back. Without a sandbox that is the
+	 * insight cache. With one the worker only reaches folders it was granted, not the cache root, so
+	 * the export goes in a folder of the user's own session, which is granted to it. That folder is
+	 * still under the cache root, which the CSV download checks for.
+	 *
+	 * @return the folder, created if needed
+	 */
+	File exportFolder() {
+		String cache = Utility.getInsightCacheDir();
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+			Insight in = this.pyTranslator.getGlobalStoreInsight();
+			User user = in == null ? null : in.getUser();
+			if (user != null) {
+				// A request with no session (the JDBC CSV endpoint) must not fall back to one folder
+				// every user shares, so it gets a folder of this insight alone.
+				String sessionId = ThreadStore.getSessionId();
+				String owner = sessionId != null ? InsightUtility.getFolderDirSessionId(sessionId)
+						: "no-session-" + in.getInsightId();
+				File folder = new File(Utility.normalizePath(cache + "/" + owner + "/" + EXPORT_FOLDER));
+				folder.mkdirs();
+				// asking again for a folder already granted does nothing
+				user.getSandbox().grantFolder(folder.getAbsolutePath());
+				return folder;
+			}
+		}
+		return new File(cache);
+	}
+
 	@Override
 	public Object queryCSV(String sql) {
 		sql = StringEscapeUtils.unescapeHtml3(sql);
@@ -1083,7 +1118,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		if (sql.toUpperCase().startsWith("SELECT")) {
 			try {
 				String frameName = Utility.getRandomString(5);
-				File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
+				File fileName = new File(exportFolder(), frameName + ".csv");
 
 				String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
 
@@ -1143,7 +1178,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		}
 
 		if (sql.toUpperCase().startsWith("SELECT")) {
-			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".json");
+			File fileName = new File(exportFolder(), frameName + ".json");
 			String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
 
 			sql = sql.replace("\"", "\\\"");

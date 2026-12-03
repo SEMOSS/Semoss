@@ -307,8 +307,11 @@ public class SymlinkHelper {
 	 * The single place a path is handed to the external (OpenShell) sandbox. A path requested before
 	 * the worker exists is remembered and replayed by {@link #setTransport(SandboxTransporter)},
 	 * exactly as the namespace injector replays {@code activeInjects}.
+	 *
+	 * @return false when the transporter failed to send the path, so the caller can ask again; true
+	 *         when it was sent, is remembered for later, or is deliberately not sent
 	 */
-	private synchronized void transport(String absPath, boolean viewOnly) {
+	private synchronized boolean transport(String absPath, boolean viewOnly) {
 		// Same scope rule as the namespace injector. Without it the transporter is handed
 		// system paths -- /usr/bin, /etc/ssl, /usr/lib/git-core -- because
 		// MCPUtility.runPythonTool also symlinks git's own directories. Uploading those is
@@ -316,31 +319,37 @@ public class SymlinkHelper {
 		// project never arriving. The sandbox image already provides them.
 		if (!isNamespaceInjectablePath(absPath)) {
 			classLogger.debug("Skipping sandbox transport for path outside SEMOSS home: {}", absPath);
-			return;
+			return true;
 		}
 		// Every user's session folders are under the insight cache, so the cache itself, or a
 		// folder that holds it, is never sent: each insight folder is sent when it is granted.
 		String insightCache = Utility.getInsightCacheDir();
 		if (insightCache != null && Paths.get(Utility.normalizePath(insightCache)).startsWith(Paths.get(absPath))) {
 			classLogger.debug("Skipping sandbox transport for the shared insight cache: {}", absPath);
-			return;
+			return true;
 		}
 		Boolean sent = activeTransports.get(absPath);
 		if (sent != null && sent == viewOnly) {
 			// Already sent in this form. A root whose access changed, in either direction, goes
 			// again in the new form, and the transport clears the sandbox's old copy first.
-			return;
+			return true;
 		}
 		activeTransports.put(absPath, viewOnly);
 		if (transporter != null) {
 			try {
 				if (!transporter.transport(absPath, viewOnly)) {
 					classLogger.warn("Sandbox transport reported failure for {}", absPath);
+					// forget it, or asking again would be taken for "already sent"
+					activeTransports.remove(absPath);
+					return false;
 				}
 			} catch (RuntimeException e) {
 				classLogger.warn("Sandbox transport failed for {}", absPath, e);
+				activeTransports.remove(absPath);
+				return false;
 			}
 		}
+		return true;
 	}
 
 	/**
@@ -352,17 +361,19 @@ public class SymlinkHelper {
 	 * @param source    the folder to mount there; the path itself for the folder at
 	 *                  that path
 	 * @param readWrite whether the sandbox may write to it
+	 * @return false when the sandbox refused or failed the mount, so the caller can ask again; true
+	 *         when it was mounted, is waiting for the worker, or is deliberately not mounted
 	 */
-	private synchronized void enqueueOrInject(String absPath, String source, boolean readWrite) {
+	private synchronized boolean enqueueOrInject(String absPath, String source, boolean readWrite) {
 		if (!isNamespaceInjectablePath(absPath)) {
 			classLogger.warn("Skipping namespace injection for path outside SEMOSS home: {}", absPath);
-			return;
+			return true;
 		}
 		String shared = sharedFolderCoveredBy(absPath);
 		if (shared != null) {
 			classLogger.warn("Skipping namespace injection of {}: it would expose {}, which every worker shares",
 					absPath, shared);
-			return;
+			return true;
 		}
 		Mount wanted = new Mount(source, readWrite);
 		Mount existing = activeInjects.put(absPath, wanted);
@@ -371,11 +382,16 @@ public class SymlinkHelper {
 				if (existing != null && !existing.equals(wanted)) {
 					injector.remove(absPath);
 				}
-				injector.inject(absPath, source, readWrite);
+				if (!injector.inject(absPath, source, readWrite)) {
+					classLogger.warn("The namespace sandbox did not mount {}", absPath);
+					return false;
+				}
 			} catch (RuntimeException e) {
 				classLogger.warn("Skipping namespace injection for {}", absPath, e);
+				return false;
 			}
 		}
+		return true;
 	}
 
 	/**
@@ -454,7 +470,7 @@ public class SymlinkHelper {
 
 	/**
 	 * Run the cross-platform chroot initialization sequence: symlink configured
-	 * paths (Python base folder, insight cache, and any extras from
+	 * paths (Python base folder and any extras from
 	 * {@code CHROOT_SYMLINK_PATHS}), create the standard mount points
 	 * ({@code /root}, {@code /home/default}) and the per-user writable directories
 	 * ({@code /tmp}, {@code /var/tmp}, {@code /etc/git}), set ownership for the
@@ -470,7 +486,9 @@ public class SymlinkHelper {
 		timed("configured symlinks", () -> {
 			String baseFolder = Utility.getBaseFolder();
 			symlinkFolder(baseFolder + "/" + Constants.PY_BASE_FOLDER);
-			symlinkFolder(Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR));
+			// The insight cache is deliberately not linked: it holds every user's session folders
+			// (<hash>/<insightId>), so one link would put them all in this user's jail. Each insight
+			// folder is linked when the insight is created (Insight#loadDefaultSettings).
 
 			// Read paths from DIHelper or configuration
 			String pathsToSymlink = Utility.getDIHelperProperty("CHROOT_SYMLINK_PATHS");
@@ -620,8 +638,10 @@ public class SymlinkHelper {
 	 *
 	 * @param sourceDirName absolute host path of the directory to expose inside the
 	 *                      chroot
+	 * @return false when the folder could not be given to the sandbox (a failure is also logged), so
+	 *         the caller may ask again
 	 */
-	public void symlinkFolder(String sourceDirName) {
+	public boolean symlinkFolder(String sourceDirName) {
 		sourceDirName = Utility.normalizePath(sourceDirName);
 		ProjectFolder project = sourceDirName == null || this.user == null ? null
 				: ProjectFolder.of(Paths.get(sourceDirName), Paths.get(Utility.getBaseFolder()));
@@ -631,24 +651,25 @@ public class SymlinkHelper {
 			} catch (RuntimeException e) {
 				classLogger.error("Unable to put project {} in the user's folder for {}", project.projectId(),
 						sourceDirName, e);
+				return false;
 			}
-			return;
+			return true;
 		}
 		if (sandboxMode == SandboxSettings.Mode.OPENSHELL || sandboxMode == SandboxSettings.Mode.NONO) {
 			// The Python worker lives in the sandbox and gets the folder sent/deposited there.
 			// The Java worker has no OpenShell/nono sandbox and runs in the local fakechroot,
 			// so the link is made here too.
-			transport(sourceDirName, false);
-			createChrootSymlink(sourceDirName);
-			return;
+			boolean transported = transport(sourceDirName, false);
+			boolean linked = createChrootSymlink(sourceDirName);
+			return transported && linked;
 		}
-		if (injectMode) {
-			enqueueOrInject(sourceDirName, sourceDirName, true);
-		}
-		createChrootSymlink(sourceDirName);
+		boolean injected = !injectMode || enqueueOrInject(sourceDirName, sourceDirName, true);
+		boolean linked = createChrootSymlink(sourceDirName);
+		return injected && linked;
 	}
 
-	private void createChrootSymlink(String sourceDirName) {
+	/** @return false when the link could not be made, true when it was made or is already there */
+	private boolean createChrootSymlink(String sourceDirName) {
 		classLogger.debug("Making symlink for folder {}", sourceDirName);
 		// Convert the source directory and user chroot folder to Path objects
 		Path sourceDir = Paths.get(Utility.normalizePath(sourceDirName));
@@ -679,6 +700,7 @@ public class SymlinkHelper {
 				Files.createSymbolicLink(symlinkPath, sourceDir);
 				classLogger.info("Symbolic link created at: {}", symlinkPath);
 			}
+			return true;
 		} catch (IllegalArgumentException e) {
 			classLogger.error("Unable to symlink {} into the chroot {} - the source directory does not exist",
 					sourceDirName, userChrootFolder, e);
@@ -688,6 +710,7 @@ public class SymlinkHelper {
 			classLogger.error("Symbolic links are not supported on this file system - unable to link {} into {}",
 					sourceDirName, userChrootFolder, e);
 		}
+		return false;
 	}
 
 	/**
