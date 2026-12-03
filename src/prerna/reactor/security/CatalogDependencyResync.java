@@ -140,6 +140,31 @@ public final class CatalogDependencyResync {
 	}
 
 	/**
+	 * Works out and records the automatic dependencies of a project whose files are
+	 * on this node, reading them by the project's name without loading it. An agent
+	 * is read from its database rows, which need no files. A project type with
+	 * nothing to derive is left as it is.
+	 *
+	 * @param user        who asks, recorded on each row
+	 * @param projectId   the project id
+	 * @param projectName its name, which names its folder
+	 * @param projectType its project type
+	 * @throws IllegalStateException when its saved configuration cannot be read;
+	 *                               nothing is written then
+	 */
+	static void resyncProjectFromFiles(User user, String projectId, String projectName,
+			IProject.PROJECT_TYPE projectType) {
+		switch (projectType) {
+		case WORKSPACE -> resyncWorkspace(user, projectId);
+		case AUTOMATION -> resyncAutomationFromFiles(user, projectId, projectName);
+		case BLOCKS -> resyncBlocksFromFiles(user, projectId, projectName);
+		case CODE -> resyncCodeFromFiles(user, projectId, projectName);
+		default -> {
+		}
+		}
+	}
+
+	/**
 	 * An engine's smss references, the guardrails its pipeline.json runs (but for a
 	 * guardrail's own), and a model router's routes, recorded in one transaction
 	 */
@@ -357,7 +382,21 @@ public final class CatalogDependencyResync {
 		if (project == null) {
 			throw new IllegalStateException("Automation " + projectId + " could not be loaded");
 		}
-		File definitionFile = new File(AssetUtility.getProjectAssetsFolder(project.getProjectName(), projectId),
+		resyncAutomationFromFiles(user, projectId, project.getProjectName());
+	}
+
+	/**
+	 * {@link #resyncAutomation} for an automation whose files are on this node,
+	 * found by its name without loading it.
+	 *
+	 * @param user        who asks, recorded on each row
+	 * @param projectId   the automation's id
+	 * @param projectName its name, which names its folder
+	 * @throws IllegalStateException when its saved definition cannot be found or
+	 *                               parsed
+	 */
+	static void resyncAutomationFromFiles(User user, String projectId, String projectName) {
+		File definitionFile = new File(AssetUtility.getProjectAssetsFolder(projectName, projectId),
 				AutomationConstants.AUTOMATION_PYTHON_DEFINITION_FILE_NAME);
 		if (!definitionFile.isFile()) {
 			throw new IllegalStateException("Automation " + projectId + " has no saved definition");
@@ -365,7 +404,7 @@ public final class CatalogDependencyResync {
 		String definition;
 		Map<?, ?> parsed;
 		try {
-			definition = AutomationDefinitionService.load(projectId).definition();
+			definition = AutomationDefinitionService.load(projectName, projectId).definition();
 			parsed = ValueUtils.isBlank(definition) ? null : new Gson().fromJson(definition, Map.class);
 		} catch (IllegalArgumentException | JsonParseException e) {
 			throw new IllegalStateException(
@@ -404,7 +443,21 @@ public final class CatalogDependencyResync {
 		if (project == null) {
 			throw new IllegalStateException("Blocks app " + projectId + " could not be loaded");
 		}
-		File blocksFile = new File(AssetUtility.getProjectPortalsFolder(project.getProjectName(), projectId),
+		resyncBlocksFromFiles(user, projectId, project.getProjectName());
+	}
+
+	/**
+	 * {@link #resyncBlocks} for a blocks app whose files are on this node, found by
+	 * its name without loading it.
+	 *
+	 * @param user        who asks or who saved the blocks, recorded on each row
+	 * @param projectId   the app's id
+	 * @param projectName its name, which names its folder
+	 * @throws IllegalStateException when its blocks json cannot be read or parsed;
+	 *                               nothing is written then
+	 */
+	static void resyncBlocksFromFiles(User user, String projectId, String projectName) {
+		File blocksFile = new File(AssetUtility.getProjectPortalsFolder(projectName, projectId),
 				IProject.BLOCK_FILE_NAME);
 		Map<String, String> engineIdByVariable = null;
 		if (blocksFile.isFile()) {
@@ -434,8 +487,22 @@ public final class CatalogDependencyResync {
 		if (project == null) {
 			throw new IllegalStateException("Code app " + projectId + " could not be loaded");
 		}
-		File assets = new File(EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
-				project.getProjectId(), project.getProjectName()));
+		resyncCodeFromFiles(user, projectId, project.getProjectName());
+	}
+
+	/**
+	 * {@link #resyncCode} for a code app whose files are on this node, found by its
+	 * name without loading it.
+	 *
+	 * @param user        who asks, recorded on each row
+	 * @param projectId   the app's id
+	 * @param projectName its name, which names its folder
+	 * @throws IllegalStateException when it has no assets folder; nothing is
+	 *                               written then
+	 */
+	static void resyncCodeFromFiles(User user, String projectId, String projectName) {
+		File assets = new File(
+				EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT, projectId, projectName));
 		if (!assets.isDirectory()) {
 			throw new IllegalStateException("The files of code app " + projectId + " could not be found");
 		}

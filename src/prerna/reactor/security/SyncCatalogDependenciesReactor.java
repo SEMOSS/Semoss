@@ -45,12 +45,12 @@ import prerna.util.Utility;
 /**
  * Works out the automatic dependencies of one engine or project again from what
  * it has saved, and records them, as AdminBackfillCatalogDependencies does for
- * every item: an engine's smss references, guardrails and model router routes,
- * an agent's tools, knowledge, skills, model and subagents, an automation's
- * nodes, a blocks app's engines, and the ids in a code app's files. Manual
- * dependencies are kept. A project type with nothing to derive is left as it
- * is. Fails when the item cannot be read or its dependencies cannot be
- * recorded.
+ * the items an admin chooses: an engine's smss references, guardrails and model
+ * router routes, an agent's tools, knowledge, skills, model and subagents, an
+ * automation's nodes, a blocks app's engines, and the ids in a code app's
+ * files. Manual dependencies are kept. A project type with nothing to derive is
+ * left as it is. Fails when the item cannot be read or its dependencies cannot
+ * be recorded.
  */
 public class SyncCatalogDependenciesReactor extends AbstractReactor {
 
