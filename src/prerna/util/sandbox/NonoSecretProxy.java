@@ -101,6 +101,7 @@ final class NonoSecretProxy {
 
 	private Process process;
 	private boolean stopping;
+	private boolean closed;
 	private int crashRestarts;
 	private int refs;
 	private String fingerprint;
@@ -236,9 +237,11 @@ final class NonoSecretProxy {
 	 * when its profile (or a secret value) changed, and always on the same port.
 	 */
 	synchronized void refresh(Collection<String> projectIds) throws IOException {
+		if (closed) {
+			return;
+		}
 		NonoSecrets.ProxyProfile profile = NonoSecrets.prepareProxyProfile(workspace, projectIds, adminDomains, resolver,
 				specSource);
-		writeSecretMap(profile.secretMap());
 		Set<Path> current = new HashSet<>(profile.files());
 		for (Path old : files) {
 			if (!current.contains(old)) {
@@ -249,10 +252,14 @@ final class NonoSecretProxy {
 		boolean changed = !profile.fingerprint().equals(fingerprint);
 		if (changed || !isRunning()) {
 			restart(profile.profilePath());
+			crashRestarts = 0;
 			fingerprint = profile.fingerprint();
 			classLogger.info("nono secret proxy for {} now serves {} secret project(s) on port {}", workspace.root(),
 					profile.secretMap().size(), port);
 		}
+		// Publish placeholders only after the proxy is listening with the updated routes, so
+		// smss_secrets.py's wait loop never returns a placeholder before the proxy can inject it.
+		writeSecretMap(profile.secretMap());
 	}
 
 	boolean isRunning() {
@@ -286,7 +293,7 @@ final class NonoSecretProxy {
 	}
 
 	private synchronized void onProcessExit(Process exited) {
-		if (stopping || process != exited || refs <= 0) {
+		if (closed || stopping || process != exited || refs <= 0) {
 			return;
 		}
 		if (crashRestarts >= MAX_CRASH_RESTARTS) {
@@ -345,6 +352,7 @@ final class NonoSecretProxy {
 	}
 
 	private synchronized void shutdown() {
+		closed = true;
 		stopProcess();
 		for (Path f : files) {
 			NonoSecrets.cleanupFile(f);

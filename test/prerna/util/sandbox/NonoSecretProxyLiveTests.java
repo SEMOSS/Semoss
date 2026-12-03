@@ -165,7 +165,8 @@ class NonoSecretProxyLiveTests {
 		Path secrets = ws.root().resolve("secrets");
 		assertTrue(Files.list(secrets).anyMatch(f -> f.toString().endsWith(".secret")));
 
-		NonoSecretProxy.release(proxy);
+		NonoSecretProxy released = proxy;
+		NonoSecretProxy.release(released);
 		proxy = null;
 
 		try (Socket s = new Socket()) {
@@ -175,6 +176,13 @@ class NonoSecretProxyLiveTests {
 			// closed
 		}
 		assertFalse(Files.list(secrets).anyMatch(f -> f.toString().endsWith(".secret")), "real values are removed");
+
+		// A delayed background refresh after release must not resurrect the proxy or rewrite secret files.
+		released.refresh(List.of("p1"));
+		assertFalse(released.isRunning(), "a released proxy must not restart on a late refresh");
+		assertFalse(Files.exists(released.secretMapFile()), "secret-map.json must not be recreated after release");
+		assertFalse(Files.list(secrets).anyMatch(f -> f.toString().endsWith(".secret")),
+				"secret files must not be recreated after release");
 	}
 
 	/** The Landlock ABI nono reports, or 0 when it cannot be read. */

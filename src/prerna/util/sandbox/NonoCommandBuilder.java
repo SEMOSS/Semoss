@@ -159,6 +159,15 @@ final class NonoCommandBuilder {
 	 * workspace so a raw host directory is never granted to {@code nono}.
 	 */
 	static List<String> forShellExec(Options opts, NonoWorkspace workspace, Path workingDir, String command) {
+		return forShellExec(opts, workspace, workingDir, command, null);
+	}
+
+	/**
+	 * Builds the {@code nono run} command for a one-shot shell command, optionally confining network
+	 * egress to the user's standalone {@code nono proxy} ({@link NonoSecretProxy}).
+	 */
+	static List<String> forShellExec(Options opts, NonoWorkspace workspace, Path workingDir, String command,
+			ProxyAccess proxy) {
 		if (workingDir != null) {
 			Path norm = workingDir.toAbsolutePath().normalize();
 			if (!norm.startsWith(workspace.rwRoot()) && !norm.startsWith(workspace.roRoot())) {
@@ -167,6 +176,13 @@ final class NonoCommandBuilder {
 			}
 		}
 		List<String> cmd = basePrefix(opts, workspace, true);
+		if (proxy != null) {
+			cmd.add("--block-net");
+			cmd.add("--allow-connect-port");
+			cmd.add(Integer.toString(proxy.port()));
+			cmd.add("--read");
+			cmd.add(proxy.pkiDir().toAbsolutePath().normalize().toString());
+		}
 		cmd.add("--allow-cwd");
 		cmd.add("--");
 		cmd.add("/bin/bash");

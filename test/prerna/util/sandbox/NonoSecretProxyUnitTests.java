@@ -240,4 +240,24 @@ class NonoSecretProxyUnitTests {
 		assertFalse(cmd.contains("--allow-connect-port"));
 		assertNotNull(cmd.get(0));
 	}
+
+	@Test
+	void aShellExecViaTheProxyMayConnectOnlyToTheProxyPort(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = workspace(temp);
+		Path pki = ws.root().resolve("pki");
+		Path profile = temp.resolve("base.json");
+		var opts = new NonoCommandBuilder.Options("nono", false, List.of("api.example.com"), List.of(), profile, true);
+
+		List<String> cmd = NonoCommandBuilder.forShellExec(opts, ws, ws.rwRoot(), "echo hi",
+				new NonoCommandBuilder.ProxyAccess(18778, pki));
+
+		int block = cmd.indexOf("--block-net");
+		assertTrue(block > 0, "all direct network is blocked");
+		assertEquals("--allow-connect-port", cmd.get(block + 1));
+		assertEquals("18778", cmd.get(block + 2));
+		assertTrue(cmd.contains(pki.toString()), "the public trust files are readable");
+		assertFalse(cmd.contains("--allow-domain"), "the proxy, not nono run, owns the allowlist");
+		assertFalse(cmd.contains("--allow-net"));
+		assertTrue(block < cmd.indexOf("--"), "network flags come before the command");
+	}
 }

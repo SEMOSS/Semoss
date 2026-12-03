@@ -36,6 +36,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -70,13 +72,12 @@ public final class NonoSandbox extends AbstractSandbox {
 	static final long MAX_EXEC_TOTAL_BYTES = 10L * 1024 * 1024;
 	private static final AtomicBoolean WARNED_JAVA = new AtomicBoolean(false);
 	private static final AtomicBoolean WARNED_PROXY = new AtomicBoolean(false);
-	/** One thread, so refreshes of the secret proxy never overlap. */
-	private static final java.util.concurrent.ExecutorService PROXY_REFRESH = java.util.concurrent.Executors
-			.newSingleThreadExecutor(r -> {
-				Thread t = new Thread(r, "nono-secret-proxy-refresh");
-				t.setDaemon(true);
-				return t;
-			});
+	/** Scheduled pool so per-user proxy refreshes never block other users while waiting for pass 2. */
+	private static final ScheduledExecutorService PROXY_REFRESH = Executors.newScheduledThreadPool(4, r -> {
+		Thread t = new Thread(r, "nono-secret-proxy-refresh");
+		t.setDaemon(true);
+		return t;
+	});
 
 	NonoSandbox(SymlinkHelper helper) {
 		super(Objects.requireNonNull(helper, "a nono sandbox needs the user's helper"));
@@ -251,6 +252,7 @@ public final class NonoSandbox extends AbstractSandbox {
 	public ExecResult exec(String workingDir, String command, int timeoutSeconds) {
 		Path baseProfilePath = null;
 		NonoWorkspace workspace = null;
+		NonoSecretProxy secretProxy = null;
 		try {
 			String tag = "sh_" + Utility.getRandomString(5);
 			workspace = createWorkspace(tag);
@@ -269,17 +271,27 @@ public final class NonoSandbox extends AbstractSandbox {
 						"Working directory is not granted inside the nono sandbox: " + workingDir, null);
 			}
 
+			boolean phantomSecrets = SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
 			NonoCommandBuilder.Options baseOpts = currentOptions();
+			if (secretProxyApplies(phantomSecrets, baseOpts)) {
+				secretProxy = NonoSecretProxy.acquire(workspace, baseOpts.nonoCli(), baseOpts.allowDomains(),
+						helper.getActiveProjectIds());
+			}
 			baseProfilePath = NonoSecrets.writeBaseHardeningProfile(workspace, tag);
 			NonoCommandBuilder.Options opts = new NonoCommandBuilder.Options(baseOpts.nonoCli(),
 					baseOpts.allowNetwork(), baseOpts.allowDomains(), baseOpts.extraReadPaths(), baseProfilePath,
-					false);
+					secretProxy != null);
+			NonoCommandBuilder.ProxyAccess proxyAccess = secretProxy == null ? null
+					: new NonoCommandBuilder.ProxyAccess(secretProxy.port(), secretProxy.pkiDir());
 
-			List<String> cmd = NonoCommandBuilder.forShellExec(opts, workspace, effectiveCwd, command);
+			List<String> cmd = NonoCommandBuilder.forShellExec(opts, workspace, effectiveCwd, command, proxyAccess);
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.directory(effectiveCwd.toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), workspace,
 					SandboxSettings.NONO_SCRUB_ENV.asBoolean(), SandboxSettings.SANDBOX_PATH.value());
+			if (secretProxy != null) {
+				pb.environment().putAll(secretProxy.workerEnv());
+			}
 			pb.redirectErrorStream(true);
 
 			Process proc = pb.start();
@@ -310,6 +322,7 @@ public final class NonoSandbox extends AbstractSandbox {
 			classLogger.error("nono exec failed", e);
 			return new ExecResult(false, "nono exec failed: " + e.getMessage(), null);
 		} finally {
+			NonoSecretProxy.release(secretProxy);
 			NonoSecrets.cleanupFile(baseProfilePath);
 			if (workspace != null) {
 				FileUtils.deleteQuietly(workspace.ioDir().toFile());
@@ -454,26 +467,20 @@ public final class NonoSandbox extends AbstractSandbox {
 	}
 
 	/**
-	 * Brings a user's proxy up to date after a project was loaded. It runs off the loading thread and
-	 * twice, a moment apart, because the project may not be readable the instant it is placed; a
-	 * second pass that finds nothing new restarts nothing.
+	 * Brings a user's proxy up to date after a project was loaded. Runs off the loading thread right
+	 * away and once more two seconds later, because the project may not be readable the instant it is
+	 * placed; a second pass that finds nothing new restarts nothing.
 	 */
 	private void refreshProxyLater(NonoSecretProxy proxy) {
-		PROXY_REFRESH.execute(() -> {
-			for (int pass = 0; pass < 2; pass++) {
-				try {
-					proxy.refresh(helper.getActiveProjectIds());
-				} catch (IOException | RuntimeException e) {
-					classLogger.warn("Could not refresh the nono secret proxy", e);
-				}
-				try {
-					Thread.sleep(pass == 0 ? 2_000L : 0L);
-				} catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
-					return;
-				}
+		Runnable refreshOnce = () -> {
+			try {
+				proxy.refresh(helper.getActiveProjectIds());
+			} catch (IOException | RuntimeException e) {
+				classLogger.warn("Could not refresh the nono secret proxy", e);
 			}
-		});
+		};
+		PROXY_REFRESH.execute(refreshOnce);
+		PROXY_REFRESH.schedule(refreshOnce, 2, TimeUnit.SECONDS);
 	}
 
 	private static NonoCommandBuilder.Options currentOptions() {
