@@ -117,10 +117,15 @@ public final class SandboxSettings {
 			return v == null || v.trim().isEmpty() ? null : v.trim();
 		}
 
-		/** The configured value, or the default. */
+		/** The configured value, or the default ({@code ${java.io.tmpdir}} in a default is resolved). */
 		public String value() {
 			String v = configured();
-			return v == null ? defaultValue : v;
+			return v == null ? resolvedDefault() : v;
+		}
+
+		/** The default with {@code ${java.io.tmpdir}} replaced by the JVM's temp folder. */
+		public String resolvedDefault() {
+			return defaultValue.replace("${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
 		}
 
 		/** The effective value as a boolean. */

@@ -1619,10 +1619,7 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.configured();
-			if (Strings.isNullOrEmpty(ioRoot)) {
-				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
-			}
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
 			// AF_UNIX socket paths are limited by sockaddr_un.sun_path (commonly
 			// 108 bytes), so keep runtime folder/socket names short even when the
 			// user chroot folder name is long and human-readable.
@@ -1969,10 +1966,7 @@ public class ClientProcessWrapper {
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.configured();
-			if (Strings.isNullOrEmpty(ioRoot)) {
-				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
-			}
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
 			// AF_UNIX socket paths are limited by sockaddr_un.sun_path, so keep
 			// runtime folder/socket names short (same convention as the py path)
 			String sourceName = Strings.isNullOrEmpty(ioDirName) ? prefix
