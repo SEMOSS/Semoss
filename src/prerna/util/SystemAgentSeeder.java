@@ -41,9 +41,12 @@ import org.apache.logging.log4j.Logger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.engine.impl.pipeline.PlatformOperation;
+import prerna.reactor.security.CatalogDependencySync;
 
 /**
  * Seeds the immutable, global "system agent" workspaces (e.g. the App Building
@@ -69,6 +72,12 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
  * therefore intentionally clobbered on the next boot. If the
  * ModelInferenceLogsDatabase feature is disabled it no-ops (the project itself
  * still catalogs).
+ *
+ * <p>
+ * {@link #recordDependencies(String)} records what a seeded agent uses (its
+ * tools, skills and subagents) as its automatic catalog dependencies, the way
+ * an agent's create and edit do, so the Ontology shows a system agent's links
+ * like any other agent's.
  *
  * <p>
  * The App Building Agent uses explicit lists of tools and skills from
@@ -105,6 +114,9 @@ public class SystemAgentSeeder {
 	 * dependency.
 	 */
 	private static final String GIT_COMMIT_HOOK_KIND = "git_commit";
+
+	/** The platform operation that records the seeded agents' dependencies */
+	private static final String DEPENDENCY_OPERATION = "system agent dependencies";
 
 	private SystemAgentSeeder() {
 	}
@@ -163,6 +175,29 @@ public class SystemAgentSeeder {
 			ModelInferenceLogsUtils.updateWorkspaceConfigJson(agentId, buildConfigJson(agentId, tools, skills));
 		} catch (Exception e) {
 			classLogger.error("Failed to seed system agent workspace '{}'", agentId, e);
+		}
+	}
+
+	/**
+	 * Records the automatic catalog dependencies of a seeded system agent: its
+	 * tools, skills and subagents, read from the resource rows and CONFIG_JSON the
+	 * seed saved, through the same {@link CatalogDependencySync#syncWorkspace} an
+	 * agent's create and edit use. Call it once every system agent is cataloged and
+	 * seeded, so a subagent seeded after the agent that uses it, such as the PPTX
+	 * Reviewer, is found. No one signs in to seed an agent, so the write is the
+	 * platform's own work ({@link PlatformOperation}) and the rows name no user, as
+	 * the agent names no owner. Never throws: a read or a write that fails is
+	 * logged and boot goes on.
+	 *
+	 * @param agentId the platform agent id
+	 */
+	public static void recordDependencies(String agentId) {
+		if (!SystemEngineRegistry.isModelInferenceLogsDbLoaded()) {
+			return;
+		}
+		try (PlatformOperation operation = PlatformOperation.begin(DEPENDENCY_OPERATION)) {
+			SecurityCatalogDependencyUtils.recordAfterSave(agentId,
+					() -> CatalogDependencySync.syncWorkspace(null, agentId));
 		}
 	}
 

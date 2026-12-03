@@ -43,13 +43,16 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 
 /**
- * A person's persona (BRAIN_PERSONA, one row per owner): how they sound, how they decide and what is left to them, in
- * eight short sections of plain text. Every Digital Twin the person created to share is given it as a section of its
- * prompt, ahead of the twin's rules, unless they switched it off for that twin. Their own Digital Twin, the
- * Collaboration Agent in their chat (WorkMainTwin), is given the sections it thinks with in its prompt, and any
- * agent that writes for them in Collaboration is given the sections a draft reads (GetWritingStyle), unless they
- * switched that off: one switch for both. Only its owner reads or changes it here; the people a twin is shared
- * with never get it from a reactor.
+ * A person's persona (BRAIN_PERSONA, one row per owner): how they sound, how
+ * they decide and what is left to them, in eight short sections of plain text.
+ * Every Digital Twin the person created to share is given it as a section of
+ * its prompt, ahead of the twin's rules, unless they switched it off for that
+ * twin. Their own Digital Twin, the Collaboration Agent in their chat
+ * (WorkMainTwin), is given the sections it thinks with in its prompt, and any
+ * agent that writes for them in Collaboration is given the sections a draft
+ * reads (GetWritingStyle), unless they switched that off: one switch for both.
+ * Only its owner reads or changes it here; the people a twin is shared with
+ * never get it from a reactor.
  */
 public final class WorkTwinPersona {
 
@@ -58,8 +61,9 @@ public final class WorkTwinPersona {
 	static final String LOCK = "persona";
 
 	/**
-	 * The sections and the most characters each may hold. The order is which to keep when a prompt has no room for all
-	 * of them: what the twin must leave alone first, examples last.
+	 * The sections and the most characters each may hold. The order is which to
+	 * keep when a prompt has no room for all of them: what the twin must leave
+	 * alone first, examples last.
 	 */
 	static final Map<String, Integer> SECTIONS = sections();
 
@@ -67,14 +71,15 @@ public final class WorkTwinPersona {
 	static final int MAX_PROMPT = 6000;
 
 	/**
-	 * The sections the owner's own Digital Twin writes for them with: how they sound, their standing answers and
-	 * what is left to them.
+	 * The sections the owner's own Digital Twin writes for them with: how they
+	 * sound, their standing answers and what is left to them.
 	 */
 	static final List<String> ASSISTANT_SECTIONS = List.of("short", "voice", "stands", "people", "limits", "examples");
 
 	/**
-	 * The sections the owner's own Digital Twin thinks with in their chat: who they are, how they decide, what they
-	 * check, their standing answers and what is left to them. How they sound stays with ASSISTANT_SECTIONS.
+	 * The sections the owner's own Digital Twin thinks with in their chat: who they
+	 * are, how they decide, what they check, their standing answers and what is
+	 * left to them. How they sound stays with ASSISTANT_SECTIONS.
 	 */
 	static final List<String> MAIN_TWIN_SECTIONS = List.of("short", "decide", "review", "stands", "limits");
 
@@ -87,10 +92,12 @@ public final class WorkTwinPersona {
 	/**
 	 * The signed-in person's persona.
 	 *
-	 * @return {@code exists}, whether any section holds text; {@code sections}, the text of every section by its key,
-	 *         empty where nothing is written; {@code offTwins}, the ids of the twins they switched it off for;
-	 *         {@code assistant}, whether their own Digital Twin thinks and writes with it; {@code interview}, where the
-	 *         interview that writes it is, or null when there is none; and {@code updatedAt}
+	 * @return {@code exists}, whether any section holds text; {@code sections}, the
+	 *         text of every section by its key, empty where nothing is written;
+	 *         {@code offTwins}, the ids of the twins they switched it off for;
+	 *         {@code assistant}, whether their own Digital Twin thinks and writes
+	 *         with it; {@code interview}, where the interview that writes it is, or
+	 *         null when there is none; and {@code updatedAt}
 	 */
 	public static Map<String, Object> get(User user) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -110,11 +117,13 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * Writes sections of the signed-in person's persona. A section that is passed replaces what was there, and one
-	 * left out stays as it is. Their twins use the result from their next chat.
+	 * Writes sections of the signed-in person's persona. A section that is passed
+	 * replaces what was there, and one left out stays as it is. Their twins use the
+	 * result from their next chat.
 	 *
 	 * @param changes the new text by section key; blank text empties a section
-	 * @throws IllegalArgumentException for a key that is not a section, and when no section would hold text
+	 * @throws IllegalArgumentException for a key that is not a section, and when no
+	 *                                  section would hold text
 	 */
 	public static Map<String, Object> save(User user, Map<String, Object> changes) {
 		if (changes == null || changes.isEmpty() || !SECTIONS.keySet().containsAll(changes.keySet())) {
@@ -143,8 +152,9 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * Removes the signed-in person's persona and any interview in progress. The twins it was switched off for stay
-	 * on record, so a persona written later does not come back on for them.
+	 * Removes the signed-in person's persona and any interview in progress. The
+	 * twins it was switched off for stay on record, so a persona written later does
+	 * not come back on for them.
 	 */
 	public static Map<String, Object> delete(User user) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -158,8 +168,9 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * Switches the signed-in person's persona on or off for one of their twins. A twin uses it until it is switched
-	 * off. The caller checks that the twin is theirs.
+	 * Switches the signed-in person's persona on or off for one of their twins. A
+	 * twin uses it until it is switched off. The caller checks that the twin is
+	 * theirs.
 	 */
 	public static Map<String, Object> setTwin(User user, String projectId, boolean enabled) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -180,8 +191,9 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * Switches the signed-in person's persona on or off for their own Digital Twin, which thinks with it in their
-	 * chat and writes for them with it until it is switched off.
+	 * Switches the signed-in person's persona on or off for their own Digital Twin,
+	 * which thinks with it in their chat and writes for them with it until it is
+	 * switched off.
 	 */
 	public static Map<String, Object> setAssistant(User user, boolean enabled) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
@@ -200,11 +212,13 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * The persona the signed-in person's own assistant writes for them with, as text for a tool's result: the
-	 * sections a draft reads. Never fails a draft.
+	 * The persona the signed-in person's own assistant writes for them with, as
+	 * text for a tool's result: the sections a draft reads. Never fails a draft.
 	 *
-	 * @return the text, or null when the assistant writes without one: Collaboration is off, they have no persona or
-	 *         switched it off for their assistant, none of those sections holds text, or it could not be read
+	 * @return the text, or null when the assistant writes without one:
+	 *         Collaboration is off, they have no persona or switched it off for
+	 *         their assistant, none of those sections holds text, or it could not
+	 *         be read
 	 */
 	public static String forAssistant(User user) {
 		try {
@@ -217,11 +231,13 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * The parts of the signed-in person's persona their own Digital Twin thinks with in their chat, as a section of
-	 * its prompt. The switch that {@link #forAssistant} follows covers it too. Never fails a run.
+	 * The parts of the signed-in person's persona their own Digital Twin thinks
+	 * with in their chat, as a section of its prompt. The switch that
+	 * {@link #forAssistant} follows covers it too. Never fails a run.
 	 *
-	 * @return the section, or null when the twin runs without one: Collaboration is off, they have no persona or
-	 *         switched it off for their own twin, none of those sections holds text, or it could not be read
+	 * @return the section, or null when the twin runs without one: Collaboration is
+	 *         off, they have no persona or switched it off for their own twin, none
+	 *         of those sections holds text, or it could not be read
 	 */
 	public static String forMainTwin(User user) {
 		try {
@@ -233,8 +249,9 @@ public final class WorkTwinPersona {
 		}
 	}
 
-	// the named sections of the signed-in person's persona, for their own Digital Twin; null when it uses none:
-	// no user, Collaboration is off, they have no persona or switched it off for it
+	// the named sections of the signed-in person's persona, for their own Digital
+	// Twin; null when it uses none: no user, Collaboration is off, they have no
+	// persona or switched it off for it
 	private static Map<String, String> own(User user, List<String> keys) {
 		if (user == null || !CollaborationDbUtils.isInitalized()) {
 			return null;
@@ -255,14 +272,17 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * The persona a Digital Twin's run is given, as a section of its prompt. It is the persona of the person who
-	 * created the twin, and it stays theirs: it stops going to a twin they can no longer change. Never fails a run.
+	 * The persona a Digital Twin's run is given, as a section of its prompt. It is
+	 * the persona of the person who created the twin, and it stays theirs: it stops
+	 * going to a twin they can no longer change. Never fails a run.
 	 *
 	 * @param projectId the twin
-	 * @param ownerName the display name of the person it answers about, as its rules name them
-	 * @return the section, or null when the twin runs without one: Collaboration is off, the twin's creator is not
-	 *         on record with their login type, they have no persona or switched it off for this twin, they can no
-	 *         longer change the twin, or it could not be read
+	 * @param ownerName the display name of the person it answers about, as its
+	 *                  rules name them
+	 * @return the section, or null when the twin runs without one: Collaboration is
+	 *         off, the twin's creator is not on record with their login type, they
+	 *         have no persona or switched it off for this twin, they can no longer
+	 *         change the twin, or it could not be read
 	 */
 	public static String promptBlock(String projectId, String ownerName) {
 		try {
@@ -274,8 +294,9 @@ public final class WorkTwinPersona {
 			if (creator == null || creator.getValue1() == null) {
 				return null;
 			}
-			Integer level = SecurityProjectUtils.getUserProjectPermission(creator.getValue0(), projectId);
-			if (level == null || level > AccessPermissionEnum.EDIT.getId()) {
+			AccessPermissionEnum level = SecurityProjectUtils.getCurrentProjectLevelOfPerson(creator.getValue0(),
+					creator.getValue1(), projectId);
+			if (level == null || !AccessPermissionEnum.isEditor(level.getId())) {
 				return null;
 			}
 			return block(creator.getValue0(), creator.getValue1(), projectId, ownerName);
@@ -285,7 +306,8 @@ public final class WorkTwinPersona {
 		}
 	}
 
-	// the section for one owner's twin; null when they have no persona or switched it off for this twin
+	// the section for one owner's twin; null when they have no persona or switched
+	// it off for this twin
 	static String block(String ownerId, String ownerType, String projectId, String ownerName) {
 		Row row = read(ownerId, ownerType);
 		if (row == null || row.offTwins().contains(projectId)) {
@@ -313,7 +335,8 @@ public final class WorkTwinPersona {
 	}
 
 	/**
-	 * Plain text of at most max characters, with no line that could pass for a heading of the prompt it goes into.
+	 * Plain text of at most max characters, with no line that could pass for a
+	 * heading of the prompt it goes into.
 	 */
 	static String clean(String text, int max) {
 		if (text == null) {
@@ -324,13 +347,14 @@ public final class WorkTwinPersona {
 		return plain.length() > max ? plain.substring(0, max).strip() : plain;
 	}
 
-	// One column of the owner's row, which is made the first time anything is written: JSON text, the switch for
-	// their own Digital Twin, or that twin's name or picture (WorkMainTwin). Callers hold the persona lock.
+	// One column of the owner's row, which is made the first time anything is
+	// written: JSON text, the switch for their own Digital Twin, or that twin's
+	// name or picture (WorkMainTwin). Callers hold the persona lock.
 	static void write(String ownerId, String ownerType, String column, Object value) {
 		Timestamp now = CollaborationDbUtils.now();
 		int updated = CollaborationDbUtils.update(
-				"UPDATE BRAIN_PERSONA SET " + column + " = ?, UPDATED_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ?", value,
-				now, ownerId, ownerType);
+				"UPDATE BRAIN_PERSONA SET " + column + " = ?, UPDATED_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
+				value, now, ownerId, ownerType);
 		if (updated == 0) {
 			CollaborationDbUtils.update("INSERT INTO BRAIN_PERSONA (OWNER_ID, OWNER_TYPE, " + column
 					+ ", CREATED_AT, UPDATED_AT) VALUES (?, ?, ?, ?, ?)", ownerId, ownerType, value, now, now);
@@ -350,8 +374,9 @@ public final class WorkTwinPersona {
 				ownerId, ownerType);
 	}
 
-	// The sections a row holds, cleaned again on the way out: what is stored is never trusted to be a prompt's text.
-	// A row that cannot be read holds none, so its owner can write the persona again.
+	// The sections a row holds, cleaned again on the way out: what is stored is
+	// never trusted to be a prompt's text. A row that cannot be read holds none, so
+	// its owner can write the persona again.
 	private static Map<String, String> stored(String json) {
 		Map<String, String> sections = new LinkedHashMap<>();
 		Map<String, Object> saved;
