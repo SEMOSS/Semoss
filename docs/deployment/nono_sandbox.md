@@ -161,7 +161,11 @@ Requirements and limits:
 ## Configuration
 
 Prerequisites: install `nono` (`>= 0.80.0`) on the server host/container (default binary `nono` on
-`PATH`, or set `NONO_CLI`).
+`PATH`, or set `NONO_CLI`). The SEMOSS container images (`docker/Dockerfile.*`) ship it at
+`/usr/local/bin/nono`: the latest release at build time, or the one named by the `NONO_VERSION` build arg
+(for example `--build-arg NONO_VERSION=v0.83.0`). On Linux the jail is Landlock, so the kernel (5.13 or
+newer) and the container's seccomp profile must allow the `landlock_*` system calls. It is not available on
+GKE Autopilot.
 
 Example `RDF_Map.prop`:
 
