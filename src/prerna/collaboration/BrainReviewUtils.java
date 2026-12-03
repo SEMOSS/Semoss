@@ -168,11 +168,37 @@ public final class BrainReviewUtils {
 					ownerType, reviewId);
 			resolved = findReview(ownerId, ownerType, reviewId);
 		}
-		// a new topic found in incoming mail: the answer keeps the topic with its conversations, or removes it
+		// a new topic found in incoming mail: the answer keeps the topic with its
+		// conversations, or removes it
 		if (NEW_TOPIC.equals(resolved.get("kind")) && resolved.get("data") instanceof Map<?, ?> data
 				&& data.get("threadIds") instanceof List<?> threads && data.get("candidate") != null) {
 			BrainTopicSuggest.settle(ownerId, ownerType, String.valueOf(data.get("candidate")),
 					threads.stream().map(String::valueOf).toList(), ACCEPTED.equals(status));
+		}
+		if (TOPIC_CHOICE.equals(resolved.get("kind"))) {
+			String refId = (String) resolved.get("refId"); // threadId
+			Map<?, ?> data = (Map<?, ?>) resolved.get("data");
+			List<String> candidates = data.get("candidates") instanceof List<?> list
+					? list.stream().map(String::valueOf).collect(java.util.stream.Collectors.toList())
+					: java.util.Collections.emptyList();
+
+			if (DISMISSED.equals(status)) {
+				// User rejected: ignore all candidate topics
+				BrainThreadTopicDecisions.ignoreThreadForTopics(ownerId, ownerType, refId, candidates);
+			} else if (ACCEPTED.equals(status)) {
+				// User accepted: file thread to selected topic(s)
+				Map<String, Object> resolvedResolution = (Map<String, Object>) resolved.get("resolution");
+				String actionStr = (String) resolvedResolution.get("action");
+
+				if ("Confirm".equals(actionStr) && !candidates.isEmpty()) {
+					// File to all candidate topics
+					BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, refId, candidates);
+				} else if (candidates.contains(actionStr)) {
+					// File to single selected topic
+					BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, refId,
+							java.util.Collections.singletonList(actionStr));
+				}
+			}
 		}
 		return resolved;
 	}
@@ -296,7 +322,7 @@ public final class BrainReviewUtils {
 		switch (kind) {
 		case NEW_TOPIC -> actions.add("Accept");
 		case TOPIC_CHOICE -> {
-			actions.add("Both");
+			actions.add("Confirm");
 			if (data.get("candidates") instanceof List<?> candidates) {
 				for (Object candidate : candidates) {
 					actions.add(topicName(ownerId, ownerType, candidate));
