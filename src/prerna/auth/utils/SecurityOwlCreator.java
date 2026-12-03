@@ -272,7 +272,7 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// per item. DESCRIPTION says what the link is for. Passing a person's project access on to the
 		// dependencies gives them the level on each, or files an access request for its owners where
 		// the person giving access is Read-Only or has no access there
-		addTable("CATALOGDEPENDENCIES", Arrays.asList(
+		addTable(SecurityCatalogDependencyUtils.TABLE, Arrays.asList(
 				Pair.with("CATALOGID", VARCHAR_255),
 				Pair.with("CATALOGTYPE", VARCHAR_255),
 				Pair.with("DEPENDENCYID", VARCHAR_255),

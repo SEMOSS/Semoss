@@ -83,7 +83,12 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityCatalogDependencyUtils.class);
 
-	private static final String TABLE = "CATALOGDEPENDENCIES";
+	/**
+	 * The table that keeps every dependency link. This class is the only one that
+	 * writes to it; the schema setup and the readers in this package read the name
+	 * from here.
+	 */
+	static final String TABLE = "CATALOGDEPENDENCIES";
 
 	/** The longest DESCRIPTION kept */
 	private static final int MAX_DESCRIPTION = 2000;
@@ -204,7 +209,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * and PROJECT columns of a dependency
 	 */
 	private static SimpleQueryFilter projectDependencyFilter() {
-		return SimpleQueryFilter.makeColToValFilter("CATALOGDEPENDENCIES__DEPENDENCYTYPE", "==",
+		return SimpleQueryFilter.makeColToValFilter(TABLE + "__DEPENDENCYTYPE", "==",
 				new ArrayList<>(CatalogTypes.projectTypes()));
 	}
 
@@ -499,6 +504,55 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		});
 	}
 
+	/**
+	 * Keeps a project's type current on every link it is part of: the links to what
+	 * it depends on, and the links of the items that depend on it. Runs on the
+	 * caller's connection, in the transaction that changes the project's type, so
+	 * the project and its links never disagree. A type that is not a project type
+	 * changes nothing.
+	 *
+	 * @param connection  the security database connection, in the caller's
+	 *                    transaction
+	 * @param projectId   the project id
+	 * @param projectType its new project type
+	 * @throws Exception when the links cannot be updated
+	 */
+	static void updateProjectType(Connection connection, String projectId, String projectType) throws Exception {
+		String catalogType = CatalogTypes.normalizeOrNull(projectType);
+		if (!CatalogTypes.isProjectType(catalogType)) {
+			return;
+		}
+		QueryExecutionUtility.executeUpdate(connection, "UPDATE " + TABLE + " SET CATALOGTYPE=? WHERE CATALOGID=?",
+				ps -> {
+					ps.setString(1, catalogType);
+					ps.setString(2, projectId);
+				});
+		QueryExecutionUtility.executeUpdate(connection,
+				"UPDATE " + TABLE + " SET DEPENDENCYTYPE=? WHERE DEPENDENCYID=?", ps -> {
+					ps.setString(1, catalogType);
+					ps.setString(2, projectId);
+				});
+	}
+
+	/**
+	 * Deletes every dependency of an engine or project that is being deleted,
+	 * manual and automatic. The items that depend on it keep their links to it, so
+	 * their owners still see what they lost. A failure is logged and not thrown, so
+	 * the rest of the item's rows are still deleted.
+	 *
+	 * @param catalogId the engine id or project id
+	 */
+	static void deleteAllDependencies(String catalogId) {
+		try {
+			QueryExecutionUtility.executeUpdate(SystemEngineRegistry.getSecurityDb(),
+					"DELETE FROM " + TABLE + " WHERE CATALOGID=?", ps -> ps.setString(1, catalogId));
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to delete the dependencies of {}", Utility.cleanLogString(catalogId), e);
+		}
+	}
+
 	private static void inTransaction(String catalogId, String action, WriteWork work) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
@@ -791,10 +845,10 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	private static List<Map<String, Object>> getDirectDependencies(String catalogId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__CATALOGID", "parent_id"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYID", "catalog_id"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYTYPE", "catalog_type"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CATALOGDEPENDENCIES__CATALOGID", "==", catalogId));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__CATALOGID", "parent_id"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__DEPENDENCYID", "catalog_id"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__DEPENDENCYTYPE", "catalog_type"));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE + "__CATALOGID", "==", catalogId));
 		qs.setDistinct(true);
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
@@ -810,11 +864,11 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	public static Map<String, String> getNamedDependencies(String catalogId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__NAME", "dependency_name"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYID", "catalog_id"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CATALOGDEPENDENCIES__CATALOGID", "==", catalogId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CATALOGDEPENDENCIES__ROLE", "==",
-				CatalogDependencyRole.MANUAL.name()));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__NAME", "dependency_name"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__DEPENDENCYID", "catalog_id"));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE + "__CATALOGID", "==", catalogId));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(TABLE + "__ROLE", "==", CatalogDependencyRole.MANUAL.name()));
 		Map<String, String> named = new HashMap<>();
 		for (Map<String, Object> row : QueryExecutionUtility.flushRsToMap(securityDb, qs)) {
 			String name = ValueUtils.trimToNull(row.get("dependency_name"));
@@ -964,13 +1018,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * subtype, date created, discoverable and global from ENGINE or PROJECT
 	 */
 	private static void addDetailSelectors(SelectQueryStruct qs, String catalogId) {
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__CATALOGID", "parent_id"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYID", "catalog_id"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DEPENDENCYTYPE", "catalog_type"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__IS_AUTOMATIC", "is_automatic"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__ROLE", "role"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__NAME", "dependency_name"));
-		qs.addSelector(new QueryColumnSelector("CATALOGDEPENDENCIES__DESCRIPTION", "dependency_description"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__CATALOGID", "parent_id"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__DEPENDENCYID", "catalog_id"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__DEPENDENCYTYPE", "catalog_type"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__IS_AUTOMATIC", "is_automatic"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__ROLE", "role"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__NAME", "dependency_name"));
+		qs.addSelector(new QueryColumnSelector(TABLE + "__DESCRIPTION", "dependency_description"));
 		qs.addSelector(QueryIfSelector.makeQueryIfSelector(projectDependencyFilter(),
 				new QueryColumnSelector("PROJECT__PROJECTNAME"), new QueryColumnSelector("ENGINE__ENGINENAME"),
 				"catalog_name"));
@@ -986,9 +1040,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		qs.addSelector(QueryIfSelector.makeQueryIfSelector(projectDependencyFilter(),
 				new QueryColumnSelector("PROJECT__GLOBAL"), new QueryColumnSelector("ENGINE__GLOBAL"),
 				"catalog_global"));
-		qs.addRelation("CATALOGDEPENDENCIES__DEPENDENCYID", "ENGINE__ENGINEID", "left.outer.join");
-		qs.addRelation("CATALOGDEPENDENCIES__DEPENDENCYID", "PROJECT__PROJECTID", "left.outer.join");
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CATALOGDEPENDENCIES__CATALOGID", "==", catalogId));
+		qs.addRelation(TABLE + "__DEPENDENCYID", "ENGINE__ENGINEID", "left.outer.join");
+		qs.addRelation(TABLE + "__DEPENDENCYID", "PROJECT__PROJECTID", "left.outer.join");
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE + "__CATALOGID", "==", catalogId));
 	}
 
 	/**

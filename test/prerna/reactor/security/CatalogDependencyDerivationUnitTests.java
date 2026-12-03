@@ -293,7 +293,7 @@ public class CatalogDependencyDerivationUnitTests {
 		assertEquals(List.of("MODEL", "CODE"), dependencies.stream().map(Dependency::type).toList());
 		for (Dependency dependency : dependencies) {
 			assertEquals(CatalogDependencyRole.CODE_REFERENCE, dependency.role());
-			assertEquals("Engine referenced in this app's files", dependency.description());
+			assertEquals("Engine or project referenced in this app's files", dependency.description());
 			assertTrue(dependency.isAutomatic());
 		}
 		assertTrue(CatalogDependencyDerivation.fromProjectFiles(null).isEmpty());

@@ -95,7 +95,7 @@ public enum CatalogDependencyRole {
 	/** An engine a block of a blocks app uses */
 	BLOCK_ENGINE("Engine a block of this app uses"),
 	/** An engine id or project id found in an app's files */
-	CODE_REFERENCE("Engine referenced in this app's files");
+	CODE_REFERENCE("Engine or project referenced in this app's files");
 
 	private final String fixedDescription;
 

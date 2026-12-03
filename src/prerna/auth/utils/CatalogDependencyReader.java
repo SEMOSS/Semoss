@@ -64,7 +64,6 @@ final class CatalogDependencyReader {
 
 	private static final Logger classLogger = LogManager.getLogger(CatalogDependencyReader.class);
 
-	private static final String TABLE = "CATALOGDEPENDENCIES";
 	private static final String[] LINK_COLUMNS = { "CATALOGID", "CATALOGTYPE", "DEPENDENCYID", "DEPENDENCYTYPE",
 			"IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION", "USERID", "TYPE", "DATEADDED" };
 	private static final List<String> ENGINE_COLUMNS = List.of("ENGINEID", "ENGINENAME", "ENGINEDISPLAYNAME",
@@ -229,8 +228,9 @@ final class CatalogDependencyReader {
 		List<String> ids = new ArrayList<>(catalogIds);
 		List<DependencyLink> links = new ArrayList<>();
 		for (int start = 0; start < ids.size(); start += MAX_IDS_PER_QUERY) {
-			links.addAll(queryLinks(SimpleQueryFilter.makeColToValFilter(TABLE + "__" + idColumn, "==",
-					ids.subList(start, Math.min(ids.size(), start + MAX_IDS_PER_QUERY)))));
+			links.addAll(queryLinks(
+					SimpleQueryFilter.makeColToValFilter(SecurityCatalogDependencyUtils.TABLE + "__" + idColumn, "==",
+							ids.subList(start, Math.min(ids.size(), start + MAX_IDS_PER_QUERY)))));
 		}
 		return links;
 	}
@@ -246,14 +246,14 @@ final class CatalogDependencyReader {
 	private static List<DependencyLink> queryLinks(IQueryFilter filter) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		for (String column : LINK_COLUMNS) {
-			qs.addSelector(new QueryColumnSelector(TABLE + "__" + column));
+			qs.addSelector(new QueryColumnSelector(SecurityCatalogDependencyUtils.TABLE + "__" + column));
 		}
 		if (filter != null) {
 			qs.addExplicitFilter(filter);
 		}
-		qs.addOrderBy(TABLE + "__CATALOGID");
-		qs.addOrderBy(TABLE + "__DEPENDENCYID");
-		qs.addOrderBy(TABLE + "__ROLE");
+		qs.addOrderBy(SecurityCatalogDependencyUtils.TABLE + "__CATALOGID");
+		qs.addOrderBy(SecurityCatalogDependencyUtils.TABLE + "__DEPENDENCYID");
+		qs.addOrderBy(SecurityCatalogDependencyUtils.TABLE + "__ROLE");
 		List<DependencyLink> links;
 		try {
 			links = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(), qs, rs -> {

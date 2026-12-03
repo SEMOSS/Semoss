@@ -1219,7 +1219,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		List<String> deletes = new ArrayList<>();
 		deletes.add("DELETE FROM ENGINE WHERE ENGINEID=?");
 		deletes.add("DELETE FROM ENGINEPERMISSION WHERE ENGINEID=?");
-		deletes.add("DELETE FROM CATALOGDEPENDENCIES WHERE CATALOGID=?");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND (ENGINETYPE IS NULL OR ENGINETYPE <> '"
 				+ PermissionSubject.PROJECT_TYPE + "')");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE <> '"
@@ -1238,6 +1237,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to delete engine", e);
 			}
 		}
+		SecurityCatalogDependencyUtils.deleteAllDependencies(engineId);
 		// every model usage limit on the engine: people's, teams', apps', engines',
 		// public use and its total, and the limits other models give the engine
 		try {

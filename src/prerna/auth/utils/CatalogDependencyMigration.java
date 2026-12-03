@@ -75,15 +75,12 @@ import prerna.util.sql.AbstractSqlQueryUtil;
  *             started on a release that moves it.
  */
 @Deprecated
-final class CatalogDependenciesMigration {
+final class CatalogDependencyMigration {
 
-	private static final Logger classLogger = LogManager.getLogger(CatalogDependenciesMigration.class);
+	private static final Logger classLogger = LogManager.getLogger(CatalogDependencyMigration.class);
 
-	/** The table the dependencies are kept in */
-	static final String NEW_TABLE = "CATALOGDEPENDENCIES";
 	/** The table from before an engine could have dependencies */
-	@Deprecated
-	static final String OLD_TABLE = "PROJECTDEPENDENCIES";
+	private static final String OLD_TABLE = "PROJECTDEPENDENCIES";
 
 	/**
 	 * Each old row with the types of its catalog item and its dependency: the
@@ -95,8 +92,9 @@ final class CatalogDependenciesMigration {
 			+ "FROM " + OLD_TABLE + " D " + "INNER JOIN PROJECT CATALOGITEM ON CATALOGITEM.PROJECTID = D.PROJECTID "
 			+ "LEFT OUTER JOIN ENGINE TARGETENGINE ON TARGETENGINE.ENGINEID = D.ENGINEID "
 			+ "LEFT OUTER JOIN PROJECT TARGETPROJECT ON TARGETPROJECT.PROJECTID = D.ENGINEID";
-	private static final String SELECT_NEW_KEYS = "SELECT CATALOGID, DEPENDENCYID FROM " + NEW_TABLE;
-	private static final String INSERT_NEW_ROW = "INSERT INTO " + NEW_TABLE
+	private static final String SELECT_NEW_KEYS = "SELECT CATALOGID, DEPENDENCYID FROM "
+			+ SecurityCatalogDependencyUtils.TABLE;
+	private static final String INSERT_NEW_ROW = "INSERT INTO " + SecurityCatalogDependencyUtils.TABLE
 			+ " (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE, USERID, TYPE, DATEADDED) "
 			+ "VALUES (?, ?, ?, ?, ?, ?, ?)";
 	/** How many times a move is tried */
@@ -104,7 +102,7 @@ final class CatalogDependenciesMigration {
 	/** How long to wait before trying a move again, in milliseconds */
 	private static final long RETRY_WAIT_MS = 2000;
 
-	private CatalogDependenciesMigration() {
+	private CatalogDependencyMigration() {
 
 	}
 
@@ -125,7 +123,7 @@ final class CatalogDependenciesMigration {
 				int[] counts = QueryExecutionUtility.write(securityDb,
 						connection -> move(connection, securityDb.getQueryUtil()));
 				classLogger.info("Moved {} dependencies from {} to {} and left out {} rows, then dropped {}", counts[0],
-						OLD_TABLE, NEW_TABLE, counts[1], OLD_TABLE);
+						OLD_TABLE, SecurityCatalogDependencyUtils.TABLE, counts[1], OLD_TABLE);
 				return;
 			} catch (Exception e) {
 				if (!oldTableExists(securityDb)) {
@@ -133,8 +131,8 @@ final class CatalogDependenciesMigration {
 					return;
 				}
 				if (attempt >= ATTEMPTS) {
-					classLogger.error("Unable to move " + OLD_TABLE + " to " + NEW_TABLE + ". " + OLD_TABLE
-							+ " is kept, and the move runs again on the next start.", e);
+					classLogger.error("Unable to move " + OLD_TABLE + " to " + SecurityCatalogDependencyUtils.TABLE
+							+ ". " + OLD_TABLE + " is kept, and the move runs again on the next start.", e);
 					return;
 				}
 				classLogger.warn("Unable to move {}, such as while another server starting at the same time "

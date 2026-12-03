@@ -43,8 +43,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
-import java.util.function.Supplier;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -1816,48 +1814,13 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Every engine a person can use now, with the access each gives them and where
-	 * it comes from, by the rules the platform's own access checks read
+	 * Every engine and then every project a person can use now, one row each, in
+	 * order of id, by the rules the platform's own access checks read
 	 * ({@link CurrentPermissionLevel}): their own grants in effect, the grants of
-	 * the custom teams they are in now, and the public engines. Login provider
-	 * groups are only known while the person is signed in, so they are not counted.
-	 *
-	 * @param userId   the person's login id
-	 * @param userType the login's type, such as {@code NATIVE}; null or blank
-	 *                 matches the id alone
-	 * @return each engine id, in order, with the person's access to it
-	 * @throws IllegalArgumentException when no id is given, or the rows cannot be
-	 *                                  read
-	 */
-	public static Map<String, UserAccess> getUserEngineAccess(String userId, String userType) {
-		return userAccess(PermissionTargetResource.TargetResourceType.ENGINE, userId, userType,
-				SecurityEngineUtils::getGlobalEngineIds);
-	}
-
-	/**
-	 * Every project a person can use now, with the access each gives them and where
-	 * it comes from, by the rules the platform's own access checks read
-	 * ({@link CurrentPermissionLevel}): their own grants in effect, the grants of
-	 * the custom teams they are in now, and the public projects. Login provider
-	 * groups are only known while the person is signed in, so they are not counted.
-	 *
-	 * @param userId   the person's login id
-	 * @param userType the login's type, such as {@code NATIVE}; null or blank
-	 *                 matches the id alone
-	 * @return each project id, in order, with the person's access to it
-	 * @throws IllegalArgumentException when no id is given, or the rows cannot be
-	 *                                  read
-	 */
-	public static Map<String, UserAccess> getUserProjectAccess(String userId, String userType) {
-		return userAccess(PermissionTargetResource.TargetResourceType.PROJECT, userId, userType,
-				SecurityProjectUtils::getGlobalProjectIds);
-	}
-
-	/**
-	 * Every engine and then every project a person can use now, one row each, as
-	 * {@link #getUserEngineAccess} and {@link #getUserProjectAccess} read them. The
-	 * highest level wins; a tie goes to the person's own grant, then a team's, then
-	 * the item being public.
+	 * the custom teams they are in now, and the public engines and projects. Login
+	 * provider groups are only known while the person is signed in, so they are not
+	 * counted. The highest level wins; a tie goes to the person's own grant, then a
+	 * team's, then the item being public.
 	 *
 	 * @param userId   the person's login id
 	 * @param userType the login's type, such as {@code NATIVE}; null or blank
@@ -1872,34 +1835,11 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 *                                  read
 	 */
 	public static List<Map<String, Object>> getUserCatalogAccess(String userId, String userType) {
+		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor(userId, userType);
 		List<Map<String, Object>> rows = new ArrayList<>();
-		addAccessRows(rows, CatalogTypes.Kind.ENGINE, getUserEngineAccess(userId, userType));
-		addAccessRows(rows, CatalogTypes.Kind.PROJECT, getUserProjectAccess(userId, userType));
+		addAccessRows(rows, CatalogTypes.Kind.ENGINE, permissions.accessByEngineId());
+		addAccessRows(rows, CatalogTypes.Kind.PROJECT, permissions.accessByProjectId());
 		return rows;
-	}
-
-	/**
-	 * Reads a person's access to every project or every engine, for
-	 * {@link #getUserEngineAccess} and {@link #getUserProjectAccess}.
-	 *
-	 * @param type      {@code PROJECT} or {@code ENGINE}
-	 * @param userId    the person's login id
-	 * @param userType  the login's type; null or blank matches the id alone
-	 * @param publicIds reads the ids of the public projects or engines
-	 * @return each id, in order, with the person's access to it
-	 */
-	private static Map<String, UserAccess> userAccess(PermissionTargetResource.TargetResourceType type, String userId,
-			String userType, Supplier<Set<String>> publicIds) {
-		Map<String, CurrentPermissionLevel.LevelAndTeam> levels = CurrentPermissionLevel.currentLevelByResourceId(type,
-				ValueUtils.requireNonBlank(userId, "A user id is required"), ValueUtils.trimToNull(userType));
-		Set<String> publicResources = publicIds.get();
-		Set<String> ids = new TreeSet<>(levels.keySet());
-		ids.addAll(publicResources);
-		Map<String, UserAccess> access = new LinkedHashMap<>();
-		for (String id : ids) {
-			access.put(id, CurrentPermissionLevel.toUserAccess(levels.get(id), () -> publicResources.contains(id)));
-		}
-		return access;
 	}
 
 	/**

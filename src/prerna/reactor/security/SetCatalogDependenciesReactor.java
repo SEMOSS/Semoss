@@ -137,10 +137,12 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 				.description("Set the manual dependencies of an engine or project, the engines and projects a user "
 						+ "sets for it to depend on; the automatic dependencies derived from its configuration are "
 						+ "kept")
-				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id").key(DEPENDENCIES,
+				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
+				.key(DEPENDENCIES,
 						"The engines and projects it depends on, each as {id, type, name?, description?} with its "
 								+ "own engine type or project type. A name is a key unique for the item. An empty list "
-								+ "removes every manual dependency.");
+								+ "removes every manual dependency.")
+				.output(Boolean.class, "True once the manual dependencies are saved");
 	}
 
 }

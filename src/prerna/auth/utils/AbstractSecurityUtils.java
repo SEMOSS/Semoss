@@ -1608,28 +1608,28 @@ public abstract class AbstractSecurityUtils {
 					TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_2000 };
 			defaultValues = null;
 			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists(CatalogDependenciesMigration.NEW_TABLE, colNames, types);
+				String sql = queryUtil.createTableIfNotExists(SecurityCatalogDependencyUtils.TABLE, colNames, types);
 				classLogger.info("Running sql {}", sql);
 				securityDb.insertData(sql);
 			} else {
 				// see if table exists
-				if (!queryUtil.tableExists(conn, CatalogDependenciesMigration.NEW_TABLE, database, schema)) {
+				if (!queryUtil.tableExists(conn, SecurityCatalogDependencyUtils.TABLE, database, schema)) {
 					// make the table
-					String sql = queryUtil.createTable(CatalogDependenciesMigration.NEW_TABLE, colNames, types);
+					String sql = queryUtil.createTable(SecurityCatalogDependencyUtils.TABLE, colNames, types);
 					classLogger.info("Running sql {}", sql);
 					securityDb.insertData(sql);
 				}
 			}
 			// handle column changes
 			{
-				List<String> dependencyCols = queryUtil.getTableColumns(conn, CatalogDependenciesMigration.NEW_TABLE,
+				List<String> dependencyCols = queryUtil.getTableColumns(conn, SecurityCatalogDependencyUtils.TABLE,
 						database, schema);
 				for (int i = 0; i < colNames.length; i++) {
 					String col = colNames[i];
 					if (!dependencyCols.contains(col) && !dependencyCols.contains(col.toLowerCase())) {
 						classLogger.info("Column '{}' is not present in current list of columns: {}", col,
 								dependencyCols);
-						String addColumnSql = queryUtil.alterTableAddColumn(CatalogDependenciesMigration.NEW_TABLE, col,
+						String addColumnSql = queryUtil.alterTableAddColumn(SecurityCatalogDependencyUtils.TABLE, col,
 								types[i]);
 						classLogger.info("Running sql {}", addColumnSql);
 						securityDb.insertData(addColumnSql);
@@ -1637,20 +1637,20 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 			for (String indexColumn : new String[] { "CATALOGID", "DEPENDENCYID" }) {
-				String indexName = CatalogDependenciesMigration.NEW_TABLE + "_" + indexColumn + "_INDEX";
+				String indexName = SecurityCatalogDependencyUtils.TABLE + "_" + indexColumn + "_INDEX";
 				if (allowIfExistsIndexs) {
-					String sql = queryUtil.createIndexIfNotExists(indexName, CatalogDependenciesMigration.NEW_TABLE,
+					String sql = queryUtil.createIndexIfNotExists(indexName, SecurityCatalogDependencyUtils.TABLE,
 							indexColumn);
 					classLogger.info("Running sql {}", sql);
 					securityDb.insertData(sql);
-				} else if (!queryUtil.indexExists(securityDb, indexName, CatalogDependenciesMigration.NEW_TABLE,
-						database, schema)) {
-					String sql = queryUtil.createIndex(indexName, CatalogDependenciesMigration.NEW_TABLE, indexColumn);
+				} else if (!queryUtil.indexExists(securityDb, indexName, SecurityCatalogDependencyUtils.TABLE, database,
+						schema)) {
+					String sql = queryUtil.createIndex(indexName, SecurityCatalogDependencyUtils.TABLE, indexColumn);
 					classLogger.info("Running sql {}", sql);
 					securityDb.insertData(sql);
 				}
 			}
-			CatalogDependenciesMigration.migrate(securityDb);
+			CatalogDependencyMigration.migrate(securityDb);
 
 			/**
 			 * 
@@ -3235,7 +3235,7 @@ public abstract class AbstractSecurityUtils {
 		allValues.put("PASSWORD_RESET", new String[] { "TYPE" });
 		allValues.put("PROJECT", new String[] { "CREATEDBYTYPE", "PORTALPUBLISHEDTYPE", "REACTORSCOMPILEDTYPE" });
 		allValues.put("PROJECTACCESSREQUEST", new String[] { "REQUEST_TYPE", "APPROVER_TYPE", "SUBMITTED_BY_TYPE" });
-		allValues.put("CATALOGDEPENDENCIES", new String[] { "TYPE" });
+		allValues.put(SecurityCatalogDependencyUtils.TABLE, new String[] { "TYPE" });
 		allValues.put("SESSION_SHARE", new String[] { "TYPE" });
 		allValues.put("SMSS_GROUP", new String[] { "TYPE", "USERIDTYPE" });
 		allValues.put("SMSS_USER", new String[] { "TYPE" });

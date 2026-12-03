@@ -667,8 +667,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Updates a project's name, type, cost and global flag on the caller's
-	 * connection, in its transaction. A project type is kept current in
-	 * CATALOGDEPENDENCIES too, on the links the project has and the links to it.
+	 * connection, in its transaction. A project type is kept current on the
+	 * project's dependency links too, the links it has and the links to it
+	 * ({@link SecurityCatalogDependencyUtils#updateProjectType}).
 	 *
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction
@@ -684,19 +685,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			ps.setBoolean(parameterIndex++, global);
 			ps.setString(parameterIndex++, projectId);
 		});
-		String catalogType = CatalogTypes.normalizeOrNull(projectType);
-		if (CatalogTypes.isProjectType(catalogType)) {
-			QueryExecutionUtility.executeUpdate(connection,
-					"UPDATE CATALOGDEPENDENCIES SET CATALOGTYPE=? WHERE CATALOGID=?", ps -> {
-						ps.setString(1, catalogType);
-						ps.setString(2, projectId);
-					});
-			QueryExecutionUtility.executeUpdate(connection,
-					"UPDATE CATALOGDEPENDENCIES SET DEPENDENCYTYPE=? WHERE DEPENDENCYID=?", ps -> {
-						ps.setString(1, catalogType);
-						ps.setString(2, projectId);
-					});
-		}
+		SecurityCatalogDependencyUtils.updateProjectType(connection, projectId, projectType);
 	}
 
 	/**
@@ -1764,7 +1753,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		deletes.add("DELETE FROM PROJECTMETA WHERE PROJECTID=?");
 		deletes.add("DELETE FROM ASSETENGINE WHERE PROJECTID=?");
 		deletes.add("DELETE FROM PROJECTACCESSREQUEST WHERE PROJECTID=?");
-		deletes.add("DELETE FROM CATALOGDEPENDENCIES WHERE CATALOGID=?");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE='"
 				+ PermissionSubject.PROJECT_TYPE + "'");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND ENGINETYPE='"
@@ -1778,6 +1766,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to delete project", e);
 			}
 		}
+		SecurityCatalogDependencyUtils.deleteAllDependencies(projectId);
 		try {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				SecurityModelUsageLimitUtils.deleteGranteeLimits(connection, projectId, PermissionSubject.PROJECT_TYPE);

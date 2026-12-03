@@ -454,13 +454,68 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
-	void changingAProjectsTypeUpdatesItsDependencyRows() {
+	void changingAProjectsTypeUpdatesTheLinksItHasAndTheLinksToIt() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
 				List.of(new Dependency("notebook1", "NOTEBOOK")));
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "notebook1", "NOTEBOOK",
+				List.of(new Dependency("model1", "MODEL")));
 
 		SecurityProjectUtils.updateProject("notebook1", "Notebook", "CODE", null, false);
 
 		assertEquals("CODE", SecurityCatalogDependencyUtils.getDependencies("function1").get(0).get("catalog_type"));
+		assertEquals("CODE", queryString("SELECT CATALOGTYPE FROM CATALOGDEPENDENCIES WHERE CATALOGID='notebook1'"));
+	}
+
+	@Test
+	void updateProjectType_leavesTheLinksForATypeThatIsNotAProjectType() throws Exception {
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
+				List.of(new Dependency("notebook1", "NOTEBOOK")));
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "notebook1", "NOTEBOOK",
+				List.of(new Dependency("model1", "MODEL")));
+
+		QueryExecutionUtility.write(securityDb, connection -> {
+			SecurityCatalogDependencyUtils.updateProjectType(connection, "notebook1", "MODEL");
+			SecurityCatalogDependencyUtils.updateProjectType(connection, "notebook1", "NOT_A_TYPE");
+			SecurityCatalogDependencyUtils.updateProjectType(connection, "notebook1", null);
+			return null;
+		});
+
+		assertEquals("NOTEBOOK",
+				SecurityCatalogDependencyUtils.getDependencies("function1").get(0).get("catalog_type"));
+		assertEquals("NOTEBOOK",
+				queryString("SELECT CATALOGTYPE FROM CATALOGDEPENDENCIES WHERE CATALOGID='notebook1'"));
+	}
+
+	/**
+	 * The function that depends on the deleted project still lists it, so its owner
+	 * sees the project is gone.
+	 */
+	@Test
+	void deletingAProjectRemovesTheDependenciesItOwned() {
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "notebook1", "NOTEBOOK",
+				List.of(new Dependency("model1", "MODEL"), new Dependency("skill1", "SKILL")));
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
+				List.of(new Dependency("notebook1", "NOTEBOOK")));
+
+		SecurityProjectUtils.deleteProject(owner, "notebook1");
+
+		assertTrue(SecurityCatalogDependencyUtils.getDependencies("notebook1").isEmpty());
+		assertEquals(List.of("notebook1"), ids(SecurityCatalogDependencyUtils.getDependencies("function1")));
+	}
+
+	@Test
+	void deleteAllDependencies_removesManualAndAutomaticAndKeepsTheLinksToTheItem() {
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
+				List.of(new Dependency("database1", "DATABASE")));
+		SecurityCatalogDependencyUtils.addAutomaticDependencies(owner, "function1", "FUNCTION",
+				List.of(automatic("model1", "MODEL", CatalogDependencyRole.IMAGE_MODEL)));
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "skill1", "SKILL",
+				List.of(new Dependency("function1", "FUNCTION")));
+
+		SecurityCatalogDependencyUtils.deleteAllDependencies("function1");
+
+		assertTrue(SecurityCatalogDependencyUtils.getDependencies("function1").isEmpty());
+		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencies("skill1")));
 	}
 
 	private static Dependency automatic(String id, String type, CatalogDependencyRole role) {
@@ -605,12 +660,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
 	}
 
-	/**
-	 * Gives an app a read only delegated permission on an engine.
-	 *
-	 * @param engineId the engine that gives it
-	 * @param appId    the app that gets it
-	 */
 	@Test
 	void givingAccess_readsAStoredTypeThatIsNoLongerACatalogTypeAsAnEngines() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("reader", false);
@@ -628,6 +677,12 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
 	}
 
+	/**
+	 * Gives an app a read only delegated permission on an engine.
+	 *
+	 * @param engineId the engine that gives it
+	 * @param appId    the app that gets it
+	 */
 	private void givesReadOnly(String engineId, String appId) throws Exception {
 		try (MockedStatic<ModelUsageCost> prices = Mockito.mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);

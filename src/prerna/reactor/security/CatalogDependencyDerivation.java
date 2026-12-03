@@ -48,6 +48,10 @@ import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IGuardrailReactorFunctionEngine;
+import prerna.engine.impl.function.AWSTextractFunctionEngine;
+import prerna.engine.impl.function.GoogleOCRFunctionEngine;
+import prerna.engine.impl.guardrail.OnTopicGuardrailEngine;
 import prerna.engine.impl.vector.ProxyVectorDatabaseEngine;
 import prerna.project.api.IProject;
 import prerna.project.impl.notebook.INotebookHelper;
@@ -98,9 +102,9 @@ public final class CatalogDependencyDerivation {
 			CatalogDependencyRole.SUBAGENT);
 
 	/** The smss key of the model a guardrail asks to evaluate the text */
-	static final String MODEL_ENGINE_ID = "MODEL_ENGINE_ID";
+	static final String MODEL_ENGINE_ID = IGuardrailReactorFunctionEngine.MODEL_ENGINE_ID_KEY;
 	/** The smss key of the vector database an On Topic guardrail compares with */
-	static final String VECTOR_ENGINE_ID = "VECTOR_ENGINE_ID";
+	static final String VECTOR_ENGINE_ID = OnTopicGuardrailEngine.VECTOR_ENGINE_ID_KEY;
 	/** The smss key of the model a vector database embeds with */
 	static final String EMBEDDER_ENGINE_ID = Constants.EMBEDDER_ENGINE_ID;
 	/**
@@ -119,12 +123,12 @@ public final class CatalogDependencyDerivation {
 	/** The smss key of the vector database a proxy vector database calls */
 	static final String TARGET_ENGINE_ID = ProxyVectorDatabaseEngine.TARGET_ENGINE_ID;
 	/** The smss key of the storage engine a Google bucket function reads */
-	static final String GOOGLE_BUCKET_ENGINEID = "GOOGLE_BUCKET_ENGINEID";
+	static final String GOOGLE_BUCKET_ENGINEID = GoogleOCRFunctionEngine.BUCKETENGINEID;
 	/**
 	 * The smss key of the storage engine an AWS Textract or Transcribe function
 	 * reads
 	 */
-	static final String S3BUCKETENGINEID = "S3BUCKETENGINEID";
+	static final String S3BUCKETENGINEID = AWSTextractFunctionEngine.BUCKETENGINEID;
 	/**
 	 * The smss key of the model an image description function describes images with
 	 */

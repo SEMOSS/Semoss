@@ -105,7 +105,7 @@ class ExtractAndSetDependenciesReactorUnitTests {
 				.map(dependency -> dependency.id() + " " + dependency.type()).collect(Collectors.toSet()));
 		assertTrue(written.getValue().stream()
 				.allMatch(dependency -> dependency.role() == CatalogDependencyRole.CODE_REFERENCE
-						&& "Engine referenced in this app's files".equals(dependency.description())));
+						&& "Engine or project referenced in this app's files".equals(dependency.description())));
 		assertEquals(found, ValueUtils.toStringKeyMap(answer.getValue()).get("engineIds"));
 	}
 

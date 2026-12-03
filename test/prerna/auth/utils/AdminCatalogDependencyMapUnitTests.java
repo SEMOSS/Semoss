@@ -341,7 +341,8 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", admin);
 		groups.addGroupProjectPermission(admin, "team", "CUSTOM", "teamproject", 3, null);
 
-		Map<String, UserAccess> engines = SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE);
+		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor("memberid", NATIVE);
+		Map<String, UserAccess> engines = permissions.accessByEngineId();
 		assertEquals(List.of("direct", "public", "publicdirect", "team", "tie"), new ArrayList<>(engines.keySet()));
 		assertEquals(UserAccess.direct(AccessPermissionEnum.EDIT), engines.get("direct"));
 		assertEquals(UserAccess.team(AccessPermissionEnum.OWNER, "team", "CUSTOM"), engines.get("team"));
@@ -353,14 +354,14 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 					engineId);
 		}
 
-		Map<String, UserAccess> projects = SecurityAdminUtils.getUserProjectAccess("memberid", NATIVE);
+		Map<String, UserAccess> projects = permissions.accessByProjectId();
 		assertEquals(Map.of("teamproject", UserAccess.team(AccessPermissionEnum.READ_ONLY, "team", "CUSTOM")),
 				projects);
 		assertEquals(SecurityProjectUtils.getCurrentUserProjectAccess(member, "teamproject"),
 				projects.get("teamproject"));
 
 		assertEquals(UserAccess.direct(AccessPermissionEnum.OWNER),
-				SecurityAdminUtils.getUserEngineAccess("adminid", NATIVE).get("hidden"));
+				UserCatalogPermissions.readAllFor("adminid", NATIVE).accessByEngineId().get("hidden"));
 	}
 
 	@Test
@@ -371,12 +372,13 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "memberid", "ended", "EDIT");
 		UnitTestSecurityAuthUtils.createEngine("teamonly", "Team Only", admin);
 		groups.addGroupEnginePermission(admin, "team", "CUSTOM", "teamonly", 2, null);
-		assertEquals(Set.of("ended", "teamonly"), SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE).keySet());
+		assertEquals(Set.of("ended", "teamonly"),
+				UserCatalogPermissions.readAllFor("memberid", NATIVE).accessByEngineId().keySet());
 
 		endYesterday("UPDATE ENGINEPERMISSION SET ENDDATE=? WHERE USERID=? AND ENGINEID=?", "memberid", "ended");
 		endYesterday("UPDATE CUSTOMGROUPASSIGNMENT SET ENDDATE=? WHERE USERID=? AND GROUPID=?", "memberid", "team");
 
-		assertTrue(SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE).isEmpty());
+		assertTrue(UserCatalogPermissions.readAllFor("memberid", NATIVE).accessByEngineId().isEmpty());
 		assertNull(SecurityEngineUtils.getCurrentUserEngineAccess(member, "ended"));
 		assertNull(SecurityEngineUtils.getCurrentUserEngineAccess(member, "teamonly"));
 	}
@@ -388,15 +390,19 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createEngine("teamonly", "Team Only", admin);
 		groups.addGroupEnginePermission(admin, "team", "CUSTOM", "teamonly", 2, null);
 
-		assertEquals(Set.of("teamonly"), SecurityAdminUtils.getUserEngineAccess("memberid", NATIVE).keySet());
-		assertEquals(Set.of("teamonly"), SecurityAdminUtils.getUserEngineAccess("memberid", " ").keySet());
-		assertTrue(SecurityAdminUtils.getUserEngineAccess("memberid", AuthProvider.MICROSOFT.getLabel()).isEmpty());
+		assertEquals(Set.of("teamonly"),
+				UserCatalogPermissions.readAllFor("memberid", NATIVE).accessByEngineId().keySet());
+		assertEquals(Set.of("teamonly"),
+				UserCatalogPermissions.readAllFor("memberid", " ").accessByEngineId().keySet());
+		assertTrue(UserCatalogPermissions.readAllFor("memberid", AuthProvider.MICROSOFT.getLabel()).accessByEngineId()
+				.isEmpty());
 	}
 
 	@Test
 	void aUserIdIsRequired() {
-		assertThrows(IllegalArgumentException.class, () -> SecurityAdminUtils.getUserEngineAccess(" ", NATIVE));
-		assertThrows(IllegalArgumentException.class, () -> SecurityAdminUtils.getUserProjectAccess(null, null));
+		assertThrows(IllegalArgumentException.class, () -> UserCatalogPermissions.readAllFor(" ", NATIVE));
+		assertThrows(IllegalArgumentException.class, () -> UserCatalogPermissions.readAllFor(null, null));
+		assertThrows(IllegalArgumentException.class, () -> SecurityAdminUtils.getUserCatalogAccess(" ", NATIVE));
 	}
 
 	@Test
