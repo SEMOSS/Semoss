@@ -34,6 +34,7 @@ import java.util.Map;
 
 import prerna.auth.User;
 import prerna.auth.access.UserAccess;
+import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -69,8 +70,8 @@ public class AdminGetUserCatalogAccessReactor extends AbstractReactor {
 		String userId = ValueUtils.requireNonBlank(this.keyValue.get(USER_ID), "Must provide the user id");
 		String userType = ValueUtils.trimToNull(this.keyValue.get(USER_TYPE));
 		List<Map<String, Object>> access = new ArrayList<>();
-		addAccessRows(access, "ENGINE", SecurityAdminUtils.getUserEngineAccess(userId, userType));
-		addAccessRows(access, "PROJECT", SecurityAdminUtils.getUserProjectAccess(userId, userType));
+		addAccessRows(access, CatalogTypes.Kind.ENGINE, SecurityAdminUtils.getUserEngineAccess(userId, userType));
+		addAccessRows(access, CatalogTypes.Kind.PROJECT, SecurityAdminUtils.getUserProjectAccess(userId, userType));
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("userId", userId);
 		result.put("userType", userType);
@@ -83,15 +84,16 @@ public class AdminGetUserCatalogAccessReactor extends AbstractReactor {
 	 * the level, where the level comes from, and the team that gives it.
 	 *
 	 * @param rows   the rows to add to
-	 * @param kind   {@code ENGINE} or {@code PROJECT}
+	 * @param kind   whether they are engines or projects
 	 * @param access the user's access by engine or project id
 	 */
-	private static void addAccessRows(List<Map<String, Object>> rows, String kind, Map<String, UserAccess> access) {
+	private static void addAccessRows(List<Map<String, Object>> rows, CatalogTypes.Kind kind,
+			Map<String, UserAccess> access) {
 		for (Map.Entry<String, UserAccess> entry : access.entrySet()) {
 			UserAccess userAccess = entry.getValue();
 			Map<String, Object> row = new LinkedHashMap<>();
 			row.put("id", entry.getKey());
-			row.put("kind", kind);
+			row.put("kind", kind.name());
 			row.put("permission", userAccess.level().getId());
 			row.put("source", userAccess.source().name());
 			row.put("teamId", userAccess.teamId());

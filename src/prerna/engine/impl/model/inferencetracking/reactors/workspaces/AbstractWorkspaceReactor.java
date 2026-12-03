@@ -626,7 +626,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 			if (modelProvided) {
 				roles.add(CatalogDependencyRole.AGENT_MODEL);
 				if (!ValueUtils.isBlank(modelId)) {
-					String modelType = CatalogTypes.typeOfId(modelId.trim());
+					String modelType = CatalogTypes.readTypeOf(modelId.trim());
 					if (modelType != null) {
 						dependencies.add(Dependency.automatic(modelId.trim(), modelType,
 								CatalogDependencyRole.AGENT_MODEL, "Model this agent runs on"));
@@ -671,6 +671,13 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 		boolean hasExistingDeps = existingDependencies != null;
 		boolean hasExistingSkills = existingSkills != null;
 		List<Map<String, Object>> mcpMapList = getMcpMapList();
+		List<String> toolIds = new ArrayList<>();
+		for (Map<String, Object> mcpMap : mcpMapList) {
+			if (mcpMap.get("id") instanceof String toolId) {
+				toolIds.add(toolId);
+			}
+		}
+		Map<String, String> storedTypeById = CatalogTypes.readTypesOf(toolIds);
 		for (Map<String, Object> mcpMap : mcpMapList) {
 			if (!mcpMap.containsKey("type") || !mcpMap.containsKey("id")) {
 				throw new IllegalArgumentException("Tool map must contain both type and id");
@@ -679,7 +686,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 			String id = (String) mcpMap.get("id");
 			// the tool is kept as a dependency with its own engine type or project type,
 			// read from the security database; the type given only says which it is
-			String storedType = CatalogTypes.typeOfId(id);
+			String storedType = storedTypeById.get(id);
 			if (storedType == null) {
 				throw new IllegalArgumentException("Tool not found: " + id);
 			}

@@ -39,8 +39,8 @@ class LoadAppReactorUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 	 */
 	@Test
 	void loadAppAnswersTheMessageAndTheNamedDependencies() {
-		SecurityCatalogDependencyUtils.setManualDependencies(this.owner, PROJECT, CatalogTypes.typeOfId(PROJECT),
-				List.of(Dependency.manual(ENGINE, CatalogTypes.typeOfId(ENGINE), "salesDb", "Sales numbers")));
+		SecurityCatalogDependencyUtils.setManualDependencies(this.owner, PROJECT, CatalogTypes.readTypeOf(PROJECT),
+				List.of(Dependency.manual(ENGINE, CatalogTypes.readTypeOf(ENGINE), "salesDb", "Sales numbers")));
 
 		NounMetadata result = load(new LoadAppReactor(), true);
 

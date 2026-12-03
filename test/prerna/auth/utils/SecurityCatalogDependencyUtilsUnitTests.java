@@ -53,7 +53,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.util.SystemEngineRegistry;
-import prerna.util.Utility;
 
 /**
  * Dependencies of engines and projects, each kept with its own engine type or
@@ -82,31 +81,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	void cleanup() throws SQLException {
 		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
-
-	@Test
-	void kindOf_tellsEngineTypesFromProjectTypes() {
-		for (String type : List.of("FUNCTION", "MODEL", "DATABASE", "VECTOR", "STORAGE", "GUARDRAIL")) {
-			assertEquals(CatalogTypes.Kind.ENGINE, CatalogTypes.kindOf(type), type);
-		}
-		for (String type : List.of("CODE", "BLOCKS", "INSIGHTS", "SKILL", "NOTEBOOK", "AUTOMATION", "WORKSPACE")) {
-			assertEquals(CatalogTypes.Kind.PROJECT, CatalogTypes.kindOf(type), type);
-		}
-		assertEquals("INSIGHTS", CatalogTypes.normalize("insight"));
-		assertThrows(IllegalArgumentException.class, () -> CatalogTypes.kindOf("PROJECT"));
-		assertThrows(IllegalArgumentException.class, () -> CatalogTypes.kindOf("VENV"));
-	}
-
-	@Test
-	void resolve_readsTheSpecificTypeWithoutLoadingAnything() {
-		try (MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS)) {
-			assertEquals("FUNCTION", CatalogTypes.typeOfId("function1"));
-			assertEquals("SKILL", CatalogTypes.typeOfId("skill1"));
-			assertNull(CatalogTypes.typeOfId("missing"));
-			// on a cluster, loading would pull the engine or project onto this server
-			utility.verify(() -> Utility.getEngine(Mockito.anyString()), Mockito.never());
-			utility.verify(() -> Utility.getProject(Mockito.anyString()), Mockito.never());
-		}
 	}
 
 	@Test
@@ -348,6 +322,49 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
+	void anEngineWhoseTypeIsNotACatalogTypeIsNotACatalogItem() {
+		UnitTestSecurityAuthUtils.createEngine("venv1", "Venv", IEngine.CATALOG_TYPE.VENV, owner);
+
+		assertEquals("No engine or project has the id venv1", assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogType("venv1")).getMessage());
+		assertEquals("Engine or project venv1 does not exist or user does not have access to view it",
+				assertThrows(IllegalArgumentException.class,
+						() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "venv1")).getMessage());
+		assertEquals("Engine or project venv1 does not exist or user does not have access to edit it",
+				assertThrows(IllegalArgumentException.class,
+						() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "venv1")).getMessage());
+
+		List<String> failed = new ArrayList<>();
+		List<Dependency> dependencies = SecurityCatalogDependencyUtils
+				.resolveDependencies(List.of("function1", "venv1", "skill1"), failed);
+		assertEquals(List.of("function1", "skill1"), dependencies.stream().map(Dependency::id).toList());
+		assertEquals(List.of("venv1"), failed);
+	}
+
+	@Test
+	void resolveDependencies_readsEachIdOnceInOrderAndCollectsTheOnesWithNoType() {
+		List<String> failed = new ArrayList<>();
+		List<Dependency> dependencies = SecurityCatalogDependencyUtils
+				.resolveDependencies(java.util.Arrays.asList("skill1", "missing", "function1", "skill1", null), failed);
+
+		assertEquals(List.of("skill1", "function1"), dependencies.stream().map(Dependency::id).toList());
+		assertEquals(List.of("SKILL", "FUNCTION"), dependencies.stream().map(Dependency::type).toList());
+		assertEquals(List.of("missing"), failed);
+	}
+
+	@Test
+	void aDelegatedPermissionIsNoneWhenATypeIsNotACatalogType() {
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", "RETIRED", "database1", "DATABASE",
+				CatalogDependencyRole.MANUAL));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", "SKILL", "database1", "RETIRED",
+				CatalogDependencyRole.MANUAL));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("skill1", null, "database1", null,
+				CatalogDependencyRole.MANUAL));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermissionHolder("function1", "FUNCTION", "database1",
+				"RETIRED", CatalogDependencyRole.MANUAL, "skill1"));
+	}
+
+	@Test
 	void resolvingATypeForAViewerAnswersTheSameForAMissingItemAndOneTheyCannotView() {
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
 		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "skill1"));
@@ -558,6 +575,22 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	 * @param engineId the engine that gives it
 	 * @param appId    the app that gets it
 	 */
+	@Test
+	void givingAccess_readsAStoredTypeThatIsNoLongerACatalogTypeAsAnEngines() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
+		prerna.util.QueryExecutionUtility.executeUpdate(securityDb,
+				"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
+						+ "VALUES ('app1', 'CODE', 'database1', 'RETIRED')",
+				prerna.util.QueryExecutionUtility.NO_PARAMETERS);
+
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1", "readerid",
+				"NATIVE", "READ_ONLY", null);
+
+		assertEquals(List.of("database1"), result.get("accessGranted"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+	}
+
 	private void givesReadOnly(String engineId, String appId) throws Exception {
 		try (MockedStatic<ModelUsageCost> prices = Mockito.mockStatic(ModelUsageCost.class)) {
 			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);

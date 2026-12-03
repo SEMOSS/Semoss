@@ -111,7 +111,7 @@ public final class CatalogDependencyResync {
 	 *                                  dependencies cannot be recorded
 	 */
 	public static void resync(User user, String catalogId, String catalogType) throws Exception {
-		String type = ValueUtils.isBlank(catalogType) ? CatalogTypes.typeOfId(catalogId)
+		String type = ValueUtils.isBlank(catalogType) ? CatalogTypes.readTypeOf(catalogId)
 				: CatalogTypes.normalize(catalogType);
 		if (type == null) {
 			throw new IllegalArgumentException("No engine or project has the id " + catalogId);
@@ -204,18 +204,18 @@ public final class CatalogDependencyResync {
 		String engineType = catalogType.name();
 		Set<CatalogDependencyRole> roles = new LinkedHashSet<>(CatalogDependencyDerivation.SMSS_ROLES);
 		List<Dependency> dependencies = new ArrayList<>(
-				CatalogDependencyDerivation.fromSmss(engineType, smss, CatalogTypes::typeOfId));
+				CatalogDependencyDerivation.fromSmss(engineType, smss, CatalogTypes::readTypesOf));
 
 		if (catalogType != IEngine.CATALOG_TYPE.GUARDRAIL) {
 			roles.add(CatalogDependencyRole.GUARDRAIL);
 			dependencies.addAll(CatalogDependencyDerivation
-					.fromGuardrailPipelines(readPipelines(engineId, pipelineFile), CatalogTypes::typeOfId));
+					.fromGuardrailPipelines(readPipelines(engineId, pipelineFile), CatalogTypes::readTypesOf));
 		}
 
 		if (routerConfigFile != null && routerConfigFile.isFile()) {
 			roles.addAll(CatalogDependencyDerivation.ROUTER_ROLES);
 			dependencies.addAll(CatalogDependencyDerivation
-					.fromRouterConfig(readRouterConfig(engineId, routerConfigFile), CatalogTypes::typeOfId));
+					.fromRouterConfig(readRouterConfig(engineId, routerConfigFile), CatalogTypes::readTypesOf));
 		}
 
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, engineId, engineType, roles, dependencies);
@@ -302,7 +302,7 @@ public final class CatalogDependencyResync {
 			}
 		}
 		List<Dependency> dependencies = CatalogDependencyDerivation.fromWorkspace(resources, modelId, subagentIds,
-				CatalogTypes::typeOfId);
+				CatalogTypes::readTypesOf);
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, workspaceId,
 				IProject.PROJECT_TYPE.WORKSPACE.name(), CatalogDependencyDerivation.WORKSPACE_ROLES, dependencies);
 	}
@@ -370,7 +370,7 @@ public final class CatalogDependencyResync {
 		}
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, projectId,
 				IProject.PROJECT_TYPE.AUTOMATION.name(), List.of(CatalogDependencyRole.AUTOMATION_NODE),
-				CatalogDependencyDerivation.fromAutomationNodes(nodes, CatalogTypes::typeOfId));
+				CatalogDependencyDerivation.fromAutomationNodes(nodes, CatalogTypes::readTypesOf));
 	}
 
 	/**

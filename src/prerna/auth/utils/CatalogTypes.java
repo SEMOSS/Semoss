@@ -28,15 +28,18 @@
 package prerna.auth.utils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
+import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.engine.api.IEngine;
-import prerna.engine.api.IRDBMSEngine;
 import prerna.project.api.IProject;
-import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
@@ -45,12 +48,35 @@ import prerna.util.ValueUtils;
  * STORAGE, GUARDRAIL) or project type (CODE, BLOCKS, INSIGHTS, SKILL, NOTEBOOK,
  * AUTOMATION, WORKSPACE). The engine and project type names do not overlap, so
  * a type alone says whether the item is an engine or a project.
+ *
+ * <p>
+ * A type a caller gives is checked once, by {@link #normalize}, which refuses
+ * one that is not a catalog type. Every other method here answers for any text,
+ * so a type read back from the security database, which can be one that is no
+ * longer a catalog type, is asked about with no try and catch.
+ * </p>
  */
 public final class CatalogTypes {
 
 	/** Whether a catalog item is an engine or a project */
 	public enum Kind {
 		ENGINE, PROJECT
+	}
+
+	/**
+	 * Reads the types of engines and projects by their ids, as
+	 * {@link CatalogTypes#readTypesOf} does from the security database.
+	 */
+	@FunctionalInterface
+	public interface ITypeReader {
+
+		/**
+		 * Reads the engine type or project type of each id.
+		 *
+		 * @param ids engine ids and project ids
+		 * @return the type of each id that has one, by id
+		 */
+		Map<String, String> readTypesOf(Collection<String> ids);
 	}
 
 	/** The engine types an item can have, without the deprecated VENV */
@@ -78,6 +104,8 @@ public final class CatalogTypes {
 	}
 
 	/**
+	 * Lists the engine types a catalog item can have.
+	 *
 	 * @return every engine type a catalog item can have, without VENV
 	 */
 	public static List<String> engineTypes() {
@@ -85,6 +113,8 @@ public final class CatalogTypes {
 	}
 
 	/**
+	 * Lists the project types a catalog item can have.
+	 *
 	 * @return every project type a catalog item can have
 	 */
 	public static List<String> projectTypes() {
@@ -92,8 +122,8 @@ public final class CatalogTypes {
 	}
 
 	/**
-	 * Reads a type as it is kept: upper case and trimmed, and INSIGHT, as the UI
-	 * calls it, as INSIGHTS.
+	 * Reads a type a caller gives as it is kept: upper case and trimmed, and
+	 * INSIGHT, as the UI calls it, as INSIGHTS.
 	 *
 	 * @param type an engine type or a project type, in any case
 	 * @return the type as it is kept
@@ -103,11 +133,8 @@ public final class CatalogTypes {
 		if (ValueUtils.isBlank(type)) {
 			throw new IllegalArgumentException("A catalog type is required");
 		}
-		String normalized = type.trim().toUpperCase(Locale.ROOT);
-		if ("INSIGHT".equals(normalized)) {
-			normalized = IProject.PROJECT_TYPE.INSIGHTS.name();
-		}
-		if (!ENGINE_TYPES.contains(normalized) && !PROJECT_TYPES.contains(normalized)) {
+		String normalized = normalizeOrNull(type);
+		if (normalized == null) {
 			throw new IllegalArgumentException(
 					"Unknown catalog type '" + type + "'. Use one of " + ENGINE_TYPES + " or " + PROJECT_TYPES);
 		}
@@ -115,24 +142,73 @@ public final class CatalogTypes {
 	}
 
 	/**
-	 * Whether a type is an engine type or a project type.
+	 * Reads a type as it is kept: upper case and trimmed, and INSIGHT, as the UI
+	 * calls it, as INSIGHTS.
 	 *
-	 * @param type an engine type or a project type, in any case
-	 * @return its kind
-	 * @throws IllegalArgumentException when the type is none of them
+	 * @param type any text, or null
+	 * @return the type as it is kept; null when the text is not an engine type or a
+	 *         project type
 	 */
-	public static Kind kindOf(String type) {
-		return PROJECT_TYPES.contains(normalize(type)) ? Kind.PROJECT : Kind.ENGINE;
+	public static String normalizeOrNull(String type) {
+		if (ValueUtils.isBlank(type)) {
+			return null;
+		}
+		String normalized = type.trim().toUpperCase(Locale.ROOT);
+		if ("INSIGHT".equals(normalized)) {
+			return IProject.PROJECT_TYPE.INSIGHTS.name();
+		}
+		return ENGINE_TYPES.contains(normalized) || PROJECT_TYPES.contains(normalized) ? normalized : null;
 	}
 
 	/**
-	 * Whether a type is a project type
+	 * A type read from the security database in the form it is kept in, or as it
+	 * was stored when it is no longer an engine type or a project type, so a reply
+	 * still says what the row holds.
 	 *
-	 * @param type an engine type or a project type, in any case
-	 * @return true for a project type
+	 * @param storedType the type a row holds, or null
+	 * @return the type as it is kept, or the stored text trimmed; null when the row
+	 *         holds none
+	 */
+	public static String normalizeIfKnown(String storedType) {
+		String normalized = normalizeOrNull(storedType);
+		return normalized == null ? ValueUtils.trimToNull(storedType) : normalized;
+	}
+
+	/**
+	 * Whether a type is a project type.
+	 *
+	 * @param type any text, or null
+	 * @return true for a project type, in any case; false for an engine type and
+	 *         for text that is neither
 	 */
 	public static boolean isProjectType(String type) {
-		return kindOf(type) == Kind.PROJECT;
+		String normalized = normalizeOrNull(type);
+		return normalized != null && PROJECT_TYPES.contains(normalized);
+	}
+
+	/**
+	 * Whether a type is an engine type.
+	 *
+	 * @param type any text, or null
+	 * @return true for an engine type, in any case; false for a project type and
+	 *         for text that is neither
+	 */
+	public static boolean isEngineType(String type) {
+		String normalized = normalizeOrNull(type);
+		return normalized != null && ENGINE_TYPES.contains(normalized);
+	}
+
+	/**
+	 * Whether the catalog item a row of the security database names is an engine or
+	 * a project, from the type the row holds. Only a project type names a project,
+	 * so a type that is no longer known is read as an engine's.
+	 *
+	 * @param storedType the type a row holds, or null
+	 * @return {@link Kind#PROJECT} for a project type, {@link Kind#ENGINE}
+	 *         otherwise
+	 */
+	public static Kind kindOfStoredType(String storedType) {
+		return isProjectType(storedType) ? Kind.PROJECT : Kind.ENGINE;
 	}
 
 	/**
@@ -143,51 +219,63 @@ public final class CatalogTypes {
 	 * @param projectType the PROJECT.TYPE value
 	 * @return the project type
 	 */
-	public static String projectTypeOf(String projectType) {
-		if (!ValueUtils.isBlank(projectType)) {
-			String normalized = projectType.trim().toUpperCase(Locale.ROOT);
-			if ("INSIGHT".equals(normalized)) {
-				return IProject.PROJECT_TYPE.INSIGHTS.name();
-			}
-			if (PROJECT_TYPES.contains(normalized)) {
-				return normalized;
-			}
-		}
-		return IProject.PROJECT_TYPE.INSIGHTS.name();
+	public static String projectTypeOrInsights(String projectType) {
+		String normalized = normalizeOrNull(projectType);
+		return normalized != null && PROJECT_TYPES.contains(normalized) ? normalized
+				: IProject.PROJECT_TYPE.INSIGHTS.name();
 	}
 
 	/**
-	 * Finds the type of an engine or project from the security database alone. It
+	 * Reads the type of an engine or project from the security database alone. It
 	 * never loads the engine or project, or pulls it from cloud storage, so it is
-	 * safe on a cluster where the item is not loaded on this server.
+	 * safe on a cluster where the item is not loaded on this server. For several
+	 * ids, {@link #readTypesOf} reads them together.
 	 *
 	 * @param id an engine id or a project id
-	 * @return its engine type or project type, or null when the security database
-	 *         has neither. A project with no type is an INSIGHTS project.
+	 * @return its engine type or project type, or null when it has none, as
+	 *         {@link #readTypesOf} says
+	 * @throws IllegalStateException when the security database cannot be read
 	 */
-	public static String typeOfId(String id) {
-		if (ValueUtils.isBlank(id)) {
-			return null;
-		}
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			String engineType = QueryExecutionUtility.queryOne(securityDb,
-					"SELECT ENGINETYPE FROM ENGINE WHERE ENGINEID = ?", ps -> ps.setString(1, id),
-					rs -> rs.getString(1));
-			if (engineType != null) {
-				return normalize(engineType);
+	public static String readTypeOf(String id) {
+		return ValueUtils.isBlank(id) ? null : readTypesOf(List.of(id)).get(id);
+	}
+
+	/**
+	 * Reads the types of engines and projects from the security database alone. The
+	 * ids are read together: the engines in one query, then the projects among the
+	 * ids that are not engines in another, and a list longer than one query filters
+	 * on in several. It never loads an engine or project, or pulls one from cloud
+	 * storage, so it is safe on a cluster where they are not loaded on this server.
+	 *
+	 * @param ids engine ids and project ids; a blank one and a repeat are passed
+	 *            over
+	 * @return the engine type or project type of each id that has one, by id. A
+	 *         project with no type is an INSIGHTS project. An id the security
+	 *         database has no engine or project for has none, and neither has an
+	 *         engine whose type is not a catalog type, such as VENV.
+	 * @throws IllegalStateException when the security database cannot be read
+	 */
+	public static Map<String, String> readTypesOf(Collection<String> ids) {
+		Set<String> idsToRead = new LinkedHashSet<>();
+		for (String id : ids) {
+			if (!ValueUtils.isBlank(id)) {
+				idsToRead.add(id);
 			}
-			String[] project = QueryExecutionUtility.queryOne(securityDb,
-					"SELECT PROJECTID, TYPE FROM PROJECT WHERE PROJECTID = ?", ps -> ps.setString(1, id),
-					rs -> new String[] { rs.getString(1), rs.getString(2) });
-			if (project != null) {
-				return projectTypeOf(project[1]);
-			}
-			return null;
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new IllegalStateException("Unable to read the catalog type of " + id, e);
 		}
+		Map<String, String> typeById = new HashMap<>();
+		if (idsToRead.isEmpty()) {
+			return typeById;
+		}
+		Map<String, CatalogItem> engineById = CatalogDependencyReader.readEngines(new ArrayList<>(idsToRead));
+		engineById.forEach((id, engine) -> {
+			String type = normalizeOrNull(engine.type());
+			if (type != null) {
+				typeById.put(id, type);
+			}
+		});
+		idsToRead.removeAll(engineById.keySet());
+		CatalogDependencyReader.readProjects(new ArrayList<>(idsToRead))
+				.forEach((id, project) -> typeById.put(id, project.type()));
+		return typeById;
 	}
 }

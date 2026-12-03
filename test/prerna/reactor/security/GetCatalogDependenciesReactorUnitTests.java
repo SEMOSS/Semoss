@@ -26,8 +26,8 @@ class GetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUn
 
 	@Test
 	void theDependenciesAreReadWithTheUsersOwnAccessToEach() {
-		SecurityCatalogDependencyUtils.setManualDependencies(this.owner, PROJECT, CatalogTypes.typeOfId(PROJECT),
-				List.of(new Dependency(ENGINE, CatalogTypes.typeOfId(ENGINE))));
+		SecurityCatalogDependencyUtils.setManualDependencies(this.owner, PROJECT, CatalogTypes.readTypeOf(PROJECT),
+				List.of(new Dependency(ENGINE, CatalogTypes.readTypeOf(ENGINE))));
 
 		Map<String, Object> read = dependenciesOf(anEditorWhoIsNotAnAdmin(), PROJECT);
 

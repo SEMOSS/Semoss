@@ -79,7 +79,7 @@ class SyncCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionU
 						.getValue());
 
 		assertEquals(PROJECT, result.get("catalogId"));
-		assertEquals(CatalogTypes.typeOfId(PROJECT), result.get("catalogType"));
+		assertEquals(CatalogTypes.readTypeOf(PROJECT), result.get("catalogType"));
 		assertEquals(0, result.get("automatic"));
 	}
 }

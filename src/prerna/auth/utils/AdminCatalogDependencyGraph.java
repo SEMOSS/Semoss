@@ -41,9 +41,6 @@ import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
  */
 public final class AdminCatalogDependencyGraph {
 
-	private static final String ENGINE = "ENGINE";
-	private static final String PROJECT = "PROJECT";
-
 	/**
 	 * A catalog item shown on the graph.
 	 *
@@ -53,7 +50,7 @@ public final class AdminCatalogDependencyGraph {
 	 * @param name        its name, or its id when it is missing
 	 * @param catalogItem its row of ENGINE or PROJECT; null when it is missing
 	 */
-	private record ShownNode(String id, String kind, String type, String name, CatalogItem catalogItem) {
+	private record ShownNode(String id, CatalogTypes.Kind kind, String type, String name, CatalogItem catalogItem) {
 	}
 
 	private AdminCatalogDependencyGraph() {
@@ -120,12 +117,12 @@ public final class AdminCatalogDependencyGraph {
 		Map<String, String> typeByDescribedId = new LinkedHashMap<>();
 		for (String id : shownIds) {
 			CatalogItem catalogItem = catalogItemById.get(id);
-			String type = catalogItem == null ? CatalogDependencyReader.normalizeTypeIfKnown(linkedTypeById.get(id))
+			String type = catalogItem == null ? CatalogTypes.normalizeIfKnown(linkedTypeById.get(id))
 					: catalogItem.type();
-			ShownNode shownNode = new ShownNode(id, CatalogDependencyReader.isProjectType(type) ? PROJECT : ENGINE,
-					type, catalogItem == null ? id : catalogItem.name(), catalogItem);
+			ShownNode shownNode = new ShownNode(id, CatalogTypes.kindOfStoredType(type), type,
+					catalogItem == null ? id : catalogItem.name(), catalogItem);
 			shownNodes.add(shownNode);
-			layoutNodes.add(new LayoutNode(id, shownNode.kind() + ":" + shownNode.type(), shownNode.name()));
+			layoutNodes.add(new LayoutNode(id, shownNode.kind().name() + ":" + shownNode.type(), shownNode.name()));
 			if (catalogItem != null) {
 				typeByDescribedId.put(id, type);
 			}
@@ -202,7 +199,7 @@ public final class AdminCatalogDependencyGraph {
 		CatalogItem catalogItem = shownNode.catalogItem();
 		Map<String, Object> node = new LinkedHashMap<>();
 		node.put("id", shownNode.id());
-		node.put("kind", shownNode.kind());
+		node.put("kind", shownNode.kind().name());
 		node.put("type", shownNode.type());
 		node.put("subtype", catalogItem == null ? null : catalogItem.subtype());
 		node.put("name", shownNode.name());

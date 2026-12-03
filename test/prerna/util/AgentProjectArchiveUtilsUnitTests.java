@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -298,8 +299,7 @@ class AgentProjectArchiveUtilsUnitTests {
 				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class, Mockito.CALLS_REAL_METHODS)) {
 			// the platform skill is in the security database; the tool is not, so its
 			// exported type is kept
-			types.when(() -> CatalogTypes.typeOfId("python")).thenReturn("SKILL");
-			types.when(() -> CatalogTypes.typeOfId("tool")).thenReturn(null);
+			types.when(() -> CatalogTypes.readTypesOf(anyCollection())).thenReturn(Map.of("python", "SKILL"));
 			dependencies.when(() -> SecurityCatalogDependencyUtils.replaceAllDependencies(any(), any(), any(), any()))
 					.thenAnswer(invocation -> null);
 			AgentProjectArchiveUtils.importDependencies(directory.toFile(), NAME, ID, user);

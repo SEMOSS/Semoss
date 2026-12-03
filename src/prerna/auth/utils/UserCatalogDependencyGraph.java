@@ -72,9 +72,6 @@ public final class UserCatalogDependencyGraph {
 	/** The role of an edge from that node to a node one of them uses */
 	public static final String HIDDEN_ROLE = "HIDDEN";
 
-	private static final String ENGINE = "ENGINE";
-	private static final String PROJECT = "PROJECT";
-
 	/** Which side of the graph a node is on. */
 	private enum Side {
 		/** The catalog item the graph is around */
@@ -222,9 +219,9 @@ public final class UserCatalogDependencyGraph {
 			CatalogItem catalogItem = catalogItemById.get(id);
 			Map<String, Object> node = new LinkedHashMap<>();
 			node.put("id", id);
-			node.put("kind", CatalogDependencyReader.isProjectType(placed.catalogType()) ? PROJECT : ENGINE);
-			node.put("type", catalogItem == null ? CatalogDependencyReader.normalizeTypeIfKnown(placed.catalogType())
-					: catalogItem.type());
+			node.put("kind", CatalogTypes.kindOfStoredType(placed.catalogType()).name());
+			node.put("type",
+					catalogItem == null ? CatalogTypes.normalizeIfKnown(placed.catalogType()) : catalogItem.type());
 			node.put("side", placed.side().name());
 			node.put("depth", placed.depth());
 			boolean isPrivate = !typeByVisibleId.containsKey(id);

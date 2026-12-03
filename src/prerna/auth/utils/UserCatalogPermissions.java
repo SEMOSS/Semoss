@@ -77,7 +77,7 @@ record UserCatalogPermissions(Map<String, LevelAndTeam> levelByEngineId, Map<Str
 	 * @return the access, or null when they have none
 	 */
 	UserAccess accessTo(String catalogId, String catalogType) {
-		boolean isProject = CatalogDependencyReader.isProjectType(catalogType);
+		boolean isProject = CatalogTypes.isProjectType(catalogType);
 		return CurrentPermissionLevel.toUserAccess(
 				(isProject ? this.levelByProjectId : this.levelByEngineId).get(catalogId),
 				() -> (isProject ? this.publicProjectIds : this.publicEngineIds).contains(catalogId));

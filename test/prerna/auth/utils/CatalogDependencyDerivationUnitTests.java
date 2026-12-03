@@ -30,10 +30,12 @@ package prerna.auth.utils;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.UnaryOperator;
 
 import org.junit.jupiter.api.Test;
 
@@ -47,18 +49,27 @@ public class CatalogDependencyDerivationUnitTests {
 
 	/**
 	 * Every id names a model, except guardrails, vectors, storage and projects
-	 * named so
+	 * named so, and "missing", which has no type
 	 */
-	private static final UnaryOperator<String> TYPES = id -> switch (id) {
-	case "missing" -> null;
-	case "guard1", "guard2" -> "GUARDRAIL";
-	case "kb1", "kb2" -> "VECTOR";
-	case "bucket1", "s3bucket1" -> "STORAGE";
-	case "processor1" -> "FUNCTION";
-	case "agent2" -> "WORKSPACE";
-	case "skill1" -> "SKILL";
-	case "app1" -> "CODE";
-	default -> "MODEL";
+	private static final CatalogTypes.ITypeReader TYPES = ids -> {
+		Map<String, String> typeById = new HashMap<>();
+		for (String id : ids) {
+			String type = switch (id) {
+			case "missing" -> null;
+			case "guard1", "guard2" -> "GUARDRAIL";
+			case "kb1", "kb2" -> "VECTOR";
+			case "bucket1", "s3bucket1" -> "STORAGE";
+			case "processor1" -> "FUNCTION";
+			case "agent2" -> "WORKSPACE";
+			case "skill1" -> "SKILL";
+			case "app1" -> "CODE";
+			default -> "MODEL";
+			};
+			if (type != null) {
+				typeById.put(id, type);
+			}
+		}
+		return typeById;
 	};
 
 	@Test
@@ -230,6 +241,71 @@ public class CatalogDependencyDerivationUnitTests {
 						CatalogDependencyRole.AGENT_MODEL, CatalogDependencyRole.SUBAGENT),
 				dependencies.stream().map(Dependency::role).toList());
 		assertTrue(dependencies.stream().allMatch(d -> Boolean.TRUE.equals(d.automatic())));
+	}
+
+	@Test
+	void eachDerive_readsTheTypesOfItsIdsTogether() {
+		List<Collection<String>> reads = new ArrayList<>();
+		CatalogTypes.ITypeReader countingTypes = ids -> {
+			reads.add(List.copyOf(ids));
+			return TYPES.readTypesOf(ids);
+		};
+
+		CatalogDependencyDerivation.fromGuardrailPipelines(
+				Map.of("chat", Map.of("input", List.of(check("guard1"), check("guard2")))), countingTypes);
+		assertEquals(List.of(List.of("guard1", "guard2")), reads);
+
+		reads.clear();
+		CatalogDependencyDerivation.fromSmss("VECTOR",
+				Map.of("EMBEDDER_ENGINE_ID", "embedder1", "KEYWORD_ENGINE_ID", "keyword1"), countingTypes);
+		assertEquals(List.of(List.of("embedder1", "keyword1")), reads);
+
+		reads.clear();
+		CatalogDependencyDerivation.fromRouterConfig(Map.of("routes", List.of(Map.of("engine_id", "model1")),
+				"classifier_engine", "classifier1", "fallbacks", List.of("model1", "model2")), countingTypes);
+		assertEquals(List.of(List.of("model1", "classifier1", "model2")), reads);
+
+		reads.clear();
+		CatalogDependencyDerivation
+				.fromAutomationNodes(List.of(Map.of("id", "n1", "config", Map.of("engineId", "model1")),
+						Map.of("id", "n2", "config", Map.of("appId", "app1"))), countingTypes);
+		assertEquals(List.of(List.of("model1", "app1")), reads);
+
+		reads.clear();
+		CatalogDependencyDerivation.fromWorkspace(
+				List.of(Map.of("resource_id", "kb1", "resource_type", "ENGINE"),
+						Map.of("resource_id", "skill1", "resource_type", "SKILL"),
+						Map.of("resource_id", "prompt1", "resource_type", "PROMPT")),
+				"model9", List.of("agent2"), countingTypes);
+		assertEquals(List.of(List.of("kb1", "skill1", "model9", "agent2")), reads);
+	}
+
+	@Test
+	void aConfigurationThatNamesNoIdReadsNoTypes() {
+		List<Collection<String>> reads = new ArrayList<>();
+		CatalogTypes.ITypeReader countingTypes = ids -> {
+			reads.add(List.copyOf(ids));
+			return Map.of();
+		};
+
+		assertTrue(CatalogDependencyDerivation.fromGuardrailPipelines(Map.of(), countingTypes).isEmpty());
+		assertTrue(CatalogDependencyDerivation.fromSmss("MODEL", Map.of("MODEL_ENGINE_ID", "judge1"), countingTypes)
+				.isEmpty());
+		assertTrue(CatalogDependencyDerivation.fromRouterConfig(Map.of(), countingTypes).isEmpty());
+		assertTrue(CatalogDependencyDerivation.fromAutomationNodes(List.of(), countingTypes).isEmpty());
+		assertTrue(CatalogDependencyDerivation
+				.fromWorkspace(List.of(Map.of("resource_id", "prompt1", "resource_type", "PROMPT")), null, null,
+						countingTypes)
+				.isEmpty());
+		assertEquals(List.of(), reads);
+	}
+
+	@Test
+	void anIdWithNoTypeIsLeftOutAndTheRestAreKept() {
+		List<Dependency> dependencies = CatalogDependencyDerivation
+				.fromRouterConfig(Map.of("classifier_engine", "missing", "embeddings_engine", "embedder1"), TYPES);
+
+		assertEquals(List.of("embedder1"), dependencies.stream().map(Dependency::id).toList());
 	}
 
 	private static Map<String, Object> check(String guardrailId) {

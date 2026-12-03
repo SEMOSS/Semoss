@@ -283,10 +283,32 @@ final class CatalogDependencyReader {
 	static Map<String, CatalogItem> readCatalogItems(Map<String, String> typeByCatalogId) {
 		List<String> engineIds = new ArrayList<>();
 		List<String> projectIds = new ArrayList<>();
-		typeByCatalogId.forEach((id, type) -> (isProjectType(type) ? projectIds : engineIds).add(id));
-		Map<String, CatalogItem> catalogItems = readEnginesOrProjects(false, engineIds);
-		catalogItems.putAll(readEnginesOrProjects(true, projectIds));
+		typeByCatalogId.forEach((id, type) -> (CatalogTypes.isProjectType(type) ? projectIds : engineIds).add(id));
+		Map<String, CatalogItem> catalogItems = readEngines(engineIds);
+		catalogItems.putAll(readProjects(projectIds));
 		return catalogItems;
+	}
+
+	/**
+	 * Reads engines by id: the row of ENGINE of each.
+	 *
+	 * @param engineIds the ids
+	 * @return each engine found, by id, with its type as ENGINE holds it
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	static Map<String, CatalogItem> readEngines(List<String> engineIds) {
+		return readEnginesOrProjects(false, engineIds);
+	}
+
+	/**
+	 * Reads projects by id: the row of PROJECT of each.
+	 *
+	 * @param projectIds the ids
+	 * @return each project found, by id; one with no type is an INSIGHTS project
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	static Map<String, CatalogItem> readProjects(List<String> projectIds) {
+		return readEnginesOrProjects(true, projectIds);
 	}
 
 	/**
@@ -342,7 +364,7 @@ final class CatalogDependencyReader {
 					SystemEngineRegistry.getSecurityDb(), qs,
 					rs -> Map.entry(rs.getString(1),
 							new CatalogItem(ValueUtils.defaultIfBlank(rs.getString(3), rs.getString(2)),
-									areProjects ? CatalogTypes.projectTypeOf(rs.getString(4)) : rs.getString(4),
+									areProjects ? CatalogTypes.projectTypeOrInsights(rs.getString(4)) : rs.getString(4),
 									areProjects ? null : rs.getString(10), rs.getBoolean(5), rs.getBoolean(6),
 									format(rs.getTimestamp(7)), rs.getString(8), rs.getString(9))))) {
 				catalogItems.put(row.getKey(), row.getValue());
@@ -391,7 +413,7 @@ final class CatalogDependencyReader {
 	private static DescriptionsAndTags readMetadata(Map<String, String> typeByCatalogId, List<String> metadataKeys) {
 		List<String> engineIds = new ArrayList<>();
 		List<String> projectIds = new ArrayList<>();
-		typeByCatalogId.forEach((id, type) -> (isProjectType(type) ? projectIds : engineIds).add(id));
+		typeByCatalogId.forEach((id, type) -> (CatalogTypes.isProjectType(type) ? projectIds : engineIds).add(id));
 		List<MetadataValue> metadataValues = readMetadataValues(false, engineIds, metadataKeys);
 		metadataValues.addAll(readMetadataValues(true, projectIds, metadataKeys));
 		metadataValues.sort(Comparator.comparingDouble(MetadataValue::order));
@@ -440,36 +462,6 @@ final class CatalogDependencyReader {
 			}
 		}
 		return metadataValues;
-	}
-
-	/**
-	 * Whether a stored type is a project type. A type that is no longer known is
-	 * taken as an engine's.
-	 *
-	 * @param type an engine type or a project type
-	 * @return whether it is a project type
-	 */
-	static boolean isProjectType(String type) {
-		try {
-			return CatalogTypes.isProjectType(type);
-		} catch (IllegalArgumentException e) {
-			return false;
-		}
-	}
-
-	/**
-	 * A stored type in the form it is kept in, or as it was stored when it is no
-	 * longer known.
-	 *
-	 * @param type an engine type or a project type
-	 * @return the type
-	 */
-	static String normalizeTypeIfKnown(String type) {
-		try {
-			return CatalogTypes.normalize(type);
-		} catch (IllegalArgumentException e) {
-			return ValueUtils.trimToNull(type);
-		}
 	}
 
 	/**

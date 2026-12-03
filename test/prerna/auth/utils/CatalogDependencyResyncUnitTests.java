@@ -32,7 +32,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -83,10 +82,16 @@ class CatalogDependencyResyncUnitTests {
 	void mockTheSecurityDatabase() {
 		writes = mockStatic(SecurityCatalogDependencyUtils.class);
 		types = mockStatic(CatalogTypes.class);
-		types.when(() -> CatalogTypes.typeOfId(anyString())).thenAnswer(call -> switch ((String) call.getArgument(0)) {
-		case "guard1" -> "GUARDRAIL";
-		case "kb1" -> "VECTOR";
-		default -> "MODEL";
+		types.when(() -> CatalogTypes.readTypesOf(anyCollection())).thenAnswer(call -> {
+			Map<String, String> typeById = new HashMap<>();
+			for (String id : call.<Collection<String>>getArgument(0)) {
+				typeById.put(id, switch (id) {
+				case "guard1" -> "GUARDRAIL";
+				case "kb1" -> "VECTOR";
+				default -> "MODEL";
+				});
+			}
+			return typeById;
 		});
 	}
 
@@ -131,7 +136,6 @@ class CatalogDependencyResyncUnitTests {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void anAgentWithNoConfigRecordsOnlyItsResources() {
 		Map<String, Object> row = new HashMap<>();
 		row.put("workspace_id", "agent1");
@@ -143,7 +147,7 @@ class CatalogDependencyResyncUnitTests {
 
 			CatalogDependencyResync.resyncWorkspace(user, "agent1");
 		}
-		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.forClass(Collection.class);
+		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("agent1"),
 				eq("WORKSPACE"), eq(CatalogDependencyDerivation.WORKSPACE_ROLES), written.capture()), times(1));
 		assertEquals(List.of(CatalogDependencyRole.KNOWLEDGE),
@@ -215,7 +219,6 @@ class CatalogDependencyResyncUnitTests {
 	// ---------------------------------------------------------------- engines
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void anEngineIsWrittenOnceWithItsSmssAndGuardrailRoles(@TempDir Path folder) throws Exception {
 		File pipeline = folder.resolve("pipeline.json").toFile();
 		Files.writeString(pipeline.toPath(), """
@@ -231,8 +234,8 @@ class CatalogDependencyResyncUnitTests {
 			CatalogDependencyResync.resyncEngine(user, engine);
 		}
 
-		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.forClass(Collection.class);
-		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.forClass(Collection.class);
+		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.captor();
+		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("vector1"),
 				eq("VECTOR"), roles.capture(), written.capture()), times(1));
 		Set<CatalogDependencyRole> expected = new java.util.LinkedHashSet<>(CatalogDependencyDerivation.SMSS_ROLES);
@@ -243,7 +246,6 @@ class CatalogDependencyResyncUnitTests {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void aModelRouterIsWrittenOnceWithItsSmssGuardrailAndRouterRoles(@TempDir Path folder) throws Exception {
 		File router = folder.resolve("router.json").toFile();
 		Files.writeString(router.toPath(), """
@@ -255,7 +257,7 @@ class CatalogDependencyResyncUnitTests {
 
 		CatalogDependencyResync.resyncEngine(user, engine);
 
-		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.forClass(Collection.class);
+		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("router1"),
 				eq("MODEL"), roles.capture(), anyCollection()), times(1));
 		assertTrue(roles.getValue().containsAll(CatalogDependencyDerivation.SMSS_ROLES));
@@ -271,7 +273,7 @@ class CatalogDependencyResyncUnitTests {
 
 		CatalogDependencyResync.resyncEngine(user, engine);
 
-		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = rolesCaptor();
+		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("guard1"),
 				eq("GUARDRAIL"), roles.capture(), anyCollection()), times(1));
 		// only the smss roles: a guardrail's own
@@ -307,11 +309,6 @@ class CatalogDependencyResyncUnitTests {
 
 		assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncEngine(user, engine));
 		verifyNothingWritten();
-	}
-
-	@SuppressWarnings("unchecked")
-	private static ArgumentCaptor<Collection<CatalogDependencyRole>> rolesCaptor() {
-		return ArgumentCaptor.forClass(Collection.class);
 	}
 
 	private static <T extends IEngine> T engine(Class<T> kind, String id, IEngine.CATALOG_TYPE type, Properties smss) {

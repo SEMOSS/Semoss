@@ -33,7 +33,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Supplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -174,8 +173,8 @@ final class CatalogDependenciesMigration {
 			String ownerId = (String) row[0];
 			String dependencyId = (String) row[2];
 			String dependencyType = dependencyTypeOf((String) row[3], (String) row[4], (String) row[5]);
-			String ownerType = typeOrNull(() -> projectTypeOf((String) row[1]));
-			if (dependencyId == null || dependencyType == null || ownerType == null) {
+			String ownerType = CatalogTypes.projectTypeOrInsights((String) row[1]);
+			if (dependencyId == null || dependencyType == null) {
 				classLogger.warn("Left out the dependency of project {} on {}: it is not an engine or a project",
 						ownerId, dependencyId);
 				continue;
@@ -201,36 +200,25 @@ final class CatalogDependenciesMigration {
 	}
 
 	/**
-	 * The type of a dependency: the engine's type, or else the project's type
+	 * The type of a dependency: the engine's type, or else the project's type,
+	 * where a project with none or an unknown one is an INSIGHTS project.
 	 *
-	 * @return the type, or null when the dependency is in neither table
+	 * @return the type; null when the dependency is in neither table, or is an
+	 *         engine whose type is not one a catalog item can have, such as the
+	 *         deprecated VENV, so its row is left out rather than failing the move
 	 */
 	private static String dependencyTypeOf(String engineType, String projectId, String projectType) {
 		if (engineType != null) {
-			return typeOrNull(() -> CatalogTypes.normalize(engineType));
+			String type = CatalogTypes.normalizeOrNull(engineType);
+			if (type == null) {
+				classLogger.warn("Left out a dependency on an engine whose type {} is not a catalog type", engineType);
+			}
+			return type;
 		}
 		if (projectId != null) {
-			return typeOrNull(() -> projectTypeOf(projectType));
+			return CatalogTypes.projectTypeOrInsights(projectType);
 		}
 		return null;
-	}
-
-	/**
-	 * A type, or null when it is not one a catalog item can have, such as the
-	 * deprecated VENV, so its row is left out rather than failing the move
-	 */
-	private static String typeOrNull(Supplier<String> type) {
-		try {
-			return type.get();
-		} catch (IllegalArgumentException e) {
-			classLogger.warn("Left out a dependency with an unknown type: {}", e.getMessage());
-			return null;
-		}
-	}
-
-	/** A project's type, where none or an unknown one is an INSIGHTS project */
-	private static String projectTypeOf(String projectType) {
-		return CatalogTypes.projectTypeOf(projectType);
 	}
 
 	private static String key(String ownerId, String dependencyId) {

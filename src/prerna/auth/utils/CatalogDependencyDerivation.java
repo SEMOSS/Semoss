@@ -34,7 +34,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.UnaryOperator;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -51,8 +50,10 @@ import prerna.util.ValueUtils;
 /**
  * Works out the automatic dependencies of a catalog item from its own
  * configuration, and saves them. Each save reactor calls the sync for what it
- * saved; the derive methods are pure, given how to read an id's type, so they
- * can be tested without a security database.
+ * saved; the derive methods are pure, given a reader of the types of ids
+ * ({@link CatalogTypes.ITypeReader}), so they can be tested without a security
+ * database. A derive method asks the reader once, for every id the
+ * configuration names.
  *
  * <p>
  * A sync never fails the save that calls it: the configuration is the source of
@@ -115,6 +116,16 @@ public final class CatalogDependencyDerivation {
 	/** The node config keys that hold a catalog id */
 	private static final String[] AUTOMATION_ID_KEYS = { "engineId", "appId", "workspaceId" };
 
+	/**
+	 * An id a configuration names, with why, before its catalog type is read.
+	 *
+	 * @param id          the engine id or project id
+	 * @param role        why the link exists
+	 * @param description what the link is for, in words
+	 */
+	private record UntypedDependency(String id, CatalogDependencyRole role, String description) {
+	}
+
 	private CatalogDependencyDerivation() {
 
 	}
@@ -127,12 +138,12 @@ public final class CatalogDependencyDerivation {
 	 * The guardrails an engine's pipeline.json runs, each once with every place it
 	 * checks.
 	 *
-	 * @param pipelines the pipelines map: method name to {input, output}, each a
-	 *                  list of checks with params.guardrailEngineId
-	 * @param typeOf    reads an id's catalog type, or null when it is not known
+	 * @param pipelines  the pipelines map: method name to {input, output}, each a
+	 *                   list of checks with params.guardrailEngineId
+	 * @param typeReader reads the catalog types of the ids named, together
 	 * @return a GUARDRAIL dependency for each guardrail
 	 */
-	public static List<Dependency> fromGuardrailPipelines(Map<?, ?> pipelines, UnaryOperator<String> typeOf) {
+	public static List<Dependency> fromGuardrailPipelines(Map<?, ?> pipelines, CatalogTypes.ITypeReader typeReader) {
 		Map<String, Set<String>> places = new LinkedHashMap<>();
 		if (pipelines == null) {
 			return List.of();
@@ -156,12 +167,12 @@ public final class CatalogDependencyDerivation {
 				}
 			}
 		}
-		List<Dependency> dependencies = new ArrayList<>();
+		List<UntypedDependency> untyped = new ArrayList<>();
 		for (Map.Entry<String, Set<String>> entry : places.entrySet()) {
-			add(dependencies, typeOf, entry.getKey(), CatalogDependencyRole.GUARDRAIL,
+			add(untyped, entry.getKey(), CatalogDependencyRole.GUARDRAIL,
 					"Guardrail that checks this engine's " + String.join(", ", entry.getValue()));
 		}
-		return dependencies;
+		return withTypes(untyped, typeReader);
 	}
 
 	/**
@@ -172,20 +183,19 @@ public final class CatalogDependencyDerivation {
 	 *
 	 * @param engineType the engine's type, such as GUARDRAIL
 	 * @param smss       its smss properties or creation details
-	 * @param typeOf     reads an id's catalog type, or null when it is not known
+	 * @param typeReader reads the catalog types of the ids named, together
 	 * @return the dependencies, under {@link #SMSS_ROLES}
 	 */
-	public static List<Dependency> fromSmss(String engineType, Map<?, ?> smss, UnaryOperator<String> typeOf) {
-		List<Dependency> dependencies = new ArrayList<>();
+	public static List<Dependency> fromSmss(String engineType, Map<?, ?> smss, CatalogTypes.ITypeReader typeReader) {
 		if (smss == null || engineType == null) {
-			return dependencies;
+			return new ArrayList<>();
 		}
+		List<UntypedDependency> untyped = new ArrayList<>();
 		String type = engineType.trim().toUpperCase(java.util.Locale.ROOT);
 		if (IEngine.CATALOG_TYPE.GUARDRAIL.name().equals(type)) {
-			add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(MODEL_ENGINE_ID)),
-					CatalogDependencyRole.JUDGE_MODEL, "Model that evaluates text for this guardrail");
-			add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(VECTOR_ENGINE_ID)),
-					CatalogDependencyRole.TOPIC_VECTOR,
+			add(untyped, ValueUtils.trimToNull(smss.get(MODEL_ENGINE_ID)), CatalogDependencyRole.JUDGE_MODEL,
+					"Model that evaluates text for this guardrail");
+			add(untyped, ValueUtils.trimToNull(smss.get(VECTOR_ENGINE_ID)), CatalogDependencyRole.TOPIC_VECTOR,
 					"Vector database this guardrail compares text with to stay on topic");
 		} else if (IEngine.CATALOG_TYPE.VECTOR.name().equals(type)) {
 			// the vector database falls back to the legacy key only when the current one
@@ -194,44 +204,42 @@ public final class CatalogDependencyDerivation {
 			if (embedderId == null) {
 				embedderId = ValueUtils.trimToNull(smss.get(ENCODER_ID));
 			}
-			add(dependencies, typeOf, embedderId, CatalogDependencyRole.EMBEDDER,
+			add(untyped, embedderId, CatalogDependencyRole.EMBEDDER,
 					"Model that creates this vector database's embeddings");
-			add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(KEYWORD_ENGINE_ID)),
-					CatalogDependencyRole.KEYWORD_ENGINE,
+			add(untyped, ValueUtils.trimToNull(smss.get(KEYWORD_ENGINE_ID)), CatalogDependencyRole.KEYWORD_ENGINE,
 					"Model that generates keywords for this vector database's documents");
 			// the processor function is called only when the custom processor is on
 			if (Boolean.parseBoolean(ValueUtils.trimToNull(smss.get(CUSTOM_DOCUMENT_PROCESSOR)))) {
-				add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID)),
+				add(untyped, ValueUtils.trimToNull(smss.get(CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID)),
 						CatalogDependencyRole.DOCUMENT_PROCESSOR,
 						"Function that processes this vector database's documents");
 			}
-			add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(TARGET_ENGINE_ID)),
-					CatalogDependencyRole.PROXY_TARGET, "Vector database this proxy sends its calls to");
+			add(untyped, ValueUtils.trimToNull(smss.get(TARGET_ENGINE_ID)), CatalogDependencyRole.PROXY_TARGET,
+					"Vector database this proxy sends its calls to");
 		} else if (IEngine.CATALOG_TYPE.FUNCTION.name().equals(type)) {
-			add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(GOOGLE_BUCKET_ENGINEID)),
+			add(untyped, ValueUtils.trimToNull(smss.get(GOOGLE_BUCKET_ENGINEID)),
 					CatalogDependencyRole.FUNCTION_STORAGE, "Storage engine this function reads its bucket from");
-			add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(S3BUCKETENGINEID)),
-					CatalogDependencyRole.FUNCTION_STORAGE, "Storage engine this function reads its bucket from");
-			add(dependencies, typeOf, ValueUtils.trimToNull(smss.get(IMAGE_ENGINE_ID)),
-					CatalogDependencyRole.IMAGE_MODEL,
+			add(untyped, ValueUtils.trimToNull(smss.get(S3BUCKETENGINEID)), CatalogDependencyRole.FUNCTION_STORAGE,
+					"Storage engine this function reads its bucket from");
+			add(untyped, ValueUtils.trimToNull(smss.get(IMAGE_ENGINE_ID)), CatalogDependencyRole.IMAGE_MODEL,
 					"Model that describes the images this function finds in documents");
 		}
-		return dependencies;
+		return withTypes(untyped, typeReader);
 	}
 
 	/**
 	 * The models a model router's router.json sends to.
 	 *
-	 * @param config the router.json map: routes[].engine_id, classifier_engine,
-	 *               embeddings_engine and fallbacks
-	 * @param typeOf reads an id's catalog type, or null when it is not known
+	 * @param config     the router.json map: routes[].engine_id, classifier_engine,
+	 *                   embeddings_engine and fallbacks
+	 * @param typeReader reads the catalog types of the ids named, together
 	 * @return the dependencies, under {@link #ROUTER_ROLES}
 	 */
-	public static List<Dependency> fromRouterConfig(Map<?, ?> config, UnaryOperator<String> typeOf) {
-		List<Dependency> dependencies = new ArrayList<>();
+	public static List<Dependency> fromRouterConfig(Map<?, ?> config, CatalogTypes.ITypeReader typeReader) {
 		if (config == null) {
-			return dependencies;
+			return new ArrayList<>();
 		}
+		List<UntypedDependency> untyped = new ArrayList<>();
 		Map<String, Set<String>> routesByModel = new LinkedHashMap<>();
 		if (config.get("routes") instanceof List<?> routes) {
 			for (Object route : routes) {
@@ -246,36 +254,36 @@ public final class CatalogDependencyDerivation {
 			}
 		}
 		for (Map.Entry<String, Set<String>> entry : routesByModel.entrySet()) {
-			add(dependencies, typeOf, entry.getKey(), CatalogDependencyRole.ROUTE_MODEL,
+			add(untyped, entry.getKey(), CatalogDependencyRole.ROUTE_MODEL,
 					"Model this router sends the " + String.join(", ", entry.getValue())
 							+ (entry.getValue().size() == 1 ? " route" : " routes") + " to");
 		}
-		add(dependencies, typeOf, ValueUtils.trimToNull(config.get("classifier_engine")),
-				CatalogDependencyRole.ROUTER_CLASSIFIER, "Model this router classifies requests with");
-		add(dependencies, typeOf, ValueUtils.trimToNull(config.get("embeddings_engine")),
-				CatalogDependencyRole.ROUTER_EMBEDDINGS, "Model this router embeds requests with");
+		add(untyped, ValueUtils.trimToNull(config.get("classifier_engine")), CatalogDependencyRole.ROUTER_CLASSIFIER,
+				"Model this router classifies requests with");
+		add(untyped, ValueUtils.trimToNull(config.get("embeddings_engine")), CatalogDependencyRole.ROUTER_EMBEDDINGS,
+				"Model this router embeds requests with");
 		if (config.get("fallbacks") instanceof List<?> fallbacks) {
 			for (Object fallback : fallbacks) {
-				add(dependencies, typeOf, ValueUtils.trimToNull(fallback), CatalogDependencyRole.ROUTER_FALLBACK,
+				add(untyped, ValueUtils.trimToNull(fallback), CatalogDependencyRole.ROUTER_FALLBACK,
 						"Model this router falls back to when a route fails");
 			}
 		}
-		return dependencies;
+		return withTypes(untyped, typeReader);
 	}
 
 	/**
 	 * The models a model router's router.json sends to, from its JSON
 	 *
-	 * @param json   the router.json text, or null
-	 * @param typeOf reads an id's catalog type, or null when it is not known
+	 * @param json       the router.json text, or null
+	 * @param typeReader reads the catalog types of the ids named, together
 	 * @return the dependencies, or none when the JSON cannot be read
 	 */
-	public static List<Dependency> fromRouterConfigJson(String json, UnaryOperator<String> typeOf) {
+	public static List<Dependency> fromRouterConfigJson(String json, CatalogTypes.ITypeReader typeReader) {
 		if (ValueUtils.isBlank(json)) {
 			return List.of();
 		}
 		try {
-			return fromRouterConfig(new Gson().fromJson(json, Map.class), typeOf);
+			return fromRouterConfig(new Gson().fromJson(json, Map.class), typeReader);
 		} catch (RuntimeException e) {
 			classLogger.warn("Unable to read the router configuration for its dependencies", e);
 			return List.of();
@@ -286,12 +294,12 @@ public final class CatalogDependencyDerivation {
 	 * The engines, apps and agents an automation's nodes use, each once with the
 	 * nodes that use it.
 	 *
-	 * @param nodes  the definition's nodes, each with label and config
-	 * @param typeOf reads an id's catalog type, or null when it is not known
+	 * @param nodes      the definition's nodes, each with label and config
+	 * @param typeReader reads the catalog types of the ids named, together
 	 * @return an AUTOMATION_NODE dependency for each
 	 */
 	public static List<Dependency> fromAutomationNodes(Collection<? extends Map<?, ?>> nodes,
-			UnaryOperator<String> typeOf) {
+			CatalogTypes.ITypeReader typeReader) {
 		Map<String, Set<String>> nodesById = new LinkedHashMap<>();
 		if (nodes == null) {
 			return List.of();
@@ -312,12 +320,12 @@ public final class CatalogDependencyDerivation {
 				}
 			}
 		}
-		List<Dependency> dependencies = new ArrayList<>();
+		List<UntypedDependency> untyped = new ArrayList<>();
 		for (Map.Entry<String, Set<String>> entry : nodesById.entrySet()) {
-			add(dependencies, typeOf, entry.getKey(), CatalogDependencyRole.AUTOMATION_NODE, "Used by the automation "
+			add(untyped, entry.getKey(), CatalogDependencyRole.AUTOMATION_NODE, "Used by the automation "
 					+ (entry.getValue().size() == 1 ? "step " : "steps ") + String.join(", ", entry.getValue()));
 		}
-		return dependencies;
+		return withTypes(untyped, typeReader);
 	}
 
 	/**
@@ -330,40 +338,46 @@ public final class CatalogDependencyDerivation {
 	 *                    resource_type
 	 * @param modelId     CONFIG_JSON.model_id, or null
 	 * @param subagentIds the workspaceId of each CONFIG_JSON.subagents entry
-	 * @param typeOf      reads an id's catalog type, or null when it is not known
+	 * @param typeReader  reads the catalog types of the ids named, together
 	 * @return the dependencies, under TOOLBOX, KNOWLEDGE, SKILL, AGENT_MODEL and
 	 *         SUBAGENT
 	 */
 	public static List<Dependency> fromWorkspace(Collection<Map<String, Object>> resources, String modelId,
-			Collection<String> subagentIds, UnaryOperator<String> typeOf) {
-		List<Dependency> dependencies = new ArrayList<>();
+			Collection<String> subagentIds, CatalogTypes.ITypeReader typeReader) {
+		List<String> ids = new ArrayList<>();
+		if (resources != null) {
+			resources.forEach(resource -> ids.add(catalogIdOfResource(resource)));
+		}
+		ids.add(ValueUtils.trimToNull(modelId));
+		if (subagentIds != null) {
+			subagentIds.forEach(subagentId -> ids.add(ValueUtils.trimToNull(subagentId)));
+		}
+		Map<String, String> typeById = readTypes(ids, typeReader);
+
+		List<UntypedDependency> untyped = new ArrayList<>();
 		if (resources != null) {
 			for (Map<String, Object> resource : resources) {
-				String id = ValueUtils.trimToNull(resource.get("resource_id"));
-				String resourceType = ValueUtils.trimToNull(resource.get("resource_type"));
-				if (id == null || "PROMPT".equalsIgnoreCase(resourceType)) {
+				String id = catalogIdOfResource(resource);
+				if (id == null) {
 					continue;
 				}
-				String type = typeOf.apply(id);
-				if ("SKILL".equalsIgnoreCase(resourceType)) {
-					add(dependencies, typeOf, id, CatalogDependencyRole.SKILL, "Skill attached to this agent");
-				} else if (IEngine.CATALOG_TYPE.VECTOR.name().equals(type)) {
-					add(dependencies, typeOf, id, CatalogDependencyRole.KNOWLEDGE,
-							"Knowledge base this agent searches");
+				if ("SKILL".equalsIgnoreCase(ValueUtils.trimToNull(resource.get("resource_type")))) {
+					add(untyped, id, CatalogDependencyRole.SKILL, "Skill attached to this agent");
+				} else if (IEngine.CATALOG_TYPE.VECTOR.name().equals(typeById.get(id))) {
+					add(untyped, id, CatalogDependencyRole.KNOWLEDGE, "Knowledge base this agent searches");
 				} else {
-					add(dependencies, typeOf, id, CatalogDependencyRole.TOOLBOX, "Tool this agent can call");
+					add(untyped, id, CatalogDependencyRole.TOOLBOX, "Tool this agent can call");
 				}
 			}
 		}
-		add(dependencies, typeOf, ValueUtils.trimToNull(modelId), CatalogDependencyRole.AGENT_MODEL,
-				"Model this agent runs on");
+		add(untyped, ValueUtils.trimToNull(modelId), CatalogDependencyRole.AGENT_MODEL, "Model this agent runs on");
 		if (subagentIds != null) {
 			for (String subagentId : subagentIds) {
-				add(dependencies, typeOf, ValueUtils.trimToNull(subagentId), CatalogDependencyRole.SUBAGENT,
+				add(untyped, ValueUtils.trimToNull(subagentId), CatalogDependencyRole.SUBAGENT,
 						"Subagent this agent can delegate to");
 			}
 		}
-		return dependencies;
+		return withTypes(untyped, typeById);
 	}
 
 	/*
@@ -381,7 +395,7 @@ public final class CatalogDependencyDerivation {
 	 */
 	public static void syncGuardrails(User user, String engineId, String engineType, Map<?, ?> pipelines) {
 		sync(user, engineId, engineType, List.of(CatalogDependencyRole.GUARDRAIL),
-				() -> fromGuardrailPipelines(pipelines, CatalogTypes::typeOfId));
+				() -> fromGuardrailPipelines(pipelines, CatalogTypes::readTypesOf));
 	}
 
 	/**
@@ -393,7 +407,7 @@ public final class CatalogDependencyDerivation {
 	 * @param smss       its smss properties or creation details
 	 */
 	public static void syncSmss(User user, String engineId, String engineType, Map<?, ?> smss) {
-		sync(user, engineId, engineType, SMSS_ROLES, () -> fromSmss(engineType, smss, CatalogTypes::typeOfId));
+		sync(user, engineId, engineType, SMSS_ROLES, () -> fromSmss(engineType, smss, CatalogTypes::readTypesOf));
 	}
 
 	/**
@@ -405,7 +419,7 @@ public final class CatalogDependencyDerivation {
 	 */
 	public static void syncRouter(User user, String engineId, Map<?, ?> config) {
 		sync(user, engineId, IEngine.CATALOG_TYPE.MODEL.name(), ROUTER_ROLES,
-				() -> fromRouterConfig(config, CatalogTypes::typeOfId));
+				() -> fromRouterConfig(config, CatalogTypes::readTypesOf));
 	}
 
 	/**
@@ -417,7 +431,7 @@ public final class CatalogDependencyDerivation {
 	 */
 	public static void syncRouterJson(User user, String engineId, String json) {
 		sync(user, engineId, IEngine.CATALOG_TYPE.MODEL.name(), ROUTER_ROLES,
-				() -> fromRouterConfigJson(json, CatalogTypes::typeOfId));
+				() -> fromRouterConfigJson(json, CatalogTypes::readTypesOf));
 	}
 
 	/**
@@ -431,7 +445,7 @@ public final class CatalogDependencyDerivation {
 	public static void syncAutomation(User user, String projectId, Collection<? extends Map<?, ?>> nodes) {
 		sync(user, projectId, prerna.project.api.IProject.PROJECT_TYPE.AUTOMATION.name(),
 				List.of(CatalogDependencyRole.AUTOMATION_NODE),
-				() -> fromAutomationNodes(nodes, CatalogTypes::typeOfId));
+				() -> fromAutomationNodes(nodes, CatalogTypes::readTypesOf));
 	}
 
 	private static void sync(User user, String catalogId, String catalogType, List<CatalogDependencyRole> roles,
@@ -444,17 +458,84 @@ public final class CatalogDependencyDerivation {
 	 * Helpers
 	 */
 
-	private static void add(List<Dependency> dependencies, UnaryOperator<String> typeOf, String id,
-			CatalogDependencyRole role, String description) {
-		if (id == null) {
-			return;
+	/**
+	 * The catalog id an agent's resource names.
+	 *
+	 * @param resource a WORKSPACE_RESOURCE row, with resource_id and resource_type
+	 * @return the id; null for a row with none and for a prompt, which is not a
+	 *         catalog item
+	 */
+	private static String catalogIdOfResource(Map<String, Object> resource) {
+		String resourceType = ValueUtils.trimToNull(resource.get("resource_type"));
+		return "PROMPT".equalsIgnoreCase(resourceType) ? null : ValueUtils.trimToNull(resource.get("resource_id"));
+	}
+
+	/**
+	 * Notes an id a configuration names as a dependency whose type is still to be
+	 * read.
+	 *
+	 * @param untyped     the dependencies noted so far, added to
+	 * @param id          the id the configuration names; null adds nothing
+	 * @param role        why the link exists
+	 * @param description what the link is for, in words
+	 */
+	private static void add(List<UntypedDependency> untyped, String id, CatalogDependencyRole role,
+			String description) {
+		if (id != null) {
+			untyped.add(new UntypedDependency(id, role, description));
 		}
-		String type = typeOf.apply(id);
-		if (type == null) {
-			classLogger.warn("{} is not an engine or a project, so it is not recorded as a {} dependency", id, role);
-			return;
+	}
+
+	/**
+	 * Reads the catalog types of a set of ids together.
+	 *
+	 * @param ids        the ids, where a null is passed over
+	 * @param typeReader reads the catalog types
+	 * @return the type of each id that has one, by id; the reader is not asked when
+	 *         there is no id
+	 */
+	private static Map<String, String> readTypes(Collection<String> ids, CatalogTypes.ITypeReader typeReader) {
+		Set<String> idsToRead = new LinkedHashSet<>(ids);
+		idsToRead.remove(null);
+		return idsToRead.isEmpty() ? Map.of() : typeReader.readTypesOf(idsToRead);
+	}
+
+	/**
+	 * Reads the types of the ids a configuration names, together, and makes an
+	 * automatic dependency of each.
+	 *
+	 * @param untyped    the ids, each with its role and description
+	 * @param typeReader reads the catalog types
+	 * @return the dependencies, in order; an id with no catalog type is logged and
+	 *         left out
+	 */
+	private static List<Dependency> withTypes(List<UntypedDependency> untyped, CatalogTypes.ITypeReader typeReader) {
+		List<String> ids = new ArrayList<>();
+		untyped.forEach(dependency -> ids.add(dependency.id()));
+		return withTypes(untyped, readTypes(ids, typeReader));
+	}
+
+	/**
+	 * Makes an automatic dependency of each id a configuration names, with the type
+	 * read for it.
+	 *
+	 * @param untyped  the ids, each with its role and description
+	 * @param typeById the catalog type of each id that has one
+	 * @return the dependencies, in order; an id with no catalog type is logged and
+	 *         left out
+	 */
+	private static List<Dependency> withTypes(List<UntypedDependency> untyped, Map<String, String> typeById) {
+		List<Dependency> dependencies = new ArrayList<>();
+		for (UntypedDependency dependency : untyped) {
+			String type = typeById.get(dependency.id());
+			if (type == null) {
+				classLogger.warn("{} is not an engine or a project, so it is not recorded as a {} dependency",
+						dependency.id(), dependency.role());
+				continue;
+			}
+			dependencies.add(Dependency.automatic(dependency.id(), type, dependency.role(), dependency.description()));
 		}
-		dependencies.add(Dependency.automatic(id, type, role, description));
+		return dependencies;
 	}
 
 	private static String methodLabel(String method) {

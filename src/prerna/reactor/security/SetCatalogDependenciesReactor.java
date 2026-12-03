@@ -66,8 +66,17 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId);
 
+		List<Map<?, ?>> entries = getDependencyMaps();
+		List<String> dependencyIds = new ArrayList<>();
+		for (Map<?, ?> entry : entries) {
+			if (entry.get("id") instanceof String dependencyId) {
+				dependencyIds.add(dependencyId);
+			}
+		}
+		Map<String, String> storedTypeById = CatalogTypes.readTypesOf(dependencyIds);
+
 		List<Dependency> dependencies = new ArrayList<>();
-		for (Map<?, ?> entry : getDependencyMaps()) {
+		for (Map<?, ?> entry : entries) {
 			Object id = entry.get("id");
 			Object type = entry.get("type");
 			if (!(id instanceof String) || !(type instanceof String)) {
@@ -78,7 +87,7 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 				throw new IllegalArgumentException("An engine or project cannot depend on itself");
 			}
 			String dependencyType = CatalogTypes.normalize((String) type);
-			String stored = CatalogTypes.typeOfId(dependencyId);
+			String stored = storedTypeById.get(dependencyId);
 			if (stored == null) {
 				throw new IllegalArgumentException("No engine or project has the id '" + dependencyId + "'");
 			}

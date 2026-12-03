@@ -104,7 +104,7 @@ public final class UserCatalogDependencies {
 			Map<String, Object> dependency = new LinkedHashMap<>();
 			dependency.put("catalog_id", id);
 			dependency.put("catalog_type",
-					catalogItem == null ? CatalogDependencyReader.normalizeTypeIfKnown(type) : catalogItem.type());
+					catalogItem == null ? CatalogTypes.normalizeIfKnown(type) : catalogItem.type());
 			dependency.put("is_private", isPrivate);
 			if (!isPrivate) {
 				List<String> tags = descriptionsAndTags.tagsById().get(id);

@@ -684,8 +684,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			ps.setString(parameterIndex++, projectId);
 		});
 		// keep the project's type current where it owns or is a catalog dependency
-		String catalogType = catalogTypeOrNull(projectType);
-		if (catalogType != null) {
+		String catalogType = CatalogTypes.normalizeOrNull(projectType);
+		if (CatalogTypes.isProjectType(catalogType)) {
 			QueryExecutionUtility.executeUpdate(connection,
 					"UPDATE CATALOGDEPENDENCIES SET CATALOGTYPE=? WHERE CATALOGID=?", ps -> {
 						ps.setString(1, catalogType);
@@ -696,22 +696,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 						ps.setString(1, catalogType);
 						ps.setString(2, projectId);
 					});
-		}
-	}
-
-	/**
-	 * A project type as CATALOGDEPENDENCIES keeps it, or null when it is not a
-	 * project type
-	 */
-	private static String catalogTypeOrNull(String projectType) {
-		if (ValueUtils.isBlank(projectType)) {
-			return null;
-		}
-		try {
-			String type = CatalogTypes.normalize(projectType);
-			return CatalogTypes.isProjectType(type) ? type : null;
-		} catch (IllegalArgumentException e) {
-			return null;
 		}
 	}
 

@@ -60,9 +60,6 @@ import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
  */
 public final class UserCatalogDependencyAccess {
 
-	private static final String ENGINE = "ENGINE";
-	private static final String PROJECT = "PROJECT";
-
 	/**
 	 * A dependency the user cannot use themselves.
 	 *
@@ -99,7 +96,7 @@ public final class UserCatalogDependencyAccess {
 	public static Map<String, Object> check(User user, String catalogId, String catalogType) {
 		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor(user);
 		Map<String, String> appBehindCallsById = new HashMap<>();
-		appBehindCallsById.put(catalogId, CatalogDependencyReader.isProjectType(catalogType) ? catalogId : null);
+		appBehindCallsById.put(catalogId, CatalogTypes.isProjectType(catalogType) ? catalogId : null);
 		List<UnusableDependency> unusableDependencies = new ArrayList<>();
 		CatalogDependencyReader.walkDependenciesOf(catalogId, null, (link, depth) -> {
 			String appBehindCalls = appBehindCallsById.get(link.catalogId());
@@ -155,7 +152,7 @@ public final class UserCatalogDependencyAccess {
 	 *         alone
 	 */
 	private static String appBehindCallsOfDependency(DependencyLink link, String appBehindCalls) {
-		if (CatalogDependencyReader.isProjectType(link.dependencyType())) {
+		if (CatalogTypes.isProjectType(link.dependencyType())) {
 			return link.dependencyId();
 		}
 		return link.role().itemCanHaveDelegatedPermissions() ? appBehindCalls : null;
@@ -176,9 +173,9 @@ public final class UserCatalogDependencyAccess {
 			CatalogItem catalogItem) {
 		Map<String, Object> row = new LinkedHashMap<>();
 		row.put("id", link.dependencyId());
-		row.put("kind", CatalogDependencyReader.isProjectType(link.dependencyType()) ? PROJECT : ENGINE);
-		row.put("type", catalogItem == null ? CatalogDependencyReader.normalizeTypeIfKnown(link.dependencyType())
-				: catalogItem.type());
+		row.put("kind", CatalogTypes.kindOfStoredType(link.dependencyType()).name());
+		row.put("type",
+				catalogItem == null ? CatalogTypes.normalizeIfKnown(link.dependencyType()) : catalogItem.type());
 		boolean isPrivate = permissions.isPrivate(link.dependencyId(), link.dependencyType(), catalogItem);
 		row.put("isPrivate", isPrivate);
 		if (!isPrivate) {

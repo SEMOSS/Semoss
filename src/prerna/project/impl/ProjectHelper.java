@@ -796,7 +796,8 @@ public final class ProjectHelper {
 
 	/**
 	 * Split ids into the engines and projects in the security database and the
-	 * rest. Reads the security database alone, so nothing is loaded or pulled.
+	 * rest. Reads the security database alone, so nothing is loaded or pulled, and
+	 * reads the types of the ids together ({@link CatalogTypes#readTypesOf}).
 	 *
 	 * @param engineIds the ids to check
 	 * @return a "success" map from engine or project id to its engineType (its own
@@ -807,8 +808,9 @@ public final class ProjectHelper {
 		Map<String, Map<String, String>> success = new HashMap<>();
 		Set<String> failed = new HashSet<>();
 
+		Map<String, String> catalogTypeById = CatalogTypes.readTypesOf(engineIds);
 		for (String engineId : engineIds) {
-			String catalogType = CatalogTypes.typeOfId(engineId);
+			String catalogType = catalogTypeById.get(engineId);
 			if (catalogType == null) {
 				failed.add(engineId);
 				continue;

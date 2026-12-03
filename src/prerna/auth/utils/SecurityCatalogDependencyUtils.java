@@ -197,7 +197,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @throws IllegalArgumentException when the security database has no such item
 	 */
 	public static String resolveCatalogType(String catalogId) {
-		String stored = CatalogTypes.typeOfId(catalogId);
+		String stored = CatalogTypes.readTypeOf(catalogId);
 		if (stored == null) {
 			throw new IllegalArgumentException("No engine or project has the id " + catalogId);
 		}
@@ -216,7 +216,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 *                                  cannot view it
 	 */
 	public static String resolveCatalogTypeForViewer(User user, String catalogId) {
-		String stored = CatalogTypes.typeOfId(catalogId);
+		String stored = CatalogTypes.readTypeOf(catalogId);
 		if (stored == null || !userCanView(user, catalogId, stored)) {
 			throw new IllegalArgumentException(
 					"Engine or project " + catalogId + " does not exist or user does not have access to view it");
@@ -237,7 +237,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 *                                  cannot edit it
 	 */
 	public static String resolveCatalogTypeForEditor(User user, String catalogId) {
-		String stored = CatalogTypes.typeOfId(catalogId);
+		String stored = CatalogTypes.readTypeOf(catalogId);
 		if (stored == null || !userCanEdit(user, catalogId, stored)) {
 			throw new IllegalArgumentException(
 					"Engine or project " + catalogId + " does not exist or user does not have access to edit it");
@@ -276,21 +276,24 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the types of engine ids and project ids from the security database.
-	 * Never loads or pulls an engine or project.
+	 * Reads the types of engine ids and project ids from the security database,
+	 * together ({@link CatalogTypes#readTypesOf}). Never loads or pulls an engine
+	 * or project.
 	 *
 	 * @param ids    engine ids and project ids
-	 * @param failed collects the ids that are in neither table, when not null
+	 * @param failed collects the ids that have no engine type or project type, such
+	 *               as one in neither table, when not null
 	 * @return the dependencies of the ids found, in order, once each
 	 */
 	public static List<Dependency> resolveDependencies(Collection<String> ids, Collection<String> failed) {
 		List<Dependency> dependencies = new ArrayList<>();
+		Map<String, String> typeById = CatalogTypes.readTypesOf(ids);
 		Set<String> seen = new HashSet<>();
 		for (String id : ids) {
 			if (id == null || !seen.add(id)) {
 				continue;
 			}
-			String type = CatalogTypes.typeOfId(id);
+			String type = typeById.get(id);
 			if (type == null) {
 				classLogger.warn("{} is not an engine or a project, so it is not a dependency", id);
 				if (failed != null) {
@@ -649,19 +652,21 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		if (rows == null) {
 			return dependencies;
 		}
+		List<String> ids = new ArrayList<>();
 		for (Map<String, Object> row : rows) {
-			Object idValue = row.containsKey("catalog_id") ? row.get("catalog_id") : row.get("engine_id");
+			if (exportedId(row) instanceof String id) {
+				ids.add(id);
+			}
+		}
+		Map<String, String> typeById = CatalogTypes.readTypesOf(ids);
+		for (Map<String, Object> row : rows) {
 			Object typeValue = row.containsKey("catalog_type") ? row.get("catalog_type") : row.get("engine_type");
-			if (!(idValue instanceof String id) || id.isBlank()) {
+			if (!(exportedId(row) instanceof String id) || id.isBlank()) {
 				continue;
 			}
-			String type = CatalogTypes.typeOfId(id);
+			String type = typeById.get(id);
 			if (type == null && typeValue instanceof String exported) {
-				try {
-					type = CatalogTypes.normalize(exported);
-				} catch (IllegalArgumentException e) {
-					type = null;
-				}
+				type = CatalogTypes.normalizeOrNull(exported);
 			}
 			if (type == null) {
 				classLogger.warn("Left out the exported dependency on {}: its type is not known", id);
@@ -682,6 +687,17 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			}
 		}
 		return dependencies;
+	}
+
+	/**
+	 * The id a row of an exported dependency file names: its catalog_id, or the
+	 * engine_id of an export from before catalog types.
+	 *
+	 * @param row a row of an exported dependency file
+	 * @return the id as the file holds it, or null
+	 */
+	private static Object exportedId(Map<String, Object> row) {
+		return row.containsKey("catalog_id") ? row.get("catalog_id") : row.get("engine_id");
 	}
 
 	private static List<Dependency> withoutOwnerAndRepeats(String catalogId, Collection<Dependency> dependencies) {
@@ -831,17 +847,16 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 	public static AccessPermissionEnum getDelegatedPermission(String catalogId, String catalogType, String dependencyId,
 			String dependencyType, CatalogDependencyRole role) {
-		if (role == null || !role.itemCanHaveDelegatedPermissions()) {
+		String knownCatalogType = CatalogTypes.normalizeOrNull(catalogType);
+		String knownDependencyType = CatalogTypes.normalizeOrNull(dependencyType);
+		if (role == null || !role.itemCanHaveDelegatedPermissions() || knownCatalogType == null
+				|| knownDependencyType == null) {
 			return null;
 		}
-		try {
-			EngineGrantee item = CatalogTypes.isProjectType(catalogType) ? EngineGrantee.ofApp(catalogId)
-					: new EngineGrantee(catalogId, CatalogTypes.normalize(catalogType));
-			return SecurityEngineAccessUtils.getGranteePermission(item, dependencyId,
-					CatalogTypes.isProjectType(dependencyType));
-		} catch (IllegalArgumentException e) {
-			return null;
-		}
+		EngineGrantee item = CatalogTypes.isProjectType(knownCatalogType) ? EngineGrantee.ofApp(catalogId)
+				: new EngineGrantee(catalogId, knownCatalogType);
+		return SecurityEngineAccessUtils.getGranteePermission(item, dependencyId,
+				CatalogTypes.isProjectType(knownDependencyType));
 	}
 
 	/**
@@ -873,11 +888,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 				|| !role.itemCanHaveDelegatedPermissions()) {
 			return null;
 		}
-		try {
-			if (CatalogTypes.isProjectType(catalogType) || CatalogTypes.isProjectType(dependencyType)) {
-				return null;
-			}
-		} catch (IllegalArgumentException e) {
+		if (!CatalogTypes.isEngineType(catalogType) || !CatalogTypes.isEngineType(dependencyType)) {
 			return null;
 		}
 		return SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(appBehindCalls), dependencyId,
@@ -1079,7 +1090,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 				continue;
 			}
 
-			boolean isEngine = dependentEngineType == null || !CatalogTypes.isProjectType(dependentEngineType);
+			boolean isEngine = !CatalogTypes.isProjectType(dependentEngineType);
 			PermissionTargetResource dependency = isEngine ? PermissionTargetResource.engine(dependentEngineId)
 					: PermissionTargetResource.project(dependentEngineId);
 			// only a model has usage limits
