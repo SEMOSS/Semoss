@@ -253,7 +253,7 @@ public final class EngineCloneUtility {
 	 * Gives the clone the source's dependencies, each link as it is. The clone's
 	 * configuration is a copy of the source's, so its automatic links are the same,
 	 * and its manual ones come along. Like a recorded dependency elsewhere, a
-	 * failure here never fails the clone: it is logged and left for the backfill.
+	 * failure here never fails the clone: it is logged and left for the next sync.
 	 *
 	 * @param user           the user who owns the clone
 	 * @param sourceEngineId the engine cloned

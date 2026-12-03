@@ -39,6 +39,7 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.inferencetracking.reactors.workspaces.AbstractWorkspaceReactor;
+import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
@@ -122,8 +123,8 @@ public class DetachSkillFromWorkspaceReactor extends AbstractReactor {
 
 		if (deleted > 0) {
 			try {
-				SecurityCatalogDependencyUtils.removeAutomaticDependency(workspaceId, skillId,
-						CatalogDependencyRole.SKILL);
+				SecurityCatalogDependencyUtils.removeAutomaticDependency(user, workspaceId,
+						IProject.PROJECT_TYPE.WORKSPACE.name(), skillId, CatalogDependencyRole.SKILL);
 			} catch (Exception depEx) {
 				classLogger.warn(
 						"Detached skill '{}' from workspace '{}' but failed to remove CATALOGDEPENDENCIES entry",

@@ -89,8 +89,8 @@ public final class UserCatalogDependencyAccess {
 	 *         delegated permission covers, with {@code delegatedTo}, the id of the
 	 *         app, agent or engine that holds it. Each has its {@code id},
 	 *         {@code kind}, {@code type}, {@code isPrivate}, its {@code name} when
-	 *         it is not private, {@code neededBy}, the id of the catalog item that
-	 *         depends on it, and {@code role}, why
+	 *         it is not private, {@code dependentId}, the id of the catalog item
+	 *         that depends on it, and {@code role}, why
 	 * @throws IllegalStateException when the dependencies cannot be read
 	 */
 	public static Map<String, Object> check(User user, String catalogId, String catalogType) {
@@ -167,7 +167,7 @@ public final class UserCatalogDependencyAccess {
 	 * @param catalogItem the engine or project it is, or null when it is in neither
 	 *                    table
 	 * @return its id, kind, type and isPrivate, its name when it is not private,
-	 *         and the neededBy and role of the link
+	 *         and the dependentId and role of the link
 	 */
 	private static Map<String, Object> describeDependency(UserCatalogPermissions permissions, DependencyLink link,
 			CatalogItem catalogItem) {
@@ -181,7 +181,7 @@ public final class UserCatalogDependencyAccess {
 		if (!isPrivate) {
 			row.put("name", catalogItem.name());
 		}
-		row.put("neededBy", link.catalogId());
+		row.put("dependentId", link.catalogId());
 		row.put("role", link.role().name());
 		return row;
 	}

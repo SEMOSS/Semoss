@@ -355,13 +355,15 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param catalogId    the engine id or project id
 	 * @param catalogType  its engine type or project type
 	 * @param dependencies the manual dependencies; an empty list removes them all
-	 * @throws IllegalArgumentException when two have the same name
+	 * @throws IllegalArgumentException when the user cannot edit the item, or two
+	 *                                  have the same name
 	 * @throws IllegalStateException    when they cannot be saved; nothing is
 	 *                                  changed
 	 */
 	public static void setManualDependencies(User user, String catalogId, String catalogType,
 			Collection<Dependency> dependencies) {
 		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		requireEditor(user, catalogId, normalizedCatalogType);
 		List<Dependency> manual = new ArrayList<>();
 		for (Dependency dependency : withoutSelfAndRepeats(catalogId, dependencies)) {
 			manual.add(
@@ -390,7 +392,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param roles        the roles the caller derives
 	 * @param dependencies the dependencies it derived now, each under one of the
 	 *                     roles; an empty list removes them all
-	 * @throws IllegalStateException when they cannot be saved; nothing is changed
+	 * @throws IllegalArgumentException when the user cannot edit the item
+	 * @throws IllegalStateException    when they cannot be saved; nothing is
+	 *                                  changed
 	 */
 	public static void syncAutomaticDependencies(User user, String catalogId, String catalogType,
 			Collection<CatalogDependencyRole> roles, Collection<Dependency> dependencies) {
@@ -398,6 +402,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			return;
 		}
 		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		requireEditor(user, catalogId, normalizedCatalogType);
 		List<Dependency> automatic = requireAutomaticWithRoles(catalogId, roles, dependencies);
 		List<String> roleNames = roles.stream().map(CatalogDependencyRole::name).distinct().toList();
 		inTransaction(catalogId, "save the automatic dependencies of", connection -> {
@@ -416,11 +421,14 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param catalogType  its engine type or project type
 	 * @param dependencies the automatic dependencies to add; ones it has already
 	 *                     under the same role are skipped
-	 * @throws IllegalStateException when they cannot be saved; nothing is changed
+	 * @throws IllegalArgumentException when the user cannot edit the item
+	 * @throws IllegalStateException    when they cannot be saved; nothing is
+	 *                                  changed
 	 */
 	public static void addAutomaticDependencies(User user, String catalogId, String catalogType,
 			Collection<Dependency> dependencies) {
 		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		requireEditor(user, catalogId, normalizedCatalogType);
 		List<Dependency> automatic = requireAutomaticWithRoles(catalogId, Arrays.asList(CatalogDependencyRole.values()),
 				dependencies);
 		inTransaction(catalogId, "add automatic dependencies to", connection -> {
@@ -441,12 +449,17 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * from before IS_AUTOMATIC, which the same save most likely wrote, so it is
 	 * removed with it.
 	 *
+	 * @param user         who saved the item
 	 * @param catalogId    the engine id or project id
+	 * @param catalogType  its engine type or project type
 	 * @param dependencyId the engine id or project id
 	 * @param role         the role it no longer has
-	 * @throws IllegalStateException when it cannot be removed
+	 * @throws IllegalArgumentException when the user cannot edit the item
+	 * @throws IllegalStateException    when it cannot be removed
 	 */
-	public static void removeAutomaticDependency(String catalogId, String dependencyId, CatalogDependencyRole role) {
+	public static void removeAutomaticDependency(User user, String catalogId, String catalogType, String dependencyId,
+			CatalogDependencyRole role) {
+		requireEditor(user, catalogId, CatalogTypes.normalize(catalogType));
 		inTransaction(catalogId, "remove an automatic dependency of", connection -> {
 			QueryExecutionUtility.executeUpdate(connection,
 					"DELETE FROM " + TABLE + " WHERE CATALOGID=? AND DEPENDENCYID=? AND IS_AUTOMATIC = ? AND ROLE=?",
@@ -490,11 +503,15 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param catalogId    the engine id or project id
 	 * @param catalogType  its engine type or project type
 	 * @param dependencies its dependencies
-	 * @throws IllegalStateException when they cannot be saved; nothing is changed
+	 * @throws IllegalArgumentException when the user cannot edit the item, or two
+	 *                                  manual ones have the same name
+	 * @throws IllegalStateException    when they cannot be saved; nothing is
+	 *                                  changed
 	 */
 	public static void replaceAllDependencies(User user, String catalogId, String catalogType,
 			Collection<Dependency> dependencies) {
 		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		requireEditor(user, catalogId, normalizedCatalogType);
 		List<Dependency> kept = withoutSelfAndRepeats(catalogId, dependencies);
 		checkUniqueNames(kept.stream().filter(Dependency::isManual).toList());
 		inTransaction(catalogId, "set the dependencies of", connection -> {
@@ -550,6 +567,26 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to delete the dependencies of {}", Utility.cleanLogString(catalogId), e);
+		}
+	}
+
+	/**
+	 * Requires the user to be able to edit the catalog item whose dependencies are
+	 * written, as every other write to an engine or a project does
+	 * ({@link ResourceWriteAccess}): an editor or owner, its creator before anyone
+	 * is given access to it, an admin in an admin reactor, or the platform's own
+	 * work for no user ({@link prerna.engine.impl.pipeline.PlatformOperation}).
+	 *
+	 * @param user        the signed in user, or null for the platform's own work
+	 * @param catalogId   the engine id or project id
+	 * @param catalogType its engine type or project type
+	 * @throws IllegalArgumentException when the user cannot edit the item
+	 */
+	private static void requireEditor(User user, String catalogId, String catalogType) {
+		if (CatalogTypes.isProjectType(catalogType)) {
+			ResourceWriteAccess.requireProject(user, catalogId, AccessPermissionEnum.EDIT);
+		} else {
+			ResourceWriteAccess.requireEngine(user, catalogId, AccessPermissionEnum.EDIT);
 		}
 	}
 
@@ -644,8 +681,8 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	/**
 	 * Records the dependencies of a catalog item that has just been saved. The
 	 * item's save has already happened, so a write that fails is logged and does
-	 * not fail the save: SyncCatalogDependencies and the admin backfill work the
-	 * automatic dependencies out again from what the item has saved.
+	 * not fail the save: SyncCatalogDependencies and AdminSyncCatalogDependencies
+	 * work the automatic dependencies out again from what the item has saved.
 	 *
 	 * @param catalogId the engine id or project id that was saved
 	 * @param write     reads what the item depends on and writes it

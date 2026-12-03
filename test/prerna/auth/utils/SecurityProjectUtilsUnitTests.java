@@ -52,6 +52,7 @@ import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -1021,6 +1022,81 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		SecurityProjectUtils.deleteProject(user, "testProjectId");
 
 		assertFalse(SecurityProjectUtils.projectExists("testProjectId"));
+	}
+
+	/**
+	 * The teams given the project, its insights' people, teams, metadata, frames
+	 * and access requests, people's favorites and the GitHub link go with the
+	 * project, and another project keeps its own.
+	 */
+	@Test
+	void testDeleteProject_removesEveryRowOfTheProject() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User requester = UnitTestSecurityAuthUtils.createUser("requester", false);
+		for (String projectId : List.of("testProjectId", "otherProjectId")) {
+			String insightId = projectId + "Insight";
+			UnitTestSecurityAuthUtils.createProject(projectId, projectId + "Name", user);
+			UnitTestSecurityAuthUtils.createInsight(projectId, insightId, "insightName", "grid");
+			addProjectRow("INSERT INTO GROUPPROJECTPERMISSION (ID, TYPE, PROJECTID, PERMISSION) VALUES (?,?,?,?)",
+					"data", "CUSTOM", projectId, AccessPermissionEnum.READ_ONLY.getId());
+			addProjectRow(
+					"INSERT INTO USERINSIGHTPERMISSION (USERID, PROJECTID, INSIGHTID, PERMISSION) VALUES (?,?,?,?)",
+					"adminid", projectId, insightId, AccessPermissionEnum.OWNER.getId());
+			addProjectRow(
+					"INSERT INTO GROUPINSIGHTPERMISSION (ID, TYPE, PROJECTID, INSIGHTID, PERMISSION) VALUES (?,?,?,?,?)",
+					"data", "CUSTOM", projectId, insightId, AccessPermissionEnum.READ_ONLY.getId());
+			addProjectRow(
+					"INSERT INTO INSIGHTMETA (PROJECTID, INSIGHTID, METAKEY, METAVALUE, METAORDER) VALUES (?,?,?,?,?)",
+					projectId, insightId, "description", "an insight", 0);
+			addProjectRow(
+					"INSERT INTO INSIGHTFRAMES (PROJECTID, INSIGHTID, TABLENAME, TABLETYPE, COLUMNNAME, COLUMNTYPE) VALUES (?,?,?,?,?,?)",
+					projectId, insightId, "FRAME", "GRID", "COLUMN", "STRING");
+			addProjectRow(
+					"INSERT INTO USERINSIGHTPREFERENCE (USERID, TYPE, PROJECTID, INSIGHTID, FAVORITE, VISIBILITY) VALUES (?,?,?,?,?,?)",
+					"adminid", "NATIVE", projectId, insightId, true, true);
+			addProjectRow("INSERT INTO GITHUB_PROJECT_LINK (PROJECT_ID, APP_ID, REPO_FULL_NAME) VALUES (?,?,?)",
+					projectId, 1L, "owner/" + projectId);
+			SecurityInsightUtils.setUserAccessRequest("requesterid", "NATIVE", projectId, "to read it", insightId,
+					AccessPermissionEnum.READ_ONLY.getId(), requester);
+			SecurityProjectUtils.setProjectFavorite(user, projectId, true);
+		}
+		Map<String, Long> otherRowsBefore = rowsOfProject("otherProjectId");
+
+		SecurityProjectUtils.deleteProject(user, "testProjectId");
+
+		rowsOfProject("testProjectId").forEach((table, rows) -> assertEquals(0L, rows, table));
+		assertEquals(otherRowsBefore, rowsOfProject("otherProjectId"));
+		otherRowsBefore.forEach((table, rows) -> assertTrue(rows > 0, table));
+	}
+
+	private void addProjectRow(String sql, Object... values) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb, sql, ps -> {
+			for (int i = 0; i < values.length; i++) {
+				ps.setObject(i + 1, values[i]);
+			}
+		});
+	}
+
+	/**
+	 * Counts a project's rows in each table its delete clears beyond the project's
+	 * own row, by the table's name.
+	 */
+	private Map<String, Long> rowsOfProject(String projectId) throws SQLException {
+		Map<String, String> projectColumnByTable = new LinkedHashMap<>();
+		for (String table : List.of("PROJECTPERMISSION", "GROUPPROJECTPERMISSION", "INSIGHT", "USERINSIGHTPERMISSION",
+				"GROUPINSIGHTPERMISSION", "USERPROJECTPREFERENCE", "USERINSIGHTPREFERENCE", "INSIGHTMETA",
+				"INSIGHTFRAMES", "INSIGHTACCESSREQUEST")) {
+			projectColumnByTable.put(table, "PROJECTID");
+		}
+		projectColumnByTable.put("GITHUB_PROJECT_LINK", "PROJECT_ID");
+		Map<String, Long> rows = new LinkedHashMap<>();
+		for (Map.Entry<String, String> entry : projectColumnByTable.entrySet()) {
+			rows.put(entry.getKey(),
+					((Number) UnitTestGroupTables.queryValue(securityDb,
+							"SELECT COUNT(*) FROM " + entry.getKey() + " WHERE " + entry.getValue() + "=?", projectId))
+							.longValue());
+		}
+		return rows;
 	}
 
 	///

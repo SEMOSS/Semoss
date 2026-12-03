@@ -50,7 +50,7 @@ import prerna.prompt.PromptUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.skill.SkillProjects;
-import prerna.reactor.security.CatalogDependencyResync;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
@@ -602,7 +602,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	/**
 	 * Records the automatic dependencies of an agent that has just been saved: its
 	 * tools, knowledge, skills, model and subagents, read from what it has saved
-	 * ({@link CatalogDependencyResync#resyncWorkspace}). Call it once the agent's
+	 * ({@link CatalogDependencySync#syncWorkspace}). Call it once the agent's
 	 * resources and config json are written. A read or a write that fails is logged
 	 * and does not fail the agent's save.
 	 *
@@ -611,7 +611,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 */
 	protected static void recordWorkspaceDependencies(User user, String workspaceId) {
 		SecurityCatalogDependencyUtils.recordAfterSave(workspaceId,
-				() -> CatalogDependencyResync.resyncWorkspace(user, workspaceId));
+				() -> CatalogDependencySync.syncWorkspace(user, workspaceId));
 	}
 
 	/**

@@ -50,7 +50,7 @@ import prerna.project.api.IProject;
 import prerna.project.impl.ProjectPortalsHelper;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.security.CatalogDependencyResync;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -135,7 +135,7 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 
 		// auto save the engine dependencies as well
 		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
-				() -> CatalogDependencyResync.resyncBlocks(user, projectId));
+				() -> CatalogDependencySync.syncBlocks(user, projectId));
 		SecurityProjectUtils.updateProjectLastEditedDate(projectId);
 		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE, projectId,
 				project.getProjectName(), Map.of("changedFields", List.of("blocks", "dependencies")));

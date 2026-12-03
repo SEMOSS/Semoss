@@ -60,16 +60,16 @@ import prerna.util.ValueUtils;
  * <p>
  * Every chosen id's type is read before the first item is, so a read that fails
  * ends the call with nothing changed. The items are then read one at a time by
- * {@link CatalogDependencyBackfill}, which opens nothing that was not open and,
+ * {@link CatalogDependencyBulkSync}, which opens nothing that was not open and,
  * on a cluster node, removes again each item it had to pull. An item that
  * cannot be read is named in the reply and the rest are still read. An id no
  * item has is named as failed, and an item with nothing to derive, such as a
  * skill, is named as skipped.
  * </p>
  */
-public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
+public class AdminSyncCatalogDependenciesReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(AdminBackfillCatalogDependenciesReactor.class);
+	private static final Logger classLogger = LogManager.getLogger(AdminSyncCatalogDependenciesReactor.class);
 
 	/** The engine and project ids to sync */
 	private static final String CATALOG_IDS_KEY = "catalogIds";
@@ -77,7 +77,7 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 	/** The reply keys that count the items read, in the reply's order */
 	private static final List<String> COUNT_KEYS = List.of("engines", "agents", "automations", "blocks", "code");
 
-	public AdminBackfillCatalogDependenciesReactor() {
+	public AdminSyncCatalogDependenciesReactor() {
 		this.keysToGet = new String[] { CATALOG_IDS_KEY };
 		this.keyRequired = new int[] { 1 };
 	}
@@ -92,7 +92,7 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 		List<String> catalogIds = readCatalogIds();
 		Map<String, String> typeById = readTypes(catalogIds);
 
-		CatalogDependencyBackfill backfill = CatalogDependencyBackfill.forThisServer();
+		CatalogDependencyBulkSync bulkSync = CatalogDependencyBulkSync.forThisServer();
 		Map<String, Integer> counts = new LinkedHashMap<>();
 		for (String countKey : COUNT_KEYS) {
 			counts.put(countKey, 0);
@@ -102,7 +102,7 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 		for (String catalogId : catalogIds) {
 			String catalogType = typeById.get(catalogId);
 			if (catalogType == null) {
-				classLogger.warn("Backfill could not read {}: no engine or project has the id",
+				classLogger.warn("Sync could not read {}: no engine or project has the id",
 						Utility.cleanLogString(catalogId));
 				failed.add(catalogId);
 				continue;
@@ -113,11 +113,10 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 				continue;
 			}
 			try {
-				backfill.resync(user, catalogId, catalogType);
+				bulkSync.sync(user, catalogId, catalogType);
 				counts.merge(countKey, 1, Integer::sum);
 			} catch (Exception e) {
-				classLogger.warn("Backfill could not record the dependencies of {}", Utility.cleanLogString(catalogId),
-						e);
+				classLogger.warn("Sync could not record the dependencies of {}", Utility.cleanLogString(catalogId), e);
 				failed.add(catalogId);
 			}
 		}

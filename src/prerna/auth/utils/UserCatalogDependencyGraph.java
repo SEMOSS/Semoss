@@ -76,9 +76,9 @@ public final class UserCatalogDependencyGraph {
 		/** The catalog item the graph is around */
 		ROOT,
 		/** What the root uses, directly or through what it uses */
-		USES,
+		DEPENDENCIES,
 		/** What uses the root, directly or through what uses it */
-		USED_BY
+		DEPENDENTS
 	}
 
 	/**
@@ -126,7 +126,7 @@ public final class UserCatalogDependencyGraph {
 		if (direction != CatalogDependencyDirection.DEPENDENTS) {
 			CatalogDependencyReader.walkDependenciesOf(catalogId, depth, (link, linkDepth) -> {
 				placedNodeById.putIfAbsent(link.dependencyId(),
-						new PlacedNode(Side.USES, linkDepth, link.dependencyType()));
+						new PlacedNode(Side.DEPENDENCIES, linkDepth, link.dependencyType()));
 				linkByEdgeId.putIfAbsent(edgeId(link, link.dependencyId()), link);
 				return permissions.canUse(link.dependencyId(), link.dependencyType());
 			});
@@ -143,7 +143,7 @@ public final class UserCatalogDependencyGraph {
 					boolean isDependencyShown = shownIds.contains(link.dependencyId());
 					if (dependentId.equals(catalogId) || permissions.canUse(dependentId, link.catalogType())) {
 						placedNodeById.putIfAbsent(dependentId,
-								new PlacedNode(Side.USED_BY, level + 1, link.catalogType()));
+								new PlacedNode(Side.DEPENDENTS, level + 1, link.catalogType()));
 						shownIds.add(dependentId);
 						String edgeTargetId = isDependencyShown ? link.dependencyId() : HIDDEN_DEPENDENTS_ID;
 						String edgeId = edgeId(link, edgeTargetId);
@@ -243,7 +243,7 @@ public final class UserCatalogDependencyGraph {
 		if (hiddenCount > 0) {
 			Map<String, Object> node = new LinkedHashMap<>();
 			node.put("id", HIDDEN_DEPENDENTS_ID);
-			node.put("side", Side.USED_BY.name());
+			node.put("side", Side.DEPENDENTS.name());
 			node.put("depth", nearestHiddenDepth);
 			node.put("hiddenCount", hiddenCount);
 			nodes.add(node);

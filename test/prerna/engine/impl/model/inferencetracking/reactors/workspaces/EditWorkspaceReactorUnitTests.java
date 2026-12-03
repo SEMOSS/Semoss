@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking.reactors.workspaces;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,7 +55,7 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
-import prerna.reactor.security.CatalogDependencyResync;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -48,7 +75,7 @@ class EditWorkspaceReactorUnitTests {
 	private User user;
 	private MockedStatic<SecurityProjectUtils> security;
 	private MockedStatic<SecurityCatalogDependencyUtils> dependencies;
-	private MockedStatic<CatalogDependencyResync> resync;
+	private MockedStatic<CatalogDependencySync> sync;
 	private MockedStatic<ModelInferenceLogsUtils> workspaces;
 	private MockedStatic<UserAuditTrailUtils> audit;
 
@@ -66,7 +93,7 @@ class EditWorkspaceReactorUnitTests {
 		dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 		dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any())).thenCallRealMethod();
 		dependencies.when(() -> SecurityCatalogDependencyUtils.getDependencies(AGENT)).thenReturn(List.of());
-		resync = mockStatic(CatalogDependencyResync.class);
+		sync = mockStatic(CatalogDependencySync.class);
 		workspaces = mockStatic(ModelInferenceLogsUtils.class);
 		workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(AGENT))
 				.thenReturn(Map.of("workspace_id", AGENT, "is_active", true));
@@ -79,7 +106,7 @@ class EditWorkspaceReactorUnitTests {
 	void cleanup() {
 		audit.close();
 		workspaces.close();
-		resync.close();
+		sync.close();
 		dependencies.close();
 		security.close();
 	}
@@ -89,12 +116,12 @@ class EditWorkspaceReactorUnitTests {
 		NounMetadata saved = edit(Map.of()).execute();
 
 		assertEquals(true, saved.getValue());
-		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencyResync.class);
+		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencySync.class);
 		order.verify(workspaces, () -> ModelInferenceLogsUtils.updateWorkspaceEntry(eq(AGENT), eq("Research"), any(),
 				any(), eq(true), any()));
 		order.verify(workspaces, () -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(AGENT), any()));
-		order.verify(resync, () -> CatalogDependencyResync.resyncWorkspace(user, AGENT));
-		resync.verify(() -> CatalogDependencyResync.resyncWorkspace(any(), any()), times(1));
+		order.verify(sync, () -> CatalogDependencySync.syncWorkspace(user, AGENT));
+		sync.verify(() -> CatalogDependencySync.syncWorkspace(any(), any()), times(1));
 	}
 
 	/**
@@ -109,7 +136,7 @@ class EditWorkspaceReactorUnitTests {
 		workspaces.verify(
 				() -> ModelInferenceLogsUtils.updateWorkspaceEntry(any(), any(), any(), any(), anyBoolean(), any()),
 				never());
-		resync.verifyNoInteractions();
+		sync.verifyNoInteractions();
 	}
 
 	@Test
@@ -121,7 +148,7 @@ class EditWorkspaceReactorUnitTests {
 		NounMetadata failed = edit(Map.of()).execute();
 
 		assertEquals(PixelDataType.ERROR, failed.getNounType());
-		resync.verifyNoInteractions();
+		sync.verifyNoInteractions();
 	}
 
 	/**
@@ -137,12 +164,12 @@ class EditWorkspaceReactorUnitTests {
 
 		Map<String, Object> answer = ValueUtils.toStringKeyMap(saved.getValue());
 		assertEquals(true, answer.get("success"));
-		resync.verify(() -> CatalogDependencyResync.resyncWorkspace(user, AGENT), times(1));
+		sync.verify(() -> CatalogDependencySync.syncWorkspace(user, AGENT), times(1));
 	}
 
 	@Test
 	void dependenciesThatCannotBeRecordedDoNotFailTheEdit() {
-		resync.when(() -> CatalogDependencyResync.resyncWorkspace(any(), any()))
+		sync.when(() -> CatalogDependencySync.syncWorkspace(any(), any()))
 				.thenThrow(new IllegalStateException("Unable to save the dependencies of " + AGENT));
 
 		NounMetadata saved = edit(Map.of()).execute();

@@ -63,7 +63,7 @@ class GetCatalogDependencyGraphReactorUnitTests extends AbstractReactorPermissio
 		assertEquals(2, nodes.size());
 		Map<String, Object> project = ValueUtils.toStringKeyMap(nodes.get(1));
 		assertEquals(PROJECT, project.get("id"));
-		assertEquals("USED_BY", project.get("side"));
+		assertEquals("DEPENDENTS", project.get("side"));
 		assertEquals(2, project.get("permission"));
 		assertEquals(1, ((List<?>) graph.get("edges")).size());
 	}

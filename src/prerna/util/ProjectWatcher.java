@@ -131,6 +131,7 @@ public class ProjectWatcher extends AbstractFileWatcher {
 
 		// loading platform agents (immutable, global system workspaces)
 		List<String> defaultAgents = SystemDefaultEngines.getSystemAgents();
+		List<String> seededAgents = new ArrayList<>();
 		for (String engineId : defaultAgents) {
 			String fileName = engineId + this.extension;
 			if (new File(folderToWatch + "/platform__" + fileName).exists()) {
@@ -140,6 +141,7 @@ public class ProjectWatcher extends AbstractFileWatcher {
 					SystemProjectSeeder.seed(engineId, folderToWatch + "/platform__" + fileName,
 							ModelInferenceLogsUtils.WORKSPACE_PROJECT_TAG, "SYSTEM");
 					SystemAgentSeeder.seed(engineId);
+					seededAgents.add(engineId);
 					// load the project object and don't pull from cloud
 					Utility.getProject(engineId, false);
 				} catch (Exception e) {
@@ -148,6 +150,7 @@ public class ProjectWatcher extends AbstractFileWatcher {
 				}
 			}
 		}
+		seededAgents.forEach(SystemAgentSeeder::recordDependencies);
 	}
 
 	/**

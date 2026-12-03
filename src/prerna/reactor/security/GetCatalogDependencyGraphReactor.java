@@ -73,7 +73,7 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Get the dependency graph around an engine or project the user can view: what it uses "
-						+ "and what uses it, as nodes and edges. Each node has its side (ROOT, USES or USED_BY), its "
+						+ "and what uses it, as nodes and edges. Each node has its side (ROOT, DEPENDENCIES or DEPENDENTS), its "
 						+ "depth, and the user's own permission on it (1 owner, 2 edit, 3 read only) with its "
 						+ "accessSource (DIRECT, TEAM or PUBLIC) and any requestedPermission that waits. An item "
 						+ "private to the user has only its id and type, and nothing below it is read. Items that "

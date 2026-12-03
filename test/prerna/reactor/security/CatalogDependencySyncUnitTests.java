@@ -76,10 +76,10 @@ import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
 /**
- * Resyncing an item's automatic dependencies never clears them because its
- * saved configuration could not be read, and an engine's are written once.
+ * Syncing an item's automatic dependencies never clears them because its saved
+ * configuration could not be read, and an engine's are written once.
  */
-class CatalogDependencyResyncUnitTests {
+class CatalogDependencySyncUnitTests {
 
 	private final User user = mock(User.class);
 	private MockedStatic<SecurityCatalogDependencyUtils> writes;
@@ -122,7 +122,7 @@ class CatalogDependencyResyncUnitTests {
 					.thenReturn(List.of(Map.of("resource_id", "kb1", "resource_type", "VECTOR")));
 
 			IllegalStateException e = assertThrows(IllegalStateException.class,
-					() -> CatalogDependencyResync.resyncWorkspace(user, "agent1"));
+					() -> CatalogDependencySync.syncWorkspace(user, "agent1"));
 			assertTrue(e.getMessage().contains("agent1"), e.getMessage());
 		}
 		verifyNothingWritten();
@@ -133,7 +133,7 @@ class CatalogDependencyResyncUnitTests {
 		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
 			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry("agent1")).thenReturn(null);
 
-			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncWorkspace(user, "agent1"));
+			assertThrows(IllegalStateException.class, () -> CatalogDependencySync.syncWorkspace(user, "agent1"));
 		}
 		verifyNothingWritten();
 	}
@@ -150,7 +150,7 @@ class CatalogDependencyResyncUnitTests {
 			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType("agent1", null)).thenReturn(null);
 
 			IllegalStateException e = assertThrows(IllegalStateException.class,
-					() -> CatalogDependencyResync.resyncWorkspace(user, "agent1"));
+					() -> CatalogDependencySync.syncWorkspace(user, "agent1"));
 			assertTrue(e.getMessage().contains("agent1"), e.getMessage());
 		}
 		verifyNothingWritten();
@@ -168,7 +168,7 @@ class CatalogDependencyResyncUnitTests {
 							Map.of("resource_id", "skill1", "resource_type", "SKILL"),
 							Map.of("resource_id", "prompt1", "resource_type", "PROMPT")));
 
-			CatalogDependencyResync.resyncWorkspace(user, "agent1");
+			CatalogDependencySync.syncWorkspace(user, "agent1");
 		}
 		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("agent1"),
@@ -187,7 +187,7 @@ class CatalogDependencyResyncUnitTests {
 			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType("agent1", null))
 					.thenReturn(List.of(Map.of("resource_id", "kb1", "resource_type", "VECTOR")));
 
-			CatalogDependencyResync.resyncWorkspace(user, "agent1");
+			CatalogDependencySync.syncWorkspace(user, "agent1");
 		}
 		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("agent1"),
@@ -204,7 +204,7 @@ class CatalogDependencyResyncUnitTests {
 			stubAutomation(utility, folders, assets);
 
 			IllegalStateException e = assertThrows(IllegalStateException.class,
-					() -> CatalogDependencyResync.resyncAutomation(user, "auto1"));
+					() -> CatalogDependencySync.syncAutomation(user, "auto1"));
 			assertTrue(e.getMessage().contains("auto1"), e.getMessage());
 		}
 		verifyNothingWritten();
@@ -216,7 +216,7 @@ class CatalogDependencyResyncUnitTests {
 				MockedStatic<AssetUtility> folders = mockStatic(AssetUtility.class)) {
 			stubAutomation(utility, folders, assets);
 
-			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncAutomation(user, "auto1"));
+			assertThrows(IllegalStateException.class, () -> CatalogDependencySync.syncAutomation(user, "auto1"));
 		}
 		verifyNothingWritten();
 	}
@@ -226,7 +226,7 @@ class CatalogDependencyResyncUnitTests {
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
 			utility.when(() -> Utility.getProject("auto1")).thenReturn(null);
 
-			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncAutomation(user, "auto1"));
+			assertThrows(IllegalStateException.class, () -> CatalogDependencySync.syncAutomation(user, "auto1"));
 		}
 		verifyNothingWritten();
 	}
@@ -249,7 +249,7 @@ class CatalogDependencyResyncUnitTests {
 			utility.when(() -> Utility.getProject("app1")).thenReturn(project);
 			folders.when(() -> AssetUtility.getProjectPortalsFolder("Blocks", "app1")).thenReturn(portals.toString());
 
-			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncBlocks(user, "app1"));
+			assertThrows(IllegalStateException.class, () -> CatalogDependencySync.syncBlocks(user, "app1"));
 		}
 		verifyNothingWritten();
 	}
@@ -272,7 +272,7 @@ class CatalogDependencyResyncUnitTests {
 			utility.when(() -> Utility.getProject("app1")).thenReturn(project);
 			folders.when(() -> AssetUtility.getProjectPortalsFolder("Blocks", "app1")).thenReturn(portals.toString());
 
-			CatalogDependencyResync.resyncBlocks(user, "app1");
+			CatalogDependencySync.syncBlocks(user, "app1");
 		}
 		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("app1"), eq("BLOCKS"),
@@ -293,14 +293,14 @@ class CatalogDependencyResyncUnitTests {
 			utility.when(() -> Utility.getProject("app1")).thenReturn(project);
 			folders.when(() -> AssetUtility.getProjectPortalsFolder("Blocks", "app1")).thenReturn(portals.toString());
 
-			CatalogDependencyResync.resyncBlocks(user, "app1");
+			CatalogDependencySync.syncBlocks(user, "app1");
 		}
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, "app1", "BLOCKS",
 				List.of(CatalogDependencyRole.BLOCK_ENGINE), List.of()), times(1));
 	}
 
 	/**
-	 * The scan of the files read each id's type, so the resync reads none.
+	 * The scan of the files read each id's type, so the sync reads none.
 	 */
 	@Test
 	void aCodeAppRecordsTheIdsFoundInItsFilesWithTheTypesTheScanRead(@TempDir Path assets) {
@@ -321,7 +321,7 @@ class CatalogDependencyResyncUnitTests {
 									Map.of("engineType", "CODE", "engineName", "App")),
 							"failed", Map.of("missing", Map.of("files", List.of()))));
 
-			CatalogDependencyResync.resyncCode(user, "app1");
+			CatalogDependencySync.syncCode(user, "app1");
 		}
 		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("app1"), eq("CODE"),
@@ -345,7 +345,7 @@ class CatalogDependencyResyncUnitTests {
 					() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT, "app1", "Code"))
 					.thenReturn(assets.resolve("gone").toString());
 
-			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncCode(user, "app1"));
+			assertThrows(IllegalStateException.class, () -> CatalogDependencySync.syncCode(user, "app1"));
 		}
 		verifyNothingWritten();
 	}
@@ -363,7 +363,7 @@ class CatalogDependencyResyncUnitTests {
 
 		try (MockedStatic<EngineProxyFactory> proxies = mockStatic(EngineProxyFactory.class)) {
 			proxies.when(() -> EngineProxyFactory.pipelineFile(engine, "pipeline.json")).thenReturn(pipeline);
-			CatalogDependencyResync.resyncEngine(user, engine);
+			CatalogDependencySync.syncEngine(user, engine);
 		}
 
 		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.captor();
@@ -387,7 +387,7 @@ class CatalogDependencyResyncUnitTests {
 				new CaseInsensitiveProperties());
 		when(engine.resolveConfigFile()).thenReturn(router);
 
-		CatalogDependencyResync.resyncEngine(user, engine);
+		CatalogDependencySync.syncEngine(user, engine);
 
 		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("router1"),
@@ -407,7 +407,7 @@ class CatalogDependencyResyncUnitTests {
 		smss.setProperty("MODEL_ENGINE_ID", "judge1");
 		IEngine engine = engine(IEngine.class, "guard1", IEngine.CATALOG_TYPE.GUARDRAIL, smss);
 
-		CatalogDependencyResync.resyncEngine(user, engine);
+		CatalogDependencySync.syncEngine(user, engine);
 
 		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = ArgumentCaptor.captor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("guard1"),
@@ -427,7 +427,7 @@ class CatalogDependencyResyncUnitTests {
 		try (MockedStatic<EngineProxyFactory> proxies = mockStatic(EngineProxyFactory.class)) {
 			proxies.when(() -> EngineProxyFactory.pipelineFile(engine, "pipeline.json")).thenReturn(pipeline);
 			IllegalStateException e = assertThrows(IllegalStateException.class,
-					() -> CatalogDependencyResync.resyncEngine(user, engine));
+					() -> CatalogDependencySync.syncEngine(user, engine));
 			assertTrue(e.getMessage().contains("vector1"), e.getMessage());
 		}
 		verifyNothingWritten();
@@ -441,7 +441,7 @@ class CatalogDependencyResyncUnitTests {
 				new CaseInsensitiveProperties());
 		when(engine.resolveConfigFile()).thenReturn(router);
 
-		assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncEngine(user, engine));
+		assertThrows(IllegalStateException.class, () -> CatalogDependencySync.syncEngine(user, engine));
 		verifyNothingWritten();
 	}
 

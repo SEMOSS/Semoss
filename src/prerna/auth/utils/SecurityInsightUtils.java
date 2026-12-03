@@ -83,6 +83,7 @@ import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class SecurityInsightUtils extends AbstractSecurityUtils {
@@ -2865,23 +2866,30 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the request pending database permission for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param projectId
-	 * @param insightId
-	 * @return
+	 * The level a person asked for on the insight, in their request that waits for
+	 * a decision.
+	 *
+	 * @param userId    the person's id
+	 * @param userType  the person's login type, or null to match the id alone
+	 * @param projectId the project that holds the insight
+	 * @param insightId the insight
+	 * @return the level's id, or null when no request of theirs waits
 	 */
-	public static Integer getUserAccessRequestInsightPermission(String userId, String projectId, String insightId) {
+	public static Integer getUserAccessRequestInsightPermission(String userId, String userType, String projectId,
+			String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("INSIGHTACCESSREQUEST__PERMISSION"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("INSIGHTACCESSREQUEST__REQUEST_USERID", "==", userId));
+		if (!ValueUtils.isBlank(userType)) {
+			qs.addExplicitFilter(
+					SimpleQueryFilter.makeColToValFilter("INSIGHTACCESSREQUEST__REQUEST_TYPE", "==", userType));
+		}
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHTACCESSREQUEST__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHTACCESSREQUEST__INSIGHTID", "==", insightId));
 		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("INSIGHTACCESSREQUEST__APPROVER_DECISION", "==", null));
+				SimpleQueryFilter.makeColToValFilter("INSIGHTACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
 		return QueryExecutionUtility.flushToInteger(securityDb, qs);
 	}
 

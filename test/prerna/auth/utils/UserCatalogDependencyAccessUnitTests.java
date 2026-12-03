@@ -113,8 +113,8 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 
 		assertEquals(false, access.get("ready"));
 		assertEquals(List.of(), access.get("delegated"));
-		assertEquals(List.of(Map.of("id", VECTOR, "kind", "ENGINE", "type", VECTOR_TYPE, "isPrivate", true, "neededBy",
-				AGENT, "role", "KNOWLEDGE")), rows(access.get("missing")));
+		assertEquals(List.of(Map.of("id", VECTOR, "kind", "ENGINE", "type", VECTOR_TYPE, "isPrivate", true,
+				"dependentId", AGENT, "role", "KNOWLEDGE")), rows(access.get("missing")));
 		assertFalse(access.toString().contains(MODEL));
 
 		SecurityEngineUtils.setEngineDiscoverable(admin, VECTOR, true);
@@ -132,9 +132,9 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		Map<String, Object> access = UserCatalogDependencyAccess.check(member, AGENT, AGENT_TYPE);
 
 		assertEquals(false, access.get("ready"));
-		assertEquals(List.of(Map.of("id", VECTOR, "kind", "ENGINE", "type", VECTOR_TYPE, "isPrivate", true, "neededBy",
-				AGENT, "role", "KNOWLEDGE", "delegatedTo", AGENT)), rows(access.get("delegated")));
-		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "neededBy",
+		assertEquals(List.of(Map.of("id", VECTOR, "kind", "ENGINE", "type", VECTOR_TYPE, "isPrivate", true,
+				"dependentId", AGENT, "role", "KNOWLEDGE", "delegatedTo", AGENT)), rows(access.get("delegated")));
+		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "dependentId",
 				VECTOR, "role", "EMBEDDER")), rows(access.get("missing")));
 
 		gives(MODEL, VECTOR, VECTOR_TYPE);
@@ -158,7 +158,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		List<Map<String, Object>> delegated = rows(access.get("delegated"));
 		assertEquals(2, delegated.size());
 		assertEquals(MODEL, delegated.get(1).get("id"));
-		assertEquals(VECTOR, delegated.get(1).get("neededBy"));
+		assertEquals(VECTOR, delegated.get(1).get("dependentId"));
 		assertEquals(AGENT, delegated.get(1).get("delegatedTo"));
 	}
 
@@ -173,7 +173,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 
 		assertEquals(false, access.get("ready"));
 		assertEquals(List.of(), access.get("delegated"));
-		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "neededBy",
+		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "dependentId",
 				"blocks1", "role", "BLOCK_ENGINE")), rows(access.get("missing")));
 	}
 
@@ -192,7 +192,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		List<Map<String, Object>> missing = rows(access.get("missing"));
 		assertEquals(1, missing.size());
 		assertEquals(MODEL, missing.get(0).get("id"));
-		assertEquals(VECTOR, missing.get(0).get("neededBy"));
+		assertEquals(VECTOR, missing.get(0).get("dependentId"));
 	}
 
 	/**

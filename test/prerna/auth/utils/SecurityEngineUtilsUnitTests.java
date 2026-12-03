@@ -1021,6 +1021,34 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct("otherId", "adminid", null)));
 	}
 
+	/**
+	 * The teams given the engine and people's favorites of it go with the engine,
+	 * and another engine keeps its own.
+	 */
+	@Test
+	void testDeleteEngine_removesTeamAccessAndFavorites() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		UnitTestSecurityAuthUtils.createEngine("otherId", "otherAlias", user);
+		for (String engineId : List.of("testId", "otherId")) {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					"INSERT INTO GROUPENGINEPERMISSION (ID, TYPE, ENGINEID, PERMISSION) VALUES (?,?,?,?)", ps -> {
+						ps.setString(1, "data");
+						ps.setString(2, "CUSTOM");
+						ps.setString(3, engineId);
+						ps.setInt(4, AccessPermissionEnum.READ_ONLY.getId());
+					});
+			SecurityEngineUtils.setEngineFavorite(user, engineId, true);
+		}
+
+		SecurityEngineUtils.deleteEngine(user, "testId");
+
+		assertEquals(0L, rowsOfEngine("GROUPENGINEPERMISSION", "testId"));
+		assertEquals(0L, rowsOfEngine("USERENGINEPREFERENCE", "testId"));
+		assertEquals(1L, rowsOfEngine("GROUPENGINEPERMISSION", "otherId"));
+		assertEquals(1L, favoriteRows("otherId"));
+	}
+
 	///
 	/// addEngineUser and editEngineUserPermission with a model usage limit
 	///
@@ -1964,6 +1992,11 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	private long favoriteRows(String engineId) throws SQLException {
 		return ((Number) UnitTestGroupTables.queryValue(securityDb,
 				"SELECT COUNT(*) FROM USERENGINEPREFERENCE WHERE ENGINEID=? AND FAVORITE=TRUE", engineId)).longValue();
+	}
+
+	private long rowsOfEngine(String table, String engineId) throws SQLException {
+		return ((Number) UnitTestGroupTables.queryValue(securityDb,
+				"SELECT COUNT(*) FROM " + table + " WHERE ENGINEID=?", engineId)).longValue();
 	}
 
 	private static String pendingRequestId(String engineId) {

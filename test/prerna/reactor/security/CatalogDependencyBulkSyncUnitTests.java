@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.reactor.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,14 +61,14 @@ import prerna.util.InternalUtility;
 import prerna.util.Utility;
 
 /**
- * How the admin backfill reads one item and what it leaves on the server. An
- * open item is read as it is open. Any other item is read from its files and
- * never opened. On a cluster node, an item not open is pulled first, and one
- * whose files were not on the node is removed again after the read, even when
- * the read fails. An item whose files cannot be found is not read, so its
- * dependencies are not cleared.
+ * How an admin sync of many items reads one item and what it leaves on the
+ * server. An open item is read as it is open. Any other item is read from its
+ * files and never opened. On a cluster node, an item not open is pulled first,
+ * and one whose files were not on the node is removed again after the read,
+ * even when the read fails. An item whose files cannot be found is not read, so
+ * its dependencies are not cleared.
  */
-class CatalogDependencyBackfillUnitTests {
+class CatalogDependencyBulkSyncUnitTests {
 
 	private static final String ENGINE_ID = "engine-1";
 	private static final String ENGINE_NAME = "Sales";
@@ -60,7 +87,7 @@ class CatalogDependencyBackfillUnitTests {
 	private MockedStatic<EngineUtility> folders;
 	private MockedStatic<ClusterUtil> cluster;
 	private MockedStatic<InternalUtility> removals;
-	private MockedStatic<CatalogDependencyResync> resync;
+	private MockedStatic<CatalogDependencySync> sync;
 
 	@BeforeEach
 	void setup() throws IOException {
@@ -80,12 +107,12 @@ class CatalogDependencyBackfillUnitTests {
 				.thenReturn(this.projects.toString());
 		this.cluster = mockStatic(ClusterUtil.class);
 		this.removals = mockStatic(InternalUtility.class);
-		this.resync = mockStatic(CatalogDependencyResync.class);
+		this.sync = mockStatic(CatalogDependencySync.class);
 	}
 
 	@AfterEach
 	void cleanup() {
-		this.resync.close();
+		this.sync.close();
 		this.removals.close();
 		this.cluster.close();
 		this.folders.close();
@@ -98,9 +125,9 @@ class CatalogDependencyBackfillUnitTests {
 	void anOpenEngineIsReadAsItIsOpen() throws Exception {
 		this.loaded.when(() -> Utility.isEngineLoaded(ENGINE_ID)).thenReturn(true);
 
-		new CatalogDependencyBackfill(true).resync(this.user, ENGINE_ID, "MODEL");
+		new CatalogDependencyBulkSync(true).sync(this.user, ENGINE_ID, "MODEL");
 
-		this.resync.verify(() -> CatalogDependencyResync.resyncEngine(this.user, ENGINE_ID));
+		this.sync.verify(() -> CatalogDependencySync.syncEngine(this.user, ENGINE_ID));
 		this.cluster.verifyNoInteractions();
 		this.removals.verifyNoInteractions();
 	}
@@ -109,13 +136,13 @@ class CatalogDependencyBackfillUnitTests {
 	void anEngineOnThisServerIsReadFromItsFilesWithoutOpeningIt() throws Exception {
 		engineFilesOnThisServer();
 
-		new CatalogDependencyBackfill(false).resync(this.user, ENGINE_ID, "MODEL");
+		new CatalogDependencyBulkSync(false).sync(this.user, ENGINE_ID, "MODEL");
 
 		ArgumentCaptor<Properties> smss = ArgumentCaptor.forClass(Properties.class);
-		this.resync.verify(() -> CatalogDependencyResync.resyncEngineFromFiles(eq(this.user), eq(ENGINE_ID),
-				eq(ENGINE_NAME), eq(IEngine.CATALOG_TYPE.MODEL), smss.capture()));
+		this.sync.verify(() -> CatalogDependencySync.syncEngineFromFiles(eq(this.user), eq(ENGINE_ID), eq(ENGINE_NAME),
+				eq(IEngine.CATALOG_TYPE.MODEL), smss.capture()));
 		assertEquals(ENGINE_ID, smss.getValue().getProperty("ENGINE"));
-		this.resync.verify(() -> CatalogDependencyResync.resyncEngine(any(User.class), anyString()), never());
+		this.sync.verify(() -> CatalogDependencySync.syncEngine(any(User.class), anyString()), never());
 		assertTrue(Files.isRegularFile(engineSmss()));
 		this.cluster.verifyNoInteractions();
 		this.removals.verifyNoInteractions();
@@ -124,9 +151,9 @@ class CatalogDependencyBackfillUnitTests {
 	@Test
 	void offAClusterAnEngineWithoutFilesIsNotRead() {
 		assertThrows(IllegalStateException.class,
-				() -> new CatalogDependencyBackfill(false).resync(this.user, ENGINE_ID, "MODEL"));
+				() -> new CatalogDependencyBulkSync(false).sync(this.user, ENGINE_ID, "MODEL"));
 
-		this.resync.verifyNoInteractions();
+		this.sync.verifyNoInteractions();
 	}
 
 	@Test
@@ -134,10 +161,10 @@ class CatalogDependencyBackfillUnitTests {
 		this.cluster.when(() -> ClusterUtil.pullEngine(ENGINE_ID, IEngine.CATALOG_TYPE.MODEL))
 				.thenAnswer(invocation -> engineFilesOnThisServer());
 
-		new CatalogDependencyBackfill(true).resync(this.user, ENGINE_ID, "MODEL");
+		new CatalogDependencyBulkSync(true).sync(this.user, ENGINE_ID, "MODEL");
 
-		this.resync.verify(() -> CatalogDependencyResync.resyncEngineFromFiles(eq(this.user), eq(ENGINE_ID),
-				eq(ENGINE_NAME), eq(IEngine.CATALOG_TYPE.MODEL), any(Properties.class)));
+		this.sync.verify(() -> CatalogDependencySync.syncEngineFromFiles(eq(this.user), eq(ENGINE_ID), eq(ENGINE_NAME),
+				eq(IEngine.CATALOG_TYPE.MODEL), any(Properties.class)));
 		verifyEngineRemoved();
 	}
 
@@ -145,11 +172,11 @@ class CatalogDependencyBackfillUnitTests {
 	void aPulledEngineIsRemovedEvenWhenItsReadFails() {
 		this.cluster.when(() -> ClusterUtil.pullEngine(ENGINE_ID, IEngine.CATALOG_TYPE.MODEL))
 				.thenAnswer(invocation -> engineFilesOnThisServer());
-		this.resync.when(() -> CatalogDependencyResync.resyncEngineFromFiles(any(), any(), any(), any(), any()))
+		this.sync.when(() -> CatalogDependencySync.syncEngineFromFiles(any(), any(), any(), any(), any()))
 				.thenThrow(new IllegalStateException("The router configuration of engine " + ENGINE_ID + " is empty"));
 
 		assertThrows(IllegalStateException.class,
-				() -> new CatalogDependencyBackfill(true).resync(this.user, ENGINE_ID, "MODEL"));
+				() -> new CatalogDependencyBulkSync(true).sync(this.user, ENGINE_ID, "MODEL"));
 
 		verifyEngineRemoved();
 	}
@@ -162,11 +189,11 @@ class CatalogDependencyBackfillUnitTests {
 	void onAClusterAnEngineAlreadyOnTheNodeIsPulledAgainAndKept() throws Exception {
 		engineFilesOnThisServer();
 
-		new CatalogDependencyBackfill(true).resync(this.user, ENGINE_ID, "MODEL");
+		new CatalogDependencyBulkSync(true).sync(this.user, ENGINE_ID, "MODEL");
 
 		this.cluster.verify(() -> ClusterUtil.pullEngine(ENGINE_ID, IEngine.CATALOG_TYPE.MODEL));
-		this.resync.verify(() -> CatalogDependencyResync.resyncEngineFromFiles(eq(this.user), eq(ENGINE_ID),
-				eq(ENGINE_NAME), eq(IEngine.CATALOG_TYPE.MODEL), any(Properties.class)));
+		this.sync.verify(() -> CatalogDependencySync.syncEngineFromFiles(eq(this.user), eq(ENGINE_ID), eq(ENGINE_NAME),
+				eq(IEngine.CATALOG_TYPE.MODEL), any(Properties.class)));
 		assertTrue(Files.isRegularFile(engineSmss()));
 		assertTrue(Files.isDirectory(engineFolder()));
 		this.removals.verifyNoInteractions();
@@ -179,9 +206,9 @@ class CatalogDependencyBackfillUnitTests {
 	@Test
 	void aPullThatBringsNoFilesReadsNothing() {
 		assertThrows(IllegalStateException.class,
-				() -> new CatalogDependencyBackfill(true).resync(this.user, ENGINE_ID, "MODEL"));
+				() -> new CatalogDependencyBulkSync(true).sync(this.user, ENGINE_ID, "MODEL"));
 
-		this.resync.verifyNoInteractions();
+		this.sync.verifyNoInteractions();
 		verifyEngineRemoved();
 	}
 
@@ -190,11 +217,11 @@ class CatalogDependencyBackfillUnitTests {
 		this.cluster.when(() -> ClusterUtil.pullProject(PROJECT_ID))
 				.thenAnswer(invocation -> projectFilesOnThisServer());
 
-		new CatalogDependencyBackfill(true).resync(this.user, PROJECT_ID, "CODE");
+		new CatalogDependencyBulkSync(true).sync(this.user, PROJECT_ID, "CODE");
 
-		this.resync.verify(() -> CatalogDependencyResync.resyncProjectFromFiles(this.user, PROJECT_ID, PROJECT_NAME,
+		this.sync.verify(() -> CatalogDependencySync.syncProjectFromFiles(this.user, PROJECT_ID, PROJECT_NAME,
 				IProject.PROJECT_TYPE.CODE));
-		this.resync.verify(() -> CatalogDependencyResync.resync(any(), any(), any()), never());
+		this.sync.verify(() -> CatalogDependencySync.sync(any(), any(), any()), never());
 		this.removals.verify(() -> InternalUtility.removeProjectLocally(PROJECT_ID, projectFolder().toFile(),
 				projectSmss().toFile()));
 	}
@@ -203,9 +230,9 @@ class CatalogDependencyBackfillUnitTests {
 	void aProjectOnThisServerIsReadFromItsFilesWithoutOpeningIt() throws Exception {
 		projectFilesOnThisServer();
 
-		new CatalogDependencyBackfill(false).resync(this.user, PROJECT_ID, "AUTOMATION");
+		new CatalogDependencyBulkSync(false).sync(this.user, PROJECT_ID, "AUTOMATION");
 
-		this.resync.verify(() -> CatalogDependencyResync.resyncProjectFromFiles(this.user, PROJECT_ID, PROJECT_NAME,
+		this.sync.verify(() -> CatalogDependencySync.syncProjectFromFiles(this.user, PROJECT_ID, PROJECT_NAME,
 				IProject.PROJECT_TYPE.AUTOMATION));
 		assertTrue(Files.isRegularFile(projectSmss()));
 		this.cluster.verifyNoInteractions();
@@ -216,18 +243,18 @@ class CatalogDependencyBackfillUnitTests {
 	void anOpenProjectIsReadAsItIsOpen() throws Exception {
 		this.loaded.when(() -> Utility.projectLoaded(PROJECT_ID)).thenReturn(true);
 
-		new CatalogDependencyBackfill(true).resync(this.user, PROJECT_ID, "BLOCKS");
+		new CatalogDependencyBulkSync(true).sync(this.user, PROJECT_ID, "BLOCKS");
 
-		this.resync.verify(() -> CatalogDependencyResync.resync(this.user, PROJECT_ID, "BLOCKS"));
+		this.sync.verify(() -> CatalogDependencySync.sync(this.user, PROJECT_ID, "BLOCKS"));
 		this.cluster.verifyNoInteractions();
 		this.removals.verifyNoInteractions();
 	}
 
 	@Test
 	void anAgentIsReadFromItsRowsWithoutPullingOrOpening() throws Exception {
-		new CatalogDependencyBackfill(true).resync(this.user, PROJECT_ID, "WORKSPACE");
+		new CatalogDependencyBulkSync(true).sync(this.user, PROJECT_ID, "WORKSPACE");
 
-		this.resync.verify(() -> CatalogDependencyResync.resync(this.user, PROJECT_ID, "WORKSPACE"));
+		this.sync.verify(() -> CatalogDependencySync.sync(this.user, PROJECT_ID, "WORKSPACE"));
 		this.cluster.verifyNoInteractions();
 		this.removals.verifyNoInteractions();
 	}

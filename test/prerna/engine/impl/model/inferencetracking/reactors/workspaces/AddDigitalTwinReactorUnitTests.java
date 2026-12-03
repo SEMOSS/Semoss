@@ -58,7 +58,7 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
-import prerna.reactor.security.CatalogDependencyResync;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -75,7 +75,7 @@ class AddDigitalTwinReactorUnitTests {
 	private User user;
 	private MockedStatic<SecurityProjectUtils> security;
 	private MockedStatic<SecurityCatalogDependencyUtils> dependencies;
-	private MockedStatic<CatalogDependencyResync> resync;
+	private MockedStatic<CatalogDependencySync> sync;
 	private MockedStatic<ProjectHelper> projects;
 	private MockedStatic<ModelInferenceLogsUtils> workspaces;
 	private MockedStatic<UserAuditTrailUtils> audit;
@@ -92,7 +92,7 @@ class AddDigitalTwinReactorUnitTests {
 		security = mockStatic(SecurityProjectUtils.class);
 		dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 		dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any())).thenCallRealMethod();
-		resync = mockStatic(CatalogDependencyResync.class);
+		sync = mockStatic(CatalogDependencySync.class);
 		projects = mockStatic(ProjectHelper.class);
 		workspaces = mockStatic(ModelInferenceLogsUtils.class);
 		audit = mockStatic(UserAuditTrailUtils.class);
@@ -103,7 +103,7 @@ class AddDigitalTwinReactorUnitTests {
 		audit.close();
 		workspaces.close();
 		projects.close();
-		resync.close();
+		sync.close();
 		dependencies.close();
 		security.close();
 	}
@@ -118,10 +118,10 @@ class AddDigitalTwinReactorUnitTests {
 		projects.verify(() -> ProjectHelper.createWorkspaceProject(eq(twinId), eq("My Twin"),
 				eq(IProject.PROJECT_TYPE.WORKSPACE), eq(false), isNull(), isNull(), eq(user), any()));
 		security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), eq(twinId)));
-		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencyResync.class);
+		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencySync.class);
 		order.verify(workspaces,
 				() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(twinId), any(), any(), any(), any(), any()));
-		order.verify(resync, () -> CatalogDependencyResync.resyncWorkspace(user, twinId));
+		order.verify(sync, () -> CatalogDependencySync.syncWorkspace(user, twinId));
 	}
 
 	@Test
@@ -156,7 +156,7 @@ class AddDigitalTwinReactorUnitTests {
 
 		assertEquals(PixelDataType.ERROR, failed.getNounType());
 		security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), any()), never());
-		resync.verifyNoInteractions();
+		sync.verifyNoInteractions();
 	}
 
 	@Test

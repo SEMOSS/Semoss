@@ -44,8 +44,8 @@ import prerna.util.Utility;
 
 /**
  * Works out the automatic dependencies of one engine or project again from what
- * it has saved, and records them, as AdminBackfillCatalogDependencies does for
- * the items an admin chooses: an engine's smss references, guardrails and model
+ * it has saved, and records them, as AdminSyncCatalogDependencies does for the
+ * items an admin chooses: an engine's smss references, guardrails and model
  * router routes, an agent's tools, knowledge, skills, model and subagents, an
  * automation's nodes, a blocks app's engines, and the ids in a code app's
  * files. Manual dependencies are kept. A project type with nothing to derive is
@@ -69,7 +69,7 @@ public class SyncCatalogDependenciesReactor extends AbstractReactor {
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId);
 
 		try {
-			CatalogDependencyResync.resync(user, catalogId, catalogType);
+			CatalogDependencySync.sync(user, catalogId, catalogType);
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {

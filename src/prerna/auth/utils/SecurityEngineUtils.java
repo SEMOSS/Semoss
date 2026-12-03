@@ -1202,12 +1202,14 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Deletes an engine's rows from the security database: the engine, who can use
-	 * it, the engines and projects it depends on, the apps it was given to,
-	 * preferences, metadata, model metadata, access requests and usage limits. The
-	 * items that depend on the engine keep their links to it. The user needs to own
-	 * the engine; the user who created it can also delete it before anyone is given
-	 * access to it, which is how a failed creation is cleaned up.
+	 * Deletes an engine's rows from the security database: the engine, the people
+	 * and teams who can use it, the engines and projects it depends on, the apps
+	 * and engines it was given to, the engines it was given, people's preferences
+	 * for it (their favorites and what they hid), metadata, model metadata, access
+	 * requests and usage limits. The items that depend on the engine keep their
+	 * links to it. The user needs to own the engine; the user who created it can
+	 * also delete it before anyone is given access to it, which is how a failed
+	 * creation is cleaned up.
 	 *
 	 * @param user     the signed in user, or null for the platform's own work
 	 * @param engineId the engine
@@ -1219,6 +1221,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		List<String> deletes = new ArrayList<>();
 		deletes.add("DELETE FROM ENGINE WHERE ENGINEID=?");
 		deletes.add("DELETE FROM ENGINEPERMISSION WHERE ENGINEID=?");
+		deletes.add("DELETE FROM GROUPENGINEPERMISSION WHERE ENGINEID=?");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND (ENGINETYPE IS NULL OR ENGINETYPE <> '"
 				+ PermissionSubject.PROJECT_TYPE + "')");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE <> '"

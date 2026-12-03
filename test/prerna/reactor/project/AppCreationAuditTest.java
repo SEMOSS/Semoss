@@ -55,7 +55,7 @@ import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.project.impl.ProjectPortalsHelper;
-import prerna.reactor.security.CatalogDependencyResync;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.reactor.security.SetProjectMetadataReactor;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
@@ -167,7 +167,7 @@ class AppCreationAuditTest {
 		reactor.setNounStore(store);
 		try (var security = mockStatic(SecurityProjectUtils.class);
 				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
-				var resync = mockStatic(CatalogDependencyResync.class);
+				var sync = mockStatic(CatalogDependencySync.class);
 				var utility = mockStatic(Utility.class);
 				var assets = mockStatic(AssetUtility.class);
 				var json = mockStatic(GsonUtility.class);
@@ -185,17 +185,17 @@ class AppCreationAuditTest {
 						.thenThrow(new IOException("Cannot write blocks"));
 				assertThrows(IllegalArgumentException.class, reactor::execute);
 				dependencies.verifyNoInteractions();
-				resync.verifyNoInteractions();
+				sync.verifyNoInteractions();
 				audit.verifyNoInteractions();
 			} else {
 				dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any()))
 						.thenCallRealMethod();
 				if (dependencyWriteFails) {
-					resync.when(() -> CatalogDependencyResync.resyncBlocks(any(), any()))
+					sync.when(() -> CatalogDependencySync.syncBlocks(any(), any()))
 							.thenThrow(new IllegalStateException("Unable to save the dependencies of project"));
 				}
 				reactor.execute();
-				resync.verify(() -> CatalogDependencyResync.resyncBlocks(user, "project"), times(1));
+				sync.verify(() -> CatalogDependencySync.syncBlocks(user, "project"), times(1));
 				audit.verify(
 						() -> UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE,
 								"project", "Existing app", Map.of("changedFields", List.of("blocks", "dependencies"))),

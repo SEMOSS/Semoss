@@ -56,7 +56,7 @@ import prerna.engine.impl.SmssUtilities;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.security.CatalogDependencyResync;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -379,11 +379,11 @@ public class UploadEngineReactor extends AbstractReactor {
 				finalEngineFolder.getAbsolutePath() + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX)));
 
 		try {
-			CatalogDependencyResync.resyncEngineFromFiles(user, engineId, engineName, engineType, prop);
+			CatalogDependencySync.syncEngineFromFiles(user, engineId, engineName, engineType, prop);
 		} catch (Exception e) {
 			classLogger.warn(
 					"Uploaded engine {} but could not record its dependencies. "
-							+ "Run SyncCatalogDependencies or the admin backfill to record them.",
+							+ "Run SyncCatalogDependencies or AdminSyncCatalogDependencies to record them.",
 					Utility.cleanLogString(engineId), e);
 		}
 

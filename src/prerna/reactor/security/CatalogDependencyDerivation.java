@@ -61,8 +61,8 @@ import prerna.util.ValueUtils;
 /**
  * Works out the automatic dependencies of a catalog item from its own
  * configuration, and saves them. It is the one place a configuration is read
- * for what it depends on: every save and every resync
- * ({@link CatalogDependencyResync}) makes its automatic dependencies here.
+ * for what it depends on: every save and every sync
+ * ({@link CatalogDependencySync}) makes its automatic dependencies here.
  *
  * <p>
  * The derive methods are pure, given a reader of the types of ids
@@ -77,9 +77,9 @@ import prerna.util.ValueUtils;
  * A save of an engine or an automation has the whole configuration in hand and
  * calls the sync for it. A save of an agent or a blocks app changes a part of
  * what is saved, so it reads the dependencies back from what it saved, through
- * {@link CatalogDependencyResync}. A sync never fails the save that calls it:
- * the configuration is the source of truth and was saved already, so a
- * dependency that cannot be recorded is logged and left for the backfill.
+ * {@link CatalogDependencySync}. A sync never fails the save that calls it: the
+ * configuration is the source of truth and was saved already, so a dependency
+ * that cannot be recorded is logged and left for the next sync.
  * </p>
  */
 public final class CatalogDependencyDerivation {
@@ -342,8 +342,8 @@ public final class CatalogDependencyDerivation {
 	/**
 	 * The automatic dependencies of an agent from what it has saved: its resources
 	 * (tools, knowledge and skills; prompts are not catalog items), and the model
-	 * and subagents in its CONFIG_JSON. An agent's save and a resync both read them
-	 * here ({@link CatalogDependencyResync#resyncWorkspace}).
+	 * and subagents in its CONFIG_JSON. An agent's save and a sync both read them
+	 * here ({@link CatalogDependencySync#syncWorkspace}).
 	 *
 	 * @param resources   its WORKSPACE_RESOURCE rows, each with resource_id and
 	 *                    resource_type

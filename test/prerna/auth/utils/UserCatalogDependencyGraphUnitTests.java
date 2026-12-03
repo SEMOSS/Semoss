@@ -127,7 +127,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		assertEquals("TEAM", vector.get("accessSource"));
 
 		Map<String, Object> model = nodes.get(MODEL);
-		assertEquals("USES", model.get("side"));
+		assertEquals("DEPENDENCIES", model.get("side"));
 		assertEquals(1, model.get("depth"));
 		assertEquals("A model", model.get("description"));
 		assertEquals(true, model.get("global"));
@@ -136,7 +136,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		assertTrue(model.get("dateCreated") instanceof String);
 
 		Map<String, Object> agent = nodes.get(AGENT);
-		assertEquals("USED_BY", agent.get("side"));
+		assertEquals("DEPENDENTS", agent.get("side"));
 		assertEquals(1, agent.get("depth"));
 		assertEquals("PROJECT", agent.get("kind"));
 		assertEquals(AGENT_TYPE, agent.get("type"));
@@ -170,7 +170,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		assertEquals(true, vector.get("isPrivate"));
 		assertEquals("ENGINE", vector.get("kind"));
 		assertEquals(VECTOR_TYPE, vector.get("type"));
-		assertEquals("USES", vector.get("side"));
+		assertEquals("DEPENDENCIES", vector.get("side"));
 		assertEquals(1, vector.get("depth"));
 		assertEquals(Set.of("agent1|vector1|KNOWLEDGE"), byId(graph.get("edges")).keySet());
 		assertFalse(graph.toString().contains(MODEL));
@@ -214,11 +214,11 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		Map<String, Map<String, Object>> nodes = byId(graph.get("nodes"));
 		assertEquals(List.of(MODEL, AGENT, UserCatalogDependencyGraph.HIDDEN_DEPENDENTS_ID),
 				new ArrayList<>(nodes.keySet()));
-		assertEquals("USED_BY", nodes.get(AGENT).get("side"));
+		assertEquals("DEPENDENTS", nodes.get(AGENT).get("side"));
 		assertEquals(2, nodes.get(AGENT).get("depth"));
 		Map<String, Object> hidden = nodes.get(UserCatalogDependencyGraph.HIDDEN_DEPENDENTS_ID);
 		assertEquals(Set.of("id", "side", "depth", "hiddenCount"), hidden.keySet());
-		assertEquals("USED_BY", hidden.get("side"));
+		assertEquals("DEPENDENTS", hidden.get("side"));
 		assertEquals(1, hidden.get("depth"));
 		assertEquals(2, hidden.get("hiddenCount"));
 

@@ -55,6 +55,7 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
+import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
@@ -237,11 +238,49 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		SecurityCatalogDependencyUtils.addAutomaticDependencies(owner, "automation1", "AUTOMATION",
 				List.of(automatic("skill1", "SKILL", CatalogDependencyRole.SKILL)));
 
-		SecurityCatalogDependencyUtils.removeAutomaticDependency("automation1", "skill1", CatalogDependencyRole.SKILL);
+		SecurityCatalogDependencyUtils.removeAutomaticDependency(owner, "automation1", "AUTOMATION", "skill1",
+				CatalogDependencyRole.SKILL);
 
 		List<Map<String, Object>> rows = SecurityCatalogDependencyUtils.getDependencyDetails("automation1");
 		assertEquals(1, rows.size());
 		assertEquals("MANUAL", rows.get(0).get("role"));
+	}
+
+	@Test
+	void aUserWhoCannotEditTheItemWritesNoneOfItsDependencies() {
+		User stranger = UnitTestSecurityAuthUtils.createUser("stranger", false);
+		List<Dependency> skill = List.of(automatic("skill1", "SKILL", CatalogDependencyRole.SKILL));
+		SecurityCatalogDependencyUtils.addAutomaticDependencies(owner, "automation1", "AUTOMATION", skill);
+
+		assertThrows(IllegalArgumentException.class, () -> SecurityCatalogDependencyUtils
+				.setManualDependencies(stranger, "function1", "FUNCTION", List.of(new Dependency("model1", "MODEL"))));
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(stranger, "automation1", "AUTOMATION",
+						List.of(CatalogDependencyRole.SKILL), List.of()));
+		assertThrows(IllegalArgumentException.class, () -> SecurityCatalogDependencyUtils
+				.addAutomaticDependencies(stranger, "function1", "FUNCTION", skill));
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.removeAutomaticDependency(stranger, "automation1", "AUTOMATION",
+						"skill1", CatalogDependencyRole.SKILL));
+		assertThrows(IllegalArgumentException.class, () -> SecurityCatalogDependencyUtils
+				.replaceAllDependencies(stranger, "automation1", "AUTOMATION", List.of()));
+
+		assertTrue(SecurityCatalogDependencyUtils.getDependencies("function1").isEmpty());
+		assertEquals(1, SecurityCatalogDependencyUtils.countAutomaticDependencies("automation1"));
+	}
+
+	@Test
+	void aWriteWithNoUserIsOnlyThePlatformsOwnWork() {
+		List<Dependency> skill = List.of(automatic("skill1", "SKILL", CatalogDependencyRole.SKILL));
+
+		assertThrows(IllegalArgumentException.class, () -> SecurityCatalogDependencyUtils.addAutomaticDependencies(null,
+				"automation1", "AUTOMATION", skill));
+		assertEquals(0, SecurityCatalogDependencyUtils.countAutomaticDependencies("automation1"));
+
+		try (PlatformOperation operation = PlatformOperation.begin("catalog dependency test")) {
+			SecurityCatalogDependencyUtils.addAutomaticDependencies(null, "automation1", "AUTOMATION", skill);
+		}
+		assertEquals(1, SecurityCatalogDependencyUtils.countAutomaticDependencies("automation1"));
 	}
 
 	@Test

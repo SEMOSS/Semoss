@@ -1730,12 +1730,15 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Deletes a project's rows from the security database: the project, its
-	 * insights, who can use it, preferences, metadata, asset engines, access
-	 * requests, dependencies, the engines it was given and its usage limits. The
-	 * user needs to own the project; the user who created it can also delete it
-	 * before anyone is given access to it, which is how a failed creation is
-	 * cleaned up.
+	 * Deletes a project's rows from the security database: the project and the
+	 * people and teams who can use it, its insights with the people and teams who
+	 * can use each, their metadata, frames and access requests, people's
+	 * preferences for the project and its insights (their favorites and what they
+	 * hid), the project's metadata, asset engines, access requests, dependencies,
+	 * the engines and projects it was given, the apps and agents it was given to,
+	 * its GitHub link and its usage limits. The user needs to own the project; the
+	 * user who created it can also delete it before anyone is given access to it,
+	 * which is how a failed creation is cleaned up.
 	 *
 	 * @param user      the signed in user, or null for the platform's own work
 	 * @param projectId the project
@@ -1748,11 +1751,18 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		deletes.add("DELETE FROM PROJECT WHERE PROJECTID=?");
 		deletes.add("DELETE FROM INSIGHT WHERE PROJECTID=?");
 		deletes.add("DELETE FROM PROJECTPERMISSION WHERE PROJECTID=?");
+		deletes.add("DELETE FROM GROUPPROJECTPERMISSION WHERE PROJECTID=?");
+		deletes.add("DELETE FROM USERINSIGHTPERMISSION WHERE PROJECTID=?");
+		deletes.add("DELETE FROM GROUPINSIGHTPERMISSION WHERE PROJECTID=?");
 		deletes.add("DELETE FROM USERPROJECTPREFERENCE WHERE PROJECTID=?");
 		deletes.add("DELETE FROM USERINSIGHTPREFERENCE WHERE PROJECTID=?");
 		deletes.add("DELETE FROM PROJECTMETA WHERE PROJECTID=?");
+		deletes.add("DELETE FROM INSIGHTMETA WHERE PROJECTID=?");
+		deletes.add("DELETE FROM INSIGHTFRAMES WHERE PROJECTID=?");
 		deletes.add("DELETE FROM ASSETENGINE WHERE PROJECTID=?");
 		deletes.add("DELETE FROM PROJECTACCESSREQUEST WHERE PROJECTID=?");
+		deletes.add("DELETE FROM INSIGHTACCESSREQUEST WHERE PROJECTID=?");
+		deletes.add("DELETE FROM GITHUB_PROJECT_LINK WHERE PROJECT_ID=?");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE='"
 				+ PermissionSubject.PROJECT_TYPE + "'");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND ENGINETYPE='"

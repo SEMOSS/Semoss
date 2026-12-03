@@ -74,20 +74,20 @@ import prerna.util.ValueUtils;
  *
  * <p>
  * Unlike the syncs a save runs in {@link CatalogDependencyDerivation}, which
- * only log, a resync throws when the item cannot be read or its dependencies
- * cannot be recorded, so the caller can report it. A resync never clears an
- * item's dependencies because its configuration could not be read: an item that
- * is missing, or whose saved configuration is present but cannot be read or
- * parsed (an agent's resources or config json, an automation's definition, a
- * blocks app's blocks json, an engine's pipeline.json or router.json), throws
- * before anything is written. Only an item that has genuinely saved nothing,
- * such as an agent with no config json or a blocks app with no blocks json, has
- * the dependencies it derives cleared.
+ * only log, these throw when the item cannot be read or its dependencies cannot
+ * be recorded, so the caller can report it. They never clear an item's
+ * dependencies because its configuration could not be read: an item that is
+ * missing, or whose saved configuration is present but cannot be read or parsed
+ * (an agent's resources or config json, an automation's definition, a blocks
+ * app's blocks json, an engine's pipeline.json or router.json), throws before
+ * anything is written. Only an item that has genuinely saved nothing, such as
+ * an agent with no config json or a blocks app with no blocks json, has the
+ * dependencies it derives cleared.
  * </p>
  *
  * <p>
  * A save of an agent or a blocks app records its dependencies through
- * {@link #resyncWorkspace} or {@link #resyncBlocks} once the save has happened,
+ * {@link #syncWorkspace} or {@link #syncBlocks} once the save has happened,
  * inside {@link SecurityCatalogDependencyUtils#recordAfterSave}, so what is
  * recorded is what the item has saved.
  * </p>
@@ -98,9 +98,9 @@ import prerna.util.ValueUtils;
  * leaves all of them as they were.
  * </p>
  */
-public final class CatalogDependencyResync {
+public final class CatalogDependencySync {
 
-	private CatalogDependencyResync() {
+	private CatalogDependencySync() {
 
 	}
 
@@ -118,22 +118,22 @@ public final class CatalogDependencyResync {
 	 * @throws Exception                when the item cannot be read or its
 	 *                                  dependencies cannot be recorded
 	 */
-	public static void resync(User user, String catalogId, String catalogType) throws Exception {
+	public static void sync(User user, String catalogId, String catalogType) throws Exception {
 		String type = ValueUtils.isBlank(catalogType) ? CatalogTypes.readTypeOf(catalogId)
 				: CatalogTypes.normalize(catalogType);
 		if (type == null) {
 			throw new IllegalArgumentException("No engine or project has the id " + catalogId);
 		}
 		if (!CatalogTypes.isProjectType(type)) {
-			resyncEngine(user, catalogId);
+			syncEngine(user, catalogId);
 			return;
 		}
 		IProject.PROJECT_TYPE projectType = IProject.PROJECT_TYPE.valueOf(type);
 		switch (projectType) {
-		case WORKSPACE -> resyncWorkspace(user, catalogId);
-		case AUTOMATION -> resyncAutomation(user, catalogId);
-		case BLOCKS -> resyncBlocks(user, catalogId);
-		case CODE -> resyncCode(user, catalogId);
+		case WORKSPACE -> syncWorkspace(user, catalogId);
+		case AUTOMATION -> syncAutomation(user, catalogId);
+		case BLOCKS -> syncBlocks(user, catalogId);
+		case CODE -> syncCode(user, catalogId);
 		default -> {
 		}
 		}
@@ -152,13 +152,13 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when its saved configuration cannot be read;
 	 *                               nothing is written then
 	 */
-	static void resyncProjectFromFiles(User user, String projectId, String projectName,
+	static void syncProjectFromFiles(User user, String projectId, String projectName,
 			IProject.PROJECT_TYPE projectType) {
 		switch (projectType) {
-		case WORKSPACE -> resyncWorkspace(user, projectId);
-		case AUTOMATION -> resyncAutomationFromFiles(user, projectId, projectName);
-		case BLOCKS -> resyncBlocksFromFiles(user, projectId, projectName);
-		case CODE -> resyncCodeFromFiles(user, projectId, projectName);
+		case WORKSPACE -> syncWorkspace(user, projectId);
+		case AUTOMATION -> syncAutomationFromFiles(user, projectId, projectName);
+		case BLOCKS -> syncBlocksFromFiles(user, projectId, projectName);
+		case CODE -> syncCodeFromFiles(user, projectId, projectName);
 		default -> {
 		}
 		}
@@ -168,16 +168,16 @@ public final class CatalogDependencyResync {
 	 * An engine's smss references, the guardrails its pipeline.json runs (but for a
 	 * guardrail's own), and a model router's routes, recorded in one transaction
 	 */
-	public static void resyncEngine(User user, String engineId) throws Exception {
+	public static void syncEngine(User user, String engineId) throws Exception {
 		IEngine engine = Utility.getEngine(engineId);
 		if (engine == null) {
 			throw new IllegalStateException("Engine " + engineId + " could not be loaded");
 		}
-		resyncEngine(user, engine);
+		syncEngine(user, engine);
 	}
 
-	/** {@link #resyncEngine(User, String)} for an engine already loaded */
-	static void resyncEngine(User user, IEngine engine) throws IOException {
+	/** {@link #syncEngine(User, String)} for an engine already loaded */
+	static void syncEngine(User user, IEngine engine) throws IOException {
 		Properties smss = engine.getSmssProp();
 		String pipelineName = pipelineFileName(smss);
 		File pipelineFile = pipelineName == null ? null : EngineProxyFactory.pipelineFile(engine, pipelineName);
@@ -204,7 +204,7 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when its pipeline.json or router.json cannot be
 	 *                               parsed; nothing is written then
 	 */
-	public static void resyncEngineFromFiles(User user, String engineId, String engineName,
+	public static void syncEngineFromFiles(User user, String engineId, String engineName,
 			IEngine.CATALOG_TYPE engineType, Properties smss) throws IOException {
 		if (engineType == null || smss == null) {
 			return;
@@ -268,8 +268,7 @@ public final class CatalogDependencyResync {
 			return false;
 		}
 		try {
-			Class<?> engineClass = Class.forName(className.trim(), false,
-					CatalogDependencyResync.class.getClassLoader());
+			Class<?> engineClass = Class.forName(className.trim(), false, CatalogDependencySync.class.getClassLoader());
 			return ModelRouterEngine.class.isAssignableFrom(engineClass);
 		} catch (ClassNotFoundException | LinkageError e) {
 			return false;
@@ -323,7 +322,7 @@ public final class CatalogDependencyResync {
 	 *                               resources cannot be read, or its config json
 	 *                               cannot be parsed; nothing is written then
 	 */
-	public static void resyncWorkspace(User user, String workspaceId) {
+	public static void syncWorkspace(User user, String workspaceId) {
 		JSONObject config = readWorkspaceConfig(workspaceId);
 		List<Map<String, Object>> resources = ModelInferenceLogsUtils.getWorkspaceResourcesByType(workspaceId, null);
 		if (resources == null) {
@@ -377,17 +376,17 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when the automation, or its saved definition,
 	 *                               cannot be found or parsed
 	 */
-	public static void resyncAutomation(User user, String projectId) {
+	public static void syncAutomation(User user, String projectId) {
 		IProject project = Utility.getProject(projectId);
 		if (project == null) {
 			throw new IllegalStateException("Automation " + projectId + " could not be loaded");
 		}
-		resyncAutomationFromFiles(user, projectId, project.getProjectName());
+		syncAutomationFromFiles(user, projectId, project.getProjectName());
 	}
 
 	/**
-	 * {@link #resyncAutomation} for an automation whose files are on this node,
-	 * found by its name without loading it.
+	 * {@link #syncAutomation} for an automation whose files are on this node, found
+	 * by its name without loading it.
 	 *
 	 * @param user        who asks, recorded on each row
 	 * @param projectId   the automation's id
@@ -395,7 +394,7 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when its saved definition cannot be found or
 	 *                               parsed
 	 */
-	static void resyncAutomationFromFiles(User user, String projectId, String projectName) {
+	static void syncAutomationFromFiles(User user, String projectId, String projectName) {
 		File definitionFile = new File(AssetUtility.getProjectAssetsFolder(projectName, projectId),
 				AutomationConstants.AUTOMATION_PYTHON_DEFINITION_FILE_NAME);
 		if (!definitionFile.isFile()) {
@@ -438,16 +437,16 @@ public final class CatalogDependencyResync {
 	 *                               json cannot be read or parsed; nothing is
 	 *                               written then
 	 */
-	public static void resyncBlocks(User user, String projectId) {
+	public static void syncBlocks(User user, String projectId) {
 		IProject project = Utility.getProject(projectId);
 		if (project == null) {
 			throw new IllegalStateException("Blocks app " + projectId + " could not be loaded");
 		}
-		resyncBlocksFromFiles(user, projectId, project.getProjectName());
+		syncBlocksFromFiles(user, projectId, project.getProjectName());
 	}
 
 	/**
-	 * {@link #resyncBlocks} for a blocks app whose files are on this node, found by
+	 * {@link #syncBlocks} for a blocks app whose files are on this node, found by
 	 * its name without loading it.
 	 *
 	 * @param user        who asks or who saved the blocks, recorded on each row
@@ -456,7 +455,7 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when its blocks json cannot be read or parsed;
 	 *                               nothing is written then
 	 */
-	static void resyncBlocksFromFiles(User user, String projectId, String projectName) {
+	static void syncBlocksFromFiles(User user, String projectId, String projectName) {
 		File blocksFile = new File(AssetUtility.getProjectPortalsFolder(projectName, projectId),
 				IProject.BLOCK_FILE_NAME);
 		Map<String, String> engineIdByVariable = null;
@@ -482,16 +481,16 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when the app cannot be loaded or has no assets
 	 *                               folder; nothing is written then
 	 */
-	public static void resyncCode(User user, String projectId) {
+	public static void syncCode(User user, String projectId) {
 		IProject project = Utility.getProject(projectId);
 		if (project == null) {
 			throw new IllegalStateException("Code app " + projectId + " could not be loaded");
 		}
-		resyncCodeFromFiles(user, projectId, project.getProjectName());
+		syncCodeFromFiles(user, projectId, project.getProjectName());
 	}
 
 	/**
-	 * {@link #resyncCode} for a code app whose files are on this node, found by its
+	 * {@link #syncCode} for a code app whose files are on this node, found by its
 	 * name without loading it.
 	 *
 	 * @param user        who asks, recorded on each row
@@ -500,7 +499,7 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when it has no assets folder; nothing is
 	 *                               written then
 	 */
-	static void resyncCodeFromFiles(User user, String projectId, String projectName) {
+	static void syncCodeFromFiles(User user, String projectId, String projectName) {
 		File assets = new File(
 				EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT, projectId, projectName));
 		if (!assets.isDirectory()) {
