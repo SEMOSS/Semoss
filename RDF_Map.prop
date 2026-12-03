@@ -213,6 +213,8 @@ USER_TRACKING_METHOD	GEOIP2
 # ------------------------------------------------------------
 COLLAB_CLASSIFIER_ENGINE_ID
 COLLAB_LLM_ENGINE_ID
+# Brain pre-ingestion, Topics, and background auto-built Work (true default; false = live mode)
+COLLAB_BRAIN	true
 
 # ------------------------------------------------------------
 # Agents
