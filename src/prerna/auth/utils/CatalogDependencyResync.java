@@ -62,25 +62,26 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Works out the automatic dependencies of one catalog item again from what it
- * has saved, and records them: an engine's smss references, guardrails and model
- * router routes; an agent's tools, knowledge, skills, model and subagents; an
- * automation's nodes; a blocks app's engines; and the ids in a code app's files.
- * Picked dependencies are kept.
+ * has saved, and records them: an engine's smss references, guardrails and
+ * model router routes; an agent's tools, knowledge, skills, model and
+ * subagents; an automation's nodes; a blocks app's engines; and the ids in a
+ * code app's files. Picked dependencies are kept.
  *
  * <p>
- * Unlike the syncs a save runs in {@link CatalogDependencyDerivation}, which only
- * log, a resync throws when the item cannot be read or its dependencies cannot be
- * recorded, so the caller can report it. A resync never clears an item's
- * dependencies because its configuration could not be read: an item that is
- * missing, or whose saved configuration is present but cannot be parsed (an
+ * Unlike the syncs a save runs in {@link CatalogDependencyDerivation}, which
+ * only log, a resync throws when the item cannot be read or its dependencies
+ * cannot be recorded, so the caller can report it. A resync never clears an
+ * item's dependencies because its configuration could not be read: an item that
+ * is missing, or whose saved configuration is present but cannot be parsed (an
  * agent's config json, an automation's definition, a blocks app's blocks json,
  * an engine's pipeline.json or router.json), throws before anything is written.
- * Only an item that has genuinely saved nothing, such as an agent with no config
- * json or a blocks app with no blocks json, has the dependencies it derives
- * cleared.
+ * Only an item that has genuinely saved nothing, such as an agent with no
+ * config json or a blocks app with no blocks json, has the dependencies it
+ * derives cleared.
  * </p>
  *
  * <p>
@@ -110,7 +111,7 @@ public final class CatalogDependencyResync {
 	 *                                  dependencies cannot be recorded
 	 */
 	public static void resync(User user, String catalogId, String catalogType) throws Exception {
-		String type = catalogType == null || catalogType.isBlank() ? CatalogTypes.resolve(catalogId)
+		String type = ValueUtils.isBlank(catalogType) ? CatalogTypes.typeOfId(catalogId)
 				: CatalogTypes.normalize(catalogType);
 		if (type == null) {
 			throw new IllegalArgumentException("No engine or project has the id " + catalogId);
@@ -132,8 +133,8 @@ public final class CatalogDependencyResync {
 	}
 
 	/**
-	 * An engine's smss references, the guardrails its pipeline.json runs (but for
-	 * a guardrail's own), and a model router's routes, recorded in one transaction
+	 * An engine's smss references, the guardrails its pipeline.json runs (but for a
+	 * guardrail's own), and a model router's routes, recorded in one transaction
 	 */
 	public static void resyncEngine(User user, String engineId) throws Exception {
 		IEngine engine = Utility.getEngine(engineId);
@@ -149,7 +150,8 @@ public final class CatalogDependencyResync {
 		String pipelineName = pipelineFileName(smss);
 		File pipelineFile = pipelineName == null ? null : EngineProxyFactory.pipelineFile(engine, pipelineName);
 		File routerConfigFile = engine instanceof ModelRouterEngine router ? router.resolveConfigFile() : null;
-		record(user, engine.getEngineId(), engine.getCatalogType(), smss, pipelineFile, routerConfigFile);
+		saveEngineDependencies(user, engine.getEngineId(), engine.getCatalogType(), smss, pipelineFile,
+				routerConfigFile);
 	}
 
 	/**
@@ -163,8 +165,8 @@ public final class CatalogDependencyResync {
 	 * @param engineName the engine name, which names its folder
 	 * @param engineType its catalog type
 	 * @param smss       its smss properties
-	 * @throws IOException           when its pipeline.json or router.json cannot
-	 *                               be read
+	 * @throws IOException           when its pipeline.json or router.json cannot be
+	 *                               read
 	 * @throws IllegalStateException when its pipeline.json or router.json cannot be
 	 *                               parsed; nothing is written then
 	 */
@@ -182,14 +184,14 @@ public final class CatalogDependencyResync {
 		File routerConfigFile = null;
 		if (isModelRouter(smss)) {
 			String configName = smss.getProperty(ModelRouterEngine.ROUTER_CONFIG);
-			if (configName == null || configName.isBlank()) {
+			if (ValueUtils.isBlank(configName)) {
 				configName = ModelRouterEngine.DEFAULT_CONFIG_FILE;
 			}
 			String routerAssetsFolder = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.MODEL,
 					engineId, engineName);
 			routerConfigFile = new File((routerAssetsFolder + "/" + configName.trim()).replace("\\", "/"));
 		}
-		record(user, engineId, engineType, smss, pipelineFile, routerConfigFile);
+		saveEngineDependencies(user, engineId, engineType, smss, pipelineFile, routerConfigFile);
 	}
 
 	/**
@@ -197,23 +199,23 @@ public final class CatalogDependencyResync {
 	 * guardrail role applies to every engine but a guardrail; the router roles
 	 * apply only to a model router whose router.json exists.
 	 */
-	private static void record(User user, String engineId, IEngine.CATALOG_TYPE catalogType, Properties smss,
-			File pipelineFile, File routerConfigFile) throws IOException {
+	private static void saveEngineDependencies(User user, String engineId, IEngine.CATALOG_TYPE catalogType,
+			Properties smss, File pipelineFile, File routerConfigFile) throws IOException {
 		String engineType = catalogType.name();
 		Set<CatalogDependencyRole> roles = new LinkedHashSet<>(CatalogDependencyDerivation.SMSS_ROLES);
 		List<Dependency> dependencies = new ArrayList<>(
-				CatalogDependencyDerivation.fromSmss(engineType, smss, CatalogTypes::resolve));
+				CatalogDependencyDerivation.fromSmss(engineType, smss, CatalogTypes::typeOfId));
 
 		if (catalogType != IEngine.CATALOG_TYPE.GUARDRAIL) {
 			roles.add(CatalogDependencyRole.GUARDRAIL);
-			dependencies.addAll(CatalogDependencyDerivation.fromGuardrailPipelines(readPipelines(engineId, pipelineFile),
-					CatalogTypes::resolve));
+			dependencies.addAll(CatalogDependencyDerivation
+					.fromGuardrailPipelines(readPipelines(engineId, pipelineFile), CatalogTypes::typeOfId));
 		}
 
 		if (routerConfigFile != null && routerConfigFile.isFile()) {
 			roles.addAll(CatalogDependencyDerivation.ROUTER_ROLES);
-			dependencies.addAll(CatalogDependencyDerivation.fromRouterConfig(readRouterConfig(engineId, routerConfigFile),
-					CatalogTypes::resolve));
+			dependencies.addAll(CatalogDependencyDerivation
+					.fromRouterConfig(readRouterConfig(engineId, routerConfigFile), CatalogTypes::typeOfId));
 		}
 
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, engineId, engineType, roles, dependencies);
@@ -221,18 +223,21 @@ public final class CatalogDependencyResync {
 
 	/** The pipeline.json an engine's smss names, or null for none */
 	private static String pipelineFileName(Properties smss) {
-		String name = smss == null ? null : smss.getProperty(IEngine.PIPELINE);
-		return name == null || name.isBlank() ? null : name.trim();
+		return ValueUtils.trimToNull(smss == null ? null : smss.getProperty(IEngine.PIPELINE));
 	}
 
-	/** Whether an engine's smss names a model router class, without loading the engine */
+	/**
+	 * Whether an engine's smss names a model router class, without loading the
+	 * engine
+	 */
 	private static boolean isModelRouter(Properties smss) {
 		String className = smss.getProperty(Constants.ENGINE_TYPE);
-		if (className == null || className.isBlank()) {
+		if (ValueUtils.isBlank(className)) {
 			return false;
 		}
 		try {
-			Class<?> engineClass = Class.forName(className.trim(), false, CatalogDependencyResync.class.getClassLoader());
+			Class<?> engineClass = Class.forName(className.trim(), false,
+					CatalogDependencyResync.class.getClassLoader());
 			return ModelRouterEngine.class.isAssignableFrom(engineClass);
 		} catch (ClassNotFoundException | LinkageError e) {
 			return false;
@@ -299,24 +304,23 @@ public final class CatalogDependencyResync {
 			}
 		}
 		List<Dependency> dependencies = CatalogDependencyDerivation.fromWorkspace(resources, modelId, subagentIds,
-				CatalogTypes::resolve);
+				CatalogTypes::typeOfId);
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, workspaceId,
 				IProject.PROJECT_TYPE.WORKSPACE.name(), CatalogDependencyDerivation.WORKSPACE_ROLES, dependencies);
 	}
 
 	/**
 	 * An agent's saved config json, or null when it has none. Read from the row
-	 * itself, since ModelInferenceLogsUtils.getWorkspaceConfigJson gives null for
-	 * a missing row and an unparseable value too.
+	 * itself, since ModelInferenceLogsUtils.getWorkspaceConfigJson gives null for a
+	 * missing row and an unparseable value too.
 	 */
 	private static JSONObject readWorkspaceConfig(String workspaceId) {
 		Map<String, Object> row = ModelInferenceLogsUtils.getWorkspaceEntry(workspaceId);
 		if (row == null) {
 			throw new IllegalStateException("Agent " + workspaceId + " could not be read");
 		}
-		Object raw = row.get("config_json");
-		String text = raw == null ? null : String.valueOf(raw).trim();
-		if (text == null || text.isEmpty()) {
+		String text = ValueUtils.trimToNull(row.get("config_json"));
+		if (text == null) {
 			return null;
 		}
 		try {
@@ -351,7 +355,7 @@ public final class CatalogDependencyResync {
 		Map<String, Object> parsed;
 		try {
 			definition = AutomationDefinitionService.load(projectId).definition();
-			parsed = definition == null || definition.isBlank() ? null : new Gson().fromJson(definition, Map.class);
+			parsed = ValueUtils.isBlank(definition) ? null : new Gson().fromJson(definition, Map.class);
 		} catch (IllegalArgumentException | JsonParseException e) {
 			throw new IllegalStateException(
 					"The definition of automation " + projectId + " could not be parsed: " + e.getMessage(), e);
@@ -369,7 +373,7 @@ public final class CatalogDependencyResync {
 		}
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, projectId,
 				IProject.PROJECT_TYPE.AUTOMATION.name(), List.of(CatalogDependencyRole.AUTOMATION_NODE),
-				CatalogDependencyDerivation.fromAutomationNodes(nodes, CatalogTypes::resolve));
+				CatalogDependencyDerivation.fromAutomationNodes(nodes, CatalogTypes::typeOfId));
 	}
 
 	/**
@@ -425,8 +429,7 @@ public final class CatalogDependencyResync {
 			throw new IllegalStateException("The files of code app " + projectId + " could not be found");
 		}
 		Map<String, Object> found = ProjectHelper.extractEngineIdsFromProjectFolder(assets);
-		Set<String> ids = found.get("success") instanceof Map<?, ?> success
-				? ((Map<String, Object>) success).keySet()
+		Set<String> ids = found.get("success") instanceof Map<?, ?> success ? ((Map<String, Object>) success).keySet()
 				: Set.of();
 		SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId, IProject.PROJECT_TYPE.CODE.name(),
 				CatalogDependencyRole.CODE_REFERENCE, "Engine referenced in this app's files", ids);

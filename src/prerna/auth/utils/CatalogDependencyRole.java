@@ -29,10 +29,12 @@ package prerna.auth.utils;
 
 import java.util.Locale;
 
+import prerna.util.ValueUtils;
+
 /**
- * Why a catalog item depends on another, kept in CATALOGDEPENDENCIES.ROLE. Every
- * role but {@link #MANUAL} is written by a save reactor from the item's own
- * configuration, and only that reactor changes it; {@link #MANUAL} is a
+ * Why a catalog item depends on another, kept in CATALOGDEPENDENCIES.ROLE.
+ * Every role but {@link #MANUAL} is written by a save reactor from the item's
+ * own configuration, and only that reactor changes it; {@link #MANUAL} is a
  * dependency a user picked.
  */
 public enum CatalogDependencyRole {
@@ -92,13 +94,28 @@ public enum CatalogDependencyRole {
 	}
 
 	/**
+	 * Whether a delegated permission, one the dependency gives the item, counts for
+	 * a link of this role. It does when the item itself makes the link's calls: an
+	 * agent's run, an engine's own code, or an app's custom reactors. The
+	 * permission then covers those calls for people who hold none on the dependency
+	 * themselves, as the engine access check reads it. A block of a blocks app and
+	 * a node of an automation run as the signed in user, so they need that user's
+	 * own permission whatever the dependency gives the item.
+	 *
+	 * @return false for {@link #BLOCK_ENGINE} and {@link #AUTOMATION_NODE}
+	 */
+	public boolean itemCanHaveDelegatedPermissions() {
+		return this != BLOCK_ENGINE && this != AUTOMATION_NODE;
+	}
+
+	/**
 	 * The role of a stored value
 	 *
 	 * @param value the stored ROLE, which may be null for a row from before roles
 	 * @return the role, or {@link #MANUAL} when there is none or it is not known
 	 */
 	public static CatalogDependencyRole fromStored(String value) {
-		if (value == null || value.isBlank()) {
+		if (ValueUtils.isBlank(value)) {
 			return MANUAL;
 		}
 		try {

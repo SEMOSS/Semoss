@@ -60,20 +60,109 @@ public final class SecurityEngineAccessUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityEngineAccessUtils.class);
 
+	/**
+	 * How long an answer is kept before it is read from the security database
+	 * again. It is also the longest a permission saved on another server of a
+	 * cluster takes to count here.
+	 */
 	private static final Duration KEPT_FOR = Duration.ofSeconds(30);
 
+	/**
+	 * The answers kept for each signed in user, by the {@link User} object of their
+	 * session. The keys are weak: they are matched by identity, not by
+	 * {@code equals}, and an entry goes once nothing else refers to its user
+	 * object, such as after the session ends. An entry also goes {@link #KEPT_FOR}
+	 * after it was made, with every answer in it.
+	 */
 	private static final Cache<User, UserAnswers> USER_ANSWERS = Caffeine.newBuilder().weakKeys()
 			.expireAfterWrite(KEPT_FOR).build();
+	/**
+	 * Whether the security database lists an engine or project, by {@link #key}:
+	 * {@code E:<engine id>} or {@code P:<project id>}. It holds at most 10,000
+	 * entries; past that, the ones least likely to be asked for again go first.
+	 */
 	private static final Cache<String, Boolean> LISTED = Caffeine.newBuilder().expireAfterWrite(KEPT_FOR)
 			.maximumSize(10_000).build();
+	/**
+	 * Whether an engine is public, by engine id. It holds at most 10,000 entries;
+	 * past that, the ones least likely to be asked for again go first.
+	 */
 	private static final Cache<String, Boolean> PUBLIC = Caffeine.newBuilder().expireAfterWrite(KEPT_FOR)
 			.maximumSize(10_000).build();
+	/**
+	 * Whether an engine or project is discoverable, by {@link #key}:
+	 * {@code E:<engine id>} or {@code P:<project id>}. It holds at most 10,000
+	 * entries; past that, the ones least likely to be asked for again go first.
+	 */
 	private static final Cache<String, Boolean> DISCOVERABLE = Caffeine.newBuilder().expireAfterWrite(KEPT_FOR)
 			.maximumSize(10_000).build();
+	/**
+	 * Held while the kept answers are cleared, or the permissions given to apps and
+	 * engines are read again, so only one thread does either at a time.
+	 */
 	private static final Object RELOAD_LOCK = new Object();
 
+	/**
+	 * The {@link SecurityModelUsageLimitUtils#version()} the kept answers were read
+	 * under. When the version has moved on, a permission was saved on this server,
+	 * and every kept answer is cleared before the next one is read.
+	 */
 	private static volatile long answersVersion = Long.MIN_VALUE;
+	/**
+	 * Every permission an engine or a project gives an app or an engine, as last
+	 * read; null until the first read. It is replaced as a whole and never changed
+	 * in place, so a reader always sees one complete read.
+	 */
 	private static volatile GranteePermissions granteePermissions;
+
+	/**
+	 * The answers kept for one signed in user, until they are read again.
+	 */
+	private static final class UserAnswers {
+		/**
+		 * The user's access to each engine or project asked about, by {@link #key}:
+		 * {@code E:<engine id>} or {@code P:<project id>}. An empty {@link Optional}
+		 * records that they have none, so that answer is kept too.
+		 */
+		private final Map<String, Optional<UserAccess>> levels = new ConcurrentHashMap<>();
+		/**
+		 * Whether the platform may read each engine or project asked about for the user
+		 * ({@link #isReadableThroughPlatform}), by {@link #key}.
+		 */
+		private final Map<String, Boolean> platformReads = new ConcurrentHashMap<>();
+		/** Whether the user is an admin; null until it is first asked. */
+		private volatile Boolean admin;
+	}
+
+	/**
+	 * Every permission an engine or a project gives an app or an engine, as read at
+	 * one time, by target ({@link SecurityEngine2EngineUtils#targetKey}).
+	 */
+	private static final class GranteePermissions {
+		/** The {@link SecurityModelUsageLimitUtils#version()} they were read under. */
+		private final long version;
+		/** When they were read, as {@link System#nanoTime()}. */
+		private final long readAt;
+		/**
+		 * The permissions in effect, first by the engine or project that gives them and
+		 * then by the app or engine that receives them. The outer key is
+		 * {@link SecurityEngine2EngineUtils#targetKey}: {@code E:<engine id>} for an
+		 * engine or {@code P:<project id>} for a project, so an engine and a project
+		 * with the same id stay apart. The inner key is the grantee: its id and its
+		 * catalog type, {@code PROJECT} for an app or an agent. When the model
+		 * {@code m1} gives the agent {@code a1} Read-Only,
+		 * {@code byTarget.get("E:m1").get(EngineGrantee.ofApp("a1"))} is
+		 * {@code READ_ONLY}. A target that gives nothing has no entry.
+		 */
+		private final Map<String, Map<EngineGrantee, AccessPermissionEnum>> byTarget;
+
+		private GranteePermissions(long version, long readAt,
+				Map<String, Map<EngineGrantee, AccessPermissionEnum>> byTarget) {
+			this.version = version;
+			this.readAt = readAt;
+			this.byTarget = byTarget;
+		}
+	}
 
 	private SecurityEngineAccessUtils() {
 	}
@@ -183,7 +272,7 @@ public final class SecurityEngineAccessUtils {
 		if (id == null) {
 			return false;
 		}
-		refreshIfChanged();
+		clearAnswersIfPermissionsChanged();
 		return LISTED.get(key(id, project),
 				key -> project ? SecurityProjectUtils.projectExists(id) : SecurityEngineUtils.engineExists(id));
 	}
@@ -198,7 +287,7 @@ public final class SecurityEngineAccessUtils {
 		if (engineId == null) {
 			return false;
 		}
-		refreshIfChanged();
+		clearAnswersIfPermissionsChanged();
 		return PUBLIC.get(engineId, SecurityEngineUtils::engineIsGlobal);
 	}
 
@@ -215,7 +304,7 @@ public final class SecurityEngineAccessUtils {
 		if (id == null) {
 			return false;
 		}
-		refreshIfChanged();
+		clearAnswersIfPermissionsChanged();
 		return DISCOVERABLE.get(key(id, project), key -> project ? SecurityProjectUtils.projectIsDiscoverable(id)
 				: SecurityEngineUtils.engineIsDiscoverable(id));
 	}
@@ -296,16 +385,38 @@ public final class SecurityEngineAccessUtils {
 		}
 	}
 
+	/**
+	 * The key of an engine or project in the kept answers, so an engine and a
+	 * project with the same id stay apart.
+	 *
+	 * @param id      the engine or project id
+	 * @param project true when the id is a project's
+	 * @return {@code E:<engine id>} or {@code P:<project id>}
+	 */
 	private static String key(String id, boolean project) {
 		return (project ? "P:" : "E:") + id;
 	}
 
+	/**
+	 * The answers kept for a user, made empty the first time they are asked for.
+	 * Every kept answer is cleared first when a permission was saved on this server
+	 * since it was read.
+	 *
+	 * @param user the signed in user
+	 * @return their kept answers
+	 */
 	private static UserAnswers answersOf(User user) {
-		refreshIfChanged();
+		clearAnswersIfPermissionsChanged();
 		return USER_ANSWERS.get(user, key -> new UserAnswers());
 	}
 
-	private static void refreshIfChanged() {
+	/**
+	 * Clears every kept answer when {@link SecurityModelUsageLimitUtils#version()}
+	 * has moved on since they were read, which it does after each permission saved
+	 * on this server. The version is checked again under {@link #RELOAD_LOCK}, so
+	 * threads that see the change together clear the answers once.
+	 */
+	private static void clearAnswersIfPermissionsChanged() {
 		long version = SecurityModelUsageLimitUtils.version();
 		if (version != answersVersion) {
 			synchronized (RELOAD_LOCK) {
@@ -320,6 +431,15 @@ public final class SecurityEngineAccessUtils {
 		}
 	}
 
+	/**
+	 * The permissions engines and projects give to apps and engines, read from the
+	 * security database when they were never read, a permission was saved on this
+	 * server since, or the last read is older than {@link #KEPT_FOR}. Otherwise the
+	 * last read is handed back without touching the database.
+	 *
+	 * @return the permissions in effect
+	 * @throws IllegalStateException when they cannot be read
+	 */
 	private static GranteePermissions granteePermissions() {
 		long version = SecurityModelUsageLimitUtils.version();
 		long now = System.nanoTime();
@@ -334,32 +454,6 @@ public final class SecurityEngineAccessUtils {
 				granteePermissions = current;
 			}
 			return current;
-		}
-	}
-
-	/**
-	 * The answers kept for one signed in user, until they are read again.
-	 */
-	private static final class UserAnswers {
-		private final Map<String, Optional<UserAccess>> levels = new ConcurrentHashMap<>();
-		private final Map<String, Boolean> platformReads = new ConcurrentHashMap<>();
-		private volatile Boolean admin;
-	}
-
-	/**
-	 * Every permission an engine or a project gives an app or an engine, as read at
-	 * one time, by target ({@link SecurityEngine2EngineUtils#targetKey}).
-	 */
-	private static final class GranteePermissions {
-		private final long version;
-		private final long readAt;
-		private final Map<String, Map<EngineGrantee, AccessPermissionEnum>> byTarget;
-
-		private GranteePermissions(long version, long readAt,
-				Map<String, Map<EngineGrantee, AccessPermissionEnum>> byTarget) {
-			this.version = version;
-			this.readAt = readAt;
-			this.byTarget = byTarget;
 		}
 	}
 

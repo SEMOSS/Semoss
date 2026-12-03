@@ -57,6 +57,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Base reactor for workspace operations that need to assemble
@@ -622,8 +623,8 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 		List<Dependency> dependencies = new ArrayList<>(toolsAndSkills);
 		if (modelProvided) {
 			roles.add(CatalogDependencyRole.AGENT_MODEL);
-			if (modelId != null && !modelId.isBlank()) {
-				String modelType = CatalogTypes.resolve(modelId.trim());
+			if (!ValueUtils.isBlank(modelId)) {
+				String modelType = CatalogTypes.typeOfId(modelId.trim());
 				if (modelType != null) {
 					dependencies.add(Dependency.automatic(modelId.trim(), modelType, CatalogDependencyRole.AGENT_MODEL,
 							"Model this agent runs on"));
@@ -663,8 +664,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 */
 	protected void validateWorkspaceInputs(User user, String workspaceId, Set<String> existingDependencies,
 			Set<String> existingSkills, Set<String> engines, Set<String> projectDependencies,
-			List<Dependency> dependencyList, List<Map<String, String>> workspaceResources,
-			Set<String> skillIds) {
+			List<Dependency> dependencyList, List<Map<String, String>> workspaceResources, Set<String> skillIds) {
 		boolean hasExistingDeps = existingDependencies != null;
 		boolean hasExistingSkills = existingSkills != null;
 		List<Map<String, Object>> mcpMapList = getMcpMapList();
@@ -676,7 +676,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 			String id = (String) mcpMap.get("id");
 			// the tool is kept as a dependency with its own engine type or project type,
 			// read from the security database; the type given only says which it is
-			String storedType = CatalogTypes.resolve(id);
+			String storedType = CatalogTypes.typeOfId(id);
 			if (storedType == null) {
 				throw new IllegalArgumentException("Tool not found: " + id);
 			}
@@ -694,8 +694,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 			dependencyList.add(IEngine.CATALOG_TYPE.VECTOR.name().equals(storedType)
 					? Dependency.automatic(id, storedType, CatalogDependencyRole.KNOWLEDGE,
 							"Knowledge base this agent searches")
-					: Dependency.automatic(id, storedType, CatalogDependencyRole.TOOLBOX,
-							"Tool this agent can call"));
+					: Dependency.automatic(id, storedType, CatalogDependencyRole.TOOLBOX, "Tool this agent can call"));
 		}
 
 		for (String engine : engines) {

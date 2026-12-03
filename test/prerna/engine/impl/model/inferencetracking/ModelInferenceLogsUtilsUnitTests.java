@@ -705,14 +705,15 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 
 	@Test
 	void getRoomById() throws Exception {
-		Room expected = new Room("", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true, "", "",
-				"");
+		Room expected = new Room("roomId", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true, "",
+				"", "");
 
 		when(conn.prepareStatement("SELECT * FROM ROOM WHERE ROOM_ID = ? and USER_ID = ?"))
 				.thenThrow(SQLException.class).thenReturn(ps);
 		when(ps.executeQuery()).thenReturn(rs);
 		when(rs.next()).thenReturn(false).thenReturn(true);
 		when(rs.getString(anyString())).thenReturn("");
+		when(rs.getString("ROOM_ID")).thenReturn("roomId");
 		when(rs.getBoolean(anyString())).thenReturn(true);
 		when(rs.getTimestamp(anyString())).thenReturn(new Timestamp(0));
 

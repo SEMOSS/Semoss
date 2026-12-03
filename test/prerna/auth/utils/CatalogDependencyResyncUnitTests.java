@@ -83,7 +83,7 @@ class CatalogDependencyResyncUnitTests {
 	void mockTheSecurityDatabase() {
 		writes = mockStatic(SecurityCatalogDependencyUtils.class);
 		types = mockStatic(CatalogTypes.class);
-		types.when(() -> CatalogTypes.resolve(anyString())).thenAnswer(call -> switch ((String) call.getArgument(0)) {
+		types.when(() -> CatalogTypes.typeOfId(anyString())).thenAnswer(call -> switch ((String) call.getArgument(0)) {
 		case "guard1" -> "GUARDRAIL";
 		case "kb1" -> "VECTOR";
 		default -> "MODEL";
@@ -99,8 +99,8 @@ class CatalogDependencyResyncUnitTests {
 	private void verifyNothingWritten() {
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(any(), any(), any(),
 				anyCollection(), anyCollection()), never());
-		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(any(), any(), any(), any(),
-				any(), anyCollection()), never());
+		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(any(), any(), any(), any(), any(),
+				anyCollection()), never());
 	}
 
 	// ---------------------------------------------------------------- agents
@@ -187,8 +187,7 @@ class CatalogDependencyResyncUnitTests {
 		verifyNothingWritten();
 	}
 
-	private static void stubAutomation(MockedStatic<Utility> utility, MockedStatic<AssetUtility> folders,
-			Path assets) {
+	private static void stubAutomation(MockedStatic<Utility> utility, MockedStatic<AssetUtility> folders, Path assets) {
 		IProject project = mock(IProject.class);
 		when(project.getProjectName()).thenReturn("Flow");
 		utility.when(() -> Utility.getProject("auto1")).thenReturn(project);
@@ -275,7 +274,8 @@ class CatalogDependencyResyncUnitTests {
 		ArgumentCaptor<Collection<CatalogDependencyRole>> roles = rolesCaptor();
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("guard1"),
 				eq("GUARDRAIL"), roles.capture(), anyCollection()), times(1));
-		// only the smss roles: a guardrail's own pipeline is not a guardrail it depends on
+		// only the smss roles: a guardrail's own
+		// pipeline is not a guardrail it depends on
 		assertEquals(Set.copyOf(CatalogDependencyDerivation.SMSS_ROLES), Set.copyOf(roles.getValue()));
 	}
 
@@ -314,8 +314,7 @@ class CatalogDependencyResyncUnitTests {
 		return ArgumentCaptor.forClass(Collection.class);
 	}
 
-	private static <T extends IEngine> T engine(Class<T> kind, String id, IEngine.CATALOG_TYPE type,
-			Properties smss) {
+	private static <T extends IEngine> T engine(Class<T> kind, String id, IEngine.CATALOG_TYPE type, Properties smss) {
 		T engine = mock(kind);
 		when(engine.getEngineId()).thenReturn(id);
 		when(engine.getEngineName()).thenReturn(id);

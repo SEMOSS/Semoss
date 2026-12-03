@@ -32,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.sql.Timestamp;
@@ -47,6 +49,7 @@ import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
@@ -57,6 +60,7 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.utils.reactors.admin.AdminGetUserCatalogAccessReactor;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.om.Insight;
 import prerna.reactor.security.AdminGetCatalogDependencyGraphReactor;
 import prerna.sablecc2.om.NounStore;
@@ -196,6 +200,48 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		assertEquals(Map.of("width", 240, "height", 64), graph.get("nodeSize"));
 		Map<String, Object> bounds = asMap(graph.get("bounds"));
 		assertTrue(((Number) bounds.get("width")).doubleValue() >= 240);
+	}
+
+	@Test
+	void aLinkCarriesThePermissionItsDependencyGivesTheItem() throws Exception {
+		createGraph();
+		UnitTestSecurityAuthUtils.createProjectOfType("skill1", "Skill", "SKILL", admin);
+		UnitTestSecurityAuthUtils.createProjectOfType("blocks1", "Blocks", "BLOCKS", admin);
+		SecurityCatalogDependencyUtils.addAutomaticDependencies(admin, "agent1", "WORKSPACE",
+				List.of(new Dependency("skill1", "SKILL", true, CatalogDependencyRole.SKILL, null, null)));
+		SecurityCatalogDependencyUtils.addAutomaticDependencies(admin, "blocks1", "BLOCKS",
+				List.of(new Dependency("model1", "MODEL", true, CatalogDependencyRole.BLOCK_ENGINE, null, null)));
+		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
+			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
+			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
+			SecurityEngineUtils.setEngineGranteePermission(admin, "vector1", "VECTOR", "model1", "READ_ONLY", null);
+			SecurityEngineUtils.setEngineGranteePermission(admin, "agent1", "PROJECT", "model1", "EDIT", null);
+			SecurityEngineUtils.setEngineGranteePermission(admin, "blocks1", "PROJECT", "model1", "EDIT", null);
+		}
+		SecurityProjectUtils.setProjectGranteePermission(admin, "agent1", "PROJECT", "skill1", "READ_ONLY", null);
+
+		Map<String, Map<String, Object>> edges = byId(
+				AdminGetCatalogDependencyGraphReactor.buildGraph(null, Direction.BOTH, null).get("edges"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				edges.get("vector1|model1|EMBEDDER").get("delegatedPermission"));
+		assertEquals(AccessPermissionEnum.EDIT.getId(),
+				edges.get("agent1|model1|AGENT_MODEL").get("delegatedPermission"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				edges.get("agent1|skill1|SKILL").get("delegatedPermission"));
+		assertNull(edges.get("agent1|vector1|MANUAL").get("delegatedPermission"));
+		assertNull(edges.get("agent1|gone|SKILL").get("delegatedPermission"));
+		assertNull(edges.get("blocks1|model1|BLOCK_ENGINE").get("delegatedPermission"));
+		assertNull(SecurityCatalogDependencyUtils.getDelegatedPermission("vector1", null, "model1", "MODEL",
+				CatalogDependencyRole.EMBEDDER));
+
+		endYesterday("UPDATE ENGINE2ENGINEPERMISSION SET ENDDATE=? WHERE GRANTEEENGINEID=? AND ENGINEID=?", "agent1",
+				"model1");
+		SecurityModelUsageLimitUtils.markChanged();
+
+		edges = byId(AdminGetCatalogDependencyGraphReactor.buildGraph(null, Direction.BOTH, null).get("edges"));
+		assertNull(edges.get("agent1|model1|AGENT_MODEL").get("delegatedPermission"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				edges.get("vector1|model1|EMBEDDER").get("delegatedPermission"));
 	}
 
 	@Test

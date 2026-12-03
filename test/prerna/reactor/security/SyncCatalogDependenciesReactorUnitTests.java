@@ -78,7 +78,7 @@ class SyncCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionU
 				anEditorWhoIsNotAnAdmin(), Map.of("catalogId", PROJECT)).getValue();
 
 		assertEquals(PROJECT, result.get("catalogId"));
-		assertEquals(CatalogTypes.resolve(PROJECT), result.get("catalogType"));
+		assertEquals(CatalogTypes.typeOfId(PROJECT), result.get("catalogType"));
 		assertEquals(0, result.get("automatic"));
 	}
 

@@ -58,13 +58,15 @@ import org.graphstream.ui.layout.springbox.implementations.SpringBox;
 
 import prerna.reactor.masterdatabase.util.GenerateMetamodelLayout;
 import prerna.reactor.masterdatabase.util.Rectangles;
+import prerna.util.ValueUtils;
 
 /**
- * Lays out the catalog dependency graph for the admin dependency map: a position
- * in pixels for every engine and project, which weakly connected component each
- * belongs to, and which links are part of a cycle. Pure: it reads no database,
- * and the same nodes and links always give the same result, whatever order they
- * come in, as long as the force layout settles within its step and time limits.
+ * Lays out the catalog dependency graph for the admin dependency map: a
+ * position in pixels for every engine and project, which weakly connected
+ * component each belongs to, and which links are part of a cycle. Pure: it
+ * reads no database, and the same nodes and links always give the same result,
+ * whatever order they come in, as long as the force layout settles within its
+ * step and time limits.
  *
  * <p>
  * Each component of two or more nodes is laid out on its own with a seeded
@@ -97,11 +99,9 @@ public final class CatalogDependencyGraphLayout {
 	private static final double CELL_WIDTH = NODE_WIDTH + NODE_GAP;
 	private static final double CELL_HEIGHT = NODE_HEIGHT + NODE_GAP;
 
-	private CatalogDependencyGraphLayout() {
-
-	}
-
-	/** A node to place: its id, its type to group isolated nodes by, and its name */
+	/**
+	 * A node to place: its id, its type to group isolated nodes by, and its name
+	 */
 	public record LayoutNode(String id, String type, String name) {
 	}
 
@@ -128,7 +128,7 @@ public final class CatalogDependencyGraphLayout {
 		 * @throws IllegalArgumentException when it is none of them
 		 */
 		public static Direction parse(String value) {
-			if (value == null || value.isBlank()) {
+			if (ValueUtils.isBlank(value)) {
 				return BOTH;
 			}
 			try {
@@ -151,8 +151,8 @@ public final class CatalogDependencyGraphLayout {
 		private final double width;
 		private final double height;
 
-		Result(Map<String, Position> positions, Map<String, Integer> components, Set<String> inCycleEdges,
-				int cycles, int componentCount, int isolatedCount, double width, double height) {
+		Result(Map<String, Position> positions, Map<String, Integer> components, Set<String> inCycleEdges, int cycles,
+				int componentCount, int isolatedCount, double width, double height) {
 			this.positions = Collections.unmodifiableMap(positions);
 			this.components = Collections.unmodifiableMap(components);
 			this.inCycleEdges = Collections.unmodifiableSet(inCycleEdges);
@@ -182,8 +182,8 @@ public final class CatalogDependencyGraphLayout {
 		}
 
 		/**
-		 * How many cycles there are: each set of two or more nodes that all reach
-		 * each other, and each node that links to itself outside such a set
+		 * How many cycles there are: each set of two or more nodes that all reach each
+		 * other, and each node that links to itself outside such a set
 		 */
 		public int cycles() {
 			return cycles;
@@ -210,9 +210,13 @@ public final class CatalogDependencyGraphLayout {
 		}
 	}
 
+	private CatalogDependencyGraphLayout() {
+
+	}
+
 	/**
-	 * Lays out a graph, snapping components above
-	 * {@value #DEFAULT_GRID_THRESHOLD} nodes to a grid
+	 * Lays out a graph, snapping components above {@value #DEFAULT_GRID_THRESHOLD}
+	 * nodes to a grid
 	 *
 	 * @param nodes the nodes; a repeated id is kept once
 	 * @param edges the links; a repeated id is kept once, and one whose ends are
@@ -402,8 +406,7 @@ public final class CatalogDependencyGraphLayout {
 			}
 		}
 		graph.clear();
-		return new Result(positions, componentOf, inCycle, cycles, components.size(), isolated.size(), width,
-				height);
+		return new Result(positions, componentOf, inCycle, cycles, components.size(), isolated.size(), width, height);
 	}
 
 	/**
@@ -448,8 +451,8 @@ public final class CatalogDependencyGraphLayout {
 		} else {
 			Map<String, Rectangle2D> rectangles = new LinkedHashMap<>();
 			for (Map.Entry<String, double[]> entry : scaled.entrySet()) {
-				rectangles.put(entry.getKey(), new Rectangle2D.Double(entry.getValue()[0], entry.getValue()[1],
-						CELL_WIDTH, CELL_HEIGHT));
+				rectangles.put(entry.getKey(),
+						new Rectangle2D.Double(entry.getValue()[0], entry.getValue()[1], CELL_WIDTH, CELL_HEIGHT));
 			}
 			Map<String, Rectangle2D> fixed = new Rectangles().fix(rectangles);
 			for (String id : ids) {
@@ -521,8 +524,7 @@ public final class CatalogDependencyGraphLayout {
 		}
 		Map<String, Position> normalized = new LinkedHashMap<>();
 		for (Map.Entry<String, Position> entry : placed.entrySet()) {
-			normalized.put(entry.getKey(),
-					new Position(entry.getValue().x() - minX, entry.getValue().y() - minY));
+			normalized.put(entry.getKey(), new Position(entry.getValue().x() - minX, entry.getValue().y() - minY));
 		}
 		return normalized;
 	}
@@ -538,7 +540,9 @@ public final class CatalogDependencyGraphLayout {
 		return new double[] { width, height };
 	}
 
-	/** A seed from a component's sorted ids (64 bit FNV-1a), the same on every run */
+	/**
+	 * A seed from a component's sorted ids (64 bit FNV-1a), the same on every run
+	 */
 	static long seedOf(List<String> sortedIds) {
 		long hash = 0xcbf29ce484222325L;
 		for (String id : sortedIds) {

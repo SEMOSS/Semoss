@@ -27,82 +27,56 @@
  *******************************************************************************/
 package prerna.reactor.security;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.UserCatalogDependencyAccess;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /**
- * The engines and projects that depend on an engine or a project: what deleting
- * or changing it would affect. Only the ones the user can view are listed; the
- * rest are counted.
+ * Whether the user has everything an engine or a project they can view needs:
+ * each dependency, all the way down, that they cannot use themselves, listed as
+ * missing or as covered by a delegated permission, as
+ * {@link UserCatalogDependencyAccess} checks it.
  */
-public class GetCatalogDependentsReactor extends AbstractReactor {
+public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 
-	private static final String RECURSIVE = "recursive";
-
-	public GetCatalogDependentsReactor() {
-		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, CatalogDependencyKeys.CATALOG_TYPE,
-				RECURSIVE };
-		this.keyRequired = new int[] { 1, 0, 0 };
+	public GetCatalogDependencyAccessReactor() {
+		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, CatalogDependencyKeys.CATALOG_TYPE };
+		this.keyRequired = new int[] { 1, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = this.insight.getUser();
-		String catalogId = this.keyValue.get(CatalogDependencyKeys.CATALOG_ID);
+		User user = requireUser();
+		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(CatalogDependencyKeys.CATALOG_ID),
+				"A catalog id is required");
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
 				this.keyValue.get(CatalogDependencyKeys.CATALOG_TYPE));
 		if (!SecurityCatalogDependencyUtils.userCanView(user, catalogId, catalogType)) {
 			throw new IllegalArgumentException("The user does not have access to view " + catalogId);
 		}
-		boolean recursive = Boolean.parseBoolean(this.keyValue.get(RECURSIVE));
-
-		List<Map<String, Object>> visible = new ArrayList<>();
-		Set<String> hidden = new HashSet<>();
-		Map<String, Boolean> canView = new HashMap<>();
-		for (Map<String, Object> dependent : SecurityCatalogDependencyUtils.getDependents(catalogId, recursive)) {
-			String id = (String) dependent.get("catalog_id");
-			String type = (String) dependent.get("catalog_type");
-			boolean viewable = canView.computeIfAbsent(id, key -> {
-				try {
-					return SecurityCatalogDependencyUtils.userCanView(user, key, type);
-				} catch (IllegalArgumentException e) {
-					// a type no longer known
-					return false;
-				}
-			});
-			if (viewable) {
-				visible.add(dependent);
-			} else {
-				hidden.add(id);
-			}
-		}
-
-		Map<String, Object> result = new HashMap<>();
-		result.put("dependents", visible);
-		result.put("hiddenCount", hidden.size());
-		return new NounMetadata(result, PixelDataType.MAP);
+		return new NounMetadata(UserCatalogDependencyAccess.check(user, catalogId, catalogType), PixelDataType.MAP);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Get the engines and projects that depend on an engine or project, one row per link with "
-						+ "is_automatic, role, dependency_name and dependency_description, and how many the user "
-						+ "cannot view")
-				.key(CatalogDependencyKeys.CATALOG_ID, "The engine id or project id")
+				.description("Check whether the user has everything an engine or project they can view needs. Every "
+						+ "dependency, all the way down, is covered when the user can use it themselves, or when it "
+						+ "gives a delegated permission to the item that uses it. Returns ready, true when nothing is "
+						+ "missing; missing, each dependency nothing covers; and delegated, each one a delegated "
+						+ "permission covers, with delegatedTo, the id of the app, agent or engine that holds it. Each "
+						+ "has its id, kind, type, isPrivate, its name when it is not private, neededBy (the id of "
+						+ "the item that uses it) and role.")
+				.key(CatalogDependencyKeys.CATALOG_ID, "The engine id or project id to check")
 				.key(CatalogDependencyKeys.CATALOG_TYPE, "Its engine type or project type; read when not given")
-				.key(RECURSIVE, "Whether to add the items that depend on those, all the way up; false by default");
+				.output(Map.class, "ready, missing and delegated");
 	}
 }

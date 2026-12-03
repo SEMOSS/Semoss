@@ -520,19 +520,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get what permission the user has for a given engine
-	 * 
-	 * @param userId
-	 * @param engineId
-	 * @return
-	 */
-	public static String getActualUserEnginePermission(User user, String engineId) {
-		String userPermission = SecurityUserEngineUtils.getActualUserEnginePermission(user, engineId);
-		List<String> groupUserPermissions = SecurityUserEngineUtils.getActualGroupUserEnginePermission(user, engineId);
-		return SecurityUserEngineUtils.getHighestEnginePermission(userPermission, groupUserPermissions);
-	}
-
-	/**
 	 * Lists the ids of every engine on the server, of any type.
 	 * 
 	 * @return
@@ -645,11 +632,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the request pending database permission for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param databaseId
-	 * @return
+	 * The level a person asked for on the engine, in their request that waits for a
+	 * decision.
+	 *
+	 * @param userId     the person's id
+	 * @param databaseId the engine
+	 * @return the level's id, or null when no request of theirs waits
 	 */
 	public static Integer getUserAccessRequestEnginePermission(String userId, String databaseId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -658,7 +646,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__REQUEST_USERID", "==", userId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__ENGINEID", "==", databaseId));
 		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__APPROVER_DECISION", "==", null));
+				SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
 		return QueryExecutionUtility.flushToInteger(securityDb, qs);
 	}
 
@@ -954,8 +942,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
-		return CurrentPermissionLevel.accessOf(
-				CurrentPermissionLevel.levelOfOrNull(user, PermissionTargetResource.engine(engineId)),
+		return CurrentPermissionLevel.toUserAccess(
+				CurrentPermissionLevel.levelAndTeamOfOrNullOnError(user, PermissionTargetResource.engine(engineId)),
 				() -> engineIsGlobal(engineId));
 	}
 

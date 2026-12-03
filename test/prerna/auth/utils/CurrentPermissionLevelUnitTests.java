@@ -36,39 +36,39 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.access.UserAccess;
-import prerna.auth.utils.CurrentPermissionLevel.CurrentLevel;
+import prerna.auth.utils.CurrentPermissionLevel.LevelAndTeam;
 
 class CurrentPermissionLevelUnitTests {
 
 	@Test
 	void aPersonsOwnLevelGivesDirectAccess() {
 		assertEquals(UserAccess.direct(AccessPermissionEnum.EDIT),
-				CurrentPermissionLevel.accessOf(new CurrentLevel(2, null, null), () -> false));
+				CurrentPermissionLevel.toUserAccess(new LevelAndTeam(2, null, null), () -> false));
 	}
 
 	@Test
 	void aTeamLevelGivesTeamAccessWithTheTeamThatGivesIt() {
 		assertEquals(UserAccess.team(AccessPermissionEnum.OWNER, "team", "CUSTOM"),
-				CurrentPermissionLevel.accessOf(new CurrentLevel(1, "team", "CUSTOM"), () -> false));
+				CurrentPermissionLevel.toUserAccess(new LevelAndTeam(1, "team", "CUSTOM"), () -> false));
 	}
 
 	@Test
 	void aGrantIsReportedOverTheResourceBeingPublic() {
 		assertEquals(UserAccess.direct(AccessPermissionEnum.READ_ONLY),
-				CurrentPermissionLevel.accessOf(new CurrentLevel(3, null, null), () -> true));
+				CurrentPermissionLevel.toUserAccess(new LevelAndTeam(3, null, null), () -> true));
 	}
 
 	@Test
 	void noLevelGivesReadOnlyOnAPublicResourceAndNothingOtherwise() {
-		assertEquals(UserAccess.publicRead(), CurrentPermissionLevel.accessOf(null, () -> true));
-		assertNull(CurrentPermissionLevel.accessOf(null, () -> false));
+		assertEquals(UserAccess.publicRead(), CurrentPermissionLevel.toUserAccess(null, () -> true));
+		assertNull(CurrentPermissionLevel.toUserAccess(null, () -> false));
 	}
 
 	@ParameterizedTest
 	@ValueSource(ints = { 0, 4, 7, -1 })
 	void aLevelThatIsNotOneTwoOrThreeCountsAsNoGrant(int levelId) {
-		CurrentLevel level = new CurrentLevel(levelId, null, null);
-		assertEquals(UserAccess.publicRead(), CurrentPermissionLevel.accessOf(level, () -> true));
-		assertNull(CurrentPermissionLevel.accessOf(level, () -> false));
+		LevelAndTeam level = new LevelAndTeam(levelId, null, null);
+		assertEquals(UserAccess.publicRead(), CurrentPermissionLevel.toUserAccess(level, () -> true));
+		assertNull(CurrentPermissionLevel.toUserAccess(level, () -> false));
 	}
 }

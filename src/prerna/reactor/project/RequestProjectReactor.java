@@ -78,7 +78,7 @@ public class RequestProjectReactor extends AbstractReactor {
 		}
 		// checking to make sure you can request access
 		boolean canRequest = SecurityProjectUtils.canRequestProject(projectId)
-				|| SecurityProjectUtils.userHasExplicitAccess(user, projectId);
+				|| SecurityProjectUtils.getCurrentUserProjectLevel(user, projectId) != null;
 		if (canRequest) {
 			String userType = token.getProvider().toString();
 			SecurityProjectUtils.setUserAccessRequest(userId, userType, projectId, requestComment, requestPermission,

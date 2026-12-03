@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -49,6 +50,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -97,9 +99,9 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	@Test
 	void resolve_readsTheSpecificTypeWithoutLoadingAnything() {
 		try (MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS)) {
-			assertEquals("FUNCTION", CatalogTypes.resolve("function1"));
-			assertEquals("SKILL", CatalogTypes.resolve("skill1"));
-			assertNull(CatalogTypes.resolve("missing"));
+			assertEquals("FUNCTION", CatalogTypes.typeOfId("function1"));
+			assertEquals("SKILL", CatalogTypes.typeOfId("skill1"));
+			assertNull(CatalogTypes.typeOfId("missing"));
 			// on a cluster, loading would pull the engine or project onto this server
 			utility.verify(() -> Utility.getEngine(Mockito.anyString()), Mockito.never());
 			utility.verify(() -> Utility.getProject(Mockito.anyString()), Mockito.never());
@@ -208,8 +210,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals(Boolean.TRUE, node.get("is_private"));
 		assertEquals("db1", node.get("catalog_id"));
 		assertEquals("DATABASE", node.get("catalog_type"));
-		for (String key : List.of("catalog_name", "description", "tags", "catalog_subtype",
-				"catalog_date_created")) {
+		for (String key : List.of("catalog_name", "description", "tags", "catalog_subtype", "catalog_date_created")) {
 			assertFalse(node.containsKey(key), key);
 		}
 	}
@@ -299,22 +300,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
-	void getDependents_listsWhoDependsOnAnItem() {
-		SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "automation1", "AUTOMATION",
-				List.of(CatalogDependencyRole.AUTOMATION_NODE),
-				List.of(automatic("function1", "FUNCTION", CatalogDependencyRole.AUTOMATION_NODE)));
-		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
-				List.of(new Dependency("model1", "MODEL")));
-
-		List<Map<String, Object>> direct = SecurityCatalogDependencyUtils.getDependents("model1", false);
-		assertEquals(List.of("function1"), ids(direct));
-		List<Map<String, Object>> all = SecurityCatalogDependencyUtils.getDependents("model1", true);
-		assertEquals(List.of("function1", "automation1"), ids(all));
-		assertEquals("AUTOMATION_NODE", all.get(1).get("role"));
-		assertEquals("Automation", all.get(1).get("catalog_name"));
-	}
-
-	@Test
 	void exportsKeepTheLink() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "automation1", "AUTOMATION",
 				List.of(Dependency.manual("database1", "DATABASE", "salesDb", "Sales numbers")));
@@ -371,19 +356,6 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
-	void validateDependencies_checksEachWithItsOwnPermissions() {
-		User reader = UnitTestSecurityAuthUtils.createUser("reader", false);
-		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(owner, "readerid", "model1", "READ_ONLY");
-		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
-				List.of(new Dependency("model1", "MODEL"), new Dependency("skill1", "SKILL")));
-
-		Map<String, Object> canView = SecurityCatalogDependencyUtils.validateDependencies(reader, "function1");
-
-		assertEquals(true, canView.get("model1"));
-		assertEquals(false, canView.get("skill1"));
-	}
-
-	@Test
 	void permissionsBranchOnTheOwnersType() {
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
 		assertTrue(SecurityCatalogDependencyUtils.userCanEdit(owner, "function1", "FUNCTION"));
@@ -423,11 +395,11 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 	@Test
 	void fromExported_readsOldAndNewExports() {
-		List<Dependency> dependencies = SecurityCatalogDependencyUtils.fromExported(List.of(
-				Map.of("engine_id", "skill1", "engine_type", "PROJECT"),
-				Map.of("catalog_id", "model1", "catalog_type", "MODEL"),
-				Map.of("engine_id", "platformTool", "engine_type", "FUNCTION"),
-				Map.of("engine_id", "unknownProject", "engine_type", "PROJECT")));
+		List<Dependency> dependencies = SecurityCatalogDependencyUtils
+				.fromExported(List.of(Map.of("engine_id", "skill1", "engine_type", "PROJECT"),
+						Map.of("catalog_id", "model1", "catalog_type", "MODEL"),
+						Map.of("engine_id", "platformTool", "engine_type", "FUNCTION"),
+						Map.of("engine_id", "unknownProject", "engine_type", "PROJECT")));
 
 		assertEquals(List.of(new Dependency("skill1", "SKILL"), new Dependency("model1", "MODEL"),
 				new Dependency("platformTool", "FUNCTION")), dependencies);
@@ -453,6 +425,148 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 			byId.put((String) row.get("catalog_id"), row);
 		}
 		return byId;
+	}
+
+	///
+	/// giveAccessToDependencies
+	///
+
+	@Test
+	void givingAccess_leavesADependencyThatGivesTheProjectADelegatedPermission() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
+				List.of(new Dependency("database1", "DATABASE"), new Dependency("function1", "FUNCTION")));
+		givesReadOnly("database1", "app1");
+
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1", "readerid",
+				"NATIVE", "READ_ONLY", null);
+
+		assertEquals(List.of("database1"), result.get("delegated"));
+		assertEquals(List.of("function1"), result.get("accessGranted"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "function1"));
+	}
+
+	@Test
+	void givingAccess_givesAccessWhereTheLinkRunsAsThePerson() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("blocks1", "Blocks", "BLOCKS", owner);
+		SecurityCatalogDependencyUtils.addAutomaticDependencies(owner, "blocks1", "BLOCKS",
+				List.of(automatic("database1", "DATABASE", CatalogDependencyRole.BLOCK_ENGINE)));
+		givesReadOnly("database1", "blocks1");
+
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "blocks1",
+				"readerid", "NATIVE", "READ_ONLY", null);
+
+		assertEquals(List.of(), result.get("delegated"));
+		assertEquals(List.of("database1"), result.get("accessGranted"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+	}
+
+	@Test
+	void givingAccess_leavesADependencyATeamGivesAtThatLevelAndGivesAHigherOne() throws Exception {
+		User admin = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
+				List.of(new Dependency("database1", "DATABASE")));
+		theTeamOf(admin, "readerid").addGroupEnginePermission(admin, "team", "CUSTOM", "database1", 3, null);
+
+		Map<String, Object> asReader = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1",
+				"readerid", "NATIVE", "READ_ONLY", null);
+
+		assertEquals(List.of("database1"), asReader.get("accessThroughTeam"));
+		assertEquals(List.of(), asReader.get("accessGranted"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+
+		Map<String, Object> asEditor = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1",
+				"readerid", "NATIVE", "EDIT", null);
+
+		assertEquals(List.of(), asEditor.get("accessThroughTeam"));
+		assertEquals(List.of("database1"), asEditor.get("accessGranted"));
+		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+	}
+
+	@Test
+	void givingAccess_reportsALevelThePersonAlreadyHoldsOrExceeds() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
+				List.of(new Dependency("database1", "DATABASE")));
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(owner, "readerid", "database1", "EDIT");
+
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1", "readerid",
+				"NATIVE", "READ_ONLY", null);
+
+		assertEquals(List.of("database1"), result.get("alreadyHaveAccess"));
+		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+	}
+
+	@Test
+	void givingAccess_countsTheTeamsOfThePersonWhoGives() throws Exception {
+		User admin = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User sharer = UnitTestSecurityAuthUtils.createUser("sharer", false);
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
+				List.of(new Dependency("database1", "DATABASE")));
+		theTeamOf(admin, "sharerid").addGroupEnginePermission(admin, "team", "CUSTOM", "database1", 1, null);
+		assertNull(SecurityEngineUtils.getUserEnginePermission("sharerid", "database1"));
+
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(sharer, "app1", "readerid",
+				"NATIVE", "READ_ONLY", null);
+
+		assertEquals(List.of("database1"), result.get("accessGranted"));
+		assertEquals(List.of(), result.get("newRequestAdded"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+	}
+
+	@Test
+	void givingAccess_reportsARequestThatAlreadyWaitsOnAnEngine() throws Exception {
+		User sharer = UnitTestSecurityAuthUtils.createUser("sharer", false);
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
+				List.of(new Dependency("database1", "DATABASE")));
+
+		// the sharer holds nothing on the database, so its owners are asked
+		Map<String, Object> first = SecurityCatalogDependencyUtils.giveAccessToDependencies(sharer, "app1", "readerid",
+				"NATIVE", "READ_ONLY", null);
+		assertEquals(List.of("database1"), first.get("newRequestAdded"));
+
+		Map<String, Object> second = SecurityCatalogDependencyUtils.giveAccessToDependencies(sharer, "app1", "readerid",
+				"NATIVE", "READ_ONLY", null);
+		assertEquals(List.of("database1"), second.get("requestAlreadyExists"));
+		assertEquals(List.of(), second.get("newRequestAdded"));
+	}
+
+	/**
+	 * Gives an app a read only delegated permission on an engine.
+	 *
+	 * @param engineId the engine that gives it
+	 * @param appId    the app that gets it
+	 */
+	private void givesReadOnly(String engineId, String appId) throws Exception {
+		try (MockedStatic<ModelUsageCost> prices = Mockito.mockStatic(ModelUsageCost.class)) {
+			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
+			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
+			SecurityEngineUtils.setEngineGranteePermission(owner, appId, "PROJECT", engineId, "READ_ONLY", null);
+		}
+	}
+
+	/**
+	 * Makes a custom team with one person in it.
+	 *
+	 * @param admin  an admin, who makes the team
+	 * @param userId the person's id
+	 * @return the team utilities, to give the team its permissions
+	 */
+	private static AdminSecurityGroupUtils theTeamOf(User admin, String userId) throws Exception {
+		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(admin);
+		teams.addGroup(admin, "team", "CUSTOM", "a team");
+		teams.addUserToGroup(admin, "team", userId, "NATIVE", null);
+		return teams;
 	}
 
 	private static List<String> ids(List<Map<String, Object>> rows) {

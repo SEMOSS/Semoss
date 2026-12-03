@@ -37,6 +37,7 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.project.api.IProject;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 /**
  * The types a catalog item, an engine or a project, is kept with in
@@ -99,7 +100,7 @@ public final class CatalogTypes {
 	 * @throws IllegalArgumentException when the type is none of them
 	 */
 	public static String normalize(String type) {
-		if (type == null || type.isBlank()) {
+		if (ValueUtils.isBlank(type)) {
 			throw new IllegalArgumentException("A catalog type is required");
 		}
 		String normalized = type.trim().toUpperCase(Locale.ROOT);
@@ -107,8 +108,8 @@ public final class CatalogTypes {
 			normalized = IProject.PROJECT_TYPE.INSIGHTS.name();
 		}
 		if (!ENGINE_TYPES.contains(normalized) && !PROJECT_TYPES.contains(normalized)) {
-			throw new IllegalArgumentException("Unknown catalog type '" + type + "'. Use one of " + ENGINE_TYPES
-					+ " or " + PROJECT_TYPES);
+			throw new IllegalArgumentException(
+					"Unknown catalog type '" + type + "'. Use one of " + ENGINE_TYPES + " or " + PROJECT_TYPES);
 		}
 		return normalized;
 	}
@@ -143,7 +144,7 @@ public final class CatalogTypes {
 	 * @return the project type
 	 */
 	public static String projectTypeOf(String projectType) {
-		if (projectType != null && !projectType.isBlank()) {
+		if (!ValueUtils.isBlank(projectType)) {
 			String normalized = projectType.trim().toUpperCase(Locale.ROOT);
 			if ("INSIGHT".equals(normalized)) {
 				return IProject.PROJECT_TYPE.INSIGHTS.name();
@@ -164,8 +165,8 @@ public final class CatalogTypes {
 	 * @return its engine type or project type, or null when the security database
 	 *         has neither. A project with no type is an INSIGHTS project.
 	 */
-	public static String resolve(String id) {
-		if (id == null || id.isBlank()) {
+	public static String typeOfId(String id) {
+		if (ValueUtils.isBlank(id)) {
 			return null;
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();

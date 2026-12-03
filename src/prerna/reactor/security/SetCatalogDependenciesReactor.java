@@ -79,7 +79,7 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 				throw new IllegalArgumentException("An engine or project cannot depend on itself");
 			}
 			String dependencyType = CatalogTypes.normalize((String) type);
-			String stored = CatalogTypes.resolve(dependencyId);
+			String stored = CatalogTypes.typeOfId(dependencyId);
 			if (stored == null) {
 				throw new IllegalArgumentException("No engine or project has the id '" + dependencyId + "'");
 			}
@@ -89,7 +89,8 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 			}
 			Object name = entry.get("name");
 			Object description = entry.get("description");
-			if ((name != null && !(name instanceof String)) || (description != null && !(description instanceof String))) {
+			if ((name != null && !(name instanceof String))
+					|| (description != null && !(description instanceof String))) {
 				throw new IllegalArgumentException("A dependency's name and description must be text");
 			}
 			dependencies.add(Dependency.manual(dependencyId, dependencyType, (String) name, (String) description));

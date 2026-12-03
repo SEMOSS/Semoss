@@ -80,7 +80,7 @@ public class RequestEngineReactor extends AbstractReactor {
 		}
 		// checking to make sure you can request access
 		boolean canRequest = SecurityEngineUtils.engineIsDiscoverable(engineId)
-				|| SecurityEngineUtils.userHasExplicitAccess(user, engineId);
+				|| SecurityEngineUtils.getCurrentUserEngineLevel(user, engineId) != null;
 		String engineType = String.valueOf(SecurityEngineUtils.getEngineType(engineId)).toLowerCase();
 		if (canRequest) {
 			String userType = token.getProvider().toString();

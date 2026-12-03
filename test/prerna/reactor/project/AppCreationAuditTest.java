@@ -42,12 +42,15 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.om.Insight;
@@ -160,6 +163,7 @@ class AppCreationAuditTest {
 		store.makeNoun("json").add(new NounMetadata(Map.of("privateSource", "secret"), PixelDataType.MAP));
 		reactor.setNounStore(store);
 		try (var security = mockStatic(SecurityProjectUtils.class);
+				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 				var utility = mockStatic(Utility.class);
 				var assets = mockStatic(AssetUtility.class);
 				var json = mockStatic(GsonUtility.class);
@@ -176,9 +180,13 @@ class AppCreationAuditTest {
 				json.when(() -> GsonUtility.writeObjectToJsonFile(any(), any(), any()))
 						.thenThrow(new IOException("Cannot write blocks"));
 				assertThrows(IllegalArgumentException.class, reactor::execute);
+				dependencies.verifyNoInteractions();
 				audit.verifyNoInteractions();
 			} else {
 				reactor.execute();
+				dependencies.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, "project",
+						IProject.PROJECT_TYPE.BLOCKS.name(), CatalogDependencyRole.BLOCK_ENGINE,
+						"Engine a block of this app uses", Set.of()), times(1));
 				audit.verify(
 						() -> UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE,
 								"project", "Existing app", Map.of("changedFields", List.of("blocks", "dependencies"))),

@@ -119,6 +119,12 @@ public final class ProjectHelper {
 	public static final List<String> INSIGHTS_DATABASE_FILES = List.of("insights_database.mv.db",
 			"insights_database.trace.db", "insights_database.sqlite");
 
+	// "format:1" in the MVStore header is H2 1.4; 2.x writes format:2 or later
+	private static final Pattern H2_V1_HEADER = Pattern.compile("^H:2,.*\\bformat:1\\b");
+
+	// projects whose legacy insights db was recreated and still needs a push
+	private static final Set<String> RECREATED_LEGACY_INSIGHTS = ConcurrentHashMap.newKeySet();
+
 	private ProjectHelper() {
 
 	}
@@ -331,12 +337,6 @@ public final class ProjectHelper {
 		String insightDatabaseLoc = SmssUtilities.getInsightsRdbmsFile(mainEngineProp).getAbsolutePath();
 		return loadInsightsDatabase(projectId, rdbmsInsightsType, insightDatabaseLoc, logger);
 	}
-
-	// "format:1" in the MVStore header is H2 1.4; 2.x writes format:2 or later
-	private static final Pattern H2_V1_HEADER = Pattern.compile("^H:2,.*\\bformat:1\\b");
-
-	// projects whose legacy insights db was recreated and still needs a push
-	private static final Set<String> RECREATED_LEGACY_INSIGHTS = ConcurrentHashMap.newKeySet();
 
 	/**
 	 * An H2 1.x insights file (which H2 2.x cannot open) of a project that is not
@@ -678,7 +678,7 @@ public final class ProjectHelper {
 		// extract engineIds from project including project_dependencies.json
 		Map<String, Map<String, Object>> uuidToFiles = ProjectHelper.countUuidsInProjectFolder(projectFolder);
 		// process engineIds and set project dependencies
-		Map<String, Object> engineInfo = ProjectHelper.validateDependencyIds(uuidToFiles.keySet());
+		Map<String, Object> engineInfo = ProjectHelper.splitKnownAndUnknownIds(uuidToFiles.keySet());
 		Map<String, Map<String, String>> successMap = (Map<String, Map<String, String>>) engineInfo.get("success");
 		Set<String> failedSet = (Set<String>) engineInfo.get("failed");
 
@@ -804,12 +804,12 @@ public final class ProjectHelper {
 	 *         engine type or project type) and engineName, and a "failed" set of
 	 *         the ids that are neither
 	 */
-	private static Map<String, Object> validateDependencyIds(Collection<String> engineIds) {
+	private static Map<String, Object> splitKnownAndUnknownIds(Collection<String> engineIds) {
 		Map<String, Map<String, String>> success = new HashMap<>();
 		Set<String> failed = new HashSet<>();
 
 		for (String engineId : engineIds) {
-			String catalogType = CatalogTypes.resolve(engineId);
+			String catalogType = CatalogTypes.typeOfId(engineId);
 			if (catalogType == null) {
 				failed.add(engineId);
 				continue;

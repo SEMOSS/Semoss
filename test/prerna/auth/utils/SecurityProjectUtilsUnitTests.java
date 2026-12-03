@@ -418,37 +418,80 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// getActualUserProjectPermission
+	/// getCurrentUserProjectLevel
 	///
 
 	@Test
-	void testGetActualUserProjectPermission_owner() {
+	void testGetCurrentUserProjectLevel_owner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
-		String permission = SecurityProjectUtils.getActualUserProjectPermission(user, "testProjectId");
-		assertEquals("OWNER", permission);
+		assertEquals(AccessPermissionEnum.OWNER,
+				SecurityProjectUtils.getCurrentUserProjectLevel(user, "testProjectId"));
 	}
 
 	@Test
-	void testGetActualUserProjectPermission_noAccess() {
+	void testGetCurrentUserProjectLevel_noAccess() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
-		String permission = SecurityProjectUtils.getActualUserProjectPermission(user2, "testProjectId");
-		assertNull(permission);
+		assertNull(SecurityProjectUtils.getCurrentUserProjectLevel(user2, "testProjectId"));
 	}
 
 	@Test
-	void testGetActualUserProjectPermission_editor() throws IllegalAccessException {
+	void testGetCurrentUserProjectLevel_editor() throws IllegalAccessException {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		SecurityProjectUtils.addProjectUser(user, "user2id", "testProjectId", "EDIT", null);
 
-		String permission = SecurityProjectUtils.getActualUserProjectPermission(user2, "testProjectId");
-		assertEquals("EDIT", permission);
+		assertEquals(AccessPermissionEnum.EDIT,
+				SecurityProjectUtils.getCurrentUserProjectLevel(user2, "testProjectId"));
+	}
+
+	@Test
+	void testGetCurrentUserProjectLevel_theHigherOfOwnAndTeam() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		SecurityProjectUtils.addProjectUser(user, "user2id", "testProjectId", "READ_ONLY", null);
+
+		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(user);
+		teams.addGroup(user, "team", "CUSTOM", "a team");
+		teams.addUserToGroup(user, "team", "user2id", "NATIVE", null);
+		teams.addGroupProjectPermission(user, "team", "CUSTOM", "testProjectId", AccessPermissionEnum.OWNER.getId(),
+				null);
+
+		assertEquals(AccessPermissionEnum.OWNER,
+				SecurityProjectUtils.getCurrentUserProjectLevel(user2, "testProjectId"));
+	}
+
+	///
+	/// getCurrentProjectLevelOfPerson
+	///
+
+	@Test
+	void testGetCurrentProjectLevelOfPerson_ownGrantAndCustomTeams() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+
+		assertEquals(AccessPermissionEnum.OWNER,
+				SecurityProjectUtils.getCurrentProjectLevelOfPerson("adminid", "NATIVE", "testProjectId"));
+		assertNull(SecurityProjectUtils.getCurrentProjectLevelOfPerson("user2id", "NATIVE", "testProjectId"));
+
+		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(user);
+		teams.addGroup(user, "team", "CUSTOM", "a team");
+		teams.addUserToGroup(user, "team", "user2id", "NATIVE", null);
+		teams.addGroupProjectPermission(user, "team", "CUSTOM", "testProjectId", AccessPermissionEnum.EDIT.getId(),
+				null);
+
+		assertEquals(AccessPermissionEnum.EDIT,
+				SecurityProjectUtils.getCurrentProjectLevelOfPerson("user2id", "NATIVE", "testProjectId"));
+		// the project being public gives the person no level of their own
+		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
+		assertNull(SecurityProjectUtils.getCurrentProjectLevelOfPerson("nobodyid", "NATIVE", "testProjectId"));
 	}
 
 	///
@@ -1878,23 +1921,23 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// propagatePermission
+	/// giveAccessToDependencies
 	///
 
 	@Test
-	void testPropagateProjectPermission_noDependencies() {
+	void testGiveAccessToDependencies_noDependencies() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 
 		// Call propagate with no project dependencies - should return empty result maps
-		Map<String, Object> result = SecurityCatalogDependencyUtils.propagatePermission(user, "testProjectId", "user2id",
-				"user", "READ_ONLY", null);
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(user, "testProjectId",
+				"user2id", "user", "READ_ONLY", null);
 		assertNotNull(result);
 	}
 
 	@Test
-	void testPropagateProjectPermission_leavesAnAdminOnlyDependencyToAdmins() {
+	void testGiveAccessToDependencies_leavesAnAdminOnlyDependencyToAdmins() {
 		User owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		Map<String, Object> result = propagateToAModelWhoseAddsAreAdminOnly(owner);
@@ -1904,7 +1947,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	@Test
-	void testPropagateProjectPermission_letsAnAdminGrantAnAdminOnlyDependency() {
+	void testGiveAccessToDependencies_letsAnAdminGrantAnAdminOnlyDependency() {
 		User admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createUser("user2", false);
 		Map<String, Object> result = propagateToAModelWhoseAddsAreAdminOnly(admin);
@@ -1926,8 +1969,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		boolean adminOnlyBefore = AbstractSecurityUtils.adminOnlyModelAddAccess;
 		AbstractSecurityUtils.adminOnlyModelAddAccess = true;
 		try {
-			return SecurityCatalogDependencyUtils.propagatePermission(requester, "testProjectId", "user2id", "NATIVE",
-					"READ_ONLY", null);
+			return SecurityCatalogDependencyUtils.giveAccessToDependencies(requester, "testProjectId", "user2id",
+					"NATIVE", "READ_ONLY", null);
 		} finally {
 			AbstractSecurityUtils.adminOnlyModelAddAccess = adminOnlyBefore;
 		}
@@ -2238,8 +2281,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		UnitTestSecurityAuthUtils.createProject("exported", "exportedName", user);
-		SecurityInsightUtils.addInsight(user, "exported", "insightId", "insightName", true, "grid", false, -1, null, null,
-				false, List.of("AddPanel(0);"), null);
+		SecurityInsightUtils.addInsight(user, "exported", "insightId", "insightName", true, "grid", false, -1, null,
+				null, false, List.of("AddPanel(0);"), null);
 		SecurityInsightUtils.updateInsightTags(user, "exported", "insightId", List.of("tagged"));
 		stageLoadedProject("exported");
 		Path folder = Files.createDirectories(dbDir.resolve("exported_" + UUID.randomUUID()));
@@ -2263,8 +2306,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		ThreadStore.setUser(user);
 		UnitTestSecurityAuthUtils.createProject("exported", "exportedName", user);
-		SecurityInsightUtils.addInsight(user, "exported", "insightId", "insightName", true, "grid", false, -1, null, null,
-				false, List.of("AddPanel(0);"), null);
+		SecurityInsightUtils.addInsight(user, "exported", "insightId", "insightName", true, "grid", false, -1, null,
+				null, false, List.of("AddPanel(0);"), null);
 		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE INSIGHT SET RECIPE=? WHERE INSIGHTID=?", ps -> {
 			ps.setString(1, "{not a recipe");
 			ps.setString(2, "insightId");

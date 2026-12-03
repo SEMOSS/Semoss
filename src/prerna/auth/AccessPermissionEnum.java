@@ -41,17 +41,15 @@ import prerna.util.ValueUtils;
  * A lower id is a higher level. The UI calls {@code OWNER} Author.
  */
 public enum AccessPermissionEnum {
-	
-	OWNER (1, "OWNER"),
-	EDIT (2, "EDIT"),
-	READ_ONLY (3, "READ_ONLY");
-	
+
+	OWNER(1, "OWNER"), EDIT(2, "EDIT"), READ_ONLY(3, "READ_ONLY");
+
 	/** The key that holds the level on each row of a bulk permission request */
 	private static final String ROW_PERMISSION_KEY = "permission";
 
 	private final int id;
 	private final String permission;
-	
+
 	/**
 	 * Creates a level with the id the permission tables store and its name.
 	 *
@@ -62,7 +60,7 @@ public enum AccessPermissionEnum {
 		this.id = id;
 		this.permission = permission;
 	}
-	
+
 	/**
 	 * Returns the id the permission tables store for this level in their
 	 * {@code PERMISSION} column.
@@ -72,7 +70,7 @@ public enum AccessPermissionEnum {
 	public int getId() {
 		return this.id;
 	}
-	
+
 	/**
 	 * Returns the level's name, as requests send it and responses return it.
 	 *
@@ -81,7 +79,7 @@ public enum AccessPermissionEnum {
 	public String getPermission() {
 		return this.permission;
 	}
-	
+
 	/**
 	 * Whether a level id lets its holder change the project, engine or insight:
 	 * OWNER or EDIT.
@@ -90,12 +88,12 @@ public enum AccessPermissionEnum {
 	 * @return true for 1 or 2; false for 3 and for an id that is not a level
 	 */
 	public static boolean isEditor(int permission) {
-		if(permission == 1 || permission == 2) {
+		if (permission == 1 || permission == 2) {
 			return true;
 		}
 		return false;
 	}
-	
+
 	/**
 	 * Whether a level id makes its holder an owner of the project, engine or
 	 * insight.
@@ -104,12 +102,12 @@ public enum AccessPermissionEnum {
 	 * @return true for 1; false for any other id
 	 */
 	public static boolean isOwner(int permission) {
-		if(permission == 1) {
+		if (permission == 1) {
 			return true;
 		}
 		return false;
 	}
-	
+
 	/**
 	 * Returns the level with this name, ignoring case, such as {@code EDIT} for
 	 * {@code "edit"}. A name that is not a level reads as READ_ONLY;
@@ -121,15 +119,15 @@ public enum AccessPermissionEnum {
 	 */
 	public static AccessPermissionEnum getPermissionByValue(String value) {
 		AccessPermissionEnum ep = AccessPermissionEnum.READ_ONLY;
-		for(AccessPermissionEnum perm : AccessPermissionEnum.values()) {
-			if(perm.permission.equalsIgnoreCase(value)) {
+		for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
+			if (perm.permission.equalsIgnoreCase(value)) {
 				ep = perm;
 			}
 		}
-		
+
 		return ep;
 	}
-	
+
 	/**
 	 * Returns the name of the level whose id is written as this text, such as
 	 * {@code EDIT} for {@code "2"}, for an id read as text from a query row or a
@@ -141,17 +139,17 @@ public enum AccessPermissionEnum {
 	 */
 	public static String getPermissionValueById(String id) {
 		AccessPermissionEnum ep = AccessPermissionEnum.READ_ONLY;
-		for(AccessPermissionEnum perm : AccessPermissionEnum.values()) {
+		for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
 			String permId = perm.id + "";
-			if(permId.equalsIgnoreCase(id)) {
+			if (permId.equalsIgnoreCase(id)) {
 				ep = perm;
 				break;
 			}
 		}
-		
+
 		return ep.getPermission();
 	}
-	
+
 	/**
 	 * Returns the name of the level with this id, such as {@code EDIT} for 2. An id
 	 * that is not a level reads as READ_ONLY; {@link #requireById(int)} refuses it
@@ -164,7 +162,7 @@ public enum AccessPermissionEnum {
 		AccessPermissionEnum perm = findById(id);
 		return (perm == null ? READ_ONLY : perm).getPermission();
 	}
-	
+
 	/**
 	 * Returns the id of the level with this name, ignoring case, such as 2 for
 	 * {@code "edit"}. A name that is not a level reads as READ_ONLY's id;
@@ -175,16 +173,16 @@ public enum AccessPermissionEnum {
 	 */
 	public static int getIdByPermission(String permission) {
 		AccessPermissionEnum ep = AccessPermissionEnum.READ_ONLY;
-		for(AccessPermissionEnum perm : AccessPermissionEnum.values()) {
-			if(perm.permission.equalsIgnoreCase(permission)) {
+		for (AccessPermissionEnum perm : AccessPermissionEnum.values()) {
+			if (perm.permission.equalsIgnoreCase(permission)) {
 				ep = perm;
 				break;
 			}
 		}
-		
+
 		return ep.getId();
 	}
-	
+
 	/**
 	 * Returns the name of the level a caller sends, such as EDIT for "edit",
 	 * ignoring case and surrounding spaces. Unlike
@@ -267,36 +265,36 @@ public enum AccessPermissionEnum {
 	}
 
 	/**
-	 * Maps each level's id to its name, such as 2 to {@code EDIT}, for clients
-	 * that turn a stored id into a name, such as the server configuration's
+	 * Maps each level's id to its name, such as 2 to {@code EDIT}, for clients that
+	 * turn a stored id into a name, such as the server configuration's
 	 * {@code permissionMappingInteger}.
 	 *
 	 * @return a new map of every level's id to its name
 	 */
-	public static Map<Integer, String> flushEnumInteger() {
+	public static Map<Integer, String> namesById() {
 		AccessPermissionEnum[] values = AccessPermissionEnum.values();
 		Map<Integer, String> flushed = new HashMap<>(values.length);
-		for(AccessPermissionEnum e : values) {
+		for (AccessPermissionEnum e : values) {
 			flushed.put(e.id, e.permission);
 		}
-		
+
 		return flushed;
 	}
-	
+
 	/**
-	 * Maps each level's name to its id, such as {@code EDIT} to 2, for clients
-	 * that turn a name into the id to send, such as the server configuration's
+	 * Maps each level's name to its id, such as {@code EDIT} to 2, for clients that
+	 * turn a name into the id to send, such as the server configuration's
 	 * {@code permissionMappingString}.
 	 *
 	 * @return a new map of every level's name to its id
 	 */
-	public static Map<String, Integer> flushEnumString() {
+	public static Map<String, Integer> idsByName() {
 		AccessPermissionEnum[] values = AccessPermissionEnum.values();
 		Map<String, Integer> flushed = new HashMap<>(values.length);
-		for(AccessPermissionEnum e : values) {
+		for (AccessPermissionEnum e : values) {
 			flushed.put(e.permission, e.id);
 		}
-		
+
 		return flushed;
 	}
 }

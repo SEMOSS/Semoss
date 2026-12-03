@@ -50,6 +50,7 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
@@ -63,13 +64,14 @@ import prerna.usertracking.UserAuditTrailUtils;
 
 /**
  * Checks that a user can make multiple Digital Twins and each agent is marked,
- * so it can only be shared with named
- * people. The project, workspace and security writes are static mocks.
+ * so it can only be shared with named people. The project, workspace and
+ * security writes are static mocks.
  */
 class AddDigitalTwinReactorUnitTests {
 
 	private User user;
 	private MockedStatic<SecurityProjectUtils> security;
+	private MockedStatic<SecurityCatalogDependencyUtils> dependencies;
 	private MockedStatic<ProjectHelper> projects;
 	private MockedStatic<ModelInferenceLogsUtils> workspaces;
 	private MockedStatic<UserAuditTrailUtils> audit;
@@ -84,6 +86,7 @@ class AddDigitalTwinReactorUnitTests {
 		user.setAccessToken(token);
 
 		security = mockStatic(SecurityProjectUtils.class);
+		dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 		projects = mockStatic(ProjectHelper.class);
 		workspaces = mockStatic(ModelInferenceLogsUtils.class);
 		audit = mockStatic(UserAuditTrailUtils.class);
@@ -94,6 +97,7 @@ class AddDigitalTwinReactorUnitTests {
 		audit.close();
 		workspaces.close();
 		projects.close();
+		dependencies.close();
 		security.close();
 	}
 
@@ -107,6 +111,8 @@ class AddDigitalTwinReactorUnitTests {
 		projects.verify(() -> ProjectHelper.createWorkspaceProject(eq(twinId), eq("My Twin"),
 				eq(IProject.PROJECT_TYPE.WORKSPACE), eq(false), isNull(), isNull(), eq(user), any()));
 		security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), eq(twinId)));
+		dependencies.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq(twinId),
+				eq(IProject.PROJECT_TYPE.WORKSPACE.name()), any(), eq(List.of())));
 	}
 
 	@Test
@@ -134,8 +140,8 @@ class AddDigitalTwinReactorUnitTests {
 
 	@Test
 	void anAgentThatCouldNotBeMadeIsNotMarked() {
-		projects.when(() -> ProjectHelper.createWorkspaceProject(any(), any(), any(), anyBoolean(), any(), any(),
-				any(), any())).thenThrow(new IllegalStateException("No room left"));
+		projects.when(() -> ProjectHelper.createWorkspaceProject(any(), any(), any(), anyBoolean(), any(), any(), any(),
+				any())).thenThrow(new IllegalStateException("No room left"));
 
 		NounMetadata failed = twinNamed("My Twin").execute();
 

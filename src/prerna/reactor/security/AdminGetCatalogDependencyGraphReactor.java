@@ -43,6 +43,7 @@ import java.util.TreeSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.utils.CatalogDependencyGraphLayout;
 import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
@@ -52,6 +53,7 @@ import prerna.auth.utils.CatalogDependencyGraphLayout.Position;
 import prerna.auth.utils.CatalogDependencyRole;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IRDBMSEngine;
@@ -65,6 +67,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 /**
  * Admin only: the catalog dependency graph of the whole platform, every engine
@@ -74,8 +77,10 @@ import prerna.util.SystemEngineRegistry;
  *
  * <p>
  * Reads the security database in a fixed number of queries whatever the size of
- * the graph: every link, every engine, every project, and the descriptions of the
- * items shown in chunks.
+ * the graph: every link, every engine, every project, and the descriptions of
+ * the items shown in chunks. The permission a link's dependency gives the item
+ * comes from the permissions the engine access check keeps, so it adds no query
+ * for each link.
  */
 public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 
@@ -90,6 +95,20 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 	private static final int METADATA_CHUNK = 500;
 	private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
+	/** A row of CATALOGDEPENDENCIES */
+	private record Link(String catalogId, String catalogType, String dependencyId, String dependencyType, String userId,
+			String dateAdded, boolean automatic, String role, String name, String description) {
+
+		String edgeId() {
+			return catalogId + "|" + dependencyId + "|" + role;
+		}
+	}
+
+	/** A row of ENGINE or PROJECT */
+	private record Item(String id, String kind, String type, String subtype, String name, boolean discoverable,
+			boolean global, String createdBy, String dateCreated) {
+	}
+
 	public AdminGetCatalogDependencyGraphReactor() {
 		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, DIRECTION, DEPTH };
 		this.keyRequired = new int[] { 0, 0, 0 };
@@ -100,49 +119,30 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 		organizeKeys();
 		User user = this.insight.getUser();
 		if (!SecurityAdminUtils.userIsAdmin(user)) {
-			throw new IllegalArgumentException("User is not an admin and does not have access. Please login as an admin");
+			throw new IllegalArgumentException(
+					"User is not an admin and does not have access. Please login as an admin");
 		}
-		String catalogId = this.keyValue.get(CatalogDependencyKeys.CATALOG_ID);
-		if (catalogId != null && catalogId.isBlank()) {
-			catalogId = null;
-		}
+		String catalogId = ValueUtils.trimToNull(this.keyValue.get(CatalogDependencyKeys.CATALOG_ID));
 		Direction direction = Direction.BOTH;
 		Integer depth = null;
 		if (catalogId != null) {
 			direction = Direction.parse(this.keyValue.get(DIRECTION));
 			depth = parseDepth(this.keyValue.get(DEPTH));
 		}
-		return new NounMetadata(buildGraph(catalogId == null ? null : catalogId.trim(), direction, depth),
-				PixelDataType.MAP);
+		return new NounMetadata(buildGraph(catalogId, direction, depth), PixelDataType.MAP);
 	}
 
 	private static Integer parseDepth(String value) {
-		if (value == null || value.isBlank()) {
-			return null;
-		}
+		Integer depth;
 		try {
-			int depth = (int) Double.parseDouble(value.trim());
-			if (depth < 0) {
-				throw new IllegalArgumentException("The depth cannot be negative");
-			}
-			return depth;
+			depth = ValueUtils.parseWholeNumber(value);
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException("The depth must be a whole number, not '" + value + "'");
 		}
-	}
-
-	/** A row of CATALOGDEPENDENCIES */
-	private record Link(String catalogId, String catalogType, String dependencyId, String dependencyType,
-			String userId, String dateAdded, boolean automatic, String role, String name, String description) {
-
-		String edgeId() {
-			return catalogId + "|" + dependencyId + "|" + role;
+		if (depth != null && depth < 0) {
+			throw new IllegalArgumentException("The depth cannot be negative");
 		}
-	}
-
-	/** A row of ENGINE or PROJECT */
-	private record Item(String id, String kind, String type, String subtype, String name, boolean discoverable,
-			boolean global, String createdBy, String dateCreated) {
+		return depth;
 	}
 
 	/**
@@ -174,8 +174,7 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 		}
 		List<LayoutEdge> allEdges = new ArrayList<>(linksById.size());
 		for (Map.Entry<String, Link> entry : linksById.entrySet()) {
-			allEdges.add(new LayoutEdge(entry.getKey(), entry.getValue().catalogId(),
-					entry.getValue().dependencyId()));
+			allEdges.add(new LayoutEdge(entry.getKey(), entry.getValue().catalogId(), entry.getValue().dependencyId()));
 		}
 
 		// counts across the whole platform, whatever is shown
@@ -268,6 +267,10 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 			row.put("dateAdded", link.dateAdded());
 			row.put("addedBy", link.userId());
 			row.put("inCycle", layout.inCycleEdges().contains(edge.id()));
+			AccessPermissionEnum delegated = SecurityCatalogDependencyUtils.getDelegatedPermission(link.catalogId(),
+					link.catalogType(), link.dependencyId(), link.dependencyType(),
+					CatalogDependencyRole.fromStored(link.role()));
+			row.put("delegatedPermission", delegated == null ? null : delegated.getId());
 			edgeRows.add(row);
 		}
 
@@ -302,7 +305,7 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 	 * table: a project type is a project, anything else an engine
 	 */
 	static String kindOfType(String type) {
-		if (type == null || type.isBlank()) {
+		if (ValueUtils.isBlank(type)) {
 			return ENGINE;
 		}
 		if (PROJECT.equalsIgnoreCase(type.trim())) {
@@ -316,7 +319,7 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 	}
 
 	private static String normalizedType(String type) {
-		if (type == null || type.isBlank()) {
+		if (ValueUtils.isBlank(type)) {
 			return null;
 		}
 		try {
@@ -364,7 +367,7 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 		try {
 			return QueryExecutionUtility.queryList(securityDb, qs, rs -> {
 				String name = rs.getString(3);
-				if (name == null || name.isBlank()) {
+				if (ValueUtils.isBlank(name)) {
 					name = rs.getString(2);
 				}
 				String type = engine ? rs.getString(4) : CatalogTypes.projectTypeOf(rs.getString(4));
@@ -441,7 +444,9 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 						+ "catalog id, every engine and project on the platform, linked or not, and every link; with "
 						+ "one, the items it reaches in the given direction up to the given depth, and the links "
 						+ "among them. Each node has its top left x and y in pixels and its component; each link "
-						+ "whether it is part of a cycle.")
+						+ "whether it is part of a cycle, and as delegatedPermission the permission its dependency "
+						+ "gives the item now (2 edit, 3 read only) when the item makes the link's calls itself: an "
+						+ "agent's run, an engine's own code or an app's custom reactors.")
 				.key(CatalogDependencyKeys.CATALOG_ID, "Optional: the engine id or project id to start from")
 				.key(DIRECTION, "Optional, with a catalog id: DEPENDENCIES, DEPENDENTS or BOTH (the default)")
 				.key(DEPTH, "Optional, with a catalog id: how many links to follow at most; no limit by default")

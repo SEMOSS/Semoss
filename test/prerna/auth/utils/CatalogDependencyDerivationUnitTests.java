@@ -30,6 +30,7 @@ package prerna.auth.utils;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -44,7 +45,10 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
  */
 public class CatalogDependencyDerivationUnitTests {
 
-	/** Every id names a model, except guardrails, vectors, storage and projects named so */
+	/**
+	 * Every id names a model, except guardrails, vectors, storage and projects
+	 * named so
+	 */
 	private static final UnaryOperator<String> TYPES = id -> switch (id) {
 	case "missing" -> null;
 	case "guard1", "guard2" -> "GUARDRAIL";
@@ -99,12 +103,12 @@ public class CatalogDependencyDerivationUnitTests {
 	@Test
 	void smss_givesAVectorsKeywordModelDocumentProcessorAndProxyTarget() {
 		List<Dependency> vector = CatalogDependencyDerivation.fromSmss("VECTOR",
-				Map.of("EMBEDDER_ENGINE_ID", "embedder1", "KEYWORD_ENGINE_ID", "keywords1",
-						"CUSTOM_DOCUMENT_PROCESSOR", "true", "CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID", "processor1",
-						"TARGET_ENGINE_ID", "kb2"),
+				Map.of("EMBEDDER_ENGINE_ID", "embedder1", "KEYWORD_ENGINE_ID", "keywords1", "CUSTOM_DOCUMENT_PROCESSOR",
+						"true", "CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID", "processor1", "TARGET_ENGINE_ID", "kb2"),
 				TYPES);
-		assertEquals(List.of(CatalogDependencyRole.EMBEDDER, CatalogDependencyRole.KEYWORD_ENGINE,
-				CatalogDependencyRole.DOCUMENT_PROCESSOR, CatalogDependencyRole.PROXY_TARGET),
+		assertEquals(
+				List.of(CatalogDependencyRole.EMBEDDER, CatalogDependencyRole.KEYWORD_ENGINE,
+						CatalogDependencyRole.DOCUMENT_PROCESSOR, CatalogDependencyRole.PROXY_TARGET),
 				vector.stream().map(Dependency::role).toList());
 		assertEquals("FUNCTION", vector.get(2).type());
 		assertEquals("VECTOR", vector.get(3).type());
@@ -112,10 +116,8 @@ public class CatalogDependencyDerivationUnitTests {
 
 		// the processor function is used only when the custom processor is on, and an
 		// empty keyword model, as the vector database writes back, is none
-		List<Dependency> processorOff = CatalogDependencyDerivation.fromSmss("VECTOR",
-				Map.of("EMBEDDER_ENGINE_ID", "embedder1", "KEYWORD_ENGINE_ID", "",
-						"CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID", "processor1"),
-				TYPES);
+		List<Dependency> processorOff = CatalogDependencyDerivation.fromSmss("VECTOR", Map.of("EMBEDDER_ENGINE_ID",
+				"embedder1", "KEYWORD_ENGINE_ID", "", "CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID", "processor1"), TYPES);
 		assertEquals(List.of(CatalogDependencyRole.EMBEDDER), processorOff.stream().map(Dependency::role).toList());
 	}
 
@@ -153,8 +155,8 @@ public class CatalogDependencyDerivationUnitTests {
 		assertEquals(CatalogDependencyRole.FUNCTION_STORAGE, textract.get(0).role());
 		assertEquals("STORAGE", textract.get(0).type());
 
-		List<Dependency> image = CatalogDependencyDerivation.fromSmss("FUNCTION",
-				Map.of("IMAGE_ENGINE_ID", "vision1"), TYPES);
+		List<Dependency> image = CatalogDependencyDerivation.fromSmss("FUNCTION", Map.of("IMAGE_ENGINE_ID", "vision1"),
+				TYPES);
 		assertEquals(1, image.size());
 		assertEquals(CatalogDependencyRole.IMAGE_MODEL, image.get(0).role());
 		assertEquals("MODEL", image.get(0).type());
@@ -162,6 +164,18 @@ public class CatalogDependencyDerivationUnitTests {
 		// a vector key on a function is no dependency
 		assertTrue(CatalogDependencyDerivation.fromSmss("FUNCTION", Map.of("KEYWORD_ENGINE_ID", "keywords1"), TYPES)
 				.isEmpty());
+	}
+
+	@Test
+	void onlyABlockAndAnAutomationNodeCannotHaveDelegatedPermissions() {
+		EnumSet<CatalogDependencyRole> withoutOne = EnumSet.noneOf(CatalogDependencyRole.class);
+		for (CatalogDependencyRole role : CatalogDependencyRole.values()) {
+			if (!role.itemCanHaveDelegatedPermissions()) {
+				withoutOne.add(role);
+			}
+		}
+
+		assertEquals(EnumSet.of(CatalogDependencyRole.BLOCK_ENGINE, CatalogDependencyRole.AUTOMATION_NODE), withoutOne);
 	}
 
 	@Test
@@ -211,8 +225,9 @@ public class CatalogDependencyDerivationUnitTests {
 		List<Dependency> dependencies = CatalogDependencyDerivation.fromWorkspace(resources, "model9",
 				List.of("agent2"), TYPES);
 
-		assertEquals(List.of(CatalogDependencyRole.KNOWLEDGE, CatalogDependencyRole.TOOLBOX, CatalogDependencyRole.SKILL,
-				CatalogDependencyRole.AGENT_MODEL, CatalogDependencyRole.SUBAGENT),
+		assertEquals(
+				List.of(CatalogDependencyRole.KNOWLEDGE, CatalogDependencyRole.TOOLBOX, CatalogDependencyRole.SKILL,
+						CatalogDependencyRole.AGENT_MODEL, CatalogDependencyRole.SUBAGENT),
 				dependencies.stream().map(Dependency::role).toList());
 		assertTrue(dependencies.stream().allMatch(d -> Boolean.TRUE.equals(d.automatic())));
 	}

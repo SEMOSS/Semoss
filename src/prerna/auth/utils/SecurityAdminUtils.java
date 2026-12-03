@@ -1865,14 +1865,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 */
 	private static Map<String, UserAccess> userAccess(PermissionTargetResource.TargetResourceType type, String userId,
 			String userType, Supplier<Set<String>> publicIds) {
-		Map<String, CurrentPermissionLevel.CurrentLevel> levels = CurrentPermissionLevel.levelsOf(type,
+		Map<String, CurrentPermissionLevel.LevelAndTeam> levels = CurrentPermissionLevel.currentLevelByResourceId(type,
 				ValueUtils.requireNonBlank(userId, "A user id is required"), ValueUtils.trimToNull(userType));
 		Set<String> publicResources = publicIds.get();
 		Set<String> ids = new TreeSet<>(levels.keySet());
 		ids.addAll(publicResources);
 		Map<String, UserAccess> access = new LinkedHashMap<>();
 		for (String id : ids) {
-			access.put(id, CurrentPermissionLevel.accessOf(levels.get(id), () -> publicResources.contains(id)));
+			access.put(id, CurrentPermissionLevel.toUserAccess(levels.get(id), () -> publicResources.contains(id)));
 		}
 		return access;
 	}

@@ -506,13 +506,13 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 */
 	public static List<Map<String, Object>> getUserEditableInsights(User user, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String permission = SecurityUserProjectUtils.getActualUserProjectPermission(user, projectId);
-		if (permission == null || permission.equals(AccessPermissionEnum.READ_ONLY.getPermission())) {
+		AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, projectId);
+		if (level == null || level == AccessPermissionEnum.READ_ONLY) {
 			return new ArrayList<>();
 		}
 
 		// you are either an owner or an editor
-		if (permission.equals(AccessPermissionEnum.OWNER.getPermission())) {
+		if (level == AccessPermissionEnum.OWNER) {
 			// you are the owner
 			// you get all the insights
 			SelectQueryStruct qs = new SelectQueryStruct();
@@ -836,10 +836,11 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Adds an insight's row to the security database. The user needs to be able
-	 * to edit the project that holds it.
+	 * Adds an insight's row to the security database. The user needs to be able to
+	 * edit the project that holds it.
 	 *
-	 * @param user the signed in user, who needs to be able to edit the project
+	 * @param user         the signed in user, who needs to be able to edit the
+	 *                     project
 	 * @param projectId
 	 * @param insightId
 	 * @param insightName
@@ -852,8 +853,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
 	public static void addInsight(User user, String projectId, String insightId, String insightName, boolean global,
-			String layout, boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn, boolean cacheEncrypt,
-			List<String> recipe, String schemaName) {
+			String layout, boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn,
+			boolean cacheEncrypt, List<String> recipe, String schemaName) {
 		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String insertQuery = "INSERT INTO INSIGHT (PROJECTID, INSIGHTID, INSIGHTNAME, GLOBAL, EXECUTIONCOUNT, "
@@ -893,9 +894,9 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Makes the user who added an insight to a project its owner, with an OWNER
-	 * row for each of their logins. The user needs to be able to edit the project,
-	 * and no one can have been given access to the insight yet.
+	 * Makes the user who added an insight to a project its owner, with an OWNER row
+	 * for each of their logins. The user needs to be able to edit the project, and
+	 * no one can have been given access to the insight yet.
 	 *
 	 * @param user      the signed in user who added the insight
 	 * @param projectId the project that holds the insight
@@ -936,7 +937,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * cache settings, its recipe and its schema. The user needs to be able to edit
 	 * the insight.
 	 *
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user         the signed in user, who needs to be able to edit the
+	 *                     insight
 	 * @param projectId
 	 * @param insightId
 	 * @param insightName
@@ -991,7 +993,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	/**
 	 * Update the insight name
 	 * 
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user        the signed in user, who needs to be able to edit the
+	 *                    insight
 	 * @param projectId
 	 * @param insightId
 	 * @param insightName
@@ -1021,7 +1024,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	/**
 	 * Update if an insight should be cached
 	 * 
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user         the signed in user, who needs to be able to edit the
+	 *                     insight
 	 * @param projectId
 	 * @param insightId
 	 * @param cacheInsight
@@ -1029,8 +1033,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @param cacheEncrypt
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
-	public static void updateInsightCache(User user, String projectId, String insightId, boolean cacheInsight, int cacheMinutes,
-			String cacheCron, LocalDateTime cachedOn, boolean cacheEncrypt) {
+	public static void updateInsightCache(User user, String projectId, String insightId, boolean cacheInsight,
+			int cacheMinutes, String cacheCron, LocalDateTime cachedOn, boolean cacheEncrypt) {
 		ResourceWriteAccess.requireInsight(user, projectId, insightId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
@@ -1094,13 +1098,14 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * Update the insight metadata for the insight Will delete existing values and
 	 * then perform a bulk insert
 	 * 
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user      the signed in user, who needs to be able to edit the insight
 	 * @param projectId
 	 * @param insightId
 	 * @param metadata
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
-	public static void updateInsightMetadata(User user, String projectId, String insightId, Map<String, Object> metadata) {
+	public static void updateInsightMetadata(User user, String projectId, String insightId,
+			Map<String, Object> metadata) {
 		ResourceWriteAccess.requireInsight(user, projectId, insightId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
@@ -1155,7 +1160,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * Update the insight description Will perform an insert if the description
 	 * doesn't currently exist
 	 * 
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user        the signed in user, who needs to be able to edit the
+	 *                    insight
 	 * @param projectId
 	 * @param insideId
 	 * @param description
@@ -1213,7 +1219,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * Update the insight tags for the insight Will delete existing values and then
 	 * perform a bulk insert
 	 * 
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user      the signed in user, who needs to be able to edit the insight
 	 * @param projectId
 	 * @param insightId
 	 * @param tags
@@ -1261,13 +1267,15 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	/**
 	 * Update the frame information in the insight frames table
 	 * 
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user          the signed in user, who needs to be able to edit the
+	 *                      insight
 	 * @param projectId
 	 * @param insightId
 	 * @param insightFrames
 	 * @throws IllegalArgumentException when the user may not make the change
 	 */
-	public static void updateInsightFrames(User user, String projectId, String insightId, Set<ITableDataFrame> insightFrames) {
+	public static void updateInsightFrames(User user, String projectId, String insightId,
+			Set<ITableDataFrame> insightFrames) {
 		ResourceWriteAccess.requireInsight(user, projectId, insightId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
@@ -1328,7 +1336,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * use it, preferences, metadata and frames. The user needs to be able to edit
 	 * the insight.
 	 *
-	 * @param user the signed in user, who needs to be able to edit the insight
+	 * @param user      the signed in user, who needs to be able to edit the insight
 	 * @param projectId
 	 * @param insightId
 	 * @throws IllegalArgumentException when the user may not make the change

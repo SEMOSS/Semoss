@@ -97,6 +97,42 @@ public final class EngineCloneUtility {
 	/** How deep under the engine folder to look for a virtual environment. */
 	private static final int VENV_SEARCH_DEPTH = 4;
 
+	/**
+	 * The source and clone identities, and the text replacement that points a value
+	 * at the clone. The folder name ({@code name__id}) is replaced first, then any
+	 * remaining source id. The source name on its own is kept, since files inside
+	 * the folder keep the names they were copied with (the OWL file of a database,
+	 * for example).
+	 */
+	private static final class IdentityRewrite {
+
+		private final String sourceId;
+		private final String sourceName;
+		private final String cloneId;
+		private final String cloneName;
+		private final String sourceUniqueName;
+		private final String cloneUniqueName;
+
+		private IdentityRewrite(String sourceId, String sourceName, String cloneId, String cloneName) {
+			this.sourceId = sourceId;
+			this.sourceName = sourceName;
+			this.cloneId = cloneId;
+			this.cloneName = cloneName;
+			this.sourceUniqueName = SmssUtilities.getUniqueName(sourceName, sourceId);
+			this.cloneUniqueName = SmssUtilities.getUniqueName(cloneName, cloneId);
+		}
+
+		/**
+		 * Replaces the source folder name and id in a value with the clone's.
+		 *
+		 * @param value the text to rewrite
+		 * @return the text pointing at the clone
+		 */
+		private String apply(String value) {
+			return value.replace(this.sourceUniqueName, this.cloneUniqueName).replace(this.sourceId, this.cloneId);
+		}
+	}
+
 	private EngineCloneUtility() {
 
 	}
@@ -205,8 +241,8 @@ public final class EngineCloneUtility {
 			throw new SemossPixelException("Failed to clone the engine: " + e.getMessage(), false);
 		} finally {
 			if (!success) {
-				cleanUpFailedClone(user, engineType, rewrite, secretStore, engineAddedToDIHelper, pushStarted, cloneFolder,
-						cloneSmss, cloneImage, couchImageCopied);
+				cleanUpFailedClone(user, engineType, rewrite, secretStore, engineAddedToDIHelper, pushStarted,
+						cloneFolder, cloneSmss, cloneImage, couchImageCopied);
 			}
 		}
 		copyDependencies(user, sourceEngineId, cloneId, engineType);
@@ -614,39 +650,4 @@ public final class EngineCloneUtility {
 		}
 	}
 
-	/**
-	 * The source and clone identities, and the text replacement that points a value
-	 * at the clone. The folder name ({@code name__id}) is replaced first, then any
-	 * remaining source id. The source name on its own is kept, since files inside
-	 * the folder keep the names they were copied with (the OWL file of a database,
-	 * for example).
-	 */
-	private static final class IdentityRewrite {
-
-		private final String sourceId;
-		private final String sourceName;
-		private final String cloneId;
-		private final String cloneName;
-		private final String sourceUniqueName;
-		private final String cloneUniqueName;
-
-		private IdentityRewrite(String sourceId, String sourceName, String cloneId, String cloneName) {
-			this.sourceId = sourceId;
-			this.sourceName = sourceName;
-			this.cloneId = cloneId;
-			this.cloneName = cloneName;
-			this.sourceUniqueName = SmssUtilities.getUniqueName(sourceName, sourceId);
-			this.cloneUniqueName = SmssUtilities.getUniqueName(cloneName, cloneId);
-		}
-
-		/**
-		 * Replaces the source folder name and id in a value with the clone's.
-		 *
-		 * @param value the text to rewrite
-		 * @return the text pointing at the clone
-		 */
-		private String apply(String value) {
-			return value.replace(this.sourceUniqueName, this.cloneUniqueName).replace(this.sourceId, this.cloneId);
-		}
-	}
 }

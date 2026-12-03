@@ -104,6 +104,7 @@ import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 
@@ -703,7 +704,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * project type
 	 */
 	private static String catalogTypeOrNull(String projectType) {
-		if (projectType == null || projectType.isBlank()) {
+		if (ValueUtils.isBlank(projectType)) {
 			return null;
 		}
 		try {
@@ -1067,21 +1068,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
 		return QueryExecutionUtility.flushToSetString(securityDb, qs, false);
-	}
-
-	/**
-	 * Get what permission the user has for a given app
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
-	 */
-	public static String getActualUserProjectPermission(User user, String projectId) {
-		String userPermission = SecurityUserProjectUtils.getActualUserProjectPermission(user, projectId);
-		List<String> groupUserPermissions = SecurityUserProjectUtils.getActualGroupUserProjectPermission(user,
-				projectId);
-		return SecurityUserProjectUtils.getHighestProjectPermission(userPermission, groupUserPermissions);
 	}
 
 	/**
@@ -1503,6 +1489,26 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * The level a person holds on the project now, for a person who need not be
+	 * signed in: the highest among their own grant and the grants of the custom
+	 * teams they are in. Login provider groups are known only from a signed in
+	 * session, so their grants are not counted, and neither is the project being
+	 * public.
+	 *
+	 * @param userId    the person's login id
+	 * @param userType  the login's type, such as NATIVE
+	 * @param projectId the project
+	 * @return the level, or null when the person holds none now
+	 * @throws IllegalArgumentException when the rows cannot be read
+	 */
+	public static AccessPermissionEnum getCurrentProjectLevelOfPerson(String userId, String userType,
+			String projectId) {
+		Integer levelId = CurrentPermissionLevel.levelIdOf(userId, userType,
+				PermissionTargetResource.project(projectId));
+		return levelId == null ? null : AccessPermissionEnum.findById(levelId);
+	}
+
+	/**
 	 * The user's access on the project now, as {@link #getCurrentUserProjectLevel}
 	 * reads it, and where it comes from: their own grant, the team whose grant
 	 * gives the highest level, or the project being public.
@@ -1515,8 +1521,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
-		return CurrentPermissionLevel.accessOf(
-				CurrentPermissionLevel.levelOfOrNull(user, PermissionTargetResource.project(projectId)),
+		return CurrentPermissionLevel.toUserAccess(
+				CurrentPermissionLevel.levelAndTeamOfOrNullOnError(user, PermissionTargetResource.project(projectId)),
 				() -> projectIsGlobal(projectId));
 	}
 

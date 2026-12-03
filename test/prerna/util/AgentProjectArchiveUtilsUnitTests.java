@@ -298,13 +298,13 @@ class AgentProjectArchiveUtilsUnitTests {
 				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class, Mockito.CALLS_REAL_METHODS)) {
 			// the platform skill is in the security database; the tool is not, so its
 			// exported type is kept
-			types.when(() -> CatalogTypes.resolve("python")).thenReturn("SKILL");
-			types.when(() -> CatalogTypes.resolve("tool")).thenReturn(null);
+			types.when(() -> CatalogTypes.typeOfId("python")).thenReturn("SKILL");
+			types.when(() -> CatalogTypes.typeOfId("tool")).thenReturn(null);
 			dependencies.when(() -> SecurityCatalogDependencyUtils.replaceAllDependencies(any(), any(), any(), any()))
 					.thenAnswer(invocation -> null);
 			AgentProjectArchiveUtils.importDependencies(directory.toFile(), NAME, ID, user);
-			dependencies.verify(() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, ID, "WORKSPACE",
-					expected));
+			dependencies.verify(
+					() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, ID, "WORKSPACE", expected));
 		}
 		assertFalse(Files.exists(file));
 	}
