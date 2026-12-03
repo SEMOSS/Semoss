@@ -986,6 +986,17 @@ public class ClientProcessWrapper {
 	}
 
 	/**
+	 * @return the tmp folder a nono worker may read and write, or null outside nono mode
+	 */
+	public java.nio.file.Path nonoResultDir() {
+		if (!isLocalTransporterSync()) {
+			return null;
+		}
+		prerna.util.sandbox.SandboxTransporter current = this.chrootSymlinkHelper.getTransporter();
+		return current instanceof prerna.util.sandbox.NonoTransporter nono ? nono.workspace().tmpDir() : null;
+	}
+
+	/**
 	 * @return the socket client connected to the server process, or null if not yet
 	 *         created
 	 */
