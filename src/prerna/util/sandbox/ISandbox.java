@@ -51,8 +51,10 @@ public interface ISandbox {
 	 * a worker exists is remembered and replayed when it starts.
 	 *
 	 * @param absPath absolute host path
+	 * @return false when the folder could not be given to the sandbox (the failure is logged), so the
+	 *         caller may ask again
 	 */
-	void grantFolder(String absPath);
+	boolean grantFolder(String absPath);
 
 	/**
 	 * Makes a project visible to the user's workers by what the user may do with it: an editor gets
