@@ -1,6 +1,7 @@
 # Sandbox configuration
 
-Every setting that decides how user code is sandboxed, in one place. The list is defined in code by
+Every setting that decides how user code is sandboxed, in one place. For a flat table of every key per
+sandbox with its default, see [sandbox_settings_reference.md](sandbox_settings_reference.md). The list is defined in code by
 `prerna.util.sandbox.SandboxSettings`; the first time a jail is used the server logs the effective
 values for the active mode (`Sandbox settings: ...`), marking each as configured or default.
 
@@ -8,16 +9,19 @@ values for the active mode (`Sandbox settings: ...`), marking each as configured
 
 All keys below are `RDF_Map.prop` properties, read live. A container environment variable only
 changes one when a script in `semoss-artifacts` (`artifacts/scripts/set*.sh`) writes it into
-`RDF_Map.prop` with `sed`, and those scripts only replace a line that already exists in the
-template. A key with no template line cannot be set from the environment.
+`RDF_Map.prop` with `sed`. Most of those scripts only replace a line that already exists in the
+template, so a key with no template line cannot be set from the environment; `setOpenShell.sh`
+appends a missing key instead.
 
 | Keys | Container environment | Script |
 | --- | --- | --- |
-| `CHROOT_ENABLE`, `CHROOT_DIR`, `CHROOT_SYMLINK_PATHS`, `SANDBOX_MODE`, `SANDBOX_PATH`, `NAMESPACE_IO_DIR` (was `SANDBOX_IO_DIR`) | same name (`SANDBOX_MODE` also accepts `CHROOT_SANDBOX_MODE`) | `setChroot.sh` |
+| `CHROOT_ENABLE`, `CHROOT_DIR`, `CHROOT_SYMLINK_PATHS`, `SANDBOX_MODE`, `SANDBOX_PATH`, `SANDBOX_ENV_ALLOWLIST`, `NAMESPACE_SCRUB_ENV`, `NAMESPACE_EXEC_FALLBACK` | same name (`SANDBOX_MODE` also accepts `CHROOT_SANDBOX_MODE`) | `setChroot.sh` |
+| `NAMESPACE_IO_DIR` | the old name `SANDBOX_IO_DIR` (still honoured with a deprecation warning) | `setChroot.sh` |
+| `NAMESPACE_ALLOW_NETWORK`, `INSIGHT_CACHE_DIR` | none yet: set them in `RDF_Map.prop` | - |
 | `ULIMIT_PROCESS` | same name | `setUlimit.sh` |
 | `PY_SERVER_USER` | same name | `setPy.sh` |
 | `AGENT_SANDBOX_*` | see script | `setSandbox.sh` |
-| `OPENSHELL_*` | none yet: set them in `RDF_Map.prop` | - |
+| `OPENSHELL_*` | same name; `OPENSHELL_CLIENT_URL`, `OPENSHELL_CLIENT_NAME` and `OPENSHELL_CLIENT_CERT_DIR` register a remote gateway and are not keys | `setOpenShell.sh` |
 | `NONO_*` | none yet: set them in `RDF_Map.prop` | - |
 
 ## Which sandbox you get
