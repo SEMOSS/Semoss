@@ -76,8 +76,9 @@ Network access is **fail-closed (`--block-net`)** by default:
 | `false` (default) | empty | `--block-net` | No network (outbound sockets fail with `EPERM`) |
 
 One exception: a project that declares `SANDBOX_SECRETS` while `NONO_PHANTOM_SECRETS=true` gets a
-generated `--profile` instead. Its TLS-intercepting proxy only reaches the declared secret hosts plus
-`NONO_ALLOW_DOMAINS`, even when `NONO_ALLOW_ALL_NETWORK=true` (a warning is logged). Set
+generated `--profile` instead. Its TLS-intercepting proxy only reaches the declared secret hosts, plus `NONO_ALLOW_DOMAINS` when
+`NONO_ALLOW_ALL_NETWORK` is false. With `NONO_ALLOW_ALL_NETWORK=true` the domain list is ignored (also
+for admitting secret hosts) and the worker is still limited to the declared hosts (a warning is logged). Set
 `NONO_PHANTOM_SECRETS=false` to keep all network and still use secrets.
 
 At worker start the log shows the effective policy, for example `nono network: only [pypi.org]
