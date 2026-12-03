@@ -454,7 +454,7 @@ public class SymlinkHelper {
 
 	/**
 	 * Run the cross-platform chroot initialization sequence: symlink configured
-	 * paths (Python base folder, insight cache, and any extras from
+	 * paths (Python base folder and any extras from
 	 * {@code CHROOT_SYMLINK_PATHS}), create the standard mount points
 	 * ({@code /root}, {@code /home/default}) and the per-user writable directories
 	 * ({@code /tmp}, {@code /var/tmp}, {@code /etc/git}), set ownership for the
@@ -470,7 +470,9 @@ public class SymlinkHelper {
 		timed("configured symlinks", () -> {
 			String baseFolder = Utility.getBaseFolder();
 			symlinkFolder(baseFolder + "/" + Constants.PY_BASE_FOLDER);
-			symlinkFolder(Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR));
+			// The insight cache is deliberately not linked: it holds every user's session folders
+			// (<hash>/<insightId>), so one link would put them all in this user's jail. Each insight
+			// folder is linked when the insight is created (Insight#loadDefaultSettings).
 
 			// Read paths from DIHelper or configuration
 			String pathsToSymlink = Utility.getDIHelperProperty("CHROOT_SYMLINK_PATHS");

@@ -450,6 +450,42 @@ class SymlinkHelperUnitTests {
 		}
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "FAKECHROOT", "NAMESPACE", "OPENSHELL", "NONO" })
+	void aUsersChrootFolderHoldsOnlyTheirOwnInsightFoldersNotTheSharedCache(String mode) throws IOException {
+		Path base = Files.createDirectories(this.folder.toRealPath().resolve("semosshome"));
+		Path cache = Files.createDirectories(base.resolve("InsightCache"));
+		Path mine = Files.createDirectories(cache.resolve("session-a/insight-a"));
+		Path other = Files.createDirectories(cache.resolve("session-b/insight-b"));
+		Files.writeString(mine.resolve("mine.txt"), "mine");
+		Files.writeString(other.resolve("secret.txt"), "another user's data");
+		Files.writeString(cache.resolve("shared-root-file.csv"), "written for no one in particular");
+		Files.createDirectories(base.resolve(Constants.PY_BASE_FOLDER));
+		Path chroot = this.folder.toRealPath().resolve("chroot-user");
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR, cache.toString());
+		settings.setProperty(Constants.SANDBOX_MODE, mode);
+		DIHelper.getInstance().setCoreProp(settings);
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class)) {
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), new User());
+			// what Insight does for the insight it creates
+			helper.symlinkFolder(mine.toString());
+
+			Path cacheInChroot = chroot.resolve(cache.toString().substring(1));
+			assertFalse(Files.isSymbolicLink(cacheInChroot), mode + ": the whole insight cache is linked");
+			assertFalse(Files.exists(cacheInChroot.resolve("session-b")), mode + ": another session is visible");
+			assertFalse(Files.exists(cacheInChroot.resolve("shared-root-file.csv")),
+					mode + ": a file in the shared cache root is visible");
+			assertTrue(Files.isSymbolicLink(chroot.resolve(mine.toString().substring(1))),
+					mode + ": the user's own insight folder is not linked");
+			assertTrue(Files.isReadable(chroot.resolve(mine.toString().substring(1)).resolve("mine.txt")));
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+		}
+	}
+
 	private Path project() throws IOException {
 		Path appRoot = this.folder.resolve("semosshome/project/Orders__" + PROJECT_ID + "/app_root");
 		write(appRoot.resolve("version/assets/py/script.py"));
