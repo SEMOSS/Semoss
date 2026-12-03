@@ -62,7 +62,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.om.Insight;
-import prerna.reactor.security.AdminGetCatalogDependencyGraphReactor;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
@@ -71,8 +70,9 @@ import prerna.util.ValueUtils;
 
 /**
  * The admin dependency map's reads against a disposable security database: the
- * whole graph and a traced one, and a person's access to every engine and
- * project, which matches the access checks of a signed in person.
+ * whole graph and a traced one ({@link AdminCatalogDependencyGraph}), and a
+ * person's access to every engine and project, which matches the access checks
+ * of a signed in person.
  */
 public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
@@ -96,7 +96,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	///
-	/// AdminGetCatalogDependencyGraph
+	/// AdminCatalogDependencyGraph
 	///
 
 	private void createGraph() throws Exception {
@@ -146,7 +146,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 	@Test
 	void theWholeGraphHasEveryItemAndLink() throws Exception {
 		createGraph();
-		Map<String, Object> graph = AdminGetCatalogDependencyGraphReactor.buildGraph(null, Direction.BOTH, null);
+		Map<String, Object> graph = AdminCatalogDependencyGraph.read(null, Direction.BOTH, null);
 
 		Map<String, Map<String, Object>> nodes = byId(graph.get("nodes"));
 		assertEquals(Set.of("model1", "vector1", "lonely", "agent1", "gone"), nodes.keySet());
@@ -160,18 +160,23 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		assertEquals(1, vector.get("dependentCount"));
 		assertTrue(vector.get("dateCreated") instanceof String);
 		assertEquals("adminid", vector.get("createdBy"));
+		assertEquals(NATIVE, vector.get("createdByType"));
 
 		Map<String, Object> agent = nodes.get("agent1");
 		assertEquals("PROJECT", agent.get("kind"));
 		assertEquals("WORKSPACE", agent.get("type"));
 		assertNull(agent.get("subtype"));
 		assertEquals(3, agent.get("dependencyCount"));
+		assertEquals("adminid", agent.get("createdBy"));
+		assertEquals(NATIVE, agent.get("createdByType"));
 
 		Map<String, Object> gone = nodes.get("gone");
 		assertEquals(true, gone.get("missing"));
 		assertEquals("PROJECT", gone.get("kind"));
 		assertEquals("SKILL", gone.get("type"));
 		assertEquals("gone", gone.get("name"));
+		assertNull(gone.get("createdBy"));
+		assertNull(gone.get("createdByType"));
 
 		assertEquals(-1, nodes.get("lonely").get("component"));
 		assertEquals(0, nodes.get("agent1").get("component"));
@@ -186,7 +191,13 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		assertEquals("Embeds", embedder.get("description"));
 		assertEquals(false, embedder.get("inCycle"));
 		assertEquals("adminid", embedder.get("addedBy"));
+		assertEquals(NATIVE, embedder.get("addedByType"));
+		assertTrue(embedder.get("dateAdded") instanceof String);
 		assertEquals(false, edges.get("agent1|vector1|MANUAL").get("isAutomatic"));
+		Map<String, Object> addedWithNoLoginType = edges.get("agent1|gone|SKILL");
+		assertEquals("adminid", addedWithNoLoginType.get("addedBy"));
+		assertTrue(addedWithNoLoginType.containsKey("addedByType"));
+		assertNull(addedWithNoLoginType.get("addedByType"));
 
 		Map<String, Object> stats = asMap(graph.get("stats"));
 		assertEquals(5, stats.get("nodes"));
@@ -221,7 +232,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		SecurityProjectUtils.setProjectGranteePermission(admin, "agent1", "PROJECT", "skill1", "READ_ONLY", null);
 
 		Map<String, Map<String, Object>> edges = byId(
-				AdminGetCatalogDependencyGraphReactor.buildGraph(null, Direction.BOTH, null).get("edges"));
+				AdminCatalogDependencyGraph.read(null, Direction.BOTH, null).get("edges"));
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				edges.get("vector1|model1|EMBEDDER").get("delegatedPermission"));
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
@@ -238,7 +249,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 				"model1");
 		SecurityModelUsageLimitUtils.markChanged();
 
-		edges = byId(AdminGetCatalogDependencyGraphReactor.buildGraph(null, Direction.BOTH, null).get("edges"));
+		edges = byId(AdminCatalogDependencyGraph.read(null, Direction.BOTH, null).get("edges"));
 		assertNull(edges.get("agent1|model1|AGENT_MODEL").get("delegatedPermission"));
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				edges.get("vector1|model1|EMBEDDER").get("delegatedPermission"));
@@ -247,18 +258,67 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 	@Test
 	void aTracedGraphHasOnlyWhatTheItemReaches() throws Exception {
 		createGraph();
-		Map<String, Object> dependents = AdminGetCatalogDependencyGraphReactor.buildGraph("model1",
-				Direction.DEPENDENTS, 1);
+		Map<String, Object> dependents = AdminCatalogDependencyGraph.read("model1", Direction.DEPENDENTS, 1);
 		assertEquals(Set.of("model1", "vector1", "agent1"), byId(dependents.get("nodes")).keySet());
 		assertEquals(Set.of("vector1|model1|EMBEDDER", "agent1|model1|AGENT_MODEL", "agent1|vector1|MANUAL"),
 				byId(dependents.get("edges")).keySet());
 
-		Map<String, Object> dependencies = AdminGetCatalogDependencyGraphReactor.buildGraph("vector1",
-				Direction.DEPENDENCIES, null);
+		Map<String, Object> dependencies = AdminCatalogDependencyGraph.read("vector1", Direction.DEPENDENCIES, null);
 		assertEquals(Set.of("vector1", "model1"), byId(dependencies.get("nodes")).keySet());
 
 		assertThrows(IllegalArgumentException.class,
-				() -> AdminGetCatalogDependencyGraphReactor.buildGraph("nothing", Direction.BOTH, null));
+				() -> AdminCatalogDependencyGraph.read("nothing", Direction.BOTH, null));
+	}
+
+	@Test
+	void aLinkFromACatalogItemToItselfIsLeftOut() throws Exception {
+		createGraph();
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE, USERID, TYPE, "
+						+ "IS_AUTOMATIC) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				ps -> {
+					ps.setString(1, "lonely");
+					ps.setString(2, "DATABASE");
+					ps.setString(3, "lonely");
+					ps.setString(4, "DATABASE");
+					ps.setString(5, "adminid");
+					ps.setString(6, NATIVE);
+					ps.setBoolean(7, false);
+				});
+
+		Map<String, Object> graph = AdminCatalogDependencyGraph.read(null, Direction.BOTH, null);
+
+		assertEquals(Set.of("agent1|vector1|MANUAL", "vector1|model1|EMBEDDER", "agent1|model1|AGENT_MODEL",
+				"agent1|gone|SKILL"), byId(graph.get("edges")).keySet());
+		Map<String, Object> lonely = byId(graph.get("nodes")).get("lonely");
+		assertEquals(0, lonely.get("dependencyCount"));
+		assertEquals(0, lonely.get("dependentCount"));
+		assertEquals(-1, lonely.get("component"));
+		Map<String, Object> stats = asMap(graph.get("stats"));
+		assertEquals(1, stats.get("isolated"));
+		assertEquals(0, stats.get("cycles"));
+	}
+
+	@Test
+	void aCatalogItemWithSeveralDescriptionsHasTheFirstByOrder() throws Exception {
+		createGraph();
+		for (Map.Entry<String, Integer> description : List.of(Map.entry("Written second", 1),
+				Map.entry("Written first", 0))) {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					"INSERT INTO PROJECTMETA (PROJECTID, METAKEY, METAVALUE, METAORDER) VALUES (?, ?, ?, ?)", ps -> {
+						ps.setString(1, "agent1");
+						ps.setString(2, "description");
+						ps.setString(3, description.getKey());
+						ps.setInt(4, description.getValue());
+					});
+		}
+
+		Map<String, Map<String, Object>> nodes = byId(
+				AdminCatalogDependencyGraph.read(null, Direction.BOTH, null).get("nodes"));
+
+		assertEquals("Written first", nodes.get("agent1").get("description"));
+		assertEquals("Some vectors", nodes.get("vector1").get("description"));
+		assertNull(nodes.get("model1").get("description"));
 	}
 
 	///

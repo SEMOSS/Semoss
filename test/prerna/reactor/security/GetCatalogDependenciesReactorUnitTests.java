@@ -1,0 +1,86 @@
+package prerna.reactor.security;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import prerna.auth.User;
+import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
+import prerna.util.ValueUtils;
+
+/**
+ * Reading what an engine or a project depends on, as a reactor: open to anyone
+ * who can view it, and to no one else.
+ */
+class GetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUnitTestsSetup {
+
+	private static final String CANNOT_VIEW = "does not have access to view";
+
+	@Test
+	void theDependenciesAreReadWithTheUsersOwnAccessToEach() {
+		SecurityCatalogDependencyUtils.setManualDependencies(this.owner, PROJECT, CatalogTypes.typeOfId(PROJECT),
+				List.of(new Dependency(ENGINE, CatalogTypes.typeOfId(ENGINE))));
+
+		Map<String, Object> read = dependenciesOf(anEditorWhoIsNotAnAdmin(), PROJECT);
+
+		assertEquals(List.of(ENGINE), read.get("dependencyIds"));
+		List<?> dependencies = (List<?>) read.get("dependencies");
+		assertEquals(1, dependencies.size());
+		Map<String, Object> engine = ValueUtils.toStringKeyMap(dependencies.get(0));
+		assertEquals(ENGINE, engine.get("catalog_id"));
+		assertEquals(false, engine.get("is_private"));
+		assertEquals("EDIT", engine.get("permission_name"));
+		List<?> links = (List<?>) read.get("links");
+		assertEquals(1, links.size());
+		Map<String, Object> link = ValueUtils.toStringKeyMap(links.get(0));
+		assertEquals(PROJECT, link.get("parent_id"));
+		assertEquals(ENGINE, link.get("catalog_id"));
+		assertEquals("MANUAL", link.get("role"));
+	}
+
+	@Test
+	void anItemWithNoDependenciesAnswersWithNone() {
+		Map<String, Object> read = dependenciesOf(anOwnerWhoIsNotAnAdmin(), ENGINE);
+
+		assertEquals(List.of(), read.get("dependencies"));
+		assertEquals(List.of(), read.get("dependencyIds"));
+		assertEquals(List.of(), read.get("links"));
+	}
+
+	@Test
+	void aUserWhoCannotViewTheItemIsRefused() {
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> dependenciesOf(this.requester, PROJECT));
+		assertTrue(refused.getMessage().contains(CANNOT_VIEW));
+	}
+
+	@Test
+	void anIdThatDoesNotExistIsAnsweredAsOneTheUserCannotView() {
+		IllegalArgumentException cannotView = assertThrows(IllegalArgumentException.class,
+				() -> dependenciesOf(this.requester, PROJECT));
+		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+				() -> dependenciesOf(this.requester, "no-such-id"));
+
+		assertEquals(cannotView.getMessage().replace(PROJECT, "no-such-id"), missing.getMessage());
+	}
+
+	/**
+	 * Reads what a catalog item depends on, as a user.
+	 *
+	 * @param user      the signed in user
+	 * @param catalogId the engine or project
+	 * @return dependencies, dependencyIds and links
+	 */
+	private Map<String, Object> dependenciesOf(User user, String catalogId) {
+		return ValueUtils.toStringKeyMap(
+				run(new GetCatalogDependenciesReactor(), user, Map.of("catalogId", catalogId)).getValue());
+	}
+}

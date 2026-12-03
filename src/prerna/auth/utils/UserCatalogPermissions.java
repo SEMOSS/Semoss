@@ -33,6 +33,7 @@ import java.util.Set;
 import prerna.auth.User;
 import prerna.auth.access.PermissionTargetResource.TargetResourceType;
 import prerna.auth.access.UserAccess;
+import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.auth.utils.CurrentPermissionLevel.LevelAndTeam;
 
 /**
@@ -92,5 +93,18 @@ record UserCatalogPermissions(Map<String, LevelAndTeam> levelByEngineId, Map<Str
 	 */
 	boolean canUse(String catalogId, String catalogType) {
 		return accessTo(catalogId, catalogType) != null;
+	}
+
+	/**
+	 * Whether a catalog item is private to the user: they cannot use it and it is
+	 * not discoverable, so they are told its id and type and not what it is.
+	 *
+	 * @param catalogId   the engine id or project id
+	 * @param catalogType its engine type or project type
+	 * @param catalogItem the engine or project, or null when it is in neither table
+	 * @return whether it is private to them
+	 */
+	boolean isPrivate(String catalogId, String catalogType, CatalogItem catalogItem) {
+		return !canUse(catalogId, catalogType) && (catalogItem == null || !catalogItem.isDiscoverable());
 	}
 }

@@ -557,6 +557,27 @@ public final class CatalogDependencyGraphLayout {
 	}
 
 	/**
+	 * Reads how many links to follow from a node, as a request sends it.
+	 *
+	 * @param value the depth as sent, or null
+	 * @return the depth, or null for no limit
+	 * @throws IllegalArgumentException when it is not a whole number, or is
+	 *                                  negative
+	 */
+	public static Integer parseDepth(String value) {
+		Integer depth;
+		try {
+			depth = ValueUtils.parseWholeNumber(value);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("The depth must be a whole number, not '" + value + "'");
+		}
+		if (depth != null && depth < 0) {
+			throw new IllegalArgumentException("The depth cannot be negative");
+		}
+		return depth;
+	}
+
+	/**
 	 * The nodes reached from a root by following the links: what it depends on,
 	 * what depends on it, or both, each followed on its own so BOTH does not wander
 	 * from a dependency up to its other dependents.

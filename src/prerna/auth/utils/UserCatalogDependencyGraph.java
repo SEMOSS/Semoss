@@ -36,17 +36,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.UserAccess;
 import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
 import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
-import prerna.engine.api.IRawSelectWrapper;
-import prerna.util.Constants;
+import prerna.auth.utils.CatalogDependencyReader.DescriptionsAndTags;
 
 /**
  * The dependency graph around one catalog item (an engine or a project), as the
@@ -71,8 +67,6 @@ import prerna.util.Constants;
  */
 public final class UserCatalogDependencyGraph {
 
-	private static final Logger classLogger = LogManager.getLogger(UserCatalogDependencyGraph.class);
-
 	/** The id of the node that stands for every dependent the user cannot view */
 	public static final String HIDDEN_DEPENDENTS_ID = "hidden-dependents";
 	/** The role of an edge from that node to a node one of them uses */
@@ -80,7 +74,6 @@ public final class UserCatalogDependencyGraph {
 
 	private static final String ENGINE = "ENGINE";
 	private static final String PROJECT = "PROJECT";
-	private static final String TAG = "tag";
 
 	/** Which side of the graph a node is on. */
 	private enum Side {
@@ -135,21 +128,12 @@ public final class UserCatalogDependencyGraph {
 		int nearestHiddenDepth = 0;
 
 		if (direction != Direction.DEPENDENTS) {
-			List<String> currentLevelIds = List.of(catalogId);
-			for (int level = 0; !currentLevelIds.isEmpty() && (depth == null || level < depth); level++) {
-				List<String> nextLevelIds = new ArrayList<>();
-				for (DependencyLink link : CatalogDependencyReader.readDependenciesOf(currentLevelIds)) {
-					if (!placedNodeById.containsKey(link.dependencyId())) {
-						placedNodeById.put(link.dependencyId(),
-								new PlacedNode(Side.USES, level + 1, link.dependencyType()));
-						if (permissions.canUse(link.dependencyId(), link.dependencyType())) {
-							nextLevelIds.add(link.dependencyId());
-						}
-					}
-					linkByEdgeId.putIfAbsent(edgeId(link, link.dependencyId()), link);
-				}
-				currentLevelIds = nextLevelIds;
-			}
+			CatalogDependencyReader.walkDependenciesOf(catalogId, depth, (link, linkDepth) -> {
+				placedNodeById.putIfAbsent(link.dependencyId(),
+						new PlacedNode(Side.USES, linkDepth, link.dependencyType()));
+				linkByEdgeId.putIfAbsent(edgeId(link, link.dependencyId()), link);
+				return permissions.canUse(link.dependencyId(), link.dependencyType());
+			});
 		}
 
 		if (direction != Direction.DEPENDENCIES) {
@@ -220,26 +204,18 @@ public final class UserCatalogDependencyGraph {
 		Map<String, CatalogItem> catalogItemById = CatalogDependencyReader.readCatalogItems(typeByCatalogId);
 
 		Map<String, UserAccess> accessById = new HashMap<>();
-		List<String> visibleEngineIds = new ArrayList<>();
-		List<String> visibleProjectIds = new ArrayList<>();
+		Map<String, String> typeByVisibleId = new LinkedHashMap<>();
 		placedNodeById.forEach((id, placed) -> {
-			UserAccess access = permissions.accessTo(id, placed.catalogType());
-			accessById.put(id, access);
-			CatalogItem catalogItem = catalogItemById.get(id);
-			if (placed.side() == Side.ROOT || access != null || (catalogItem != null && catalogItem.isDiscoverable())) {
-				(CatalogDependencyReader.isProjectType(placed.catalogType()) ? visibleProjectIds : visibleEngineIds)
-						.add(id);
+			accessById.put(id, permissions.accessTo(id, placed.catalogType()));
+			if (placed.side() == Side.ROOT
+					|| !permissions.isPrivate(id, placed.catalogType(), catalogItemById.get(id))) {
+				typeByVisibleId.put(id, placed.catalogType());
 			}
 		});
-		Map<String, String> descriptionById = new HashMap<>();
-		Map<String, List<String>> tagsById = new HashMap<>();
-		readDescriptionsAndTags(false, visibleEngineIds, descriptionById, tagsById);
-		readDescriptionsAndTags(true, visibleProjectIds, descriptionById, tagsById);
+		DescriptionsAndTags descriptionsAndTags = CatalogDependencyReader.readDescriptionsAndTags(typeByVisibleId);
 		Map<String, Integer> requestedLevelById = new HashMap<>(
 				OwnAccessRequests.requestedLevelByTargetId(OwnAccessRequests.ENGINE, user));
 		requestedLevelById.putAll(OwnAccessRequests.requestedLevelByTargetId(OwnAccessRequests.PROJECT, user));
-		Set<String> visibleIds = new HashSet<>(visibleEngineIds);
-		visibleIds.addAll(visibleProjectIds);
 
 		List<Map<String, Object>> nodes = new ArrayList<>();
 		placedNodeById.forEach((id, placed) -> {
@@ -251,13 +227,13 @@ public final class UserCatalogDependencyGraph {
 					: catalogItem.type());
 			node.put("side", placed.side().name());
 			node.put("depth", placed.depth());
-			boolean isPrivate = !visibleIds.contains(id);
+			boolean isPrivate = !typeByVisibleId.containsKey(id);
 			node.put("isPrivate", isPrivate);
 			if (!isPrivate) {
 				node.put("name", catalogItem == null ? id : catalogItem.name());
 				node.put("subtype", catalogItem == null ? null : catalogItem.subtype());
-				node.put("description", descriptionById.get(id));
-				node.put("tags", tagsById.getOrDefault(id, List.of()));
+				node.put("description", descriptionsAndTags.descriptionById().get(id));
+				node.put("tags", descriptionsAndTags.tagsById().getOrDefault(id, List.of()));
 				node.put("discoverable", catalogItem != null && catalogItem.isDiscoverable());
 				node.put("global", catalogItem != null && catalogItem.isPublic());
 				node.put("dateCreated", catalogItem == null ? null : catalogItem.dateCreated());
@@ -351,43 +327,5 @@ public final class UserCatalogDependencyGraph {
 	 */
 	private static String edgeId(DependencyLink link, String edgeTargetId) {
 		return link.catalogId() + "|" + edgeTargetId + "|" + link.role().name();
-	}
-
-	/**
-	 * Reads the description and the tags of engines or projects, the first
-	 * description by order for one that has several. One that cannot be read is
-	 * logged and left without them.
-	 *
-	 * @param areProjects     whether the ids are project ids; engine ids otherwise
-	 * @param ids             the ids
-	 * @param descriptionById each description read is added here, by id
-	 * @param tagsById        each one's tags are added here, by id, in their order
-	 */
-	private static void readDescriptionsAndTags(boolean areProjects, List<String> ids,
-			Map<String, String> descriptionById, Map<String, List<String>> tagsById) {
-		List<String> metadataKeys = List.of(Constants.DESCRIPTION, TAG);
-		for (int start = 0; start < ids.size(); start += CatalogDependencyReader.MAX_IDS_PER_QUERY) {
-			List<String> idsInQuery = ids.subList(start,
-					Math.min(ids.size(), start + CatalogDependencyReader.MAX_IDS_PER_QUERY));
-			try (IRawSelectWrapper wrapper = areProjects
-					? SecurityProjectUtils.getProjectMetadataWrapper(idsInQuery, metadataKeys, true)
-					: SecurityEngineUtils.getEngineMetadataWrapper(idsInQuery, metadataKeys, true)) {
-				while (wrapper.hasNext()) {
-					Object[] values = wrapper.next().getValues();
-					if (values[0] == null || values[2] == null) {
-						continue;
-					}
-					if (TAG.equals(values[1])) {
-						tagsById.computeIfAbsent(values[0].toString(), key -> new ArrayList<>())
-								.add(values[2].toString());
-					} else {
-						descriptionById.putIfAbsent(values[0].toString(), values[2].toString());
-					}
-				}
-			} catch (Exception e) {
-				classLogger.warn("Could not read the descriptions and tags of {} {}", idsInQuery.size(),
-						areProjects ? "projects" : "engines", e);
-			}
-		}
 	}
 }

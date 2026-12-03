@@ -31,67 +31,126 @@ import java.sql.Timestamp;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-import prerna.engine.api.IRDBMSEngine;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
+import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
- * Reads catalog dependencies for many catalog items in one query, for the reads
- * that walk them a level at a time ({@link UserCatalogDependencyGraph} and
- * {@link UserCatalogDependencyAccess}). A catalog item is an engine or a
- * project. A dependency link is a row of CATALOGDEPENDENCIES: one catalog item
- * depends on another.
+ * Reads catalog dependencies: the links of many catalog items in one query, a
+ * walk of them a level at a time for the reads that follow them all the way
+ * down ({@link UserCatalogDependencies}, {@link UserCatalogDependencyGraph} and
+ * {@link UserCatalogDependencyAccess}), and every link and every catalog item
+ * for the graph of the whole platform ({@link AdminCatalogDependencyGraph}). A
+ * catalog item is an engine or a project. A dependency link is a row of
+ * CATALOGDEPENDENCIES: one catalog item depends on another.
  */
 final class CatalogDependencyReader {
 
+	private static final Logger classLogger = LogManager.getLogger(CatalogDependencyReader.class);
+
 	private static final String TABLE = "CATALOGDEPENDENCIES";
 	private static final String[] LINK_COLUMNS = { "CATALOGID", "CATALOGTYPE", "DEPENDENCYID", "DEPENDENCYTYPE",
-			"IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION" };
+			"IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION", "USERID", "TYPE", "DATEADDED" };
 	private static final List<String> ENGINE_COLUMNS = List.of("ENGINEID", "ENGINENAME", "ENGINEDISPLAYNAME",
-			"ENGINETYPE", "DISCOVERABLE", "GLOBAL", "DATECREATED", "ENGINESUBTYPE");
+			"ENGINETYPE", "DISCOVERABLE", "GLOBAL", "DATECREATED", "CREATEDBY", "CREATEDBYTYPE", "ENGINESUBTYPE");
 	private static final List<String> PROJECT_COLUMNS = List.of("PROJECTID", "PROJECTNAME", "PROJECTDISPLAYNAME",
-			"TYPE", "DISCOVERABLE", "GLOBAL", "DATECREATED");
+			"TYPE", "DISCOVERABLE", "GLOBAL", "DATECREATED", "CREATEDBY", "CREATEDBYTYPE");
 	/** How many ids one query filters on; a longer list is read in several */
 	static final int MAX_IDS_PER_QUERY = 500;
 	private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+	private static final String TAG = "tag";
 
 	/**
 	 * A row of CATALOGDEPENDENCIES: one catalog item depends on another.
 	 *
-	 * @param catalogId      the engine or project that has the dependency
-	 * @param catalogType    its engine type or project type
-	 * @param dependencyId   the engine or project it depends on
-	 * @param dependencyType that one's engine type or project type
-	 * @param isAutomatic    whether a save recorded the link from the configuration
-	 *                       of the catalog item that has it
-	 * @param role           why the catalog item depends on the other
-	 * @param name           the link's name; manual links only
-	 * @param description    what the link is for
+	 * @param catalogId       the engine or project that has the dependency
+	 * @param catalogType     its engine type or project type
+	 * @param dependencyId    the engine or project it depends on
+	 * @param dependencyType  that one's engine type or project type
+	 * @param isAutomatic     whether a save recorded the link from the
+	 *                        configuration of the catalog item that has it
+	 * @param role            why the catalog item depends on the other
+	 * @param name            the link's name; manual links only
+	 * @param description     what the link is for
+	 * @param addedByUserId   the id of the user who added the link
+	 * @param addedByUserType that user's login type
+	 * @param dateAdded       when the link was added
 	 */
 	record DependencyLink(String catalogId, String catalogType, String dependencyId, String dependencyType,
-			boolean isAutomatic, CatalogDependencyRole role, String name, String description) {
+			boolean isAutomatic, CatalogDependencyRole role, String name, String description, String addedByUserId,
+			String addedByUserType, String dateAdded) {
 	}
 
 	/**
 	 * An engine or a project, as its row of ENGINE or PROJECT describes it.
 	 *
-	 * @param name           its display name, or its name
-	 * @param type           its engine type or project type
-	 * @param subtype        an engine's subtype; null for a project
-	 * @param isDiscoverable whether anyone may see what it is
-	 * @param isPublic       whether anyone may use it (its GLOBAL column)
-	 * @param dateCreated    when it was made
+	 * @param name              its display name, or its name
+	 * @param type              its engine type or project type
+	 * @param subtype           an engine's subtype; null for a project
+	 * @param isDiscoverable    whether anyone may see what it is
+	 * @param isPublic          whether anyone may use it (its GLOBAL column)
+	 * @param dateCreated       when it was made
+	 * @param createdByUserId   the id of the user who made it
+	 * @param createdByUserType that user's login type
 	 */
 	record CatalogItem(String name, String type, String subtype, boolean isDiscoverable, boolean isPublic,
-			String dateCreated) {
+			String dateCreated, String createdByUserId, String createdByUserType) {
+	}
+
+	/**
+	 * The descriptions and the tags of a set of catalog items.
+	 *
+	 * @param descriptionById each one's description, by id; one that has none has
+	 *                        no entry
+	 * @param tagsById        each one's tags in their order, by id; one that has
+	 *                        none has no entry
+	 */
+	record DescriptionsAndTags(Map<String, String> descriptionById, Map<String, List<String>> tagsById) {
+	}
+
+	/**
+	 * A row of ENGINEMETA or PROJECTMETA: one value a catalog item has for a key.
+	 *
+	 * @param catalogId the engine or project
+	 * @param key       the key, such as description or tag
+	 * @param value     the value
+	 * @param order     where the value comes among the catalog item's values for
+	 *                  the key, lowest first
+	 */
+	private record MetadataValue(String catalogId, String key, String value, double order) {
+	}
+
+	/**
+	 * What a walk of dependencies does with each link it reads.
+	 */
+	@FunctionalInterface
+	interface IDependencyLinkVisitor {
+
+		/**
+		 * Takes a link the walk has read.
+		 *
+		 * @param link  the link
+		 * @param depth how many links its dependency is from the catalog item the walk
+		 *              started from
+		 * @return whether to read what the link's dependency depends on
+		 */
+		boolean visit(DependencyLink link, int depth);
 	}
 
 	private CatalogDependencyReader() {
@@ -123,6 +182,41 @@ final class CatalogDependencyReader {
 	}
 
 	/**
+	 * Reads every link there is.
+	 *
+	 * @return the links, a catalog item's link to itself left out
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	static List<DependencyLink> readAllLinks() {
+		return queryLinks(null);
+	}
+
+	/**
+	 * Walks what a catalog item depends on, a level at a time: one query reads the
+	 * links of every catalog item of a level. Each link read is given to the
+	 * visitor, which says whether to read what its dependency depends on. What a
+	 * catalog item depends on is read once, so a cycle ends.
+	 *
+	 * @param catalogId the engine or project to start from
+	 * @param maxDepth  how many links to follow at most; null for no limit
+	 * @param visitor   takes each link read
+	 * @throws IllegalStateException when the links cannot be read
+	 */
+	static void walkDependenciesOf(String catalogId, Integer maxDepth, IDependencyLinkVisitor visitor) {
+		Set<String> idsReadBelow = new HashSet<>(Set.of(catalogId));
+		List<String> currentLevelIds = List.of(catalogId);
+		for (int depth = 1; !currentLevelIds.isEmpty() && (maxDepth == null || depth <= maxDepth); depth++) {
+			List<String> nextLevelIds = new ArrayList<>();
+			for (DependencyLink link : readDependenciesOf(currentLevelIds)) {
+				if (visitor.visit(link, depth) && idsReadBelow.add(link.dependencyId())) {
+					nextLevelIds.add(link.dependencyId());
+				}
+			}
+			currentLevelIds = nextLevelIds;
+		}
+	}
+
+	/**
 	 * Reads the links with one of their two ids among a set of catalog items.
 	 *
 	 * @param idColumn   the column the ids are matched on: CATALOGID for the links
@@ -132,31 +226,46 @@ final class CatalogDependencyReader {
 	 * @throws IllegalStateException when they cannot be read
 	 */
 	private static List<DependencyLink> readLinks(String idColumn, Collection<String> catalogIds) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> ids = new ArrayList<>(catalogIds);
 		List<DependencyLink> links = new ArrayList<>();
 		for (int start = 0; start < ids.size(); start += MAX_IDS_PER_QUERY) {
-			SelectQueryStruct qs = new SelectQueryStruct();
-			for (String column : LINK_COLUMNS) {
-				qs.addSelector(new QueryColumnSelector(TABLE + "__" + column));
-			}
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE + "__" + idColumn, "==",
-					ids.subList(start, Math.min(ids.size(), start + MAX_IDS_PER_QUERY))));
-			qs.addOrderBy(TABLE + "__CATALOGID");
-			qs.addOrderBy(TABLE + "__DEPENDENCYID");
-			qs.addOrderBy(TABLE + "__ROLE");
-			try {
-				links.addAll(QueryExecutionUtility.queryList(securityDb, qs, rs -> {
-					boolean isAutomatic = rs.getBoolean(5);
-					return new DependencyLink(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-							isAutomatic,
-							isAutomatic ? CatalogDependencyRole.fromStored(rs.getString(6))
-									: CatalogDependencyRole.MANUAL,
-							isAutomatic ? null : rs.getString(7), rs.getString(8));
-				}));
-			} catch (Exception e) {
-				throw new IllegalStateException("Unable to read the catalog dependencies", e);
-			}
+			links.addAll(queryLinks(SimpleQueryFilter.makeColToValFilter(TABLE + "__" + idColumn, "==",
+					ids.subList(start, Math.min(ids.size(), start + MAX_IDS_PER_QUERY)))));
+		}
+		return links;
+	}
+
+	/**
+	 * Reads the links a filter keeps, in the order of the catalog item that has the
+	 * dependency, the dependency, and the role.
+	 *
+	 * @param filter the links to read; null for every link
+	 * @return the links, a catalog item's link to itself left out
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	private static List<DependencyLink> queryLinks(IQueryFilter filter) {
+		SelectQueryStruct qs = new SelectQueryStruct();
+		for (String column : LINK_COLUMNS) {
+			qs.addSelector(new QueryColumnSelector(TABLE + "__" + column));
+		}
+		if (filter != null) {
+			qs.addExplicitFilter(filter);
+		}
+		qs.addOrderBy(TABLE + "__CATALOGID");
+		qs.addOrderBy(TABLE + "__DEPENDENCYID");
+		qs.addOrderBy(TABLE + "__ROLE");
+		List<DependencyLink> links;
+		try {
+			links = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(), qs, rs -> {
+				boolean isAutomatic = rs.getBoolean(5);
+				return new DependencyLink(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
+						isAutomatic,
+						isAutomatic ? CatalogDependencyRole.fromStored(rs.getString(6)) : CatalogDependencyRole.MANUAL,
+						isAutomatic ? null : rs.getString(7), rs.getString(8), rs.getString(9), rs.getString(10),
+						format(rs.getTimestamp(11)));
+			});
+		} catch (Exception e) {
+			throw new IllegalStateException("Unable to read the catalog dependencies", e);
 		}
 		links.removeIf(link -> link.catalogId() == null || link.dependencyId() == null
 				|| link.catalogId().equals(link.dependencyId()));
@@ -181,6 +290,18 @@ final class CatalogDependencyReader {
 	}
 
 	/**
+	 * Reads every catalog item there is: each row of ENGINE and of PROJECT.
+	 *
+	 * @return each one, by id; an id both tables have is the engine
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	static Map<String, CatalogItem> readAllCatalogItems() {
+		Map<String, CatalogItem> catalogItems = queryEnginesOrProjects(false, null);
+		queryEnginesOrProjects(true, null).forEach(catalogItems::putIfAbsent);
+		return catalogItems;
+	}
+
+	/**
 	 * Reads engines, or projects, by id.
 	 *
 	 * @param areProjects whether the ids are project ids; engine ids otherwise
@@ -189,35 +310,136 @@ final class CatalogDependencyReader {
 	 * @throws IllegalStateException when they cannot be read
 	 */
 	private static Map<String, CatalogItem> readEnginesOrProjects(boolean areProjects, List<String> ids) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String prefix = areProjects ? "PROJECT__" : "ENGINE__";
-		List<String> columns = areProjects ? PROJECT_COLUMNS : ENGINE_COLUMNS;
 		Map<String, CatalogItem> catalogItems = new HashMap<>();
 		for (int start = 0; start < ids.size(); start += MAX_IDS_PER_QUERY) {
-			SelectQueryStruct qs = new SelectQueryStruct();
-			for (String column : columns) {
-				qs.addSelector(new QueryColumnSelector(prefix + column));
-			}
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(prefix + columns.get(0), "==",
+			catalogItems.putAll(queryEnginesOrProjects(areProjects,
 					ids.subList(start, Math.min(ids.size(), start + MAX_IDS_PER_QUERY))));
-			try {
-				for (Map.Entry<String, CatalogItem> row : QueryExecutionUtility.queryList(securityDb, qs, rs -> {
-					Timestamp created = rs.getTimestamp(7);
-					return Map.entry(rs.getString(1),
-							new CatalogItem(ValueUtils.defaultIfBlank(rs.getString(3), rs.getString(2)),
-									areProjects ? CatalogTypes.projectTypeOf(rs.getString(4)) : rs.getString(4),
-									areProjects ? null : rs.getString(8), rs.getBoolean(5), rs.getBoolean(6),
-									created == null ? null : created.toLocalDateTime().format(DATE_FORMAT)));
-				})) {
-					catalogItems.put(row.getKey(), row.getValue());
-				}
-			} catch (Exception e) {
-				throw new IllegalStateException(
-						"Unable to read the " + (areProjects ? "projects" : "engines") + " of the catalog dependencies",
-						e);
-			}
 		}
 		return catalogItems;
+	}
+
+	/**
+	 * Reads the engines, or the projects, with one of a set of ids.
+	 *
+	 * @param areProjects whether projects are read; engines otherwise
+	 * @param ids         the ids; null for every engine, or every project
+	 * @return each one found, by id
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	private static Map<String, CatalogItem> queryEnginesOrProjects(boolean areProjects, List<String> ids) {
+		String prefix = areProjects ? "PROJECT__" : "ENGINE__";
+		List<String> columns = areProjects ? PROJECT_COLUMNS : ENGINE_COLUMNS;
+		SelectQueryStruct qs = new SelectQueryStruct();
+		for (String column : columns) {
+			qs.addSelector(new QueryColumnSelector(prefix + column));
+		}
+		if (ids != null) {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(prefix + columns.get(0), "==", ids));
+		}
+		Map<String, CatalogItem> catalogItems = new HashMap<>();
+		try {
+			for (Map.Entry<String, CatalogItem> row : QueryExecutionUtility.queryList(
+					SystemEngineRegistry.getSecurityDb(), qs,
+					rs -> Map.entry(rs.getString(1),
+							new CatalogItem(ValueUtils.defaultIfBlank(rs.getString(3), rs.getString(2)),
+									areProjects ? CatalogTypes.projectTypeOf(rs.getString(4)) : rs.getString(4),
+									areProjects ? null : rs.getString(10), rs.getBoolean(5), rs.getBoolean(6),
+									format(rs.getTimestamp(7)), rs.getString(8), rs.getString(9))))) {
+				catalogItems.put(row.getKey(), row.getValue());
+			}
+		} catch (Exception e) {
+			throw new IllegalStateException(
+					"Unable to read the " + (areProjects ? "projects" : "engines") + " of the catalog dependencies", e);
+		}
+		return catalogItems;
+	}
+
+	/**
+	 * Reads the description and the tags of a set of catalog items: the first
+	 * description by order for one that has several, and the tags in their order.
+	 * Those that cannot be read are logged and left without them.
+	 *
+	 * @param typeByCatalogId each one's engine type or project type, by its id,
+	 *                        which says the table it is read from
+	 * @return their descriptions and tags
+	 */
+	static DescriptionsAndTags readDescriptionsAndTags(Map<String, String> typeByCatalogId) {
+		return readMetadata(typeByCatalogId, List.of(Constants.DESCRIPTION, TAG));
+	}
+
+	/**
+	 * Reads the description of a set of catalog items, the first by order for one
+	 * that has several. Those that cannot be read are logged and left without one.
+	 *
+	 * @param typeByCatalogId each one's engine type or project type, by its id,
+	 *                        which says the table it is read from
+	 * @return each one's description, by id; one that has none has no entry
+	 */
+	static Map<String, String> readDescriptions(Map<String, String> typeByCatalogId) {
+		return readMetadata(typeByCatalogId, List.of(Constants.DESCRIPTION)).descriptionById();
+	}
+
+	/**
+	 * Reads the values a set of catalog items have for a set of metadata keys, and
+	 * takes them in their order.
+	 *
+	 * @param typeByCatalogId each one's engine type or project type, by its id,
+	 *                        which says the table it is read from
+	 * @param metadataKeys    the keys to read: description, tag, or both
+	 * @return their descriptions and tags
+	 */
+	private static DescriptionsAndTags readMetadata(Map<String, String> typeByCatalogId, List<String> metadataKeys) {
+		List<String> engineIds = new ArrayList<>();
+		List<String> projectIds = new ArrayList<>();
+		typeByCatalogId.forEach((id, type) -> (isProjectType(type) ? projectIds : engineIds).add(id));
+		List<MetadataValue> metadataValues = readMetadataValues(false, engineIds, metadataKeys);
+		metadataValues.addAll(readMetadataValues(true, projectIds, metadataKeys));
+		metadataValues.sort(Comparator.comparingDouble(MetadataValue::order));
+
+		DescriptionsAndTags descriptionsAndTags = new DescriptionsAndTags(new HashMap<>(), new HashMap<>());
+		for (MetadataValue metadataValue : metadataValues) {
+			if (TAG.equals(metadataValue.key())) {
+				descriptionsAndTags.tagsById().computeIfAbsent(metadataValue.catalogId(), key -> new ArrayList<>())
+						.add(metadataValue.value());
+			} else {
+				descriptionsAndTags.descriptionById().putIfAbsent(metadataValue.catalogId(), metadataValue.value());
+			}
+		}
+		return descriptionsAndTags;
+	}
+
+	/**
+	 * Reads the values engines, or projects, have for a set of metadata keys. Those
+	 * that cannot be read are logged and left out.
+	 *
+	 * @param areProjects  whether the ids are project ids; engine ids otherwise
+	 * @param ids          the ids
+	 * @param metadataKeys the keys to read
+	 * @return the values, one that has no order last
+	 */
+	private static List<MetadataValue> readMetadataValues(boolean areProjects, List<String> ids,
+			List<String> metadataKeys) {
+		List<MetadataValue> metadataValues = new ArrayList<>();
+		for (int start = 0; start < ids.size(); start += MAX_IDS_PER_QUERY) {
+			List<String> idsInQuery = ids.subList(start, Math.min(ids.size(), start + MAX_IDS_PER_QUERY));
+			try (IRawSelectWrapper wrapper = areProjects
+					? SecurityProjectUtils.getProjectMetadataWrapper(idsInQuery, metadataKeys, true)
+					: SecurityEngineUtils.getEngineMetadataWrapper(idsInQuery, metadataKeys, true)) {
+				while (wrapper.hasNext()) {
+					Object[] values = wrapper.next().getValues();
+					if (values[0] == null || values[1] == null || values[2] == null) {
+						continue;
+					}
+					metadataValues
+							.add(new MetadataValue(values[0].toString(), values[1].toString(), values[2].toString(),
+									values[3] instanceof Number order ? order.doubleValue() : Double.MAX_VALUE));
+				}
+			} catch (Exception e) {
+				classLogger.warn("Could not read the {} of {} {}", metadataKeys, idsInQuery.size(),
+						areProjects ? "projects" : "engines", e);
+			}
+		}
+		return metadataValues;
 	}
 
 	/**
@@ -248,5 +470,15 @@ final class CatalogDependencyReader {
 		} catch (IllegalArgumentException e) {
 			return ValueUtils.trimToNull(type);
 		}
+	}
+
+	/**
+	 * A time read from the security database as the replies send it.
+	 *
+	 * @param timestamp the time, or null
+	 * @return the time as {@code yyyy-MM-dd HH:mm:ss}, or null
+	 */
+	private static String format(Timestamp timestamp) {
+		return timestamp == null ? null : timestamp.toLocalDateTime().format(DATE_FORMAT);
 	}
 }

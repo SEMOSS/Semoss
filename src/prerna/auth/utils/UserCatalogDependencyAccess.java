@@ -29,11 +29,9 @@ package prerna.auth.utils;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import prerna.auth.User;
 import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
@@ -102,29 +100,24 @@ public final class UserCatalogDependencyAccess {
 		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor(user);
 		Map<String, String> appBehindCallsById = new HashMap<>();
 		appBehindCallsById.put(catalogId, CatalogDependencyReader.isProjectType(catalogType) ? catalogId : null);
-		Set<String> checkedIds = new HashSet<>(Set.of(catalogId));
 		List<UnusableDependency> unusableDependencies = new ArrayList<>();
-
-		List<String> currentLevelIds = List.of(catalogId);
-		while (!currentLevelIds.isEmpty()) {
-			List<String> nextLevelIds = new ArrayList<>();
-			for (DependencyLink link : CatalogDependencyReader.readDependenciesOf(currentLevelIds)) {
-				String appBehindCalls = appBehindCallsById.get(link.catalogId());
-				boolean canUse = permissions.canUse(link.dependencyId(), link.dependencyType());
-				String delegatedToId = canUse ? null
-						: SecurityCatalogDependencyUtils.getDelegatedPermissionHolder(link.catalogId(),
-								link.catalogType(), link.dependencyId(), link.dependencyType(), link.role(),
-								appBehindCalls);
-				if (!canUse) {
-					unusableDependencies.add(new UnusableDependency(link, delegatedToId));
-				}
-				if ((canUse || delegatedToId != null) && checkedIds.add(link.dependencyId())) {
-					appBehindCallsById.put(link.dependencyId(), appBehindCallsOfDependency(link, appBehindCalls));
-					nextLevelIds.add(link.dependencyId());
-				}
+		CatalogDependencyReader.walkDependenciesOf(catalogId, null, (link, depth) -> {
+			String appBehindCalls = appBehindCallsById.get(link.catalogId());
+			boolean canUse = permissions.canUse(link.dependencyId(), link.dependencyType());
+			String delegatedToId = canUse ? null
+					: SecurityCatalogDependencyUtils.getDelegatedPermissionHolder(link.catalogId(), link.catalogType(),
+							link.dependencyId(), link.dependencyType(), link.role(), appBehindCalls);
+			if (!canUse) {
+				unusableDependencies.add(new UnusableDependency(link, delegatedToId));
 			}
-			currentLevelIds = nextLevelIds;
-		}
+			if (!canUse && delegatedToId == null) {
+				return false;
+			}
+			if (!appBehindCallsById.containsKey(link.dependencyId())) {
+				appBehindCallsById.put(link.dependencyId(), appBehindCallsOfDependency(link, appBehindCalls));
+			}
+			return true;
+		});
 
 		Map<String, String> typeByCatalogId = new LinkedHashMap<>();
 		unusableDependencies.forEach(
@@ -133,7 +126,7 @@ public final class UserCatalogDependencyAccess {
 		List<Map<String, Object>> missing = new ArrayList<>();
 		List<Map<String, Object>> delegated = new ArrayList<>();
 		for (UnusableDependency unusable : unusableDependencies) {
-			Map<String, Object> row = describeDependency(unusable.link(),
+			Map<String, Object> row = describeDependency(permissions, unusable.link(),
 					catalogItemById.get(unusable.link().dependencyId()));
 			if (unusable.delegatedToId() == null) {
 				missing.add(row);
@@ -172,19 +165,21 @@ public final class UserCatalogDependencyAccess {
 	 * Describes a dependency the user cannot use themselves, for the list it goes
 	 * in.
 	 *
+	 * @param permissions the user's permissions
 	 * @param link        the link that needs it
 	 * @param catalogItem the engine or project it is, or null when it is in neither
 	 *                    table
 	 * @return its id, kind, type and isPrivate, its name when it is not private,
 	 *         and the neededBy and role of the link
 	 */
-	private static Map<String, Object> describeDependency(DependencyLink link, CatalogItem catalogItem) {
+	private static Map<String, Object> describeDependency(UserCatalogPermissions permissions, DependencyLink link,
+			CatalogItem catalogItem) {
 		Map<String, Object> row = new LinkedHashMap<>();
 		row.put("id", link.dependencyId());
 		row.put("kind", CatalogDependencyReader.isProjectType(link.dependencyType()) ? PROJECT : ENGINE);
 		row.put("type", catalogItem == null ? CatalogDependencyReader.normalizeTypeIfKnown(link.dependencyType())
 				: catalogItem.type());
-		boolean isPrivate = catalogItem == null || !catalogItem.isDiscoverable();
+		boolean isPrivate = permissions.isPrivate(link.dependencyId(), link.dependencyType(), catalogItem);
 		row.put("isPrivate", isPrivate);
 		if (!isPrivate) {
 			row.put("name", catalogItem.name());

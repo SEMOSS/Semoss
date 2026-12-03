@@ -30,6 +30,7 @@ package prerna.reactor.security;
 import java.util.Map;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyGraphLayout;
 import prerna.auth.utils.CatalogDependencyGraphLayout.Direction;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.UserCatalogDependencyGraph;
@@ -64,30 +65,9 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 				"A catalog id is required");
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
 		Direction direction = Direction.parse(this.keyValue.get(DIRECTION));
-		Integer depth = parseDepth(this.keyValue.get(DEPTH));
+		Integer depth = CatalogDependencyGraphLayout.parseDepth(this.keyValue.get(DEPTH));
 		return new NounMetadata(UserCatalogDependencyGraph.read(user, catalogId, catalogType, direction, depth),
 				PixelDataType.MAP);
-	}
-
-	/**
-	 * Reads how many links to follow.
-	 *
-	 * @param value the depth as sent, or null
-	 * @return the depth, or null for no limit
-	 * @throws IllegalArgumentException when it is not a whole number, or is
-	 *                                  negative
-	 */
-	private static Integer parseDepth(String value) {
-		Integer depth;
-		try {
-			depth = ValueUtils.parseWholeNumber(value);
-		} catch (NumberFormatException e) {
-			throw new IllegalArgumentException("The depth must be a whole number, not '" + value + "'");
-		}
-		if (depth != null && depth < 0) {
-			throw new IllegalArgumentException("The depth cannot be negative");
-		}
-		return depth;
 	}
 
 	@Override
