@@ -162,7 +162,8 @@ public abstract class AbstractListMailReactor extends AbstractMailReactor {
 		case FOLDER:
 			return "Optional folder to read: inbox, sentitems, drafts, deleteditems, junkemail or archive, or a "
 					+ "folder id or name as returned by " + reactorName("ListMailFolders") + ". Defaults to "
-					+ DEFAULT_FOLDER + ".";
+					+ DEFAULT_FOLDER + ". In Outlook, archive is the Archive folder; the Online Archive is a mailbox "
+					+ "of its own, read one folder at a time by path, as in Online Archive/Inbox.";
 		case LIMIT:
 			return "Optional number of messages to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
 					+ MAX_LIMIT + ".";

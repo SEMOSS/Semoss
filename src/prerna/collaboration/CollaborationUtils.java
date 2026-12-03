@@ -41,6 +41,7 @@ import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.playground.PlaygroundUtils;
 import prerna.util.Constants;
+import prerna.util.Utility;
 
 /**
  * Collaboration rooms are playground-style rooms under their own system project
@@ -73,6 +74,15 @@ public final class CollaborationUtils {
 	public static final String ROOM_OPTION_SOURCE = "source";
 
 	private CollaborationUtils() {
+	}
+
+	/**
+	 * Whether Brain pre-ingestion, Topics, and background auto-built Work are enabled.
+	 * Defaults to true unless COLLAB_BRAIN is explicitly "false" in RDF_Map.prop.
+	 */
+	public static boolean brainEnabled() {
+		String set = Utility.getDIHelperProperty(Constants.COLLAB_BRAIN);
+		return set == null || set.isBlank() || !"false".equalsIgnoreCase(set.trim());
 	}
 
 	/**

@@ -76,22 +76,24 @@ public final class BrainConnection {
 		// signed in to a different Microsoft account than the one the Brain reads
 		background.put("otherAccount", session != null && mailboxId != null && !mailboxId.equals(session.getId()));
 
+		boolean brainEnabled = CollaborationUtils.brainEnabled();
 		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("brainEnabled", brainEnabled);
 		result.put("microsoft", microsoft);
 		result.put("mailbox", mailbox.get("upn"));
 		result.put("background", background);
 		result.put("sources", CollaborationSourceUtils.getSourceStatuses(owner.getValue0(), owner.getValue1()));
 		// a finished import, so turning mail off reads as paused rather than never set up
-		result.put("imported", BrainSync.lastRun(owner.getValue0(), owner.getValue1()) != null);
+		result.put("imported", brainEnabled && BrainSync.lastRun(owner.getValue0(), owner.getValue1()) != null);
 		// until the owner opens Work at the end of setup or skips it, Today sends them back to setup
 		result.put("setupDone", CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_SETTINGS WHERE OWNER_ID = ? "
 				+ "AND OWNER_TYPE = ? AND SETUP_DONE_AT IS NOT NULL", owner.getValue0(), owner.getValue1())
 				// a setup from before its end was recorded: the finished import was the whole of it
-				|| CollaborationDbUtils.exists("SELECT 1 FROM COLLAB_JOB WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+				|| (brainEnabled && CollaborationDbUtils.exists("SELECT 1 FROM COLLAB_JOB WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
 						+ "AND KIND = ? AND STATUS = ? AND STARTED_AT < ?", owner.getValue0(), owner.getValue1(),
-						BrainMailImport.KIND, CollaborationJobUtils.DONE, SETUP_RECORDED_SINCE));
+						BrainMailImport.KIND, CollaborationJobUtils.DONE, SETUP_RECORDED_SINCE)));
 		// which Outlook folders mail is read from, and how many topics stand for one
-		result.put("folders", BrainMailFolders.summary(owner.getValue0(), owner.getValue1()));
+		result.put("folders", brainEnabled ? BrainMailFolders.summary(owner.getValue0(), owner.getValue1()) : Map.of());
 		return result;
 	}
 
@@ -102,6 +104,8 @@ public final class BrainConnection {
 		BrainProfileUtils.getSettings(owner.getValue0(), owner.getValue1());
 		CollaborationDbUtils.update("UPDATE BRAIN_SETTINGS SET SETUP_DONE_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
 				CollaborationDbUtils.now(), owner.getValue0(), owner.getValue1());
+		// the notes the assistant saves to for the owner start empty, with their structure in place
+		CollaborationWikiUtils.startNotes(user);
 		return status(user);
 	}
 

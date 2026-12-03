@@ -57,6 +57,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.UserAssetUtils;
 import prerna.project.api.IProject;
+import prerna.util.sandbox.JailSecrets;
 import prerna.util.sandbox.SandboxInjector;
 import prerna.util.sandbox.SandboxSettings;
 import prerna.util.sandbox.SandboxTransporter;
@@ -335,6 +336,12 @@ public class SymlinkHelper {
 			classLogger.warn("Skipping namespace injection for path outside SEMOSS home: {}", absPath);
 			return;
 		}
+		String shared = sharedFolderCoveredBy(absPath);
+		if (shared != null) {
+			classLogger.warn("Skipping namespace injection of {}: it would expose {}, which every worker shares",
+					absPath, shared);
+			return;
+		}
 		Mount wanted = new Mount(source, readWrite);
 		Mount existing = activeInjects.put(absPath, wanted);
 		if (injector != null) {
@@ -346,6 +353,54 @@ public class SymlinkHelper {
 			} catch (RuntimeException e) {
 				classLogger.warn("Skipping namespace injection for {}", absPath, e);
 			}
+		}
+	}
+
+	/**
+	 * Which shared folder a namespace mount at this path would expose, or null when it exposes
+	 * none. Two folders under the SEMOSS home are shared by every worker on this server and are
+	 * never mounted into a user's jail:
+	 * <ul>
+	 * <li>The python code folder, at, above or inside it. The launcher already binds it
+	 * read-only; a mount here would make it writable, and code written there runs in every
+	 * other python worker, the unjailed engine workers included.</li>
+	 * <li>The insight cache, at or above it. It holds every user's session folders; each
+	 * insight folder inside it is mounted on its own when it is granted.</li>
+	 * </ul>
+	 *
+	 * @param absPath the path asked for
+	 * @return a description of the shared folder, or null
+	 */
+	private static String sharedFolderCoveredBy(String absPath) {
+		Path path = realOrNormalized(absPath);
+		if (path == null) {
+			return null;
+		}
+		Path pyFolder = realOrNormalized(Utility.getBaseFolder() + "/" + Constants.PY_BASE_FOLDER);
+		if (pyFolder != null && (pyFolder.startsWith(path) || path.startsWith(pyFolder))) {
+			return "the python code folder " + pyFolder;
+		}
+		Path insightCache = realOrNormalized(Utility.getInsightCacheDir());
+		if (insightCache != null && insightCache.startsWith(path)) {
+			return "the insight cache " + insightCache;
+		}
+		return null;
+	}
+
+	/** The path with links resolved when it exists, otherwise normalized; null when unusable. */
+	private static Path realOrNormalized(String absPath) {
+		if (absPath == null || absPath.trim().isEmpty()) {
+			return null;
+		}
+		try {
+			Path path = Paths.get(Utility.normalizePath(absPath)).toAbsolutePath().normalize();
+			try {
+				return Files.exists(path) ? path.toRealPath() : path;
+			} catch (IOException e) {
+				return path;
+			}
+		} catch (RuntimeException e) {
+			return null;
 		}
 	}
 
@@ -406,6 +461,10 @@ public class SymlinkHelper {
 				classLogger.warn("No paths specified for symlinking.");
 			}
 		});
+
+		if (sandboxMode != SandboxSettings.Mode.OPENSHELL) {
+			timed("sandbox secrets folder", () -> mountSandboxSecrets(JailSecrets.ensureFolder(userChrootFolder)));
+		}
 
 		timed("/root + /home/default", () -> {
 			createChrootDirectory("/root");
@@ -701,6 +760,8 @@ public class SymlinkHelper {
 			// user's edit permission separately. The local placement below still runs, because
 			// the Java worker has no OpenShell sandbox and runs in the local fakechroot.
 			transport(appRoot, !SecurityProjectUtils.userCanEditProject(user, projectId));
+		} else {
+			placeSandboxSecrets(projectId);
 		}
 		Path inChroot = Paths.get(userChrootFolder).resolve(appRoot.substring(1));
 		try {
@@ -720,6 +781,31 @@ public class SymlinkHelper {
 			}
 		} catch (IOException e) {
 			throw new UncheckedIOException("Unable to put project " + projectId + " in the user's folder", e);
+		}
+	}
+
+	/**
+	 * Gives the jail the project's sandbox secrets ({@link JailSecrets}): writes them to the user's
+	 * secrets folder and, in the namespace sandbox, mounts that folder read-only where the jail looks
+	 * for it. In fakechroot the folder is already at that path inside the chroot. OpenShell brokers
+	 * the secrets itself and never gets here.
+	 *
+	 * @param projectId the project being placed
+	 */
+	private void placeSandboxSecrets(String projectId) {
+		mountSandboxSecrets(JailSecrets.ensureForProject(userChrootFolder, projectId));
+	}
+
+	/**
+	 * In the namespace sandbox, mounts the user's secrets folder read-only where the jail looks for
+	 * it. The chroot setup mounts it before any project loads, so {@code py/smss_secrets.py} knows it
+	 * is in a jail from the start; asking again for the same mount does nothing.
+	 *
+	 * @param folder the host folder, or null when there is none
+	 */
+	private void mountSandboxSecrets(Path folder) {
+		if (folder != null && injectMode) {
+			enqueueOrInject(JailSecrets.jailFolder(Utility.getBaseFolder()).toString(), folder.toString(), false);
 		}
 	}
 
