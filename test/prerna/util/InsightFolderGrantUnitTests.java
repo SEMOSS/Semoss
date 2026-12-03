@@ -75,6 +75,7 @@ class InsightFolderGrantUnitTests {
 		chrootOn();
 		try {
 			ISandbox sandbox = mock(ISandbox.class);
+			when(sandbox.grantFolder(org.mockito.ArgumentMatchers.anyString())).thenReturn(true);
 			User user = mock(User.class);
 			when(user.getSandbox()).thenReturn(sandbox);
 
@@ -88,6 +89,28 @@ class InsightFolderGrantUnitTests {
 			verify(sandbox, times(1)).grantFolder(path);
 			assertEquals(this.folder.toRealPath().resolve("InsightCache").toString(),
 					Path.of(path).getParent().getParent().toString());
+		} finally {
+			restore();
+		}
+	}
+
+	@Test
+	void aGrantThatFailedIsTriedAgainTheNextTimeTheFolderIsAskedFor() throws Exception {
+		chrootOn();
+		try {
+			ISandbox sandbox = mock(ISandbox.class);
+			when(sandbox.grantFolder(org.mockito.ArgumentMatchers.anyString())).thenReturn(false, true);
+			User user = mock(User.class);
+			when(user.getSandbox()).thenReturn(sandbox);
+			Insight insight = new Insight();
+			insight.setUser(user);
+
+			String path = insight.getInsightFolder();
+			insight.getInsightFolder();
+			insight.getInsightFolder();
+
+			// once failed, once succeeded, then remembered
+			verify(sandbox, times(2)).grantFolder(path);
 		} finally {
 			restore();
 		}

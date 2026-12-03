@@ -1678,9 +1678,13 @@ public class Insight implements Serializable {
 		if (folderUser == null) {
 			return;
 		}
+		// set first so a grant that asks for the folder again does not recurse
 		this.insightFolderGranted = true;
 		try {
-			folderUser.getSandbox().grantFolder(this.insightFolder);
+			if (!folderUser.getSandbox().grantFolder(this.insightFolder)) {
+				// the next time the folder is asked for, try again
+				this.insightFolderGranted = false;
+			}
 		} catch (RuntimeException e) {
 			this.insightFolderGranted = false;
 			classLogger.warn("Could not give the user's sandbox the insight folder {}", this.insightFolder, e);

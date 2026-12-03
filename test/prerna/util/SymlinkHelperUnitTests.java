@@ -486,6 +486,29 @@ class SymlinkHelperUnitTests {
 		}
 	}
 
+	@Test
+	void symlinkFolderSaysWhetherTheFolderWasGiven() throws IOException {
+		Path base = Files.createDirectories(this.folder.toRealPath().resolve("semosshome"));
+		Path cache = Files.createDirectories(base.resolve("InsightCache"));
+		Path there = Files.createDirectories(cache.resolve("session-a/insight-a"));
+		Files.createDirectories(base.resolve(Constants.PY_BASE_FOLDER));
+		Path chroot = this.folder.toRealPath().resolve("chroot-user");
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR, cache.toString());
+		DIHelper.getInstance().setCoreProp(settings);
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class)) {
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), new User());
+			assertTrue(helper.symlinkFolder(there.toString()));
+			// already there is still a success
+			assertTrue(helper.symlinkFolder(there.toString()));
+			assertFalse(helper.symlinkFolder(cache.resolve("session-a/missing").toString()));
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+		}
+	}
+
 	private Path project() throws IOException {
 		Path appRoot = this.folder.resolve("semosshome/project/Orders__" + PROJECT_ID + "/app_root");
 		write(appRoot.resolve("version/assets/py/script.py"));
