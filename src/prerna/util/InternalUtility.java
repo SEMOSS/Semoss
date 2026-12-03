@@ -285,6 +285,39 @@ public final class InternalUtility {
 	}
 
 	/**
+	 * Removes an engine from this server's memory and disk, and from nowhere else.
+	 * When this server loaded the engine, it is closed first, so a connection or a
+	 * file it holds is let go. Then its registration is forgotten (the loaded
+	 * object, its smss path and its id among the cataloged ids), and its folder and
+	 * smss file are deleted. Its catalog rows, its permissions and its copy in
+	 * cloud storage stay, so a cluster node pulls it again the next time it is
+	 * used. A step that fails is logged and the steps after it still run.
+	 *
+	 * <p>
+	 * Use it to free a server of an engine it does not need, such as one pulled
+	 * only to read its files. Hold the engine's lock
+	 * ({@link EngineSyncUtility#getEngineLock(String)}) around the call, so nobody
+	 * opens the engine while it is removed.
+	 * </p>
+	 *
+	 * @param engineId the engine
+	 * @param folder   its folder on this server, beside its smss file under the
+	 *                 base directory of its type
+	 * @param smss     its smss file on this server
+	 */
+	public static void removeEngineLocally(String engineId, File folder, File smss) {
+		classLogger.info("Removing engine {} from this server", Utility.cleanLogString(engineId));
+		closeBeforeRemoving(getLoadedEngine(engineId), engineId);
+		try {
+			UploadUtilities.removeEngineFromDIHelper(engineId);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not unregister engine {} on this server", Utility.cleanLogString(engineId), e);
+		}
+		deleteLocalFile(folder, engineId);
+		deleteLocalFile(smss, engineId);
+	}
+
+	/**
 	 * The path of the smss file this server registered for a project.
 	 *
 	 * @param projectId the project
@@ -366,6 +399,40 @@ public final class InternalUtility {
 		addProjectId(projectId);
 	}
 
+	/**
+	 * Removes a project from this server's memory and disk, and from nowhere else.
+	 * When this server loaded the project, it is closed first, so a connection or a
+	 * file it holds is let go. Then its registration is forgotten (the loaded
+	 * object, its smss path and its id among the cataloged ids), and its folder and
+	 * smss file are deleted. Its catalog rows, its permissions and its copy in
+	 * cloud storage stay, so a cluster node pulls it again the next time it is
+	 * used. A step that fails is logged and the steps after it still run.
+	 *
+	 * <p>
+	 * Use it to free a server of a project it does not need, such as one pulled
+	 * only to read its files. Hold the project's lock
+	 * ({@link ProjectSyncUtility#getProjectLock(String)}) around the call, so
+	 * nobody opens the project while it is removed.
+	 * </p>
+	 *
+	 * @param projectId the project
+	 * @param folder    its folder on this server, beside its smss file under the
+	 *                  project base directory
+	 * @param smss      its smss file on this server
+	 */
+	public static void removeProjectLocally(String projectId, File folder, File smss) {
+		classLogger.info("Removing project {} from this server", Utility.cleanLogString(projectId));
+		Object loaded = DIHelper.getInstance().getProjectProperty(projectId);
+		closeBeforeRemoving(loaded instanceof IProject project ? project : null, projectId);
+		try {
+			UploadUtilities.removeProjectFromDIHelper(projectId);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not unregister project {} on this server", Utility.cleanLogString(projectId), e);
+		}
+		deleteLocalFile(folder, projectId);
+		deleteLocalFile(smss, projectId);
+	}
+
 	private static boolean isListed(String ids, String id) {
 		if (ids == null || ids.isEmpty()) {
 			return false;
@@ -376,6 +443,38 @@ public final class InternalUtility {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Closes an engine or project this server loaded, before it is removed from the
+	 * server. A close that fails is logged, and the removal goes on.
+	 */
+	private static void closeBeforeRemoving(IEngine loaded, String catalogId) {
+		if (loaded == null) {
+			return;
+		}
+		try {
+			loaded.close();
+		} catch (IOException | RuntimeException e) {
+			classLogger.warn("Could not close {} before removing it from this server",
+					Utility.cleanLogString(catalogId), e);
+		}
+	}
+
+	/**
+	 * Deletes a file or folder an engine or project keeps on this server. One that
+	 * cannot be deleted is logged.
+	 */
+	private static void deleteLocalFile(File file, String catalogId) {
+		if (file == null || !file.exists()) {
+			return;
+		}
+		try {
+			FileUtils.forceDelete(file);
+		} catch (IOException e) {
+			classLogger.warn("Could not delete {} of {} from this server", file.getAbsolutePath(),
+					Utility.cleanLogString(catalogId), e);
+		}
 	}
 
 	/**
@@ -882,12 +981,15 @@ public final class InternalUtility {
 	}
 
 	/**
-	 * Adds a new key-value pair into a properties file
-	 * 
-	 * @param propertiesFile
-	 * @param locInFile
-	 * @param mods
-	 * @throws IOException
+	 * Adds keys to a properties file, each written as the key, a tab and its value,
+	 * right after the line for another key, or after a blank line at the end when
+	 * no line has that key. Every line already in the file is kept.
+	 *
+	 * @param propertiesFile the properties file
+	 * @param locInFile      the key whose line the new keys follow, or null to add
+	 *                       them at the end
+	 * @param mods           the keys to add, with their values
+	 * @throws IOException when the file cannot be read or written
 	 */
 	public static void addKeysAtLocationIntoPropertiesFile(String propertiesFile, String locInFile,
 			Map<String, String> mods) throws IOException {
@@ -901,15 +1003,18 @@ public final class InternalUtility {
 		 */
 
 		List<String> content = new ArrayList<>();
-		try (FileReader fr = new FileReader(file);
-				BufferedReader reader = new BufferedReader(fr);
-				FileOutputStream fileOut = new FileOutputStream(file);) {
+		try (FileReader fr = new FileReader(file); BufferedReader reader = new BufferedReader(fr);) {
 			String line;
 			// 1) add each line as a different string in list
 			while ((line = reader.readLine()) != null) {
 				content.add(line);
 			}
+		} catch (IOException ioe) {
+			classLogger.error("Failed to update properties file values: {}", ioe.getMessage(), ioe);
+			throw ioe;
+		}
 
+		try (FileOutputStream fileOut = new FileOutputStream(file);) {
 			boolean found = false;
 			for (int i = 0; i < content.size(); i++) {
 				// 2) write out each line into the file

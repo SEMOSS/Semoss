@@ -97,7 +97,8 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 
 	protected static final String DIR_SEPARATOR = "/";
 
-	protected static final String BUCKETENGINEID = "GOOGLE_BUCKET_ENGINEID";
+	/** The smss key of the storage engine this function reads its bucket from */
+	public static final String BUCKETENGINEID = "GOOGLE_BUCKET_ENGINEID";
 	protected static final String SMSS_KEY_SERVICE_ACCOUNT_CREDENTIALS = "SERVICE_ACCOUNT_CREDENTIALS";
 	protected static final String REGION = "REGION";
 	protected static final String PROJECT_ID = "PROJECT_ID";

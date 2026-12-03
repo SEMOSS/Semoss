@@ -324,7 +324,7 @@ final class SecurityEngine2EngineUtils {
 			while (wrapper.hasNext()) {
 				IHeadersDataRow row = wrapper.next();
 				Object[] values = row.getValues();
-				AccessPermissionEnum level = levelOf(values[3]);
+				AccessPermissionEnum level = levelOfStoredId(values[3]);
 				if (values[0] != null && values[1] != null && values[2] != null && level != null) {
 					boolean project = PermissionSubject.PROJECT_TYPE.equals(values[4]);
 					permissions.computeIfAbsent(targetKey(values[0].toString(), project), key -> new HashMap<>())
@@ -353,16 +353,8 @@ final class SecurityEngine2EngineUtils {
 		return project ? TARGET_IS_PROJECT : TARGET_IS_ENGINE;
 	}
 
-	private static AccessPermissionEnum levelOf(Object value) {
-		if (value instanceof Number) {
-			int id = ((Number) value).intValue();
-			for (AccessPermissionEnum level : AccessPermissionEnum.values()) {
-				if (level.getId() == id) {
-					return level;
-				}
-			}
-		}
-		return null;
+	private static AccessPermissionEnum levelOfStoredId(Object storedId) {
+		return storedId instanceof Number id ? AccessPermissionEnum.findById(id.intValue()) : null;
 	}
 
 }

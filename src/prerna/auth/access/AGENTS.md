@@ -155,7 +155,7 @@ Where those permissions come from, as
 `PermissionBatchUtils.readPermissionAllowedChanges` reads them:
 
 - On a project, an engine or an insight, every permission comes from the user's
-  highest current level there (`CurrentPermissionLevel.of`): given to them
+  highest current level there (`CurrentPermissionLevel.levelIdOf`): given to them
   directly, or to a login provider group or a custom team they are in. An
   Author through a team is an Author. A grant, or a team membership, that has
   ended does not count, and neither does a row with no level. On an
@@ -164,6 +164,21 @@ Where those permissions come from, as
   `SecurityProjectUtils.userCanEditProject` and `userIsOwner`, and the engine
   and insight versions, read it too, so every check in Semoss agrees with Bulk
   Access Management.
+- Code that needs the level itself asks
+  `SecurityEngineUtils.getCurrentUserEngineLevel` or
+  `SecurityProjectUtils.getCurrentUserProjectLevel` for the signed in user: the
+  endpoints that tell the UI the user's permission, the audit log report, and
+  the access request reactors do. They add Read-Only on a public engine or
+  project the user holds no grant on.
+- For a person who is not signed in, known by an id and a login type,
+  `CurrentPermissionLevel.levelIdOf(userId, userType, target)` reads their own
+  grant and the grants of the custom teams they are in
+  (`SecurityProjectUtils.getCurrentProjectLevelOfPerson` on a project). Sharing
+  a project's dependencies with a person reads it, so a level a team already
+  gives them is not given again.
+- `SecurityEngineUtils.getUserEnginePermission` and
+  `SecurityProjectUtils.getUserProjectPermission` read the person's own stored
+  row alone, for the code that decides between adding a row and changing one.
 - A user who is not an owner cannot give themselves access or change their
   own, such as to move or drop its end date; they can only leave.
 - On a model, only owners set usage limits: anyone's, their own included, team
@@ -479,7 +494,7 @@ where Dana edits the project, Alice has Read-Only access and Bob has none.
    `PermissionBatchValidation`, reads Dana's `PermissionAllowedChanges` on the
    project (`readPermissionAllowedChanges`), reads each change
    (`readChangeFields`), reads the rows Alice and Bob have now
-   (`readExistingLevels`: each person's highest level among their rows), and
+   (`readHighestLevelIdByUserId`: each person's highest level among their rows), and
    validates each `PermissionChangeValidation` (`validatePersonChange`).
    Removing Alice is fine. Removing Bob is blocked with `NO_ACCESS`, since he
    has no access to remove.

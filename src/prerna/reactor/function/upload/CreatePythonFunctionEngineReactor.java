@@ -55,6 +55,7 @@ import prerna.engine.api.IFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -71,8 +72,7 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 
 	public CreatePythonFunctionEngineReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.FUNCTION.getKey(),
-				ReactorKeysEnum.FUNCTION_DETAILS.getKey(),
-				ReactorKeysEnum.CONTENT.getKey() };
+				ReactorKeysEnum.FUNCTION_DETAILS.getKey(), ReactorKeysEnum.CONTENT.getKey() };
 	}
 
 	@Override
@@ -153,6 +153,8 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 			function.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(functionId, functionName, function, smssFile);
 			SecurityEngineUtils.addEngine(functionId, false, user);
+			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(),
+					functionDetails);
 
 			SecurityEngineUtils.addEngineOwner(user, functionId);
 

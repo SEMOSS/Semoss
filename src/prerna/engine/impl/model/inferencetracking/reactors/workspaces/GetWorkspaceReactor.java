@@ -38,6 +38,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -124,7 +125,8 @@ public class GetWorkspaceReactor extends AbstractReactor {
 		current.put("display_name", SecurityProjectUtils.getProjectDisplayNameForId(workspaceId));
 
 		try {
-			permission = SecurityProjectUtils.getActualUserProjectPermission(user, workspaceId);
+			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, workspaceId);
+			permission = level == null ? null : level.getPermission();
 			userCount = SecurityProjectUtils.getProjectUsersCount(user, workspaceId, null, null);
 		} catch (IllegalAccessException e) {
 			classLogger.error("Failed to fetch workspace permission/collaborator info for workspace '{}'.", workspaceId,
