@@ -29,6 +29,7 @@ package prerna.collaboration;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -98,85 +99,95 @@ public final class BrainThreadTopicDecisions {
 				ownerId, ownerType, sourceId);
 	}
 
+	/** Records a rejection for every candidate topic, in one transaction. */
+	public static void ignoreThreadForTopics(String ownerId, String ownerType, String threadId, List<String> topicIds) {
+		if (topicIds == null || topicIds.isEmpty()) {
+			return;
+		}
+		CollaborationDbUtils.batch(conn -> {
+			lockThread(ownerId, ownerType, threadId);
+			for (String topicId : ownedTopics(ownerId, ownerType, topicIds)) {
+				remember(ownerId, ownerType, threadId, topicId, true);
+			}
+		});
+	}
+
 	/**
-	 * Record rejection for all candidate topics when user ignores a thread. Issue
-	 * #3399
+	 * Files the thread to the topics in one transaction. A non-null primary becomes
+	 * the only primary link; null keeps the current primary, or makes the first
+	 * topic primary when the thread has none.
 	 */
-	public static void ignoreThreadForTopics(String ownerId, String ownerType, String threadId,
-			java.util.List<String> topicIds) {
+	public static void fileToMultipleTopics(String ownerId, String ownerType, String threadId, List<String> topicIds,
+			String primaryTopicId) {
 		if (topicIds == null || topicIds.isEmpty()) {
 			return;
 		}
-		for (String topicId : topicIds) {
-			remember(ownerId, ownerType, threadId, topicId, true);
-		}
+		CollaborationDbUtils.batch(conn -> {
+			lockThread(ownerId, ownerType, threadId);
+			List<String> topics = ownedTopics(ownerId, ownerType, topicIds);
+			if (primaryTopicId != null && !topics.contains(primaryTopicId)) {
+				throw new IllegalArgumentException("The primary topic is not one of the filed topics");
+			}
+			boolean hasPrimary = CollaborationDbUtils.exists(
+					"SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? "
+							+ "AND OWNER_TYPE = ? AND THREAD_ID = ? AND IS_PRIMARY = ?",
+					ownerId, ownerType, threadId, true);
+			for (String topicId : topics) {
+				fileThreadToTopic(ownerId, ownerType, threadId, topicId);
+				// accepting a topic clears its earlier rejection
+				remember(ownerId, ownerType, threadId, topicId, false);
+			}
+			String primary = primaryTopicId;
+			if (primary == null && !hasPrimary) {
+				primary = topics.get(0);
+			}
+			if (primary != null) {
+				CollaborationDbUtils.update(
+						"UPDATE BRAIN_THREAD_TOPIC SET IS_PRIMARY = ? "
+								+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?",
+						false, ownerId, ownerType, threadId);
+				CollaborationDbUtils.update(
+						"UPDATE BRAIN_THREAD_TOPIC SET IS_PRIMARY = ? "
+								+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ? AND TOPIC_ID = ?",
+						true, ownerId, ownerType, threadId, primary);
+			}
+		});
 	}
 
-	/** Check if a thread has been ignored by the user. Issue #3399 */
-	public static boolean isIgnored(String ownerId, String ownerType, String threadId) {
-		return CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC_REJECTION "
-				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?", ownerId, ownerType, threadId);
-	}
-
-	/** Remove ignore decision for a thread across all topics. Issue #3399 */
-	public static void unignoreThread(String ownerId, String ownerType, String threadId) {
-		CollaborationDbUtils.update(
-				"DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? " + "AND OWNER_TYPE = ? AND THREAD_ID = ?",
-				ownerId, ownerType, threadId);
-	}
-
-	/** File a thread to multiple topics and record acceptance. Issue #3399 */
-	public static void fileToMultipleTopics(String ownerId, String ownerType, String threadId,
-			java.util.List<String> topicIds) {
-		if (topicIds == null || topicIds.isEmpty()) {
+	/** Inserts the link unless the thread is already filed under the topic. */
+	private static void fileThreadToTopic(String ownerId, String ownerType, String threadId, String topicId) {
+		if (CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+				+ "AND THREAD_ID = ? AND TOPIC_ID = ?", ownerId, ownerType, threadId, topicId)) {
 			return;
 		}
-		boolean isPrimary = true;
-		for (String topicId : topicIds) {
-			fileThreadToTopic(ownerId, ownerType, threadId, topicId, isPrimary);
-			isPrimary = false; // Only first topic is primary
-		}
-		// Clear any previous rejections for these topics (user accepted by filing)
 		CollaborationDbUtils.update(
-				"DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? "
-						+ "AND OWNER_TYPE = ? AND THREAD_ID = ? AND TOPIC_ID IN ("
-						+ topicIds.stream().map(id -> "?").collect(java.util.stream.Collectors.joining(",")) + ")",
-				buildFileParams(ownerId, ownerType, threadId, topicIds).toArray());
+				"INSERT INTO BRAIN_THREAD_TOPIC (OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, "
+						+ "SOURCE, CONFIDENCE, IS_PRIMARY, SIGNALS_JSON, CLASSIFIER_VERSION, CHANGED_BY, CHANGED_AT) "
+						+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				ownerId, ownerType, threadId, topicId, "owner", 1.0, false, "{}", "1.0", BrainProfileUtils.YOU,
+				CollaborationDbUtils.now());
 	}
 
-	/** File a single thread to a topic. Issue #3399 */
-	private static void fileThreadToTopic(String ownerId, String ownerType, String threadId, String topicId,
-			boolean isPrimary) {
-		// Use OWNER mechanism: if thread already linked to this topic, skip
-		String existing = CollaborationDbUtils.queryOne(
-				"SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-						+ "AND THREAD_ID = ? AND TOPIC_ID = ?",
-				rs -> rs.getString(1), ownerId, ownerType, threadId, topicId);
-
-		if (existing == null) {
-			CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD_TOPIC (OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, "
-					+ "SOURCE, CONFIDENCE, IS_PRIMARY, SIGNALS_JSON, CLASSIFIER_VERSION, CHANGED_BY, CHANGED_AT) "
-					+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ownerId, ownerType, threadId, topicId, "owner", 1.0, // confidence
-																														// =
-																														// 1.0
-																														// for
-																														// explicit
-																														// user																								// selection
-					isPrimary, // IS_PRIMARY
-					"{}", // SIGNALS_JSON = empty
-					"1.0", // CLASSIFIER_VERSION
-					BrainProfileUtils.YOU, CollaborationDbUtils.now());
+	/**
+	 * Distinct candidate ids; throws, before any write, if one is not a topic of
+	 * this owner.
+	 */
+	private static List<String> ownedTopics(String ownerId, String ownerType, List<String> topicIds) {
+		List<String> topics = topicIds.stream().filter(id -> id != null).distinct().toList();
+		if (topics.isEmpty()) {
+			throw new IllegalArgumentException("A topic is required");
 		}
-	}
-
-	/** Helper to build parameters for batch delete. Issue #3399 */
-	private static java.util.List<Object> buildFileParams(String ownerId, String ownerType, String threadId,
-			java.util.List<String> topicIds) {
-		java.util.List<Object> params = new java.util.ArrayList<>();
+		List<Object> params = new ArrayList<>();
 		params.add(ownerId);
 		params.add(ownerType);
-		params.add(threadId);
-		params.addAll(topicIds);
-		return params;
+		params.addAll(topics);
+		Set<String> found = new HashSet<>(CollaborationDbUtils.query(
+				"SELECT TOPIC_ID FROM BRAIN_TOPIC WHERE OWNER_ID = ? " + "AND OWNER_TYPE = ? AND TOPIC_ID IN ("
+						+ CollaborationDbUtils.placeholders(topics.size()) + ")",
+				rs -> rs.getString(1), params.toArray()));
+		if (!found.containsAll(topics)) {
+			throw new IllegalArgumentException("A topic does not belong to this owner");
+		}
+		return topics;
 	}
 }

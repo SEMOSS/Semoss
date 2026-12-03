@@ -161,11 +161,16 @@ public final class BrainReviewUtils {
 			if (paramValues != null && !paramValues.isEmpty()) {
 				resolution.put("paramValues", paramValues);
 			}
-			CollaborationDbUtils.update(
-					"UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ?, "
-							+ "RESOLUTION_JSON = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REVIEW_ID = ?",
-					status, CollaborationDbUtils.now(), actor, CollaborationDbUtils.toJson(resolution), ownerId,
-					ownerType, reviewId);
+			CollaborationDbUtils.batch(conn -> {
+				CollaborationDbUtils.update(
+						"UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ?, "
+								+ "RESOLUTION_JSON = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REVIEW_ID = ?",
+						status, CollaborationDbUtils.now(), actor, CollaborationDbUtils.toJson(resolution), ownerId,
+						ownerType, reviewId);
+				if (TOPIC_CHOICE.equals(review.get("kind"))) {
+					applyTopicChoice(ownerId, ownerType, review, action, status);
+				}
+			});
 			resolved = findReview(ownerId, ownerType, reviewId);
 		}
 		// a new topic found in incoming mail: the answer keeps the topic with its
@@ -174,31 +179,6 @@ public final class BrainReviewUtils {
 				&& data.get("threadIds") instanceof List<?> threads && data.get("candidate") != null) {
 			BrainTopicSuggest.settle(ownerId, ownerType, String.valueOf(data.get("candidate")),
 					threads.stream().map(String::valueOf).toList(), ACCEPTED.equals(status));
-		}
-		if (TOPIC_CHOICE.equals(resolved.get("kind"))) {
-			String refId = (String) resolved.get("refId"); // threadId
-			Map<?, ?> data = (Map<?, ?>) resolved.get("data");
-			List<String> candidates = data.get("candidates") instanceof List<?> list
-					? list.stream().map(String::valueOf).collect(java.util.stream.Collectors.toList())
-					: java.util.Collections.emptyList();
-
-			if (DISMISSED.equals(status)) {
-				// User rejected: ignore all candidate topics
-				BrainThreadTopicDecisions.ignoreThreadForTopics(ownerId, ownerType, refId, candidates);
-			} else if (ACCEPTED.equals(status)) {
-				// User accepted: file thread to selected topic(s)
-				Map<String, Object> resolvedResolution = (Map<String, Object>) resolved.get("resolution");
-				String actionStr = (String) resolvedResolution.get("action");
-
-				if ("Confirm".equals(actionStr) && !candidates.isEmpty()) {
-					// File to all candidate topics
-					BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, refId, candidates);
-				} else if (candidates.contains(actionStr)) {
-					// File to single selected topic
-					BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, refId,
-							java.util.Collections.singletonList(actionStr));
-				}
-			}
 		}
 		return resolved;
 	}
@@ -264,6 +244,40 @@ public final class BrainReviewUtils {
 		case "person" -> BrainPeopleUtils.requirePerson(ownerId, ownerType, refId);
 		default -> BrainTopicUtils.requireTopic(ownerId, ownerType, refId);
 		}
+	}
+
+	// runs in the review's transaction: ignores every candidate, or files the
+	// chosen one
+	private static void applyTopicChoice(String ownerId, String ownerType, Map<String, Object> review, String action,
+			String status) {
+		String threadId = (String) review.get("refId");
+		Map<?, ?> data = (Map<?, ?>) review.get("data");
+		List<String> candidates = data != null && data.get("candidates") instanceof List<?> list
+				? list.stream().map(String::valueOf).toList()
+				: List.of();
+		if (DISMISSED.equals(status)) {
+			BrainThreadTopicDecisions.ignoreThreadForTopics(ownerId, ownerType, threadId, candidates);
+		} else if (ACCEPTED.equals(status)) {
+			if ("Confirm".equals(action)) {
+				BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, threadId, candidates, null);
+			} else {
+				String topicId = candidateFor(ownerId, ownerType, candidates, action);
+				if (topicId != null) {
+					BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, threadId, List.of(topicId),
+							topicId);
+				}
+			}
+		}
+	}
+
+	// the action names a candidate by its topic name, or by its id
+	private static String candidateFor(String ownerId, String ownerType, List<String> candidates, String action) {
+		for (String candidate : candidates) {
+			if (candidate.equals(action) || action.equals(topicName(ownerId, ownerType, candidate))) {
+				return candidate;
+			}
+		}
+		return null;
 	}
 
 	private static Map<String, Object> mapReview(ResultSet rs, String ownerId, String ownerType) throws SQLException {
