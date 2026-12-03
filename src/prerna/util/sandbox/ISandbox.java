@@ -74,6 +74,19 @@ public interface ISandbox {
 	boolean revoke(String absPath);
 
 	/**
+	 * Resolves a host path to the path usable inside this sandbox. Backends that share the host's
+	 * path namespace ({@code host}, {@code fakechroot}, {@code namespace}, {@code openshell}) return
+	 * {@code hostAbsPath} unchanged; backends that deposit into a prefixed directory ({@code nono})
+	 * return the deposited path when present.
+	 *
+	 * @param hostAbsPath absolute host path
+	 * @return path usable inside the sandbox, or {@code hostAbsPath} when not mapped
+	 */
+	default String resolvePath(String hostAbsPath) {
+		return hostAbsPath;
+	}
+
+	/**
 	 * Starts a worker in this sandbox. A kind this backend has no jail for runs the way it always has
 	 * and the backend logs that.
 	 *
