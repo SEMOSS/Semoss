@@ -100,6 +100,51 @@ SANDBOX_SECRET_OPENWEATHER_API_KEY	<real-key>
 Setting `NONO_PHANTOM_SECRETS=false` falls back to read-only `JailSecrets` files (the same
 file-based secret mechanism used by `FAKECHROOT` and `NAMESPACE`).
 
+### Projects loaded after the worker started (`NONO_SECRET_PROXY`)
+
+By default `nono run` fixes the credential routes and the egress allowlist when the worker starts, so
+a project that declares `SANDBOX_SECRETS` and is loaded *after* the user's Python worker started can
+never use them (the worker would have to be restarted, losing its state). Workers are per user and
+long-lived, so this is easy to hit.
+
+`NONO_SECRET_PROXY=true` (default `false`) removes that limit. It applies when
+`NONO_PHANTOM_SECRETS=true`, `NONO_ALLOW_DOMAINS` is set, and the host is Linux; otherwise the
+per-worker behavior above is used and a warning is logged once.
+
+- SEMOSS runs **one standalone `nono proxy` per user**, outside the jail, on a fixed loopback port,
+  with one persistent CA. The worker is jailed with `--block-net --allow-connect-port <port>`, so the
+  proxy is the only TCP destination it can reach, and it trusts the CA through `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`.
+- When a project that declares secrets is loaded later, SEMOSS rewrites the proxy profile and
+  restarts **only that user's proxy**, on the same port with the same CA and password. The worker
+  process and its Python state are untouched. A swap takes tens of milliseconds, and a request in
+  flight at that moment is dropped. A refresh that changes nothing restarts nothing.
+- The same admission rules apply as without the proxy: public hostnames only (no IP literals,
+  `localhost`, private or link-local addresses), and only hosts permitted by `NONO_ALLOW_DOMAINS`.
+- The proxy injects the real value for requests to a route's host, whatever the code sends, so
+  `smss_secrets.secret(name)` returns only the placeholder `nono-proxy-managed`. It reads
+  `SEMOSS_NONO_SECRET_MAP`, a file SEMOSS keeps current, on every call, and waits up to 5 seconds
+  for a project that was loaded a moment ago.
+- Real values sit in `0600` files under the user's host-only `secrets/` directory, and the CA key
+  under `secrets/ca/`; neither is granted to the worker. The proxy password is passed in the
+  environment, not on the command line (other processes' command lines are readable in the jail).
+  The worker's environment holds that password so it can use the proxy, which is intended. The proxy
+  is stopped, and its files removed, when the user's last worker exits.
+
+Requirements and limits:
+
+- **Landlock ABI 4 or newer** (kernel 6.7+, with Landlock enabled) for the per-port network rule.
+  Check a node with `uname -r`, `cat /sys/kernel/security/lsm` (must list `landlock`) and
+  `nono setup --check-only`. Verify this on every node image you deploy to before turning it on.
+- Egress is limited to `NONO_ALLOW_DOMAINS` plus the admitted secret hosts. `SANDBOX_ALLOW_NETWORK=true`
+  without an allowlist cannot be confined to a proxy, so that case keeps the per-worker behavior.
+- Only `header` and `query_param` injection are tested. The proxy overwrites a header the code sets
+  itself. A host that echoes request headers back (a debugging endpoint) will show the real value to
+  the code; declare only hosts you trust.
+- If the proxy exits unexpectedly SEMOSS restarts it (up to three times); until then the worker has
+  no network. Each active user costs one proxy process of roughly 16 MB.
+- `nono` 0.80.0 and 0.82.0 behave the same for everything above.
+
 ## Configuration
 
 Prerequisites: install `nono` (`>= 0.80.0`) on the server host/container (default binary `nono` on
@@ -148,9 +193,10 @@ See [sandbox_configuration.md](sandbox_configuration.md#nono) for the full list 
 - **Linux `AF_UNIX` & `/proc`**: Landlock does not yet mediate pathname `AF_UNIX` `connect(2)` or
   `/proc/*/cmdline`. Run SEMOSS as a dedicated unprivileged user (never in the `docker` group)
   with no host sockets mounted; in Kubernetes/ECS, prefer `hidepid=2` on `/proc` where available.
-- **Mid-session secret-bearing project loads**: `nono`'s TLS proxy credential routes are loaded at
-  worker start. If a user starts a Python worker *before* opening a project that declares
-  `SANDBOX_SECRETS`, the worker must restart to pick up the new proxy route.
+- **Mid-session secret-bearing project loads**: by default `nono`'s TLS proxy credential routes are
+  loaded at worker start. If a user starts a Python worker *before* opening a project that declares
+  `SANDBOX_SECRETS`, the worker must restart to pick up the new proxy route. Set
+  `NONO_SECRET_PROXY=true` to avoid that (see above).
 - **Java workers**: Java workers do not run under `nono` and fall back to `FakechrootSandbox`
   (logged once).
 - **One-shot commands**: `NonoSandbox.exec()` runs `/bin/bash -c` directly under `nono run --silent`,

@@ -180,6 +180,10 @@ public final class SandboxSettings {
 			"Extra comma-separated host paths granted read-only inside nono sandboxes");
 	public static final Key NONO_PHANTOM_SECRETS = add("NONO_PHANTOM_SECRETS", "true", Scope.NONO,
 			"true brokers SANDBOX_SECRETS through nono's TLS-intercepting proxy using phantom tokens so raw values never enter Python");
+	public static final Key NONO_SECRET_PROXY = add("NONO_SECRET_PROXY", "false", Scope.NONO,
+			"true (with NONO_PHANTOM_SECRETS and NONO_ALLOW_DOMAINS) runs one standalone nono proxy per user, so a project "
+					+ "that declares SANDBOX_SECRETS can be loaded after the Python worker started without restarting it; "
+					+ "needs Landlock ABI 4 or newer (kernel 6.7+)");
 
 	// ------------------------------------------------------------------ openshell
 

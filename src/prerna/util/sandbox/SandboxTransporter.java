@@ -129,6 +129,16 @@ public interface SandboxTransporter {
 	}
 
 	/**
+	 * Called when a project is placed in this user's sandbox, so a backend that hands the project's
+	 * secrets to the sandbox only at start can pick up one loaded later. Most backends do nothing.
+	 *
+	 * @param projectId the project that was just placed
+	 */
+	default void projectActivated(String projectId) {
+		// no-op by default
+	}
+
+	/**
 	 * Best-effort teardown.
 	 *
 	 * @return true if the collaborator released cleanly

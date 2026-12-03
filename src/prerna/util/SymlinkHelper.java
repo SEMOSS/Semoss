@@ -787,6 +787,10 @@ public class SymlinkHelper {
 			if (sandboxMode == SandboxSettings.Mode.NONO && !SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean()) {
 				placeSandboxSecrets(projectId);
 			}
+			if (sandboxMode == SandboxSettings.Mode.NONO && transporter != null) {
+				// a running worker's secret proxy picks up this project's SANDBOX_SECRETS, if any
+				transporter.projectActivated(projectId);
+			}
 		} else {
 			placeSandboxSecrets(projectId);
 		}

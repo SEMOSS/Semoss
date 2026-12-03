@@ -69,6 +69,14 @@ public final class NonoSandbox extends AbstractSandbox {
 	/** Hard total output byte ceiling per {@link #exec} call before killing a runaway child (e.g. {@code yes}). */
 	static final long MAX_EXEC_TOTAL_BYTES = 10L * 1024 * 1024;
 	private static final AtomicBoolean WARNED_JAVA = new AtomicBoolean(false);
+	private static final AtomicBoolean WARNED_PROXY = new AtomicBoolean(false);
+	/** One thread, so refreshes of the secret proxy never overlap. */
+	private static final java.util.concurrent.ExecutorService PROXY_REFRESH = java.util.concurrent.Executors
+			.newSingleThreadExecutor(r -> {
+				Thread t = new Thread(r, "nono-secret-proxy-refresh");
+				t.setDaemon(true);
+				return t;
+			});
 
 	NonoSandbox(SymlinkHelper helper) {
 		super(Objects.requireNonNull(helper, "a nono sandbox needs the user's helper"));
@@ -144,7 +152,21 @@ public final class NonoSandbox extends AbstractSandbox {
 		NonoSecrets.Bundle secretBundle = null;
 		Path baseProfilePath = null;
 		Path secretsDir = null;
-		if (phantomSecrets) {
+		NonoSecretProxy secretProxy = null;
+		if (secretProxyApplies(phantomSecrets, baseOpts)) {
+			try {
+				secretProxy = NonoSecretProxy.acquire(workspace, baseOpts.nonoCli(), baseOpts.allowDomains(),
+						helper.getActiveProjectIds());
+			} catch (IOException | RuntimeException e) {
+				FileUtils.deleteQuietly(serverDirectoryPath.toFile());
+				FileUtils.deleteQuietly(workspace.ioDir().toFile());
+				throw new IllegalStateException("nono secret proxy could not start (fail-closed, no fallback): "
+						+ e.getMessage(), e);
+			}
+			final NonoSecretProxy proxy = secretProxy;
+			// A project loaded after this worker started: bring the proxy up to date, never the worker.
+			transporter.setProjectListener(projectId -> refreshProxyLater(proxy));
+		} else if (phantomSecrets) {
 			secretBundle = NonoSecrets.prepareForProjects(workspace, prefix, helper.getActiveProjectIds(),
 					baseOpts.allowNetwork(), baseOpts.allowDomains());
 		} else {
@@ -152,7 +174,12 @@ public final class NonoSandbox extends AbstractSandbox {
 		}
 
 		NonoCommandBuilder.Options opts;
-		if (secretBundle != null && secretBundle.hasSecrets()) {
+		if (secretProxy != null) {
+			// the proxy, not nono run, owns the network: no network flag besides the proxy port
+			baseProfilePath = NonoSecrets.writeBaseHardeningProfile(workspace, prefix);
+			opts = new NonoCommandBuilder.Options(baseOpts.nonoCli(), baseOpts.allowNetwork(), baseOpts.allowDomains(),
+					baseOpts.extraReadPaths(), baseProfilePath, true);
+		} else if (secretBundle != null && secretBundle.hasSecrets()) {
 			opts = new NonoCommandBuilder.Options(baseOpts.nonoCli(), baseOpts.allowNetwork(), baseOpts.allowDomains(),
 					baseOpts.extraReadPaths(), secretBundle.profilePath(), true);
 		} else {
@@ -161,24 +188,35 @@ public final class NonoSandbox extends AbstractSandbox {
 					baseOpts.extraReadPaths(), baseProfilePath, false);
 		}
 
+		NonoCommandBuilder.ProxyAccess proxyAccess = secretProxy == null ? null
+				: new NonoCommandBuilder.ProxyAccess(secretProxy.port(), secretProxy.pkiDir());
 		List<String> cmd = NonoCommandBuilder.forPythonWorker(opts, workspace, serverDirectoryPath, pythonExe, pyBase,
-				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath, secretsDir);
+				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath, secretsDir, proxyAccess);
 
 		classLogger.info("Starting nono-sandboxed python worker with ::: {}", cmd);
 		ProcessBuilder pb = new ProcessBuilder(cmd);
 		pb.directory(serverDirectoryPath.toFile());
 		NonoCommandBuilder.configureEnvironment(pb.environment(), workspace, SandboxSettings.NONO_SCRUB_ENV.asBoolean(),
 				SandboxSettings.SANDBOX_PATH.value(), secretsDir);
-		if (phantomSecrets) {
+		if (secretProxy != null) {
+			pb.environment().putAll(secretProxy.workerEnv());
+		} else if (phantomSecrets) {
 			pb.environment().put("SEMOSS_NONO_PHANTOM_SECRETS",
 					secretBundle != null ? secretBundle.phantomEnvJson() : "{}");
 		}
 		pb.redirectErrorStream(true);
 		pb.redirectOutput(consoleLog.toFile());
 
-		Process process = pb.start();
+		Process process;
+		try {
+			process = pb.start();
+		} catch (IOException | RuntimeException e) {
+			NonoSecretProxy.release(secretProxy);
+			throw e;
+		}
 		final NonoSecrets.Bundle cleanupBundle = secretBundle;
 		final Path cleanupBaseProfile = baseProfilePath;
+		final NonoSecretProxy cleanupProxy = secretProxy;
 		boolean ready = false;
 		try {
 			ready = awaitUdsReady(process, udsPath, UDS_WAIT_MS);
@@ -190,16 +228,19 @@ public final class NonoSandbox extends AbstractSandbox {
 				FileUtils.deleteQuietly(workspace.ioDir().toFile());
 				NonoSecrets.cleanup(cleanupBundle);
 				NonoSecrets.cleanupFile(cleanupBaseProfile);
+				NonoSecretProxy.release(cleanupProxy);
 				throw new IllegalStateException(
 						"nono python worker failed to become ready (fail-closed, no fallback)"
 								+ (tail.isEmpty() ? "" : ": " + tail));
 			}
 		}
 
-		// Clean up per-worker secret files and generated profile when the worker exits.
+		// Clean up per-worker secret files, generated profile and the user's proxy (when this was its
+		// last worker) when the worker exits.
 		process.onExit().thenRun(() -> {
 			NonoSecrets.cleanup(cleanupBundle);
 			NonoSecrets.cleanupFile(cleanupBaseProfile);
+			NonoSecretProxy.release(cleanupProxy);
 		});
 
 		return new WorkerHandle(process, prefix, udsPath.toString(), spec.port(), serverDirectory, null,
@@ -385,6 +426,54 @@ public final class NonoSandbox extends AbstractSandbox {
 		String userHash = Integer.toUnsignedString(helper.getUserChrootFolder().hashCode(), 36);
 		Path ioDir = ioParent.resolve(tag + "_" + userHash);
 		return new NonoWorkspace(userRoot, ioDir);
+	}
+
+	/**
+	 * Whether this worker uses the standalone secret proxy: it is switched on, phantom secrets are
+	 * on, the platform is Linux (the per-port network rule is Landlock only), and the admin set a
+	 * domain allowlist. Without an allowlist the worker's egress is either blocked or open, and
+	 * cannot be confined to a proxy, so the per-worker path is used instead.
+	 */
+	static boolean secretProxyApplies(boolean phantomSecrets, NonoCommandBuilder.Options baseOpts) {
+		if (!phantomSecrets || !SandboxSettings.NONO_SECRET_PROXY.asBoolean()) {
+			return false;
+		}
+		if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux")) {
+			if (WARNED_PROXY.compareAndSet(false, true)) {
+				classLogger.warn("NONO_SECRET_PROXY needs Linux Landlock; using per-worker secrets on this platform");
+			}
+			return false;
+		}
+		if (baseOpts.allowDomains() == null || baseOpts.allowDomains().isEmpty()) {
+			if (WARNED_PROXY.compareAndSet(false, true)) {
+				classLogger.warn("NONO_SECRET_PROXY needs NONO_ALLOW_DOMAINS; using per-worker secrets instead");
+			}
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Brings a user's proxy up to date after a project was loaded. It runs off the loading thread and
+	 * twice, a moment apart, because the project may not be readable the instant it is placed; a
+	 * second pass that finds nothing new restarts nothing.
+	 */
+	private void refreshProxyLater(NonoSecretProxy proxy) {
+		PROXY_REFRESH.execute(() -> {
+			for (int pass = 0; pass < 2; pass++) {
+				try {
+					proxy.refresh(helper.getActiveProjectIds());
+				} catch (IOException | RuntimeException e) {
+					classLogger.warn("Could not refresh the nono secret proxy", e);
+				}
+				try {
+					Thread.sleep(pass == 0 ? 2_000L : 0L);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					return;
+				}
+			}
+		});
 	}
 
 	private static NonoCommandBuilder.Options currentOptions() {

@@ -81,9 +81,31 @@ public final class NonoTransporter implements SandboxTransporter {
 
 	private final NonoWorkspace workspace;
 	private final Map<String, DepositRecord> deposits = new LinkedHashMap<>();
+	private volatile java.util.function.Consumer<String> projectListener;
 
 	public NonoTransporter(NonoWorkspace workspace) {
 		this.workspace = Objects.requireNonNull(workspace, "workspace");
+	}
+
+	/**
+	 * Sets what runs when a project is placed in this sandbox. Used by the standalone secret proxy
+	 * to pick up a project's {@code SANDBOX_SECRETS} that was loaded after the worker started.
+	 */
+	public void setProjectListener(java.util.function.Consumer<String> listener) {
+		this.projectListener = listener;
+	}
+
+	@Override
+	public void projectActivated(String projectId) {
+		java.util.function.Consumer<String> listener = this.projectListener;
+		if (listener == null || projectId == null) {
+			return;
+		}
+		try {
+			listener.accept(projectId);
+		} catch (RuntimeException e) {
+			classLogger.warn("nono project listener failed for {}", projectId, e);
+		}
 	}
 
 	public NonoWorkspace workspace() {

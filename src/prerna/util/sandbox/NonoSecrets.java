@@ -288,28 +288,7 @@ public final class NonoSecrets {
 		}
 
 		// Filter each spec's hosts against SSRF rules and the admin allowlist before creating files.
-		List<SecretSpec> admittedSpecs = new ArrayList<>();
-		for (SecretSpec spec : specs) {
-			List<String> admittedHosts = new ArrayList<>();
-			for (String rawHost : spec.hosts()) {
-				String host = rawHost == null ? "" : rawHost.trim().toLowerCase(Locale.ROOT);
-				if (!isSafePublicHost(host, resolver)) {
-					classLogger.warn("Rejecting unsafe/internal host '{}' for secret {}", host, spec.name());
-					continue;
-				}
-				if (!cleanAdminDomains.isEmpty() && !matchesAdminAllowlist(host, cleanAdminDomains)) {
-					classLogger.warn(
-							"Rejecting host '{}' for secret {}: not permitted by NONO_ALLOW_DOMAINS {}",
-							host, spec.name(), cleanAdminDomains);
-					continue;
-				}
-				admittedHosts.add(host);
-			}
-			if (!admittedHosts.isEmpty()) {
-				admittedSpecs.add(new SecretSpec(spec.projectKey(), spec.name(), spec.value(), admittedHosts,
-						spec.injectMode(), spec.queryParamName(), spec.injectHeader(), spec.credentialFormat()));
-			}
-		}
+		List<SecretSpec> admittedSpecs = admitSpecs(specs, cleanAdminDomains, resolver);
 
 		if (admittedSpecs.isEmpty()) {
 			return new Bundle(null, Map.of(), List.of());
@@ -372,6 +351,176 @@ public final class NonoSecrets {
 		classLogger.info("Prepared nono phantom-token profile {} with {} secret route(s) for hosts {}", profilePath,
 				enabledCreds.size(), allowDomains);
 		return new Bundle(profilePath, phantomEnvMap, managedFiles);
+	}
+
+	/**
+	 * Keeps only the secret hosts that are safe public hosts and, when the admin set
+	 * {@code NONO_ALLOW_DOMAINS}, are permitted by it. A spec left with no host is dropped.
+	 */
+	static List<SecretSpec> admitSpecs(List<SecretSpec> specs, List<String> cleanAdminDomains,
+			Function<String, List<InetAddress>> resolver) {
+		List<SecretSpec> admittedSpecs = new ArrayList<>();
+		for (SecretSpec spec : specs) {
+			List<String> admittedHosts = new ArrayList<>();
+			for (String rawHost : spec.hosts()) {
+				String host = rawHost == null ? "" : rawHost.trim().toLowerCase(Locale.ROOT);
+				if (!isSafePublicHost(host, resolver)) {
+					classLogger.warn("Rejecting unsafe/internal host '{}' for secret {}", host, spec.name());
+					continue;
+				}
+				if (!cleanAdminDomains.isEmpty() && !matchesAdminAllowlist(host, cleanAdminDomains)) {
+					classLogger.warn("Rejecting host '{}' for secret {}: not permitted by NONO_ALLOW_DOMAINS {}", host,
+							spec.name(), cleanAdminDomains);
+					continue;
+				}
+				admittedHosts.add(host);
+			}
+			if (!admittedHosts.isEmpty()) {
+				admittedSpecs.add(new SecretSpec(spec.projectKey(), spec.name(), spec.value(), admittedHosts,
+						spec.injectMode(), spec.queryParamName(), spec.injectHeader(), spec.credentialFormat()));
+			}
+		}
+		return admittedSpecs;
+	}
+
+	/**
+	 * A profile for a standalone {@code nono proxy} (not {@code nono run}): the admin's domain
+	 * allowlist plus one credential route per admitted secret host. No hardening keys, since a proxy
+	 * only reads the network and credential settings.
+	 *
+	 * @param secretMap project key to secret name to the placeholder the worker is given
+	 * @param files     files this profile created (secret files and the profile), for cleanup
+	 */
+	public record ProxyProfile(Path profilePath, String fingerprint, Map<String, Map<String, String>> secretMap,
+			List<Path> files) {
+	}
+
+	/** Placeholder a jailed worker receives for a secret the standalone proxy injects by host. */
+	public static final String PROXY_PLACEHOLDER = "nono-proxy-managed";
+
+	/**
+	 * Builds the profile for a standalone proxy from the secrets of the given projects. The same
+	 * admission rules as {@link #prepareForProjects} apply (public hosts only, admin allowlist). The
+	 * proxy always has a profile, even with no secrets, so a project loaded later can be added by
+	 * restarting only the proxy.
+	 *
+	 * @param adminAllowDomains the admin's {@code NONO_ALLOW_DOMAINS}; must not be empty
+	 */
+	public static ProxyProfile prepareProxyProfile(NonoWorkspace workspace, Collection<String> projectIds,
+			List<String> adminAllowDomains) throws IOException {
+		return prepareProxyProfile(workspace, projectIds, adminAllowDomains, NonoSecrets::resolveAddresses,
+				NonoSecrets::specsOf);
+	}
+
+	static ProxyProfile prepareProxyProfile(NonoWorkspace workspace, Collection<String> projectIds,
+			List<String> adminAllowDomains, Function<String, List<InetAddress>> resolver,
+			Function<String, List<SecretSpec>> specSource) throws IOException {
+		List<String> cleanAdminDomains = new ArrayList<>();
+		if (adminAllowDomains != null) {
+			for (String d : adminAllowDomains) {
+				if (d != null && !d.isBlank()) {
+					cleanAdminDomains.add(d.trim().toLowerCase(Locale.ROOT));
+				}
+			}
+		}
+		if (cleanAdminDomains.isEmpty()) {
+			throw new IllegalArgumentException("A standalone nono proxy needs NONO_ALLOW_DOMAINS");
+		}
+		List<SecretSpec> specs = new ArrayList<>();
+		if (projectIds != null) {
+			for (String projectId : projectIds) {
+				if (projectId != null && !projectId.isBlank()) {
+					specs.addAll(specSource.apply(projectId));
+				}
+			}
+		}
+		List<SecretSpec> admitted = admitSpecs(specs, cleanAdminDomains, resolver);
+
+		Path secretsDir = ensureSecretsDir(workspace);
+		Map<String, Map<String, Object>> customCreds = new LinkedHashMap<>();
+		List<String> enabledCreds = new ArrayList<>();
+		Map<String, Map<String, String>> secretMap = new LinkedHashMap<>();
+		List<Path> files = new ArrayList<>();
+		int idx = 0;
+		for (SecretSpec spec : admitted) {
+			String envVar = spec.name() + "__" + spec.projectKey();
+			// fixed name, so a refresh overwrites the file instead of leaving one per version
+			Path secretFile = secretsDir.resolve("px_" + envVar + ".secret");
+			writeRestrictedFile(secretFile, spec.value());
+			files.add(secretFile);
+			secretMap.computeIfAbsent(spec.projectKey(), k -> new LinkedHashMap<>()).put(spec.name(),
+					PROXY_PLACEHOLDER);
+			for (String host : spec.hosts()) {
+				String routeName = ("smss_" + spec.projectKey() + "_" + spec.name() + "_" + idx++)
+						.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_]", "_");
+				Map<String, Object> route = new LinkedHashMap<>();
+				route.put("upstream", "https://" + host);
+				route.put("credential_key", "file://" + secretFile.toAbsolutePath().normalize());
+				route.put("env_var", envVar);
+				route.put("inject_mode", spec.injectMode());
+				if ("query_param".equals(spec.injectMode()) && spec.queryParamName() != null) {
+					route.put("query_param_name", spec.queryParamName());
+				} else if ("header".equals(spec.injectMode())) {
+					if (spec.injectHeader() != null) {
+						route.put("inject_header", spec.injectHeader());
+					}
+					if (spec.credentialFormat() != null) {
+						route.put("credential_format", spec.credentialFormat());
+					}
+				}
+				customCreds.put(routeName, route);
+				enabledCreds.add(routeName);
+			}
+		}
+
+		Set<String> allowDomains = new LinkedHashSet<>(cleanAdminDomains);
+		for (SecretSpec spec : admitted) {
+			allowDomains.addAll(spec.hosts());
+		}
+		Map<String, Object> network = new LinkedHashMap<>();
+		network.put("allow_domain", new ArrayList<>(allowDomains));
+		network.put("custom_credentials", customCreds);
+		network.put("credentials", enabledCreds);
+		Map<String, Object> profile = new LinkedHashMap<>();
+		profile.put("meta", Map.of("name", "semoss-nono-proxy", "version", "1.0.0"));
+		profile.put("network", network);
+		String json = GSON.toJson(profile);
+
+		Path profilePath = secretsDir.resolve("proxy-profile.json");
+		writeRestrictedFile(profilePath, json);
+		files.add(profilePath);
+		// the fingerprint covers the secret values too, so a rotated value restarts the proxy
+		StringBuilder fp = new StringBuilder(json);
+		for (SecretSpec spec : admitted) {
+			fp.append('\u0000').append(spec.name()).append('=').append(spec.value());
+		}
+		return new ProxyProfile(profilePath, sha256Hex(fp.toString()), secretMap, files);
+	}
+
+	/** The declared secrets of one loaded project; empty when it is not loaded or has none. */
+	static List<SecretSpec> specsOf(String projectId) {
+		try {
+			IProject project = Utility.getProject(projectId);
+			if (project != null && project.getSmssProp() != null) {
+				return parseProjectSecrets(projectId, project.getSmssProp());
+			}
+		} catch (RuntimeException e) {
+			classLogger.warn("Skipping nono proxy secrets for project {}", projectId, e);
+		}
+		return List.of();
+	}
+
+	static String sha256Hex(String text) {
+		try {
+			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+			StringBuilder sb = new StringBuilder();
+			for (byte b : md.digest(text.getBytes(StandardCharsets.UTF_8))) {
+				sb.append(String.format("%02x", b));
+			}
+			return sb.toString();
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	/**
@@ -501,7 +650,7 @@ public final class NonoSecrets {
 		return false;
 	}
 
-	private static List<InetAddress> resolveAddresses(String host) {
+	static List<InetAddress> resolveAddresses(String host) {
 		try {
 			return List.of(InetAddress.getAllByName(host));
 		} catch (UnknownHostException e) {

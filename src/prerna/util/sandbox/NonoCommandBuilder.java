@@ -81,7 +81,34 @@ final class NonoCommandBuilder {
 	static List<String> forPythonWorker(Options opts, NonoWorkspace workspace, Path serverDirectory, String pythonExe,
 			String pyBase, String port, String prefix, String timeout, String loggerLevel, Path udsPath,
 			Path secretsDir) {
+		return forPythonWorker(opts, workspace, serverDirectory, pythonExe, pyBase, port, prefix, timeout, loggerLevel,
+				udsPath, secretsDir, null);
+	}
+
+	/** A standalone proxy the worker may reach: the only TCP port it can connect to. */
+	record ProxyAccess(int port, Path pkiDir) {
+	}
+
+	/**
+	 * Builds the {@code nono run} command for a persistent Python socket worker that reaches the
+	 * network only through a standalone {@code nono proxy} ({@link NonoSecretProxy}). All direct
+	 * network is blocked except a connect to the proxy's port, and the proxy's public trust files are
+	 * readable. The caller passes options whose {@code profileConfiguresNetwork} is true, so no
+	 * other network flag is emitted. Needs Landlock ABI 4 or newer for the per-port rule.
+	 *
+	 * @param proxy the proxy the worker may use, or null for none
+	 */
+	static List<String> forPythonWorker(Options opts, NonoWorkspace workspace, Path serverDirectory, String pythonExe,
+			String pyBase, String port, String prefix, String timeout, String loggerLevel, Path udsPath,
+			Path secretsDir, ProxyAccess proxy) {
 		List<String> cmd = basePrefix(opts, workspace, false);
+		if (proxy != null) {
+			cmd.add("--block-net");
+			cmd.add("--allow-connect-port");
+			cmd.add(Integer.toString(proxy.port()));
+			cmd.add("--read");
+			cmd.add(proxy.pkiDir().toAbsolutePath().normalize().toString());
+		}
 		cmd.add("--allow");
 		cmd.add(serverDirectory.toAbsolutePath().normalize().toString());
 		cmd.add("--read");

@@ -77,6 +77,7 @@ sandbox, which is separate from the user-code jail).
 | `NONO_SCRUB_ENV` | `true` | `true` scrubs Tomcat's environment down to `SandboxEnv` kept variables before launching `nono` |
 | `NONO_READ_PATHS` | none | Extra comma-separated host paths granted read-only (`--read`) inside `nono` |
 | `NONO_PHANTOM_SECRETS` | `true` | `true` injects `SANDBOX_SECRETS` via `nono`'s TLS-intercepting proxy (phantom tokens only in Python); `false` falls back to read-only `JailSecrets` files |
+| `NONO_SECRET_PROXY` | `false` | `true` (needs `NONO_PHANTOM_SECRETS` and `NONO_ALLOW_DOMAINS`, Linux, Landlock ABI 4+) runs one standalone `nono` proxy per user so a project with `SANDBOX_SECRETS` can be loaded after the Python worker started, without restarting it; see [nono_sandbox.md](nono_sandbox.md#projects-loaded-after-the-worker-started-nono_secret_proxy) |
 
 ### OpenShell
 

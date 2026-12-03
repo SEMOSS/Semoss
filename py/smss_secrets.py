@@ -20,6 +20,14 @@ OpenShell never sees the placeholder to swap it; store the whole "Basic ..." hea
 import json
 import os
 import re
+import time
+
+# NONO with NONO_SECRET_PROXY: a standalone proxy outside the jail injects the real value by host, so
+# the code holds only a placeholder. SEMOSS rewrites this file whenever a project that declares
+# secrets is loaded, even after this worker started, so it is read on every call, not at import.
+_NONO_PROXY_MAP_ENV = "SEMOSS_NONO_SECRET_MAP"
+# a project loaded just now is added to the proxy in the background; wait for it, not for ever
+_NONO_PROXY_WAIT_SECONDS = 5.0
 
 # written by prerna.util.sandbox.JailSecrets: the SEMOSS home is the folder this module's py folder
 # is in, and the file is under it as the jail sees it. SEMOSS makes the folder when it sets up a
@@ -57,7 +65,24 @@ def _load_nono_phantoms():
     return loaded
 
 
+def _load_nono_proxy_map():
+    """The placeholders the standalone nono proxy serves, or None when this is not that mode."""
+    path = os.environ.get(_NONO_PROXY_MAP_ENV)
+    if not path:
+        return None
+    try:
+        with open(path) as f:
+            loaded = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
 def _load():
+    proxied = _load_nono_proxy_map()
+    if proxied is not None:
+        return proxied
+
     # NONO phantom-token proxy mode: return only the session phantom tokens injected by nono's
     # supervisor into the process environment. Real secret values never enter the sandbox.
     phantoms = _load_nono_phantoms()
@@ -87,18 +112,26 @@ def secret(name, project=None):
         name: the name in the project's SANDBOX_SECRETS, e.g. "OPENWEATHER_API_KEY".
         project: the project id, needed only when several loaded projects declare the name.
     """
-    loaded = _load()
-    if loaded is None:
-        raise KeyError(
-            f"no sandbox secrets are available: declare {name} in the project's "
-            "SANDBOX_SECRETS, set its value, and load the project"
-        )
     wanted = _project_key(project) if project else None
-    found = {
-        key: values[name]
-        for key, values in loaded.items()
-        if name in values and (wanted is None or key == wanted)
-    }
+    # With the standalone nono proxy a project loaded a moment ago is added in the background, so
+    # wait briefly for it. Every other mode answers at once.
+    waits_for_proxy = os.environ.get(_NONO_PROXY_MAP_ENV) is not None
+    deadline = time.monotonic() + (_NONO_PROXY_WAIT_SECONDS if waits_for_proxy else 0.0)
+    while True:
+        loaded = _load()
+        if loaded is None:
+            raise KeyError(
+                f"no sandbox secrets are available: declare {name} in the project's "
+                "SANDBOX_SECRETS, set its value, and load the project"
+            )
+        found = {
+            key: values[name]
+            for key, values in loaded.items()
+            if name in values and (wanted is None or key == wanted)
+        }
+        if found or time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
     if not found:
         raise KeyError(f"{name} is not a secret of any loaded project")
     if len(found) > 1:
