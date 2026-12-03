@@ -274,6 +274,11 @@ public class SymlinkHelper {
 		this.user = user;
 	}
 
+	/** Returns the user bound to this helper, or {@code null} when unbound. */
+	public User getUser() {
+		return this.user;
+	}
+
 	/**
 	 * Whether a folder of a project, relative to its app root, is left out of a read-only user's
 	 * copy. The OpenShell transport leaves the same folders out of what it sends a view-only user.

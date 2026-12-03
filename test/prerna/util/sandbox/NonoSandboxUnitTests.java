@@ -345,7 +345,8 @@ class NonoSandboxUnitTests {
 		assertEquals("query_param", specs.get(0).injectMode());
 		assertEquals("appid", specs.get(0).queryParamName());
 
-		NonoSecrets.Bundle bundle = NonoSecrets.prepare(ws, "test1", specs, List.of("pypi.org"));
+		NonoSecrets.Bundle bundle = NonoSecrets.prepare(ws, "test1", specs, false,
+				List.of("api.openweathermap.org", "pypi.org"));
 		assertTrue(bundle.hasSecrets());
 		assertTrue(Files.exists(bundle.profilePath()));
 		String profileJson = Files.readString(bundle.profilePath());
@@ -355,6 +356,143 @@ class NonoSandboxUnitTests {
 		assertFalse(profileJson.contains("super-real-api-key-999"), "real secret must stay in 0600 file, not profile");
 		assertEquals("{\"c6643a1d\":{\"OPENWEATHER_API_KEY\":\"OPENWEATHER_API_KEY__c6643a1d\"}}",
 				bundle.phantomEnvJson());
+		// Cleanup deletes both secret files and generated profile
+		NonoSecrets.cleanup(bundle);
+		assertFalse(Files.exists(bundle.profilePath()));
+		for (Path p : bundle.managedFiles()) {
+			assertFalse(Files.exists(p));
+		}
+	}
+
+	@Test
+	void nonoSecretsBlocksSsrfAndEnforcesAdminNetworkPolicy(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+
+		// SSRF syntax rejection: loopback, IMDS, RFC1918, raw IP, localhost, .local, .internal
+		for (String bad : List.of("127.0.0.1", "169.254.169.254", "10.0.0.1", "192.168.1.5", "localhost",
+				"db.localhost", "vault.internal", "printer.local", "singlelabel", "::1")) {
+			assertFalse(NonoSecrets.isSafePublicHost(bad, h -> List.of()), "must reject " + bad);
+		}
+		// DNS-resolved private/loopback/IMDS rejection
+		assertFalse(NonoSecrets.isSafePublicHost("rebind.example.com",
+				h -> List.of(java.net.InetAddress.getLoopbackAddress())));
+		assertFalse(NonoSecrets.isSafePublicHost("imds.example.com",
+				h -> {
+					try {
+						return List.of(java.net.InetAddress.getByAddress(new byte[] { (byte) 169, (byte) 254, (byte) 169, (byte) 254 }));
+					} catch (Exception e) {
+						throw new RuntimeException(e);
+					}
+				}));
+		assertTrue(NonoSecrets.isSafePublicHost("api.openweathermap.org", h -> List.of()));
+
+		NonoSecrets.SecretSpec spec = new NonoSecrets.SecretSpec("abc12345", "API_KEY", "secret-val",
+				List.of("api.openweathermap.org", "evil.example.com"), "header", null, null, null);
+
+		// Admin --block-net (allowNetwork=false, empty allowDomains) must NOT be overridden by project secrets
+		NonoSecrets.Bundle blocked = NonoSecrets.prepare(ws, "blocked", List.of(spec), false, List.of(),
+				h -> List.of());
+		assertFalse(blocked.hasSecrets());
+
+		// Admin NONO_ALLOW_DOMAINS restricts secret hosts to the admin-approved subset
+		NonoSecrets.Bundle subset = NonoSecrets.prepare(ws, "subset", List.of(spec), false,
+				List.of("api.openweathermap.org"), h -> List.of());
+		assertTrue(subset.hasSecrets());
+		String subsetJson = Files.readString(subset.profilePath());
+		assertTrue(subsetJson.contains("api.openweathermap.org"));
+		assertFalse(subsetJson.contains("evil.example.com"));
+		NonoSecrets.cleanup(subset);
+	}
+
+	@Test
+	void execFailsClosedOutsideWorkspaceAndCapsRunawayOutput(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		Path outsideHostDir = Files.createDirectories(temp.resolve("host-outside"));
+
+		// Un-deposited host directory must fail closed (never granted --allow)
+		assertNull(NonoSandbox.resolveExecWorkingDir(ws, outsideHostDir.toString()));
+		assertThrows(IllegalArgumentException.class, () -> NonoCommandBuilder.forShellExec(
+				new NonoCommandBuilder.Options("nono", false, List.of(), List.of()), ws, outsideHostDir, "ls"));
+
+		// Python worker command must pass --allowed-client-pid for SO_PEERCRED verification
+		List<String> pyCmd = NonoCommandBuilder.forPythonWorker(
+				new NonoCommandBuilder.Options("nono", false, List.of(), List.of()), ws, ws.rwRoot(),
+				"/usr/bin/python3", "/opt/semosshome/py", "9999", "p_1", "15", "INFO", ws.ioDir().resolve("w.sock"));
+		int pidIdx = pyCmd.indexOf("--allowed-client-pid");
+		assertTrue(pidIdx > 0 && pidIdx + 1 < pyCmd.size());
+		assertEquals(Long.toString(ProcessHandle.current().pid()), pyCmd.get(pidIdx + 1));
+
+		// Runaway output (yes) must be bounded in RAM and terminated quickly (no OOM, no 20s stall)
+		Assumptions.assumeTrue(Files.exists(Path.of("/usr/bin/yes")), "/usr/bin/yes required");
+		Process proc = new ProcessBuilder("/usr/bin/yes").redirectErrorStream(true).start();
+		long startMs = System.currentTimeMillis();
+		NonoSandbox.BoundedOutputCollector collector = new NonoSandbox.BoundedOutputCollector(proc, 4096, 1024 * 1024);
+		Thread t = new Thread(collector);
+		t.start();
+		assertTrue(proc.waitFor(5, TimeUnit.SECONDS), "runaway yes was not killed promptly");
+		t.join(1000);
+		assertTrue(collector.killedForFlood());
+		assertTrue(collector.output().length() < 8192, "captured output must stay bounded");
+		assertTrue(System.currentTimeMillis() - startMs < 5000);
+	}
+
+	@Test
+	void transporterRejectsSymlinkDirectoryAndLeafTraversal(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		Path hostSecret = temp.resolve("host-secret.txt");
+		Files.writeString(hostSecret, "TOP_SECRET");
+		Path hostTargetDir = Files.createDirectories(temp.resolve("host-target"));
+		Path hostOrig = Files.createDirectories(temp.resolve("proj"));
+		Files.writeString(hostOrig.resolve("a.txt"), "hello");
+
+		// Leaf symlink inside sandbox must be rejected by copyFromSandboxNoFollow
+		Path linkLeaf = ws.rwRoot().resolve("leak.txt");
+		Files.createSymbolicLink(linkLeaf, hostSecret);
+		assertThrows(java.io.IOException.class,
+				() -> NonoTransporter.copyFromSandboxNoFollow(ws.rwRoot(), Path.of("leak.txt"),
+						hostOrig.resolve("leak.txt")));
+
+		// Parent directory symlink inside sandbox must be rejected by copyToSandboxNoFollow
+		Path linkDir = ws.rwRoot().resolve("sub");
+		Files.createSymbolicLink(linkDir, hostTargetDir);
+		assertThrows(java.io.IOException.class,
+				() -> NonoTransporter.copyToSandboxNoFollow(hostOrig.resolve("a.txt"), ws.rwRoot(),
+						Path.of("sub/a.txt")));
+		assertFalse(Files.exists(hostTargetDir.resolve("a.txt")));
+	}
+
+	@Test
+	void liveNonoBaseHardeningProfileBlocksHostTmpWrite() throws Exception {
+		Assumptions.assumeTrue(isNonoAvailable(), "nono CLI or Landlock not available in this environment");
+		Assumptions.assumeTrue(System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
+				"Linux-only /tmp hardening check");
+
+		Path base = Files.createTempDirectory(
+				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-tmp-");
+		try {
+			NonoWorkspace ws = new NonoWorkspace(base.resolve("ws"), base.resolve("io"));
+			Path baseProfile = NonoSecrets.writeBaseHardeningProfile(ws, "tmptest");
+			assertNotNull(baseProfile);
+			NonoCommandBuilder.Options opts = new NonoCommandBuilder.Options("nono", false, List.of(), List.of(),
+					baseProfile, false);
+			String probeFile = "/tmp/nono-hardening-probe-" + ProcessHandle.current().pid();
+			List<String> cmd = NonoCommandBuilder.forShellExec(opts, ws, ws.rwRoot(),
+					"touch " + probeFile + " 2>/dev/null && echo FAIL_TMP || echo OK_TMP_BLOCKED; "
+							+ "echo hi > /dev/null && echo OK_DEVNULL");
+			ProcessBuilder pb = new ProcessBuilder(cmd);
+			pb.directory(ws.rwRoot().toFile());
+			NonoCommandBuilder.configureEnvironment(pb.environment(), ws, true, null);
+			Process p = pb.start();
+			String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			assertTrue(p.waitFor(10, TimeUnit.SECONDS));
+			assertEquals(0, p.exitValue(), out);
+			assertTrue(out.contains("OK_TMP_BLOCKED"), out);
+			assertTrue(out.contains("OK_DEVNULL"), out);
+			assertFalse(Files.exists(Path.of(probeFile)));
+			NonoSecrets.cleanupFile(baseProfile);
+		} finally {
+			org.apache.commons.io.FileUtils.deleteQuietly(base.toFile());
+		}
 	}
 
 	@Test

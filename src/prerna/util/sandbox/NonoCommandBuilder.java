@@ -54,9 +54,14 @@ final class NonoCommandBuilder {
 	}
 
 	record Options(String nonoCli, boolean allowNetwork, List<String> allowDomains, List<String> extraReadPaths,
-			Path profilePath) {
+			Path profilePath, boolean profileConfiguresNetwork) {
 		Options(String nonoCli, boolean allowNetwork, List<String> allowDomains, List<String> extraReadPaths) {
-			this(nonoCli, allowNetwork, allowDomains, extraReadPaths, null);
+			this(nonoCli, allowNetwork, allowDomains, extraReadPaths, null, false);
+		}
+
+		Options(String nonoCli, boolean allowNetwork, List<String> allowDomains, List<String> extraReadPaths,
+				Path profilePath) {
+			this(nonoCli, allowNetwork, allowDomains, extraReadPaths, profilePath, profilePath != null);
 		}
 	}
 
@@ -116,21 +121,25 @@ final class NonoCommandBuilder {
 		cmd.add(loggerLevel);
 		cmd.add("--uds-path");
 		cmd.add(udsPath.toAbsolutePath().normalize().toString());
+		cmd.add("--allowed-client-pid");
+		cmd.add(Long.toString(ProcessHandle.current().pid()));
 		return cmd;
 	}
 
 	/**
 	 * Builds the {@code nono run} command for a one-shot shell command ({@code ISandbox#exec}).
+	 * Fails closed if {@code workingDir} is outside the user's deposited {@code rw/} or {@code ro/}
+	 * workspace so a raw host directory is never granted to {@code nono}.
 	 */
 	static List<String> forShellExec(Options opts, NonoWorkspace workspace, Path workingDir, String command) {
-		List<String> cmd = basePrefix(opts, workspace, true);
 		if (workingDir != null) {
 			Path norm = workingDir.toAbsolutePath().normalize();
 			if (!norm.startsWith(workspace.rwRoot()) && !norm.startsWith(workspace.roRoot())) {
-				cmd.add("--allow");
-				cmd.add(norm.toString());
+				throw new IllegalArgumentException(
+						"Refusing to run nono shell outside deposited workspace: " + norm);
 			}
 		}
+		List<String> cmd = basePrefix(opts, workspace, true);
 		cmd.add("--allow-cwd");
 		cmd.add("--");
 		cmd.add("/bin/bash");
@@ -197,10 +206,10 @@ final class NonoCommandBuilder {
 		cmd.add("--no-rollback");
 
 		if (opts.profilePath() != null) {
-			// Profile configures network.allow_domain + phantom-token custom_credentials + TLS proxy.
 			cmd.add("--profile");
 			cmd.add(opts.profilePath().toAbsolutePath().normalize().toString());
-		} else {
+		}
+		if (!opts.profileConfiguresNetwork()) {
 			// Network policy: fail-closed (--block-net) unless allowDomains or allowNetwork is enabled.
 			List<String> domains = cleanList(opts.allowDomains());
 			if (!domains.isEmpty()) {

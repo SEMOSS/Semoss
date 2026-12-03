@@ -28,13 +28,22 @@
 package prerna.util.sandbox;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,6 +51,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
@@ -60,18 +70,16 @@ import prerna.util.openshell.OpenShellSecrets;
 
 /**
  * Brokers project {@code SANDBOX_SECRETS} through {@code nono}'s built-in TLS-intercepting proxy
- * using phantom (ghost) tokens.
+ * using phantom (ghost) tokens, and writes Linux hardening profiles that block host {@code /tmp}
+ * writes ({@code system_write_linux}).
  *
  * <p>
- * The real secret values are written to {@code 0600} files inside a host-only {@code secrets/}
- * directory that is <b>never</b> granted to the sandboxed worker (Landlock denies access with
- * {@code EACCES}). {@code nono}'s unsandboxed supervisor reads those files, injects random session
- * phantom tokens into the child's environment, and transparently swaps the phantom token for the
- * real secret only on outbound HTTPS requests to the secret's declared {@code hosts}.
- *
- * <p>
- * Inside Python, {@code smss_secrets.secret(name)} reads the phantom token from the environment
- * using {@code SEMOSS_NONO_PHANTOM_SECRETS}, so printing a secret never exposes the real value.
+ * The real secret values are written atomically as {@code 0600} files inside a host-only
+ * {@code secrets/} directory that is <b>never</b> granted to the sandboxed worker (Landlock denies
+ * access with {@code EACCES}). {@code nono}'s unsandboxed supervisor reads those files, injects
+ * random session phantom tokens into the child's environment, and transparently swaps the phantom
+ * token for the real secret only on outbound HTTPS requests to the secret's validated public
+ * {@code hosts}.
  */
 public final class NonoSecrets {
 
@@ -79,9 +87,16 @@ public final class NonoSecrets {
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final Gson COMPACT_GSON = new Gson();
 	private static final Pattern SECRET_NAME = Pattern.compile("[A-Z][A-Z0-9_]{0,63}");
-	private static final Pattern HOST = Pattern.compile("[a-zA-Z0-9.-]+");
+	// Valid public DNS hostname: at least two LDH labels separated by dots; no raw IPv4/IPv6.
+	private static final Pattern DNS_HOSTNAME = Pattern
+			.compile("^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$");
 	private static final Set<PosixFilePermission> DIR_PERMS = PosixFilePermissions.fromString("rwx------");
 	private static final Set<PosixFilePermission> FILE_PERMS = PosixFilePermissions.fromString("rw-------");
+	private static final boolean IS_POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+	private static final boolean IS_LINUX = System.getProperty("os.name", "").toLowerCase(Locale.ROOT)
+			.contains("linux");
+	private static final List<String> LINUX_SAFE_DEV_FILES = List.of("/dev/null", "/dev/zero", "/dev/urandom",
+			"/dev/random", "/dev/tty");
 
 	/**
 	 * One declared secret entry parsed from {@code SANDBOX_SECRETS} + {@code SANDBOX_SECRET_<NAME>}.
@@ -91,9 +106,13 @@ public final class NonoSecrets {
 	}
 
 	/**
-	 * Materialized {@code nono} profile + phantom-env mapping for a worker launch.
+	 * Materialized {@code nono} profile + phantom-env mapping + secret files for a worker launch.
 	 */
-	public record Bundle(Path profilePath, Map<String, Map<String, String>> phantomEnvMap) {
+	public record Bundle(Path profilePath, Map<String, Map<String, String>> phantomEnvMap, List<Path> managedFiles) {
+		public Bundle(Path profilePath, Map<String, Map<String, String>> phantomEnvMap) {
+			this(profilePath, phantomEnvMap, List.of());
+		}
+
 		public boolean hasSecrets() {
 			return profilePath != null && !phantomEnvMap.isEmpty();
 		}
@@ -110,9 +129,11 @@ public final class NonoSecrets {
 	/**
 	 * Collects all declared secrets from the given loaded project IDs and builds a {@code nono}
 	 * profile JSON + host-only {@code 0600} secret files under {@code workspace.root()/secrets}.
+	 * Enforces the admin's network policy: projects cannot bypass {@code --block-net} or escape
+	 * {@code NONO_ALLOW_DOMAINS}.
 	 */
 	public static Bundle prepareForProjects(NonoWorkspace workspace, String tag, Collection<String> projectIds,
-			List<String> extraAllowDomains) throws IOException {
+			boolean allowNetwork, List<String> adminAllowDomains) throws IOException {
 		List<SecretSpec> specs = new ArrayList<>();
 		if (projectIds != null) {
 			for (String projectId : projectIds) {
@@ -129,13 +150,28 @@ public final class NonoSecrets {
 				}
 			}
 		}
-		return prepare(workspace, tag, specs, extraAllowDomains);
+		return prepare(workspace, tag, specs, allowNetwork, adminAllowDomains);
 	}
 
 	/**
-	 * Parses {@code SANDBOX_SECRETS} and {@code SANDBOX_SECRET_<NAME>} from a project's properties.
+	 * Backwards-compatible overload that defaults {@code allowNetwork} to {@code false} (so only
+	 * hosts permitted by {@code adminAllowDomains} are accepted).
+	 */
+	public static Bundle prepareForProjects(NonoWorkspace workspace, String tag, Collection<String> projectIds,
+			List<String> adminAllowDomains) throws IOException {
+		return prepareForProjects(workspace, tag, projectIds, false, adminAllowDomains);
+	}
+
+	/**
+	 * Parses {@code SANDBOX_SECRETS} and {@code SANDBOX_SECRET_<NAME>} from a project's properties,
+	 * rejecting loopback, private, link-local, metadata, and raw-IP hosts.
 	 */
 	public static List<SecretSpec> parseProjectSecrets(String projectId, Properties smssProp) {
+		return parseProjectSecrets(projectId, smssProp, NonoSecrets::resolveAddresses);
+	}
+
+	static List<SecretSpec> parseProjectSecrets(String projectId, Properties smssProp,
+			Function<String, List<InetAddress>> resolver) {
 		if (smssProp == null) {
 			return List.of();
 		}
@@ -176,9 +212,12 @@ public final class NonoSecrets {
 			if (obj.has("hosts") && obj.get("hosts").isJsonArray()) {
 				for (JsonElement h : obj.getAsJsonArray("hosts")) {
 					if (h.isJsonPrimitive() && h.getAsJsonPrimitive().isString()) {
-						String host = h.getAsString().trim();
-						if (!host.isEmpty() && HOST.matcher(host).matches()) {
+						String host = h.getAsString().trim().toLowerCase(Locale.ROOT);
+						if (isSafePublicHost(host, resolver)) {
 							hosts.add(host);
+						} else {
+							classLogger.warn("Project {} secret {} declared disallowed/internal host '{}' — rejected",
+									projectId, name, host);
 						}
 					}
 				}
@@ -200,38 +239,96 @@ public final class NonoSecrets {
 	}
 
 	/**
-	 * Writes host-only secret files and a {@code nono} profile JSON for the given secret specs.
-	 * Returns an empty bundle (null profilePath) when {@code specs} is empty.
+	 * Writes host-only {@code 0600} secret files and a {@code nono} profile JSON for the given
+	 * secret specs while enforcing the admin's network policy.
+	 *
+	 * <ul>
+	 * <li>If {@code !allowNetwork} and {@code adminAllowDomains} is empty (admin set
+	 * {@code --block-net}), refuses all secret routes and returns an empty bundle so a project can
+	 * never override an admin's network block.</li>
+	 * <li>If {@code adminAllowDomains} is non-empty, only secret hosts matching an admin-allowed
+	 * domain (exact or {@code *.domain} wildcard) are admitted.</li>
+	 * <li>If {@code allowNetwork} is true and {@code adminAllowDomains} is empty, any validated
+	 * public host is admitted.</li>
+	 * </ul>
+	 */
+	public static Bundle prepare(NonoWorkspace workspace, String tag, List<SecretSpec> specs, boolean allowNetwork,
+			List<String> adminAllowDomains) throws IOException {
+		return prepare(workspace, tag, specs, allowNetwork, adminAllowDomains, NonoSecrets::resolveAddresses);
+	}
+
+	/**
+	 * Backwards-compatible overload (treats {@code allowNetwork} as {@code false}).
 	 */
 	public static Bundle prepare(NonoWorkspace workspace, String tag, List<SecretSpec> specs,
-			List<String> extraAllowDomains) throws IOException {
+			List<String> adminAllowDomains) throws IOException {
+		return prepare(workspace, tag, specs, false, adminAllowDomains, NonoSecrets::resolveAddresses);
+	}
+
+	static Bundle prepare(NonoWorkspace workspace, String tag, List<SecretSpec> specs, boolean allowNetwork,
+			List<String> adminAllowDomains, Function<String, List<InetAddress>> resolver) throws IOException {
 		if (specs == null || specs.isEmpty()) {
-			return new Bundle(null, Map.of());
+			return new Bundle(null, Map.of(), List.of());
 		}
 
-		Path secretsDir = workspace.root().resolve("secrets");
-		Files.createDirectories(secretsDir);
-		setPosixQuietly(secretsDir, DIR_PERMS);
-
-		Set<String> allowDomains = new LinkedHashSet<>();
-		if (extraAllowDomains != null) {
-			for (String d : extraAllowDomains) {
+		List<String> cleanAdminDomains = new ArrayList<>();
+		if (adminAllowDomains != null) {
+			for (String d : adminAllowDomains) {
 				if (d != null && !d.isBlank()) {
-					allowDomains.add(d.trim());
+					cleanAdminDomains.add(d.trim().toLowerCase(Locale.ROOT));
 				}
 			}
 		}
 
+		if (!allowNetwork && cleanAdminDomains.isEmpty()) {
+			classLogger.warn(
+					"Ignoring {} project sandbox secret(s) because network is blocked (SANDBOX_ALLOW_NETWORK=false and NONO_ALLOW_DOMAINS is empty)",
+					specs.size());
+			return new Bundle(null, Map.of(), List.of());
+		}
+
+		// Filter each spec's hosts against SSRF rules and the admin allowlist before creating files.
+		List<SecretSpec> admittedSpecs = new ArrayList<>();
+		for (SecretSpec spec : specs) {
+			List<String> admittedHosts = new ArrayList<>();
+			for (String rawHost : spec.hosts()) {
+				String host = rawHost == null ? "" : rawHost.trim().toLowerCase(Locale.ROOT);
+				if (!isSafePublicHost(host, resolver)) {
+					classLogger.warn("Rejecting unsafe/internal host '{}' for secret {}", host, spec.name());
+					continue;
+				}
+				if (!cleanAdminDomains.isEmpty() && !matchesAdminAllowlist(host, cleanAdminDomains)) {
+					classLogger.warn(
+							"Rejecting host '{}' for secret {}: not permitted by NONO_ALLOW_DOMAINS {}",
+							host, spec.name(), cleanAdminDomains);
+					continue;
+				}
+				admittedHosts.add(host);
+			}
+			if (!admittedHosts.isEmpty()) {
+				admittedSpecs.add(new SecretSpec(spec.projectKey(), spec.name(), spec.value(), admittedHosts,
+						spec.injectMode(), spec.queryParamName(), spec.injectHeader(), spec.credentialFormat()));
+			}
+		}
+
+		if (admittedSpecs.isEmpty()) {
+			return new Bundle(null, Map.of(), List.of());
+		}
+
+		Path secretsDir = ensureSecretsDir(workspace);
+
+		Set<String> allowDomains = new LinkedHashSet<>(cleanAdminDomains);
 		Map<String, Map<String, Object>> customCreds = new LinkedHashMap<>();
 		List<String> enabledCreds = new ArrayList<>();
 		Map<String, Map<String, String>> phantomEnvMap = new LinkedHashMap<>();
+		List<Path> managedFiles = new ArrayList<>();
 
 		int idx = 0;
-		for (SecretSpec spec : specs) {
+		for (SecretSpec spec : admittedSpecs) {
 			String envVar = spec.name() + "__" + spec.projectKey();
-			Path secretFile = secretsDir.resolve(envVar + ".secret");
-			Files.writeString(secretFile, spec.value(), StandardCharsets.UTF_8);
-			setPosixQuietly(secretFile, FILE_PERMS);
+			Path secretFile = secretsDir.resolve(tag + "_" + envVar + ".secret");
+			writeRestrictedFile(secretFile, spec.value());
+			managedFiles.add(secretFile);
 
 			phantomEnvMap.computeIfAbsent(spec.projectKey(), k -> new LinkedHashMap<>()).put(spec.name(), envVar);
 
@@ -261,6 +358,7 @@ public final class NonoSecrets {
 
 		Map<String, Object> profile = new LinkedHashMap<>();
 		profile.put("meta", Map.of("name", "semoss-nono-" + tag, "version", "1.0.0"));
+		applyLinuxHardening(profile);
 		Map<String, Object> network = new LinkedHashMap<>();
 		network.put("allow_domain", new ArrayList<>(allowDomains));
 		network.put("custom_credentials", customCreds);
@@ -268,12 +366,178 @@ public final class NonoSecrets {
 		profile.put("network", network);
 
 		Path profilePath = secretsDir.resolve("profile-" + tag + ".json");
-		Files.writeString(profilePath, GSON.toJson(profile), StandardCharsets.UTF_8);
-		setPosixQuietly(profilePath, FILE_PERMS);
+		writeRestrictedFile(profilePath, GSON.toJson(profile));
+		managedFiles.add(profilePath);
 
 		classLogger.info("Prepared nono phantom-token profile {} with {} secret route(s) for hosts {}", profilePath,
 				enabledCreds.size(), allowDomains);
-		return new Bundle(profilePath, phantomEnvMap);
+		return new Bundle(profilePath, phantomEnvMap, managedFiles);
+	}
+
+	/**
+	 * Writes a minimal Linux hardening profile (with no {@code network} block, so CLI network flags
+	 * such as {@code --block-net} / {@code --allow-domain} / {@code --allow-net} still govern
+	 * egress) that excludes {@code system_write_linux} to block writes to host {@code /tmp} while
+	 * keeping standard {@code /dev/*} devices usable. Returns {@code null} on non-Linux hosts.
+	 */
+	public static Path writeBaseHardeningProfile(NonoWorkspace workspace, String tag) throws IOException {
+		if (!IS_LINUX) {
+			return null;
+		}
+		Path secretsDir = ensureSecretsDir(workspace);
+		Map<String, Object> profile = new LinkedHashMap<>();
+		profile.put("meta", Map.of("name", "semoss-nono-base-" + tag, "version", "1.0.0"));
+		applyLinuxHardening(profile);
+		Path profilePath = secretsDir.resolve("base-profile-" + tag + ".json");
+		writeRestrictedFile(profilePath, GSON.toJson(profile));
+		return profilePath;
+	}
+
+	/**
+	 * Best-effort cleanup of per-worker secret files and generated profiles.
+	 */
+	public static void cleanup(Bundle bundle) {
+		if (bundle == null) {
+			return;
+		}
+		for (Path p : bundle.managedFiles()) {
+			cleanupFile(p);
+		}
+		cleanupFile(bundle.profilePath());
+	}
+
+	public static void cleanupFile(Path path) {
+		if (path == null) {
+			return;
+		}
+		try {
+			Files.deleteIfExists(path);
+		} catch (IOException e) {
+			classLogger.debug("Failed to delete nono temporary file {}", path, e);
+		}
+	}
+
+	private static void applyLinuxHardening(Map<String, Object> profile) {
+		if (!IS_LINUX) {
+			return;
+		}
+		// Exclude system_write_linux so host /tmp is never writable by jailed processes,
+		// and re-allow only safe pseudo-devices needed by standard shells and Python.
+		profile.put("groups", Map.of("exclude", List.of("system_write_linux")));
+		profile.put("filesystem", Map.of("allow_file", LINUX_SAFE_DEV_FILES));
+	}
+
+	/**
+	 * Returns true iff {@code host} is a syntactically valid public DNS name (not an IP literal,
+	 * loopback, localhost, or internal TLD) and none of its resolved addresses are private,
+	 * loopback, link-local (including cloud IMDS 169.254.169.254), CGNAT, or ULA.
+	 */
+	public static boolean isSafePublicHost(String host) {
+		return isSafePublicHost(host, NonoSecrets::resolveAddresses);
+	}
+
+	static boolean isSafePublicHost(String host, Function<String, List<InetAddress>> resolver) {
+		if (host == null || host.isBlank()) {
+			return false;
+		}
+		String h = host.trim().toLowerCase(Locale.ROOT);
+		if (!DNS_HOSTNAME.matcher(h).matches()) {
+			return false;
+		}
+		if ("localhost".equals(h) || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")
+				|| h.endsWith(".arpa") || h.endsWith(".home.arpa") || h.endsWith(".localdomain")) {
+			return false;
+		}
+		List<InetAddress> addrs = resolver.apply(h);
+		if (addrs != null) {
+			for (InetAddress addr : addrs) {
+				if (isPrivateOrReservedIp(addr)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	static boolean isPrivateOrReservedIp(InetAddress addr) {
+		if (addr == null) {
+			return true;
+		}
+		if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+				|| addr.isSiteLocalAddress() || addr.isMulticastAddress()) {
+			return true;
+		}
+		byte[] b = addr.getAddress();
+		if (b.length == 4) {
+			int b0 = b[0] & 0xFF;
+			int b1 = b[1] & 0xFF;
+			// 0.0.0.0/8, 100.64.0.0/10 (CGNAT / Tailscale), 169.254.0.0/16 (IMDS), 192.0.0.0/24, 198.18.0.0/15
+			if (b0 == 0 || (b0 == 100 && (b1 & 0xC0) == 64) || (b0 == 169 && b1 == 254)
+					|| (b0 == 198 && (b1 == 18 || b1 == 19))) {
+				return true;
+			}
+		} else if (b.length == 16) {
+			int b0 = b[0] & 0xFF;
+			// fc00::/7 (IPv6 ULA)
+			if ((b0 & 0xFE) == 0xFC) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static boolean matchesAdminAllowlist(String host, List<String> adminAllowDomains) {
+		for (String allowed : adminAllowDomains) {
+			if (allowed.equals(host)) {
+				return true;
+			}
+			if (allowed.startsWith("*.")) {
+				String suffix = allowed.substring(1); // ".example.com"
+				if (host.endsWith(suffix) && host.length() > suffix.length()) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static List<InetAddress> resolveAddresses(String host) {
+		try {
+			return List.of(InetAddress.getAllByName(host));
+		} catch (UnknownHostException e) {
+			// Offline or upstream-proxy-only environment: syntax and reserved-TLD checks still apply.
+			return List.of();
+		}
+	}
+
+	private static Path ensureSecretsDir(NonoWorkspace workspace) throws IOException {
+		Path secretsDir = workspace.root().resolve("secrets");
+		if (IS_POSIX) {
+			FileAttribute<Set<PosixFilePermission>> attr = PosixFilePermissions.asFileAttribute(DIR_PERMS);
+			if (!Files.exists(secretsDir)) {
+				Files.createDirectories(secretsDir, attr);
+			}
+			Files.setPosixFilePermissions(secretsDir, DIR_PERMS);
+		} else {
+			Files.createDirectories(secretsDir);
+		}
+		return secretsDir;
+	}
+
+	private static void writeRestrictedFile(Path path, String content) throws IOException {
+		byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+		if (IS_POSIX) {
+			Set<OpenOption> opts = Set.of(StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+					StandardOpenOption.WRITE);
+			FileAttribute<Set<PosixFilePermission>> attr = PosixFilePermissions.asFileAttribute(FILE_PERMS);
+			try (SeekableByteChannel ch = Files.newByteChannel(path, opts, attr)) {
+				ch.write(ByteBuffer.wrap(bytes));
+			}
+			// Enforce 0600 even if the file already existed with wider permissions.
+			Files.setPosixFilePermissions(path, FILE_PERMS);
+		} else {
+			Files.write(path, bytes);
+		}
 	}
 
 	static String projectKey(String projectId) {
@@ -287,13 +551,5 @@ public final class NonoSecrets {
 		}
 		String v = obj.get(key).getAsString().trim();
 		return v.isEmpty() ? null : v;
-	}
-
-	private static void setPosixQuietly(Path path, Set<PosixFilePermission> perms) {
-		try {
-			Files.setPosixFilePermissions(path, perms);
-		} catch (IOException | UnsupportedOperationException ignored) {
-			// non-POSIX filesystem
-		}
 	}
 }

@@ -28,8 +28,8 @@
 package prerna.util.sandbox;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -47,6 +47,7 @@ import prerna.om.ClientProcessWrapper;
 import prerna.util.Constants;
 import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
+import prerna.util.openshell.TransportedRoots;
 
 /**
  * In-container process jail backed by {@code nono} (Landlock LSM + seccomp network lockdown on
@@ -63,6 +64,10 @@ public final class NonoSandbox extends AbstractSandbox {
 	private static final Logger classLogger = LogManager.getLogger(NonoSandbox.class);
 	private static final Capabilities CAPABILITIES = new Capabilities(false, true, true, true, false);
 	private static final long UDS_WAIT_MS = 30_000L;
+	/** Max bytes buffered in JVM heap per {@link #exec} call (prevents JVM OOM). */
+	static final int MAX_EXEC_CAPTURE_BYTES = 64 * 1024;
+	/** Hard total output byte ceiling per {@link #exec} call before killing a runaway child (e.g. {@code yes}). */
+	static final long MAX_EXEC_TOTAL_BYTES = 10L * 1024 * 1024;
 	private static final AtomicBoolean WARNED_JAVA = new AtomicBoolean(false);
 
 	NonoSandbox(SymlinkHelper helper) {
@@ -137,18 +142,25 @@ public final class NonoSandbox extends AbstractSandbox {
 		boolean phantomSecrets = SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean();
 		NonoCommandBuilder.Options baseOpts = currentOptions();
 		NonoSecrets.Bundle secretBundle = null;
+		Path baseProfilePath = null;
 		Path secretsDir = null;
 		if (phantomSecrets) {
 			secretBundle = NonoSecrets.prepareForProjects(workspace, prefix, helper.getActiveProjectIds(),
-					baseOpts.allowDomains());
+					baseOpts.allowNetwork(), baseOpts.allowDomains());
 		} else {
 			secretsDir = JailSecrets.ensureFolder(helper.getUserChrootFolder());
 		}
 
-		NonoCommandBuilder.Options opts = (secretBundle != null && secretBundle.hasSecrets())
-				? new NonoCommandBuilder.Options(baseOpts.nonoCli(), baseOpts.allowNetwork(), baseOpts.allowDomains(),
-						baseOpts.extraReadPaths(), secretBundle.profilePath())
-				: baseOpts;
+		NonoCommandBuilder.Options opts;
+		if (secretBundle != null && secretBundle.hasSecrets()) {
+			opts = new NonoCommandBuilder.Options(baseOpts.nonoCli(), baseOpts.allowNetwork(), baseOpts.allowDomains(),
+					baseOpts.extraReadPaths(), secretBundle.profilePath(), true);
+		} else {
+			baseProfilePath = NonoSecrets.writeBaseHardeningProfile(workspace, prefix);
+			opts = new NonoCommandBuilder.Options(baseOpts.nonoCli(), baseOpts.allowNetwork(), baseOpts.allowDomains(),
+					baseOpts.extraReadPaths(), baseProfilePath, false);
+		}
+
 		List<String> cmd = NonoCommandBuilder.forPythonWorker(opts, workspace, serverDirectoryPath, pythonExe, pyBase,
 				spec.port() + "", prefix, spec.timeout(), spec.loggerLevel(), udsPath, secretsDir);
 
@@ -165,6 +177,8 @@ public final class NonoSandbox extends AbstractSandbox {
 		pb.redirectOutput(consoleLog.toFile());
 
 		Process process = pb.start();
+		final NonoSecrets.Bundle cleanupBundle = secretBundle;
+		final Path cleanupBaseProfile = baseProfilePath;
 		boolean ready = false;
 		try {
 			ready = awaitUdsReady(process, udsPath, UDS_WAIT_MS);
@@ -174,11 +188,19 @@ public final class NonoSandbox extends AbstractSandbox {
 				stopProcess(process);
 				FileUtils.deleteQuietly(serverDirectoryPath.toFile());
 				FileUtils.deleteQuietly(workspace.ioDir().toFile());
+				NonoSecrets.cleanup(cleanupBundle);
+				NonoSecrets.cleanupFile(cleanupBaseProfile);
 				throw new IllegalStateException(
 						"nono python worker failed to become ready (fail-closed, no fallback)"
 								+ (tail.isEmpty() ? "" : ": " + tail));
 			}
 		}
+
+		// Clean up per-worker secret files and generated profile when the worker exits.
+		process.onExit().thenRun(() -> {
+			NonoSecrets.cleanup(cleanupBundle);
+			NonoSecrets.cleanupFile(cleanupBaseProfile);
+		});
 
 		return new WorkerHandle(process, prefix, udsPath.toString(), spec.port(), serverDirectory, null,
 				workspace.ioDir().toString(), null, null, null, false, false);
@@ -186,23 +208,33 @@ public final class NonoSandbox extends AbstractSandbox {
 
 	@Override
 	public ExecResult exec(String workingDir, String command, int timeoutSeconds) {
+		Path baseProfilePath = null;
+		NonoWorkspace workspace = null;
 		try {
 			String tag = "sh_" + Utility.getRandomString(5);
-			NonoWorkspace workspace = createWorkspace(tag);
-			if (helper.getTransporter() instanceof NonoTransporter nonoTransporter) {
-				nonoTransporter.refreshFromHost();
+			workspace = createWorkspace(tag);
+
+			// Ensure the transporter exists so any paths already granted in SymlinkHelper are
+			// deposited into rw/ or ro/ even if exec() runs before a Python worker is spawned.
+			if (!(helper.getTransporter() instanceof NonoTransporter)) {
+				helper.setTransport(new NonoTransporter(workspace));
 			}
-			Path requested = workingDir != null && !workingDir.isBlank()
-					? Paths.get(Utility.normalizePath(workingDir)).toAbsolutePath().normalize()
-					: workspace.rwRoot();
-			// Prefer the deposited copy inside the user's workspace when present.
-			Path deposited = workspace.resolveDeposited(requested.toString());
-			Path effectiveCwd = deposited != null ? deposited : requested;
-			if (!Files.exists(effectiveCwd)) {
-				effectiveCwd = workspace.rwRoot();
+			NonoTransporter nonoTransporter = (NonoTransporter) helper.getTransporter();
+			nonoTransporter.refreshFromHost();
+
+			Path effectiveCwd = resolveExecWorkingDir(workspace, workingDir);
+			if (effectiveCwd == null) {
+				return new ExecResult(false,
+						"Working directory is not granted inside the nono sandbox: " + workingDir, null);
 			}
 
-			List<String> cmd = NonoCommandBuilder.forShellExec(currentOptions(), workspace, effectiveCwd, command);
+			NonoCommandBuilder.Options baseOpts = currentOptions();
+			baseProfilePath = NonoSecrets.writeBaseHardeningProfile(workspace, tag);
+			NonoCommandBuilder.Options opts = new NonoCommandBuilder.Options(baseOpts.nonoCli(),
+					baseOpts.allowNetwork(), baseOpts.allowDomains(), baseOpts.extraReadPaths(), baseProfilePath,
+					false);
+
+			List<String> cmd = NonoCommandBuilder.forShellExec(opts, workspace, effectiveCwd, command);
 			ProcessBuilder pb = new ProcessBuilder(cmd);
 			pb.directory(effectiveCwd.toFile());
 			NonoCommandBuilder.configureEnvironment(pb.environment(), workspace,
@@ -210,14 +242,9 @@ public final class NonoSandbox extends AbstractSandbox {
 			pb.redirectErrorStream(true);
 
 			Process proc = pb.start();
-			ByteArrayOutputStream out = new ByteArrayOutputStream();
-			Thread gobbler = new Thread(() -> {
-				try {
-					proc.getInputStream().transferTo(out);
-				} catch (IOException ignored) {
-					// stream closed on process exit
-				}
-			}, "nono-exec-gobbler");
+			BoundedOutputCollector collector = new BoundedOutputCollector(proc, MAX_EXEC_CAPTURE_BYTES,
+					MAX_EXEC_TOTAL_BYTES);
+			Thread gobbler = new Thread(collector, "nono-exec-gobbler");
 			gobbler.setDaemon(true);
 			gobbler.start();
 
@@ -226,24 +253,125 @@ public final class NonoSandbox extends AbstractSandbox {
 			if (!finished) {
 				stopProcess(proc);
 				gobbler.join(500);
-				FileUtils.deleteQuietly(workspace.ioDir().toFile());
-				return new ExecResult(false, "Command timed out after " + limit + "s\n"
-						+ out.toString(StandardCharsets.UTF_8), null);
+				return new ExecResult(false, "Command timed out after " + limit + "s\n" + collector.output(), null);
 			}
 			gobbler.join(1_000);
-			FileUtils.deleteQuietly(workspace.ioDir().toFile());
-			if (helper.getTransporter() instanceof NonoTransporter nonoTransporter) {
-				try {
-					nonoTransporter.syncBackAll();
-				} catch (IOException syncErr) {
-					classLogger.warn("nono write-back after exec failed", syncErr);
-				}
+
+			// Sync back only user-space roots that the user is still permitted to edit.
+			syncBackPermittedRoots(nonoTransporter);
+
+			String output = collector.output();
+			if (collector.killedForFlood()) {
+				return new ExecResult(false, output, null);
 			}
-			String output = out.toString(StandardCharsets.UTF_8);
 			return new ExecResult(proc.exitValue() == 0, output, null);
 		} catch (Exception e) {
 			classLogger.error("nono exec failed", e);
 			return new ExecResult(false, "nono exec failed: " + e.getMessage(), null);
+		} finally {
+			NonoSecrets.cleanupFile(baseProfilePath);
+			if (workspace != null) {
+				FileUtils.deleteQuietly(workspace.ioDir().toFile());
+			}
+		}
+	}
+
+	/**
+	 * Resolves {@code workingDir} strictly inside the user's deposited {@code rw/} or {@code ro/}
+	 * workspace. Returns {@code null} (fail-closed) if {@code workingDir} is outside the sandbox
+	 * and has no deposited copy.
+	 */
+	static Path resolveExecWorkingDir(NonoWorkspace workspace, String workingDir) {
+		if (workingDir == null || workingDir.isBlank()) {
+			return workspace.rwRoot();
+		}
+		Path requested = Paths.get(Utility.normalizePath(workingDir)).toAbsolutePath().normalize();
+		if ((requested.startsWith(workspace.rwRoot()) || requested.startsWith(workspace.roRoot()))
+				&& Files.isDirectory(requested)) {
+			return requested;
+		}
+		Path deposited = workspace.resolveDeposited(requested.toString());
+		if (deposited != null && Files.isDirectory(deposited)) {
+			return deposited;
+		}
+		return null;
+	}
+
+	private void syncBackPermittedRoots(NonoTransporter nonoTransporter) {
+		for (String hostPath : nonoTransporter.deposits().keySet()) {
+			String normalized = Utility.normalizePath(hostPath);
+			if (!TransportedRoots.isUserSpace(normalized)
+					|| !ClientProcessWrapper.canWriteBack(helper.getUser(), normalized)) {
+				continue;
+			}
+			try {
+				nonoTransporter.syncBack(hostPath);
+			} catch (IOException syncErr) {
+				classLogger.warn("nono write-back after exec failed for {}", hostPath, syncErr);
+			}
+		}
+	}
+
+	/**
+	 * Reads a child process's combined stdout/stderr into a strictly bounded buffer so runaway
+	 * commands (e.g. {@code yes}) cannot exhaust JVM heap or burn CPU until the wall-clock timeout.
+	 */
+	static final class BoundedOutputCollector implements Runnable {
+		private final Process proc;
+		private final int captureLimitBytes;
+		private final long floodKillBytes;
+		private final ByteArrayOutputStream captured = new ByteArrayOutputStream();
+		private volatile boolean truncated;
+		private volatile boolean floodKilled;
+
+		BoundedOutputCollector(Process proc, int captureLimitBytes, long floodKillBytes) {
+			this.proc = proc;
+			this.captureLimitBytes = captureLimitBytes;
+			this.floodKillBytes = floodKillBytes;
+		}
+
+		@Override
+		public void run() {
+			byte[] buf = new byte[8192];
+			long totalRead = 0;
+			try (InputStream in = proc.getInputStream()) {
+				int n;
+				while ((n = in.read(buf)) != -1) {
+					totalRead += n;
+					int remaining = captureLimitBytes - captured.size();
+					if (remaining > 0) {
+						captured.write(buf, 0, Math.min(n, remaining));
+						if (n > remaining) {
+							truncated = true;
+						}
+					} else {
+						truncated = true;
+					}
+					if (totalRead > floodKillBytes) {
+						floodKilled = true;
+						stopProcess(proc);
+						break;
+					}
+				}
+			} catch (IOException ignored) {
+				// stream closed on process exit
+			}
+		}
+
+		boolean killedForFlood() {
+			return floodKilled;
+		}
+
+		String output() {
+			String text = captured.toString(StandardCharsets.UTF_8);
+			if (floodKilled) {
+				return text + "\n[output truncated; command terminated after exceeding " + (floodKillBytes / (1024 * 1024))
+						+ " MB output limit]";
+			}
+			if (truncated) {
+				return text + "\n[output truncated at " + (captureLimitBytes / 1024) + " KB]";
+			}
+			return text;
 		}
 	}
 

@@ -28,18 +28,31 @@
 package prerna.util.sandbox;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.SeekableByteChannel;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
@@ -59,6 +72,9 @@ import prerna.util.SymlinkHelper;
 public final class NonoTransporter implements SandboxTransporter {
 
 	private static final Logger classLogger = LogManager.getLogger(NonoTransporter.class);
+	private static final Set<OpenOption> READ_NOFOLLOW = Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+	private static final Set<OpenOption> WRITE_NOFOLLOW = Set.of(StandardOpenOption.CREATE,
+			StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
 
 	public record DepositRecord(Path hostPath, Path sandboxPath, boolean viewOnly, long depositedAtMillis) {
 	}
@@ -186,8 +202,7 @@ public final class NonoTransporter implements SandboxTransporter {
 		if (Files.isRegularFile(sandboxPath, LinkOption.NOFOLLOW_LINKS)) {
 			if (shouldWriteBack(sandboxPath, hostPath, rec.depositedAtMillis())) {
 				Files.createDirectories(hostPath.getParent());
-				Files.copy(sandboxPath, hostPath, StandardCopyOption.REPLACE_EXISTING,
-						StandardCopyOption.COPY_ATTRIBUTES);
+				copyFromSandboxNoFollow(sandboxPath.getParent(), sandboxPath.getFileName(), hostPath);
 				return 1;
 			}
 			return 0;
@@ -214,12 +229,12 @@ public final class NonoTransporter implements SandboxTransporter {
 				}
 				if (shouldWriteBack(file, dest, rec.depositedAtMillis())) {
 					Files.createDirectories(dest.getParent());
-					Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+					copyFromSandboxNoFollow(sandboxPath, rel, dest);
 					count[0]++;
 				} else if (isHostNewer(file, dest)) {
 					// Host file was updated more recently (e.g. WriteFile/EditFile/PublishProject);
 					// keep the sandbox copy in sync instead of clobbering the host.
-					Files.copy(dest, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+					copyToSandboxNoFollow(dest, sandboxPath, rel);
 				}
 				return FileVisitResult.CONTINUE;
 			}
@@ -275,12 +290,11 @@ public final class NonoTransporter implements SandboxTransporter {
 		if (Files.isRegularFile(hostPath, LinkOption.NOFOLLOW_LINKS)) {
 			if (!Files.exists(sandboxPath, LinkOption.NOFOLLOW_LINKS) || isHostNewer(sandboxPath, hostPath)) {
 				Files.createDirectories(sandboxPath.getParent());
-				Files.copy(hostPath, sandboxPath, StandardCopyOption.REPLACE_EXISTING,
-						StandardCopyOption.COPY_ATTRIBUTES);
+				copyToSandboxNoFollow(hostPath, sandboxPath.getParent(), sandboxPath.getFileName());
 			}
 			return;
 		}
-		if (!Files.isDirectory(hostPath)) {
+		if (!Files.isDirectory(hostPath, LinkOption.NOFOLLOW_LINKS)) {
 			return;
 		}
 		Files.walkFileTree(hostPath, new SimpleFileVisitor<Path>() {
@@ -293,7 +307,9 @@ public final class NonoTransporter implements SandboxTransporter {
 				if (rec.viewOnly() && !rel.toString().isEmpty() && SymlinkHelper.isLeftOutOfCopy(rel)) {
 					return FileVisitResult.SKIP_SUBTREE;
 				}
-				Files.createDirectories(sandboxPath.resolve(rel));
+				if (!rel.toString().isEmpty() && !hasSymlinkComponent(sandboxPath, rel)) {
+					Files.createDirectories(sandboxPath.resolve(rel));
+				}
 				return FileVisitResult.CONTINUE;
 			}
 
@@ -308,12 +324,159 @@ public final class NonoTransporter implements SandboxTransporter {
 					return FileVisitResult.CONTINUE;
 				}
 				if (!Files.exists(dest, LinkOption.NOFOLLOW_LINKS) || isHostNewer(dest, file)) {
-					Files.createDirectories(dest.getParent());
-					Files.copy(file, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+					copyToSandboxNoFollow(file, sandboxPath, rel);
 				}
 				return FileVisitResult.CONTINUE;
 			}
 		});
+	}
+
+	/**
+	 * Copies a regular file from inside the worker-writable {@code sandboxRoot} to {@code hostDest}
+	 * without following symlinks at any path component. Uses {@link SecureDirectoryStream}
+	 * ({@code openat} + {@code O_NOFOLLOW}) on POSIX filesystems to eliminate symlink TOCTOU races.
+	 */
+	static void copyFromSandboxNoFollow(Path sandboxRoot, Path rel, Path hostDest) throws IOException {
+		if (Files.isSymbolicLink(hostDest)) {
+			throw new IOException("Refusing to write back onto host symlink: " + hostDest);
+		}
+		try (DirectoryStream<Path> ds = Files.newDirectoryStream(sandboxRoot)) {
+			if (ds instanceof SecureDirectoryStream<Path> rootSds) {
+				copyFromSecureStream(rootSds, rel, hostDest);
+				return;
+			}
+		}
+		if (hasSymlinkComponent(sandboxRoot, rel)) {
+			throw new IOException("Refusing to follow symlink in sandbox path: " + sandboxRoot.resolve(rel));
+		}
+		Files.copy(sandboxRoot.resolve(rel), hostDest, StandardCopyOption.REPLACE_EXISTING,
+				StandardCopyOption.COPY_ATTRIBUTES);
+	}
+
+	private static void copyFromSecureStream(SecureDirectoryStream<Path> rootSds, Path rel, Path hostDest)
+			throws IOException {
+		SecureDirectoryStream<Path> current = rootSds;
+		boolean closeCurrent = false;
+		try {
+			int count = rel.getNameCount();
+			for (int i = 0; i < count - 1; i++) {
+				SecureDirectoryStream<Path> next = current.newDirectoryStream(rel.getName(i),
+						LinkOption.NOFOLLOW_LINKS);
+				if (closeCurrent) {
+					current.close();
+				}
+				current = next;
+				closeCurrent = true;
+			}
+			Path leaf = rel.getName(count - 1);
+			BasicFileAttributes attrs = current
+					.getFileAttributeView(leaf, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+					.readAttributes();
+			if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
+				throw new IOException("Refusing to copy non-regular/symlink sandbox entry: " + rel);
+			}
+			try (SeekableByteChannel inCh = current.newByteChannel(leaf, READ_NOFOLLOW);
+					InputStream in = Channels.newInputStream(inCh);
+					OutputStream out = Files.newOutputStream(hostDest, StandardOpenOption.CREATE,
+							StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+				in.transferTo(out);
+			}
+			Files.setLastModifiedTime(hostDest, attrs.lastModifiedTime());
+		} finally {
+			if (closeCurrent) {
+				current.close();
+			}
+		}
+	}
+
+	/**
+	 * Copies a regular file from {@code hostSrc} into {@code sandboxRoot.resolve(rel)} without
+	 * following symlinks at any path component inside {@code sandboxRoot}, preventing a worker from
+	 * redirecting host-to-sandbox refreshes onto arbitrary host directories.
+	 */
+	static void copyToSandboxNoFollow(Path hostSrc, Path sandboxRoot, Path rel) throws IOException {
+		if (Files.isSymbolicLink(hostSrc) || !Files.isRegularFile(hostSrc, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		FileTime hostMtime = Files.getLastModifiedTime(hostSrc, LinkOption.NOFOLLOW_LINKS);
+		try (DirectoryStream<Path> ds = Files.newDirectoryStream(sandboxRoot)) {
+			if (ds instanceof SecureDirectoryStream<Path> rootSds) {
+				copyToSecureStream(hostSrc, hostMtime, rootSds, sandboxRoot, rel);
+				return;
+			}
+		}
+		if (hasSymlinkComponent(sandboxRoot, rel)) {
+			throw new IOException("Refusing to write through symlink in sandbox path: " + sandboxRoot.resolve(rel));
+		}
+		Path dest = sandboxRoot.resolve(rel);
+		Files.createDirectories(dest.getParent());
+		Files.copy(hostSrc, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+	}
+
+	private static void copyToSecureStream(Path hostSrc, FileTime hostMtime, SecureDirectoryStream<Path> rootSds,
+			Path sandboxRoot, Path rel) throws IOException {
+		SecureDirectoryStream<Path> current = rootSds;
+		Path currentPath = sandboxRoot;
+		boolean closeCurrent = false;
+		try {
+			int count = rel.getNameCount();
+			for (int i = 0; i < count - 1; i++) {
+				Path seg = rel.getName(i);
+				currentPath = currentPath.resolve(seg);
+				SecureDirectoryStream<Path> next;
+				try {
+					next = current.newDirectoryStream(seg, LinkOption.NOFOLLOW_LINKS);
+				} catch (NoSuchFileException missing) {
+					Files.createDirectory(currentPath);
+					next = current.newDirectoryStream(seg, LinkOption.NOFOLLOW_LINKS);
+				}
+				if (closeCurrent) {
+					current.close();
+				}
+				current = next;
+				closeCurrent = true;
+			}
+			Path leaf = rel.getName(count - 1);
+			// If a worker replaced the leaf with a symlink, delete the symlink rather than following it.
+			try {
+				BasicFileAttributes existing = current
+						.getFileAttributeView(leaf, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+						.readAttributes();
+				if (existing.isSymbolicLink()) {
+					current.deleteFile(leaf);
+				}
+			} catch (NoSuchFileException ignored) {
+				// new file
+			}
+			try (SeekableByteChannel inCh = Files.newByteChannel(hostSrc, READ_NOFOLLOW);
+					SeekableByteChannel outCh = current.newByteChannel(leaf, WRITE_NOFOLLOW)) {
+				ByteBuffer buf = ByteBuffer.allocate(8192);
+				while (inCh.read(buf) != -1) {
+					buf.flip();
+					while (buf.hasRemaining()) {
+						outCh.write(buf);
+					}
+					buf.clear();
+				}
+			}
+			current.getFileAttributeView(leaf, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+					.setTimes(hostMtime, null, null);
+		} finally {
+			if (closeCurrent) {
+				current.close();
+			}
+		}
+	}
+
+	private static boolean hasSymlinkComponent(Path root, Path rel) {
+		Path cur = root;
+		for (Path part : rel) {
+			cur = cur.resolve(part);
+			if (Files.isSymbolicLink(cur)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static void copyTree(Path source, Path target, boolean viewOnly) throws IOException {

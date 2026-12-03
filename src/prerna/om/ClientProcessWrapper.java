@@ -596,15 +596,15 @@ public class ClientProcessWrapper {
 	 * @param normalized absolute user-asset root
 	 * @return true when the asset belongs to this user
 	 */
-	private boolean isOwnUserAsset(String normalized) {
+	private static boolean isOwnUserAsset(prerna.auth.User user, String normalized) {
 		String assetId = TransportedRoots.userAssetIdOf(normalized);
-		if (this.user == null) {
+		if (user == null) {
 			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
 			return false;
 		}
 		try {
-			for (prerna.auth.AuthProvider provider : this.user.getLogins()) {
-				if (assetId.equals(this.user.getAssetProjectId(provider))) {
+			for (prerna.auth.AuthProvider provider : user.getLogins()) {
+				if (assetId.equals(user.getAssetProjectId(provider))) {
 					return true;
 				}
 			}
@@ -613,7 +613,7 @@ public class ClientProcessWrapper {
 			return false;
 		}
 		classLogger.warn("Refusing write-back into {}: asset {} does not belong to {}", normalized, assetId,
-				prerna.auth.User.getSingleLogginName(this.user));
+				prerna.auth.User.getSingleLogginName(user));
 		return false;
 	}
 
@@ -625,24 +625,24 @@ public class ClientProcessWrapper {
 	 * @param normalized absolute room root
 	 * @return true when the session's user owns the room
 	 */
-	private boolean canWriteRoom(String normalized) {
+	private static boolean canWriteRoom(prerna.auth.User user, String normalized) {
 		String roomId = TransportedRoots.roomIdOf(normalized);
-		if (this.user == null) {
+		if (user == null) {
 			classLogger.warn("Refusing write-back into room {}: no user is bound to this process", roomId);
 			return false;
 		}
 		try {
 			// A login can be any of the providers the user authenticated with; the room was
 			// created under one of them.
-			for (prerna.auth.AuthProvider provider : this.user.getLogins()) {
-				prerna.auth.AccessToken token = this.user.getAccessToken(provider);
+			for (prerna.auth.AuthProvider provider : user.getLogins()) {
+				prerna.auth.AccessToken token = user.getAccessToken(provider);
 				if (token != null && prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils
 						.doCheckRoomExistsForUser(roomId, token.getId())) {
 					return true;
 				}
 			}
 			classLogger.warn("Refusing write-back into room {}: user {} does not own it", roomId,
-					prerna.auth.User.getSingleLogginName(this.user));
+					prerna.auth.User.getSingleLogginName(user));
 			return false;
 		} catch (Exception e) {
 			classLogger.warn("Could not resolve ownership of room {}; refusing write-back", roomId, e);
@@ -662,28 +662,36 @@ public class ClientProcessWrapper {
 	 * @return true when write-back into this root is allowed
 	 */
 	private boolean canWriteBack(String normalized) {
+		return canWriteBack(this.user, normalized);
+	}
+
+	/**
+	 * Static permission gate shared by {@link ClientProcessWrapper} and {@link prerna.util.sandbox.NonoSandbox}
+	 * so both Python and shell write-backs enforce the exact same room/asset/project edit checks.
+	 */
+	public static boolean canWriteBack(prerna.auth.User user, String normalized) {
 		if (TransportedRoots.isRoom(normalized)) {
-			return canWriteRoom(normalized);
+			return canWriteRoom(user, normalized);
 		}
 		if (TransportedRoots.isUserAsset(normalized)) {
-			return isOwnUserAsset(normalized);
+			return isOwnUserAsset(user, normalized);
 		}
 		String projectId = TransportedRoots.projectIdOf(normalized);
 		if (projectId == null) {
 			classLogger.warn("Refusing write-back into {}: unrecognised root space", normalized);
 			return false;
 		}
-		if (this.user == null) {
+		if (user == null) {
 			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
 			return false;
 		}
 		try {
 			// The same check SymlinkHelper.symlinkProject uses to grant the project
 			// read-write: write-back must never answer that question differently.
-			boolean allowed = prerna.auth.utils.SecurityProjectUtils.userCanEditProject(this.user, projectId);
+			boolean allowed = prerna.auth.utils.SecurityProjectUtils.userCanEditProject(user, projectId);
 			if (!allowed) {
 				classLogger.warn("Refusing write-back into {}: user {} cannot edit project {}", normalized,
-						prerna.auth.User.getSingleLogginName(this.user), projectId);
+						prerna.auth.User.getSingleLogginName(user), projectId);
 			}
 			return allowed;
 		} catch (Exception e) {

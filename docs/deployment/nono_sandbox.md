@@ -118,12 +118,41 @@ NONO_PHANTOM_SECRETS	true
 
 See [sandbox_configuration.md](sandbox_configuration.md#nono) for the full list of `NONO_*` keys.
 
+## Security hardening
+
+- **Worker UDS authentication**: Python workers receive `--allowed-client-pid <tomcatPid>` and
+  verify connecting `AF_UNIX` peers via kernel `SO_PEERCRED` (Linux) / `LOCAL_PEERPID` (macOS),
+  rejecting any other PID. In single-client user mode (`max_count=1`), the worker also unlinks
+  `w.sock` immediately after Tomcat connects.
+- **SSRF & admin network policy enforcement**: `NonoSecrets` rejects raw IP literals, `localhost`,
+  `.local`/`.internal`/`.arpa` domains, and any host resolving to loopback, RFC1918, link-local
+  (including `169.254.169.254` IMDS), CGNAT, or IPv6 ULA addresses. Project `SANDBOX_SECRETS`
+  never override `--block-net` (`SANDBOX_ALLOW_NETWORK=false` with empty `NONO_ALLOW_DOMAINS`) and
+  are restricted to the `NONO_ALLOW_DOMAINS` subset when configured.
+- **Host `/tmp` isolation (Linux)**: Generated `nono` profiles exclude `system_write_linux` (so
+  host `/tmp` is not writable) and re-allow only `/dev/null`, `/dev/zero`, `/dev/urandom`,
+  `/dev/random`, and `/dev/tty`.
+- **Fail-closed `exec()` & bounded output**: `NonoSandbox.exec()` refuses un-deposited host working
+  directories, gates write-back through `ClientProcessWrapper.canWriteBack(...)`, caps buffered
+  output in memory at 64 KB, and kills runaway output floods (e.g. `yes`) past 10 MB.
+- **Symlink-safe transport**: `NonoTransporter` uses `SecureDirectoryStream` (`openat` +
+  `O_NOFOLLOW`) on POSIX filesystems for both write-back and host refresh.
+- **Secret file lifecycle**: Secret files and generated profiles are created atomically as `0600`
+  and deleted when the worker exits or fails to start.
+
 ## Known limits
 
+- **Phantom-secret profiles are allowlist-only**: When a project activates phantom-token secrets,
+  `nono`'s TLS proxy runs in domain-allowlist mode (`NONO_ALLOW_DOMAINS` + validated secret hosts)
+  even if `SANDBOX_ALLOW_NETWORK=true`.
+- **Linux `AF_UNIX` & `/proc`**: Landlock does not yet mediate pathname `AF_UNIX` `connect(2)` or
+  `/proc/*/cmdline`. Run SEMOSS as a dedicated unprivileged user (never in the `docker` group)
+  with no host sockets mounted; in Kubernetes/ECS, prefer `hidepid=2` on `/proc` where available.
 - **Mid-session secret-bearing project loads**: `nono`'s TLS proxy credential routes are loaded at
   worker start. If a user starts a Python worker *before* opening a project that declares
   `SANDBOX_SECRETS`, the worker must restart to pick up the new proxy route.
 - **Java workers**: Java workers do not run under `nono` and fall back to `FakechrootSandbox`
   (logged once).
 - **One-shot commands**: `NonoSandbox.exec()` runs `/bin/bash -c` directly under `nono run --silent`,
-  prepending `SANDBOX_PATH` to `PATH` and syncing changes back to the host on exit.
+  prepending `SANDBOX_PATH` to `PATH` and syncing permitted user-space changes back to the host on
+  exit.
