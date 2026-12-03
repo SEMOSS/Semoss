@@ -72,8 +72,10 @@ import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.config.SubAgentSpec;
 import prerna.reactor.agent.exceptions.AgentCancelledException;
 import prerna.reactor.agent.exceptions.AgentInputRequiredException;
+import prerna.reactor.agent.mcp.AgentToolDecisionHandler;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.RunMCPToolReactor;
+import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
 import prerna.reactor.agent.stream.AgentRunStreamService;
@@ -176,11 +178,11 @@ final class HarnessToolExecutor {
 		// a routine run has nobody to approve; its ask tools are refused in
 		// executeToolSafely instead
 		List<Map<String, Object>> askToolCalls = CollaborationRunMode.isRoutine(room) ? List.of()
-				: getAskToolCalls(toolCalls);
+				: withoutRejectedRepeats(getAskToolCalls(toolCalls), ctx);
 		if (!askToolCalls.isEmpty()) {
 			List<Map<String, Object>> autoToolCalls = new ArrayList<>();
 			for (Map<String, Object> toolCall : toolCalls) {
-				if (!isAskTool(toolCall)) {
+				if (!askToolCalls.contains(toolCall)) {
 					autoToolCalls.add(toolCall);
 				}
 			}
@@ -446,6 +448,60 @@ final class HarnessToolExecutor {
 		return askToolCalls;
 	}
 
+	/**
+	 * The ask calls to put to the owner: those whose tool and arguments the owner has not already
+	 * rejected in this run. A repeat is left out, and runs as an explicit rejection instead.
+	 */
+	private static List<Map<String, Object>> withoutRejectedRepeats(List<Map<String, Object>> askToolCalls,
+			AgentRunContext ctx) {
+		if (askToolCalls.isEmpty()) {
+			return askToolCalls;
+		}
+		List<Map<String, Object>> toAsk = new ArrayList<>();
+		for (Map<String, Object> toolCall : askToolCalls) {
+			ParsedToolCall tc = new ParsedToolCall(toolCall);
+			if (!wasRejected(ctx.getRunId(), tc.rawToolName, tc.toolParams)) {
+				toAsk.add(toolCall);
+			}
+		}
+		return toAsk;
+	}
+
+	private static boolean wasRejected(String runId, String toolName, Map<String, Object> toolParams) {
+		if (runId == null || runId.isBlank()) {
+			return false;
+		}
+		try {
+			for (Map<String, Object> action : AgentRunActionStore.getActionsForRun(runId)) {
+				if ("REJECTED".equals(action.get("status")) && toolName.equals(action.get("toolName"))
+						&& sameArgs(action.get("toolArgs"), toolParams)) {
+					return true;
+				}
+			}
+		} catch (Exception e) {
+			// without the history the call is asked again, which is the safe side
+			logger.warn("HarnessToolExecutor: could not read rejected actions runId={}", runId, e);
+		}
+		return false;
+	}
+
+	private static boolean sameArgs(Object stored, Map<String, Object> toolParams) {
+		Object parsed = stored;
+		if (stored instanceof String text) {
+			try {
+				parsed = GSON.fromJson(text, TOOL_ARGUMENTS_TYPE);
+			} catch (Exception e) {
+				return false;
+			}
+		}
+		// both sides through JSON so numbers and nesting compare alike
+		Object current = GSON.fromJson(GSON.toJson(toolParams), TOOL_ARGUMENTS_TYPE);
+		if (parsed == null) {
+			return ((Map<?, ?>) current).isEmpty();
+		}
+		return GSON.fromJson(GSON.toJson(parsed), TOOL_ARGUMENTS_TYPE).equals(current);
+	}
+
 	private static boolean isAskTool(Map<String, Object> toolCall) {
 		if (toolCall == null) {
 			return false;
@@ -580,6 +636,11 @@ final class HarnessToolExecutor {
 					tc.rawToolName + " needs the owner's approval, and this scheduled routine runs "
 							+ "without them. Nothing was run. Do not retry it; your answer is delivered to the owner.",
 					false);
+		}
+		// a send the owner rejected in this run is not put to them again; a new message from the
+		// owner starts a new run
+		if (isAskTool(tc.toolCall) && wasRejected(ctx.getRunId(), tc.rawToolName, tc.toolParams)) {
+			return new ToolExecOutcome(AgentToolDecisionHandler.rejectedResult(tc.rawToolName), false);
 		}
 		// listed or not, a routine never changes memories
 		if (CollaborationRunMode.isRoutine(ctx.getRoom()) && CollaborationAgentTools.writesMemory(tc.rawToolName)) {
