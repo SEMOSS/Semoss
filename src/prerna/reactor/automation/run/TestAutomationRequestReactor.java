@@ -30,6 +30,7 @@ package prerna.reactor.automation.run;
 import java.util.Map;
 
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.reactor.automation.AutomationConstants;
 import prerna.reactor.automation.project.AutomationProjectService;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
@@ -92,7 +93,15 @@ public class TestAutomationRequestReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Sends one API Request node's definition once, using sample values for scope references.";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Sends one API Request node's call once so its author can see the response. Requires edit access "
+						+ "to the Automation project; references to other nodes' outputs need sample values in inputs.")
+				.key(ReactorKeysEnum.PROJECT, "The id of the Automation project")
+				.key(CONFIG_KEY, key -> key.type(String.class).required(true).description(
+						"The node's configuration as JSON (raw or Base64): the REST engineId and its arguments"))
+				.key(AutomationConstants.AUTOMATION_INPUTS_KEY, key -> key.type(String.class).description(
+						"Sample values for ${...} references, as JSON (raw or Base64)"))
+				.output(Map.class, "The response: status, headers, body, truncated and durationMs");
 	}
 }

@@ -102,6 +102,12 @@ public final class HttpRequestTemplate {
 	static final Set<String> METHODS = Set.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS");
 	static final Set<String> TYPES = Set.of("string", "integer", "number", "boolean", "array", "object");
 	static final Pattern HEADER_NAME = Pattern.compile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$");
+	/** Whether a header name carries a credential, by name or because the platform treats its name as a secret. */
+	public static boolean isCredentialHeader(String name) {
+		return name != null && (CREDENTIAL_HEADERS.contains(name.toLowerCase(Locale.ROOT))
+				|| prerna.security.SensitiveKeys.isSensitiveKey(name));
+	}
+
 	/** Secrets belong in the engine's auth fields, never in a plain header. */
 	static final Set<String> CREDENTIAL_HEADERS = Set.of("authorization", "proxy-authorization", "cookie",
 			"x-api-key", "api-key", "apikey", "x-auth-token");

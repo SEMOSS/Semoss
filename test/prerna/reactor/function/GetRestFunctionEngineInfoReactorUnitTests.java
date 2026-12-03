@@ -68,4 +68,27 @@ public class GetRestFunctionEngineInfoReactorUnitTests {
 		assertFalse((Boolean) parameters.get(2).get("required"));
 		assertEquals(1L, parameters.get(2).get("defaultValue"));
 	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void anOriginalEnginesCredentialHeadersAreNeverShown() {
+		Properties props = new Properties();
+		props.setProperty("HTTP_METHOD", "GET");
+		props.setProperty("URL", "https://api.example.com/weather");
+		props.setProperty("HEADERS",
+				"{\"Authorization\":\"Bearer top-secret\",\"X-Custom-Token\":\"also-secret\",\"Accept\":\"application/json\"}");
+
+		Map<String, Object> info = GetRestFunctionEngineInfoReactor.describe("engine-2", props);
+
+		assertFalse(info.toString().contains("top-secret"));
+		assertFalse(info.toString().contains("also-secret"));
+		assertEquals(Boolean.TRUE, info.get("legacy"));
+		List<Map<String, Object>> headers = (List<Map<String, Object>>) info.get("headers");
+		assertEquals(3, headers.size());
+		assertEquals("", headers.get(0).get("value"));
+		assertEquals(Boolean.TRUE, headers.get(0).get("masked"));
+		assertEquals(Boolean.TRUE, headers.get(1).get("masked"));
+		assertEquals("application/json", headers.get(2).get("value"));
+		assertFalse(headers.get(2).containsKey("masked"));
+	}
 }
