@@ -33,29 +33,37 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** Minimal, owner-scoped negative relationships. No email content or Work state is retained here. */
+/**
+ * Minimal, owner-scoped negative relationships. No email content or Work state
+ * is retained here.
+ */
 public final class BrainThreadTopicDecisions {
 	private BrainThreadTopicDecisions() {
 	}
 
 	static void lockThread(String ownerId, String ownerType, String threadId) {
-		String found = CollaborationDbUtils.queryOne("SELECT THREAD_ID FROM BRAIN_THREAD WHERE OWNER_ID = ? "
-				+ "AND OWNER_TYPE = ? AND THREAD_ID = ? FOR UPDATE", rs -> rs.getString(1), ownerId, ownerType, threadId);
+		String found = CollaborationDbUtils.queryOne(
+				"SELECT THREAD_ID FROM BRAIN_THREAD WHERE OWNER_ID = ? "
+						+ "AND OWNER_TYPE = ? AND THREAD_ID = ? FOR UPDATE",
+				rs -> rs.getString(1), ownerId, ownerType, threadId);
 		if (found == null) {
 			throw new IllegalArgumentException("Thread not found");
 		}
 	}
 
 	static Set<String> rejected(String ownerId, String ownerType, String threadId) {
-		return new HashSet<>(CollaborationDbUtils.query("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC_REJECTION "
-				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?", rs -> rs.getString(1),
-				ownerId, ownerType, threadId));
+		return new HashSet<>(CollaborationDbUtils.query(
+				"SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC_REJECTION "
+						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?",
+				rs -> rs.getString(1), ownerId, ownerType, threadId));
 	}
 
 	/** Called under the thread row lock in the same transaction as its links. */
 	static void remember(String ownerId, String ownerType, String threadId, String topicId, boolean rejected) {
-		CollaborationDbUtils.update("DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? "
-				+ "AND OWNER_TYPE = ? AND THREAD_ID = ? AND TOPIC_ID = ?", ownerId, ownerType, threadId, topicId);
+		CollaborationDbUtils.update(
+				"DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? "
+						+ "AND OWNER_TYPE = ? AND THREAD_ID = ? AND TOPIC_ID = ?",
+				ownerId, ownerType, threadId, topicId);
 		if (rejected) {
 			CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD_TOPIC_REJECTION "
 					+ "(OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, CHANGED_BY, CHANGED_AT) VALUES (?, ?, ?, ?, ?, ?)",
@@ -63,15 +71,21 @@ public final class BrainThreadTopicDecisions {
 		}
 	}
 
-	/** A combined scope keeps negative examples unless the conversation already belongs in either scope. */
+	/**
+	 * A combined scope keeps negative examples unless the conversation already
+	 * belongs in either scope.
+	 */
 	static void merge(Connection conn, String ownerId, String ownerType, String sourceId, String targetId)
 			throws SQLException {
-		List<String> negatives = CollaborationDbUtils.query("SELECT THREAD_ID FROM BRAIN_THREAD_TOPIC_REJECTION "
-				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ? ORDER BY THREAD_ID", rs -> rs.getString(1),
-				ownerId, ownerType, sourceId);
+		List<String> negatives = CollaborationDbUtils.query(
+				"SELECT THREAD_ID FROM BRAIN_THREAD_TOPIC_REJECTION "
+						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ? ORDER BY THREAD_ID",
+				rs -> rs.getString(1), ownerId, ownerType, sourceId);
 		for (String threadId : negatives) {
-			if (!CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-					+ "AND THREAD_ID = ? AND TOPIC_ID IN (?, ?)", ownerId, ownerType, threadId, sourceId, targetId)) {
+			if (!CollaborationDbUtils.exists(
+					"SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+							+ "AND THREAD_ID = ? AND TOPIC_ID IN (?, ?)",
+					ownerId, ownerType, threadId, sourceId, targetId)) {
 				remember(ownerId, ownerType, threadId, targetId, true);
 			}
 		}
@@ -79,7 +93,90 @@ public final class BrainThreadTopicDecisions {
 				+ "AND OWNER_TYPE = ? AND TOPIC_ID = ? AND THREAD_ID IN (SELECT THREAD_ID FROM BRAIN_THREAD_TOPIC "
 				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID IN (?, ?))", ownerId, ownerType, targetId,
 				ownerId, ownerType, sourceId, targetId);
-		CollaborationDbUtils.update(conn, "DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? "
-				+ "AND OWNER_TYPE = ? AND TOPIC_ID = ?", ownerId, ownerType, sourceId);
+		CollaborationDbUtils.update(conn,
+				"DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? " + "AND OWNER_TYPE = ? AND TOPIC_ID = ?",
+				ownerId, ownerType, sourceId);
+	}
+
+	/**
+	 * Record rejection for all candidate topics when user ignores a thread. Issue
+	 * #3399
+	 */
+	public static void ignoreThreadForTopics(String ownerId, String ownerType, String threadId,
+			java.util.List<String> topicIds) {
+		if (topicIds == null || topicIds.isEmpty()) {
+			return;
+		}
+		for (String topicId : topicIds) {
+			remember(ownerId, ownerType, threadId, topicId, true);
+		}
+	}
+
+	/** Check if a thread has been ignored by the user. Issue #3399 */
+	public static boolean isIgnored(String ownerId, String ownerType, String threadId) {
+		return CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC_REJECTION "
+				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?", ownerId, ownerType, threadId);
+	}
+
+	/** Remove ignore decision for a thread across all topics. Issue #3399 */
+	public static void unignoreThread(String ownerId, String ownerType, String threadId) {
+		CollaborationDbUtils.update(
+				"DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? " + "AND OWNER_TYPE = ? AND THREAD_ID = ?",
+				ownerId, ownerType, threadId);
+	}
+
+	/** File a thread to multiple topics and record acceptance. Issue #3399 */
+	public static void fileToMultipleTopics(String ownerId, String ownerType, String threadId,
+			java.util.List<String> topicIds) {
+		if (topicIds == null || topicIds.isEmpty()) {
+			return;
+		}
+		boolean isPrimary = true;
+		for (String topicId : topicIds) {
+			fileThreadToTopic(ownerId, ownerType, threadId, topicId, isPrimary);
+			isPrimary = false; // Only first topic is primary
+		}
+		// Clear any previous rejections for these topics (user accepted by filing)
+		CollaborationDbUtils.update(
+				"DELETE FROM BRAIN_THREAD_TOPIC_REJECTION WHERE OWNER_ID = ? "
+						+ "AND OWNER_TYPE = ? AND THREAD_ID = ? AND TOPIC_ID IN ("
+						+ topicIds.stream().map(id -> "?").collect(java.util.stream.Collectors.joining(",")) + ")",
+				buildFileParams(ownerId, ownerType, threadId, topicIds).toArray());
+	}
+
+	/** File a single thread to a topic. Issue #3399 */
+	private static void fileThreadToTopic(String ownerId, String ownerType, String threadId, String topicId,
+			boolean isPrimary) {
+		// Use OWNER mechanism: if thread already linked to this topic, skip
+		String existing = CollaborationDbUtils.queryOne(
+				"SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+						+ "AND THREAD_ID = ? AND TOPIC_ID = ?",
+				rs -> rs.getString(1), ownerId, ownerType, threadId, topicId);
+
+		if (existing == null) {
+			CollaborationDbUtils.update("INSERT INTO BRAIN_THREAD_TOPIC (OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, "
+					+ "SOURCE, CONFIDENCE, IS_PRIMARY, SIGNALS_JSON, CLASSIFIER_VERSION, CHANGED_BY, CHANGED_AT) "
+					+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ownerId, ownerType, threadId, topicId, "owner", 1.0, // confidence
+																														// =
+																														// 1.0
+																														// for
+																														// explicit
+																														// user																								// selection
+					isPrimary, // IS_PRIMARY
+					"{}", // SIGNALS_JSON = empty
+					"1.0", // CLASSIFIER_VERSION
+					BrainProfileUtils.YOU, CollaborationDbUtils.now());
+		}
+	}
+
+	/** Helper to build parameters for batch delete. Issue #3399 */
+	private static java.util.List<Object> buildFileParams(String ownerId, String ownerType, String threadId,
+			java.util.List<String> topicIds) {
+		java.util.List<Object> params = new java.util.ArrayList<>();
+		params.add(ownerId);
+		params.add(ownerType);
+		params.add(threadId);
+		params.addAll(topicIds);
+		return params;
 	}
 }
