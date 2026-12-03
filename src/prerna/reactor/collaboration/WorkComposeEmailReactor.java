@@ -152,7 +152,10 @@ public class WorkComposeEmailReactor extends AbstractCollaborationReactor {
 			if (email != null)
 				return email;
 			throw new IllegalArgumentException(
-					"The " + key + " email is not included in this chat or available in your Brain. " + retry);
+					(CollaborationUtils.brainEnabled()
+							? "The " + key + " email is not included in this chat or available in your Brain. "
+							: "The " + key + " email is not included in this chat or available under your mail rules. ")
+							+ retry);
 		}
 		try {
 			String token = MicrosoftLoginUtils.getValidAccessToken(user);
@@ -218,7 +221,9 @@ public class WorkComposeEmailReactor extends AbstractCollaborationReactor {
 								+ "In the owner's assistant chat, prefer emailRef (email:...) from ReadThread over its long Outlook id. "
 								+ "An exact native email id from the Work context or Chat threads is also accepted. "
 								+ "Delegation rooms must use selected or an exact native id included in their context. "
-								+ "Topic and home chats can reply to accessible Brain emails without adding the thread to the chat. "
+								+ (CollaborationUtils.brainEnabled()
+										? "Topic and home chats can reply to accessible Brain emails without adding the thread to the chat. "
+										: "Assistant chats can reply to any accessible email without adding the conversation to the chat. ")
 								+ "The reply stays in that email's thread. Leave it out for a new email.")
 				.key(FORWARD,
 						"Use \"selected\" to forward the selected email. In the owner's assistant chat, prefer emailRef (email:...) from ReadThread. "

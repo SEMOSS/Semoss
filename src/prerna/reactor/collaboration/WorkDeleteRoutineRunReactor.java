@@ -57,7 +57,7 @@ public class WorkDeleteRoutineRunReactor extends AbstractCollaborationReactor {
 						+ "opened from it and the rooms its agent worked in, and returns those rooms' ids; when it was the "
 						+ "routine's latest run, Routines stops showing its result")
 				.key(ROUTINE_ID,
-						"Routine id: inbox-daily-brief, weekly-meeting-agendas, event-planning, expense-review, or the id of "
+						"Routine id: inbox-daily-brief, weekly-meeting-agendas, event-planning, expense-review, wiki-maintenance, or the id of "
 								+ "one of the owner's own routines")
 				.key(RUN_ID, "The run to delete, from the routine's run history");
 	}

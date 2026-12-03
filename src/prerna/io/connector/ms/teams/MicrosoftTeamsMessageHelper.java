@@ -37,6 +37,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -151,6 +152,10 @@ public class MicrosoftTeamsMessageHelper {
 	// older chats in a row that end a walk with a cutoff
 	private static final int OLDER_RUN_TO_STOP = 25;
 	private static final int MAX_CHATS_SCANNED = 500;
+	private static final int CHAT_SEARCH_MAX_SCANNED = 250;
+	private static final long CHAT_SEARCH_DEADLINE_MS = 8_000L;
+	private static final Timeout CHAT_SEARCH_PAGE_TIMEOUT = Timeout.ofSeconds(8);
+	private static final int CHAT_PREVIEW_CHARS = 200;
 
 	/**
 	 * How many messages one page of a listing asks Graph for. Graph rejects a
@@ -239,7 +244,23 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static List<Map<String, Object>> listChats(String accessToken, String userEmail, boolean includeLastMessage,
 			boolean unreadOnly, int limit, Instant since) throws Exception {
+		return listChats(accessToken, userEmail, includeLastMessage, unreadOnly, limit, since, null, null);
+	}
+
+	/**
+	 * Lists or searches the chats the signed in user is in, optionally filtering by
+	 * {@code query} (chat topic/name or participant names/emails) and/or
+	 * {@code person} (participant names/emails).
+	 */
+	public static List<Map<String, Object>> listChats(String accessToken, String userEmail, boolean includeLastMessage,
+			boolean unreadOnly, int limit, Instant since, String query, String person) throws Exception {
 		try {
+			List<String> queryWords = chatSearchTokens(query);
+			List<String> personWords = chatSearchTokens(person);
+			if (!queryWords.isEmpty() || !personWords.isEmpty()) {
+				return searchChats(accessToken, userEmail, includeLastMessage, unreadOnly, limit, since, queryWords,
+						personWords);
+			}
 			boolean withPreview = includeLastMessage || unreadOnly || since != null;
 			// the last message names most 1:1 chats, so only a plain listing pays for the
 			// members
@@ -300,6 +321,158 @@ public class MicrosoftTeamsMessageHelper {
 			classLogger.error("Failed to list the Microsoft Teams chats of the signed in user.", e);
 			throw e;
 		}
+	}
+
+	private static List<Map<String, Object>> searchChats(String accessToken, String userEmail,
+			boolean includeLastMessage, boolean unreadOnly, int limit, Instant since, List<String> queryWords,
+			List<String> personWords) throws Exception {
+		String nextUrl = chatsUrl(MEMBERS, CHAT_PAGE_SIZE, false);
+		List<Map<String, Object>> matches = new ArrayList<>();
+		long deadline = System.currentTimeMillis() + CHAT_SEARCH_DEADLINE_MS;
+		int scanned = 0;
+		int pages = 0;
+		while (nextUrl != null && scanned < CHAT_SEARCH_MAX_SCANNED) {
+			if (pages > 0 && System.currentTimeMillis() >= deadline) {
+				break;
+			}
+			Map<String, Object> json = readMap(HttpHelperUtility.getRequest(
+					ConnectorGuards.requireUnder(nextUrl, MicrosoftTokenFiller.MS_GRAPH_BASE_API), headers(accessToken),
+					null, null, null, CHAT_SEARCH_PAGE_TIMEOUT));
+			if (json == null) {
+				break;
+			}
+			pages++;
+			for (Map<String, Object> chat : mapList(json.get(VALUE))) {
+				scanned++;
+				Map<String, Object> described = MicrosoftTeamsMessageMapper.toChat(chat, userEmail,
+						LIST_CHAT_MEMBERS);
+				if (since != null) {
+					Instant at = chatActivityAt(described);
+					if (at == null || at.isBefore(since)) {
+						continue;
+					}
+				}
+				if (!matchesChat(chat, described, queryWords, personWords)) {
+					continue;
+				}
+				matches.add(described);
+				if (scanned >= CHAT_SEARCH_MAX_SCANNED) {
+					break;
+				}
+			}
+			Object next = json.get(NEXT_LINK);
+			nextUrl = next == null ? null : next.toString();
+		}
+
+		matches.sort(Comparator.comparing(MicrosoftTeamsMessageHelper::chatActivityAt,
+				Comparator.nullsLast(Comparator.reverseOrder())));
+
+		if (!includeLastMessage && !unreadOnly) {
+			return limit > 0 && matches.size() > limit ? new ArrayList<>(matches.subList(0, limit)) : matches;
+		}
+
+		int enrichMax = unreadOnly ? Math.min(matches.size(), Math.max(limit > 0 ? limit * 2 : 20, 20))
+				: Math.min(matches.size(), limit > 0 ? limit : matches.size());
+		List<Map<String, Object>> out = new ArrayList<>();
+		for (int i = 0; i < enrichMax; i++) {
+			Map<String, Object> chat = matches.get(i);
+			String chatId = ValueUtils.toNonBlankString(chat.get(ID));
+			if (chatId != null) {
+				try {
+					List<Map<String, Object>> latest = listChatMessages(accessToken, chatId, CHAT_PREVIEW_CHARS, 1,
+							false, Timeout.ofSeconds(5));
+					if (!latest.isEmpty()) {
+						Map<String, Object> last = latest.get(0);
+						chat.put("lastMessage", last);
+						String lastAt = ValueUtils.toNonBlankString(last.get("createdDateTime"));
+						String readAt = ValueUtils.toNonBlankString(chat.get("lastMessageReadDateTime"));
+						chat.put(HAS_UNREAD, MicrosoftTeamsMessageMapper.isUnread(lastAt, readAt));
+					}
+				} catch (Exception e) {
+					classLogger.debug("Could not read latest message for chat '{}': {}", chatId, e.getMessage());
+				}
+			}
+			if (unreadOnly && (!Boolean.TRUE.equals(chat.get(HAS_UNREAD))
+					|| Boolean.TRUE.equals(chat.get("isHidden")))) {
+				continue;
+			}
+			out.add(chat);
+			if (limit > 0 && out.size() >= limit) {
+				break;
+			}
+		}
+		return out;
+	}
+
+	private static List<String> chatSearchTokens(String text) {
+		if (text == null || text.isBlank()) {
+			return List.of();
+		}
+		List<String> tokens = new ArrayList<>();
+		for (String part : text.trim().toLowerCase(Locale.ROOT).split("[\\s,;]+")) {
+			String cleaned = part.replaceAll("^[^\\p{L}\\p{N}@._+-]+|[^\\p{L}\\p{N}@._+-]+$", "");
+			if (cleaned.length() >= 2) {
+				tokens.add(cleaned);
+			}
+		}
+		if (tokens.isEmpty()) {
+			String single = text.trim().toLowerCase(Locale.ROOT);
+			if (!single.isEmpty()) {
+				tokens.add(single);
+			}
+		}
+		return tokens;
+	}
+
+	private static boolean matchesChat(Map<String, Object> rawChat, Map<String, Object> described,
+			List<String> queryWords, List<String> personWords) {
+		StringBuilder memberText = new StringBuilder();
+		for (Map<String, Object> member : mapList(rawChat.get(MEMBERS))) {
+			Object name = member.get(DISPLAY_NAME);
+			Object email = member.get("email");
+			if (name != null) {
+				memberText.append(' ').append(name);
+			}
+			if (email != null) {
+				memberText.append(' ').append(email);
+			}
+		}
+		String display = ValueUtils.toNonBlankString(described.get(DISPLAY_NAME));
+		String topic = ValueUtils.toNonBlankString(described.get(TOPIC));
+		String personHaystack = (memberText.toString() + " " + (display == null ? "" : display))
+				.toLowerCase(Locale.ROOT);
+		if (!personWords.isEmpty() && !personWords.stream().allMatch(personHaystack::contains)) {
+			return false;
+		}
+		if (!queryWords.isEmpty()) {
+			String queryHaystack = ((topic == null ? "" : topic) + " " + personHaystack).toLowerCase(Locale.ROOT);
+			if (!queryWords.stream().allMatch(queryHaystack::contains)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static Instant chatActivityAt(Map<String, Object> chat) {
+		Instant last = lastMessageAt(chat);
+		if (last != null) {
+			return last;
+		}
+		for (String key : List.of("lastUpdatedDateTime", "createdDateTime")) {
+			String text = ValueUtils.toNonBlankString(chat.get(key));
+			if (text == null) {
+				continue;
+			}
+			try {
+				Instant at = Instant.parse(text);
+				if (!at.isBefore(Instant.EPOCH)) {
+					return at;
+				}
+			} catch (DateTimeParseException ignored) {
+				// try next timestamp
+			}
+		}
+		return null;
 	}
 
 	// A 1:1 chat has no topic and was listed without members: name it after the

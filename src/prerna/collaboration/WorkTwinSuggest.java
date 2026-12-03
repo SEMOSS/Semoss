@@ -27,6 +27,10 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
@@ -54,13 +58,19 @@ import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
+import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
+import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.io.connector.ms.teams.MicrosoftTeamsMessageHelper;
-import prerna.om.Insight;
+import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
+import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
 // What a Digital Twin could know, suggested from one sentence. A model writes what to search for, the owner's own
@@ -172,7 +182,29 @@ public final class WorkTwinSuggest {
 	 *         {@code notes}, one for each place that could not be searched or was searched only in part
 	 */
 	public static Map<String, Object> suggest(User user, String prompt, List<String> kinds, Integer sinceDays) {
+		return suggest(user, prompt, kinds, sinceDays, null, null);
+	}
+
+	/**
+	 * Suggests net-new emails, Teams chats, and files for a Digital Twin,
+	 * optionally seeded from {@code twinId}'s description and {@code twin-sources.json}
+	 * and excluding items already copied into the twin.
+	 */
+	public static Map<String, Object> suggest(User user, String prompt, List<String> kinds, Integer sinceDays,
+			String twinId, Boolean excludeExisting) {
+		String cleanTwinId = twinId == null || twinId.isBlank() ? null : twinId.trim();
 		String asked = prompt == null ? "" : prompt.replaceAll("\\s+", " ").trim();
+		TwinSeed seed = cleanTwinId == null ? null : loadTwinSeed(user, cleanTwinId);
+		if (seed != null) {
+			if (asked.isEmpty()) {
+				asked = seed.prompt();
+			} else if (!seed.prompt().isEmpty()) {
+				asked = asked + " (" + seed.prompt() + ")";
+			}
+			if (asked.length() > MAX_PROMPT) {
+				asked = asked.substring(0, MAX_PROMPT);
+			}
+		}
 		if (asked.isEmpty()) {
 			throw new IllegalArgumentException("Say what this twin should know");
 		}
@@ -186,7 +218,11 @@ public final class WorkTwinSuggest {
 		if (sinceDays != null && sinceDays <= 0) {
 			throw new IllegalArgumentException("sinceDays must be greater than 0");
 		}
-		Instant since = sinceDays == null ? null : Instant.now().minus(sinceDays, ChronoUnit.DAYS);
+		Integer effectiveDays = sinceDays != null ? sinceDays : (seed == null ? null : seed.defaultSinceDays());
+		Instant since = effectiveDays == null ? null : Instant.now().minus(effectiveDays, ChronoUnit.DAYS);
+		boolean exclude = excludeExisting != null ? excludeExisting : (cleanTwinId != null);
+		Set<String> excludedKeys = exclude && seed != null ? seed.existingKeys() : Set.of();
+
 		String engine = BrainTopicModel.engine(user);
 		IModelEngine model = engine == null ? null : Utility.getModel(engine);
 		if (model == null) {
@@ -215,8 +251,10 @@ public final class WorkTwinSuggest {
 		Read<List<Map<String, Object>>> chats = wanted.contains(CHAT) ? new TeamsChats(token, email) : null;
 		Read<List<Map<String, Object>>> files = wanted.contains(FILE) ? words -> MicrosoftOneDriveHelper
 				.searchEverywhere(token, words, since == null ? PER_QUERY : DATED_FILES_PER_QUERY) : null;
-		return suggest(user, asked, since, model, folders, mail, chats, files,
-				chatId -> MicrosoftTeamsMessageHelper.getChat(token, chatId, email));
+		Map<String, Object> result = suggest(user, asked, since, model, folders, mail, chats, files,
+				chatId -> MicrosoftTeamsMessageHelper.getChat(token, chatId, email), excludedKeys);
+		attachSensitivityLabels(user, token, result);
+		return result;
 	}
 
 	// since is the oldest an item may be, null for any age; a place that is not searched is null
@@ -224,9 +262,25 @@ public final class WorkTwinSuggest {
 			BrainMailFolders.Tree folders, Read<List<Map<String, Object>>> mail,
 			Read<List<Map<String, Object>>> chats, Read<List<Map<String, Object>>> files,
 			Read<Map<String, Object>> chat) {
+		Map<String, Object> result = suggest(user, asked, since, model, folders, mail, chats, files, chat, Set.of());
+		if (result.get("suggestions") instanceof List<?> list) {
+			for (Object o : list) {
+				if (o instanceof Map<?, ?> m) {
+					m.remove("_messageId");
+					m.remove("_rawSensitivity");
+				}
+			}
+		}
+		return result;
+	}
+
+	static Map<String, Object> suggest(User user, String asked, Instant since, IModelEngine model,
+			BrainMailFolders.Tree folders, Read<List<Map<String, Object>>> mail,
+			Read<List<Map<String, Object>>> chats, Read<List<Map<String, Object>>> files,
+			Read<Map<String, Object>> chat, Set<String> excludedKeys) {
 		long started = System.nanoTime();
 		// 1. the model writes what to search each place for
-		Map<String, Object> plan = ask(model, user, Map.of("request", asked), PLAN_INSTRUCTIONS, PLAN_SCHEMA, 400,
+		Map<String, Object> plan = ask(model, user, Map.of("request", asked), PLAN_INSTRUCTIONS, PLAN_SCHEMA,
 				"mail");
 
 		// 2. each place's own search, the three places at once
@@ -277,6 +331,9 @@ public final class WorkTwinSuggest {
 			}
 			Map<String, Object> thread = item(EMAIL, conversation, subject, BrainTopicBodySearch.sender(message),
 					message.get("receivedDateTime"), preview);
+			if (message.get("id") != null) {
+				thread.put("_messageId", message.get("id").toString());
+			}
 			// whose picture the page shows beside it
 			if (address != null) {
 				thread.put(PERSON, Map.of("email", address));
@@ -322,7 +379,14 @@ public final class WorkTwinSuggest {
 			if (file.get("driveId") != null) {
 				item.put("driveId", file.get("driveId").toString());
 			}
+			if (file.get("sensitivityLabel") != null) {
+				item.put("_rawSensitivity", file.get("sensitivityLabel"));
+			}
 			keep(items, item);
+		}
+
+		if (excludedKeys != null && !excludedKeys.isEmpty()) {
+			items.keySet().removeAll(excludedKeys);
 		}
 
 		// 4. the model keeps what fits; it reads a short name for each item, since Microsoft's ids are long and easy
@@ -346,7 +410,7 @@ public final class WorkTwinSuggest {
 			Map<String, Object> input = new LinkedHashMap<>();
 			input.put("request", asked);
 			input.put("items", read);
-			Object answer = ask(model, user, input, PICK_INSTRUCTIONS, PICK_SCHEMA, 6000, "picks").get("picks");
+			Object answer = ask(model, user, input, PICK_INSTRUCTIONS, PICK_SCHEMA, "picks").get("picks");
 			Set<Integer> picked = new HashSet<>();
 			for (Object pick : answer instanceof List<?> picks ? picks : List.of()) {
 				// a name the model made up, or gave twice, is not an item
@@ -725,17 +789,13 @@ public final class WorkTwinSuggest {
 
 	// the model's answer as JSON that holds the key it must, asked once more when it does not
 	static Map<String, Object> ask(IModelEngine model, User user, Map<String, Object> input,
-			String instructions, Map<String, Object> schema, int maxTokens, String key) {
+			String instructions, Map<String, Object> schema, String key) {
 		for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
 			Map<String, Object> params = new LinkedHashMap<>();
 			params.put("temperature", 0);
-			params.put("max_tokens", maxTokens);
 			params.put("schema", schema);
-			// an insight of its own: nothing goes through a room
-			Insight insight = new Insight();
-			insight.setUser(user);
-			Map<String, Object> answer = CollaborationDbUtils.firstJsonObject(
-					model.ask(CollaborationDbUtils.toJson(input), instructions, insight, params).getStringResponse());
+			Map<String, Object> answer = CollaborationDbUtils.firstJsonObject(CollaborationDbUtils
+					.isolatedAsk(model, user, CollaborationDbUtils.toJson(input), instructions, params));
 			if (answer != null && answer.containsKey(key)) {
 				return answer;
 			}
@@ -755,5 +815,266 @@ public final class WorkTwinSuggest {
 		}
 		return Map.of("type", "object", "additionalProperties", false, "required", new ArrayList<>(byName.keySet()),
 				"properties", byName);
+	}
+
+	// ---- twin seeding & sensitivity metadata ----
+
+	private record TwinSeed(String prompt, Set<String> existingKeys, Integer defaultSinceDays) {
+	}
+
+	private static TwinSeed loadTwinSeed(User user, String twinId) {
+		if (!SecurityProjectUtils.isDigitalTwin(twinId) || !SecurityProjectUtils.userCanEditProject(user, twinId)) {
+			throw new IllegalArgumentException("You cannot edit this Digital Twin");
+		}
+		IProject project = Utility.getProject(twinId);
+		if (project == null) {
+			throw new IllegalArgumentException("Digital Twin not found");
+		}
+		StringBuilder seed = new StringBuilder();
+		String name = CollaborationDbUtils.asString(project.getEngineName());
+		if (name != null && !name.isBlank()) {
+			seed.append(name.trim());
+		}
+		Map<String, Object> meta = SecurityProjectUtils.getAggregateProjectMetadata(twinId,
+				List.of("description", "markdown"), true);
+		String desc = CollaborationDbUtils.asString(meta.get("description"));
+		if (desc != null && !desc.isBlank()) {
+			if (seed.length() > 0) {
+				seed.append(" - ");
+			}
+			seed.append(desc.trim());
+		}
+
+		Set<String> existingKeys = new HashSet<>();
+		Instant latestCopyAt = null;
+		List<String> sourceNames = new ArrayList<>();
+
+		Path assets = Path.of(EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
+				project.getEngineId(), project.getEngineName()));
+		Path record = assets.resolve(WorkTwinUpdates.RECORD);
+		if (Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) {
+			try {
+				Map<String, Object> entries = CollaborationDbUtils.parseMap(Files.readString(record));
+				if (entries != null) {
+					for (Map.Entry<String, Object> entry : entries.entrySet()) {
+						String path = entry.getKey();
+						if (!(entry.getValue() instanceof String key) || key.isBlank() || path.startsWith("drive:")) {
+							continue;
+						}
+						if (path.startsWith("public/emails/")) {
+							if (key.startsWith("conversation:")) {
+								existingKeys.add(EMAIL + ":" + key.substring("conversation:".length()));
+							} else {
+								existingKeys.add(EMAIL + ":" + key);
+							}
+						} else if (path.startsWith("public/teams-chats/")) {
+							existingKeys.add(CHAT + ":" + key);
+						} else if (path.startsWith("public/files/")) {
+							existingKeys.add(FILE + ":" + key);
+						}
+						String fileName = Path.of(path).getFileName().toString();
+						int dot = fileName.lastIndexOf('.');
+						String base = (dot > 0 ? fileName.substring(0, dot) : fileName)
+								.replaceFirst("^(Email thread|Teams chat)\\s*-\\s*", "").trim();
+						if (!base.isBlank() && sourceNames.size() < 8 && !sourceNames.contains(base)) {
+							sourceNames.add(base);
+						}
+						Path copiedFile = assets.resolve(path).normalize();
+						if (copiedFile.startsWith(assets) && Files.isRegularFile(copiedFile, LinkOption.NOFOLLOW_LINKS)) {
+							Instant mtime = Files.getLastModifiedTime(copiedFile, LinkOption.NOFOLLOW_LINKS).toInstant();
+							if (latestCopyAt == null || mtime.isAfter(latestCopyAt)) {
+								latestCopyAt = mtime;
+							}
+						}
+					}
+				}
+			} catch (IOException | RuntimeException e) {
+				classLogger.debug("Could not read twin-sources.json for {}: {}", twinId, e.getMessage());
+			}
+		}
+		if (!sourceNames.isEmpty()) {
+			if (seed.length() > 0) {
+				seed.append("; existing topics: ");
+			}
+			seed.append(String.join(", ", sourceNames));
+		}
+		Integer defaultSinceDays = null;
+		if (latestCopyAt != null) {
+			long days = ChronoUnit.DAYS.between(latestCopyAt, Instant.now()) + 1;
+			defaultSinceDays = (int) Math.max(1L, Math.min(365L, days));
+		}
+		return new TwinSeed(seed.toString(), existingKeys, defaultSinceDays);
+	}
+
+	private static final Pattern UUID_PATTERN = Pattern
+			.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+	private static final Pattern MSIP_LABEL_NAME = Pattern.compile("MSIP_Label_([^=;]+)_Name=([^;]+)",
+			Pattern.CASE_INSENSITIVE);
+
+	@SuppressWarnings("unchecked")
+	private static void attachSensitivityLabels(User user, String token, Map<String, Object> result) {
+		if (!(result.get("suggestions") instanceof List<?> list)) {
+			return;
+		}
+		for (Object entry : list) {
+			if (!(entry instanceof Map<?, ?> raw)) {
+				continue;
+			}
+			Map<String, Object> suggestion = (Map<String, Object>) raw;
+			Object rawMsgId = suggestion.remove("_messageId");
+			Object rawSensitivity = suggestion.remove("_rawSensitivity");
+			String label = extractSensitivityName(rawSensitivity);
+			String kind = CollaborationDbUtils.asString(suggestion.get("kind"));
+			if (label == null && EMAIL.equals(kind) && rawMsgId instanceof String msgId && !msgId.isBlank()) {
+				label = readEmailSensitivityLabel(user, msgId);
+			} else if (label == null && FILE.equals(kind) && token != null) {
+				label = readFileSensitivityLabel(token, CollaborationDbUtils.asString(suggestion.get("driveId")),
+						CollaborationDbUtils.asString(suggestion.get("id")));
+			}
+			if (label != null && (label.isBlank() || isUuid(label))) {
+				label = null;
+			}
+			if (label != null) {
+				label = label.trim();
+				suggestion.put("sensitivityLabel", label);
+				String lower = label.toLowerCase(Locale.ROOT);
+				if (lower.contains("confidential") || lower.contains("restricted") || lower.contains("secret")
+						|| lower.contains("private") || lower.contains("client")) {
+					suggestion.put("sensitivityWarning",
+							"Sensitivity label \"" + label + "\" detected. Verify sharing is permitted before copying.");
+				}
+			}
+		}
+	}
+
+	private static String readEmailSensitivityLabel(User user, String messageId) {
+		try {
+			Map<String, Object> msg = BrainMailHeaderSource.current().message(user, messageId);
+			if (msg == null) {
+				return null;
+			}
+			Object rawLabel = msg.get("sensitivityLabel");
+			String direct = extractSensitivityName(rawLabel);
+			if (direct != null) {
+				return direct;
+			}
+			String targetLabelId = extractLabelId(rawLabel);
+			if (msg.get("internetMessageHeaders") instanceof List<?> headers) {
+				for (Object h : headers) {
+					if (!(h instanceof Map<?, ?> map)) {
+						continue;
+					}
+					String name = CollaborationDbUtils.asString(map.get("name"));
+					String value = CollaborationDbUtils.asString(map.get("value"));
+					if (name == null || value == null || value.isBlank()) {
+						continue;
+					}
+					if ("msip_labels".equalsIgnoreCase(name)) {
+						String parsed = parseMsipLabelName(value, targetLabelId);
+						if (parsed != null) {
+							return parsed;
+						}
+					}
+					if ("sensitivity".equalsIgnoreCase(name) && !"normal".equalsIgnoreCase(value.trim())
+							&& !isUuid(value.trim())) {
+						return value.trim();
+					}
+				}
+			}
+		} catch (Exception e) {
+			classLogger.debug("Could not read sensitivity label for message {}: {}", messageId, e.getMessage());
+		}
+		return null;
+	}
+
+	private static String readFileSensitivityLabel(String token, String driveId, String itemId) {
+		if (itemId == null || itemId.isBlank()) {
+			return null;
+		}
+		try {
+			String base = (driveId == null || driveId.isBlank())
+					? MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/me/drive"
+					: MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/drives/" + ConnectorGuards.segment(driveId);
+			String url = base + "/items/" + ConnectorGuards.segment(itemId) + "?$select=id,sensitivityLabel";
+			Map<String, Object> item = CollaborationDbUtils.parseMap(HttpHelperUtility.getRequest(
+					ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API),
+					MicrosoftLoginUtils.getBearerHeader(token), null, null, null, BrainGraphHeaderSource.TIMEOUT));
+			return item == null ? null : extractSensitivityName(item.get("sensitivityLabel"));
+		} catch (Exception e) {
+			classLogger.debug("Could not read sensitivity label for file {}: {}", itemId, e.getMessage());
+			return null;
+		}
+	}
+
+	private static String extractSensitivityName(Object raw) {
+		if (raw instanceof Map<?, ?> map) {
+			String display = CollaborationDbUtils.asString(map.get("displayName"));
+			if (display != null && !display.isBlank() && !isUuid(display)) {
+				return display.trim();
+			}
+			String name = CollaborationDbUtils.asString(map.get("name"));
+			if (name != null && !name.isBlank() && !isUuid(name)) {
+				return name.trim();
+			}
+			// Never fall back to raw labelId UUID; let msip_labels header parsing resolve the human-readable name
+			return null;
+		}
+		if (raw instanceof String s && !s.isBlank() && !isUuid(s)) {
+			return s.trim();
+		}
+		return null;
+	}
+
+	private static String extractLabelId(Object raw) {
+		if (raw instanceof Map<?, ?> map) {
+			String id = CollaborationDbUtils.asString(map.get("labelId"));
+			return id != null && !id.isBlank() ? id.trim() : null;
+		}
+		if (raw instanceof String s && isUuid(s)) {
+			return s.trim();
+		}
+		return null;
+	}
+
+	private static String parseMsipLabelName(String headerValue, String targetLabelId) {
+		if (headerValue == null || headerValue.isBlank()) {
+			return null;
+		}
+		String firstMatch = null;
+		String enabledMatch = null;
+		Matcher m = MSIP_LABEL_NAME.matcher(headerValue);
+		while (m.find()) {
+			String id = m.group(1).trim();
+			String name = cleanMsipName(m.group(2));
+			if (name == null || name.isBlank() || isUuid(name)) {
+				continue;
+			}
+			if (targetLabelId != null && targetLabelId.equalsIgnoreCase(id)) {
+				return name;
+			}
+			if (enabledMatch == null && headerValue.toLowerCase(Locale.ROOT)
+					.contains(("MSIP_Label_" + id + "_Enabled=true").toLowerCase(Locale.ROOT))) {
+				enabledMatch = name;
+			}
+			if (firstMatch == null) {
+				firstMatch = name;
+			}
+		}
+		return enabledMatch != null ? enabledMatch : firstMatch;
+	}
+
+	private static String cleanMsipName(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String trimmed = raw.trim();
+		if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+			trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+		}
+		return trimmed;
+	}
+
+	private static boolean isUuid(String value) {
+		return value != null && UUID_PATTERN.matcher(value.trim()).matches();
 	}
 }

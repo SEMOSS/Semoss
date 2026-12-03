@@ -372,7 +372,17 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						| --- | --- |
 						| `state` | text, a map, or a list to judge. Put a list inside a map (`{"records": [...]}`) to keep its shape |
 						| `questions` | a map of answer names to questions. `type` is `choice` (criteria is a map of option to description), `score` (criteria is a list of levels, lowest first), or `noul` (yes/no, no criteria) |
+						| `images` | optional; a map of alias to image. The value is an insight file name, a `data:` URI, or raw base64. Refer to the alias in `state` or an instruction |
 						| `paramValues` | optional; only `timeout` (seconds) and `max_retries`. The engine owns the model and credentials |
+
+						With an image, name it in `images` and point at its alias from the state or a question. The model must accept images.
+
+						```
+						TypeSafe(engine = "<engineid>", state = [{"claim_photo": "<image_1>", "note": "Photo sent with the claim."}], questions = [{
+						    "damage": {"type": "choice", "instructions": "What does <image_1> show?", "criteria": {"vehicle": "A damaged vehicle", "property": "Damaged property", "none": "No visible damage"}},
+						    "is_legible": {"type": "noul", "instructions": "Is <image_1> clear enough to review?"}
+						}], images = [{"<image_1>": "claim_photo.png"}]);
+						```
 
 						Example Output
 

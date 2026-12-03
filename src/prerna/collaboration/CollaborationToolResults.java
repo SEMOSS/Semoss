@@ -29,6 +29,10 @@ package prerna.collaboration;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -69,6 +73,8 @@ final class CollaborationToolResults {
 	// an invite body is mostly join details
 	private static final int EVENT_BODY_CHARS = 1000;
 	private static final int EVENT_ATTENDEES = 10;
+	// a listing names this many attendees an event, the owner's own people first; GetEvent has them all
+	private static final int LISTED_ATTENDEES = 8;
 	// a page of mail shares one body budget, so a call for 50 or 100 full mails
 	// cannot fill the context
 	static final int MAIL_PAGE_BODY_CHARS = 30_000;
@@ -106,6 +112,9 @@ final class CollaborationToolResults {
 				Object parsed = CollaborationDbUtils.parseMap(output);
 				if (parsed == null) {
 					return output;
+				}
+				if ("ListEvents".equals(toolName)) {
+					shapeAttendees(parsed, user);
 				}
 				Object cleaned = clean(toolName, null, parsed);
 				if ("ListM365Mail".equals(toolName)) {
@@ -291,7 +300,9 @@ final class CollaborationToolResults {
 				if ("uniqueBody".equals(k)) {
 					k = "body";
 				}
-				if ("ListEvents".equals(toolName) && "attendees".equals(k) && v instanceof List<?> list) {
+				// a list of maps is the raw form; shapeAttendees has already reduced the others to text
+				if ("ListEvents".equals(toolName) && "attendees".equals(k) && v instanceof List<?> list
+						&& (list.isEmpty() || list.get(0) instanceof Map)) {
 					putAttendees(out, list);
 					continue;
 				}
@@ -318,6 +329,109 @@ final class CollaborationToolResults {
 			return out;
 		}
 		return value;
+	}
+
+	// what a listing shows of an event's attendees: the owner's own people first (the organizer, VIPs, people
+	// they follow, people in a topic, other contacts), by name, up to LISTED_ATTENDEES, with the full count and
+	// whether anyone is outside the owner's domain; includeAllAttendees keeps everyone, with addresses
+	@SuppressWarnings("unchecked")
+	private static void shapeAttendees(Object result, User user) {
+		if (!(result instanceof Map<?, ?> top) || !(top.get("events") instanceof List<?> events)) {
+			return;
+		}
+		boolean all = Boolean.TRUE.equals(top.get("allAttendees"));
+		String own = ownEmail(user);
+		String ownDomain = own.contains("@") ? own.substring(own.indexOf('@') + 1) : "";
+		Map<String, int[]> known = all ? Map.of() : knownPeople(events, user);
+		for (Object item : events) {
+			if (!(item instanceof Map<?, ?> raw) || !(((Map<String, Object>) raw).get("attendees") instanceof List<?> list)
+					|| list.isEmpty() || !(list.get(0) instanceof Map)) {
+				continue;
+			}
+			Map<String, Object> event = (Map<String, Object>) raw;
+			String organizer = String.valueOf(event.getOrDefault("organizer", "")).toLowerCase(Locale.ROOT);
+			int total = event.get("attendeeCount") instanceof Number n ? n.intValue() : list.size();
+			boolean external = false;
+			List<Object[]> people = new ArrayList<>();
+			for (int i = 0; i < list.size(); i++) {
+				Map<String, Object> a = (Map<String, Object>) list.get(i);
+				String address = String.valueOf(a.getOrDefault("address", "")).toLowerCase(Locale.ROOT);
+				String name = a.get("name") instanceof String s && !s.isBlank() ? s : address;
+				if (!ownDomain.isEmpty() && address.contains("@") && !address.endsWith("@" + ownDomain)) {
+					external = true;
+				}
+				int[] who = known.get(address);
+				int rank = address.equals(organizer) ? 0
+						: who == null ? 5 : who[0] == 1 ? 1 : who[1] == 1 ? 2 : who[2] == 1 ? 3 : 4;
+				String response = a.get("response") instanceof String r && !"none".equals(r) ? r : null;
+				people.add(new Object[] { rank, who == null ? 0 : who[3], i, name, address, response });
+			}
+			List<Object> shown = new ArrayList<>();
+			if (all) {
+				for (Object[] p : people) {
+					shown.add(p[3] + (((String) p[4]).isEmpty() ? "" : " <" + p[4] + ">")
+							+ (p[5] == null ? "" : " (" + p[5] + ")"));
+				}
+			} else {
+				people.removeIf(p -> !own.isEmpty() && own.equals(p[4]));
+				people.sort(Comparator.<Object[], Integer>comparing(p -> (Integer) p[0])
+						.thenComparing(p -> -(Integer) p[1]).thenComparing(p -> (Integer) p[2]));
+				for (Object[] p : people.subList(0, Math.min(LISTED_ATTENDEES, people.size()))) {
+					shown.add(p[3]);
+				}
+			}
+			event.put("attendees", shown);
+			event.put("attendeeCount", total);
+			// the reactor's flag is about its own 15, which would now mislead
+			event.remove("attendeesTruncated");
+			if (external) {
+				event.put("external", true);
+			}
+		}
+	}
+
+	// who the owner knows among the attendees of a page of events, by lower case address: vip, following,
+	// in a topic (all 0 or 1) and the relationship strength. A failed lookup only costs the ordering.
+	@SuppressWarnings("unchecked")
+	private static Map<String, int[]> knownPeople(List<?> events, User user) {
+		try {
+			Set<String> addresses = new HashSet<>();
+			for (Object item : events) {
+				if (item instanceof Map<?, ?> event && event.get("attendees") instanceof List<?> list) {
+					for (Object a : list) {
+						if (a instanceof Map<?, ?> attendee && attendee.get("address") instanceof String s
+								&& !s.isBlank()) {
+							addresses.add(s.toLowerCase(Locale.ROOT));
+						}
+					}
+				}
+			}
+			if (addresses.isEmpty()) {
+				return Map.of();
+			}
+			var owner = CollaborationDbUtils.ownerOf(user);
+			List<Object> params = new ArrayList<>(List.of(owner.getValue0(), owner.getValue1()));
+			params.addAll(addresses);
+			Map<String, int[]> known = new HashMap<>();
+			CollaborationDbUtils.query(
+					"SELECT p.EMAIL_NORM, p.IS_VIP, p.FOLLOW_STATE, p.STRENGTH, EXISTS (SELECT 1 FROM BRAIN_TOPIC_PERSON tp "
+							+ "WHERE tp.OWNER_ID = p.OWNER_ID AND tp.OWNER_TYPE = p.OWNER_TYPE AND tp.PERSON_ID = p.PERSON_ID "
+							+ "AND tp.STATE IN ('member', 'suggested')) AS IN_TOPIC FROM BRAIN_PERSON p "
+							+ "WHERE p.OWNER_ID = ? AND p.OWNER_TYPE = ? AND p.EMAIL_NORM IN ("
+							+ String.join(",", Collections.nCopies(addresses.size(), "?")) + ")",
+					rs -> {
+						known.put(rs.getString("EMAIL_NORM"),
+								new int[] { Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IS_VIP")) ? 1 : 0,
+										"following".equals(rs.getString("FOLLOW_STATE")) ? 1 : 0,
+										Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IN_TOPIC")) ? 1 : 0,
+										rs.getInt("STRENGTH") });
+						return null;
+					}, params.toArray());
+			return known;
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not look up the attendees' relationship to the owner", e);
+			return Map.of();
+		}
 	}
 
 	// the first attendees by name and address, the response only when given, and
