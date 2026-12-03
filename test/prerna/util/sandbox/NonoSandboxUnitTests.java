@@ -146,7 +146,7 @@ class NonoSandboxUnitTests {
 		assertTrue(cmd.contains("--uds-path"));
 		assertTrue(cmd.contains(uds.toString()));
 
-		// Domain allowlist overrides --block-net and --allow-net
+		// Domain allowlist overrides --block-net when NONO_ALLOW_ALL_NETWORK is false
 		NonoCommandBuilder.Options domains = new NonoCommandBuilder.Options("nono", false,
 				List.of("pypi.org", "api.openweathermap.org"), List.of());
 		List<String> domainCmd = NonoCommandBuilder.forShellExec(domains, ws, serverDir, "echo hi");
@@ -154,6 +154,14 @@ class NonoSandboxUnitTests {
 		assertTrue(domainCmd.contains("--allow-domain"));
 		assertTrue(domainCmd.contains("pypi.org"));
 		assertTrue(domainCmd.contains("api.openweathermap.org"));
+
+		// NONO_ALLOW_ALL_NETWORK=true wins over NONO_ALLOW_DOMAINS
+		NonoCommandBuilder.Options allNet = new NonoCommandBuilder.Options("nono", true, List.of("pypi.org"),
+				List.of());
+		List<String> allNetCmd = NonoCommandBuilder.forShellExec(allNet, ws, serverDir, "echo hi");
+		assertTrue(allNetCmd.contains("--allow-net"));
+		assertFalse(allNetCmd.contains("--allow-domain"));
+		assertFalse(allNetCmd.contains("--block-net"));
 
 		// Environment scrubbing pins TMPDIR and HOME inside workspace and sets secrets file when given
 		Path secretsDir = Files.createDirectories(temp.resolve("sandbox-secrets"));
@@ -394,7 +402,7 @@ class NonoSandboxUnitTests {
 				h -> List.of());
 		assertFalse(blocked.hasSecrets());
 
-		// Admin NONO_ALLOW_DOMAINS restricts secret hosts to the admin-approved subset
+		// Admin NONO_ALLOW_DOMAINS restricts secret hosts when NONO_ALLOW_ALL_NETWORK=false
 		NonoSecrets.Bundle subset = NonoSecrets.prepare(ws, "subset", List.of(spec), false,
 				List.of("api.openweathermap.org"), h -> List.of());
 		assertTrue(subset.hasSecrets());
@@ -402,6 +410,18 @@ class NonoSandboxUnitTests {
 		assertTrue(subsetJson.contains("api.openweathermap.org"));
 		assertFalse(subsetJson.contains("evil.example.com"));
 		NonoSecrets.cleanup(subset);
+
+		// When NONO_ALLOW_ALL_NETWORK=true, NONO_ALLOW_DOMAINS is ignored for secrets too (SSRF still enforced)
+		NonoSecrets.SecretSpec mixedSpec = new NonoSecrets.SecretSpec("abc12345", "API_KEY", "secret-val",
+				List.of("api.openweathermap.org", "bar.example.com", "127.0.0.1"), "header", null, null, null);
+		NonoSecrets.Bundle allNetSecrets = NonoSecrets.prepare(ws, "allnet", List.of(mixedSpec), true,
+				List.of("api.openweathermap.org"), h -> List.of());
+		assertTrue(allNetSecrets.hasSecrets());
+		String allNetJson = Files.readString(allNetSecrets.profilePath());
+		assertTrue(allNetJson.contains("api.openweathermap.org"));
+		assertTrue(allNetJson.contains("bar.example.com"));
+		assertFalse(allNetJson.contains("127.0.0.1"));
+		NonoSecrets.cleanup(allNetSecrets);
 	}
 
 	@Test

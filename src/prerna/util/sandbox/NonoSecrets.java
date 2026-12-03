@@ -287,8 +287,10 @@ public final class NonoSecrets {
 			return new Bundle(null, Map.of(), List.of());
 		}
 
-		// Filter each spec's hosts against SSRF rules and the admin allowlist before creating files.
-		List<SecretSpec> admittedSpecs = admitSpecs(specs, cleanAdminDomains, resolver);
+		// When NONO_ALLOW_ALL_NETWORK=true, NONO_ALLOW_DOMAINS is ignored (only SSRF rules and the
+		// project's .smss declared hosts apply). When false, NONO_ALLOW_DOMAINS caps admitted hosts.
+		List<String> effectiveAdminDomains = allowNetwork ? List.of() : cleanAdminDomains;
+		List<SecretSpec> admittedSpecs = admitSpecs(specs, effectiveAdminDomains, resolver);
 
 		if (admittedSpecs.isEmpty()) {
 			return new Bundle(null, Map.of(), List.of());
@@ -296,7 +298,7 @@ public final class NonoSecrets {
 
 		Path secretsDir = ensureSecretsDir(workspace);
 
-		Set<String> allowDomains = new LinkedHashSet<>(cleanAdminDomains);
+		Set<String> allowDomains = new LinkedHashSet<>(effectiveAdminDomains);
 		Map<String, Map<String, Object>> customCreds = new LinkedHashMap<>();
 		List<String> enabledCreds = new ArrayList<>();
 		Map<String, Map<String, String>> phantomEnvMap = new LinkedHashMap<>();
