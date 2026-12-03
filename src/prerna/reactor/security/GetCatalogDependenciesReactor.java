@@ -40,26 +40,26 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class GetCatalogDependenciesReactor extends AbstractReactor {
 
 	/** The fields of a link, kept on each entry of links and not on the items */
-	private static final String[] LINK_KEYS = { "is_automatic", "role", "dependency_name",
-			"dependency_description" };
+	private static final String[] LINK_KEYS = { "is_automatic", "role", "dependency_name", "dependency_description" };
 
 	public GetCatalogDependenciesReactor() {
-		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, CatalogDependencyKeys.CATALOG_TYPE };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = this.insight.getUser();
-		String catalogId = this.keyValue.get(CatalogDependencyKeys.CATALOG_ID);
+		User user = requireUser();
+		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
-				this.keyValue.get(CatalogDependencyKeys.CATALOG_TYPE));
+				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
 		if (!SecurityCatalogDependencyUtils.userCanView(user, catalogId, catalogType)) {
 			throw new IllegalArgumentException("The user does not have access to view " + catalogId);
 		}
@@ -244,8 +244,8 @@ public class GetCatalogDependenciesReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Get the engines and projects an engine or project depends on, all the way down, each once with "
+		return super.getReactorDefinition().description(
+				"Get the engines and projects an engine or project depends on, all the way down, each once with "
 						+ "its direct dependencies, and links: each link between them as parent_id, catalog_id, "
 						+ "is_automatic, role, dependency_name and dependency_description, one per role");
 	}

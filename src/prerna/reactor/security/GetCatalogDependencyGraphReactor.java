@@ -36,6 +36,7 @@ import prerna.auth.utils.UserCatalogDependencyGraph;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ValueUtils;
 
@@ -51,8 +52,8 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 	private static final String DEPTH = "depth";
 
 	public GetCatalogDependencyGraphReactor() {
-		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, CatalogDependencyKeys.CATALOG_TYPE, DIRECTION,
-				DEPTH };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey(),
+				DIRECTION, DEPTH };
 		this.keyRequired = new int[] { 1, 0, 0, 0 };
 	}
 
@@ -60,10 +61,10 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = requireUser();
-		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(CatalogDependencyKeys.CATALOG_ID),
+		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
-				this.keyValue.get(CatalogDependencyKeys.CATALOG_TYPE));
+				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
 		if (!SecurityCatalogDependencyUtils.userCanView(user, catalogId, catalogType)) {
 			throw new IllegalArgumentException("The user does not have access to view " + catalogId);
 		}
@@ -106,8 +107,8 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 						+ "node, with an edge in the role HIDDEN to each node one of them uses. Each edge runs from "
 						+ "the item that uses to the item that is used, with its role and isDelegated when the used "
 						+ "item gives the using item a permission.")
-				.key(CatalogDependencyKeys.CATALOG_ID, "The engine id or project id to start from")
-				.key(CatalogDependencyKeys.CATALOG_TYPE, "Its engine type or project type; read when not given")
+				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id to start from")
+				.key(ReactorKeysEnum.CATALOG_TYPE, "Its engine type or project type; read when not given")
 				.key(DIRECTION, "Optional: DEPENDENCIES, DEPENDENTS or BOTH (the default)")
 				.key(DEPTH, "Optional: how many links to follow at most each way; no limit by default")
 				.output(Map.class, "root, nodes, edges and hiddenCount");

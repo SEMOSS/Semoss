@@ -248,28 +248,26 @@ public final class CatalogDependencyResync {
 	 * The pipelines a pipeline.json holds. An engine without one, or whose named
 	 * file does not exist, runs no guardrails.
 	 */
-	@SuppressWarnings("unchecked")
-	private static Map<String, Object> readPipelines(String engineId, File pipelineFile) throws IOException {
+	private static Map<?, ?> readPipelines(String engineId, File pipelineFile) throws IOException {
 		if (pipelineFile == null || !pipelineFile.isFile()) {
 			return Map.of();
 		}
-		Map<String, Object> config;
+		Map<?, ?> config;
 		try {
 			config = new Gson().fromJson(Files.readString(pipelineFile.toPath(), StandardCharsets.UTF_8), Map.class);
 		} catch (JsonParseException e) {
 			throw new IllegalStateException(
 					"The pipeline configuration of engine " + engineId + " could not be parsed: " + e.getMessage(), e);
 		}
-		if (config != null && config.get("pipelines") instanceof Map<?, ?> read) {
-			return (Map<String, Object>) read;
+		if (config != null && config.get("pipelines") instanceof Map<?, ?> pipelines) {
+			return pipelines;
 		}
 		return Map.of();
 	}
 
 	/** A model router's router.json, which the router cannot run without */
-	@SuppressWarnings("unchecked")
-	private static Map<String, Object> readRouterConfig(String engineId, File configFile) throws IOException {
-		Map<String, Object> config;
+	private static Map<?, ?> readRouterConfig(String engineId, File configFile) throws IOException {
+		Map<?, ?> config;
 		try {
 			config = new Gson().fromJson(Files.readString(configFile.toPath(), StandardCharsets.UTF_8), Map.class);
 		} catch (JsonParseException e) {
@@ -338,7 +336,6 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when the automation, or its saved definition,
 	 *                               cannot be found or parsed
 	 */
-	@SuppressWarnings("unchecked")
 	public static void resyncAutomation(User user, String projectId) {
 		IProject project = Utility.getProject(projectId);
 		if (project == null) {
@@ -352,7 +349,7 @@ public final class CatalogDependencyResync {
 			throw new IllegalStateException("Automation " + projectId + " has no saved definition");
 		}
 		String definition;
-		Map<String, Object> parsed;
+		Map<?, ?> parsed;
 		try {
 			definition = AutomationDefinitionService.load(projectId).definition();
 			parsed = ValueUtils.isBlank(definition) ? null : new Gson().fromJson(definition, Map.class);
@@ -363,11 +360,11 @@ public final class CatalogDependencyResync {
 		if (parsed == null) {
 			throw new IllegalStateException("The definition of automation " + projectId + " is empty");
 		}
-		List<Map<String, Object>> nodes = new ArrayList<>();
+		List<Map<?, ?>> nodes = new ArrayList<>();
 		if (parsed.get("nodes") instanceof List<?> list) {
 			for (Object node : list) {
 				if (node instanceof Map<?, ?> nodeMap) {
-					nodes.add((Map<String, Object>) nodeMap);
+					nodes.add(nodeMap);
 				}
 			}
 		}
@@ -417,7 +414,6 @@ public final class CatalogDependencyResync {
 	 * @throws IllegalStateException when the app cannot be loaded or has no assets
 	 *                               folder
 	 */
-	@SuppressWarnings("unchecked")
 	public static void resyncCode(User user, String projectId) {
 		IProject project = Utility.getProject(projectId);
 		if (project == null) {
@@ -429,8 +425,12 @@ public final class CatalogDependencyResync {
 			throw new IllegalStateException("The files of code app " + projectId + " could not be found");
 		}
 		Map<String, Object> found = ProjectHelper.extractEngineIdsFromProjectFolder(assets);
-		Set<String> ids = found.get("success") instanceof Map<?, ?> success ? ((Map<String, Object>) success).keySet()
-				: Set.of();
+		Set<String> ids = new LinkedHashSet<>();
+		if (found.get("success") instanceof Map<?, ?> success) {
+			for (Object id : success.keySet()) {
+				ids.add(String.valueOf(id));
+			}
+		}
 		SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId, IProject.PROJECT_TYPE.CODE.name(),
 				CatalogDependencyRole.CODE_REFERENCE, "Engine referenced in this app's files", ids);
 	}

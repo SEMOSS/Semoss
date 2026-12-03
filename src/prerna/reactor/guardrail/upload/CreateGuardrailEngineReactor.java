@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.guardrail.upload;
 
-import prerna.auth.utils.CatalogDependencyDerivation;
 import java.io.File;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +38,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -63,7 +63,8 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateGuardrailEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.GUARDRAIL.getKey();
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
+			+ ReactorKeysEnum.GUARDRAIL.getKey();
 
 	public CreateGuardrailEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.GUARDRAIL_DETAILS.getKey(),

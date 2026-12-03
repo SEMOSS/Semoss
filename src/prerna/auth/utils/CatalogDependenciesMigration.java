@@ -87,8 +87,8 @@ final class CatalogDependenciesMigration {
 
 	/**
 	 * Each old row with the types of its owner and its dependency: the owner's
-	 * project type, and the dependency's engine type, project type, or null when
-	 * it is in neither table
+	 * project type, and the dependency's engine type, project type, or null when it
+	 * is in neither table
 	 */
 	private static final String SELECT_OLD_ROWS = "SELECT D.PROJECTID, OWNER.TYPE, D.ENGINEID, "
 			+ "TARGETENGINE.ENGINETYPE, TARGETPROJECT.PROJECTID, TARGETPROJECT.TYPE, D.USERID, D.TYPE, D.DATEADDED "
@@ -110,8 +110,8 @@ final class CatalogDependenciesMigration {
 
 	/**
 	 * Moves the rows of PROJECTDEPENDENCIES into CATALOGDEPENDENCIES and drops it,
-	 * when the security database still has it. A move that cannot finish is
-	 * logged, keeps PROJECTDEPENDENCIES, and runs again on the next start.
+	 * when the security database still has it. A move that cannot finish is logged,
+	 * keeps PROJECTDEPENDENCIES, and runs again on the next start.
 	 *
 	 * @param securityDb the security database
 	 */
@@ -124,8 +124,8 @@ final class CatalogDependenciesMigration {
 			try {
 				int[] counts = QueryExecutionUtility.write(securityDb,
 						connection -> move(connection, securityDb.getQueryUtil()));
-				classLogger.info("Moved {} dependencies from {} to {} and left out {} rows, then dropped {}",
-						counts[0], OLD_TABLE, NEW_TABLE, counts[1], OLD_TABLE);
+				classLogger.info("Moved {} dependencies from {} to {} and left out {} rows, then dropped {}", counts[0],
+						OLD_TABLE, NEW_TABLE, counts[1], OLD_TABLE);
 				return;
 			} catch (Exception e) {
 				if (!oldTableExists(securityDb)) {
@@ -162,10 +162,11 @@ final class CatalogDependenciesMigration {
 		// 2. copy each row that is not there already, with the specific types
 		Set<String> existing = new HashSet<>(QueryExecutionUtility.queryList(connection, SELECT_NEW_KEYS,
 				QueryExecutionUtility.NO_PARAMETERS, rs -> key(rs.getString(1), rs.getString(2))));
-		List<Object[]> rows = QueryExecutionUtility.queryList(connection, SELECT_OLD_ROWS,
-				QueryExecutionUtility.NO_PARAMETERS,
-				rs -> new Object[] { rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-						rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getTimestamp(9) });
+		List<Object[]> rows = QueryExecutionUtility
+				.queryList(connection, SELECT_OLD_ROWS, QueryExecutionUtility.NO_PARAMETERS,
+						rs -> new Object[] { rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
+								rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
+								rs.getTimestamp(9) });
 		int oldRowCount = QueryExecutionUtility.queryOne(connection, "SELECT COUNT(*) FROM " + OLD_TABLE,
 				QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getInt(1));
 		List<Object[]> toInsert = new ArrayList<>();
@@ -182,8 +183,7 @@ final class CatalogDependenciesMigration {
 			if (ownerId.equals(dependencyId) || !existing.add(key(ownerId, dependencyId))) {
 				continue;
 			}
-			toInsert.add(new Object[] { ownerId, ownerType, dependencyId, dependencyType, row[6],
-					row[7], row[8] });
+			toInsert.add(new Object[] { ownerId, ownerType, dependencyId, dependencyType, row[6], row[7], row[8] });
 		}
 		if (!toInsert.isEmpty()) {
 			QueryExecutionUtility.executeBatch(connection, INSERT_NEW_ROW, toInsert, (ps, row) -> {
@@ -240,8 +240,8 @@ final class CatalogDependenciesMigration {
 	/**
 	 * Whether the security database still has PROJECTDEPENDENCIES
 	 *
-	 * @return true when it has, or when that cannot be read, so nothing is taken
-	 *         as done that may not be
+	 * @return true when it has, or when that cannot be read, so nothing is taken as
+	 *         done that may not be
 	 */
 	private static boolean oldTableExists(IRDBMSEngine securityDb) {
 		try {

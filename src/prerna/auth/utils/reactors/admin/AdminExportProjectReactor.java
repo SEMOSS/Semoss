@@ -66,10 +66,10 @@ import prerna.util.ZipUtils;
  * holds on it. The archive holds the project's folder, its metadata, its
  * dependencies, the agent files of an agent, and its smss file; in a cluster
  * the insights database of a project that holds insights is generated for the
- * archive. The project stays open while it is zipped. The export is recorded
- * in the audit trail once the archive is built. This is the admin counterpart
- * to {@link prerna.reactor.utils.ExportProjectReactor}, which exports a
- * project its user owns.
+ * archive. The project stays open while it is zipped. The export is recorded in
+ * the audit trail once the archive is built. This is the admin counterpart to
+ * {@link prerna.reactor.utils.ExportProjectReactor}, which exports a project
+ * its user owns.
  */
 public class AdminExportProjectReactor extends AbstractReactor {
 
@@ -228,8 +228,9 @@ public class AdminExportProjectReactor extends AbstractReactor {
 
 				Returns the key (FILE_DOWNLOAD/CONST_STRING) the archive is downloaded with from this insight.
 				""").key(ReactorKeysEnum.PROJECT, "Id of the project to export")
-				.key(KEEP_GIT_KEY, key -> key.type(Boolean.class).description(
-						"True to keep the project's version history in the archive; defaults to false"))
+				.key(KEEP_GIT_KEY,
+						key -> key.type(Boolean.class).description(
+								"True to keep the project's version history in the archive; defaults to false"))
 				.output(String.class, "The key the archive is downloaded with from this insight");
 	}
 

@@ -43,8 +43,6 @@ import java.util.Set;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.google.gson.reflect.TypeToken;
-
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
@@ -579,16 +577,22 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param file the {@code <name>_dependencies.json} file
 	 * @return its rows, or an empty list when there is no file or it cannot be read
 	 */
-	@SuppressWarnings("unchecked")
 	public static List<Map<String, Object>> readDependencyFile(File file) {
 		if (file == null || !file.isFile()) {
 			return new ArrayList<>();
 		}
 		try {
-			List<Map<String, Object>> rows = (List<Map<String, Object>>) GsonUtility.readJsonFileToObject(file,
-					new TypeToken<List<Map<String, Object>>>() {
-					}.getType());
-			return rows == null ? new ArrayList<>() : rows;
+			List<Map<String, Object>> rows = new ArrayList<>();
+			if (GsonUtility.readJsonFileToObject(file, List.class) instanceof List<?> read) {
+				for (Object row : read) {
+					if (row instanceof Map<?, ?> fields) {
+						Map<String, Object> copy = new LinkedHashMap<>();
+						fields.forEach((key, value) -> copy.put(String.valueOf(key), value));
+						rows.add(copy);
+					}
+				}
+			}
+			return rows;
 		} catch (Exception e) {
 			classLogger.warn("Unable to read the dependencies in {}", file.getName(), e);
 			return new ArrayList<>();

@@ -66,8 +66,8 @@ public final class ConnectorGuards {
 				URI root = new URI(base);
 				String basePath = root.getRawPath() == null ? "" : root.getRawPath();
 				String linkPath = parsed.getRawPath() == null ? "" : parsed.getRawPath();
-				// scheme and host compare case-insensitively, the path must be below the base
-				// path
+				// scheme and host compare case-insensitively,
+				// the path must be below the base path
 				if (parsed.getScheme() != null && parsed.getScheme().equalsIgnoreCase(root.getScheme())
 						&& parsed.getHost() != null && parsed.getHost().equalsIgnoreCase(root.getHost())
 						&& effectivePort(parsed) == effectivePort(root) && parsed.getUserInfo() == null
@@ -146,8 +146,8 @@ public final class ConnectorGuards {
 		}
 		Path base = root.toAbsolutePath().normalize();
 		try {
-			// real path of the nearest existing part, so a root that is not created yet
-			// still compares true
+			// real path of the nearest existing part, so a
+			// root that is not created yet still compares true
 			Path existingRoot = base;
 			while (existingRoot != null && !Files.exists(existingRoot)) {
 				existingRoot = existingRoot.getParent();

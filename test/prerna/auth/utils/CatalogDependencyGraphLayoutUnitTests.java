@@ -48,7 +48,10 @@ import prerna.auth.utils.CatalogDependencyGraphLayout.LayoutNode;
 import prerna.auth.utils.CatalogDependencyGraphLayout.Position;
 import prerna.auth.utils.CatalogDependencyGraphLayout.Result;
 
-/** The admin dependency map's layout, cycle detection and tracing, without a database. */
+/**
+ * The admin dependency map's layout, cycle detection and tracing, without a
+ * database.
+ */
 public class CatalogDependencyGraphLayoutUnitTests {
 
 	private static final double W = CatalogDependencyGraphLayout.NODE_WIDTH;
@@ -66,7 +69,10 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		return new LayoutEdge(source + "|" + target + "|MANUAL", source, target);
 	}
 
-	/** Two components (a chain of 5 and a star of 4), a 2 node cycle, a self loop, and isolated nodes */
+	/**
+	 * Two components (a chain of 5 and a star of 4), a 2 node cycle, a self loop,
+	 * and isolated nodes
+	 */
 	private static List<LayoutNode> sampleNodes() {
 		List<LayoutNode> nodes = new ArrayList<>();
 		for (String id : List.of("a1", "a2", "a3", "a4", "a5", "b1", "b2", "b3", "b4", "c1", "c2", "d1")) {
@@ -104,8 +110,8 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		for (Map.Entry<String, Position> entry : result.positions().entrySet()) {
 			int component = result.components().get(entry.getKey());
 			Position p = entry.getValue();
-			double[] box = boxes.computeIfAbsent(component, key -> new double[] { Double.MAX_VALUE,
-					Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE });
+			double[] box = boxes.computeIfAbsent(component,
+					key -> new double[] { Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE });
 			box[0] = Math.min(box[0], p.x());
 			box[1] = Math.min(box[1], p.y());
 			box[2] = Math.max(box[2], p.x() + W);
@@ -286,10 +292,13 @@ public class CatalogDependencyGraphLayoutUnitTests {
 	/// trace
 	///
 
-	/** root depends on d1, d1 on d2; u1 depends on root, u2 on u1; u1 also depends on side */
+	/**
+	 * root depends on d1, d1 on d2; u1 depends on root, u2 on u1; u1 also depends
+	 * on side
+	 */
 	private static List<LayoutEdge> traceEdges() {
-		return List.of(edge("root", "d1"), edge("d1", "d2"), edge("u1", "root"), edge("u2", "u1"),
-				edge("u1", "side"), edge("other", "unrelated"));
+		return List.of(edge("root", "d1"), edge("d1", "d2"), edge("u1", "root"), edge("u2", "u1"), edge("u1", "side"),
+				edge("other", "unrelated"));
 	}
 
 	@Test

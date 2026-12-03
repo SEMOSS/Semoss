@@ -48,13 +48,13 @@ import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
 /**
- * Works out the automatic dependencies of every engine, agent, automation and app
- * from what each has saved, for items saved before dependencies were derived:
- * engines' guardrails and smss references, model routers' routes, agents' tools,
- * knowledge, skills, model and subagents, automations' nodes, blocks apps'
- * engines, and the ids in code apps' files. Picked
- * dependencies are kept; a row from before IS_AUTOMATIC that a derived one
- * stands for is replaced. Safe to run again. Each item is read by
+ * Works out the automatic dependencies of every engine, agent, automation and
+ * app from what each has saved, for items saved before dependencies were
+ * derived: engines' guardrails and smss references, model routers' routes,
+ * agents' tools, knowledge, skills, model and subagents, automations' nodes,
+ * blocks apps' engines, and the ids in code apps' files. Picked dependencies
+ * are kept; a row from before IS_AUTOMATIC that a derived one stands for is
+ * replaced. Safe to run again. Each item is read by
  * {@link CatalogDependencyResync}, as SyncCatalogDependencies reads one.
  */
 public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
@@ -67,9 +67,10 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 
 	@Override
 	public NounMetadata execute() {
-		User user = this.insight.getUser();
+		User user = requireUser();
 		if (!SecurityAdminUtils.userIsAdmin(user)) {
-			throw new IllegalArgumentException("User is not an admin and does not have access. Please login as an admin");
+			throw new IllegalArgumentException(
+					"User is not an admin and does not have access. Please login as an admin");
 		}
 
 		int engines = 0;
@@ -150,12 +151,12 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().noKeys()
-				.description("Admin Only: Works out the automatic dependencies of every engine, agent, automation and app "
+		return super.getReactorDefinition().noKeys().description(
+				"Admin Only: Works out the automatic dependencies of every engine, agent, automation and app "
 						+ "from its saved configuration: guardrails, judge models, vector databases, embedders, router "
 						+ "models, agent tools, knowledge, skills, models and subagents, automation steps, blocks app engines "
-						+ "and the ids in code apps' files. "
-						+ "Picked dependencies are kept. Safe to run again.")
-				.output(Map.class, "How many engines, agents, automations, blocks apps and code apps were read, and the ids that failed");
+						+ "and the ids in code apps' files. Picked dependencies are kept. Safe to run again.")
+				.output(Map.class,
+						"How many engines, agents, automations, blocks apps and code apps were read, and the ids that failed");
 	}
 }

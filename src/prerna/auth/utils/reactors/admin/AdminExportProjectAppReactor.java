@@ -138,8 +138,8 @@ public class AdminExportProjectAppReactor extends AbstractReactor {
 			logger.info("Done zipping project metadata...");
 
 			logger.info("Grabbing project dependencies to write to temporary file to zip...");
-			List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils.getDependencyDetails(projectId,
-					false);
+			List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
+					.getDependencyDetails(projectId, false);
 			ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX,
 					projectDependencies);
 			logger.info("Done zipping project dependencies...");

@@ -35,6 +35,7 @@ import prerna.auth.utils.UserCatalogDependencyAccess;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ValueUtils;
 
@@ -47,7 +48,7 @@ import prerna.util.ValueUtils;
 public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 
 	public GetCatalogDependencyAccessReactor() {
-		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, CatalogDependencyKeys.CATALOG_TYPE };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
@@ -55,10 +56,10 @@ public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = requireUser();
-		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(CatalogDependencyKeys.CATALOG_ID),
+		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
-				this.keyValue.get(CatalogDependencyKeys.CATALOG_TYPE));
+				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
 		if (!SecurityCatalogDependencyUtils.userCanView(user, catalogId, catalogType)) {
 			throw new IllegalArgumentException("The user does not have access to view " + catalogId);
 		}
@@ -75,8 +76,8 @@ public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 						+ "permission covers, with delegatedTo, the id of the app, agent or engine that holds it. Each "
 						+ "has its id, kind, type, isPrivate, its name when it is not private, neededBy (the id of "
 						+ "the item that uses it) and role.")
-				.key(CatalogDependencyKeys.CATALOG_ID, "The engine id or project id to check")
-				.key(CatalogDependencyKeys.CATALOG_TYPE, "Its engine type or project type; read when not given")
+				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id to check")
+				.key(ReactorKeysEnum.CATALOG_TYPE, "Its engine type or project type; read when not given")
 				.output(Map.class, "ready, missing and delegated");
 	}
 }

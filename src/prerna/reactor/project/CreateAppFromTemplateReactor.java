@@ -82,8 +82,8 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 
 	public CreateAppFromTemplateReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.PROJECT.getKey(),
-				ReactorKeysEnum.PROJECT_TEMPLATE.getKey(),
-				ReactorKeysEnum.GLOBAL.getKey(), ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey() };
+				ReactorKeysEnum.PROJECT_TEMPLATE.getKey(), ReactorKeysEnum.GLOBAL.getKey(),
+				ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey() };
 	}
 
 	@Override
@@ -199,8 +199,8 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 				// the clone depends on what the template does, each link as it is
 				SecurityCatalogDependencyUtils.replaceAllDependencies(user, newProjectId,
 						SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId, null),
-						SecurityCatalogDependencyUtils.fromExported(
-								SecurityCatalogDependencyUtils.getDependencyDetails(projectTemplateId)));
+						SecurityCatalogDependencyUtils
+								.fromExported(SecurityCatalogDependencyUtils.getDependencyDetails(projectTemplateId)));
 				ModelInferenceLogsUtils.createNewWorkspaceEntry(newProjectId, user.getPrimaryLoginToken().getId(),
 						newProjectName, sourceDescription, sourceSystemPrompt, clonedResources);
 				if (sourceConfigJson != null) {

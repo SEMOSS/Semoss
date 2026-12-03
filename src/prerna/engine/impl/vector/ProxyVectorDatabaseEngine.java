@@ -178,17 +178,16 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			return;
 		}
 		User user = ThreadStore.getUser();
-		if (user != null
-				&& SecurityEngineAccessUtils.getUserPermission(user, targetEngineId, false) == AccessPermissionEnum.OWNER) {
+		if (user != null && SecurityEngineAccessUtils.getUserPermission(user, targetEngineId,
+				false) == AccessPermissionEnum.OWNER) {
 			return;
 		}
 		if (PlatformOperation.covering() != null
 				|| user != null && SecurityEngineAccessUtils.isAdmin(user) && AdminOperation.isRunning()) {
 			return;
 		}
-		throw new IllegalArgumentException("Vector database " + targetEngineId
-				+ " does not give proxy vector database " + proxyEngineId
-				+ " Editor access, which it needs to open a copy of it");
+		throw new IllegalArgumentException("Vector database " + targetEngineId + " does not give proxy vector database "
+				+ proxyEngineId + " Editor access, which it needs to open a copy of it");
 	}
 
 	@Override

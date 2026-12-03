@@ -242,11 +242,10 @@ public class AutomationProjectServiceUnitTests {
 
 			@SuppressWarnings("unchecked")
 			ArgumentCaptor<Collection<Map<String, Object>>> synced = ArgumentCaptor.forClass(Collection.class);
-			dependencies.verify(() -> CatalogDependencyDerivation.syncAutomation(eq(owner), eq("automation-1"),
-					synced.capture()));
-			assertEquals(List.of("start", "work", "body-query"),
-					synced.getValue().stream()
-							.map(node -> String.valueOf(node.get(AutomationConstants.NODE_FIELD_ID))).toList());
+			dependencies.verify(
+					() -> CatalogDependencyDerivation.syncAutomation(eq(owner), eq("automation-1"), synced.capture()));
+			assertEquals(List.of("start", "work", "body-query"), synced.getValue().stream()
+					.map(node -> String.valueOf(node.get(AutomationConstants.NODE_FIELD_ID))).toList());
 		}
 	}
 
@@ -258,9 +257,8 @@ public class AutomationProjectServiceUnitTests {
 		bodyNode.put(AutomationConstants.NODE_FIELD_LABEL, "Read claims");
 		bodyNode.put(AutomationConstants.NODE_FIELD_OUTPUT_VAR, "claims");
 		bodyNode.put(AutomationConstants.NODE_FIELD_CODE_MODE, AutomationConstants.NODE_CODE_MODE_GENERATED);
-		bodyNode.put(AutomationConstants.NODE_FIELD_CONFIG,
-				Map.of(AutomationConstants.CONFIG_ENGINE_ID, "engine-1", "query",
-						"SELECT * FROM CLAIMS ORDER BY ID", AutomationConstants.CONFIG_LIMIT, 100));
+		bodyNode.put(AutomationConstants.NODE_FIELD_CONFIG, Map.of(AutomationConstants.CONFIG_ENGINE_ID, "engine-1",
+				"query", "SELECT * FROM CLAIMS ORDER BY ID", AutomationConstants.CONFIG_LIMIT, 100));
 
 		Map<String, Object> loop = new LinkedHashMap<>();
 		loop.put(AutomationConstants.NODE_FIELD_ID, "work");
@@ -268,11 +266,9 @@ public class AutomationProjectServiceUnitTests {
 		loop.put(AutomationConstants.NODE_FIELD_LABEL, "For each claim");
 		loop.put(AutomationConstants.NODE_FIELD_OUTPUT_VAR, "work_1");
 		loop.put(AutomationConstants.NODE_FIELD_CODE_MODE, AutomationConstants.NODE_CODE_MODE_GENERATED);
-		loop.put(AutomationConstants.NODE_FIELD_CONFIG,
-				Map.of(AutomationConstants.CONFIG_LOOP_MODE, AutomationConstants.LOOP_MODE_FOR_EACH,
-						AutomationConstants.CONFIG_LOOP_ITEMS, List.of(1, 2),
-						AutomationConstants.CONFIG_LOOP_BATCH_SIZE, 1,
-						AutomationConstants.CONFIG_LOOP_MAX_ITERATIONS, 10));
+		loop.put(AutomationConstants.NODE_FIELD_CONFIG, Map.of(AutomationConstants.CONFIG_LOOP_MODE,
+				AutomationConstants.LOOP_MODE_FOR_EACH, AutomationConstants.CONFIG_LOOP_ITEMS, List.of(1, 2),
+				AutomationConstants.CONFIG_LOOP_BATCH_SIZE, 1, AutomationConstants.CONFIG_LOOP_MAX_ITERATIONS, 10));
 		loop.put(AutomationConstants.NODE_FIELD_BODY,
 				Map.of(AutomationConstants.DOC_NODES, List.of(bodyNode), AutomationConstants.DOC_EDGES, List.of()));
 
@@ -289,11 +285,11 @@ public class AutomationProjectServiceUnitTests {
 				AutomationConstants.CONTROL_PORT_OUT, AutomationConstants.EDGE_FIELD_TARGET, "work",
 				AutomationConstants.EDGE_FIELD_TARGET_PORT, AutomationConstants.CONTROL_PORT_IN);
 
-		return AutomationRuntimeUtils.GSON.toJson(Map.of(AutomationConstants.DOC_FORMAT_VERSION,
-				AutomationConstants.PYTHON_DOC_CURRENT_VERSION, AutomationConstants.DOC_TRIGGER_BINDINGS,
-				List.of(Map.of("id", "manual", "type", "manual")), AutomationConstants.DOC_GRAPH,
-				Map.of(AutomationConstants.DOC_NODES, List.of(start, loop), AutomationConstants.DOC_EDGES,
-						List.of(edge))));
+		return AutomationRuntimeUtils.GSON
+				.toJson(Map.of(AutomationConstants.DOC_FORMAT_VERSION, AutomationConstants.PYTHON_DOC_CURRENT_VERSION,
+						AutomationConstants.DOC_TRIGGER_BINDINGS, List.of(Map.of("id", "manual", "type", "manual")),
+						AutomationConstants.DOC_GRAPH, Map.of(AutomationConstants.DOC_NODES, List.of(start, loop),
+								AutomationConstants.DOC_EDGES, List.of(edge))));
 	}
 
 	@Test

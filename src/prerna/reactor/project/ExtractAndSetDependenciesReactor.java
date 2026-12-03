@@ -93,8 +93,8 @@ public class ExtractAndSetDependenciesReactor extends AbstractReactor {
 		if (engineIdMap.containsKey("success")) {
 			Map<String, Object> successMap = (Map<String, Object>) engineIdMap.get("success");
 			SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId,
-					SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null), CatalogDependencyRole.CODE_REFERENCE,
-					"Engine referenced in this app's files", successMap.keySet());
+					SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null),
+					CatalogDependencyRole.CODE_REFERENCE, "Engine referenced in this app's files", successMap.keySet());
 		}
 
 		// sending the success and failed list of engineIds to FE

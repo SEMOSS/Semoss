@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.function.upload;
 
-import prerna.auth.utils.CatalogDependencyDerivation;
 import java.io.File;
 import java.io.IOException;
 import java.util.Map;
@@ -40,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -68,8 +68,7 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 
 	public CreateFunctionEngineReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.FUNCTION.getKey(),
-				ReactorKeysEnum.FUNCTION_DETAILS.getKey(),
-				ReactorKeysEnum.FILE_PATH.getKey() };
+				ReactorKeysEnum.FUNCTION_DETAILS.getKey(), ReactorKeysEnum.FILE_PATH.getKey() };
 		this.keyRequired = new int[] { 1, 1, 0 };
 	}
 
@@ -145,7 +144,8 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			function.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(functionId, functionName, function, smssFile);
 			SecurityEngineUtils.addEngine(functionId, false, user);
-			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(), functionDetails);
+			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(),
+					functionDetails);
 
 			SecurityEngineUtils.addEngineOwner(user, functionId);
 

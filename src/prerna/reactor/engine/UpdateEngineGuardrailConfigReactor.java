@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.engine;
 
-import prerna.auth.utils.CatalogDependencyDerivation;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -50,6 +49,7 @@ import org.json.JSONObject;
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;

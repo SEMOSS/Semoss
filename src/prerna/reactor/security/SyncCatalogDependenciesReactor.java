@@ -39,6 +39,7 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
@@ -48,25 +49,26 @@ import prerna.util.Utility;
  * every item: an engine's smss references, guardrails and model router routes,
  * an agent's tools, knowledge, skills, model and subagents, an automation's
  * nodes, a blocks app's engines, and the ids in a code app's files. Picked
- * dependencies are kept. A project type with nothing to derive is left as it is.
- * Fails when the item cannot be read or its dependencies cannot be recorded.
+ * dependencies are kept. A project type with nothing to derive is left as it
+ * is. Fails when the item cannot be read or its dependencies cannot be
+ * recorded.
  */
 public class SyncCatalogDependenciesReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SyncCatalogDependenciesReactor.class);
 
 	public SyncCatalogDependenciesReactor() {
-		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, CatalogDependencyKeys.CATALOG_TYPE };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey() };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = this.insight.getUser();
-		String catalogId = this.keyValue.get(CatalogDependencyKeys.CATALOG_ID);
+		User user = requireUser();
+		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
-				this.keyValue.get(CatalogDependencyKeys.CATALOG_TYPE));
+				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
 		if (!SecurityCatalogDependencyUtils.userCanEdit(user, catalogId, catalogType)) {
 			throw new IllegalArgumentException("The user does not have access to edit " + catalogId);
 		}
@@ -95,8 +97,8 @@ public class SyncCatalogDependenciesReactor extends AbstractReactor {
 		return super.getReactorDefinition()
 				.description("Work out the automatic dependencies of an engine or project again from its saved "
 						+ "configuration and record them; the dependencies a user picked are kept")
-				.key(CatalogDependencyKeys.CATALOG_ID, "The engine id or project id")
-				.key(CatalogDependencyKeys.CATALOG_TYPE,
+				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
+				.key(ReactorKeysEnum.CATALOG_TYPE,
 						"Its engine type or project type, such as FUNCTION or SKILL; read when not given")
 				.output(Map.class, "The catalogId, its catalogType, and how many automatic dependencies it has now");
 	}

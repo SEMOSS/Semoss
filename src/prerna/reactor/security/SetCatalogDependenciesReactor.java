@@ -39,6 +39,7 @@ import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
@@ -50,25 +51,28 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  */
 public class SetCatalogDependenciesReactor extends AbstractReactor {
 
+	/** The dependencies to set, each as a map of id and type */
+	private static final String DEPENDENCIES = "dependencies";
+
 	public SetCatalogDependenciesReactor() {
-		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, CatalogDependencyKeys.CATALOG_TYPE,
-				CatalogDependencyKeys.DEPENDENCIES };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey(),
+				DEPENDENCIES };
 		this.keyRequired = new int[] { 1, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = this.insight.getUser();
-		String catalogId = this.keyValue.get(CatalogDependencyKeys.CATALOG_ID);
+		User user = requireUser();
+		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
 		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
-				this.keyValue.get(CatalogDependencyKeys.CATALOG_TYPE));
+				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
 		if (!SecurityCatalogDependencyUtils.userCanEdit(user, catalogId, catalogType)) {
 			throw new IllegalArgumentException("The user does not have access to edit " + catalogId);
 		}
 
 		List<Dependency> dependencies = new ArrayList<>();
-		for (Map<String, Object> entry : getDependencyMaps()) {
+		for (Map<?, ?> entry : getDependencyMaps()) {
 			Object id = entry.get("id");
 			Object type = entry.get("type");
 			if (!(id instanceof String) || !(type instanceof String)) {
@@ -103,34 +107,38 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 		return noun;
 	}
 
+	/**
+	 * The dependencies given in the request, each as the map it was sent as
+	 *
+	 * @return the maps, in order
+	 * @throws IllegalArgumentException when an entry is not a map
+	 */
+	private List<Map<?, ?>> getDependencyMaps() {
+		List<Map<?, ?>> dependencyList = new ArrayList<>();
+		GenRowStruct grs = this.store.getGenRowStruct(DEPENDENCIES);
+		if (grs != null && !grs.isEmpty()) {
+			for (int i = 0; i < grs.size(); i++) {
+				if (!(grs.get(i) instanceof Map<?, ?> dependencyMap)) {
+					throw new IllegalArgumentException("Each dependency must be a map of id and type");
+				}
+				dependencyList.add(dependencyMap);
+			}
+		}
+		return dependencyList;
+	}
+
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Set the engines and projects a user picked for an engine or project to depend on; "
 						+ "the automatic dependencies derived from its configuration are kept")
-				.key(CatalogDependencyKeys.CATALOG_ID, "The engine id or project id")
-				.key(CatalogDependencyKeys.CATALOG_TYPE,
+				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
+				.key(ReactorKeysEnum.CATALOG_TYPE,
 						"Its engine type or project type, such as FUNCTION or SKILL; read when not given")
-				.key(CatalogDependencyKeys.DEPENDENCIES,
+				.key(DEPENDENCIES,
 						"The engines and projects it depends on, each as {id, type, name?, description?} with its "
 								+ "own engine type or project type. A name is a key unique for the item. An empty list "
 								+ "removes every picked dependency.");
-	}
-
-	@SuppressWarnings("unchecked")
-	private List<Map<String, Object>> getDependencyMaps() {
-		List<Map<String, Object>> dependencyList = new ArrayList<>();
-		GenRowStruct grs = this.store.getGenRowStruct(CatalogDependencyKeys.DEPENDENCIES);
-		if (grs != null && !grs.isEmpty()) {
-			for (int i = 0; i < grs.size(); i++) {
-				Object value = grs.get(i);
-				if (!(value instanceof Map)) {
-					throw new IllegalArgumentException("Each dependency must be a map of id and type");
-				}
-				dependencyList.add((Map<String, Object>) value);
-			}
-		}
-		return dependencyList;
 	}
 
 }

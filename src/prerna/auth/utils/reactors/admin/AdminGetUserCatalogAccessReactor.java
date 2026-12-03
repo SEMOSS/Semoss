@@ -110,7 +110,8 @@ public class AdminGetUserCatalogAccessReactor extends AbstractReactor {
 						+ "PUBLIC. Grants and team memberships that have ended do not count, and login provider "
 						+ "groups are known only while the user is signed in, so they are not counted.")
 				.key(USER_ID, "The user's login id")
-				.key(USER_TYPE, "The user's login type, such as NATIVE or MICROSOFT. Without it, the id alone is matched.")
+				.key(USER_TYPE,
+						"The user's login type, such as NATIVE or MICROSOFT. Without it, the id alone is matched.")
 				.output(Map.class, "userId, userType and access");
 	}
 }

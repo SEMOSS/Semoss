@@ -63,6 +63,7 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
@@ -110,19 +111,19 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 	}
 
 	public AdminGetCatalogDependencyGraphReactor() {
-		this.keysToGet = new String[] { CatalogDependencyKeys.CATALOG_ID, DIRECTION, DEPTH };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), DIRECTION, DEPTH };
 		this.keyRequired = new int[] { 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		User user = this.insight.getUser();
+		User user = requireUser();
 		if (!SecurityAdminUtils.userIsAdmin(user)) {
 			throw new IllegalArgumentException(
 					"User is not an admin and does not have access. Please login as an admin");
 		}
-		String catalogId = ValueUtils.trimToNull(this.keyValue.get(CatalogDependencyKeys.CATALOG_ID));
+		String catalogId = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()));
 		Direction direction = Direction.BOTH;
 		Integer depth = null;
 		if (catalogId != null) {
@@ -447,7 +448,7 @@ public class AdminGetCatalogDependencyGraphReactor extends AbstractReactor {
 						+ "whether it is part of a cycle, and as delegatedPermission the permission its dependency "
 						+ "gives the item now (2 edit, 3 read only) when the item makes the link's calls itself: an "
 						+ "agent's run, an engine's own code or an app's custom reactors.")
-				.key(CatalogDependencyKeys.CATALOG_ID, "Optional: the engine id or project id to start from")
+				.key(ReactorKeysEnum.CATALOG_ID, "Optional: the engine id or project id to start from")
 				.key(DIRECTION, "Optional, with a catalog id: DEPENDENCIES, DEPENDENTS or BOTH (the default)")
 				.key(DEPTH, "Optional, with a catalog id: how many links to follow at most; no limit by default")
 				.output(Map.class, "nodes, edges, stats, bounds and nodeSize");

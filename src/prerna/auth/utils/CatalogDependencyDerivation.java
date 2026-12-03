@@ -290,13 +290,13 @@ public final class CatalogDependencyDerivation {
 	 * @param typeOf reads an id's catalog type, or null when it is not known
 	 * @return an AUTOMATION_NODE dependency for each
 	 */
-	public static List<Dependency> fromAutomationNodes(Collection<Map<String, Object>> nodes,
+	public static List<Dependency> fromAutomationNodes(Collection<? extends Map<?, ?>> nodes,
 			UnaryOperator<String> typeOf) {
 		Map<String, Set<String>> nodesById = new LinkedHashMap<>();
 		if (nodes == null) {
 			return List.of();
 		}
-		for (Map<String, Object> node : nodes) {
+		for (Map<?, ?> node : nodes) {
 			if (!(node.get("config") instanceof Map<?, ?> config)) {
 				continue;
 			}
@@ -428,7 +428,7 @@ public final class CatalogDependencyDerivation {
 	 * @param projectId the automation
 	 * @param nodes     the saved definition's nodes
 	 */
-	public static void syncAutomation(User user, String projectId, Collection<Map<String, Object>> nodes) {
+	public static void syncAutomation(User user, String projectId, Collection<? extends Map<?, ?>> nodes) {
 		sync(user, projectId, prerna.project.api.IProject.PROJECT_TYPE.AUTOMATION.name(),
 				List.of(CatalogDependencyRole.AUTOMATION_NODE),
 				() -> fromAutomationNodes(nodes, CatalogTypes::typeOfId));
