@@ -465,6 +465,12 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("TOPIC_ID", VARCHAR_50),
 				Pair.with("CHANGED_BY", VARCHAR_255),
 				Pair.with("CHANGED_AT", TIMESTAMP_DATATYPE_NAME)));
+		addTable("BRAIN_THREAD_RULE_OVERRIDE", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("THREAD_ID", VARCHAR_50),
+				Pair.with("RULE_ID", VARCHAR_50),
+				Pair.with("CHANGED_BY", VARCHAR_255),
+				Pair.with("CHANGED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// a person on a thread, one row per thread and person: their roles (ROLES_JSON from, to,
 		// cc) and whether what they write reaches Brain and the assistant (INCLUDED). EXCLUDED_BY
 		// is you (the owner took them out) or rule (EXCLUDED_RULE_ID, a BRAIN_RULE); HIDDEN_COUNT

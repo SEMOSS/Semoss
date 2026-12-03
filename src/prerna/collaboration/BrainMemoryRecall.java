@@ -179,7 +179,8 @@ public final class BrainMemoryRecall {
 				topics.add(link[0]);
 			}
 		}
-		List<Rule> rules = BrainRulesGate.activeRules(ownerId, ownerType);
+		List<Rule> rules = BrainThreadRuleOverrides.rules(ownerId, ownerType, threadId,
+				BrainRulesGate.activeRules(ownerId, ownerType));
 		boolean keptOut = keptOut(rules, source, allTopics);
 		Set<String> excluded = new HashSet<>(neverIngest);
 		Set<String> people = new HashSet<>();

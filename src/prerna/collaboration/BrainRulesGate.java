@@ -143,7 +143,8 @@ public final class BrainRulesGate {
 												Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "MUTED"))) },
 								ownerId, ownerType, source + ":" + conversationId);
 		String threadId = thread == null ? null : thread[0];
-		List<Rule> rules = known != null ? known.rules() : activeRules(ownerId, ownerType);
+		List<Rule> rules = BrainThreadRuleOverrides.rules(ownerId, ownerType, threadId,
+				known != null ? known.rules() : activeRules(ownerId, ownerType));
 		List<String> topicIds = personId == null || threadId == null ? List.of()
 				: CollaborationDbUtils.query(
 						"SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?",

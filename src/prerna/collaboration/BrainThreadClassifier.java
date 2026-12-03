@@ -235,7 +235,7 @@ public final class BrainThreadClassifier {
 							+ "AND OWNER_TYPE = ? AND THREAD_ID = ?", rs -> CollaborationDbUtils.getString(rs, "SUBJECT"),
 							ctx.ownerId(), ctx.ownerType(), threadId);
 					Filing filing = fileTopic(ctx, threadId, modelScores(ctx, threadId, subject, messages, false), true,
-							vipTopics(ctx, (String) read.get("source"), messages));
+							vipTopics(ctx, threadId, (String) read.get("source"), messages));
 					if (filing.topicId() != null) {
 						CollaborationDbUtils.update("UPDATE WORK_ITEM SET LINK_TOPIC_ID = ? WHERE OWNER_ID = ? AND "
 								+ "OWNER_TYPE = ? AND THREAD_ID = ? AND LINK_TOPIC_ID IS NULL", filing.topicId(),
@@ -276,7 +276,7 @@ public final class BrainThreadClassifier {
 				+ "AND OWNER_TYPE = ? AND THREAD_ID = ?", rs -> CollaborationDbUtils.getString(rs, "SUBJECT"),
 				ownerId, ownerType, threadId);
 		fileTopic(ctx, threadId, modelScores(ctx, threadId, subject, messages, false), true,
-				vipTopics(ctx, (String) read.get("source"), messages));
+				vipTopics(ctx, threadId, (String) read.get("source"), messages));
 	}
 
 	@FunctionalInterface
@@ -519,7 +519,7 @@ public final class BrainThreadClassifier {
 		Filing filing = byFolder != null && linkFolder(ctx.ownerId(), ctx.ownerType(), threadId, byFolder)
 				? new Filing(byFolder, 100, "filed")
 				: fileTopic(ctx, threadId, scores, ctx.dryRun() || (!automated && !kept),
-						vipTopics(ctx, source, messages));
+						vipTopics(ctx, threadId, source, messages));
 		String topicId = filing.topicId();
 		Integer confidence = filing.confidence();
 		String band = filing.band();
@@ -530,7 +530,7 @@ public final class BrainThreadClassifier {
 		if (topicId != null) {
 			topicIds.add(topicId);
 		}
-		BrainRulesGate.Standing sender = standing(ctx, newest, source, topicIds);
+		BrainRulesGate.Standing sender = standing(ctx, threadId, newest, source, topicIds);
 
 		// work: the newest message decides; one item per newest message
 		String work;
@@ -947,11 +947,11 @@ public final class BrainThreadClassifier {
 	}
 
 	// the topics a sender here is a VIP in, unless kept out of that topic
-	private static Set<String> vipTopics(Context ctx, String source, List<Map<String, Object>> messages) {
+	private static Set<String> vipTopics(Context ctx, String threadId, String source, List<Map<String, Object>> messages) {
 		Set<String> out = new HashSet<>();
 		for (Map<String, Object> message : messages) {
 			for (String topicId : ctx.topicVips().getOrDefault(message.get("fromId"), Set.of())) {
-				if (BrainRulesGate.TOPIC_VIP.equals(standing(ctx, message, source, List.of(topicId)).level())) {
+				if (BrainRulesGate.TOPIC_VIP.equals(standing(ctx, threadId, message, source, List.of(topicId)).level())) {
 					out.add(topicId);
 				}
 			}
@@ -960,11 +960,12 @@ public final class BrainThreadClassifier {
 	}
 
 	// the message's sender on a thread with these topics (BrainRulesGate.standing)
-	private static BrainRulesGate.Standing standing(Context ctx, Map<String, Object> message, String source,
+	private static BrainRulesGate.Standing standing(Context ctx, String threadId, Map<String, Object> message, String source,
 			Collection<String> topicIds) {
 		String personId = (String) message.get("fromId");
 		String from = BrainRulesGate.norm(CollaborationDbUtils.asString(message.get("fromAddress")));
-		return BrainRulesGate.standing(ctx.rules(), from == null ? "" : from, personId, null, source, topicIds,
+		return BrainRulesGate.standing(BrainThreadRuleOverrides.rules(ctx.ownerId(), ctx.ownerType(), threadId, ctx.rules()),
+				from == null ? "" : from, personId, null, source, topicIds,
 				ctx.topicVips().getOrDefault(personId, Set.of()), ctx.vips().contains(personId));
 	}
 
