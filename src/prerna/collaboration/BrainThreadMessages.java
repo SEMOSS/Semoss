@@ -172,7 +172,8 @@ public final class BrainThreadMessages {
 
 		// newest first, so the limit keeps the latest messages
 		List<Row> rows = rows(ownerId, ownerType, threadId);
-		List<BrainRulesGate.Rule> rules = BrainRulesGate.activeRules(ownerId, ownerType);
+		List<BrainRulesGate.Rule> rules = BrainThreadRuleOverrides.rules(ownerId, ownerType, threadId,
+				BrainRulesGate.activeRules(ownerId, ownerType));
 		List<String> topicIds = topicIdsOf(ownerId, ownerType, threadId);
 		Map<String, Boolean> included = includedOf(ownerId, ownerType, threadId);
 		Map<String, List<String>> addresses = addresses(ownerId, ownerType, rows);
@@ -345,7 +346,8 @@ public final class BrainThreadMessages {
 		if (rows.isEmpty()) {
 			return List.of();
 		}
-		List<BrainRulesGate.Rule> rules = BrainRulesGate.activeRules(ownerId, ownerType);
+		List<BrainRulesGate.Rule> rules = BrainThreadRuleOverrides.rules(ownerId, ownerType, threadId,
+				BrainRulesGate.activeRules(ownerId, ownerType));
 		List<String> topicIds = topicIdsOf(ownerId, ownerType, threadId);
 		Map<String, Boolean> included = includedOf(ownerId, ownerType, threadId);
 		Map<String, List<String>> addresses = addresses(ownerId, ownerType, rows);
@@ -393,7 +395,8 @@ public final class BrainThreadMessages {
 			throw new IllegalArgumentException(
 					"No email with that messageId is on this thread. Copy the id exactly from the thread's messages.");
 		}
-		List<BrainRulesGate.Rule> rules = BrainRulesGate.activeRules(ownerId, ownerType);
+		List<BrainRulesGate.Rule> rules = BrainThreadRuleOverrides.rules(ownerId, ownerType, threadId,
+				BrainRulesGate.activeRules(ownerId, ownerType));
 		if (isHidden(rules, addresses(ownerId, ownerType, List.of(row)), row)) {
 			return null;
 		}
@@ -519,7 +522,7 @@ public final class BrainThreadMessages {
 		return false;
 	}
 
-	private static Map<String, Object> clean(Map<String, Object> message, boolean keepHistory,
+	static Map<String, Object> clean(Map<String, Object> message, boolean keepHistory,
 			List<BrainRulesGate.Rule> rules, String ownerId, String ownerType) {
 		Map<String, Object> clean = clean(message, keepHistory, true);
 		// a never-ingest sender's own mail has no thread, so the reply or forward quoting it is what holds it

@@ -399,14 +399,15 @@ final class BrainTopicOnboarding {
 						return null;
 					}
 					String folder = rs.getString(5);
-					String from = permitted(rs.getString(2), thread, folder, source, emails, included, topicIds, rules);
+					List<BrainRulesGate.Rule> threadRules = BrainThreadRuleOverrides.rules(ownerId, ownerType, thread, rules);
+					String from = permitted(rs.getString(2), thread, folder, source, emails, included, topicIds, threadRules);
 					if (from == null) {
 						return null;
 					}
 					List<String> to = new ArrayList<>();
 					for (String person : included.getOrDefault(thread, Set.of())) {
 						String address = person.equals(rs.getString(2)) ? null
-								: permitted(person, thread, folder, source, emails, included, topicIds, rules);
+								: permitted(person, thread, folder, source, emails, included, topicIds, threadRules);
 						if (address != null) {
 							to.add(address);
 						}

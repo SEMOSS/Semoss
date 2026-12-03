@@ -103,21 +103,51 @@ public final class BrainChatMail {
 				BrainMailImport.messageId(selected));
 		String threadId;
 		synchronized (CollaborationDbUtils.ownerLock(BrainSync.INGEST_LOCK, ownerId, ownerType)) {
+			List<BrainRulesGate.Rule> rules = BrainRulesGate.activeRules(ownerId, ownerType);
+			List<Map<String, Object>> allowed = new ArrayList<>();
+			for (Map<String, Object> header : permitted) {
+				String from = BrainRulesGate.norm(BrainMailImport.address(header.get("from")));
+				String person = from == null ? null : BrainRulesGate.findPerson(ownerId, ownerType, from);
+				if (from == null || BrainRulesGate.neverRule(rules, from, person,
+						CollaborationDbUtils.asString(header.get("parentFolderId"))) != null) {
+					continue;
+				}
+				Map<String, Object> body = messages.fetch(user, "email",
+						CollaborationDbUtils.asString(header.get("conversationId")), (String) header.get("id"));
+				if (body == null) {
+					throw new IllegalStateException("An email in this thread could not be read");
+				}
+				String currentFrom = BrainRulesGate.norm(BrainMailImport.address(body.get("from")));
+				if (currentFrom != null && BrainRulesGate.neverRule(rules, currentFrom, person,
+						CollaborationDbUtils.asString(header.get("parentFolderId"))) != null) {
+					continue;
+				}
+				Map<String, Object> clean = BrainThreadMessages.clean(body, allowed.isEmpty(), rules, ownerId, ownerType);
+				if (BrainRulesGate.keywordRule(rules, (String) clean.get("subject"), (String) clean.get("body")) == null) {
+					allowed.add(header);
+				}
+			}
+			if (allowed.stream().noneMatch(row -> messageId.equals(row.get("id")))) {
+				throw new IllegalArgumentException("The selected email is not permitted by your ingestion rules");
+			}
 			BrainMailImport.Run run = new BrainMailImport.Run(ownerId, ownerType, false, true);
 			run.ensureSelf(address, (String) me.get("displayName"), (String) me.get("userPrincipalName"), aliases);
+			String[] imported = { null };
 			CollaborationDbUtils.batch(conn -> {
-				for (Map<String, Object> header : permitted) {
+				for (Map<String, Object> header : allowed) {
 					run.importOne(header);
 				}
+				run.refreshThreads();
+				imported[0] = CollaborationDbUtils.queryOne("SELECT THREAD_ID FROM BRAIN_MESSAGE WHERE OWNER_ID = ? "
+						+ "AND OWNER_TYPE = ? AND MESSAGE_KEY = ?", rs -> rs.getString(1), ownerId, ownerType, key);
+				if (imported[0] == null) {
+					throw new IllegalArgumentException("The selected email is not permitted by your ingestion rules");
+				}
+				BrainThreadRuleOverrides.include(ownerId, ownerType, imported[0]);
+				requireReadable(user, ownerId, ownerType, imported[0], messageId, messages);
 			});
-			run.refreshThreads();
-			threadId = CollaborationDbUtils.queryOne("SELECT THREAD_ID FROM BRAIN_MESSAGE WHERE OWNER_ID = ? "
-					+ "AND OWNER_TYPE = ? AND MESSAGE_KEY = ?", rs -> rs.getString(1), ownerId, ownerType, key);
+			threadId = imported[0];
 		}
-		if (threadId == null) {
-			throw new IllegalArgumentException("The selected email is not permitted by your ingestion rules");
-		}
-		requireReadable(user, ownerId, ownerType, threadId, messageId, messages);
 		BrainThreadClassifier.fileImportedThread(user, insight, threadId);
 		requireReadable(user, ownerId, ownerType, threadId, messageId, messages);
 		return Map.of("threadId", threadId);
