@@ -36,6 +36,7 @@ import java.util.UUID;
 import org.apache.logging.log4j.ThreadContext;
 
 import prerna.algorithm.api.SemossDataType;
+import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
@@ -44,6 +45,9 @@ import prerna.tcp.PayloadStruct;
 import prerna.tcp.client.SocketClient;
 import prerna.util.AssetUtility;
 import prerna.util.EngineUtility;
+import prerna.util.SymlinkHelper;
+import prerna.util.sandbox.ISandbox;
+import prerna.util.sandbox.SandboxTransporter;
 
 public class PyTranslator {
 
@@ -395,21 +399,27 @@ public class PyTranslator {
 		}
 		final String USER_ROOT = userRootTmp;
 
+		refreshSandboxFromHost(executionInsight);
+		final String RESOLVED_ROOT = resolveForSandbox(executionInsight, ROOT, true);
+		final String RESOLVED_APP_ROOT = resolveForSandbox(executionInsight, APP_ROOT, false);
+		final String RESOLVED_USER_ROOT = resolveForSandbox(executionInsight, USER_ROOT, false);
+
 		// get runtime vars
 		Map<String, Object> runtimeVars = new HashMap<>();
-		runtimeVars.put("ROOT", ROOT);
-		runtimeVars.put("APP_ROOT", APP_ROOT);
-		if (USER_ROOT != null) {
-			runtimeVars.put("USER_ROOT", USER_ROOT);
+		runtimeVars.put("ROOT", RESOLVED_ROOT);
+		runtimeVars.put("APP_ROOT", RESOLVED_APP_ROOT);
+		if (RESOLVED_USER_ROOT != null) {
+			runtimeVars.put("USER_ROOT", RESOLVED_USER_ROOT);
 		}
 
 		// get paths
 		int numAssetsDir = 1 + (additionalAssetsDirs == null ? 0 : additionalAssetsDirs.length);
 		String[] finalAssetsDir = new String[numAssetsDir];
-		finalAssetsDir[0] = assetsDir.replace('\\', '/');
+		finalAssetsDir[0] = RESOLVED_APP_ROOT;
 		if (additionalAssetsDirs != null) {
 			for (int i = 0; i < additionalAssetsDirs.length; i++) {
-				finalAssetsDir[i + 1] = additionalAssetsDirs[i].replace('\\', '/');
+				finalAssetsDir[i + 1] = resolveForSandbox(executionInsight, additionalAssetsDirs[i].replace('\\', '/'),
+						false);
 			}
 		}
 
@@ -418,15 +428,9 @@ public class PyTranslator {
 		// try to perform some cleanup
 		if (output instanceof String) {
 			String strOutput = (String) output;
-			if (ROOT != null && strOutput.contains(ROOT)) {
-				strOutput = strOutput.replace(ROOT, "$IF");
-			}
-			if (APP_ROOT != null && strOutput.contains(APP_ROOT)) {
-				strOutput = strOutput.replace(APP_ROOT, "$APP_IF");
-			}
-			if (USER_ROOT != null && strOutput.contains(USER_ROOT)) {
-				strOutput = strOutput.replace(USER_ROOT, "$USER_IF");
-			}
+			strOutput = replacePathToken(strOutput, RESOLVED_ROOT, ROOT, "$IF");
+			strOutput = replacePathToken(strOutput, RESOLVED_APP_ROOT, APP_ROOT, "$APP_IF");
+			strOutput = replacePathToken(strOutput, RESOLVED_USER_ROOT, USER_ROOT, "$USER_IF");
 			return strOutput;
 		}
 		return output;
@@ -471,12 +475,17 @@ public class PyTranslator {
 		}
 		final String USER_ROOT = userRootTmp;
 
+		refreshSandboxFromHost(executionInsight);
+		final String RESOLVED_ROOT = resolveForSandbox(executionInsight, ROOT, true);
+		final String RESOLVED_APP_ROOT = resolveForSandbox(executionInsight, APP_ROOT, false);
+		final String RESOLVED_USER_ROOT = resolveForSandbox(executionInsight, USER_ROOT, false);
+
 		// get runtime vars
 		Map<String, Object> runtimeVars = new HashMap<>();
-		runtimeVars.put("ROOT", ROOT);
-		runtimeVars.put("APP_ROOT", APP_ROOT);
-		if (USER_ROOT != null) {
-			runtimeVars.put("USER_ROOT", USER_ROOT);
+		runtimeVars.put("ROOT", RESOLVED_ROOT);
+		runtimeVars.put("APP_ROOT", RESOLVED_APP_ROOT);
+		if (RESOLVED_USER_ROOT != null) {
+			runtimeVars.put("USER_ROOT", RESOLVED_USER_ROOT);
 		}
 
 		String[] asset_paths = null;
@@ -484,7 +493,8 @@ public class PyTranslator {
 			String assetsDir = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
 					this.globalStoreInsight.getContextProjectId(), this.globalStoreInsight.getContextProjectName());
 			String assetsPyDir = assetsDir + "/py";
-			asset_paths = new String[] { assetsDir, assetsPyDir };
+			asset_paths = new String[] { resolveForSandbox(executionInsight, assetsDir.replace('\\', '/'), false),
+					resolveForSandbox(executionInsight, assetsPyDir.replace('\\', '/'), false) };
 		}
 
 		Object output = transportScriptWithExplicitPaths(executionInsight, script, asset_paths, runtimeVars,
@@ -492,18 +502,64 @@ public class PyTranslator {
 		// try to perform some cleanup
 		if (output instanceof String) {
 			String strOutput = (String) output;
-			if (ROOT != null && strOutput.contains(ROOT)) {
-				strOutput = strOutput.replace(ROOT, "$IF");
-			}
-			if (APP_ROOT != null && strOutput.contains(APP_ROOT)) {
-				strOutput = strOutput.replace(APP_ROOT, "$APP_IF");
-			}
-			if (USER_ROOT != null && strOutput.contains(USER_ROOT)) {
-				strOutput = strOutput.replace(USER_ROOT, "$USER_IF");
-			}
+			strOutput = replacePathToken(strOutput, RESOLVED_ROOT, ROOT, "$IF");
+			strOutput = replacePathToken(strOutput, RESOLVED_APP_ROOT, APP_ROOT, "$APP_IF");
+			strOutput = replacePathToken(strOutput, RESOLVED_USER_ROOT, USER_ROOT, "$USER_IF");
 			return strOutput;
 		}
 		return output;
+	}
+
+	private User resolveUser(Insight executionInsight) {
+		User user = executionInsight != null ? executionInsight.getUser() : null;
+		if (user == null && this.globalStoreInsight != null) {
+			user = this.globalStoreInsight.getUser();
+		}
+		return user;
+	}
+
+	private void refreshSandboxFromHost(Insight executionInsight) {
+		User user = resolveUser(executionInsight);
+		SymlinkHelper helper = user != null ? user.getUserSymlinkHelper() : null;
+		if (helper == null) {
+			return;
+		}
+		SandboxTransporter transporter = helper.getTransporter();
+		if (transporter != null) {
+			transporter.refreshFromHost();
+		}
+	}
+
+	private String resolveForSandbox(Insight executionInsight, String hostPath, boolean ensureDeposited) {
+		if (hostPath == null || hostPath.isBlank()) {
+			return hostPath;
+		}
+		User user = resolveUser(executionInsight);
+		SymlinkHelper helper = user != null ? user.getUserSymlinkHelper() : null;
+		if (helper == null) {
+			return hostPath;
+		}
+		ISandbox sandbox = user.getSandbox();
+		if (sandbox == null || !sandbox.capabilities().needsSync()) {
+			return hostPath;
+		}
+		String resolved = sandbox.resolvePath(hostPath).replace('\\', '/');
+		if (ensureDeposited && resolved.equals(hostPath)) {
+			helper.symlinkFolder(hostPath);
+			resolved = sandbox.resolvePath(hostPath).replace('\\', '/');
+		}
+		return resolved;
+	}
+
+	private static String replacePathToken(String strOutput, String resolvedPath, String hostPath, String token) {
+		String out = strOutput;
+		if (resolvedPath != null && !resolvedPath.isEmpty() && out.contains(resolvedPath)) {
+			out = out.replace(resolvedPath, token);
+		}
+		if (hostPath != null && !hostPath.isEmpty() && out.contains(hostPath)) {
+			out = out.replace(hostPath, token);
+		}
+		return out;
 	}
 
 	/**
