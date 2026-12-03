@@ -38,6 +38,7 @@ import prerna.engine.impl.function.RESTFunctionEngine;
 import prerna.engine.impl.function.http.HttpRequestTemplate;
 import prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -80,7 +81,8 @@ public class GetRestFunctionEngineInfoReactor extends AbstractReactor {
 		info.put("method", template.method());
 		info.put("path", template.path());
 		info.put("query", rows(template.query()));
-		info.put("headers", rows(template.headers()));
+		// An original engine's HEADERS often hold a credential; viewers never see those values.
+		info.put("headers", template.isLegacy() ? maskedRows(template.headers()) : rows(template.headers()));
 		info.put("bodyType", template.bodyType().name().toLowerCase(Locale.ROOT));
 		boolean form = template.bodyType() == HttpRequestTemplate.BodyType.FORM;
 		info.put("body", form ? "" : template.body());
@@ -102,6 +104,23 @@ public class GetRestFunctionEngineInfoReactor extends AbstractReactor {
 		return info;
 	}
 
+	private static List<Map<String, Object>> maskedRows(List<HttpRequestTemplate.Row> rows) {
+		List<Map<String, Object>> result = new ArrayList<>();
+		for (HttpRequestTemplate.Row row : rows) {
+			boolean credential = HttpRequestTemplate.isCredentialHeader(row.name());
+			Map<String, Object> entry = new LinkedHashMap<>();
+			entry.put("name", row.name());
+			entry.put("value", credential ? "" : row.value());
+			entry.put("enabled", row.enabled());
+			entry.put("description", row.description());
+			if (credential) {
+				entry.put("masked", true);
+			}
+			result.add(entry);
+		}
+		return result;
+	}
+
 	private static List<Map<String, Object>> rows(List<HttpRequestTemplate.Row> rows) {
 		List<Map<String, Object>> result = new ArrayList<>();
 		for (HttpRequestTemplate.Row row : rows) {
@@ -116,7 +135,11 @@ public class GetRestFunctionEngineInfoReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Returns a REST function engine's base URL, auth type, request template and parameters (never secrets).";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Returns a REST function engine's base URL, auth type, request template and parameters. "
+						+ "Never returns a secret; an original engine's credential headers come back with an empty value and masked=true.")
+				.key(ReactorKeysEnum.ENGINE, "The id of the REST function engine")
+				.output(Map.class, "The engine's address, sign-in type, request rows, body and parameters");
 	}
 }

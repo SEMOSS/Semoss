@@ -33,12 +33,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.regex.Pattern;
+
+import org.apache.hc.core5.http.ContentType;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -49,6 +54,7 @@ import prerna.engine.api.IFunctionEngine;
 import prerna.engine.impl.function.http.HttpCallRunner;
 import prerna.engine.impl.function.http.HttpRequestTemplate;
 import prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec;
+import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 
 /**
@@ -86,17 +92,42 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 	 * returned to a client; everything else is safe to show.
 	 */
 	public record Settings(String baseUrl, AuthType authType, Map<String, String> authHeaders,
-			HttpRequestTemplate template) {
+			HttpRequestTemplate template, LegacyCall legacy) {
+
+		public Settings(String baseUrl, AuthType authType, Map<String, String> authHeaders,
+				HttpRequestTemplate template) {
+			this(baseUrl, authType, authHeaders, template, null);
+		}
 
 		/**
 		 * Makes the call with the given parameter values.
 		 *
-		 * @param maxResponseBytes how much of the response body to keep
+		 * @param maxResponseBytes how much of the response body to keep; an original
+		 *                         engine is not capped, as it never was
 		 */
 		public Map<String, Object> call(Map<String, Object> arguments, int maxResponseBytes) {
+			if (this.legacy != null) {
+				long started = System.currentTimeMillis();
+				Object body = runLegacy(this.legacy, requiredNames(this.template), arguments);
+				Map<String, Object> output = new LinkedHashMap<>();
+				output.put("status", 200);
+				output.put("headers", Map.of());
+				output.put("body", body);
+				output.put("truncated", false);
+				output.put("durationMs", System.currentTimeMillis() - started);
+				return output;
+			}
 			return HttpCallRunner.run(this.baseUrl, this.authHeaders, this.template.render(arguments),
 					maxResponseBytes);
 		}
+	}
+
+	/**
+	 * What an original engine (a single {@code URL}) sends. These engines keep
+	 * running on the code they always ran on, so nothing about how they call,
+	 * what they trust, or what they return changes until someone saves them.
+	 */
+	public record LegacyCall(String method, String url, Map<String, String> headers, boolean json) {
 	}
 
 	private static final Pattern HEADER_NAME = Pattern.compile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$");
@@ -191,7 +222,10 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 	 * nothing about an existing engine changes until someone saves it.
 	 */
 	static Settings parseLegacy(Properties smssProp) {
-		String method = requiredText(smssProp, HttpRequestTemplate.METHOD_KEY);
+		String method = requiredText(smssProp, HttpRequestTemplate.METHOD_KEY).toUpperCase(Locale.ROOT);
+		if (!method.equals("GET") && !method.equals("POST") && !method.equals("PUT") && !method.equals("HEAD")) {
+			throw new IllegalArgumentException("RESTFunctionEngine only supports GET, HEAD, POST, or PUT requests");
+		}
 		String rawUrl = requiredText(smssProp, LEGACY_URL_KEY);
 		URI uri;
 		try {
@@ -280,7 +314,81 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 			}
 		}
 		return new Settings(baseUrl, AuthType.NONE, Map.of(),
-				HttpRequestTemplate.fromLegacy(method, path, fixedQuery, headers, jsonBody, declared));
+				HttpRequestTemplate.fromLegacy(method, path, fixedQuery, headers, jsonBody, declared),
+				new LegacyCall(method, rawUrl, Collections.unmodifiableMap(headers), jsonBody));
+	}
+
+	private static List<String> requiredNames(HttpRequestTemplate template) {
+		List<String> names = new ArrayList<>();
+		for (ParameterSpec spec : template.parameters()) {
+			if (spec.required()) {
+				names.add(spec.name());
+			}
+		}
+		return names;
+	}
+
+	/**
+	 * Makes an original engine's call exactly as it always was made: every given
+	 * value goes in the query (GET, HEAD) or the body (PUT, POST), the response
+	 * body comes back as text, and a status outside 2xx throws.
+	 */
+	static String runLegacy(LegacyCall call, List<String> required, Map<String, Object> arguments) {
+		Map<String, Object> values = arguments == null ? new LinkedHashMap<>() : new LinkedHashMap<>(arguments);
+		values.remove(Constants.INSIGHT);
+		Set<String> missing = new LinkedHashSet<>();
+		for (String name : required) {
+			if (!values.containsKey(name)) {
+				missing.add(name);
+			}
+		}
+		if (!missing.isEmpty()) {
+			throw new IllegalArgumentException("Must define required keys = " + missing);
+		}
+		Map<String, String> headers = call.headers().isEmpty() ? null : call.headers();
+		switch (call.method()) {
+		case "GET", "HEAD" -> {
+			StringBuilder queryString = new StringBuilder();
+			boolean first = true;
+			for (String k : values.keySet()) {
+				if (!first) {
+					queryString.append("&");
+				}
+				queryString.append(k).append("=").append(values.get(k));
+				first = false;
+			}
+			String runTimeUrl = call.url() + "?" + queryString;
+			return call.method().equals("GET")
+					? HttpHelperUtility.getRequest(runTimeUrl, headers, null, null, null)
+					: HttpHelperUtility.headRequest(runTimeUrl, headers, null, null, null);
+		}
+		case "PUT" -> {
+			if (call.json()) {
+				return HttpHelperUtility.putRequestStringBody(call.url(), headers,
+						new GsonBuilder().disableHtmlEscaping().create().toJson(values), ContentType.APPLICATION_JSON,
+						null, null, null);
+			}
+			return HttpHelperUtility.putRequestUrlEncodedBody(call.url(), headers, formBody(values), null, null,
+					null);
+		}
+		default -> {
+			if (call.json()) {
+				return HttpHelperUtility.postRequestStringBody(call.url(), headers,
+						new GsonBuilder().disableHtmlEscaping().create().toJson(values), ContentType.APPLICATION_JSON,
+						null, null, null);
+			}
+			return HttpHelperUtility.postRequestUrlEncodedBody(call.url(), headers, formBody(values), null, null,
+					null);
+		}
+		}
+	}
+
+	private static Map<String, String> formBody(Map<String, Object> values) {
+		Map<String, String> bodyMap = new HashMap<>();
+		for (String k : values.keySet()) {
+			bodyMap.put(k, values.get(k) + "");
+		}
+		return bodyMap;
 	}
 
 	/** @return the validated settings of an opened engine */
@@ -290,6 +398,10 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 
 	@Override
 	public Object execute(Map<String, Object> parameterValues) {
+		if (this.settings.legacy() != null) {
+			// An original engine returns the response body as text, as it always did.
+			return runLegacy(this.settings.legacy(), requiredNames(this.settings.template()), parameterValues);
+		}
 		Map<String, Object> arguments = new LinkedHashMap<>();
 		if (parameterValues != null) {
 			arguments.putAll(parameterValues);

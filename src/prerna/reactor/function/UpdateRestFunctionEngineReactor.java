@@ -52,6 +52,7 @@ import prerna.engine.impl.function.http.HttpRequestTemplate;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -305,7 +306,14 @@ public class UpdateRestFunctionEngineReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Changes a REST function engine's request, address or sign-in. Owner or admin only; a blank secret keeps the stored one.";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Changes a REST function engine's request, address or sign-in. Only the engine's owner or an admin "
+						+ "can run it. A blank or masked secret keeps the stored one when the sign-in type is unchanged.")
+				.key(ReactorKeysEnum.ENGINE, "The id of the REST function engine to change")
+				.key(ReactorKeysEnum.FUNCTION_DETAILS, key -> key.type(Map.class).description(
+						"The engine's settings as a map, for example BASE_URL, AUTH_TYPE, AUTH_VALUE, HTTP_METHOD, "
+								+ "REQUEST_PATH, REQUEST_QUERY, REQUEST_HEADERS, BODY_TYPE, REQUEST_BODY and TIMEOUT_SECONDS"))
+				.output(Map.class, "success and the engine id once the change is applied");
 	}
 }
