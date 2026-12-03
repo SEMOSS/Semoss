@@ -663,7 +663,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Reads the dependency file of an exported project, when it has one.
+	 * Reads the dependency file of an exported engine or project, when it has one.
 	 *
 	 * @param file the {@code <name>_dependencies.json} file
 	 * @return its rows, or an empty list when there is no file or it cannot be read

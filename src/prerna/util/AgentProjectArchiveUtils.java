@@ -50,6 +50,7 @@ import com.google.gson.JsonParser;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 
@@ -162,7 +163,7 @@ public final class AgentProjectArchiveUtils {
 	 */
 	public static void importDependencies(File directory, String projectName, String projectId, User user)
 			throws IOException {
-		File file = new File(directory, projectName + IProject.DEPENDENCIES_FILE_SUFFIX);
+		File file = new File(directory, projectName + IEngine.DEPENDENCIES_FILE_SUFFIX);
 		if (!file.isFile()) {
 			return;
 		}

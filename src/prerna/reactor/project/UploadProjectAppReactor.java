@@ -381,10 +381,10 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				}
 			} else {
 				exportedDependencies = SecurityCatalogDependencyUtils.readDependencyFile(
-						new File(finalProjectAssetF, projectName + IProject.DEPENDENCIES_FILE_SUFFIX));
+						new File(finalProjectAssetF, projectName + IEngine.DEPENDENCIES_FILE_SUFFIX));
 				File[] assetsFilesToDelete = finalProjectAssetF
 						.listFiles((dir, name) -> name.endsWith(IEngine.METADATA_FILE_SUFFIX)
-								|| name.endsWith(IProject.DEPENDENCIES_FILE_SUFFIX)
+								|| name.endsWith(IEngine.DEPENDENCIES_FILE_SUFFIX)
 								|| name.endsWith(Constants.SEMOSS_EXTENSION));
 				cleanUpFolders(assetsFilesToDelete);
 			}

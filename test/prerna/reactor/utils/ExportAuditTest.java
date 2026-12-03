@@ -146,6 +146,7 @@ class ExportAuditTest {
 
 		try (var engines = mockStatic(SecurityEngineUtils.class);
 				var admins = mockStatic(SecurityAdminUtils.class);
+				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 				var utility = mockStatic(Utility.class);
 				var folders = mockStatic(EngineUtility.class);
 				var zips = mockStatic(ZipUtils.class);

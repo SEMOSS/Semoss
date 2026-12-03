@@ -143,7 +143,7 @@ public class ExportProjectAppReactor extends AbstractReactor {
 					List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
 							.getDependencyDetails(projectId, false);
 					ZipUtils.zipObjectToFile(zos, null,
-							outputDir + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
+							outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
 					logger.info("Done zipping project dependencies...");
 				}
 

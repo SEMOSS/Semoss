@@ -293,7 +293,7 @@ public class UploadProjectReactor extends AbstractReactor {
 				}
 
 				File dependenciesFile = new File(
-						finalProjectFolderF.getAbsolutePath() + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX);
+						finalProjectFolderF.getAbsolutePath() + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX);
 				if (agentMetadata == null && dependenciesFile.exists() && dependenciesFile.isFile()) {
 					List<Map<String, Object>> projectDependencies = (List<Map<String, Object>>) GsonUtility
 							.readJsonFileToObject(dependenciesFile, new TypeToken<List<Map<String, Object>>>() {

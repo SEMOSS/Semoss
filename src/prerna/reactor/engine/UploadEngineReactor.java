@@ -45,6 +45,7 @@ import com.google.gson.reflect.TypeToken;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -374,6 +375,9 @@ public class UploadEngineReactor extends AbstractReactor {
 		// add user as engine owner
 		SecurityEngineUtils.addEngineOwner(user, engineId);
 
+		recordExportedDependencies(user, engineId, engineType, new File(Utility.normalizePath(
+				finalEngineFolder.getAbsolutePath() + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX)));
+
 		try {
 			CatalogDependencyResync.resyncEngineFromFiles(user, engineId, engineName, engineType, prop);
 		} catch (Exception e) {
@@ -389,6 +393,36 @@ public class UploadEngineReactor extends AbstractReactor {
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), engineId);
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
+	}
+
+	/**
+	 * Records the dependencies an uploaded engine's export listed, then deletes the
+	 * file, since an export writes it fresh. It runs before the engine's automatic
+	 * dependencies are worked out from its files, so those replace the exported
+	 * ones of their roles and the manual ones are kept. The upload has already
+	 * happened, so a file that cannot be read or a write that fails is logged and
+	 * does not fail it.
+	 *
+	 * @param user           who uploaded the engine
+	 * @param engineId       the engine
+	 * @param engineType     its catalog type
+	 * @param dependencyFile the export's {@code <name>_dependencies.json}, or a
+	 *                       file that does not exist when the archive has none
+	 */
+	static void recordExportedDependencies(User user, String engineId, IEngine.CATALOG_TYPE engineType,
+			File dependencyFile) {
+		List<Map<String, Object>> exportedDependencies = SecurityCatalogDependencyUtils
+				.readDependencyFile(dependencyFile);
+		if (dependencyFile.isFile() && !dependencyFile.delete()) {
+			classLogger.warn("Unable to delete the dependency file of uploaded engine {}",
+					Utility.cleanLogString(engineId));
+		}
+		if (exportedDependencies.isEmpty()) {
+			return;
+		}
+		SecurityCatalogDependencyUtils.recordAfterSave(engineId,
+				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, engineId, engineType.name(),
+						SecurityCatalogDependencyUtils.fromExported(exportedDependencies)));
 	}
 
 	/**

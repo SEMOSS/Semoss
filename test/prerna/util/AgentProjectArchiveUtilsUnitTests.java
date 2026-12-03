@@ -33,6 +33,7 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
@@ -291,7 +292,7 @@ class AgentProjectArchiveUtilsUnitTests {
 	 */
 	@Test
 	void restoresDependenciesWithTheirTypesIncludingPlatformSkills() throws Exception {
-		Path file = directory.resolve(NAME + IProject.DEPENDENCIES_FILE_SUFFIX);
+		Path file = directory.resolve(NAME + IEngine.DEPENDENCIES_FILE_SUFFIX);
 		Files.writeString(file, """
 				[{"engine_id":"python","engine_type":"PROJECT"}, {"engine_id":"tool","engine_type":"FUNCTION"}]
 				""");

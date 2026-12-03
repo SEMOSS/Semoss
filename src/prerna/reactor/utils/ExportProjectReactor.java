@@ -135,7 +135,7 @@ public class ExportProjectReactor extends AbstractReactor {
 				// out
 				List<String> ignoreFiles = new ArrayList<>(
 						Arrays.asList(projectNameAndId + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
-								projectNameAndId + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX,
+								projectNameAndId + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX,
 								projectNameAndId + "/" + projectName + AgentProjectArchiveUtils.FILE_SUFFIX));
 
 				File insightsFile = null;
@@ -180,7 +180,7 @@ public class ExportProjectReactor extends AbstractReactor {
 						List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
 								.getDependencyDetails(projectId, false);
 						ZipUtils.zipObjectToFile(zos, projectNameAndId,
-								outputDir + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
+								outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
 						logger.info("Done zipping project dependencies...");
 					}
 
