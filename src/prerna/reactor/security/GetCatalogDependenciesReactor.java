@@ -49,8 +49,8 @@ public class GetCatalogDependenciesReactor extends AbstractReactor {
 	private static final String[] LINK_KEYS = { "is_automatic", "role", "dependency_name", "dependency_description" };
 
 	public GetCatalogDependenciesReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey() };
-		this.keyRequired = new int[] { 1, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey() };
+		this.keyRequired = new int[] { 1 };
 	}
 
 	@Override
@@ -58,8 +58,7 @@ public class GetCatalogDependenciesReactor extends AbstractReactor {
 		organizeKeys();
 		User user = requireUser();
 		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId,
-				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
+		SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
 
 		// Get all dependencies with subdependencies
 		List<Map<String, Object>> dependencies = SecurityCatalogDependencyUtils.getDependencyDetails(catalogId, user,

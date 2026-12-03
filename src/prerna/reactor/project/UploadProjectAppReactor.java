@@ -460,7 +460,7 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				}
 			}
 			SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
-					SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null), dependencies);
+					SecurityCatalogDependencyUtils.resolveCatalogType(projectId), dependencies);
 		});
 	}
 

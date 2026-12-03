@@ -199,93 +199,58 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * The type of a catalog item: the one given, checked against the security
-	 * database, or the one the security database has when none is given.
+	 * The type of a catalog item, as the security database has it. The id alone
+	 * names the item, so a caller never gives its type.
 	 *
-	 * @param catalogId   an engine id or project id
-	 * @param catalogType its type, or null to read it
+	 * @param catalogId an engine id or project id
 	 * @return its engine type or project type
-	 * @throws IllegalArgumentException when the security database has no such item,
-	 *                                  or the type given is not its type
+	 * @throws IllegalArgumentException when the security database has no such item
 	 */
-	public static String resolveCatalogType(String catalogId, String catalogType) {
+	public static String resolveCatalogType(String catalogId) {
 		String stored = CatalogTypes.typeOfId(catalogId);
 		if (stored == null) {
 			throw new IllegalArgumentException("No engine or project has the id " + catalogId);
 		}
-		return requireGivenTypeIsStoredType(catalogId, stored, catalogType);
+		return stored;
 	}
 
 	/**
-	 * The type of a catalog item for a user who asks to view it: the one given,
-	 * checked against the security database, or the one the security database has
-	 * when none is given. An item that does not exist and an item the user cannot
-	 * view get the same answer, so the answer does not say which ids exist.
+	 * The type of a catalog item, as the security database has it, for a user who
+	 * asks to view it. An item that does not exist and an item the user cannot view
+	 * get the same answer, so the answer does not say which ids exist.
 	 *
-	 * @param user        the user
-	 * @param catalogId   an engine id or project id
-	 * @param catalogType its type, or null to read it
+	 * @param user      the user
+	 * @param catalogId an engine id or project id
 	 * @return its engine type or project type
 	 * @throws IllegalArgumentException when the item does not exist or the user
-	 *                                  cannot view it, or, for an item they can
-	 *                                  view, the type given is not its type
+	 *                                  cannot view it
 	 */
-	public static String resolveCatalogTypeForViewer(User user, String catalogId, String catalogType) {
+	public static String resolveCatalogTypeForViewer(User user, String catalogId) {
 		String stored = CatalogTypes.typeOfId(catalogId);
 		if (stored == null || !userCanView(user, catalogId, stored)) {
 			throw new IllegalArgumentException(
 					"Engine or project " + catalogId + " does not exist or user does not have access to view it");
 		}
-		return requireGivenTypeIsStoredType(catalogId, stored, catalogType);
+		return stored;
 	}
 
 	/**
-	 * The type of a catalog item for a user who asks to edit it or its
-	 * dependencies: the one given, checked against the security database, or the
-	 * one the security database has when none is given. An item that does not exist
-	 * and an item the user cannot edit get the same answer, so the answer does not
-	 * say which ids exist.
+	 * The type of a catalog item, as the security database has it, for a user who
+	 * asks to edit it or its dependencies. An item that does not exist and an item
+	 * the user cannot edit get the same answer, so the answer does not say which
+	 * ids exist.
 	 *
-	 * @param user        the user
-	 * @param catalogId   an engine id or project id
-	 * @param catalogType its type, or null to read it
+	 * @param user      the user
+	 * @param catalogId an engine id or project id
 	 * @return its engine type or project type
 	 * @throws IllegalArgumentException when the item does not exist or the user
-	 *                                  cannot edit it, or, for an item they can
-	 *                                  edit, the type given is not its type
+	 *                                  cannot edit it
 	 */
-	public static String resolveCatalogTypeForEditor(User user, String catalogId, String catalogType) {
+	public static String resolveCatalogTypeForEditor(User user, String catalogId) {
 		String stored = CatalogTypes.typeOfId(catalogId);
 		if (stored == null || !userCanEdit(user, catalogId, stored)) {
 			throw new IllegalArgumentException(
 					"Engine or project " + catalogId + " does not exist or user does not have access to edit it");
-		}
-		return requireGivenTypeIsStoredType(catalogId, stored, catalogType);
-	}
-
-	/**
-	 * Checks the type a caller gave for a catalog item against the type the
-	 * security database has for it
-	 *
-	 * @param catalogId   an engine id or project id
-	 * @param stored      the type the security database has for it
-	 * @param catalogType the type given, or null when none was
-	 * @return the stored type
-	 * @throws IllegalArgumentException when the type given is not the stored type;
-	 *                                  the message names the type as it was given
-	 */
-	public static String requireGivenTypeIsStoredType(String catalogId, String stored, String catalogType) {
-		if (ValueUtils.isBlank(catalogType)) {
-			return stored;
-		}
-		String typeAsGiven = catalogType.trim().toUpperCase(java.util.Locale.ROOT);
-		// a project's type is read as PROJECT.TYPE is, so a legacy or missing one is
-		// INSIGHTS, the same as the stored type
-		String given = CatalogTypes.isProjectType(stored) && !CatalogTypes.engineTypes().contains(typeAsGiven)
-				? CatalogTypes.projectTypeOf(catalogType)
-				: CatalogTypes.normalize(catalogType);
-		if (!stored.equals(given)) {
-			throw new IllegalArgumentException(catalogId + " is a " + stored + ", not a " + typeAsGiven);
 		}
 		return stored;
 	}

@@ -58,8 +58,8 @@ public class SyncCatalogDependenciesReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(SyncCatalogDependenciesReactor.class);
 
 	public SyncCatalogDependenciesReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey() };
-		this.keyRequired = new int[] { 1, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey() };
+		this.keyRequired = new int[] { 1 };
 	}
 
 	@Override
@@ -67,8 +67,7 @@ public class SyncCatalogDependenciesReactor extends AbstractReactor {
 		organizeKeys();
 		User user = requireUser();
 		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId,
-				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId);
 
 		try {
 			CatalogDependencyResync.resync(user, catalogId, catalogType);
@@ -95,8 +94,6 @@ public class SyncCatalogDependenciesReactor extends AbstractReactor {
 				.description("Work out the automatic dependencies of an engine or project again from its saved "
 						+ "configuration and record them; the dependencies a user picked are kept")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
-				.key(ReactorKeysEnum.CATALOG_TYPE,
-						"Its engine type or project type, such as FUNCTION or SKILL; read when not given")
 				.output(Map.class, "The catalogId, its catalogType, and how many automatic dependencies it has now");
 	}
 }

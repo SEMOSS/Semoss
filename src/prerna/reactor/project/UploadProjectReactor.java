@@ -369,7 +369,7 @@ public class UploadProjectReactor extends AbstractReactor {
 			List<Map<String, Object>> exportedDependencies) {
 		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
 				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
-						SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null),
+						SecurityCatalogDependencyUtils.resolveCatalogType(projectId),
 						SecurityCatalogDependencyUtils.fromExported(exportedDependencies)));
 	}
 

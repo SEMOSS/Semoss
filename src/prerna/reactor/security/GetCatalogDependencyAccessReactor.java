@@ -48,8 +48,8 @@ import prerna.util.ValueUtils;
 public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 
 	public GetCatalogDependencyAccessReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey() };
-		this.keyRequired = new int[] { 1, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey() };
+		this.keyRequired = new int[] { 1 };
 	}
 
 	@Override
@@ -58,8 +58,7 @@ public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 		User user = requireUser();
 		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId,
-				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
 		return new NounMetadata(UserCatalogDependencyAccess.check(user, catalogId, catalogType), PixelDataType.MAP);
 	}
 
@@ -74,7 +73,6 @@ public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 						+ "has its id, kind, type, isPrivate, its name when it is not private, neededBy (the id of "
 						+ "the item that uses it) and role.")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id to check")
-				.key(ReactorKeysEnum.CATALOG_TYPE, "Its engine type or project type; read when not given")
 				.output(Map.class, "ready, missing and delegated");
 	}
 }

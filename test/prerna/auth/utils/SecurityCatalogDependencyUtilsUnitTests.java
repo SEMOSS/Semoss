@@ -365,74 +365,58 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertFalse(SecurityCatalogDependencyUtils.userCanView(other, "skill1", "SKILL"));
 	}
 
+	/**
+	 * The type of an item is the one the security database has for its id; an id it
+	 * has no item for is refused.
+	 */
 	@Test
-	void resolveCatalogType_checksAGivenTypeAgainstTheSecurityDatabase() {
-		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogType("function1", null));
-		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogType("skill1", "skill"));
-		assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogType("skill1", "NOTEBOOK"));
-		assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogType("skill1", "MODEL"));
-		// a legacy project type, as the UI sends PROJECT.TYPE, is an INSIGHTS project
-		UnitTestSecurityAuthUtils.createProject("legacyApp", "Legacy", owner);
-		assertEquals("INSIGHTS", SecurityCatalogDependencyUtils.resolveCatalogType("legacyApp", "APP"));
-		assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogType("missing", null));
+	void resolveCatalogType_readsTheTypeTheSecurityDatabaseHas() {
+		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogType("function1"));
+		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogType("skill1"));
+
+		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogType("missing"));
+		assertEquals("No engine or project has the id missing", missing.getMessage());
 	}
 
+	/**
+	 * A project whose PROJECT.TYPE is not a project type is an INSIGHTS project.
+	 */
 	@Test
-	void resolveCatalogType_namesTheTypeAsItWasGivenWhenItIsNotTheItems() {
-		IllegalArgumentException notAType = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogType("skill1", "foo"));
-		assertEquals("skill1 is a SKILL, not a FOO", notAType.getMessage());
+	void resolveCatalogType_readsAProjectWithNoProjectTypeAsInsights() {
+		UnitTestSecurityAuthUtils.createProject("legacyApp", "Legacy", owner);
 
-		IllegalArgumentException anotherType = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogType("skill1", " notebook "));
-		assertEquals("skill1 is a SKILL, not a NOTEBOOK", anotherType.getMessage());
+		assertEquals("INSIGHTS", SecurityCatalogDependencyUtils.resolveCatalogType("legacyApp"));
 	}
 
 	@Test
 	void resolvingATypeForAViewerAnswersTheSameForAMissingItemAndOneTheyCannotView() {
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
-		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "skill1", null));
-		assertEquals("FUNCTION",
-				SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "function1", "function"));
+		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "skill1"));
+		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "function1"));
 
 		IllegalArgumentException cannotView = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "skill1", null));
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "skill1"));
 		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "missing", null));
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "missing"));
 		assertEquals("Engine or project skill1 does not exist or user does not have access to view it",
 				cannotView.getMessage());
 		assertEquals(cannotView.getMessage().replace("skill1", "missing"), missing.getMessage());
-
-		// a wrong type says nothing about the item to someone who cannot view it
-		IllegalArgumentException wrongTypeNoAccess = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "skill1", "MODEL"));
-		assertEquals(cannotView.getMessage(), wrongTypeNoAccess.getMessage());
-		// and names the item's type to someone who can
-		IllegalArgumentException wrongType = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "skill1", "MODEL"));
-		assertEquals("skill1 is a SKILL, not a MODEL", wrongType.getMessage());
 	}
 
 	@Test
 	void resolvingATypeForAnEditorAnswersTheSameForAMissingItemAndOneTheyCannotEdit() {
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
-		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "function1", null));
-		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "skill1", "skill"));
+		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "function1"));
+		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "skill1"));
 
 		IllegalArgumentException cannotEdit = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(other, "function1", null));
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(other, "function1"));
 		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(other, "missing", "FUNCTION"));
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(other, "missing"));
 		assertEquals("Engine or project function1 does not exist or user does not have access to edit it",
 				cannotEdit.getMessage());
 		assertEquals(cannotEdit.getMessage().replace("function1", "missing"), missing.getMessage());
-
-		IllegalArgumentException wrongType = assertThrows(IllegalArgumentException.class,
-				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "function1", "MODEL"));
-		assertEquals("function1 is a FUNCTION, not a MODEL", wrongType.getMessage());
 	}
 
 	@Test

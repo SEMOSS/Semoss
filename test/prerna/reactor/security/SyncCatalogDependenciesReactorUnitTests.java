@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 
 import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
 import prerna.auth.utils.CatalogTypes;
+import prerna.util.ValueUtils;
 
 /**
  * Who SyncCatalogDependencies works for: a user who can edit the engine or
@@ -72,22 +73,13 @@ class SyncCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionU
 	 * An editor can sync; a project type with nothing to derive is left as it is.
 	 */
 	@Test
-	@SuppressWarnings("unchecked")
 	void syncsForAnEditorAndCountsTheAutomaticDependencies() {
-		Map<String, Object> result = (Map<String, Object>) run(new SyncCatalogDependenciesReactor(),
-				anEditorWhoIsNotAnAdmin(), Map.of("catalogId", PROJECT)).getValue();
+		Map<String, Object> result = ValueUtils.toStringKeyMap(
+				run(new SyncCatalogDependenciesReactor(), anEditorWhoIsNotAnAdmin(), Map.of("catalogId", PROJECT))
+						.getValue());
 
 		assertEquals(PROJECT, result.get("catalogId"));
 		assertEquals(CatalogTypes.typeOfId(PROJECT), result.get("catalogType"));
 		assertEquals(0, result.get("automatic"));
-	}
-
-	/**
-	 * A type that is not the item's is refused before anything is read.
-	 */
-	@Test
-	void refusesATypeThatIsNotTheItems() {
-		assertThrows(IllegalArgumentException.class, () -> run(new SyncCatalogDependenciesReactor(),
-				anOwnerWhoIsNotAnAdmin(), Map.of("catalogId", ENGINE, "catalogType", "MODEL")));
 	}
 }

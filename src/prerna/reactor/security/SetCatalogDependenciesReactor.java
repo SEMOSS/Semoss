@@ -55,9 +55,8 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 	private static final String DEPENDENCIES = "dependencies";
 
 	public SetCatalogDependenciesReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey(),
-				DEPENDENCIES };
-		this.keyRequired = new int[] { 1, 0, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), DEPENDENCIES };
+		this.keyRequired = new int[] { 1, 0 };
 	}
 
 	@Override
@@ -65,8 +64,7 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 		organizeKeys();
 		User user = requireUser();
 		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId,
-				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId);
 
 		List<Dependency> dependencies = new ArrayList<>();
 		for (Map<?, ?> entry : getDependencyMaps()) {
@@ -129,10 +127,7 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 		return super.getReactorDefinition()
 				.description("Set the engines and projects a user picked for an engine or project to depend on; "
 						+ "the automatic dependencies derived from its configuration are kept")
-				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
-				.key(ReactorKeysEnum.CATALOG_TYPE,
-						"Its engine type or project type, such as FUNCTION or SKILL; read when not given")
-				.key(DEPENDENCIES,
+				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id").key(DEPENDENCIES,
 						"The engines and projects it depends on, each as {id, type, name?, description?} with its "
 								+ "own engine type or project type. A name is a key unique for the item. An empty list "
 								+ "removes every picked dependency.");

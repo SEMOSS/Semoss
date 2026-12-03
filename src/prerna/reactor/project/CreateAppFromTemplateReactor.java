@@ -199,7 +199,7 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 				// the clone depends on what the template does, each link as it is
 				SecurityCatalogDependencyUtils.recordAfterSave(newProjectId,
 						() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, newProjectId,
-								SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId, null),
+								SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId),
 								SecurityCatalogDependencyUtils.fromExported(
 										SecurityCatalogDependencyUtils.getDependencyDetails(projectTemplateId))));
 				ModelInferenceLogsUtils.createNewWorkspaceEntry(newProjectId, user.getPrimaryLoginToken().getId(),

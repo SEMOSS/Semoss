@@ -52,9 +52,8 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 	private static final String DEPTH = "depth";
 
 	public GetCatalogDependencyGraphReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), ReactorKeysEnum.CATALOG_TYPE.getKey(),
-				DIRECTION, DEPTH };
-		this.keyRequired = new int[] { 1, 0, 0, 0 };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_ID.getKey(), DIRECTION, DEPTH };
+		this.keyRequired = new int[] { 1, 0, 0 };
 	}
 
 	@Override
@@ -63,8 +62,7 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 		User user = requireUser();
 		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId,
-				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
 		Direction direction = Direction.parse(this.keyValue.get(DIRECTION));
 		Integer depth = parseDepth(this.keyValue.get(DEPTH));
 		return new NounMetadata(UserCatalogDependencyGraph.read(user, catalogId, catalogType, direction, depth),
@@ -105,7 +103,6 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 						+ "the item that uses to the item that is used, with its role and isDelegated when the used "
 						+ "item gives the using item a permission.")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id to start from")
-				.key(ReactorKeysEnum.CATALOG_TYPE, "Its engine type or project type; read when not given")
 				.key(DIRECTION, "Optional: DEPENDENCIES, DEPENDENTS or BOTH (the default)")
 				.key(DEPTH, "Optional: how many links to follow at most each way; no limit by default")
 				.output(Map.class, "root, nodes, edges and hiddenCount");
