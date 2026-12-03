@@ -48,7 +48,7 @@ public class WorkGetWikiRoutineReactor extends AbstractCollaborationReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Returns the signed-in user's weekly wiki maintenance routine settings, availability, and latest run")
+				"Returns the signed-in user's weekly notes maintenance routine settings, availability, and latest run")
 				.noKeys()
 				.output(Map.class, "Settings and status: id, configured, enabled, time, days, timezone, preferences, availability, nextRunAt, lastRun, flow");
 	}
