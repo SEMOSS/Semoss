@@ -436,11 +436,8 @@ public final class CatalogDependencyDerivation {
 
 	private static void sync(User user, String catalogId, String catalogType, List<CatalogDependencyRole> roles,
 			java.util.function.Supplier<List<Dependency>> derive) {
-		try {
-			SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, catalogId, catalogType, roles, derive.get());
-		} catch (RuntimeException e) {
-			classLogger.warn("Saved {} but could not record its {} dependencies", catalogId, roles, e);
-		}
+		SecurityCatalogDependencyUtils.recordAfterSave(catalogId, () -> SecurityCatalogDependencyUtils
+				.syncAutomaticDependencies(user, catalogId, catalogType, roles, derive.get()));
 	}
 
 	/*

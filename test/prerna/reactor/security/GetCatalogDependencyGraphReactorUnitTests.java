@@ -98,6 +98,16 @@ class GetCatalogDependencyGraphReactorUnitTests extends AbstractReactorPermissio
 	}
 
 	@Test
+	void anIdThatDoesNotExistIsAnsweredAsOneTheUserCannotView() {
+		IllegalArgumentException cannotView = assertThrows(IllegalArgumentException.class,
+				() -> graphOf(this.requester, Map.of("catalogId", ENGINE)));
+		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+				() -> graphOf(this.requester, Map.of("catalogId", "no-such-id")));
+
+		assertEquals(cannotView.getMessage().replace(ENGINE, "no-such-id"), missing.getMessage());
+	}
+
+	@Test
 	void theAccessCheckListsWhatTheUserCannotUse() throws Exception {
 		theProjectUsesTheEngine();
 		SecurityProjectUtils.setProjectGlobal(this.owner, PROJECT, true);

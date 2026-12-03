@@ -63,11 +63,8 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 		User user = requireUser();
 		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId,
 				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
-		if (!SecurityCatalogDependencyUtils.userCanView(user, catalogId, catalogType)) {
-			throw new IllegalArgumentException("The user does not have access to view " + catalogId);
-		}
 		Direction direction = Direction.parse(this.keyValue.get(DIRECTION));
 		Integer depth = parseDepth(this.keyValue.get(DEPTH));
 		return new NounMetadata(UserCatalogDependencyGraph.read(user, catalogId, catalogType, direction, depth),

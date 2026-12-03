@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -377,6 +378,63 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals("INSIGHTS", SecurityCatalogDependencyUtils.resolveCatalogType("legacyApp", "APP"));
 		assertThrows(IllegalArgumentException.class,
 				() -> SecurityCatalogDependencyUtils.resolveCatalogType("missing", null));
+	}
+
+	@Test
+	void resolvingATypeForAViewerAnswersTheSameForAMissingItemAndOneTheyCannotView() {
+		User other = UnitTestSecurityAuthUtils.createUser("other", false);
+		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "skill1", null));
+		assertEquals("FUNCTION",
+				SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "function1", "function"));
+
+		IllegalArgumentException cannotView = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "skill1", null));
+		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "missing", null));
+		assertEquals("Engine or project skill1 does not exist or user does not have access to view it",
+				cannotView.getMessage());
+		assertEquals(cannotView.getMessage().replace("skill1", "missing"), missing.getMessage());
+
+		// a wrong type says nothing about the item to someone who cannot view it
+		IllegalArgumentException wrongTypeNoAccess = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(other, "skill1", "MODEL"));
+		assertEquals(cannotView.getMessage(), wrongTypeNoAccess.getMessage());
+		// and names the item's type to someone who can
+		IllegalArgumentException wrongType = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "skill1", "MODEL"));
+		assertEquals("skill1 is a SKILL, not a MODEL", wrongType.getMessage());
+	}
+
+	@Test
+	void resolvingATypeForAnEditorAnswersTheSameForAMissingItemAndOneTheyCannotEdit() {
+		User other = UnitTestSecurityAuthUtils.createUser("other", false);
+		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "function1", null));
+		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "skill1", "skill"));
+
+		IllegalArgumentException cannotEdit = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(other, "function1", null));
+		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(other, "missing", "FUNCTION"));
+		assertEquals("Engine or project function1 does not exist or user does not have access to edit it",
+				cannotEdit.getMessage());
+		assertEquals(cannotEdit.getMessage().replace("function1", "missing"), missing.getMessage());
+
+		IllegalArgumentException wrongType = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "function1", "MODEL"));
+		assertEquals("function1 is a FUNCTION, not a MODEL", wrongType.getMessage());
+	}
+
+	@Test
+	void recordingAfterASaveRunsTheWriteAndKeepsTheSaveWhenItFails() {
+		SecurityCatalogDependencyUtils.recordAfterSave("automation1",
+				() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(owner, "automation1", "AUTOMATION",
+						CatalogDependencyRole.AUTOMATION_NODE, "Used by a step", List.of("function1")));
+		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencyDetails("automation1")));
+
+		assertDoesNotThrow(() -> SecurityCatalogDependencyUtils.recordAfterSave("automation1", () -> {
+			throw new IllegalStateException("Unable to save the dependencies of automation1");
+		}));
+		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencyDetails("automation1")));
 	}
 
 	@Test

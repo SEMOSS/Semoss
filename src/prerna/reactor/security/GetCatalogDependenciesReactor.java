@@ -58,11 +58,8 @@ public class GetCatalogDependenciesReactor extends AbstractReactor {
 		organizeKeys();
 		User user = requireUser();
 		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId,
 				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
-		if (!SecurityCatalogDependencyUtils.userCanView(user, catalogId, catalogType)) {
-			throw new IllegalArgumentException("The user does not have access to view " + catalogId);
-		}
 
 		// Get all dependencies with subdependencies
 		List<Map<String, Object>> dependencies = SecurityCatalogDependencyUtils.getDependencyDetails(catalogId, user,

@@ -140,8 +140,10 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 		Map<String, String> engineDependenciesMap = project.getEngineDependencies();
 		Set<String> engineDependencyIds = new HashSet<>(engineDependenciesMap.values());
 		engineDependencyIds.remove(INotebookHelper.UNDEFINED_VALUE);
-		SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId, IProject.PROJECT_TYPE.BLOCKS.name(),
-				CatalogDependencyRole.BLOCK_ENGINE, "Engine a block of this app uses", engineDependencyIds);
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
+				() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId,
+						IProject.PROJECT_TYPE.BLOCKS.name(), CatalogDependencyRole.BLOCK_ENGINE,
+						"Engine a block of this app uses", engineDependencyIds));
 		SecurityProjectUtils.updateProjectLastEditedDate(projectId);
 		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE, projectId,
 				project.getProjectName(), Map.of("changedFields", List.of("blocks", "dependencies")));

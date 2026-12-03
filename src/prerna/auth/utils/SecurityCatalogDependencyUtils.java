@@ -213,6 +213,67 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		if (stored == null) {
 			throw new IllegalArgumentException("No engine or project has the id " + catalogId);
 		}
+		return requireGivenTypeIsStoredType(catalogId, stored, catalogType);
+	}
+
+	/**
+	 * The type of a catalog item for a user who asks to view it: the one given,
+	 * checked against the security database, or the one the security database has
+	 * when none is given. An item that does not exist and an item the user cannot
+	 * view get the same answer, so the answer does not say which ids exist.
+	 *
+	 * @param user        the user
+	 * @param catalogId   an engine id or project id
+	 * @param catalogType its type, or null to read it
+	 * @return its engine type or project type
+	 * @throws IllegalArgumentException when the item does not exist or the user
+	 *                                  cannot view it, or, for an item they can
+	 *                                  view, the type given is not its type
+	 */
+	public static String resolveCatalogTypeForViewer(User user, String catalogId, String catalogType) {
+		String stored = CatalogTypes.typeOfId(catalogId);
+		if (stored == null || !userCanView(user, catalogId, stored)) {
+			throw new IllegalArgumentException(
+					"Engine or project " + catalogId + " does not exist or user does not have access to view it");
+		}
+		return requireGivenTypeIsStoredType(catalogId, stored, catalogType);
+	}
+
+	/**
+	 * The type of a catalog item for a user who asks to edit it or its
+	 * dependencies: the one given, checked against the security database, or the
+	 * one the security database has when none is given. An item that does not exist
+	 * and an item the user cannot edit get the same answer, so the answer does not
+	 * say which ids exist.
+	 *
+	 * @param user        the user
+	 * @param catalogId   an engine id or project id
+	 * @param catalogType its type, or null to read it
+	 * @return its engine type or project type
+	 * @throws IllegalArgumentException when the item does not exist or the user
+	 *                                  cannot edit it, or, for an item they can
+	 *                                  edit, the type given is not its type
+	 */
+	public static String resolveCatalogTypeForEditor(User user, String catalogId, String catalogType) {
+		String stored = CatalogTypes.typeOfId(catalogId);
+		if (stored == null || !userCanEdit(user, catalogId, stored)) {
+			throw new IllegalArgumentException(
+					"Engine or project " + catalogId + " does not exist or user does not have access to edit it");
+		}
+		return requireGivenTypeIsStoredType(catalogId, stored, catalogType);
+	}
+
+	/**
+	 * Checks the type a caller gave for a catalog item against the type the
+	 * security database has for it
+	 *
+	 * @param catalogId   an engine id or project id
+	 * @param stored      the type the security database has for it
+	 * @param catalogType the type given, or null when none was
+	 * @return the stored type
+	 * @throws IllegalArgumentException when the type given is not the stored type
+	 */
+	public static String requireGivenTypeIsStoredType(String catalogId, String stored, String catalogType) {
 		if (ValueUtils.isBlank(catalogType)) {
 			return stored;
 		}
@@ -565,6 +626,23 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 					ps.setString(1, catalogId);
 					ps.setString(2, id);
 				});
+	}
+
+	/**
+	 * Records the dependencies of a catalog item that has just been saved. The
+	 * item's save has already happened, so a write that fails is logged and does
+	 * not fail the save: SyncCatalogDependencies and the admin backfill work the
+	 * automatic dependencies out again from what the item has saved.
+	 *
+	 * @param catalogId the engine id or project id that was saved
+	 * @param write     reads what the item depends on and writes it
+	 */
+	public static void recordAfterSave(String catalogId, Runnable write) {
+		try {
+			write.run();
+		} catch (RuntimeException e) {
+			classLogger.warn("Saved {} but could not record its dependencies", catalogId, e);
+		}
 	}
 
 	/*
@@ -1502,11 +1580,11 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			Integer currentNewUserPermission;
 			if (isEngine) {
 				currentPendingUserPermission = SecurityEngineUtils.getUserAccessRequestEnginePermission(newUserId,
-						dependentEngineId);
+						newUserType, dependentEngineId);
 				currentNewUserPermission = SecurityEngineUtils.getUserEnginePermission(newUserId, dependentEngineId);
 			} else {
 				currentPendingUserPermission = SecurityProjectUtils.getUserAccessRequestProjectPermission(newUserId,
-						dependentEngineId);
+						newUserType, dependentEngineId);
 				currentNewUserPermission = SecurityProjectUtils.getUserProjectPermission(newUserId, dependentEngineId);
 			}
 			Integer requesterEnginePermission = CurrentPermissionLevel.levelIdOfOrNullOnError(requester, dependency);

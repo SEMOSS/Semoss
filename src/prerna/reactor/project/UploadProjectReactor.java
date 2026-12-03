@@ -303,9 +303,7 @@ public class UploadProjectReactor extends AbstractReactor {
 					// TypeToken<List<String>>() {}.getType());
 					if (projectDependencies != null && !projectDependencies.isEmpty()) {
 						// reads exports from this release and older ones, with each type
-						SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
-								SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null),
-								SecurityCatalogDependencyUtils.fromExported(projectDependencies));
+						recordExportedDependencies(user, projectId, projectDependencies);
 					}
 					// delete this file since values can update and file is dynamically generated on
 					// export
@@ -359,6 +357,22 @@ public class UploadProjectReactor extends AbstractReactor {
 	 * 
 	 * @param fileToDelete
 	 */
+	/**
+	 * Records the dependencies an uploaded project's export listed. The upload has
+	 * already happened, so a failure is logged and does not fail it.
+	 *
+	 * @param user                 who uploaded the project
+	 * @param projectId            the project
+	 * @param exportedDependencies the rows of the export's dependency file
+	 */
+	private static void recordExportedDependencies(User user, String projectId,
+			List<Map<String, Object>> exportedDependencies) {
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
+				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
+						SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null),
+						SecurityCatalogDependencyUtils.fromExported(exportedDependencies)));
+	}
+
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {
 			if (f != null && f.exists()) {

@@ -1538,18 +1538,24 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the request pending database permission for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param projectId
-	 * @return
+	 * The level a person asked for on the project, in their request that waits for
+	 * a decision.
+	 *
+	 * @param userId    the person's id
+	 * @param userType  the person's login type, or null to match the id alone
+	 * @param projectId the project
+	 * @return the level's id, or null when no request of theirs waits
 	 */
-	public static Integer getUserAccessRequestProjectPermission(String userId, String projectId) {
+	public static Integer getUserAccessRequestProjectPermission(String userId, String userType, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTACCESSREQUEST__PERMISSION"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__REQUEST_USERID", "==", userId));
+		if (!ValueUtils.isBlank(userType)) {
+			qs.addExplicitFilter(
+					SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__REQUEST_TYPE", "==", userType));
+		}
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));

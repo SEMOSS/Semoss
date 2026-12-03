@@ -46,8 +46,10 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogDependencyRole;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -401,19 +403,7 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		// set the dependencies the export listed, engines and projects with their
 		// types, and the engines and projects whose ids are in the project's files
 		if (agentMetadata == null) {
-			List<SecurityCatalogDependencyUtils.Dependency> dependencies = new ArrayList<>(
-					SecurityCatalogDependencyUtils.fromExported(exportedDependencies));
-			if (engineIdMap.containsKey("success")) {
-				Map<String, Object> successMap = (Map<String, Object>) engineIdMap.get("success");
-				for (SecurityCatalogDependencyUtils.Dependency found : SecurityCatalogDependencyUtils
-						.resolveDependencies(successMap.keySet(), null)) {
-					dependencies.add(SecurityCatalogDependencyUtils.Dependency.automatic(found.id(), found.type(),
-							prerna.auth.utils.CatalogDependencyRole.CODE_REFERENCE,
-							"Engine referenced in this app's files"));
-				}
-			}
-			SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
-					SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null), dependencies);
+			recordUploadedDependencies(user, projectId, exportedDependencies, engineIdMap);
 		}
 
 		UserAuditTrailUtils.recordProjectLifecycle(user,
@@ -444,6 +434,36 @@ public class UploadProjectAppReactor extends AbstractReactor {
 	 *
 	 * @param fileToDelete
 	 */
+	/**
+	 * Records what an uploaded app depends on: the dependencies its export listed,
+	 * and the engines and projects whose ids are in its files. The upload has
+	 * already happened, so a failure is logged and does not fail it.
+	 *
+	 * @param user                 who uploaded the app
+	 * @param projectId            the app
+	 * @param exportedDependencies the rows of the export's dependency file
+	 * @param engineIdMap          the ids found in the app's files, under success
+	 */
+	private static void recordUploadedDependencies(User user, String projectId,
+			List<Map<String, Object>> exportedDependencies, Map<String, Object> engineIdMap) {
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId, () -> {
+			List<Dependency> dependencies = new ArrayList<>(
+					SecurityCatalogDependencyUtils.fromExported(exportedDependencies));
+			if (engineIdMap.get("success") instanceof Map<?, ?> foundInFiles) {
+				List<String> foundIds = new ArrayList<>();
+				for (Object id : foundInFiles.keySet()) {
+					foundIds.add(String.valueOf(id));
+				}
+				for (Dependency found : SecurityCatalogDependencyUtils.resolveDependencies(foundIds, null)) {
+					dependencies.add(Dependency.automatic(found.id(), found.type(),
+							CatalogDependencyRole.CODE_REFERENCE, "Engine referenced in this app's files"));
+				}
+			}
+			SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
+					SecurityCatalogDependencyUtils.resolveCatalogType(projectId, null), dependencies);
+		});
+	}
+
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {
 			if (f != null && f.exists()) {

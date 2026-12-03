@@ -155,7 +155,8 @@ public final class AgentProjectArchiveUtils {
 	/**
 	 * Restore the exported dependencies with their types, including non-UUID
 	 * platform projects such as platform skills. Types are read from the security
-	 * database when it has the item.
+	 * database when it has the item. A write that fails is logged and does not fail
+	 * the import.
 	 */
 	public static void importDependencies(File directory, String projectName, String projectId, User user)
 			throws IOException {
@@ -187,8 +188,9 @@ public final class AgentProjectArchiveUtils {
 				rows.add(row);
 			}
 		}
-		SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId, IProject.PROJECT_TYPE.WORKSPACE.name(),
-				SecurityCatalogDependencyUtils.fromExported(rows));
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
+				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
+						IProject.PROJECT_TYPE.WORKSPACE.name(), SecurityCatalogDependencyUtils.fromExported(rows)));
 		Files.delete(file.toPath());
 	}
 

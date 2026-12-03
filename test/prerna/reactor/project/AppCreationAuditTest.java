@@ -137,15 +137,20 @@ class AppCreationAuditTest {
 
 	@Test
 	void blocksSaveEmitsOneSafeProjectUpdate() throws Exception {
-		saveBlocks(false);
+		saveBlocks(false, false);
 	}
 
 	@Test
 	void blocksSaveWriteFailureDoesNotEmitSuccess() throws Exception {
-		saveBlocks(true);
+		saveBlocks(true, false);
 	}
 
-	private void saveBlocks(boolean fail) throws Exception {
+	@Test
+	void blocksSaveIsKeptWhenItsDependenciesCannotBeRecorded() throws Exception {
+		saveBlocks(false, true);
+	}
+
+	private void saveBlocks(boolean fail, boolean dependencyWriteFails) throws Exception {
 		User user = mock(User.class);
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
@@ -183,6 +188,14 @@ class AppCreationAuditTest {
 				dependencies.verifyNoInteractions();
 				audit.verifyNoInteractions();
 			} else {
+				dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any()))
+						.thenCallRealMethod();
+				if (dependencyWriteFails) {
+					dependencies
+							.when(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(any(), any(), any(),
+									any(), any(), any()))
+							.thenThrow(new IllegalStateException("Unable to save the dependencies of project"));
+				}
 				reactor.execute();
 				dependencies.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, "project",
 						IProject.PROJECT_TYPE.BLOCKS.name(), CatalogDependencyRole.BLOCK_ENGINE,

@@ -87,6 +87,7 @@ class AddDigitalTwinReactorUnitTests {
 
 		security = mockStatic(SecurityProjectUtils.class);
 		dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
+		dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any())).thenCallRealMethod();
 		projects = mockStatic(ProjectHelper.class);
 		workspaces = mockStatic(ModelInferenceLogsUtils.class);
 		audit = mockStatic(UserAuditTrailUtils.class);

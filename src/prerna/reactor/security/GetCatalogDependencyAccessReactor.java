@@ -58,11 +58,8 @@ public class GetCatalogDependencyAccessReactor extends AbstractReactor {
 		User user = requireUser();
 		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId,
 				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
-		if (!SecurityCatalogDependencyUtils.userCanView(user, catalogId, catalogType)) {
-			throw new IllegalArgumentException("The user does not have access to view " + catalogId);
-		}
 		return new NounMetadata(UserCatalogDependencyAccess.check(user, catalogId, catalogType), PixelDataType.MAP);
 	}
 

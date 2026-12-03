@@ -430,7 +430,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
 
-		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("adminid", "testId"));
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("adminid", "NATIVE", "testId"));
 	}
 
 	@Test
@@ -442,17 +442,35 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to read it",
 				AccessPermissionEnum.READ_ONLY.getId(), user2);
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
-				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "testId"));
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
 
 		// asking again replaces the request that waited
 		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to change it",
 				AccessPermissionEnum.EDIT.getId(), user2);
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
-				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "testId"));
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
 
 		// a request that was withdrawn no longer waits
 		assertTrue(OwnAccessRequests.withdraw(OwnAccessRequests.ENGINE, "testId", user2));
-		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "testId"));
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+	}
+
+	@Test
+	void testGetUserAccessRequestEnginePermission_isOfTheLoginTypeAsked() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to read it",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+
+		// the same id under another login type is another person, with no request
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "GOOGLE", "testId"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+		// no login type matches the id alone
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", null, "testId"));
 	}
 
 	///

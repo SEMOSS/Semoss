@@ -90,6 +90,7 @@ import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class SecurityEngineUtils extends AbstractSecurityUtils {
@@ -635,16 +636,21 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 * The level a person asked for on the engine, in their request that waits for a
 	 * decision.
 	 *
-	 * @param userId     the person's id
-	 * @param databaseId the engine
+	 * @param userId   the person's id
+	 * @param userType the person's login type, or null to match the id alone
+	 * @param engineId the engine
 	 * @return the level's id, or null when no request of theirs waits
 	 */
-	public static Integer getUserAccessRequestEnginePermission(String userId, String databaseId) {
+	public static Integer getUserAccessRequestEnginePermission(String userId, String userType, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__REQUEST_USERID", "==", userId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__ENGINEID", "==", databaseId));
+		if (!ValueUtils.isBlank(userType)) {
+			qs.addExplicitFilter(
+					SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__REQUEST_TYPE", "==", userType));
+		}
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__ENGINEID", "==", engineId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
 		return QueryExecutionUtility.flushToInteger(securityDb, qs);

@@ -65,11 +65,8 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 		organizeKeys();
 		User user = requireUser();
 		String catalogId = this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey());
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogType(catalogId,
+		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(user, catalogId,
 				this.keyValue.get(ReactorKeysEnum.CATALOG_TYPE.getKey()));
-		if (!SecurityCatalogDependencyUtils.userCanEdit(user, catalogId, catalogType)) {
-			throw new IllegalArgumentException("The user does not have access to edit " + catalogId);
-		}
 
 		List<Dependency> dependencies = new ArrayList<>();
 		for (Map<?, ?> entry : getDependencyMaps()) {

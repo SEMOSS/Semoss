@@ -605,7 +605,8 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	/**
 	 * Saves the automatic dependencies of an agent: its tools, knowledge and
 	 * skills, and its model and subagents when the request gives them. A model or
-	 * subagent list that is not given keeps the dependencies it has.
+	 * subagent list that is not given keeps the dependencies it has. A write that
+	 * fails is logged and does not fail the agent's save.
 	 *
 	 * @param user              who saved the agent
 	 * @param workspaceId       the agent's id
@@ -618,33 +619,35 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 */
 	protected static void syncWorkspaceDependencies(User user, String workspaceId, List<Dependency> toolsAndSkills,
 			boolean modelProvided, String modelId, boolean subagentsProvided, List<Map<String, Object>> subagents) {
-		List<CatalogDependencyRole> roles = new ArrayList<>(
-				List.of(CatalogDependencyRole.TOOLBOX, CatalogDependencyRole.KNOWLEDGE, CatalogDependencyRole.SKILL));
-		List<Dependency> dependencies = new ArrayList<>(toolsAndSkills);
-		if (modelProvided) {
-			roles.add(CatalogDependencyRole.AGENT_MODEL);
-			if (!ValueUtils.isBlank(modelId)) {
-				String modelType = CatalogTypes.typeOfId(modelId.trim());
-				if (modelType != null) {
-					dependencies.add(Dependency.automatic(modelId.trim(), modelType, CatalogDependencyRole.AGENT_MODEL,
-							"Model this agent runs on"));
-				}
-			}
-		}
-		if (subagentsProvided) {
-			roles.add(CatalogDependencyRole.SUBAGENT);
-			if (subagents != null) {
-				for (Map<String, Object> subagent : subagents) {
-					Object target = subagent.get("workspaceId");
-					if (target instanceof String targetId && !targetId.isBlank()) {
-						dependencies.add(Dependency.automatic(targetId, IProject.PROJECT_TYPE.WORKSPACE.name(),
-								CatalogDependencyRole.SUBAGENT, "Subagent this agent can delegate to"));
+		SecurityCatalogDependencyUtils.recordAfterSave(workspaceId, () -> {
+			List<CatalogDependencyRole> roles = new ArrayList<>(List.of(CatalogDependencyRole.TOOLBOX,
+					CatalogDependencyRole.KNOWLEDGE, CatalogDependencyRole.SKILL));
+			List<Dependency> dependencies = new ArrayList<>(toolsAndSkills);
+			if (modelProvided) {
+				roles.add(CatalogDependencyRole.AGENT_MODEL);
+				if (!ValueUtils.isBlank(modelId)) {
+					String modelType = CatalogTypes.typeOfId(modelId.trim());
+					if (modelType != null) {
+						dependencies.add(Dependency.automatic(modelId.trim(), modelType,
+								CatalogDependencyRole.AGENT_MODEL, "Model this agent runs on"));
 					}
 				}
 			}
-		}
-		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, workspaceId,
-				IProject.PROJECT_TYPE.WORKSPACE.name(), roles, dependencies);
+			if (subagentsProvided) {
+				roles.add(CatalogDependencyRole.SUBAGENT);
+				if (subagents != null) {
+					for (Map<String, Object> subagent : subagents) {
+						Object target = subagent.get("workspaceId");
+						if (target instanceof String targetId && !targetId.isBlank()) {
+							dependencies.add(Dependency.automatic(targetId, IProject.PROJECT_TYPE.WORKSPACE.name(),
+									CatalogDependencyRole.SUBAGENT, "Subagent this agent can delegate to"));
+						}
+					}
+				}
+			}
+			SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, workspaceId,
+					IProject.PROJECT_TYPE.WORKSPACE.name(), roles, dependencies);
+		});
 	}
 
 	/**
