@@ -4,6 +4,7 @@ ARG BASE_IMAGE=ubuntu
 ARG BASE_TAG=26.04
 
 ARG COPILOT_VERSION=latest
+ARG NONO_VERSION=latest
 
 #global argument for tomcat
 ARG TOMCAT_VERSION=11.0.29
@@ -41,6 +42,34 @@ RUN apt-get update -y \
 	&& install -m 0755 "$tmp/copilot" /usr/local/bin/copilot \
 	&& rm -rf "$tmp" \
 	&& chown 1001:0 /usr/local/bin/copilot
+
+# nono CLI, used by SANDBOX_MODE=NONO: the latest release unless NONO_VERSION pins one (for example
+# v0.83.0). x86_64 takes the static musl build so it runs on every base image (the glibc build needs
+# glibc 2.34 and ubi8 has 2.28); arm64 only ships a glibc build. The download is checked against the
+# release's SHA256SUMS.txt.
+ARG NONO_VERSION
+RUN case "${TARGETARCH:-amd64}" in \
+		arm64) nono_target="aarch64-unknown-linux-gnu" ;; \
+		*)     nono_target="x86_64-unknown-linux-musl" ;; \
+	   esac \
+	&& nono_repo="https://github.com/nolabs-ai/nono" \
+	&& nono_version="${NONO_VERSION}" \
+	&& if [ -z "$nono_version" ] || [ "$nono_version" = "latest" ]; then \
+		nono_version="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$nono_repo/releases/latest" | sed -n 's#.*/tag/\(v[^/]*\)$#\1#p')"; \
+	   fi \
+	&& [ -n "$nono_version" ] \
+	&& nono_asset="nono-${nono_version}-${nono_target}.tar.gz" \
+	&& tmp="$(mktemp -d)" \
+	&& curl -fsSL -o "$tmp/$nono_asset" "$nono_repo/releases/download/${nono_version}/$nono_asset" \
+	&& curl -fsSL -o "$tmp/SHA256SUMS.txt" "$nono_repo/releases/download/${nono_version}/SHA256SUMS.txt" \
+	&& nono_sha="$(awk -v a="$nono_asset" '$2==a {print $1}' "$tmp/SHA256SUMS.txt")" \
+	&& [ -n "$nono_sha" ] \
+	&& echo "$nono_sha  $tmp/$nono_asset" | sha256sum -c - \
+	&& tar -xzf "$tmp/$nono_asset" -C "$tmp" nono \
+	&& install -m 0755 "$tmp/nono" /usr/local/bin/nono \
+	&& rm -rf "$tmp" \
+	&& chown 1001:0 /usr/local/bin/nono \
+	&& nono --version
 
 # FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG} AS base
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG} AS mavenpuller
@@ -104,6 +133,7 @@ ENV LC_ALL=en_US.UTF-8
 
 COPY --from=tomcat_builder /usr/lib/jvm/zulu25 /usr/lib/jvm/zulu25
 COPY --from=tomcat_builder /usr/local/bin/copilot /usr/local/bin/copilot
+COPY --from=tomcat_builder /usr/local/bin/nono /usr/local/bin/nono
 COPY --from=tomcat_builder /usr/bin/openshell /usr/local/bin/openshell
 
 ENV DEBIAN_FRONTEND=noninteractive
