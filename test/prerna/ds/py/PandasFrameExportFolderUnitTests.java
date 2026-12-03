@@ -76,6 +76,7 @@ class PandasFrameExportFolderUnitTests {
 			when(user.getSandbox()).thenReturn(sandbox);
 			Insight insight = mock(Insight.class);
 			when(insight.getUser()).thenReturn(user);
+			when(insight.getInsightId()).thenReturn("insight-1");
 			PyTranslator translator = mock(PyTranslator.class);
 			when(translator.getGlobalStoreInsight()).thenReturn(insight);
 			PandasFrame frame = new PandasFrame(translator);
@@ -87,6 +88,8 @@ class PandasFrameExportFolderUnitTests {
 			assertEquals(PandasFrame.EXPORT_FOLDER, folder.getName());
 			assertEquals(this.cache.toFile(), folder.getParentFile().getParentFile());
 			verify(sandbox, times(2)).grantFolder(folder.getAbsolutePath());
+			// no session on the thread: the folder belongs to the insight, never to a name every user shares
+			assertEquals("no-session-insight-1", folder.getParentFile().getName());
 		}
 	}
 

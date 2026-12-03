@@ -1091,8 +1091,12 @@ public class PandasFrame extends AbstractTableDataFrame {
 			Insight in = this.pyTranslator.getGlobalStoreInsight();
 			User user = in == null ? null : in.getUser();
 			if (user != null) {
-				String session = InsightUtility.getFolderDirSessionId(ThreadStore.getSessionId());
-				File folder = new File(Utility.normalizePath(cache + "/" + session + "/" + EXPORT_FOLDER));
+				// A request with no session (the JDBC CSV endpoint) must not fall back to one folder
+				// every user shares, so it gets a folder of this insight alone.
+				String sessionId = ThreadStore.getSessionId();
+				String owner = sessionId != null ? InsightUtility.getFolderDirSessionId(sessionId)
+						: "no-session-" + in.getInsightId();
+				File folder = new File(Utility.normalizePath(cache + "/" + owner + "/" + EXPORT_FOLDER));
 				folder.mkdirs();
 				// asking again for a folder already granted does nothing
 				user.getSandbox().grantFolder(folder.getAbsolutePath());
