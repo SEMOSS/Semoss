@@ -35,7 +35,7 @@ import prerna.util.ValueUtils;
  * Why a catalog item depends on another, kept in CATALOGDEPENDENCIES.ROLE.
  * Every role but {@link #MANUAL} is written by a save reactor from the item's
  * own configuration, and only that reactor changes it; {@link #MANUAL} is a
- * dependency a user picked.
+ * manual dependency, one a user sets.
  *
  * <p>
  * A role whose links all read the same holds the words for them
@@ -48,7 +48,7 @@ import prerna.util.ValueUtils;
  */
 public enum CatalogDependencyRole {
 
-	/** Picked by a user with SetCatalogDependencies */
+	/** Set by a user with SetCatalogDependencies */
 	MANUAL(null),
 
 	/** The model an agent runs on */

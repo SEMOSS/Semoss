@@ -65,8 +65,8 @@ import prerna.util.gson.GsonUtility;
 
 /**
  * The dependencies of catalog items, kept in CATALOGDEPENDENCIES: an engine or
- * a project (the catalog item, or owner) and the engines and projects it
- * depends on. Both are kept with their own engine type or project type (see
+ * a project (the catalog item) and the engines and projects it depends on. Both
+ * are kept with their own engine type or project type (see
  * {@link CatalogTypes}), never a generic ENGINE or PROJECT.
  *
  * <p>
@@ -84,8 +84,14 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	/** The longest DESCRIPTION kept */
 	private static final int MAX_DESCRIPTION = 2000;
 
-	/** The filter for a picked row, a row from before the column included */
+	/** The filter for a manual row, a row from before the column included */
 	private static final String MANUAL_ROWS = "(IS_AUTOMATIC IS NULL OR IS_AUTOMATIC = ?)";
+
+	/**
+	 * The comment on an access request filed for a person on a dependency, when the
+	 * user who shares the project cannot give that access themselves
+	 */
+	private static final String FORWARDED_REQUEST_COMMENT = "No Comment at this time";
 
 	/**
 	 * One dependency of a catalog item: the engine or project it depends on, that
@@ -94,15 +100,14 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param id          the engine id or project id
 	 * @param type        its engine type or project type, read with
 	 *                    {@link CatalogTypes#normalize}
-	 * @param automatic   true when a save reactor derived it from the item's
-	 *                    configuration, false when a user picked it, null for a row
-	 *                    from before the column (read as picked)
+	 * @param isAutomatic true when a save reactor derived it from the item's
+	 *                    configuration, false for a manual one, which a user sets
 	 * @param role        why the link exists; {@link CatalogDependencyRole#MANUAL}
-	 *                    for a picked one
-	 * @param name        a picked link's key, unique per item, or null
+	 *                    for a manual one
+	 * @param name        a manual link's key, unique per item, or null
 	 * @param description what the link is for, in words, or null
 	 */
-	public record Dependency(String id, String type, Boolean automatic, CatalogDependencyRole role, String name,
+	public record Dependency(String id, String type, boolean isAutomatic, CatalogDependencyRole role, String name,
 			String description) {
 		public Dependency {
 			if (ValueUtils.isBlank(id)) {
@@ -119,13 +124,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			}
 		}
 
-		/** A dependency a user picked, with no name or description */
+		/** A manual dependency, with no name or description */
 		public Dependency(String id, String type) {
 			this(id, type, false, CatalogDependencyRole.MANUAL, null, null);
 		}
 
 		/**
-		 * A dependency a user picked
+		 * A manual dependency, one a user sets
 		 *
 		 * @param id          the engine id or project id
 		 * @param type        its type
@@ -169,10 +174,10 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		}
 
 		/**
-		 * Whether this is a picked dependency, a row from before the column included
+		 * Whether this is a manual dependency, one a user sets
 		 */
 		public boolean isManual() {
-			return !Boolean.TRUE.equals(automatic);
+			return !isAutomatic;
 		}
 
 		private String key() {
@@ -324,7 +329,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	/*
 	 * Writes
 	 *
-	 * A catalog item has two kinds of dependencies. Picked ones (IS_AUTOMATIC
+	 * A catalog item has two kinds of dependencies. Manual ones (IS_AUTOMATIC
 	 * false, or null for a row from before the column) are set by a user with
 	 * SetCatalogDependencies. Automatic ones are derived by a save reactor from the
 	 * item's configuration, each under its role, and only that reactor changes
@@ -334,40 +339,40 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Replaces the dependencies a user picked for a catalog item, keeping the
-	 * automatic ones, in one transaction.
+	 * Replaces the manual dependencies of a catalog item, keeping the automatic
+	 * ones, in one transaction.
 	 *
 	 * @param user         who sets them
 	 * @param catalogId    the engine id or project id
 	 * @param catalogType  its engine type or project type
-	 * @param dependencies the picked dependencies; an empty list removes them all
+	 * @param dependencies the manual dependencies; an empty list removes them all
 	 * @throws IllegalArgumentException when two have the same name
 	 * @throws IllegalStateException    when they cannot be saved; nothing is
 	 *                                  changed
 	 */
 	public static void setManualDependencies(User user, String catalogId, String catalogType,
 			Collection<Dependency> dependencies) {
-		String ownerType = CatalogTypes.normalize(catalogType);
-		List<Dependency> picked = new ArrayList<>();
-		for (Dependency dependency : withoutOwnerAndRepeats(catalogId, dependencies)) {
-			picked.add(
+		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		List<Dependency> manual = new ArrayList<>();
+		for (Dependency dependency : withoutSelfAndRepeats(catalogId, dependencies)) {
+			manual.add(
 					Dependency.manual(dependency.id(), dependency.type(), dependency.name(), dependency.description()));
 		}
-		checkUniqueNames(picked);
+		checkUniqueNames(manual);
 		inTransaction(catalogId, "set the dependencies of", connection -> {
 			QueryExecutionUtility.executeUpdate(connection,
 					"DELETE FROM " + TABLE + " WHERE CATALOGID=? AND " + MANUAL_ROWS, ps -> {
 						ps.setString(1, catalogId);
 						ps.setBoolean(2, false);
 					});
-			insert(connection, user, catalogId, ownerType, picked);
+			insert(connection, user, catalogId, normalizedCatalogType, manual);
 		});
 	}
 
 	/**
 	 * Replaces the automatic dependencies of a catalog item under some roles with
 	 * the ones given, in one transaction. Dependencies under other roles, and the
-	 * picked ones, are kept, so each save reactor replaces only the roles it
+	 * manual ones, are kept, so each save reactor replaces only the roles it
 	 * derives.
 	 *
 	 * @param user         who saved the item
@@ -383,13 +388,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		if (roles == null || roles.isEmpty()) {
 			return;
 		}
-		String ownerType = CatalogTypes.normalize(catalogType);
-		List<Dependency> derived = requireAutomaticWithRoles(catalogId, roles, dependencies);
+		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		List<Dependency> automatic = requireAutomaticWithRoles(catalogId, roles, dependencies);
 		List<String> roleNames = roles.stream().map(CatalogDependencyRole::name).distinct().toList();
 		inTransaction(catalogId, "save the automatic dependencies of", connection -> {
 			deleteAutomatic(connection, catalogId, roleNames);
-			deleteRowsWithNoAutomaticFlag(connection, catalogId, derived);
-			insert(connection, user, catalogId, ownerType, derived);
+			deleteRowsWithNoAutomaticFlag(connection, catalogId, automatic);
+			insert(connection, user, catalogId, normalizedCatalogType, automatic);
 		});
 	}
 
@@ -406,8 +411,8 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 	public static void addAutomaticDependencies(User user, String catalogId, String catalogType,
 			Collection<Dependency> dependencies) {
-		String ownerType = CatalogTypes.normalize(catalogType);
-		List<Dependency> derived = requireAutomaticWithRoles(catalogId, Arrays.asList(CatalogDependencyRole.values()),
+		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		List<Dependency> automatic = requireAutomaticWithRoles(catalogId, Arrays.asList(CatalogDependencyRole.values()),
 				dependencies);
 		inTransaction(catalogId, "add automatic dependencies to", connection -> {
 			Set<String> existing = new HashSet<>(QueryExecutionUtility.queryList(connection,
@@ -415,15 +420,15 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 						ps.setString(1, catalogId);
 						ps.setBoolean(2, true);
 					}, rs -> rs.getString(1) + "|" + CatalogDependencyRole.fromStored(rs.getString(2)).name()));
-			List<Dependency> toAdd = derived.stream().filter(d -> !existing.contains(d.key())).toList();
+			List<Dependency> toAdd = automatic.stream().filter(d -> !existing.contains(d.key())).toList();
 			deleteRowsWithNoAutomaticFlag(connection, catalogId, toAdd);
-			insert(connection, user, catalogId, ownerType, toAdd);
+			insert(connection, user, catalogId, normalizedCatalogType, toAdd);
 		});
 	}
 
 	/**
 	 * Removes one automatic dependency of a catalog item, under one role. The
-	 * picked dependencies on the same engine or project are kept.
+	 * manual dependencies on the same engine or project are kept.
 	 *
 	 * @param catalogId    the engine id or project id
 	 * @param dependencyId the engine id or project id
@@ -467,7 +472,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Replaces every dependency of a catalog item, picked and automatic, with the
+	 * Replaces every dependency of a catalog item, manual and automatic, with the
 	 * ones given, as they are, in one transaction. For an item that was just
 	 * imported with its dependency file.
 	 *
@@ -479,14 +484,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 	public static void replaceAllDependencies(User user, String catalogId, String catalogType,
 			Collection<Dependency> dependencies) {
-		String ownerType = CatalogTypes.normalize(catalogType);
-		List<Dependency> kept = withoutOwnerAndRepeats(catalogId, dependencies);
-		List<Dependency> picked = kept.stream().filter(Dependency::isManual).toList();
-		checkUniqueNames(picked);
+		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		List<Dependency> kept = withoutSelfAndRepeats(catalogId, dependencies);
+		checkUniqueNames(kept.stream().filter(Dependency::isManual).toList());
 		inTransaction(catalogId, "set the dependencies of", connection -> {
 			QueryExecutionUtility.executeUpdate(connection, "DELETE FROM " + TABLE + " WHERE CATALOGID=?",
 					ps -> ps.setString(1, catalogId));
-			insert(connection, user, catalogId, ownerType, kept);
+			insert(connection, user, catalogId, normalizedCatalogType, kept);
 		});
 	}
 
@@ -505,9 +509,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		}
 	}
 
-	private static void checkUniqueNames(Collection<Dependency> picked) {
+	private static void checkUniqueNames(Collection<Dependency> manual) {
 		Set<String> names = new HashSet<>();
-		for (Dependency dependency : picked) {
+		for (Dependency dependency : manual) {
 			String name = dependency.name();
 			if (name != null && !names.add(name.toLowerCase(java.util.Locale.ROOT))) {
 				throw new IllegalArgumentException(
@@ -518,9 +522,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	private static List<Dependency> requireAutomaticWithRoles(String catalogId, Collection<CatalogDependencyRole> roles,
 			Collection<Dependency> dependencies) {
-		List<Dependency> derived = new ArrayList<>();
+		List<Dependency> automatic = new ArrayList<>();
 		if (dependencies == null) {
-			return derived;
+			return automatic;
 		}
 		Set<String> seen = new HashSet<>();
 		for (Dependency dependency : dependencies) {
@@ -533,10 +537,10 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 				continue;
 			}
 			if (seen.add(dependency.key())) {
-				derived.add(dependency);
+				automatic.add(dependency);
 			}
 		}
-		return derived;
+		return automatic;
 	}
 
 	private static void deleteAutomatic(Connection connection, String catalogId, List<String> roleNames)
@@ -633,7 +637,8 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * engine_type, where a project's type is PROJECT. Each type is read from the
 	 * security database when it has the item. Otherwise the exported type is kept
 	 * when it is an engine type or project type, and the row is left out when it is
-	 * not, such as an old PROJECT.
+	 * not, such as an old PROJECT. A row of an export from before roles has no link
+	 * fields and reads as a manual dependency.
 	 *
 	 * @param rows the rows of an exported dependency file
 	 * @return the dependencies, in order
@@ -663,7 +668,6 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 				classLogger.warn("Left out the exported dependency on {}: its type is not known", id);
 				continue;
 			}
-			// exports from before roles have no link fields: each is a picked dependency
 			boolean automatic = Boolean.TRUE.equals(row.get("is_automatic"));
 			Object role = row.get("role");
 			Object name = row.get("dependency_name");
@@ -691,7 +695,11 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		return row.containsKey("catalog_id") ? row.get("catalog_id") : row.get("engine_id");
 	}
 
-	private static List<Dependency> withoutOwnerAndRepeats(String catalogId, Collection<Dependency> dependencies) {
+	/**
+	 * The dependencies given, without a link of the catalog item to itself and
+	 * without a dependency given twice under the same role
+	 */
+	private static List<Dependency> withoutSelfAndRepeats(String catalogId, Collection<Dependency> dependencies) {
 		List<Dependency> kept = new ArrayList<>();
 		if (dependencies == null) {
 			return kept;
@@ -922,7 +930,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads each row's link as its kind: a row from before IS_AUTOMATIC is a picked
+	 * Reads each row's link as its kind: a row from before IS_AUTOMATIC is a manual
 	 * one with the MANUAL role, and an automatic one never has a name
 	 */
 	private static List<Map<String, Object>> normalizeLinks(List<Map<String, Object>> rows) {
@@ -1038,10 +1046,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * project the project depends on. A dependency is left as it is when the person
 	 * needs nothing of their own on it: it gives the project a delegated permission
 	 * on every link between them, the person holds the requested level or higher
-	 * themselves, or a custom team they are in gives it. Otherwise the person is
-	 * given the requested level, or an access request is filed for the dependency's
-	 * owners when the requester is Read-Only or has no access there. The
-	 * requester's level counts the teams they are in.
+	 * themselves, a custom team they are in gives it, or the person has already
+	 * asked for that level. Otherwise the person is given the requested level, or
+	 * an access request is filed for the dependency's owners when the requester is
+	 * Read-Only or has no access there. The requester's level counts the teams they
+	 * are in. These grants do not go through the endpoints that check a
+	 * dependency's admin-only add setting, so a requester who is not an admin is
+	 * refused here on a dependency that has it on.
 	 *
 	 * @param limit the person's model usage limit on the models: a grant that gives
 	 *              {@code usageLimit}
@@ -1050,9 +1061,6 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 */
 	private static Map<String, Object> giveAccessToEachDependency(User requester, String projectId, String newUserId,
 			String newUserType, String requestedPermission, String endDate, PermissionGrant limit) {
-		Map<String, Object> ret = new HashMap<String, Object>();
-
-		// get the requested permission as a numeric -- it was passed as a string
 		int requestedLevelId = AccessPermissionEnum.getIdByPermission(requestedPermission);
 		boolean requesterIsAdmin = SecurityAdminUtils.userIsAdmin(requester);
 
@@ -1064,141 +1072,126 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		List<String> accessGranted = new ArrayList<>();
 		List<String> couldNotAddRequest = new ArrayList<>();
 
-		Set<String> reachedThroughDelegation = getDependenciesReachedThroughDelegation(projectId);
+		List<DependencyLink> links = CatalogDependencyReader.readDependenciesOf(List.of(projectId));
+		Set<String> reachedThroughDelegation = dependenciesReachedThroughDelegation(links);
+		Map<String, String> typeByDependencyId = new LinkedHashMap<>();
+		for (DependencyLink link : links) {
+			typeByDependencyId.putIfAbsent(link.dependencyId(), link.dependencyType());
+		}
+		for (Map.Entry<String, String> dependency : typeByDependencyId.entrySet()) {
+			String dependencyId = dependency.getKey();
+			String dependencyType = dependency.getValue();
 
-		// loop through the dependencies and process request according to the
-		// requestor's permissions on each engine.
-		List<Map<String, Object>> dependentEngines = getDependencies(projectId);
-		for (int i = 0; i < dependentEngines.size(); i++) {
-			Map<String, Object> dependentEngine = dependentEngines.get(i);
-			String dependentEngineId = (String) dependentEngine.get("catalog_id");
-			String dependentEngineType = (String) dependentEngine.get("catalog_type");
-
-			if (reachedThroughDelegation.contains(dependentEngineId)) {
-				delegated.add(dependentEngineId);
+			if (reachedThroughDelegation.contains(dependencyId)) {
+				delegated.add(dependencyId);
 				classLogger.info("{} gives {} a delegated permission, so the user needs no access of their own",
-						dependentEngineId, projectId);
+						dependencyId, projectId);
 				continue;
 			}
 
-			boolean isEngine = !CatalogTypes.isProjectType(dependentEngineType);
-			PermissionTargetResource dependency = isEngine ? PermissionTargetResource.engine(dependentEngineId)
-					: PermissionTargetResource.project(dependentEngineId);
-			// only a model has usage limits
-			PermissionGrant engineLimit = IEngine.CATALOG_TYPE.MODEL.name().equals(dependentEngineType) ? limit : null;
+			boolean isEngine = !CatalogTypes.isProjectType(dependencyType);
+			PermissionTargetResource target = isEngine ? PermissionTargetResource.engine(dependencyId)
+					: PermissionTargetResource.project(dependencyId);
+			PermissionGrant modelLimit = IEngine.CATALOG_TYPE.MODEL.name().equals(dependencyType) ? limit : null;
 
-			Integer currentPendingUserPermission;
-			Integer currentNewUserPermission;
+			Integer pendingLevelId;
+			Integer newUserLevelId;
 			if (isEngine) {
-				currentPendingUserPermission = SecurityEngineUtils.getUserAccessRequestEnginePermission(newUserId,
-						newUserType, dependentEngineId);
-				currentNewUserPermission = SecurityEngineUtils.getUserEnginePermission(newUserId, dependentEngineId);
+				pendingLevelId = SecurityEngineUtils.getUserAccessRequestEnginePermission(newUserId, newUserType,
+						dependencyId);
+				newUserLevelId = SecurityEngineUtils.getUserEnginePermission(newUserId, dependencyId);
 			} else {
-				currentPendingUserPermission = SecurityProjectUtils.getUserAccessRequestProjectPermission(newUserId,
-						newUserType, dependentEngineId);
-				currentNewUserPermission = SecurityProjectUtils.getUserProjectPermission(newUserId, dependentEngineId);
+				pendingLevelId = SecurityProjectUtils.getUserAccessRequestProjectPermission(newUserId, newUserType,
+						dependencyId);
+				newUserLevelId = SecurityProjectUtils.getUserProjectPermission(newUserId, dependencyId);
 			}
-			Integer requesterEnginePermission = CurrentPermissionLevel.levelIdOfOrNullOnError(requester, dependency);
-			Integer newUserLevelInEffect = levelIdInEffectOrNull(newUserId, newUserType, dependency);
+			Integer requesterLevelId = CurrentPermissionLevel.levelIdOfOrNullOnError(requester, target);
+			Integer newUserLevelIdInEffect = levelIdInEffectOrNull(newUserId, newUserType, target);
 
-			// if newUser is requesting permission which he/she already has access, take no
-			// action
-			if (currentNewUserPermission != null && currentNewUserPermission <= requestedLevelId) {
-				alreadyHaveAccess.add(dependentEngineId);
-				classLogger.info("User already has {} access to {}", requestedPermission, dependentEngineId);
-			} else if (newUserLevelInEffect != null && newUserLevelInEffect <= requestedLevelId) {
-				accessThroughTeam.add(dependentEngineId);
-				classLogger.info("A team gives the user {} access to {}", requestedPermission, dependentEngineId);
-				// if newUser has already requested this access and it is still pending, take no
-				// action
-			} else if (currentPendingUserPermission != null && currentPendingUserPermission == requestedLevelId) {
-				requestAlreadyExists.add(dependentEngineId);
+			if (newUserLevelId != null && newUserLevelId <= requestedLevelId) {
+				alreadyHaveAccess.add(dependencyId);
+				classLogger.info("User already has {} access to {}", requestedPermission, dependencyId);
+			} else if (newUserLevelIdInEffect != null && newUserLevelIdInEffect <= requestedLevelId) {
+				accessThroughTeam.add(dependencyId);
+				classLogger.info("A team gives the user {} access to {}", requestedPermission, dependencyId);
+			} else if (pendingLevelId != null && pendingLevelId == requestedLevelId) {
+				requestAlreadyExists.add(dependencyId);
 				classLogger.info("user has already requested {} access to {} and the request is pending.",
-						requestedPermission, dependentEngineId);
-				// if requester has insufficient privileges on the engine so forward request to
-				// engine owner
-			} else if (requesterEnginePermission == null || requesterEnginePermission == 3) {
+						requestedPermission, dependencyId);
+			} else if (requesterLevelId == null || !AccessPermissionEnum.isEditor(requesterLevelId)) {
 				try {
 					if (isEngine) {
-						SecurityEngineUtils.setUserAccessRequest(newUserId, newUserType, dependentEngineId,
-								"No Comment at this time", requestedLevelId, requester);
+						SecurityEngineUtils.setUserAccessRequest(newUserId, newUserType, dependencyId,
+								FORWARDED_REQUEST_COMMENT, requestedLevelId, requester);
 					} else {
-						SecurityProjectUtils.setUserAccessRequest(newUserId, newUserType, dependentEngineId,
-								"No Comment at this time", requestedLevelId, requester);
+						SecurityProjectUtils.setUserAccessRequest(newUserId, newUserType, dependencyId,
+								FORWARDED_REQUEST_COMMENT, requestedLevelId, requester);
 					}
-					newRequestAdded.add(dependentEngineId);
-					classLogger.info("User has forwarded {}'s request to the owner of engine {}", newUserId,
-							dependentEngineId);
+					newRequestAdded.add(dependencyId);
+					classLogger.info("Filed an access request for {} on {} with its owners", newUserId, dependencyId);
 				} catch (Exception e) {
-					couldNotAddRequest.add(dependentEngineId);
+					couldNotAddRequest.add(dependencyId);
 					classLogger.error("Failed to propagate project permissions to related artifacts", e);
 				}
-				// if the newUser has permissions on the engine but not to the level requested,
-				// edit the existing record
-			} else if (!requesterIsAdmin && dependencyAddsAreAdminOnly(isEngine, dependentEngineId)) {
-				// these grants skip the endpoints, so each dependency's own setting is checked
-				couldNotAddRequest.add(dependentEngineId);
-				classLogger.info("Only admins can give {} access to {}", newUserId, dependentEngineId);
-			} else if (currentNewUserPermission != null) {
+			} else if (!requesterIsAdmin && dependencyAddsAreAdminOnly(isEngine, dependencyId)) {
+				couldNotAddRequest.add(dependencyId);
+				classLogger.info("Only admins can give {} access to {}", newUserId, dependencyId);
+			} else if (newUserLevelId != null) {
 				try {
 					if (isEngine) {
-						editDependentEngineUser(requester, newUserId, newUserType, dependentEngineId,
-								requestedPermission, endDate, engineLimit);
+						changeEngineAccess(requester, newUserId, newUserType, dependencyId, requestedPermission,
+								endDate, modelLimit);
 					} else {
-						SecurityProjectUtils.editProjectUserPermission(requester, newUserId, newUserType,
-								dependentEngineId, requestedPermission, endDate);
-					}
-
-					accessGranted.add(dependentEngineId);
-					classLogger.info("User has updated permission for {} to {}", newUserId, dependentEngineId);
-				} catch (IllegalAccessException | IllegalArgumentException e) {
-					couldNotAddRequest.add(dependentEngineId);
-					classLogger.error("Failed to propagate project permissions to related artifacts", e);
-				}
-				// if none of the above and requestor has proper permission, add user to the
-				// engine permission database
-			} else {
-				try {
-					if (isEngine) {
-						addDependentEngineUser(requester, newUserId, dependentEngineId, requestedPermission, endDate,
-								engineLimit);
-					} else {
-						SecurityProjectUtils.addProjectUser(requester, newUserId, dependentEngineId,
+						SecurityProjectUtils.editProjectUserPermission(requester, newUserId, newUserType, dependencyId,
 								requestedPermission, endDate);
 					}
-
-					accessGranted.add(dependentEngineId);
-					classLogger.info("User has added {} to {}", newUserId, dependentEngineId);
+					accessGranted.add(dependencyId);
+					classLogger.info("User has updated permission for {} to {}", newUserId, dependencyId);
 				} catch (IllegalAccessException | IllegalArgumentException e) {
-					couldNotAddRequest.add(dependentEngineId);
+					couldNotAddRequest.add(dependencyId);
+					classLogger.error("Failed to propagate project permissions to related artifacts", e);
+				}
+			} else {
+				try {
+					if (isEngine) {
+						giveEngineAccess(requester, newUserId, dependencyId, requestedPermission, endDate, modelLimit);
+					} else {
+						SecurityProjectUtils.addProjectUser(requester, newUserId, dependencyId, requestedPermission,
+								endDate);
+					}
+					accessGranted.add(dependencyId);
+					classLogger.info("User has added {} to {}", newUserId, dependencyId);
+				} catch (IllegalAccessException | IllegalArgumentException e) {
+					couldNotAddRequest.add(dependencyId);
 					classLogger.error("Failed to propagate project permissions to related artifacts", e);
 				}
 			}
 		}
 
-		ret.put("Successfully processed permission propagation", true);
-		ret.put("alreadyHaveAccess", alreadyHaveAccess);
-		ret.put("accessThroughTeam", accessThroughTeam);
-		ret.put("delegated", delegated);
-		ret.put("requestAlreadyExists", requestAlreadyExists);
-		ret.put("newRequestAdded", newRequestAdded);
-		ret.put("accessGranted", accessGranted);
-		ret.put("couldNotAddRequest", couldNotAddRequest);
-		return ret;
+		Map<String, Object> result = new HashMap<>();
+		result.put("Successfully processed permission propagation", true);
+		result.put("alreadyHaveAccess", alreadyHaveAccess);
+		result.put("accessThroughTeam", accessThroughTeam);
+		result.put("delegated", delegated);
+		result.put("requestAlreadyExists", requestAlreadyExists);
+		result.put("newRequestAdded", newRequestAdded);
+		result.put("accessGranted", accessGranted);
+		result.put("couldNotAddRequest", couldNotAddRequest);
+		return result;
 	}
 
 	/**
-	 * The dependencies of a catalog item that give it a delegated permission on
-	 * every link between them ({@link #getDelegatedPermission}), so the people who
-	 * use the catalog item reach them through it. A dependency also linked in a
-	 * role whose calls run as the signed in user is not one of them.
+	 * The dependencies among a catalog item's links that give it a delegated
+	 * permission on every link between them ({@link #getDelegatedPermission}), so
+	 * the people who use the catalog item reach them through it. A dependency also
+	 * linked in a role whose calls run as the signed in user is not one of them.
 	 *
-	 * @param catalogId the engine id or project id
+	 * @param links the links of one catalog item
 	 * @return the ids of those dependencies
 	 */
-	private static Set<String> getDependenciesReachedThroughDelegation(String catalogId) {
+	private static Set<String> dependenciesReachedThroughDelegation(List<DependencyLink> links) {
 		Map<String, Boolean> everyLinkIsDelegated = new HashMap<>();
-		for (DependencyLink link : CatalogDependencyReader.readDependenciesOf(List.of(catalogId))) {
+		for (DependencyLink link : links) {
 			boolean isDelegated = getDelegatedPermission(link.catalogId(), link.catalogType(), link.dependencyId(),
 					link.dependencyType(), link.role()) != null;
 			everyLinkIsDelegated.merge(link.dependencyId(), isDelegated, Boolean::logicalAnd);
@@ -1239,7 +1232,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 *
 	 * @param limit on a model, the limit the propagation gives; null for none
 	 */
-	private static void addDependentEngineUser(User requester, String newUserId, String engineId, String level,
+	private static void giveEngineAccess(User requester, String newUserId, String engineId, String level,
 			String endDate, PermissionGrant limit) throws IllegalAccessException {
 		SecurityEngineUtils.addEngineUser(requester, newUserId, engineId, level, endDate,
 				limit == null ? null : limit.getUsageLimit());
@@ -1251,7 +1244,7 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 *
 	 * @param limit on a model, the limit the propagation gives; null for none
 	 */
-	private static void editDependentEngineUser(User requester, String newUserId, String newUserType, String engineId,
+	private static void changeEngineAccess(User requester, String newUserId, String newUserType, String engineId,
 			String level, String endDate, PermissionGrant limit) throws IllegalAccessException {
 		if (limit != null && limit.isUsageLimitGiven()) {
 			SecurityEngineUtils.editEngineUserPermission(requester, newUserId, newUserType, engineId, level, endDate,

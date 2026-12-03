@@ -117,7 +117,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
-	void setDependencies_replacesAndSkipsTheOwnerAndRepeats() {
+	void setDependencies_replacesAndSkipsTheItemItselfAndRepeats() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
 				List.of(new Dependency("model1", "MODEL")));
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "function1", "FUNCTION",
@@ -146,7 +146,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 				List.of(CatalogDependencyRole.AUTOMATION_NODE),
 				List.of(automatic("model1", "MODEL", CatalogDependencyRole.AUTOMATION_NODE)));
 
-		// saving the automation again keeps the picked one
+		// saving the automation again keeps the manual one
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "automation1", "AUTOMATION",
 				List.of(CatalogDependencyRole.AUTOMATION_NODE),
 				List.of(automatic("function1", "FUNCTION", CatalogDependencyRole.AUTOMATION_NODE)));
@@ -161,7 +161,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		assertEquals("AUTOMATION_NODE", byId.get("function1").get("role"));
 		assertNull(byId.get("function1").get("dependency_name"));
 
-		// and setting the picked ones keeps the automatic one
+		// and setting the manual ones keeps the automatic one
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "automation1", "AUTOMATION", List.of());
 		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencies("automation1")));
 	}
@@ -224,7 +224,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
-	void removeAutomaticDependency_keepsAPickedOneOnTheSameItem() {
+	void removeAutomaticDependency_keepsAManualOneOnTheSameItem() {
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "automation1", "AUTOMATION",
 				List.of(new Dependency("skill1", "SKILL")));
 		SecurityCatalogDependencyUtils.addAutomaticDependencies(owner, "automation1", "AUTOMATION",
@@ -253,7 +253,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 	@Test
 	void aCloneGetsTheSourcesLinksAsTheyAre() {
-		// as EngineCloneUtility copies them: every link, automatic and picked
+		// as EngineCloneUtility copies them: every link, automatic and manual
 		UnitTestSecurityAuthUtils.createEngine("guardrail1", "Guardrail", IEngine.CATALOG_TYPE.GUARDRAIL, owner);
 		UnitTestSecurityAuthUtils.createEngine("guardrail2", "Guardrail Copy", IEngine.CATALOG_TYPE.GUARDRAIL, owner);
 		SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "guardrail1", "GUARDRAIL",
@@ -573,6 +573,23 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 				"NATIVE", "READ_ONLY", null);
 		assertEquals(List.of("database1"), second.get("requestAlreadyExists"));
 		assertEquals(List.of(), second.get("newRequestAdded"));
+	}
+
+	@Test
+	void givingAccess_asksTheOwnersWhenThePersonWhoGivesIsReadOnlyThere() throws Exception {
+		User sharer = UnitTestSecurityAuthUtils.createUser("sharer", false);
+		UnitTestSecurityAuthUtils.createUser("reader", false);
+		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
+		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
+				List.of(new Dependency("database1", "DATABASE")));
+		SecurityEngineUtils.addEngineUser(owner, "sharerid", "database1", "READ_ONLY", null, null);
+
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(sharer, "app1", "readerid",
+				"NATIVE", "READ_ONLY", null);
+
+		assertEquals(List.of("database1"), result.get("newRequestAdded"));
+		assertEquals(List.of(), result.get("accessGranted"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
 	}
 
 	/**

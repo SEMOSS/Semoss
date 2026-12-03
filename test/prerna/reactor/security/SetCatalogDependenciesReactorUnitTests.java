@@ -14,9 +14,10 @@ import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 
 /**
- * Setting the engines and projects a user picked for a catalog item to depend
- * on, as a reactor: each is saved with the type the security database has for
- * it, and the first entry that is wrong is the one refused.
+ * Setting the manual dependencies of a catalog item, the engines and projects a
+ * user sets for it to depend on, as a reactor: each is saved with the type the
+ * security database has for it, and the first entry that is wrong is the one
+ * refused.
  */
 class SetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
@@ -44,7 +45,7 @@ class SetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUn
 	}
 
 	@Test
-	void anEmptyListRemovesEveryDependencyAUserPicked() {
+	void anEmptyListRemovesEveryManualDependency() {
 		set(anEditorWhoIsNotAnAdmin(), PROJECT, List.of(Map.of("id", ENGINE, "type", "DATABASE")));
 
 		set(anEditorWhoIsNotAnAdmin(), PROJECT, List.of());
@@ -101,7 +102,7 @@ class SetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUn
 	}
 
 	/**
-	 * Sets the dependencies a user picked for a catalog item, as a user.
+	 * Sets the manual dependencies of a catalog item, as a user.
 	 *
 	 * @param user         the signed in user
 	 * @param catalogId    the engine or project

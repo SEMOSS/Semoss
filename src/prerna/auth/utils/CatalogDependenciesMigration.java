@@ -42,16 +42,17 @@ import prerna.util.QueryExecutionUtility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 /**
- * Moves the rows of PROJECTDEPENDENCIES, where only a project could own
+ * Moves the rows of PROJECTDEPENDENCIES, where only a project could have
  * dependencies, into CATALOGDEPENDENCIES at start up, then drops
  * PROJECTDEPENDENCIES.
  *
  * <p>
- * Each row is copied with the specific type of its owner (the project's type)
- * and of its dependency (the engine's type, or the project's type), read from
- * ENGINE and PROJECT. That also replaces the generic PROJECT type and fills the
- * missing ones of older rows. A row whose owner or dependency is in neither
- * table any more is logged and left out.
+ * Each row is copied with the specific type of its catalog item (the project's
+ * type) and of its dependency (the engine's type, or the project's type), read
+ * from ENGINE and PROJECT. That also replaces the generic PROJECT type and
+ * fills the missing ones of older rows. A row whose project is no longer in
+ * PROJECT, or whose dependency is in neither table any more, is left out and
+ * counted in the log.
  * </p>
  *
  * <p>
@@ -80,18 +81,18 @@ final class CatalogDependenciesMigration {
 
 	/** The table the dependencies are kept in */
 	static final String NEW_TABLE = "CATALOGDEPENDENCIES";
-	/** The table from before an engine could own dependencies */
+	/** The table from before an engine could have dependencies */
 	@Deprecated
 	static final String OLD_TABLE = "PROJECTDEPENDENCIES";
 
 	/**
-	 * Each old row with the types of its owner and its dependency: the owner's
-	 * project type, and the dependency's engine type, project type, or null when it
-	 * is in neither table
+	 * Each old row with the types of its catalog item and its dependency: the
+	 * project's type, and the dependency's engine type, project type, or null when
+	 * it is in neither table
 	 */
-	private static final String SELECT_OLD_ROWS = "SELECT D.PROJECTID, OWNER.TYPE, D.ENGINEID, "
+	private static final String SELECT_OLD_ROWS = "SELECT D.PROJECTID, CATALOGITEM.TYPE, D.ENGINEID, "
 			+ "TARGETENGINE.ENGINETYPE, TARGETPROJECT.PROJECTID, TARGETPROJECT.TYPE, D.USERID, D.TYPE, D.DATEADDED "
-			+ "FROM " + OLD_TABLE + " D " + "INNER JOIN PROJECT OWNER ON OWNER.PROJECTID = D.PROJECTID "
+			+ "FROM " + OLD_TABLE + " D " + "INNER JOIN PROJECT CATALOGITEM ON CATALOGITEM.PROJECTID = D.PROJECTID "
 			+ "LEFT OUTER JOIN ENGINE TARGETENGINE ON TARGETENGINE.ENGINEID = D.ENGINEID "
 			+ "LEFT OUTER JOIN PROJECT TARGETPROJECT ON TARGETPROJECT.PROJECTID = D.ENGINEID";
 	private static final String SELECT_NEW_KEYS = "SELECT CATALOGID, DEPENDENCYID FROM " + NEW_TABLE;
@@ -170,19 +171,19 @@ final class CatalogDependenciesMigration {
 				QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getInt(1));
 		List<Object[]> toInsert = new ArrayList<>();
 		for (Object[] row : rows) {
-			String ownerId = (String) row[0];
+			String catalogId = (String) row[0];
 			String dependencyId = (String) row[2];
 			String dependencyType = dependencyTypeOf((String) row[3], (String) row[4], (String) row[5]);
-			String ownerType = CatalogTypes.projectTypeOrInsights((String) row[1]);
+			String catalogType = CatalogTypes.projectTypeOrInsights((String) row[1]);
 			if (dependencyId == null || dependencyType == null) {
 				classLogger.warn("Left out the dependency of project {} on {}: it is not an engine or a project",
-						ownerId, dependencyId);
+						catalogId, dependencyId);
 				continue;
 			}
-			if (ownerId.equals(dependencyId) || !existing.add(key(ownerId, dependencyId))) {
+			if (catalogId.equals(dependencyId) || !existing.add(key(catalogId, dependencyId))) {
 				continue;
 			}
-			toInsert.add(new Object[] { ownerId, ownerType, dependencyId, dependencyType, row[6], row[7], row[8] });
+			toInsert.add(new Object[] { catalogId, catalogType, dependencyId, dependencyType, row[6], row[7], row[8] });
 		}
 		if (!toInsert.isEmpty()) {
 			QueryExecutionUtility.executeBatch(connection, INSERT_NEW_ROW, toInsert, (ps, row) -> {
@@ -221,8 +222,8 @@ final class CatalogDependenciesMigration {
 		return null;
 	}
 
-	private static String key(String ownerId, String dependencyId) {
-		return ownerId + "\u0000" + dependencyId;
+	private static String key(String catalogId, String dependencyId) {
+		return catalogId + "\u0000" + dependencyId;
 	}
 
 	/**

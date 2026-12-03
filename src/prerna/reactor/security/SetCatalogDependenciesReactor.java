@@ -43,11 +43,11 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
- * Replaces the dependencies a user picked for an engine or a project with the
- * engines and projects given, each with an optional name and description. The
- * automatic dependencies, which save reactors derive from the item's own
- * configuration, are kept. Each is checked against the security database alone,
- * so this works on any server of a cluster.
+ * Replaces the manual dependencies of an engine or a project, the ones a user
+ * sets, with the engines and projects given, each with an optional name and
+ * description. The automatic dependencies, which save reactors derive from the
+ * item's own configuration, are kept. Each is checked against the security
+ * database alone, so this works on any server of a cluster.
  */
 public class SetCatalogDependenciesReactor extends AbstractReactor {
 
@@ -134,12 +134,13 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Set the engines and projects a user picked for an engine or project to depend on; "
-						+ "the automatic dependencies derived from its configuration are kept")
+				.description("Set the manual dependencies of an engine or project, the engines and projects a user "
+						+ "sets for it to depend on; the automatic dependencies derived from its configuration are "
+						+ "kept")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id").key(DEPENDENCIES,
 						"The engines and projects it depends on, each as {id, type, name?, description?} with its "
 								+ "own engine type or project type. A name is a key unique for the item. An empty list "
-								+ "removes every picked dependency.");
+								+ "removes every manual dependency.");
 	}
 
 }

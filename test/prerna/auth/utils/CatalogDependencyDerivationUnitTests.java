@@ -242,7 +242,7 @@ public class CatalogDependencyDerivationUnitTests {
 				List.of(CatalogDependencyRole.KNOWLEDGE, CatalogDependencyRole.TOOLBOX, CatalogDependencyRole.SKILL,
 						CatalogDependencyRole.AGENT_MODEL, CatalogDependencyRole.SUBAGENT),
 				dependencies.stream().map(Dependency::role).toList());
-		assertTrue(dependencies.stream().allMatch(d -> Boolean.TRUE.equals(d.automatic())));
+		assertTrue(dependencies.stream().allMatch(Dependency::isAutomatic));
 		assertEquals(List.of("Knowledge base this agent searches", "Tool this agent can call",
 				"Skill attached to this agent", "Model this agent runs on", "Subagent this agent can delegate to"),
 				dependencies.stream().map(Dependency::description).toList());
@@ -265,7 +265,7 @@ public class CatalogDependencyDerivationUnitTests {
 		for (Dependency dependency : dependencies) {
 			assertEquals(CatalogDependencyRole.BLOCK_ENGINE, dependency.role());
 			assertEquals("Engine a block of this app uses", dependency.description());
-			assertTrue(Boolean.TRUE.equals(dependency.automatic()));
+			assertTrue(dependency.isAutomatic());
 		}
 		assertTrue(CatalogDependencyDerivation.fromBlockEngines(null, TYPES).isEmpty());
 	}
@@ -286,7 +286,7 @@ public class CatalogDependencyDerivationUnitTests {
 		for (Dependency dependency : dependencies) {
 			assertEquals(CatalogDependencyRole.CODE_REFERENCE, dependency.role());
 			assertEquals("Engine referenced in this app's files", dependency.description());
-			assertTrue(Boolean.TRUE.equals(dependency.automatic()));
+			assertTrue(dependency.isAutomatic());
 		}
 		assertTrue(CatalogDependencyDerivation.fromProjectFiles(null).isEmpty());
 		assertTrue(CatalogDependencyDerivation
@@ -295,8 +295,8 @@ public class CatalogDependencyDerivationUnitTests {
 	}
 
 	/**
-	 * The words of a link are its role's, but for a link a user picked and the
-	 * three roles whose words say where the dependency is used.
+	 * The words of a link are its role's, but for a manual link and the three roles
+	 * whose words say where the dependency is used.
 	 */
 	@Test
 	void aRoleHoldsTheWordsOfItsLinksUnlessTheySayWhereTheLinkIsUsed() {

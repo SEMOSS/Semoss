@@ -51,7 +51,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * app from what each has saved, for items saved before dependencies were
  * derived: engines' guardrails and smss references, model routers' routes,
  * agents' tools, knowledge, skills, model and subagents, automations' nodes,
- * blocks apps' engines, and the ids in code apps' files. Picked dependencies
+ * blocks apps' engines, and the ids in code apps' files. Manual dependencies
  * are kept; a row from before IS_AUTOMATIC that a derived one stands for is
  * replaced. Safe to run again. Each item is read by
  * {@link CatalogDependencyResync}, as SyncCatalogDependencies reads one. Every
@@ -164,7 +164,7 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 				"Admin Only: Works out the automatic dependencies of every engine, agent, automation and app "
 						+ "from its saved configuration: guardrails, judge models, vector databases, embedders, router "
 						+ "models, agent tools, knowledge, skills, models and subagents, automation steps, blocks app engines "
-						+ "and the ids in code apps' files. Picked dependencies are kept. Safe to run again.")
+						+ "and the ids in code apps' files. Manual dependencies are kept. Safe to run again.")
 				.output(Map.class,
 						"How many engines, agents, automations, blocks apps and code apps were read, and the ids that failed");
 	}

@@ -388,7 +388,7 @@ public final class CatalogDependencyDerivation {
 	 *                           or null for an app with none
 	 * @param typeReader         reads the catalog types of the ids named, together
 	 * @return a BLOCK_ENGINE dependency for each engine; a variable with no engine
-	 *         picked names none
+	 *         set adds none
 	 */
 	public static List<Dependency> fromBlockEngines(Map<String, String> engineIdByVariable,
 			CatalogTypes.ITypeReader typeReader) {

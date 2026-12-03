@@ -67,7 +67,7 @@ import prerna.util.ValueUtils;
  * has saved, and records them: an engine's smss references, guardrails and
  * model router routes; an agent's tools, knowledge, skills, model and
  * subagents; an automation's nodes; a blocks app's engines; and the ids in a
- * code app's files. Picked dependencies are kept.
+ * code app's files. Manual dependencies are kept.
  *
  * <p>
  * Unlike the syncs a save runs in {@link CatalogDependencyDerivation}, which

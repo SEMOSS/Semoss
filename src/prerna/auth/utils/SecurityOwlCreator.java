@@ -267,9 +267,9 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// an engine's or a project's (the catalog item's) dependencies: one row per link to an engine
 		// or project, each with its own engine type or project type, who set it (USERID and TYPE) and
 		// when. IS_AUTOMATIC rows are derived by save reactors from the item's own configuration, each
-		// under its ROLE (SecurityCatalogDependencyUtils.syncAutomaticDependencies); the others a user
-		// picked with SetCatalogDependencies, role MANUAL, with an optional NAME, unique per item.
-		// DESCRIPTION says what the link is for. Passing a person's project access on to the
+		// under its ROLE (SecurityCatalogDependencyUtils.syncAutomaticDependencies); the others are
+		// manual, set by a user with SetCatalogDependencies, role MANUAL, with an optional NAME, unique
+		// per item. DESCRIPTION says what the link is for. Passing a person's project access on to the
 		// dependencies gives them the level on each, or files an access request for its owners where
 		// the person giving access is Read-Only or has no access there
 		addTable("CATALOGDEPENDENCIES", Arrays.asList(

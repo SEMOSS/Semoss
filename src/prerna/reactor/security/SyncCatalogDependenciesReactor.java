@@ -48,7 +48,7 @@ import prerna.util.Utility;
  * it has saved, and records them, as AdminBackfillCatalogDependencies does for
  * every item: an engine's smss references, guardrails and model router routes,
  * an agent's tools, knowledge, skills, model and subagents, an automation's
- * nodes, a blocks app's engines, and the ids in a code app's files. Picked
+ * nodes, a blocks app's engines, and the ids in a code app's files. Manual
  * dependencies are kept. A project type with nothing to derive is left as it
  * is. Fails when the item cannot be read or its dependencies cannot be
  * recorded.
@@ -92,7 +92,7 @@ public class SyncCatalogDependenciesReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
 				.description("Work out the automatic dependencies of an engine or project again from its saved "
-						+ "configuration and record them; the dependencies a user picked are kept")
+						+ "configuration and record them; the manual dependencies, which a user sets, are kept")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
 				.output(Map.class, "The catalogId, its catalogType, and how many automatic dependencies it has now");
 	}

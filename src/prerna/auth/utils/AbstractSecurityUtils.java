@@ -1604,10 +1604,11 @@ public abstract class AbstractSecurityUtils {
 			// CATALOGDEPENDENCIES
 			// an engine or a project (the catalog item) and the engines and projects it
 			// depends on, each kept with its own engine type or project type.
-			// IS_AUTOMATIC: written by a save reactor from the item's own configuration
-			// (true), picked by a user (false), or from before the column (null, read as
-			// picked). ROLE: why the link exists, MANUAL for a picked one. NAME: a picked
-			// link's key, unique per item. DESCRIPTION: what the link is for, in words.
+			// IS_AUTOMATIC: true when a save reactor wrote it from the item's own
+			// configuration, false for a manual one a user set, null for a row from
+			// before the column (read as manual). ROLE: why the link exists, MANUAL for a
+			// manual one. NAME: a manual link's key, unique per item. DESCRIPTION: what
+			// the link is for, in words.
 			// TYPE is the login type of USERID.
 			colNames = new String[] { "CATALOGID", "CATALOGTYPE", "DEPENDENCYID", "DEPENDENCYTYPE", "USERID", "TYPE",
 					"DATEADDED", "IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION" };
