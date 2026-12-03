@@ -39,7 +39,6 @@ import java.util.UUID;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.User;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
@@ -91,12 +90,11 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 
 		Set<String> engines = new HashSet<>();
 		Set<String> projectDependencies = new HashSet<>();
-		List<Dependency> dependencyList = new ArrayList<>();
 		List<Map<String, String>> workspaceResources = new ArrayList<>();
 		Set<String> skillIds = new LinkedHashSet<>();
 		try {
-			validateWorkspaceInputs(user, workspaceId, null, null, engines, projectDependencies, dependencyList,
-					workspaceResources, skillIds);
+			validateWorkspaceInputs(user, workspaceId, null, null, engines, projectDependencies, workspaceResources,
+					skillIds);
 		} catch (IllegalArgumentException e) {
 			return getError(e.getMessage());
 		}
@@ -105,7 +103,6 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 		try {
 			workspaceProject = ProjectHelper.createWorkspaceProject(workspaceId, workspaceName,
 					IProject.PROJECT_TYPE.WORKSPACE, false, null, null, user, logger);
-			syncWorkspaceDependencies(user, workspaceId, dependencyList, false, null, false, null);
 			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, user.getPrimaryLoginToken().getId(),
 					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources);
 			try {
@@ -136,8 +133,10 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 			return getError("Failed to create workspace: " + e.getMessage());
 		}
 
+		recordWorkspaceDependencies(user, workspaceId);
 		UserAuditTrailUtils.recordWorkspaceLifecycle(user, AuditEventType.WORKSPACE_CREATE, workspaceId, workspaceName,
-				Map.of("resourceCount", workspaceResources.size(), "dependencyCount", dependencyList.size()));
+				Map.of("resourceCount", workspaceResources.size(), "dependencyCount",
+						engines.size() + projectDependencies.size() + skillIds.size()));
 		return getSuccess(workspaceId);
 	}
 

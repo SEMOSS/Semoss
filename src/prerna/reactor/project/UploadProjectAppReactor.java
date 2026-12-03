@@ -46,7 +46,7 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
@@ -449,16 +449,7 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		SecurityCatalogDependencyUtils.recordAfterSave(projectId, () -> {
 			List<Dependency> dependencies = new ArrayList<>(
 					SecurityCatalogDependencyUtils.fromExported(exportedDependencies));
-			if (engineIdMap.get("success") instanceof Map<?, ?> foundInFiles) {
-				List<String> foundIds = new ArrayList<>();
-				for (Object id : foundInFiles.keySet()) {
-					foundIds.add(String.valueOf(id));
-				}
-				for (Dependency found : SecurityCatalogDependencyUtils.resolveDependencies(foundIds, null)) {
-					dependencies.add(Dependency.automatic(found.id(), found.type(),
-							CatalogDependencyRole.CODE_REFERENCE, "Engine referenced in this app's files"));
-				}
-			}
+			dependencies.addAll(CatalogDependencyDerivation.fromProjectFiles(engineIdMap));
 			SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
 					SecurityCatalogDependencyUtils.resolveCatalogType(projectId), dependencies);
 		});

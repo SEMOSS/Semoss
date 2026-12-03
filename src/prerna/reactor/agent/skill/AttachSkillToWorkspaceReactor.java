@@ -146,10 +146,8 @@ public class AttachSkillToWorkspaceReactor extends AbstractReactor {
 			// there is kept. Best-effort - WORKSPACE_RESOURCE row is the source of truth.
 			try {
 				SecurityCatalogDependencyUtils.addAutomaticDependencies(user, workspaceId,
-						IProject.PROJECT_TYPE.WORKSPACE.name(),
-						List.of(SecurityCatalogDependencyUtils.Dependency.automatic(skillId,
-								IProject.PROJECT_TYPE.SKILL.name(), CatalogDependencyRole.SKILL,
-								"Skill attached to this agent")));
+						IProject.PROJECT_TYPE.WORKSPACE.name(), List.of(SecurityCatalogDependencyUtils.Dependency
+								.automatic(skillId, IProject.PROJECT_TYPE.SKILL.name(), CatalogDependencyRole.SKILL)));
 			} catch (Exception depEx) {
 				classLogger.warn("Attached skill '{}' to workspace '{}' but failed to record CATALOGDEPENDENCIES entry",
 						skillId, workspaceId, depEx);

@@ -138,7 +138,22 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		}
 
 		/**
-		 * A dependency a save reactor derived from the item's configuration
+		 * A dependency a save reactor derived from the item's configuration, with the
+		 * words its role holds for every link
+		 * ({@link CatalogDependencyRole#fixedDescription()}).
+		 *
+		 * @param id   the engine id or project id
+		 * @param type its type
+		 * @param role why the link exists; not MANUAL
+		 * @return the dependency
+		 */
+		public static Dependency automatic(String id, String type, CatalogDependencyRole role) {
+			return automatic(id, type, role, role == null ? null : role.fixedDescription());
+		}
+
+		/**
+		 * A dependency a save reactor derived from the item's configuration, with words
+		 * written for this link.
 		 *
 		 * @param id          the engine id or project id
 		 * @param type        its type
@@ -376,30 +391,6 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			deleteRowsWithNoAutomaticFlag(connection, catalogId, derived);
 			insert(connection, user, catalogId, ownerType, derived);
 		});
-	}
-
-	/**
-	 * Replaces the automatic dependencies of a catalog item under one role with the
-	 * engines and projects of these ids, reading their types from the security
-	 * database. Ids that are neither are left out.
-	 *
-	 * @param user        who saved the item
-	 * @param catalogId   the engine id or project id
-	 * @param catalogType its engine type or project type
-	 * @param role        the role of each
-	 * @param description what each is for, in words
-	 * @param ids         the engine ids and project ids it depends on
-	 * @return the ids left out, which are neither an engine nor a project
-	 */
-	public static List<String> syncAutomaticDependencyIds(User user, String catalogId, String catalogType,
-			CatalogDependencyRole role, String description, Collection<String> ids) {
-		List<String> failed = new ArrayList<>();
-		List<Dependency> dependencies = new ArrayList<>();
-		for (Dependency resolved : resolveDependencies(ids, failed)) {
-			dependencies.add(Dependency.automatic(resolved.id(), resolved.type(), role, description));
-		}
-		syncAutomaticDependencies(user, catalogId, catalogType, List.of(role), dependencies);
-		return failed;
 	}
 
 	/**

@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -64,8 +65,10 @@ import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectHelper;
 import prerna.reactor.automation.AutomationConstants;
 import prerna.util.AssetUtility;
+import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
 /**
@@ -104,8 +107,6 @@ class CatalogDependencyResyncUnitTests {
 	private void verifyNothingWritten() {
 		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(any(), any(), any(),
 				anyCollection(), anyCollection()), never());
-		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(any(), any(), any(), any(), any(),
-				anyCollection()), never());
 	}
 
 	// ---------------------------------------------------------------- agents
@@ -133,6 +134,45 @@ class CatalogDependencyResyncUnitTests {
 			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncWorkspace(user, "agent1"));
 		}
 		verifyNothingWritten();
+	}
+
+	/**
+	 * The read of an agent's resources gives null when it fails, which is not an
+	 * agent with no resources.
+	 */
+	@Test
+	void anAgentWhoseResourcesCannotBeReadThrowsAndWritesNothing() {
+		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
+			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry("agent1"))
+					.thenReturn(Map.of("workspace_id", "agent1", "config_json", "{\"model_id\": \"model1\"}"));
+			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType("agent1", null)).thenReturn(null);
+
+			IllegalStateException e = assertThrows(IllegalStateException.class,
+					() -> CatalogDependencyResync.resyncWorkspace(user, "agent1"));
+			assertTrue(e.getMessage().contains("agent1"), e.getMessage());
+		}
+		verifyNothingWritten();
+	}
+
+	@Test
+	void anAgentRecordsItsResourcesModelAndSubagentsTogether() {
+		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
+			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry("agent1"))
+					.thenReturn(Map.of("workspace_id", "agent1", "config_json",
+							"{\"model_id\": \"model1\", \"subagents\": [{\"workspaceId\": \"agent2\"}]}"));
+			logs.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType("agent1", null))
+					.thenReturn(List.of(Map.of("resource_id", "kb1", "resource_type", "VECTOR"),
+							Map.of("resource_id", "tool1", "resource_type", "FUNCTION"),
+							Map.of("resource_id", "skill1", "resource_type", "SKILL"),
+							Map.of("resource_id", "prompt1", "resource_type", "PROMPT")));
+
+			CatalogDependencyResync.resyncWorkspace(user, "agent1");
+		}
+		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
+		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("agent1"),
+				eq("WORKSPACE"), eq(CatalogDependencyDerivation.WORKSPACE_ROLES), written.capture()), times(1));
+		assertEquals(List.of("kb1 KNOWLEDGE", "tool1 TOOLBOX", "skill1 SKILL", "model1 AGENT_MODEL", "agent2 SUBAGENT"),
+				written.getValue().stream().map(dependency -> dependency.id() + " " + dependency.role()).toList());
 	}
 
 	@Test
@@ -212,6 +252,104 @@ class CatalogDependencyResyncUnitTests {
 			folders.when(() -> AssetUtility.getProjectPortalsFolder("Blocks", "app1")).thenReturn(portals.toString());
 
 			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncBlocks(user, "app1"));
+		}
+		verifyNothingWritten();
+	}
+
+	@Test
+	void aBlocksAppRecordsTheEnginesItsBlocksUse(@TempDir Path portals) throws Exception {
+		Files.writeString(portals.resolve(IProject.BLOCK_FILE_NAME), """
+				{"variables": {
+				  "llm": {"type": "model", "value": "model1"},
+				  "sameModel": {"type": "model", "value": "model1"},
+				  "documents": {"type": "vector", "value": "kb1"},
+				  "notPicked": {"type": "database"},
+				  "greeting": {"type": "string", "value": "hello"}
+				}}
+				""");
+		IProject project = mock(IProject.class);
+		when(project.getProjectName()).thenReturn("Blocks");
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<AssetUtility> folders = mockStatic(AssetUtility.class)) {
+			utility.when(() -> Utility.getProject("app1")).thenReturn(project);
+			folders.when(() -> AssetUtility.getProjectPortalsFolder("Blocks", "app1")).thenReturn(portals.toString());
+
+			CatalogDependencyResync.resyncBlocks(user, "app1");
+		}
+		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
+		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("app1"), eq("BLOCKS"),
+				eq(List.of(CatalogDependencyRole.BLOCK_ENGINE)), written.capture()), times(1));
+		assertEquals(Set.of("model1", "kb1"),
+				written.getValue().stream().map(Dependency::id).collect(Collectors.toSet()));
+		assertEquals(2, written.getValue().size());
+		assertTrue(written.getValue().stream().allMatch(
+				dependency -> dependency.role() == CatalogDependencyRole.BLOCK_ENGINE && !dependency.isManual()));
+	}
+
+	@Test
+	void aBlocksAppWithNoBlocksJsonRecordsNone(@TempDir Path portals) {
+		IProject project = mock(IProject.class);
+		when(project.getProjectName()).thenReturn("Blocks");
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<AssetUtility> folders = mockStatic(AssetUtility.class)) {
+			utility.when(() -> Utility.getProject("app1")).thenReturn(project);
+			folders.when(() -> AssetUtility.getProjectPortalsFolder("Blocks", "app1")).thenReturn(portals.toString());
+
+			CatalogDependencyResync.resyncBlocks(user, "app1");
+		}
+		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, "app1", "BLOCKS",
+				List.of(CatalogDependencyRole.BLOCK_ENGINE), List.of()), times(1));
+	}
+
+	// ------------------------------------------------------------- code apps
+
+	/**
+	 * The scan of the files read each id's type, so the resync reads none.
+	 */
+	@Test
+	void aCodeAppRecordsTheIdsFoundInItsFilesWithTheTypesTheScanRead(@TempDir Path assets) {
+		types.when(() -> CatalogTypes.normalizeOrNull(any())).thenCallRealMethod();
+		IProject project = mock(IProject.class);
+		when(project.getProjectId()).thenReturn("app1");
+		when(project.getProjectName()).thenReturn("Code");
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<EngineUtility> folders = mockStatic(EngineUtility.class);
+				MockedStatic<ProjectHelper> files = mockStatic(ProjectHelper.class)) {
+			utility.when(() -> Utility.getProject("app1")).thenReturn(project);
+			folders.when(
+					() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT, "app1", "Code"))
+					.thenReturn(assets.toString());
+			files.when(() -> ProjectHelper.extractEngineIdsFromProjectFolder(assets.toFile()))
+					.thenReturn(Map.of("success",
+							Map.of("model1", Map.of("engineType", "MODEL", "engineName", "Model"), "app2",
+									Map.of("engineType", "CODE", "engineName", "App")),
+							"failed", Map.of("missing", Map.of("files", List.of()))));
+
+			CatalogDependencyResync.resyncCode(user, "app1");
+		}
+		ArgumentCaptor<Collection<Dependency>> written = ArgumentCaptor.captor();
+		writes.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq("app1"), eq("CODE"),
+				eq(List.of(CatalogDependencyRole.CODE_REFERENCE)), written.capture()), times(1));
+		assertEquals(Set.of("model1", "app2"),
+				written.getValue().stream().map(Dependency::id).collect(Collectors.toSet()));
+		assertTrue(written.getValue().stream().allMatch(
+				dependency -> dependency.role() == CatalogDependencyRole.CODE_REFERENCE && !dependency.isManual()));
+		types.verify(() -> CatalogTypes.readTypesOf(anyCollection()), never());
+	}
+
+	@Test
+	void aCodeAppWithNoFilesFolderThrowsAndWritesNothing(@TempDir Path assets) {
+		IProject project = mock(IProject.class);
+		when(project.getProjectId()).thenReturn("app1");
+		when(project.getProjectName()).thenReturn("Code");
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class);
+				MockedStatic<EngineUtility> folders = mockStatic(EngineUtility.class)) {
+			utility.when(() -> Utility.getProject("app1")).thenReturn(project);
+			folders.when(
+					() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT, "app1", "Code"))
+					.thenReturn(assets.resolve("gone").toString());
+
+			assertThrows(IllegalStateException.class, () -> CatalogDependencyResync.resyncCode(user, "app1"));
 		}
 		verifyNothingWritten();
 	}

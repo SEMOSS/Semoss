@@ -44,21 +44,32 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.vector.ProxyVectorDatabaseEngine;
+import prerna.project.impl.notebook.INotebookHelper;
 import prerna.util.Constants;
 import prerna.util.ValueUtils;
 
 /**
  * Works out the automatic dependencies of a catalog item from its own
- * configuration, and saves them. Each save reactor calls the sync for what it
- * saved; the derive methods are pure, given a reader of the types of ids
- * ({@link CatalogTypes.ITypeReader}), so they can be tested without a security
- * database. A derive method asks the reader once, for every id the
- * configuration names.
+ * configuration, and saves them. It is the one place a configuration is read
+ * for what it depends on: every save and every resync
+ * ({@link CatalogDependencyResync}) makes its automatic dependencies here.
  *
  * <p>
- * A sync never fails the save that calls it: the configuration is the source of
- * truth and was saved already, so a dependency that cannot be recorded is
- * logged and left for the backfill.
+ * The derive methods are pure, given a reader of the types of ids
+ * ({@link CatalogTypes.ITypeReader}), so they can be tested without a security
+ * database. A derive method asks the reader once, for every id the
+ * configuration names. A link's words come from its role
+ * ({@link CatalogDependencyRole#fixedDescription()}), or are written here when
+ * they say where the dependency is used.
+ * </p>
+ *
+ * <p>
+ * A save of an engine or an automation has the whole configuration in hand and
+ * calls the sync for it. A save of an agent or a blocks app changes a part of
+ * what is saved, so it reads the dependencies back from what it saved, through
+ * {@link CatalogDependencyResync}. A sync never fails the save that calls it:
+ * the configuration is the source of truth and was saved already, so a
+ * dependency that cannot be recorded is logged and left for the backfill.
  * </p>
  */
 public final class CatalogDependencyDerivation {
@@ -193,10 +204,8 @@ public final class CatalogDependencyDerivation {
 		List<UntypedDependency> untyped = new ArrayList<>();
 		String type = engineType.trim().toUpperCase(java.util.Locale.ROOT);
 		if (IEngine.CATALOG_TYPE.GUARDRAIL.name().equals(type)) {
-			add(untyped, ValueUtils.trimToNull(smss.get(MODEL_ENGINE_ID)), CatalogDependencyRole.JUDGE_MODEL,
-					"Model that evaluates text for this guardrail");
-			add(untyped, ValueUtils.trimToNull(smss.get(VECTOR_ENGINE_ID)), CatalogDependencyRole.TOPIC_VECTOR,
-					"Vector database this guardrail compares text with to stay on topic");
+			add(untyped, ValueUtils.trimToNull(smss.get(MODEL_ENGINE_ID)), CatalogDependencyRole.JUDGE_MODEL);
+			add(untyped, ValueUtils.trimToNull(smss.get(VECTOR_ENGINE_ID)), CatalogDependencyRole.TOPIC_VECTOR);
 		} else if (IEngine.CATALOG_TYPE.VECTOR.name().equals(type)) {
 			// the vector database falls back to the legacy key only when the current one
 			// is not set
@@ -204,25 +213,19 @@ public final class CatalogDependencyDerivation {
 			if (embedderId == null) {
 				embedderId = ValueUtils.trimToNull(smss.get(ENCODER_ID));
 			}
-			add(untyped, embedderId, CatalogDependencyRole.EMBEDDER,
-					"Model that creates this vector database's embeddings");
-			add(untyped, ValueUtils.trimToNull(smss.get(KEYWORD_ENGINE_ID)), CatalogDependencyRole.KEYWORD_ENGINE,
-					"Model that generates keywords for this vector database's documents");
+			add(untyped, embedderId, CatalogDependencyRole.EMBEDDER);
+			add(untyped, ValueUtils.trimToNull(smss.get(KEYWORD_ENGINE_ID)), CatalogDependencyRole.KEYWORD_ENGINE);
 			// the processor function is called only when the custom processor is on
 			if (Boolean.parseBoolean(ValueUtils.trimToNull(smss.get(CUSTOM_DOCUMENT_PROCESSOR)))) {
 				add(untyped, ValueUtils.trimToNull(smss.get(CUSTOM_DOCUMENT_PROCESSOR_FUNCTION_ID)),
-						CatalogDependencyRole.DOCUMENT_PROCESSOR,
-						"Function that processes this vector database's documents");
+						CatalogDependencyRole.DOCUMENT_PROCESSOR);
 			}
-			add(untyped, ValueUtils.trimToNull(smss.get(TARGET_ENGINE_ID)), CatalogDependencyRole.PROXY_TARGET,
-					"Vector database this proxy sends its calls to");
+			add(untyped, ValueUtils.trimToNull(smss.get(TARGET_ENGINE_ID)), CatalogDependencyRole.PROXY_TARGET);
 		} else if (IEngine.CATALOG_TYPE.FUNCTION.name().equals(type)) {
 			add(untyped, ValueUtils.trimToNull(smss.get(GOOGLE_BUCKET_ENGINEID)),
-					CatalogDependencyRole.FUNCTION_STORAGE, "Storage engine this function reads its bucket from");
-			add(untyped, ValueUtils.trimToNull(smss.get(S3BUCKETENGINEID)), CatalogDependencyRole.FUNCTION_STORAGE,
-					"Storage engine this function reads its bucket from");
-			add(untyped, ValueUtils.trimToNull(smss.get(IMAGE_ENGINE_ID)), CatalogDependencyRole.IMAGE_MODEL,
-					"Model that describes the images this function finds in documents");
+					CatalogDependencyRole.FUNCTION_STORAGE);
+			add(untyped, ValueUtils.trimToNull(smss.get(S3BUCKETENGINEID)), CatalogDependencyRole.FUNCTION_STORAGE);
+			add(untyped, ValueUtils.trimToNull(smss.get(IMAGE_ENGINE_ID)), CatalogDependencyRole.IMAGE_MODEL);
 		}
 		return withTypes(untyped, typeReader);
 	}
@@ -258,14 +261,11 @@ public final class CatalogDependencyDerivation {
 					"Model this router sends the " + String.join(", ", entry.getValue())
 							+ (entry.getValue().size() == 1 ? " route" : " routes") + " to");
 		}
-		add(untyped, ValueUtils.trimToNull(config.get("classifier_engine")), CatalogDependencyRole.ROUTER_CLASSIFIER,
-				"Model this router classifies requests with");
-		add(untyped, ValueUtils.trimToNull(config.get("embeddings_engine")), CatalogDependencyRole.ROUTER_EMBEDDINGS,
-				"Model this router embeds requests with");
+		add(untyped, ValueUtils.trimToNull(config.get("classifier_engine")), CatalogDependencyRole.ROUTER_CLASSIFIER);
+		add(untyped, ValueUtils.trimToNull(config.get("embeddings_engine")), CatalogDependencyRole.ROUTER_EMBEDDINGS);
 		if (config.get("fallbacks") instanceof List<?> fallbacks) {
 			for (Object fallback : fallbacks) {
-				add(untyped, ValueUtils.trimToNull(fallback), CatalogDependencyRole.ROUTER_FALLBACK,
-						"Model this router falls back to when a route fails");
+				add(untyped, ValueUtils.trimToNull(fallback), CatalogDependencyRole.ROUTER_FALLBACK);
 			}
 		}
 		return withTypes(untyped, typeReader);
@@ -331,8 +331,8 @@ public final class CatalogDependencyDerivation {
 	/**
 	 * The automatic dependencies of an agent from what it has saved: its resources
 	 * (tools, knowledge and skills; prompts are not catalog items), and the model
-	 * and subagents in its CONFIG_JSON. For the backfill; a save reads the same
-	 * from the request.
+	 * and subagents in its CONFIG_JSON. An agent's save and a resync both read them
+	 * here ({@link CatalogDependencyResync#resyncWorkspace}).
 	 *
 	 * @param resources   its WORKSPACE_RESOURCE rows, each with resource_id and
 	 *                    resource_type
@@ -362,22 +362,80 @@ public final class CatalogDependencyDerivation {
 					continue;
 				}
 				if ("SKILL".equalsIgnoreCase(ValueUtils.trimToNull(resource.get("resource_type")))) {
-					add(untyped, id, CatalogDependencyRole.SKILL, "Skill attached to this agent");
+					add(untyped, id, CatalogDependencyRole.SKILL);
 				} else if (IEngine.CATALOG_TYPE.VECTOR.name().equals(typeById.get(id))) {
-					add(untyped, id, CatalogDependencyRole.KNOWLEDGE, "Knowledge base this agent searches");
+					add(untyped, id, CatalogDependencyRole.KNOWLEDGE);
 				} else {
-					add(untyped, id, CatalogDependencyRole.TOOLBOX, "Tool this agent can call");
+					add(untyped, id, CatalogDependencyRole.TOOLBOX);
 				}
 			}
 		}
-		add(untyped, ValueUtils.trimToNull(modelId), CatalogDependencyRole.AGENT_MODEL, "Model this agent runs on");
+		add(untyped, ValueUtils.trimToNull(modelId), CatalogDependencyRole.AGENT_MODEL);
 		if (subagentIds != null) {
 			for (String subagentId : subagentIds) {
-				add(untyped, ValueUtils.trimToNull(subagentId), CatalogDependencyRole.SUBAGENT,
-						"Subagent this agent can delegate to");
+				add(untyped, ValueUtils.trimToNull(subagentId), CatalogDependencyRole.SUBAGENT);
 			}
 		}
 		return withTypes(untyped, typeById);
+	}
+
+	/**
+	 * The engines the blocks of a blocks app use, each once.
+	 *
+	 * @param engineIdByVariable the app's blocks json read as variable name to
+	 *                           engine id
+	 *                           ({@link INotebookHelper#getBlocksEngineDependencies()}),
+	 *                           or null for an app with none
+	 * @param typeReader         reads the catalog types of the ids named, together
+	 * @return a BLOCK_ENGINE dependency for each engine; a variable with no engine
+	 *         picked names none
+	 */
+	public static List<Dependency> fromBlockEngines(Map<String, String> engineIdByVariable,
+			CatalogTypes.ITypeReader typeReader) {
+		if (engineIdByVariable == null) {
+			return List.of();
+		}
+		Set<String> engineIds = new LinkedHashSet<>();
+		for (String value : engineIdByVariable.values()) {
+			String engineId = ValueUtils.trimToNull(value);
+			if (engineId != null && !INotebookHelper.UNDEFINED_VALUE.equals(engineId)) {
+				engineIds.add(engineId);
+			}
+		}
+		List<UntypedDependency> untyped = new ArrayList<>();
+		engineIds.forEach(engineId -> add(untyped, engineId, CatalogDependencyRole.BLOCK_ENGINE));
+		return withTypes(untyped, typeReader);
+	}
+
+	/**
+	 * The engines and projects whose ids are in an app's files. The scan of the
+	 * files read each id's type already, so no type is read here.
+	 *
+	 * @param found what
+	 *              {@link prerna.project.impl.ProjectHelper#extractEngineIdsFromProjectFolder}
+	 *              found: under {@code success}, a map from each id that is an
+	 *              engine or a project to its {@code engineType}. The ids under
+	 *              {@code failed} are neither and name no dependency.
+	 * @return a CODE_REFERENCE dependency for each id under {@code success}
+	 */
+	public static List<Dependency> fromProjectFiles(Map<String, ?> found) {
+		List<Dependency> dependencies = new ArrayList<>();
+		if (found == null || !(found.get("success") instanceof Map<?, ?> typeAndNameById)) {
+			return dependencies;
+		}
+		for (Map.Entry<?, ?> entry : typeAndNameById.entrySet()) {
+			String id = ValueUtils.trimToNull(entry.getKey());
+			String type = entry.getValue() instanceof Map<?, ?> typeAndName
+					? CatalogTypes.normalizeOrNull(ValueUtils.trimToNull(typeAndName.get("engineType")))
+					: null;
+			if (id == null || type == null) {
+				classLogger.warn("{} was found with no catalog type, so it is not recorded as a {} dependency", id,
+						CatalogDependencyRole.CODE_REFERENCE);
+				continue;
+			}
+			dependencies.add(Dependency.automatic(id, type, CatalogDependencyRole.CODE_REFERENCE));
+		}
+		return dependencies;
 	}
 
 	/*
@@ -472,7 +530,19 @@ public final class CatalogDependencyDerivation {
 
 	/**
 	 * Notes an id a configuration names as a dependency whose type is still to be
-	 * read.
+	 * read, with the words its role holds for every link.
+	 *
+	 * @param untyped the dependencies noted so far, added to
+	 * @param id      the id the configuration names; null adds nothing
+	 * @param role    why the link exists
+	 */
+	private static void add(List<UntypedDependency> untyped, String id, CatalogDependencyRole role) {
+		add(untyped, id, role, role.fixedDescription());
+	}
+
+	/**
+	 * Notes an id a configuration names as a dependency whose type is still to be
+	 * read, with words written for this link.
 	 *
 	 * @param untyped     the dependencies noted so far, added to
 	 * @param id          the id the configuration names; null adds nothing

@@ -32,7 +32,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -54,7 +53,6 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
-import prerna.project.impl.notebook.INotebookHelper;
 import prerna.project.impl.notebook.NotebookHelperFactory;
 import prerna.reactor.automation.AutomationConstants;
 import prerna.reactor.automation.definition.AutomationDefinitionService;
@@ -76,12 +74,19 @@ import prerna.util.ValueUtils;
  * only log, a resync throws when the item cannot be read or its dependencies
  * cannot be recorded, so the caller can report it. A resync never clears an
  * item's dependencies because its configuration could not be read: an item that
- * is missing, or whose saved configuration is present but cannot be parsed (an
- * agent's config json, an automation's definition, a blocks app's blocks json,
- * an engine's pipeline.json or router.json), throws before anything is written.
- * Only an item that has genuinely saved nothing, such as an agent with no
- * config json or a blocks app with no blocks json, has the dependencies it
- * derives cleared.
+ * is missing, or whose saved configuration is present but cannot be read or
+ * parsed (an agent's resources or config json, an automation's definition, a
+ * blocks app's blocks json, an engine's pipeline.json or router.json), throws
+ * before anything is written. Only an item that has genuinely saved nothing,
+ * such as an agent with no config json or a blocks app with no blocks json, has
+ * the dependencies it derives cleared.
+ * </p>
+ *
+ * <p>
+ * A save of an agent or a blocks app records its dependencies through
+ * {@link #resyncWorkspace} or {@link #resyncBlocks} once the save has happened,
+ * inside {@link SecurityCatalogDependencyUtils#recordAfterSave}, so what is
+ * recorded is what the item has saved.
  * </p>
  *
  * <p>
@@ -281,15 +286,22 @@ public final class CatalogDependencyResync {
 	}
 
 	/**
-	 * An agent's tools, knowledge, skills, model and subagents. An agent with no
-	 * config json records no model or subagents.
+	 * An agent's tools, knowledge, skills, model and subagents, from the resources
+	 * and the config json it has saved. An agent with no config json records no
+	 * model or subagents.
 	 *
-	 * @throws IllegalStateException when the agent has no workspace row, or its
-	 *                               config json cannot be parsed
+	 * @param user        who asks or who saved the agent, recorded on each row
+	 * @param workspaceId the agent's id
+	 * @throws IllegalStateException when the agent has no workspace row, its
+	 *                               resources cannot be read, or its config json
+	 *                               cannot be parsed; nothing is written then
 	 */
 	public static void resyncWorkspace(User user, String workspaceId) {
 		JSONObject config = readWorkspaceConfig(workspaceId);
 		List<Map<String, Object>> resources = ModelInferenceLogsUtils.getWorkspaceResourcesByType(workspaceId, null);
+		if (resources == null) {
+			throw new IllegalStateException("The resources of agent " + workspaceId + " could not be read");
+		}
 		String modelId = config == null ? null : config.optString("model_id", null);
 		List<String> subagentIds = new ArrayList<>();
 		JSONArray subagents = config == null ? null : config.optJSONArray("subagents");
@@ -374,11 +386,14 @@ public final class CatalogDependencyResync {
 	}
 
 	/**
-	 * A blocks app's BLOCK_ENGINE dependencies, read from its saved blocks json as
-	 * SaveAppBlocksJson records them. An app with no blocks json records none.
+	 * A blocks app's BLOCK_ENGINE dependencies, read from its saved blocks json. An
+	 * app with no blocks json records none.
 	 *
+	 * @param user      who asks or who saved the blocks, recorded on each row
+	 * @param projectId the app's id
 	 * @throws IllegalStateException when the app cannot be loaded, or its blocks
-	 *                               json cannot be read or parsed
+	 *                               json cannot be read or parsed; nothing is
+	 *                               written then
 	 */
 	public static void resyncBlocks(User user, String projectId) {
 		IProject project = Utility.getProject(projectId);
@@ -389,30 +404,28 @@ public final class CatalogDependencyResync {
 		// blocks json and for one it cannot read
 		File blocksFile = new File(AssetUtility.getProjectPortalsFolder(project.getProjectName(), projectId),
 				IProject.BLOCK_FILE_NAME);
-		Set<String> engineIds = new HashSet<>();
+		Map<String, String> engineIdByVariable = null;
 		if (blocksFile.isFile()) {
-			Map<String, String> engines;
 			try {
-				engines = NotebookHelperFactory.getNotebookHelper(blocksFile).getBlocksEngineDependencies();
+				engineIdByVariable = NotebookHelperFactory.getNotebookHelper(blocksFile).getBlocksEngineDependencies();
 			} catch (IOException | RuntimeException e) {
 				throw new IllegalStateException(
 						"The blocks of app " + projectId + " could not be read: " + e.getMessage(), e);
 			}
-			if (engines != null) {
-				engineIds.addAll(engines.values());
-			}
 		}
-		engineIds.remove(INotebookHelper.UNDEFINED_VALUE);
-		SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId, IProject.PROJECT_TYPE.BLOCKS.name(),
-				CatalogDependencyRole.BLOCK_ENGINE, "Engine a block of this app uses", engineIds);
+		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, projectId, IProject.PROJECT_TYPE.BLOCKS.name(),
+				List.of(CatalogDependencyRole.BLOCK_ENGINE),
+				CatalogDependencyDerivation.fromBlockEngines(engineIdByVariable, CatalogTypes::readTypesOf));
 	}
 
 	/**
 	 * A code app's CODE_REFERENCE dependencies: the engine and project ids found in
-	 * its files, as ExtractAndSetDependencies records them for the whole app
+	 * its files.
 	 *
+	 * @param user      who asks, recorded on each row
+	 * @param projectId the app's id
 	 * @throws IllegalStateException when the app cannot be loaded or has no assets
-	 *                               folder
+	 *                               folder; nothing is written then
 	 */
 	public static void resyncCode(User user, String projectId) {
 		IProject project = Utility.getProject(projectId);
@@ -424,14 +437,8 @@ public final class CatalogDependencyResync {
 		if (!assets.isDirectory()) {
 			throw new IllegalStateException("The files of code app " + projectId + " could not be found");
 		}
-		Map<String, Object> found = ProjectHelper.extractEngineIdsFromProjectFolder(assets);
-		Set<String> ids = new LinkedHashSet<>();
-		if (found.get("success") instanceof Map<?, ?> success) {
-			for (Object id : success.keySet()) {
-				ids.add(String.valueOf(id));
-			}
-		}
-		SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId, IProject.PROJECT_TYPE.CODE.name(),
-				CatalogDependencyRole.CODE_REFERENCE, "Engine referenced in this app's files", ids);
+		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, projectId, IProject.PROJECT_TYPE.CODE.name(),
+				List.of(CatalogDependencyRole.CODE_REFERENCE),
+				CatalogDependencyDerivation.fromProjectFiles(ProjectHelper.extractEngineIdsFromProjectFolder(assets)));
 	}
 }

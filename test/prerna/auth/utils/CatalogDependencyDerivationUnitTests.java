@@ -34,12 +34,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
+import prerna.project.impl.notebook.INotebookHelper;
 
 /**
  * Working out the automatic dependencies of catalog items from their saved
@@ -241,6 +243,79 @@ public class CatalogDependencyDerivationUnitTests {
 						CatalogDependencyRole.AGENT_MODEL, CatalogDependencyRole.SUBAGENT),
 				dependencies.stream().map(Dependency::role).toList());
 		assertTrue(dependencies.stream().allMatch(d -> Boolean.TRUE.equals(d.automatic())));
+		assertEquals(List.of("Knowledge base this agent searches", "Tool this agent can call",
+				"Skill attached to this agent", "Model this agent runs on", "Subagent this agent can delegate to"),
+				dependencies.stream().map(Dependency::description).toList());
+	}
+
+	@Test
+	void blockEngines_giveEachEngineOnceAndPassOverAVariableWithNoEngine() {
+		Map<String, String> engineIdByVariable = new LinkedHashMap<>();
+		engineIdByVariable.put("llm", "model1");
+		engineIdByVariable.put("sameModel", "model1");
+		engineIdByVariable.put("documents", "kb1");
+		engineIdByVariable.put("notPicked", INotebookHelper.UNDEFINED_VALUE);
+		engineIdByVariable.put("blank", " ");
+		engineIdByVariable.put("deleted", "missing");
+
+		List<Dependency> dependencies = CatalogDependencyDerivation.fromBlockEngines(engineIdByVariable, TYPES);
+
+		assertEquals(List.of("model1", "kb1"), dependencies.stream().map(Dependency::id).toList());
+		assertEquals(List.of("MODEL", "VECTOR"), dependencies.stream().map(Dependency::type).toList());
+		for (Dependency dependency : dependencies) {
+			assertEquals(CatalogDependencyRole.BLOCK_ENGINE, dependency.role());
+			assertEquals("Engine a block of this app uses", dependency.description());
+			assertTrue(Boolean.TRUE.equals(dependency.automatic()));
+		}
+		assertTrue(CatalogDependencyDerivation.fromBlockEngines(null, TYPES).isEmpty());
+	}
+
+	@Test
+	void projectFiles_giveTheIdsFoundWithTheTypesTheScanRead() {
+		Map<String, Object> success = new LinkedHashMap<>();
+		success.put("model1", Map.of("engineType", "MODEL", "engineName", "Model"));
+		success.put("app1", Map.of("engineType", "CODE", "engineName", "App"));
+		success.put("noType", Map.of("engineName", "Found with no type"));
+		success.put("oldType", Map.of("engineType", "VENV", "engineName", "No longer a catalog type"));
+		Map<String, Object> found = Map.of("success", success, "failed", Map.of("missing", Map.of("files", List.of())));
+
+		List<Dependency> dependencies = CatalogDependencyDerivation.fromProjectFiles(found);
+
+		assertEquals(List.of("model1", "app1"), dependencies.stream().map(Dependency::id).toList());
+		assertEquals(List.of("MODEL", "CODE"), dependencies.stream().map(Dependency::type).toList());
+		for (Dependency dependency : dependencies) {
+			assertEquals(CatalogDependencyRole.CODE_REFERENCE, dependency.role());
+			assertEquals("Engine referenced in this app's files", dependency.description());
+			assertTrue(Boolean.TRUE.equals(dependency.automatic()));
+		}
+		assertTrue(CatalogDependencyDerivation.fromProjectFiles(null).isEmpty());
+		assertTrue(CatalogDependencyDerivation
+				.fromProjectFiles(Map.of("success", Map.of(), "failed", Map.of("missing", Map.of("files", List.of()))))
+				.isEmpty());
+	}
+
+	/**
+	 * The words of a link are its role's, but for a link a user picked and the
+	 * three roles whose words say where the dependency is used.
+	 */
+	@Test
+	void aRoleHoldsTheWordsOfItsLinksUnlessTheySayWhereTheLinkIsUsed() {
+		EnumSet<CatalogDependencyRole> withoutWords = EnumSet.noneOf(CatalogDependencyRole.class);
+		for (CatalogDependencyRole role : CatalogDependencyRole.values()) {
+			if (role.fixedDescription() == null) {
+				withoutWords.add(role);
+			} else {
+				assertTrue(!role.fixedDescription().isBlank(), role.name());
+			}
+		}
+
+		assertEquals(EnumSet.of(CatalogDependencyRole.MANUAL, CatalogDependencyRole.GUARDRAIL,
+				CatalogDependencyRole.ROUTE_MODEL, CatalogDependencyRole.AUTOMATION_NODE), withoutWords);
+		assertEquals("Skill attached to this agent",
+				Dependency.automatic("skill1", "SKILL", CatalogDependencyRole.SKILL).description());
+		assertEquals("Checks the chat input",
+				Dependency.automatic("guard1", "GUARDRAIL", CatalogDependencyRole.GUARDRAIL, "Checks the chat input")
+						.description());
 	}
 
 	@Test
@@ -278,6 +353,13 @@ public class CatalogDependencyDerivationUnitTests {
 						Map.of("resource_id", "prompt1", "resource_type", "PROMPT")),
 				"model9", List.of("agent2"), countingTypes);
 		assertEquals(List.of(List.of("kb1", "skill1", "model9", "agent2")), reads);
+
+		reads.clear();
+		Map<String, String> engineIdByVariable = new LinkedHashMap<>();
+		engineIdByVariable.put("llm", "model1");
+		engineIdByVariable.put("documents", "kb1");
+		CatalogDependencyDerivation.fromBlockEngines(engineIdByVariable, countingTypes);
+		assertEquals(List.of(List.of("model1", "kb1")), reads);
 	}
 
 	@Test
@@ -297,6 +379,8 @@ public class CatalogDependencyDerivationUnitTests {
 				.fromWorkspace(List.of(Map.of("resource_id", "prompt1", "resource_type", "PROMPT")), null, null,
 						countingTypes)
 				.isEmpty());
+		assertTrue(CatalogDependencyDerivation
+				.fromBlockEngines(Map.of("notPicked", INotebookHelper.UNDEFINED_VALUE), countingTypes).isEmpty());
 		assertEquals(List.of(), reads);
 	}
 

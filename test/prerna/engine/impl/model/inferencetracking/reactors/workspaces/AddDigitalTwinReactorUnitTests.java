@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -45,11 +46,13 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -72,6 +75,7 @@ class AddDigitalTwinReactorUnitTests {
 	private User user;
 	private MockedStatic<SecurityProjectUtils> security;
 	private MockedStatic<SecurityCatalogDependencyUtils> dependencies;
+	private MockedStatic<CatalogDependencyResync> resync;
 	private MockedStatic<ProjectHelper> projects;
 	private MockedStatic<ModelInferenceLogsUtils> workspaces;
 	private MockedStatic<UserAuditTrailUtils> audit;
@@ -88,6 +92,7 @@ class AddDigitalTwinReactorUnitTests {
 		security = mockStatic(SecurityProjectUtils.class);
 		dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 		dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any())).thenCallRealMethod();
+		resync = mockStatic(CatalogDependencyResync.class);
 		projects = mockStatic(ProjectHelper.class);
 		workspaces = mockStatic(ModelInferenceLogsUtils.class);
 		audit = mockStatic(UserAuditTrailUtils.class);
@@ -98,6 +103,7 @@ class AddDigitalTwinReactorUnitTests {
 		audit.close();
 		workspaces.close();
 		projects.close();
+		resync.close();
 		dependencies.close();
 		security.close();
 	}
@@ -112,8 +118,10 @@ class AddDigitalTwinReactorUnitTests {
 		projects.verify(() -> ProjectHelper.createWorkspaceProject(eq(twinId), eq("My Twin"),
 				eq(IProject.PROJECT_TYPE.WORKSPACE), eq(false), isNull(), isNull(), eq(user), any()));
 		security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), eq(twinId)));
-		dependencies.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(eq(user), eq(twinId),
-				eq(IProject.PROJECT_TYPE.WORKSPACE.name()), any(), eq(List.of())));
+		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencyResync.class);
+		order.verify(workspaces,
+				() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(twinId), any(), any(), any(), any(), any()));
+		order.verify(resync, () -> CatalogDependencyResync.resyncWorkspace(user, twinId));
 	}
 
 	@Test
@@ -148,6 +156,7 @@ class AddDigitalTwinReactorUnitTests {
 
 		assertEquals(PixelDataType.ERROR, failed.getNounType());
 		security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), any()), never());
+		resync.verifyNoInteractions();
 	}
 
 	@Test

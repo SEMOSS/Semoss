@@ -36,57 +36,84 @@ import prerna.util.ValueUtils;
  * Every role but {@link #MANUAL} is written by a save reactor from the item's
  * own configuration, and only that reactor changes it; {@link #MANUAL} is a
  * dependency a user picked.
+ *
+ * <p>
+ * A role whose links all read the same holds the words for them
+ * ({@link #fixedDescription()}), kept in CATALOGDEPENDENCIES.DESCRIPTION. The
+ * words of a {@link #GUARDRAIL}, a {@link #ROUTE_MODEL} and an
+ * {@link #AUTOMATION_NODE} link say where the dependency is used, so
+ * {@link CatalogDependencyDerivation} writes them for each link, and a user
+ * writes the words of a {@link #MANUAL} one.
+ * </p>
  */
 public enum CatalogDependencyRole {
 
 	/** Picked by a user with SetCatalogDependencies */
-	MANUAL,
+	MANUAL(null),
 
 	/** The model an agent runs on */
-	AGENT_MODEL,
+	AGENT_MODEL("Model this agent runs on"),
 	/** An agent another agent can delegate to */
-	SUBAGENT,
+	SUBAGENT("Subagent this agent can delegate to"),
 	/** A skill attached to an agent */
-	SKILL,
+	SKILL("Skill attached to this agent"),
 	/** An engine or MCP project an agent can call as a tool */
-	TOOLBOX,
+	TOOLBOX("Tool this agent can call"),
 	/** A vector database an agent searches */
-	KNOWLEDGE,
+	KNOWLEDGE("Knowledge base this agent searches"),
 
 	/** A guardrail that checks calls to an engine */
-	GUARDRAIL,
+	GUARDRAIL(null),
 	/** The model a guardrail asks to evaluate the text */
-	JUDGE_MODEL,
+	JUDGE_MODEL("Model that evaluates text for this guardrail"),
 	/** The vector database an On Topic guardrail compares the text with */
-	TOPIC_VECTOR,
+	TOPIC_VECTOR("Vector database this guardrail compares text with to stay on topic"),
 	/** The model a vector database embeds with */
-	EMBEDDER,
+	EMBEDDER("Model that creates this vector database's embeddings"),
 	/** The storage engine a function reads its bucket from */
-	FUNCTION_STORAGE,
+	FUNCTION_STORAGE("Storage engine this function reads its bucket from"),
 	/** The model a vector database generates keywords with */
-	KEYWORD_ENGINE,
+	KEYWORD_ENGINE("Model that generates keywords for this vector database's documents"),
 	/** The function a vector database processes its documents with */
-	DOCUMENT_PROCESSOR,
+	DOCUMENT_PROCESSOR("Function that processes this vector database's documents"),
 	/** The vector database a proxy vector database sends its calls to */
-	PROXY_TARGET,
+	PROXY_TARGET("Vector database this proxy sends its calls to"),
 	/** The model a function describes images with */
-	IMAGE_MODEL,
+	IMAGE_MODEL("Model that describes the images this function finds in documents"),
 
 	/** A model a router sends a route to */
-	ROUTE_MODEL,
+	ROUTE_MODEL(null),
 	/** The model a router classifies requests with */
-	ROUTER_CLASSIFIER,
+	ROUTER_CLASSIFIER("Model this router classifies requests with"),
 	/** The model a router embeds requests with */
-	ROUTER_EMBEDDINGS,
+	ROUTER_EMBEDDINGS("Model this router embeds requests with"),
 	/** A model a router falls back to */
-	ROUTER_FALLBACK,
+	ROUTER_FALLBACK("Model this router falls back to when a route fails"),
 
 	/** An engine, app or agent a node of an automation uses */
-	AUTOMATION_NODE,
+	AUTOMATION_NODE(null),
 	/** An engine a block of a blocks app uses */
-	BLOCK_ENGINE,
-	/** An engine id found in an app's files */
-	CODE_REFERENCE;
+	BLOCK_ENGINE("Engine a block of this app uses"),
+	/** An engine id or project id found in an app's files */
+	CODE_REFERENCE("Engine referenced in this app's files");
+
+	private final String fixedDescription;
+
+	CatalogDependencyRole(String fixedDescription) {
+		this.fixedDescription = fixedDescription;
+	}
+
+	/**
+	 * The words kept with every link of this role, saying what the dependency is
+	 * for.
+	 *
+	 * @return the description; null for {@link #MANUAL}, whose words a user writes,
+	 *         and for {@link #GUARDRAIL}, {@link #ROUTE_MODEL} and
+	 *         {@link #AUTOMATION_NODE}, whose words say where each link is used
+	 */
+	public String fixedDescription() {
+		return fixedDescription;
+	}
 
 	/** Whether a save reactor writes this role, rather than a user */
 	public boolean isAutomatic() {

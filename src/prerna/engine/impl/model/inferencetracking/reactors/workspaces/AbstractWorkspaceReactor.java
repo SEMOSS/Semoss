@@ -38,14 +38,12 @@ import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
-import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
@@ -57,7 +55,6 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Base reactor for workspace operations that need to assemble
@@ -603,51 +600,18 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Saves the automatic dependencies of an agent: its tools, knowledge and
-	 * skills, and its model and subagents when the request gives them. A model or
-	 * subagent list that is not given keeps the dependencies it has. A write that
-	 * fails is logged and does not fail the agent's save.
+	 * Records the automatic dependencies of an agent that has just been saved: its
+	 * tools, knowledge, skills, model and subagents, read from what it has saved
+	 * ({@link CatalogDependencyResync#resyncWorkspace}). Call it once the agent's
+	 * resources and config json are written. A read or a write that fails is logged
+	 * and does not fail the agent's save.
 	 *
-	 * @param user              who saved the agent
-	 * @param workspaceId       the agent's id
-	 * @param toolsAndSkills    the tool, knowledge and skill dependencies read by
-	 *                          {@link #validateWorkspaceInputs}
-	 * @param modelProvided     whether the request gives the model
-	 * @param modelId           the agent's model, or blank for none
-	 * @param subagentsProvided whether the request gives the subagents
-	 * @param subagents         the normalized subagents, each with a workspaceId
+	 * @param user        who saved the agent
+	 * @param workspaceId the agent's id
 	 */
-	protected static void syncWorkspaceDependencies(User user, String workspaceId, List<Dependency> toolsAndSkills,
-			boolean modelProvided, String modelId, boolean subagentsProvided, List<Map<String, Object>> subagents) {
-		SecurityCatalogDependencyUtils.recordAfterSave(workspaceId, () -> {
-			List<CatalogDependencyRole> roles = new ArrayList<>(List.of(CatalogDependencyRole.TOOLBOX,
-					CatalogDependencyRole.KNOWLEDGE, CatalogDependencyRole.SKILL));
-			List<Dependency> dependencies = new ArrayList<>(toolsAndSkills);
-			if (modelProvided) {
-				roles.add(CatalogDependencyRole.AGENT_MODEL);
-				if (!ValueUtils.isBlank(modelId)) {
-					String modelType = CatalogTypes.readTypeOf(modelId.trim());
-					if (modelType != null) {
-						dependencies.add(Dependency.automatic(modelId.trim(), modelType,
-								CatalogDependencyRole.AGENT_MODEL, "Model this agent runs on"));
-					}
-				}
-			}
-			if (subagentsProvided) {
-				roles.add(CatalogDependencyRole.SUBAGENT);
-				if (subagents != null) {
-					for (Map<String, Object> subagent : subagents) {
-						Object target = subagent.get("workspaceId");
-						if (target instanceof String targetId && !targetId.isBlank()) {
-							dependencies.add(Dependency.automatic(targetId, IProject.PROJECT_TYPE.WORKSPACE.name(),
-									CatalogDependencyRole.SUBAGENT, "Subagent this agent can delegate to"));
-						}
-					}
-				}
-			}
-			SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, workspaceId,
-					IProject.PROJECT_TYPE.WORKSPACE.name(), roles, dependencies);
-		});
+	protected static void recordWorkspaceDependencies(User user, String workspaceId) {
+		SecurityCatalogDependencyUtils.recordAfterSave(workspaceId,
+				() -> CatalogDependencyResync.resyncWorkspace(user, workspaceId));
 	}
 
 	/**
@@ -667,7 +631,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 */
 	protected void validateWorkspaceInputs(User user, String workspaceId, Set<String> existingDependencies,
 			Set<String> existingSkills, Set<String> engines, Set<String> projectDependencies,
-			List<Dependency> dependencyList, List<Map<String, String>> workspaceResources, Set<String> skillIds) {
+			List<Map<String, String>> workspaceResources, Set<String> skillIds) {
 		boolean hasExistingDeps = existingDependencies != null;
 		boolean hasExistingSkills = existingSkills != null;
 		List<Map<String, Object>> mcpMapList = getMcpMapList();
@@ -684,8 +648,6 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 			}
 			String type = (String) mcpMap.get("type");
 			String id = (String) mcpMap.get("id");
-			// the tool is kept as a dependency with its own engine type or project type,
-			// read from the security database; the type given only says which it is
 			String storedType = storedTypeById.get(id);
 			if (storedType == null) {
 				throw new IllegalArgumentException("Tool not found: " + id);
@@ -700,11 +662,6 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 			} else {
 				engines.add(id);
 			}
-			// a vector database is knowledge the agent searches; anything else a tool
-			dependencyList.add(IEngine.CATALOG_TYPE.VECTOR.name().equals(storedType)
-					? Dependency.automatic(id, storedType, CatalogDependencyRole.KNOWLEDGE,
-							"Knowledge base this agent searches")
-					: Dependency.automatic(id, storedType, CatalogDependencyRole.TOOLBOX, "Tool this agent can call"));
 		}
 
 		for (String engine : engines) {
@@ -746,8 +703,6 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 				throw new IllegalArgumentException("User lacks permission to one of the given skills: " + skillId);
 			}
 			workspaceResources.add(makeSkillResourceEntryMap(workspaceId, skillId));
-			dependencyList.add(Dependency.automatic(skillId, IProject.PROJECT_TYPE.SKILL.name(),
-					CatalogDependencyRole.SKILL, "Skill attached to this agent"));
 		}
 	}
 

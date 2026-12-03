@@ -99,9 +99,14 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 	@Test
 	void aProjectOwnsDependenciesOnEnginesAndProjects() {
-		List<String> failed = SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(owner, "automation1",
-				"AUTOMATION", CatalogDependencyRole.AUTOMATION_NODE, "Used by the automation",
-				List.of("database1", "notebook1", "missing"));
+		List<String> failed = new ArrayList<>();
+		List<Dependency> used = new ArrayList<>();
+		for (Dependency found : SecurityCatalogDependencyUtils
+				.resolveDependencies(List.of("database1", "notebook1", "missing"), failed)) {
+			used.add(automatic(found.id(), found.type(), CatalogDependencyRole.AUTOMATION_NODE));
+		}
+		SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "automation1", "AUTOMATION",
+				List.of(CatalogDependencyRole.AUTOMATION_NODE), used);
 
 		assertEquals(List.of("missing"), failed);
 		Map<String, Map<String, Object>> byId = byCatalogId(
@@ -397,8 +402,9 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	@Test
 	void recordingAfterASaveRunsTheWriteAndKeepsTheSaveWhenItFails() {
 		SecurityCatalogDependencyUtils.recordAfterSave("automation1",
-				() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(owner, "automation1", "AUTOMATION",
-						CatalogDependencyRole.AUTOMATION_NODE, "Used by a step", List.of("function1")));
+				() -> SecurityCatalogDependencyUtils.syncAutomaticDependencies(owner, "automation1", "AUTOMATION",
+						List.of(CatalogDependencyRole.AUTOMATION_NODE),
+						List.of(automatic("function1", "FUNCTION", CatalogDependencyRole.AUTOMATION_NODE))));
 		assertEquals(List.of("function1"), ids(SecurityCatalogDependencyUtils.getDependencyDetails("automation1")));
 
 		assertDoesNotThrow(() -> SecurityCatalogDependencyUtils.recordAfterSave("automation1", () -> {

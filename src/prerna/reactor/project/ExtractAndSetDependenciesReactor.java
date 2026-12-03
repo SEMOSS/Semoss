@@ -29,9 +29,11 @@ package prerna.reactor.project;
 
 import java.io.File;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyDerivation;
 import prerna.auth.utils.CatalogDependencyRole;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -90,12 +92,10 @@ public class ExtractAndSetDependenciesReactor extends AbstractReactor {
 		File projectF = new File(projectFolderPath);
 		Map<String, Object> engineIdMap = ProjectHelper.extractEngineIdsFromProjectFolder(projectF);
 		// update the project dependencies table only with valid engineIds
-		if (engineIdMap.containsKey("success")) {
-			Map<String, Object> successMap = (Map<String, Object>) engineIdMap.get("success");
-			SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, projectId,
-					SecurityCatalogDependencyUtils.resolveCatalogType(projectId), CatalogDependencyRole.CODE_REFERENCE,
-					"Engine referenced in this app's files", successMap.keySet());
-		}
+		SecurityCatalogDependencyUtils.syncAutomaticDependencies(user, projectId,
+				SecurityCatalogDependencyUtils.resolveCatalogType(projectId),
+				List.of(CatalogDependencyRole.CODE_REFERENCE),
+				CatalogDependencyDerivation.fromProjectFiles(engineIdMap));
 
 		// sending the success and failed list of engineIds to FE
 		Map<String, Object> retMap = new HashMap<>();

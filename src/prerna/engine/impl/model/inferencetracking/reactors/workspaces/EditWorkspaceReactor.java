@@ -40,7 +40,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
-import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -151,7 +150,6 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 
 		Set<String> engines = new HashSet<>();
 		Set<String> projectDependencies = new HashSet<>();
-		List<Dependency> dependencyList = new ArrayList<>();
 		List<Map<String, String>> workspaceResources = new ArrayList<>();
 		Set<String> skillIds = new LinkedHashSet<>();
 		Map<String, Integer> budgetUpdates = new HashMap<>();
@@ -162,7 +160,7 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		List<Map<String, Object>> hookUpdates = null;
 		try {
 			validateWorkspaceInputs(user, workspaceId, curDepList, curSkillList, engines, projectDependencies,
-					dependencyList, workspaceResources, skillIds);
+					workspaceResources, skillIds);
 			stageIntUpdate(budgetUpdates, MAX_TURNS, "max_turns", 1);
 			stageIntUpdate(budgetUpdates, MAX_REFLECTIONS, "max_reflections", 0);
 			stageIntUpdate(budgetUpdates, MAX_SECONDS, "max_seconds", 0);
@@ -185,8 +183,6 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		// clears it (falling back to room MODEL_ID / options at run time).
 		boolean modelIdProvided = getGenRowStruct(MODEL_ID) != null;
 		String workspaceModelId = modelIdProvided ? this.keyValue.get(MODEL_ID) : null;
-		syncWorkspaceDependencies(user, workspaceId, dependencyList, modelIdProvided, workspaceModelId,
-				subagentsProvided, subagentUpdates);
 		boolean useDefaultToolsProvided = getGenRowStruct(USE_DEFAULT_AGENT_TOOLS) != null;
 		Boolean useDefaultTools = null;
 		if (useDefaultToolsProvided) {
@@ -244,15 +240,17 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 			classLogger.warn(
 					"Failed to mirror system_prompt/mcps/skills into CONFIG_JSON for workspaceId '{}' (legacy writes already succeeded)",
 					workspaceId, e);
+			recordWorkspaceDependencies(user, workspaceId);
 			Map<String, Object> partial = new HashMap<>();
 			partial.put("success", true);
 			partial.put("warning", "Workspace saved but CONFIG_JSON sync failed: " + e.getMessage());
 			return new NounMetadata(partial, PixelDataType.MAP);
 		}
 
+		recordWorkspaceDependencies(user, workspaceId);
 		UserAuditTrailUtils.recordWorkspaceLifecycle(user, AuditEventType.WORKSPACE_UPDATE, workspaceId, workspaceName,
 				Map.of("isActive", isActive, "resourceCount", workspaceResources.size(), "dependencyCount",
-						dependencyList.size()));
+						engines.size() + projectDependencies.size() + skillIds.size()));
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 

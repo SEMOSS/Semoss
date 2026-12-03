@@ -42,14 +42,13 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -156,7 +155,6 @@ class AppCreationAuditTest {
 		when(insight.getUser()).thenReturn(user);
 		IProject project = mock(IProject.class);
 		when(project.getProjectName()).thenReturn("Existing app");
-		when(project.getEngineDependencies()).thenReturn(Map.of());
 		var reactor = new SaveAppBlocksJsonReactor() {
 			@Override
 			protected void organizeKeys() {
@@ -169,6 +167,7 @@ class AppCreationAuditTest {
 		reactor.setNounStore(store);
 		try (var security = mockStatic(SecurityProjectUtils.class);
 				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
+				var resync = mockStatic(CatalogDependencyResync.class);
 				var utility = mockStatic(Utility.class);
 				var assets = mockStatic(AssetUtility.class);
 				var json = mockStatic(GsonUtility.class);
@@ -186,20 +185,17 @@ class AppCreationAuditTest {
 						.thenThrow(new IOException("Cannot write blocks"));
 				assertThrows(IllegalArgumentException.class, reactor::execute);
 				dependencies.verifyNoInteractions();
+				resync.verifyNoInteractions();
 				audit.verifyNoInteractions();
 			} else {
 				dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any()))
 						.thenCallRealMethod();
 				if (dependencyWriteFails) {
-					dependencies
-							.when(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(any(), any(), any(),
-									any(), any(), any()))
+					resync.when(() -> CatalogDependencyResync.resyncBlocks(any(), any()))
 							.thenThrow(new IllegalStateException("Unable to save the dependencies of project"));
 				}
 				reactor.execute();
-				dependencies.verify(() -> SecurityCatalogDependencyUtils.syncAutomaticDependencyIds(user, "project",
-						IProject.PROJECT_TYPE.BLOCKS.name(), CatalogDependencyRole.BLOCK_ENGINE,
-						"Engine a block of this app uses", Set.of()), times(1));
+				resync.verify(() -> CatalogDependencyResync.resyncBlocks(user, "project"), times(1));
 				audit.verify(
 						() -> UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE,
 								"project", "Existing app", Map.of("changedFields", List.of("blocks", "dependencies"))),
