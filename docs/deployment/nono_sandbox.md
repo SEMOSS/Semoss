@@ -52,6 +52,10 @@ the persistent Python worker:
   subpaths under a deposited root) to their sandbox deposit path for `PyTranslator` (`ROOT`,
   `APP_ROOT`, `USER_ROOT`, `asset_paths`), `MCPUtility`, `PySourceReactor`, `LoadPyFromFileReactor`,
   and `PandasFrame`.
+- **Engine query results**: when jailed Python calls `DatabaseEngine(...).execQuery`, the engine
+  worker writes the result JSON into the user's `<nonoRoot>/<user>/tmp/` (the one scratch folder the
+  worker may read and delete) and hands that path to Python. The host insight folder is not visible
+  to the jail.
 - **Host → sandbox refresh**: before `exec()`, `PyTranslator`, and `LoadPyFromFile`, any host file
   created or modified more recently than its sandbox copy (e.g., by `WriteFile`, `EditFile`,
   `PublishProject`, or `WriteObjectToFile`) is synced forward into the deposit.
@@ -65,12 +69,20 @@ the persistent Python worker:
 
 Network access is **fail-closed (`--block-net`)** by default:
 
-| Configuration | `nono` flag | Effect |
-| --- | --- | --- |
-| Default (neither set) | `--block-net` | All outbound sockets blocked by seccomp (`EPERM`) |
-| `NONO_ALLOW_DOMAINS` set | `--allow-domain <host>` | Only listed hostnames reachable through `nono`'s proxy |
-| `SANDBOX_ALLOW_NETWORK=true` | `--allow-net` | Unrestricted outbound network |
-| Project has `SANDBOX_SECRETS` (`NONO_PHANTOM_SECRETS=true`) | `--profile <generated.json>` | TLS-intercepting proxy allowing declared secret hosts + `NONO_ALLOW_DOMAINS` |
+| `NONO_ALLOW_ALL_NETWORK` | `NONO_ALLOW_DOMAINS` | `nono` flag | Effect |
+| --- | --- | --- | --- |
+| `true` | anything | `--allow-net` | All outbound network, always on. The domain list is ignored (a warning is logged) |
+| `false` (default) | has hosts | `--allow-domain <host>` | Only those hostnames, through `nono`'s proxy |
+| `false` (default) | empty | `--block-net` | No network (outbound sockets fail with `EPERM`) |
+
+One exception: a project that declares `SANDBOX_SECRETS` while `NONO_PHANTOM_SECRETS=true` gets a
+generated `--profile` instead. Its TLS-intercepting proxy only reaches the declared secret hosts plus
+`NONO_ALLOW_DOMAINS`, even when `NONO_ALLOW_ALL_NETWORK=true` (a warning is logged). Set
+`NONO_PHANTOM_SECRETS=false` to keep all network and still use secrets.
+
+At worker start the log shows the effective policy, for example `nono network: only [pypi.org]
+(NONO_ALLOW_DOMAINS)`. `NONO_ALLOW_ALL_NETWORK` replaces the old `SANDBOX_ALLOW_NETWORK`, which nono
+still honours (with a deprecation warning) when the new key is unset.
 
 ## App secrets (phantom-token TLS proxy)
 
@@ -136,7 +148,7 @@ Requirements and limits:
 - **Landlock ABI 4 or newer** (kernel 6.7+, with Landlock enabled) for the per-port network rule.
   Check a node with `uname -r`, `cat /sys/kernel/security/lsm` (must list `landlock`) and
   `nono setup --check-only`. Verify this on every node image you deploy to before turning it on.
-- Egress is limited to `NONO_ALLOW_DOMAINS` plus the admitted secret hosts. `SANDBOX_ALLOW_NETWORK=true`
+- Egress is limited to `NONO_ALLOW_DOMAINS` plus the admitted secret hosts. `NONO_ALLOW_ALL_NETWORK=true`
   without an allowlist cannot be confined to a proxy, so that case keeps the per-worker behavior.
 - Only `header` and `query_param` injection are tested. The proxy overwrites a header the code sets
   itself. A host that echoes request headers back (a debugging endpoint) will show the real value to
@@ -163,6 +175,57 @@ NONO_PHANTOM_SECRETS	true
 
 See [sandbox_configuration.md](sandbox_configuration.md#nono) for the full list of `NONO_*` keys.
 
+### Which settings matter
+
+Only these keys affect `SANDBOX_MODE=NONO`. Everything else in `RDF_Map.prop` that mentions a
+sandbox (`OPENSHELL_*`, `CHROOT_SRT_*`, `CHROOT_SANDBOX_MODE`, `CHROOT_SYMLINK_PATHS`,
+`NAMESPACE_*`, `AGENT_SANDBOX_*`, `NATIVE_SANDBOX_*`) belongs to another mode, or to the Claude Code
+and Copilot CLI sandbox, and is ignored here.
+
+| Group | Keys | Notes |
+| --- | --- | --- |
+| Required | `CHROOT_ENABLE=true`, `SANDBOX_MODE=NONO`, `CHROOT_DIR`, `NONO_CLI` | `CHROOT_ENABLE` is the master switch |
+| Host fixes | `NONO_ROOT_DIR`, `NONO_READ_PATHS`, `NONO_IO_DIR` (optional) | Needed on macOS and with venv-symlinked pythons; see below |
+| Network | `NONO_ALLOW_ALL_NETWORK`, `NONO_ALLOW_DOMAINS` | Table in "Network policy" |
+| Secrets | `NONO_PHANTOM_SECRETS`, `NONO_SECRET_PROXY` | Phantom tokens vs plain read-only file; the proxy key is Linux-only |
+| Environment | `NONO_SCRUB_ENV`, `SANDBOX_ENV_ALLOWLIST`, `SANDBOX_PATH` | Which variables and executables the worker sees |
+
+Settings are read from `RDF_Map.prop` when Tomcat starts, so restart after changing them.
+
+### Running on macOS
+
+Seatbelt works, but a local setup needs three things beyond the example above. Each one makes the
+worker fail closed (`Unable to connect to user server`):
+
+1. **Interpreter symlink.** If the worker python is a venv (for example `~/.globalvenv`) whose
+   `bin/python3` links into a `uv` or Homebrew install, add that install directory to
+   `NONO_READ_PATHS`. Find it with `readlink -f <venv>/bin/python3`.
+2. **Short socket path.** Keep `NONO_ROOT_DIR` short. Otherwise the worker dies with
+   `OSError: AF_UNIX path too long` (macOS limit is about 104 bytes, and the `<user>-<uuid>` folder
+   alone is 46 characters).
+3. **Not under `/private`.** `/tmp` resolves to `/private/tmp`. nono refuses to start with
+   `Refusing to grant '/private' ... overlaps protected nono state root`. Use a short path under the
+   home directory, for example `~/.n1`.
+
+Secrets on macOS: `NONO_SECRET_PROXY` needs Landlock, so it is Linux-only. With the default
+`NONO_PHANTOM_SECRETS=true`, open the project that declares `SANDBOX_SECRETS` before the user's first
+Python call, or the worker never receives them. `NONO_PHANTOM_SECRETS=false` avoids that: the real
+value is written to a read-only file when the project loads, so load order does not matter, at the
+cost of the value being readable by user code and the declared `hosts` not being enforced. Pair it
+with `NONO_ALLOW_DOMAINS` (or `NONO_ALLOW_ALL_NETWORK=true`) so the code can reach the host.
+
+Example for a local Mac:
+
+```properties
+CHROOT_ENABLE	true
+SANDBOX_MODE	NONO
+NONO_CLI	/opt/homebrew/bin/nono
+NONO_ROOT_DIR	/Users/<you>/.n1
+NONO_READ_PATHS	/Users/<you>/.local/share/uv/python
+NONO_PHANTOM_SECRETS	false
+NONO_ALLOW_DOMAINS	eutils.ncbi.nlm.nih.gov
+```
+
 ## Security hardening
 
 - **Worker UDS authentication**: Python workers receive `--allowed-client-pid <tomcatPid>` and
@@ -172,7 +235,7 @@ See [sandbox_configuration.md](sandbox_configuration.md#nono) for the full list 
 - **SSRF & admin network policy enforcement**: `NonoSecrets` rejects raw IP literals, `localhost`,
   `.local`/`.internal`/`.arpa` domains, and any host resolving to loopback, RFC1918, link-local
   (including `169.254.169.254` IMDS), CGNAT, or IPv6 ULA addresses. Project `SANDBOX_SECRETS`
-  never override `--block-net` (`SANDBOX_ALLOW_NETWORK=false` with empty `NONO_ALLOW_DOMAINS`) and
+  never override `--block-net` (`NONO_ALLOW_ALL_NETWORK=false` with empty `NONO_ALLOW_DOMAINS`) and
   are restricted to the `NONO_ALLOW_DOMAINS` subset when configured.
 - **Host `/tmp` isolation (Linux)**: Generated `nono` profiles exclude `system_write_linux` (so
   host `/tmp` is not writable) and re-allow only `/dev/null`, `/dev/zero`, `/dev/urandom`,
@@ -189,14 +252,15 @@ See [sandbox_configuration.md](sandbox_configuration.md#nono) for the full list 
 
 - **Phantom-secret profiles are allowlist-only**: When a project activates phantom-token secrets,
   `nono`'s TLS proxy runs in domain-allowlist mode (`NONO_ALLOW_DOMAINS` + validated secret hosts)
-  even if `SANDBOX_ALLOW_NETWORK=true`.
+  even if `NONO_ALLOW_ALL_NETWORK=true`.
 - **Linux `AF_UNIX` & `/proc`**: Landlock does not yet mediate pathname `AF_UNIX` `connect(2)` or
   `/proc/*/cmdline`. Run SEMOSS as a dedicated unprivileged user (never in the `docker` group)
   with no host sockets mounted; in Kubernetes/ECS, prefer `hidepid=2` on `/proc` where available.
 - **Mid-session secret-bearing project loads**: by default `nono`'s TLS proxy credential routes are
   loaded at worker start. If a user starts a Python worker *before* opening a project that declares
   `SANDBOX_SECRETS`, the worker must restart to pick up the new proxy route. Set
-  `NONO_SECRET_PROXY=true` to avoid that (see above).
+  `NONO_SECRET_PROXY=true` to avoid that (see above). On macOS the proxy is unavailable; load the
+  project first or use `NONO_PHANTOM_SECRETS=false` (see "Running on macOS").
 - **Java workers**: Java workers do not run under `nono` and fall back to `FakechrootSandbox`
   (logged once).
 - **One-shot commands**: `NonoSandbox.exec()` runs `/bin/bash -c` directly under `nono run --silent`,

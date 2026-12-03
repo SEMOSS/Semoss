@@ -13,7 +13,7 @@ template. A key with no template line cannot be set from the environment.
 
 | Keys | Container environment | Script |
 | --- | --- | --- |
-| `CHROOT_ENABLE`, `CHROOT_DIR`, `CHROOT_SYMLINK_PATHS`, `SANDBOX_MODE`, `SANDBOX_PATH`, `SANDBOX_IO_DIR` | same name (`SANDBOX_MODE` also accepts `CHROOT_SANDBOX_MODE`) | `setChroot.sh` |
+| `CHROOT_ENABLE`, `CHROOT_DIR`, `CHROOT_SYMLINK_PATHS`, `SANDBOX_MODE`, `SANDBOX_PATH`, `NAMESPACE_IO_DIR` (was `SANDBOX_IO_DIR`) | same name (`SANDBOX_MODE` also accepts `CHROOT_SANDBOX_MODE`) | `setChroot.sh` |
 | `ULIMIT_PROCESS` | same name | `setUlimit.sh` |
 | `PY_SERVER_USER` | same name | `setPy.sh` |
 | `AGENT_SANDBOX_*` | see script | `setSandbox.sh` |
@@ -63,7 +63,8 @@ sandbox, which is separate from the user-code jail).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `SANDBOX_IO_DIR` | `${java.io.tmpdir}/semoss-sandbox` | Folder for the jail, io and control sockets. Keep it short: AF_UNIX paths are limited to about 108 bytes |
+| `NAMESPACE_IO_DIR` | `${java.io.tmpdir}/semoss-sandbox` | Folder for the jail, io and control sockets. Keep it short: AF_UNIX paths are limited to about 108 bytes. Replaces `SANDBOX_IO_DIR`, still honoured with a deprecation warning |
+| `NAMESPACE_ALLOW_NETWORK` | `false` | `true` gives the namespace jail the host network (the launcher skips the empty netns); `false` leaves it with no outbound network. Replaces `SANDBOX_ALLOW_NETWORK`, still honoured with a deprecation warning |
 | `NAMESPACE_SCRUB_ENV` | `true` | `true` starts the python and node jails with only the kept environment variables; `false` passes the server's whole environment, secrets included |
 | `NAMESPACE_EXEC_FALLBACK` | `fakechroot` | One-shot commands have no namespace jail: `fakechroot` runs them in the user's chroot, `refuse` fails them |
 
@@ -72,10 +73,12 @@ sandbox, which is separate from the user-code jail).
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `NONO_CLI` | `nono` | Path to the `nono` CLI binary (`>= 0.80.0`) |
-| `NONO_ROOT_DIR` | `<userChrootFolder>/.nono-sandbox` | Base directory holding per-user `rw/`, `ro/`, `tmp/`, `home/`, `io/`, and host-only `secrets/` |
-| `NONO_ALLOW_DOMAINS` | none | Comma-separated hostnames reachable through `nono`'s egress proxy; when unset and `SANDBOX_ALLOW_NETWORK` is false, network is blocked (`--block-net`) |
+| `NONO_ROOT_DIR` | `<userChrootFolder>/.nono-sandbox` | Base directory holding per-user `rw/`, `ro/`, `tmp/`, `home/`, `io/`, and host-only `secrets/`. Keep it short: the worker socket is `<root>/<user>-<uuid>/io/p_xxx/w.sock` and AF_UNIX paths max out at about 104 bytes on macOS. On macOS do not put it under `/tmp` or `/private` (nono refuses a state dir that overlaps its `/private` read grant); use a short path under the home directory |
+| `NONO_ALLOW_DOMAINS` | none | Comma-separated hostnames reachable through `nono`'s egress proxy; used when `NONO_ALLOW_ALL_NETWORK` is false; empty blocks all network (`--block-net`) |
+| `NONO_ALLOW_ALL_NETWORK` | `false` | `true` gives nono workers unrestricted outbound network (`--allow-net`) and `NONO_ALLOW_DOMAINS` is ignored. Replaces `SANDBOX_ALLOW_NETWORK`, still honoured with a deprecation warning. A project with `SANDBOX_SECRETS` and `NONO_PHANTOM_SECRETS=true` still limits its worker to the secret hosts |
+| `NONO_IO_DIR` | `<NONO_ROOT_DIR>/<user>/io` | Optional short parent folder for per-worker io sockets. Replaces `SANDBOX_IO_DIR` for nono, still honoured with a deprecation warning |
 | `NONO_SCRUB_ENV` | `true` | `true` scrubs Tomcat's environment down to `SandboxEnv` kept variables before launching `nono` |
-| `NONO_READ_PATHS` | none | Extra comma-separated host paths granted read-only (`--read`) inside `nono` |
+| `NONO_READ_PATHS` | none | Extra comma-separated host paths granted read-only (`--read`) inside `nono`. Add the real interpreter directory when the worker python is a venv symlink (for example a `uv` python under `~/.local/share/uv/python`); nono grants the venv but not the target of its symlink |
 | `NONO_PHANTOM_SECRETS` | `true` | `true` injects `SANDBOX_SECRETS` via `nono`'s TLS-intercepting proxy (phantom tokens only in Python); `false` falls back to read-only `JailSecrets` files |
 | `NONO_SECRET_PROXY` | `false` | `true` (needs `NONO_PHANTOM_SECRETS` and `NONO_ALLOW_DOMAINS`, Linux, Landlock ABI 4+) runs one standalone `nono` proxy per user so a project with `SANDBOX_SECRETS` can be loaded after the Python worker started, without restarting it; see [nono_sandbox.md](nono_sandbox.md#projects-loaded-after-the-worker-started-nono_secret_proxy) |
 
