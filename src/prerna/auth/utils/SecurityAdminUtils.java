@@ -1854,6 +1854,31 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * Every engine and then every project a person can use now, one row each, as
+	 * {@link #getUserEngineAccess} and {@link #getUserProjectAccess} read them. The
+	 * highest level wins; a tie goes to the person's own grant, then a team's, then
+	 * the item being public.
+	 *
+	 * @param userId   the person's login id
+	 * @param userType the login's type, such as {@code NATIVE}; null or blank
+	 *                 matches the id alone
+	 * @return a row for each engine and project with its {@code id}, its
+	 *         {@code kind} ({@code ENGINE} or {@code PROJECT}), the person's
+	 *         {@code permission} (1 owner, 2 edit, 3 read only), its {@code source}
+	 *         ({@code DIRECT}, {@code TEAM} or {@code PUBLIC}), and the
+	 *         {@code teamId} and {@code teamType} of the custom team that gives it,
+	 *         null for any other source
+	 * @throws IllegalArgumentException when no id is given, or the rows cannot be
+	 *                                  read
+	 */
+	public static List<Map<String, Object>> getUserCatalogAccess(String userId, String userType) {
+		List<Map<String, Object>> rows = new ArrayList<>();
+		addAccessRows(rows, CatalogTypes.Kind.ENGINE, getUserEngineAccess(userId, userType));
+		addAccessRows(rows, CatalogTypes.Kind.PROJECT, getUserProjectAccess(userId, userType));
+		return rows;
+	}
+
+	/**
 	 * Reads a person's access to every project or every engine, for
 	 * {@link #getUserEngineAccess} and {@link #getUserProjectAccess}.
 	 *
@@ -1875,6 +1900,30 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			access.put(id, CurrentPermissionLevel.toUserAccess(levels.get(id), () -> publicResources.contains(id)));
 		}
 		return access;
+	}
+
+	/**
+	 * Adds one row for each engine or project a person can use, for
+	 * {@link #getUserCatalogAccess}: its id, its kind, the level, where the level
+	 * comes from, and the team that gives it.
+	 *
+	 * @param rows   the rows to add to
+	 * @param kind   whether they are engines or projects
+	 * @param access the person's access by engine or project id
+	 */
+	private static void addAccessRows(List<Map<String, Object>> rows, CatalogTypes.Kind kind,
+			Map<String, UserAccess> access) {
+		for (Map.Entry<String, UserAccess> entry : access.entrySet()) {
+			UserAccess userAccess = entry.getValue();
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", entry.getKey());
+			row.put("kind", kind.name());
+			row.put("permission", userAccess.level().getId());
+			row.put("source", userAccess.source().name());
+			row.put("teamId", userAccess.teamId());
+			row.put("teamType", userAccess.teamType());
+			rows.add(row);
+		}
 	}
 
 	/**

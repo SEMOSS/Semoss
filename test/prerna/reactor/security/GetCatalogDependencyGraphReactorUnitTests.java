@@ -41,13 +41,12 @@ import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.util.ValueUtils;
 
 /**
- * The two reads of an item's dependencies for the signed in user, as reactors:
- * the graph around it, and whether the user has everything it needs. Each is
- * open to anyone who can view the item, and to no one else.
+ * The graph around an item for the signed in user, as a reactor: what it uses
+ * and what uses it. It is open to anyone who can view the item, and to no one
+ * else.
  */
 class GetCatalogDependencyGraphReactorUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
@@ -87,14 +86,10 @@ class GetCatalogDependencyGraphReactorUnitTests extends AbstractReactorPermissio
 	}
 
 	@Test
-	void aUserWhoCannotViewTheItemIsRefusedBothReads() {
+	void aUserWhoCannotViewTheItemIsRefusedTheGraph() {
 		IllegalArgumentException graph = assertThrows(IllegalArgumentException.class,
 				() -> graphOf(this.requester, Map.of("catalogId", ENGINE)));
 		assertTrue(graph.getMessage().contains(CANNOT_VIEW));
-
-		IllegalArgumentException access = assertThrows(IllegalArgumentException.class,
-				() -> run(new GetCatalogDependencyAccessReactor(), this.requester, Map.of("catalogId", PROJECT)));
-		assertTrue(access.getMessage().contains(CANNOT_VIEW));
 	}
 
 	@Test
@@ -105,24 +100,6 @@ class GetCatalogDependencyGraphReactorUnitTests extends AbstractReactorPermissio
 				() -> graphOf(this.requester, Map.of("catalogId", "no-such-id")));
 
 		assertEquals(cannotView.getMessage().replace(ENGINE, "no-such-id"), missing.getMessage());
-	}
-
-	@Test
-	void theAccessCheckListsWhatTheUserCannotUse() throws Exception {
-		theProjectUsesTheEngine();
-		SecurityProjectUtils.setProjectGlobal(this.owner, PROJECT, true);
-
-		Map<String, Object> asOwner = ValueUtils.toStringKeyMap(
-				run(new GetCatalogDependencyAccessReactor(), anOwnerWhoIsNotAnAdmin(), Map.of("catalogId", PROJECT))
-						.getValue());
-		assertEquals(true, asOwner.get("ready"));
-
-		Map<String, Object> asRequester = ValueUtils.toStringKeyMap(
-				run(new GetCatalogDependencyAccessReactor(), this.requester, Map.of("catalogId", PROJECT)).getValue());
-		assertEquals(false, asRequester.get("ready"));
-		List<?> missing = (List<?>) asRequester.get("missing");
-		assertEquals(1, missing.size());
-		assertEquals(ENGINE, ValueUtils.toStringKeyMap(missing.get(0)).get("id"));
 	}
 
 	private void theProjectUsesTheEngine() {

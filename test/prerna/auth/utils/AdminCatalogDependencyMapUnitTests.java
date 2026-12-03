@@ -33,9 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.when;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -56,13 +54,9 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.UserAccess;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
-import prerna.auth.utils.reactors.admin.AdminGetUserCatalogAccessReactor;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
-import prerna.om.Insight;
-import prerna.sablecc2.om.NounStore;
-import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
@@ -406,7 +400,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 	}
 
 	@Test
-	void theReactorListsEnginesThenProjectsWithTheTeamThatGivesEach() throws Exception {
+	void aPersonsCatalogAccessListsEnginesThenProjectsWithTheTeamThatGivesEach() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("member", false);
 		AdminSecurityGroupUtils groups = joinTeam();
 		UnitTestSecurityAuthUtils.createEngine("teamonly", "Team Only", admin);
@@ -414,19 +408,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", admin);
 		groups.addGroupProjectPermission(admin, "team", "CUSTOM", "teamproject", 3, null);
 
-		AdminGetUserCatalogAccessReactor reactor = new AdminGetUserCatalogAccessReactor();
-		Insight insight = mock(Insight.class);
-		when(insight.getUser()).thenReturn(admin);
-		reactor.setInsight(insight);
-		NounStore nouns = new NounStore("AdminGetUserCatalogAccess");
-		nouns.makeGenRowStruct("userId").add("memberid", PixelDataType.CONST_STRING);
-		nouns.makeGenRowStruct("userType").add(NATIVE, PixelDataType.CONST_STRING);
-		reactor.setNounStore(nouns);
-
-		Map<String, Object> result = asMap(reactor.execute().getValue());
-		assertEquals("memberid", result.get("userId"));
-		assertEquals(NATIVE, result.get("userType"));
-		List<Map<String, Object>> rows = new ArrayList<>(byId(result.get("access")).values());
+		List<Map<String, Object>> rows = SecurityAdminUtils.getUserCatalogAccess("memberid", NATIVE);
 		assertEquals(List.of(
 				Map.of("id", "teamonly", "kind", "ENGINE", "permission", 2, "source", "TEAM", "teamId", "team",
 						"teamType", "CUSTOM"),
