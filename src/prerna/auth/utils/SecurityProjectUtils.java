@@ -1076,9 +1076,24 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * @return
 	 */
 	public static List<String> getAllProjectIds() {
+		return getAllProjectIds(null);
+	}
+
+	/**
+	 * Lists the ids of every project on the server that has one of the given
+	 * project types.
+	 *
+	 * @param projectTypes the project types to list, as PROJECT.TYPE holds them;
+	 *                     null or empty lists the projects of every type
+	 * @return the project ids
+	 */
+	public static List<String> getAllProjectIds(List<String> projectTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
+		if (projectTypes != null && !projectTypes.isEmpty()) {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__TYPE", "==", projectTypes));
+		}
 		return QueryExecutionUtility.flushToListString(securityDb, qs);
 	}
 

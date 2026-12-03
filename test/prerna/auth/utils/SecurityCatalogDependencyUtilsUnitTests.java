@@ -381,6 +381,17 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
+	void resolveCatalogType_namesTheTypeAsItWasGivenWhenItIsNotTheItems() {
+		IllegalArgumentException notAType = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogType("skill1", "foo"));
+		assertEquals("skill1 is a SKILL, not a FOO", notAType.getMessage());
+
+		IllegalArgumentException anotherType = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveCatalogType("skill1", " notebook "));
+		assertEquals("skill1 is a SKILL, not a NOTEBOOK", anotherType.getMessage());
+	}
+
+	@Test
 	void resolvingATypeForAViewerAnswersTheSameForAMissingItemAndOneTheyCannotView() {
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
 		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(owner, "skill1", null));

@@ -39,13 +39,12 @@ import prerna.auth.User;
 import prerna.auth.utils.CatalogDependencyResync;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.QueryExecutionUtility;
-import prerna.util.SystemEngineRegistry;
 
 /**
  * Works out the automatic dependencies of every engine, agent, automation and
@@ -55,11 +54,40 @@ import prerna.util.SystemEngineRegistry;
  * blocks apps' engines, and the ids in code apps' files. Picked dependencies
  * are kept; a row from before IS_AUTOMATIC that a derived one stands for is
  * replaced. Safe to run again. Each item is read by
- * {@link CatalogDependencyResync}, as SyncCatalogDependencies reads one.
+ * {@link CatalogDependencyResync}, as SyncCatalogDependencies reads one. Every
+ * id is listed before the first item is read, so a listing that fails ends the
+ * call with nothing changed. An item that cannot be read is named in the reply
+ * and the rest are still read.
  */
 public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AdminBackfillCatalogDependenciesReactor.class);
+
+	/** Works out and records the automatic dependencies of one catalog item */
+	@FunctionalInterface
+	private interface ICatalogItemResync {
+
+		/**
+		 * Works out the item's automatic dependencies from what it has saved and
+		 * records them.
+		 *
+		 * @param user      who runs the backfill, recorded on each row
+		 * @param catalogId the engine id or project id
+		 * @throws Exception when the item cannot be read or its dependencies cannot be
+		 *                   recorded
+		 */
+		void resync(User user, String catalogId) throws Exception;
+	}
+
+	/**
+	 * The items the reply counts under one key
+	 *
+	 * @param countKey the reply key that holds how many of them were read
+	 * @param ids      their ids
+	 * @param resync   how one of them is read
+	 */
+	private record BackfillGroup(String countKey, List<String> ids, ICatalogItemResync resync) {
+	}
 
 	public AdminBackfillCatalogDependenciesReactor() {
 		this.keysToGet = new String[0];
@@ -73,80 +101,61 @@ public class AdminBackfillCatalogDependenciesReactor extends AbstractReactor {
 					"User is not an admin and does not have access. Please login as an admin");
 		}
 
-		int engines = 0;
-		List<String> failed = new ArrayList<>();
-		for (String engineId : SecurityEngineUtils.getAllEngineIds()) {
-			try {
-				CatalogDependencyResync.resyncEngine(user, engineId);
-				engines++;
-			} catch (Exception e) {
-				classLogger.warn("Could not backfill the dependencies of engine {}", engineId, e);
-				failed.add(engineId);
-			}
-		}
-
-		int workspaces = 0;
-		for (String projectId : projectIdsOfType(IProject.PROJECT_TYPE.WORKSPACE.name())) {
-			try {
-				CatalogDependencyResync.resyncWorkspace(user, projectId);
-				workspaces++;
-			} catch (Exception e) {
-				classLogger.warn("Could not backfill the dependencies of agent {}", projectId, e);
-				failed.add(projectId);
-			}
-		}
-
-		int automations = 0;
-		for (String projectId : projectIdsOfType(IProject.PROJECT_TYPE.AUTOMATION.name())) {
-			try {
-				CatalogDependencyResync.resyncAutomation(user, projectId);
-				automations++;
-			} catch (Exception e) {
-				classLogger.warn("Could not backfill the dependencies of automation {}", projectId, e);
-				failed.add(projectId);
-			}
-		}
-
-		int blocks = 0;
-		for (String projectId : projectIdsOfType(IProject.PROJECT_TYPE.BLOCKS.name())) {
-			try {
-				CatalogDependencyResync.resyncBlocks(user, projectId);
-				blocks++;
-			} catch (Exception e) {
-				classLogger.warn("Could not backfill the dependencies of blocks app {}", projectId, e);
-				failed.add(projectId);
-			}
-		}
-
-		int code = 0;
-		for (String projectId : projectIdsOfType(IProject.PROJECT_TYPE.CODE.name())) {
-			try {
-				CatalogDependencyResync.resyncCode(user, projectId);
-				code++;
-			} catch (Exception e) {
-				classLogger.warn("Could not backfill the dependencies of code app {}", projectId, e);
-				failed.add(projectId);
-			}
-		}
-
+		List<BackfillGroup> groups = listItemsToBackfill();
 		Map<String, Object> result = new LinkedHashMap<>();
-		result.put("engines", engines);
-		result.put("agents", workspaces);
-		result.put("automations", automations);
-		result.put("blocks", blocks);
-		result.put("code", code);
+		List<String> failed = new ArrayList<>();
+		for (BackfillGroup group : groups) {
+			int read = 0;
+			for (String catalogId : group.ids()) {
+				try {
+					group.resync().resync(user, catalogId);
+					read++;
+				} catch (Exception e) {
+					classLogger.warn("Backfill of {} could not record the dependencies of {}", group.countKey(),
+							catalogId, e);
+					failed.add(catalogId);
+				}
+			}
+			result.put(group.countKey(), read);
+		}
 		result.put("failed", failed);
 		return new NounMetadata(result, PixelDataType.MAP);
 	}
 
-	private static List<String> projectIdsOfType(String type) {
+	/**
+	 * Lists every item the backfill reads, before any of them is read.
+	 *
+	 * @return the engines, then the agents, automations, blocks apps and code apps
+	 * @throws IllegalStateException when the engines, or the projects of one of
+	 *                               those types, cannot be listed
+	 */
+	private static List<BackfillGroup> listItemsToBackfill() {
 		try {
-			return QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
-					"SELECT PROJECTID FROM PROJECT WHERE TYPE=?", ps -> ps.setString(1, type), rs -> rs.getString(1));
-		} catch (Exception e) {
-			classLogger.error("Could not list the {} projects", type, e);
-			return List.of();
+			return List.of(
+					new BackfillGroup("engines", SecurityEngineUtils.getAllEngineIds(),
+							CatalogDependencyResync::resyncEngine),
+					projectsOfType("agents", IProject.PROJECT_TYPE.WORKSPACE),
+					projectsOfType("automations", IProject.PROJECT_TYPE.AUTOMATION),
+					projectsOfType("blocks", IProject.PROJECT_TYPE.BLOCKS),
+					projectsOfType("code", IProject.PROJECT_TYPE.CODE));
+		} catch (RuntimeException e) {
+			throw new IllegalStateException(
+					"Could not list the items to backfill, so nothing was changed: " + e.getMessage(), e);
 		}
+	}
+
+	/**
+	 * The projects of one type, each read as {@link CatalogDependencyResync#resync}
+	 * reads a project of that type.
+	 *
+	 * @param countKey    the reply key that holds how many of them were read
+	 * @param projectType the project type
+	 * @return the group
+	 */
+	private static BackfillGroup projectsOfType(String countKey, IProject.PROJECT_TYPE projectType) {
+		String type = projectType.name();
+		return new BackfillGroup(countKey, SecurityProjectUtils.getAllProjectIds(List.of(type)),
+				(user, projectId) -> CatalogDependencyResync.resync(user, projectId, type));
 	}
 
 	@Override

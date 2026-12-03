@@ -317,6 +317,28 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
+	/// getAllProjectIds(List<String> projectTypes)
+	///
+
+	@Test
+	void testGetAllProjectIds_filter() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		SecurityProjectUtils.addProject("agent1", "Agent One", "WORKSPACE", null, false, user);
+		SecurityProjectUtils.addProject("blocks1", "Blocks One", "BLOCKS", null, false, user);
+		SecurityProjectUtils.addProject("code1", "Code One", "CODE", null, false, user);
+
+		assertEquals(List.of("agent1"), SecurityProjectUtils.getAllProjectIds(List.of("WORKSPACE")));
+
+		List<String> agentsAndBlocks = SecurityProjectUtils.getAllProjectIds(List.of("WORKSPACE", "BLOCKS"));
+		assertEquals(2, agentsAndBlocks.size());
+		assertTrue(agentsAndBlocks.contains("agent1"));
+		assertTrue(agentsAndBlocks.contains("blocks1"));
+
+		assertEquals(3, SecurityProjectUtils.getAllProjectIds(List.of()).size());
+		assertTrue(SecurityProjectUtils.getAllProjectIds(List.of("AUTOMATION")).isEmpty());
+	}
+
+	///
 	/// getGlobalProjectIds
 	///
 

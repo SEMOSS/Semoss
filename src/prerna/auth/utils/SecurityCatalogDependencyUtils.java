@@ -271,20 +271,21 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * @param stored      the type the security database has for it
 	 * @param catalogType the type given, or null when none was
 	 * @return the stored type
-	 * @throws IllegalArgumentException when the type given is not the stored type
+	 * @throws IllegalArgumentException when the type given is not the stored type;
+	 *                                  the message names the type as it was given
 	 */
 	public static String requireGivenTypeIsStoredType(String catalogId, String stored, String catalogType) {
 		if (ValueUtils.isBlank(catalogType)) {
 			return stored;
 		}
+		String typeAsGiven = catalogType.trim().toUpperCase(java.util.Locale.ROOT);
 		// a project's type is read as PROJECT.TYPE is, so a legacy or missing one is
 		// INSIGHTS, the same as the stored type
-		String given = CatalogTypes.isProjectType(stored)
-				&& !CatalogTypes.engineTypes().contains(catalogType.trim().toUpperCase(java.util.Locale.ROOT))
-						? CatalogTypes.projectTypeOf(catalogType)
-						: CatalogTypes.normalize(catalogType);
+		String given = CatalogTypes.isProjectType(stored) && !CatalogTypes.engineTypes().contains(typeAsGiven)
+				? CatalogTypes.projectTypeOf(catalogType)
+				: CatalogTypes.normalize(catalogType);
 		if (!stored.equals(given)) {
-			throw new IllegalArgumentException(catalogId + " is a " + stored + ", not a " + given);
+			throw new IllegalArgumentException(catalogId + " is a " + stored + ", not a " + typeAsGiven);
 		}
 		return stored;
 	}
