@@ -195,6 +195,7 @@ public enum ReactorKeysEnum {
 	MIN("min", 													"Minimum value of something. Typically a threshold"),
 	MODEL("model",												"The id/name of the model engine to use"),
 	MODEL_DETAILS("modelDetails",								"Map containing the necessary details to establish a connection to a model engine"),
+	MODEL_ID("modelId",											"The id a provider uses for a model, such as claude-sonnet-5-5"),
 	MUSTACHE("mustache", 										"Boolean true/false if the html passed in is a mustache template"),
 	MUSTACHE_VARMAP("mustacheVars", 							"Map containing the replacement values for a mustache tempalte. Most reactors will require mustache=true for this to be utilized"),
 	MVN_GOALS("mvn_goals", 										"The maven goals to execute"),							
