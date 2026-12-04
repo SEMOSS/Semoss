@@ -383,7 +383,7 @@ public class SemossAgentHarness implements IAgentHarness {
 			if (ctx.isResumeMode()) {
 				// --- Resume mode ---
 				// the run's taint is held in memory; bring it back from the actions it paused on
-				CollaborationTaint.restore(ctx.getRunId(), AgentRunActionStore.getActionsForRun(ctx.getRunId()));
+				CollaborationTaint.restore(ctx.getRoom().getId(), AgentRunActionStore.getActionsForRun(ctx.getRunId()));
 				// The tool results were already written to the room by RunMCPToolReactor.
 				// If an older path already produced an assistant response, pick it up.
 				// Otherwise continue from the completed tool-result message here so the
@@ -1198,11 +1198,11 @@ public class SemossAgentHarness implements IAgentHarness {
 					meta.put(MCPUtility.SMSS_TOOL_TITLE, resolvedTitle);
 				}
 			}
-			if (CollaborationTaint.isTainted(runId)) {
+			if (CollaborationTaint.isTainted(roomId)) {
 				if (meta == null) {
 					meta = new HashMap<>();
 				}
-				CollaborationTaint.stamp(runId, meta);
+				CollaborationTaint.stamp(roomId, meta);
 			}
 			action.put("toolMeta", meta);
 			Map<String, Object> uiMeta = null;

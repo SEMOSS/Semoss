@@ -101,13 +101,23 @@ public final class BrainRecipientCheck {
 	 * {recipients, hasNewRecipient, resolved}; null for a tool that sends no email. resolved is false
 	 * when the recipients could not be read, which the approval should not present as all known.
 	 */
-	public static Map<String, Object> forToolCall(User user, String toolName, Map<String, Object> args) {
+	public static Map<String, Object> forToolCall(User user, String toolName, Map<String, Object> args,
+			String roomId) {
 		if (!SEND_EMAIL.equals(toolName)) {
 			return null;
 		}
 		Map<String, Object> params = args == null ? Map.of() : args;
 		List<String> addresses = new ArrayList<>();
 		boolean resolved = true;
+		// the open email sits in the owner's editor; its recipients are what ComposeEmail put there
+		if (text(params.get("draftId")) == null && text(params.get("openEmailId")) != null) {
+			Map<String, Object> composed = ComposedEmail.recipients(roomId);
+			if (composed == null) {
+				resolved = false;
+				composed = Map.of();
+			}
+			params = composed;
+		}
 		try {
 			String draftId = text(params.get("draftId"));
 			String replyTo = text(params.get("replyTo"));
