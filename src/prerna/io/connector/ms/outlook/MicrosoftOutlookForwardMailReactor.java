@@ -37,6 +37,7 @@ import prerna.io.connector.mail.ComposedMail;
 import prerna.io.connector.mail.MailApp;
 import prerna.io.connector.mail.OutgoingMail;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * Forwards a message from the signed in user's own Microsoft 365 mailbox,
@@ -71,7 +72,9 @@ public class MicrosoftOutlookForwardMailReactor extends AbstractForwardMailReact
 				request.attachments().stream().map(file -> file.getAbsolutePath()).toArray(String[]::new));
 		String[] to = request.to().toArray(new String[0]);
 		// a Collaboration owner's note is in their font and signature; anyone else's goes as given
-		BrainDraftFormat.Format look = BrainDraftFormat.forOwner(user);
+		// the owner's look is for the owner's own mailbox, not a Microsoft agent's
+		BrainDraftFormat.Format look = MicrosoftGraphIdentity.actsAsSignedInUser() ? BrainDraftFormat.forOwner(user)
+				: null;
 		Map<String, Object> draft = look != null || request.html()
 				? helper.forwardHtmlDraft(accessToken, request.id(), to,
 						look == null ? request.body() : BrainDraftFormat.body(look, request.body(), request.html()))
