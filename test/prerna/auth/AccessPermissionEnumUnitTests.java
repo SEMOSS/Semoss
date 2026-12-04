@@ -106,6 +106,19 @@ class AccessPermissionEnumUnitTests {
 		assertEquals(AccessPermissionEnum.READ_ONLY, AccessPermissionEnum.requireById(3));
 	}
 
+	@Test
+	void findByIdReturnsTheLevelWithTheId() {
+		assertEquals(AccessPermissionEnum.OWNER, AccessPermissionEnum.findById(1));
+		assertEquals(AccessPermissionEnum.EDIT, AccessPermissionEnum.findById(2));
+		assertEquals(AccessPermissionEnum.READ_ONLY, AccessPermissionEnum.findById(3));
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = { 0, 4, 7, -1 })
+	void findByIdReturnsNullForAnIdThatIsNotALevel(int id) {
+		assertNull(AccessPermissionEnum.findById(id));
+	}
+
 	@ParameterizedTest
 	@ValueSource(ints = { 0, 4, 7, -1 })
 	void requireByIdRefusesAnIdThatIsNotALevel(int id) {

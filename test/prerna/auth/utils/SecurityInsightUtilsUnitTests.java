@@ -1552,9 +1552,76 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
 		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
 
-		Integer permission = SecurityInsightUtils.getUserAccessRequestInsightPermission("nonExistentUserId",
+		Integer permission = SecurityInsightUtils.getUserAccessRequestInsightPermission("nonExistentUserId", "NATIVE",
 				"testProjectId", "testInsightId");
 		assertNull(permission);
+	}
+
+	/**
+	 * Asking again replaces the request that waited, and a request that was denied
+	 * no longer waits.
+	 */
+	@Test
+	void testGetUserAccessRequestInsightPermission_readsTheRequestThatWaits() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+
+		SecurityInsightUtils.setUserAccessRequest("user2id", "NATIVE", "testProjectId", "to read it", "testInsightId",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(), SecurityInsightUtils
+				.getUserAccessRequestInsightPermission("user2id", "NATIVE", "testProjectId", "testInsightId"));
+
+		SecurityInsightUtils.setUserAccessRequest("user2id", "NATIVE", "testProjectId", "to change it", "testInsightId",
+				AccessPermissionEnum.EDIT.getId(), user2);
+		assertEquals(AccessPermissionEnum.EDIT.getId(), SecurityInsightUtils
+				.getUserAccessRequestInsightPermission("user2id", "NATIVE", "testProjectId", "testInsightId"));
+
+		SecurityInsightUtils.denyInsightUserAccessRequests(user, "testProjectId", "testInsightId",
+				List.of(pendingRequestId("testInsightId")));
+		assertNull(SecurityInsightUtils.getUserAccessRequestInsightPermission("user2id", "NATIVE", "testProjectId",
+				"testInsightId"));
+	}
+
+	/**
+	 * The same id under another login type is another person, with no request, and
+	 * no login type matches the id alone.
+	 */
+	@Test
+	void testGetUserAccessRequestInsightPermission_isOfTheLoginTypeAsked() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+
+		SecurityInsightUtils.setUserAccessRequest("user2id", "NATIVE", "testProjectId", "to read it", "testInsightId",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+
+		assertNull(SecurityInsightUtils.getUserAccessRequestInsightPermission("user2id", "GOOGLE", "testProjectId",
+				"testInsightId"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(), SecurityInsightUtils
+				.getUserAccessRequestInsightPermission("user2id", "NATIVE", "testProjectId", "testInsightId"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(), SecurityInsightUtils
+				.getUserAccessRequestInsightPermission("user2id", null, "testProjectId", "testInsightId"));
+	}
+
+	/**
+	 * A request for another insight of the project is not this insight's.
+	 */
+	@Test
+	void testGetUserAccessRequestInsightPermission_isForTheInsightAsked() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "testInsightId", "TestInsightName", "grid");
+		UnitTestSecurityAuthUtils.createInsight("testProjectId", "otherInsightId", "OtherInsightName", "grid");
+
+		SecurityInsightUtils.setUserAccessRequest("user2id", "NATIVE", "testProjectId", "to read it", "otherInsightId",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+
+		assertNull(SecurityInsightUtils.getUserAccessRequestInsightPermission("user2id", "NATIVE", "testProjectId",
+				"testInsightId"));
 	}
 
 	///
@@ -1734,9 +1801,6 @@ public class SecurityInsightUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 				"testInsightId", 3, user2); // 3 = READ_ONLY
 
 		// Verify the request was created by checking getUserAccessRequestsByInsight
-		// Note: getUserAccessRequestInsightPermission filters for
-		// APPROVER_DECISION=null,
-		// but setUserAccessRequest inserts with APPROVER_DECISION='NEW_REQUEST'
 		List<Map<String, Object>> requests = SecurityInsightUtils.getUserAccessRequestsByInsight("testProjectId",
 				"testInsightId");
 		assertNotNull(requests);

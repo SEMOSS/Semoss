@@ -33,9 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -90,137 +88,6 @@ public class SecurityUserProjectUtilsUnitTests extends AbstractSecurityUtilsUnit
 		List<String> projectIds = SecurityUserProjectUtils.getFullUserProjectIds(user);
 		assertNotNull(projectIds);
 		assertTrue(projectIds.isEmpty());
-	}
-
-	///
-	/// getActualUserProjectPermission
-	///
-
-	@Test
-	void testGetActualUserProjectPermission_Owner() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		String permission = SecurityUserProjectUtils.getActualUserProjectPermission(user, "pid1");
-		assertEquals("OWNER", permission);
-	}
-
-	@Test
-	void testGetActualUserProjectPermission_NoPermission() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		String permission = SecurityUserProjectUtils.getActualUserProjectPermission(user2, "pid1");
-		assertNull(permission);
-	}
-
-	@Test
-	void testGetActualUserProjectPermission_GlobalProject() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		SecurityProjectUtils.setProjectGlobal(user, "pid1", true);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		String permission = SecurityUserProjectUtils.getActualUserProjectPermission(user2, "pid1");
-		assertEquals("READ_ONLY", permission);
-	}
-
-	@Test
-	void testGetActualUserProjectPermission_Edit() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(user, "pid1", user2Id, "EDIT");
-
-		String permission = SecurityUserProjectUtils.getActualUserProjectPermission(user2, "pid1");
-		assertEquals("EDIT", permission);
-	}
-
-	///
-	/// getActualGroupUserProjectPermission
-	///
-
-	@Test
-	void testGetActualGroupUserProjectPermission_NoGroups() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		List<String> permissions = SecurityUserProjectUtils.getActualGroupUserProjectPermission(user, "pid1");
-		assertTrue(permissions.isEmpty());
-	}
-
-	@Test
-	void testGetActualGroupUserProjectPermission_WithGroupPermission() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupProjectUtils.addProjectGroupPermission(user, "groupId1", "CUSTOM", "pid1", "EDIT", endDate);
-
-		List<String> permissions = SecurityUserProjectUtils.getActualGroupUserProjectPermission(user, "pid1");
-		assertEquals(1, permissions.size());
-		assertEquals("EDIT", permissions.get(0));
-	}
-
-	@Test
-	void testGetActualGroupUserProjectPermission_GlobalProject() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
-		SecurityProjectUtils.setProjectGlobal(user, "pid1", true);
-
-		List<String> permissions = SecurityUserProjectUtils.getActualGroupUserProjectPermission(user, "pid1");
-		assertEquals(1, permissions.size());
-		assertEquals("READ_ONLY", permissions.get(0));
-	}
-
-	///
-	/// getHighestProjectPermission
-	///
-
-	@Test
-	void testGetHighestProjectPermission_UserOnly() {
-		String highest = SecurityUserProjectUtils.getHighestProjectPermission("EDIT", null);
-		assertEquals("EDIT", highest);
-	}
-
-	@Test
-	void testGetHighestProjectPermission_GroupOnly() {
-		String highest = SecurityUserProjectUtils.getHighestProjectPermission(null, Arrays.asList("READ_ONLY", "EDIT"));
-		assertEquals("EDIT", highest);
-	}
-
-	@Test
-	void testGetHighestProjectPermission_UserHigher() {
-		String highest = SecurityUserProjectUtils.getHighestProjectPermission("OWNER",
-				Arrays.asList("READ_ONLY", "EDIT"));
-		assertEquals("OWNER", highest);
-	}
-
-	@Test
-	void testGetHighestProjectPermission_GroupHigher() {
-		String highest = SecurityUserProjectUtils.getHighestProjectPermission("READ_ONLY", Arrays.asList("OWNER"));
-		assertEquals("OWNER", highest);
-	}
-
-	@Test
-	void testGetHighestProjectPermission_BothNull() {
-		String highest = SecurityUserProjectUtils.getHighestProjectPermission(null, null);
-		assertNull(highest);
-	}
-
-	@Test
-	void testGetHighestProjectPermission_EmptyGroup() {
-		String highest = SecurityUserProjectUtils.getHighestProjectPermission("EDIT", new ArrayList<>());
-		assertEquals("EDIT", highest);
 	}
 
 	///

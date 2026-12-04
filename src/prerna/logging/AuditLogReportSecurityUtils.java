@@ -127,25 +127,21 @@ public class AuditLogReportSecurityUtils {
 		// let us check if you are the owner of either of these
 		boolean userIsOwner = false;
 		if (!isBlank(projectId)) {
-			Integer userPermissionLvl = SecurityProjectUtils.getUserProjectPermission(userId, projectId);
-			if (userPermissionLvl == null && !SecurityProjectUtils.projectIsGlobal(projectId)) {
+			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, projectId);
+			if (level == null) {
 				throw new IllegalArgumentException(
 						"Project id '" + projectId + "' does not exist or user does not have access");
 			}
-			if (userPermissionLvl != null && AccessPermissionEnum.isOwner(userPermissionLvl)) {
-				userIsOwner = true;
-			}
+			userIsOwner = level == AccessPermissionEnum.OWNER;
 		}
 		// only need to check if not already owner of the project
 		if (!userIsOwner && !isBlank(engineId)) {
-			Integer userPermissionLvl = SecurityEngineUtils.getUserEnginePermission(userId, engineId);
-			if (userPermissionLvl == null && !SecurityEngineUtils.engineIsGlobal(engineId)) {
+			AccessPermissionEnum level = SecurityEngineUtils.getCurrentUserEngineLevel(user, engineId);
+			if (level == null) {
 				throw new IllegalArgumentException(
 						"Engine id '" + engineId + "' does not exist or user does not have access");
 			}
-			if (userPermissionLvl != null && AccessPermissionEnum.isOwner(userPermissionLvl)) {
-				userIsOwner = true;
-			}
+			userIsOwner = level == AccessPermissionEnum.OWNER;
 		}
 
 		// owners may filter on any user; everyone else is restricted to their own logs
