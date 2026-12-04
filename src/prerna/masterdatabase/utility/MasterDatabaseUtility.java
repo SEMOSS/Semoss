@@ -216,6 +216,24 @@ public class MasterDatabaseUtility {
 			}
 		}
 
+		// lookups by conceptual name run when an engine is synchronized
+		// (getAllLogicalNamesFromConceptualRDBMS) - without this index each one is a
+		// scan of the whole concept table
+		{
+			List<String> conceptNameCols = new ArrayList<>();
+			conceptNameCols.add("CONCEPTUALNAME");
+			conceptNameCols.add("LOGICALNAME");
+			if (allowIfExistsIndexs) {
+				String sql = queryUtil.createIndexIfNotExists("CONCEPT_CONCEPTUALNAME_INDEX", "CONCEPT", conceptNameCols);
+				classLogger.info("Running sql {}", sql);
+				executeSql(conn, sql);
+			} else if (!queryUtil.indexExists(engine, "CONCEPT_CONCEPTUALNAME_INDEX", "CONCEPT", database, schema)) {
+				String sql = queryUtil.createIndex("CONCEPT_CONCEPTUALNAME_INDEX", "CONCEPT", conceptNameCols);
+				classLogger.info("Running sql {}", sql);
+				executeSql(conn, sql);
+			}
+		}
+
 		// relation table
 		// add index
 		if (allowIfExistsIndexs) {
