@@ -36,8 +36,8 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 /** Reads the error dashboard for a project owned by the signed-in user. */
 public class ProjectErrorsReactor extends AbstractReactor {
 	public ProjectErrorsReactor() {
-		this.keysToGet = new String[] { "project", "category", "range", "search", "outcome", "page" };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { "project", "category", "range", "search", "outcome", "page", "userId", "userType" };
+		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -46,7 +46,8 @@ public class ProjectErrorsReactor extends AbstractReactor {
 		try {
 			return new NounMetadata(ProjectErrorStore.read(this.insight.getUser(), this.keyValue.get("project"),
 					this.keyValue.get("category"), this.keyValue.get("range"), this.keyValue.get("search"),
-					this.keyValue.get("outcome"), Integer.parseInt(this.keyValue.getOrDefault("page", "0"))),
+					this.keyValue.get("outcome"), Integer.parseInt(this.keyValue.getOrDefault("page", "0")),
+					this.keyValue.get("userId"), this.keyValue.get("userType")),
 					PixelDataType.MAP);
 		} catch (IllegalArgumentException e) {
 			throw e;
@@ -64,6 +65,8 @@ public class ProjectErrorsReactor extends AbstractReactor {
 				.key("search", "Search operation and error type.")
 				.key("outcome", "ALL, ERROR, STOPPED or BROWSER.")
 				.key("page", "Zero-based page number.")
+				.key("userId", "Optional exact user ID. Supply userType with it.")
+				.key("userType", "Login provider label for the selected user ID.")
 				.output(java.util.Map.class, "Availability, error events, totals and daily counts.");
 	}
 }
