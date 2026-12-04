@@ -228,6 +228,21 @@ public final class MicrosoftLoginUtils {
 		return headers;
 	}
 
+	/**
+	 * Throws the error that prompts the front end to start the Microsoft login
+	 * flow, with a message saying why the login is needed.
+	 *
+	 * @param message what the user is shown; null for the standard message
+	 * @throws SemossPixelException always
+	 */
+	public static void throwLoginRequired(String message) throws SemossPixelException {
+		Map<String, Object> details = getLoginErrorDetails();
+		if (message != null) {
+			details.put("message", message);
+		}
+		throwLoginError(details);
+	}
+
 	private static Map<String, Object> getLoginErrorDetails() {
 		Map<String, Object> retMap = new HashMap<>();
 		retMap.put("type", PROVIDER_TYPE);

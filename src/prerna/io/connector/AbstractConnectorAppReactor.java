@@ -40,6 +40,7 @@ import org.json.JSONObject;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.io.connector.ms.obo.MicrosoftOboScope;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPDisplayOption;
@@ -227,10 +228,13 @@ public abstract class AbstractConnectorAppReactor extends AbstractConnectorReact
 			throw e;
 		} catch (IllegalArgumentException e) {
 			// the provider refused the request, or a value could not be read, and the
-			// message says which
+			// message says which. A 401 from Graph drops the Microsoft agent's cached
+			// token, since the error below no longer carries the status
+			MicrosoftOboScope.onFailure(e);
 			classLogger.error("Could not {} in {}", toDo, getApp().getDisplayName(), e);
 			throw new SemossPixelException(e.getMessage());
 		} catch (Exception e) {
+			MicrosoftOboScope.onFailure(e);
 			classLogger.error("Failed to {} in {}", toDo, getApp().getDisplayName(), e);
 			throw new SemossPixelException(
 					"An error occurred trying to " + toDo + ". Error message: " + e.getMessage());

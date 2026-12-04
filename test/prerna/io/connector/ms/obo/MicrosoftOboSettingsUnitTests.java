@@ -77,4 +77,14 @@ class MicrosoftOboSettingsUnitTests {
 		assertEquals(List.of(), obo("ms_agent_blueprint_secret", null, "ms_agent_blueprint_managed_identity",
 				"system").missingSettings());
 	}
+
+	@Test
+	void aTenantThatNamesNoOneTenantIsRefused() {
+		for (String shared : List.of("common", "organizations", "Consumers")) {
+			String missing = String.join(", ", obo("ms_tenant", shared).missingSettings());
+			assertTrue(missing.contains("ms_agent_tenant") && missing.contains(shared), missing);
+		}
+		// the SEMOSS login may stay multi tenant when the agent's tenant is set
+		assertEquals(List.of(), obo("ms_tenant", "common", "ms_agent_tenant", "fabrikam.com").missingSettings());
+	}
 }

@@ -56,7 +56,14 @@ public abstract class AbstractConnectorReactor extends AbstractReactor {
 		// null, so nothing changes, unless this is a Microsoft reactor and
 		// ms_agent_mode is obo
 		try (MicrosoftOboScope obo = MicrosoftOboScope.openFor(getAuthProvider(), this.insight)) {
-			return executeAuthenticated();
+			try {
+				return executeAuthenticated();
+			} catch (RuntimeException e) {
+				// a 401 from Graph drops the agent's cached token, so the next run gets a
+				// fresh one
+				MicrosoftOboScope.onFailure(e);
+				throw e;
+			}
 		}
 	}
 }

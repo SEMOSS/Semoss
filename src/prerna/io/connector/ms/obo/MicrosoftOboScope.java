@@ -28,13 +28,16 @@
 package prerna.io.connector.ms.obo;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.om.Insight;
+import prerna.security.HttpStatusException;
 
 /**
  * While a Microsoft reactor runs in a deployment whose {@code ms_agent_mode} is
@@ -48,12 +51,23 @@ import prerna.om.Insight;
  * stay as they are. With {@code ms_agent_mode} left at {@code user}, none is
  * ever opened.
  * </p>
+ *
+ * <p>
+ * This picks where a Microsoft reactor's token comes from; it is not a limit on
+ * what the deployment can do in Microsoft 365. The user's own Microsoft login,
+ * with every scope in {@code ms_scope}, stays in their session, and whatever
+ * reaches Graph outside a connector reactor (Brain routines, Graph webhooks,
+ * the collaboration reactors, anything on another thread) uses it.
+ * </p>
  */
 public final class MicrosoftOboScope implements AutoCloseable {
 
 	private static final Logger classLogger = LogManager.getLogger(MicrosoftOboScope.class);
 
 	private static final ThreadLocal<MicrosoftOboScope> CURRENT = new ThreadLocal<>();
+
+	/** Whether the warning that the settings could not be read has been logged. */
+	private static final AtomicBoolean WARNED_UNREADABLE = new AtomicBoolean();
 
 	private final MicrosoftOboSettings settings;
 	private final User user;
@@ -90,8 +104,14 @@ public final class MicrosoftOboScope implements AutoCloseable {
 			throw e;
 		} catch (RuntimeException e) {
 			// social.properties is not loaded, so nothing can have turned obo on: the
-			// user's own login, as always
-			classLogger.debug("Microsoft agent settings could not be read; using the user's own login", e);
+			// user's own login, as always. Said once, loudly enough to be seen, in case
+			// obo was on and something else went wrong
+			if (WARNED_UNREADABLE.compareAndSet(false, true)) {
+				classLogger.warn("The Microsoft agent settings (ms_agent_mode) could not be read, so the Microsoft"
+						+ " reactors use the user's own login. Said once; later failures are logged at debug.", e);
+			} else {
+				classLogger.debug("Microsoft agent settings could not be read; using the user's own login", e);
+			}
 			return null;
 		}
 		if (!settings.isObo()) {
@@ -117,12 +137,33 @@ public final class MicrosoftOboScope implements AutoCloseable {
 
 	/**
 	 * @param user a user a caller wants a Microsoft token for
-	 * @return this thread's open scope when it was opened for that same user,
+	 * @return this thread's open scope when it was opened for that same person,
 	 *         else null
 	 */
 	public static MicrosoftOboScope forUser(User user) {
 		MicrosoftOboScope scope = CURRENT.get();
-		return scope != null && user != null && scope.user == user ? scope : null;
+		return scope != null && sameUser(scope.user, user) ? scope : null;
+	}
+
+	/**
+	 * Whether two users are the same person: the same object, or the same primary
+	 * login and the same Microsoft account, so a copy of the user made for a sub
+	 * agent or a room still gets the agent's token.
+	 */
+	static boolean sameUser(User a, User b) {
+		if (a == null || b == null) {
+			return false;
+		}
+		if (a == b) {
+			return true;
+		}
+		return sameLogin(a.getPrimaryLoginToken(), b.getPrimaryLoginToken())
+				&& sameLogin(a.getAccessToken(AuthProvider.MICROSOFT), b.getAccessToken(AuthProvider.MICROSOFT));
+	}
+
+	private static boolean sameLogin(AccessToken a, AccessToken b) {
+		return a != null && b != null && a.getProvider() == b.getProvider() && a.getId() != null
+				&& a.getId().equals(b.getId());
 	}
 
 	/**
@@ -130,6 +171,35 @@ public final class MicrosoftOboScope implements AutoCloseable {
 	 */
 	public String accessToken() {
 		return this.tokens.getGraphToken(this.settings, this.user);
+	}
+
+	/**
+	 * Graph answered 401 to a token from this scope: drops the cached tokens, so
+	 * the next reactor run asks Entra again rather than reusing one that was
+	 * revoked.
+	 */
+	public void rejected() {
+		classLogger.info("Graph refused the Microsoft agent's token; dropping it from the cache");
+		this.tokens.invalidate(this.settings, this.user);
+	}
+
+	/**
+	 * Calls {@link #rejected()} on this thread's open scope when a failure is, or
+	 * was caused by, Graph answering 401.
+	 *
+	 * @param failure what a Microsoft reactor threw
+	 */
+	public static void onFailure(Throwable failure) {
+		MicrosoftOboScope scope = CURRENT.get();
+		if (scope == null) {
+			return;
+		}
+		for (Throwable t = failure; t != null; t = t.getCause() == t ? null : t.getCause()) {
+			if (t instanceof HttpStatusException status && status.getStatusCode() == 401) {
+				scope.rejected();
+				return;
+			}
+		}
 	}
 
 	@Override
