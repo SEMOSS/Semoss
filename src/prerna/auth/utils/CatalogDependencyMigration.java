@@ -122,6 +122,8 @@ final class CatalogDependencyMigration {
 			try {
 				int[] counts = QueryExecutionUtility.write(securityDb,
 						connection -> move(connection, securityDb.getQueryUtil()));
+				// The moved rows are links the kept ones do not have yet
+				CatalogDependencyLinks.markChanged();
 				classLogger.info("Moved {} dependencies from {} to {} and left out {} rows, then dropped {}", counts[0],
 						OLD_TABLE, SecurityCatalogDependencyUtils.TABLE, counts[1], OLD_TABLE);
 				return;
