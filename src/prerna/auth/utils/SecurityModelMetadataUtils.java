@@ -72,6 +72,7 @@ import prerna.util.StaticBuiltinToolsCatalog;
 import prerna.util.StaticModelMetadataCatalog;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Persistence and validation for the one-row-per-engine MODELMETADATA table.
@@ -324,6 +325,27 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		Map<String, Object> merged = toDetails(getModelMetadata(engineId));
 		merged.putAll(updates);
 		upsertModelMetadata(engineId, merged);
+	}
+
+	/**
+	 * Record the provider model id a model engine now calls, the {@code MODEL}
+	 * value of its smss, as its stored model id. The catalog entry picked by hand
+	 * is cleared, since it was picked for the previous id, so the catalog is looked
+	 * up with the new id from then on. Every other stored value is kept. This
+	 * checks no permissions and does not change the smss: the caller has already
+	 * saved the new id there.
+	 *
+	 * @param engineId the model engine
+	 * @param modelId  the provider model id now in its smss
+	 * @throws IllegalArgumentException when the engine id or the model id is blank
+	 */
+	public static void setModelId(String engineId, String modelId) {
+		String id = ValueUtils.requireNonBlank(engineId, "Engine id cannot be empty");
+		String newModelId = ValueUtils.requireNonBlank(modelId, "Model id cannot be empty");
+		Map<String, Object> details = toDetails(getModelMetadata(id));
+		details.put(Constants.MODEL, newModelId);
+		details.remove(Constants.CATALOG_MODEL_KEY);
+		upsertModelMetadata(id, details);
 	}
 
 	/**

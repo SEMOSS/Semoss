@@ -49,6 +49,7 @@ import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.vector.FaissDatabaseEngine;
 import prerna.engine.impl.vector.OpenSearchRestVectorDatabaseEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -65,7 +66,8 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateVectorDatabaseEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.DATABASE.getKey();
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
+			+ ReactorKeysEnum.DATABASE.getKey();
 
 	public CreateVectorDatabaseEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.CONNECTION_DETAILS.getKey(),
@@ -199,6 +201,7 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 			vectorDb.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(vectorDbId, vectorDbName, vectorDb, smssFile);
 			SecurityEngineUtils.addEngine(vectorDbId, global, user);
+			CatalogDependencyDerivation.syncSmss(user, vectorDbId, IEngine.CATALOG_TYPE.VECTOR.name(), vectorDbDetails);
 
 			SecurityEngineUtils.addEngineOwner(user, vectorDbId);
 

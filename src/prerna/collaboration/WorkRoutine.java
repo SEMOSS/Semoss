@@ -160,7 +160,7 @@ final class WorkRoutine {
 		}
 
 		String failed() {
-			return "The " + label + " failed. Check your Microsoft connection and Collaboration model, then "
+			return "The " + label + " failed. Check your Microsoft connection and Teamwork model, then "
 					+ (scheduled() ? "run it again, or wait for its next scheduled run." : "it runs again on the next request.");
 		}
 
@@ -277,7 +277,7 @@ final class WorkRoutine {
 		result.put("availabilityMessage", !schedulerAvailable ? "The SEMOSS scheduler is unavailable. Ask your administrator to enable it."
 				: !mailboxAvailable ? mailboxUnavailable(mailboxId)
 				: !pythonAvailable ? kind.pythonDisabled()
-				: !assistantAvailable ? "Ask your administrator to configure a Collaboration text model and grant your primary account access." : null);
+				: !assistantAvailable ? "Ask your administrator to configure a Teamwork text model and grant your primary account access." : null);
 		// a routine the daily brief runs has no run of its own to come
 		result.put("nextRunAt", enabled && schedulerAvailable && kind.scheduled()
 				&& !WorkCustomRoutine.BRIEF.equals(result.get("delivery")) ? nextRun(slot) : null);
@@ -309,7 +309,7 @@ final class WorkRoutine {
 				throw new IllegalArgumentException(kind.pythonDisabled());
 			}
 			if (model(user) == null) {
-				throw new IllegalArgumentException("A Collaboration text model is required for " + kind.label() + "s");
+				throw new IllegalArgumentException("A Teamwork text model is required for " + kind.label() + "s");
 			}
 		}
 		synchronized (CollaborationDbUtils.ownerLock(kind.id(), owner.getValue0(), owner.getValue1())) {
@@ -592,7 +592,7 @@ final class WorkRoutine {
 			}
 			String engine = model(user);
 			if (engine == null) {
-				throw new RoutineFailure(CAUSE_MODEL, "A Collaboration text model is required for " + kind.label() + "s.");
+				throw new RoutineFailure(CAUSE_MODEL, "A Teamwork text model is required for " + kind.label() + "s.");
 			}
 			// a kind's agent step can need the routine's own id, such as for its reference documents
 			Map<String, Object> agentSettings = new LinkedHashMap<>(config);

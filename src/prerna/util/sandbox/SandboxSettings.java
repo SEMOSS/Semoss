@@ -30,6 +30,8 @@ package prerna.util.sandbox;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.commons.lang3.SystemUtils;
@@ -70,6 +72,8 @@ public final class SandboxSettings {
 		FAKECHROOT,
 		/** Namespace jail ({@code py/sandbox_launcher.py}) with a control-socket injector. */
 		NAMESPACE,
+		/** In-container Landlock/Seatbelt process jail backed by the {@code nono} CLI. */
+		NONO,
 		/** External sandbox (OpenShell) created ahead of the worker; no in-process jail. */
 		OPENSHELL
 	}
@@ -80,6 +84,7 @@ public final class SandboxSettings {
 		COMMON,
 		FAKECHROOT,
 		NAMESPACE,
+		NONO,
 		OPENSHELL,
 		/** The agent CLI sandbox (Claude Code, Copilot), separate from the user-code jail. */
 		AGENT
@@ -92,19 +97,35 @@ public final class SandboxSettings {
 	 * @param defaultValue the value used when the key is unset or blank; empty means none
 	 * @param scope        the sandbox it applies to
 	 * @param description  one line on what it does
+	 * @param legacyName   the old key still honoured when this one is unset, or null
 	 */
-	public record Key(String name, String defaultValue, Scope scope, String description) {
+	public record Key(String name, String defaultValue, Scope scope, String description, String legacyName) {
 
 		/** The configured value, trimmed, or null when the key is unset or blank. */
 		public String configured() {
 			String v = Utility.getDIHelperProperty(name);
+			if ((v == null || v.trim().isEmpty()) && legacyName != null) {
+				String old = Utility.getDIHelperProperty(legacyName);
+				if (old != null && !old.trim().isEmpty()) {
+					if (WARNED_LEGACY.add(name)) {
+						classLogger.warn("{} is deprecated; set {} instead (using {}={} for now)", legacyName, name,
+								legacyName, old.trim());
+					}
+					return old.trim();
+				}
+			}
 			return v == null || v.trim().isEmpty() ? null : v.trim();
 		}
 
-		/** The configured value, or the default. */
+		/** The configured value, or the default ({@code ${java.io.tmpdir}} in a default is resolved). */
 		public String value() {
 			String v = configured();
-			return v == null ? defaultValue : v;
+			return v == null ? resolvedDefault() : v;
+		}
+
+		/** The default with {@code ${java.io.tmpdir}} replaced by the JVM's temp folder. */
+		public String resolvedDefault() {
+			return defaultValue.replace("${java.io.tmpdir}", System.getProperty("java.io.tmpdir"));
 		}
 
 		/** The effective value as a boolean. */
@@ -120,8 +141,15 @@ public final class SandboxSettings {
 
 	private static final List<Key> ALL = new ArrayList<>();
 
+	/** Keys whose deprecated name has already been warned about. */
+	private static final Set<String> WARNED_LEGACY = ConcurrentHashMap.newKeySet();
+
 	private static Key add(String name, String defaultValue, Scope scope, String description) {
-		Key key = new Key(name, defaultValue, scope, description);
+		return add(name, defaultValue, scope, description, null);
+	}
+
+	private static Key add(String name, String defaultValue, Scope scope, String description, String legacyName) {
+		Key key = new Key(name, defaultValue, scope, description, legacyName);
 		ALL.add(key);
 		return key;
 	}
@@ -131,7 +159,7 @@ public final class SandboxSettings {
 	public static final Key CHROOT_ENABLE = add(Constants.CHROOT_ENABLE, "false", Scope.COMMON,
 			"Master switch: jail user python, the agent bash tool and project-reactor file access");
 	public static final Key SANDBOX_MODE = add(Constants.SANDBOX_MODE, Mode.FAKECHROOT.name(), Scope.COMMON,
-			"FAKECHROOT, NAMESPACE (alias NSJAIL) or OPENSHELL; anything else, including OFF, means FAKECHROOT");
+			"FAKECHROOT, NAMESPACE (alias NSJAIL), NONO or OPENSHELL; anything else, including OFF, means FAKECHROOT");
 	public static final Key CHROOT_DIR = add(Constants.CHROOT_DIR, "", Scope.COMMON,
 			"Folder holding each user's chroot folder and the shared template; required when CHROOT_ENABLE is true");
 	public static final Key SANDBOX_PATH = add(Constants.SANDBOX_PATH, "", Scope.COMMON,
@@ -154,14 +182,47 @@ public final class SandboxSettings {
 
 	// ------------------------------------------------------------------ namespace
 
-	public static final Key SANDBOX_IO_DIR = add(Constants.SANDBOX_IO_DIR, "${java.io.tmpdir}/semoss-sandbox",
-			Scope.NAMESPACE, "Short folder for jail, io and control sockets (AF_UNIX paths are limited to ~108 bytes)");
+	public static final Key NAMESPACE_IO_DIR = add("NAMESPACE_IO_DIR", "${java.io.tmpdir}/semoss-sandbox",
+			Scope.NAMESPACE, "Short folder for jail, io and control sockets (AF_UNIX paths are limited to ~108 bytes); "
+					+ "replaces SANDBOX_IO_DIR",
+			Constants.SANDBOX_IO_DIR);
+	public static final Key NAMESPACE_ALLOW_NETWORK = add("NAMESPACE_ALLOW_NETWORK", "false", Scope.NAMESPACE,
+			"true gives the namespace jail the host network (no empty netns); false leaves it with no outbound "
+					+ "network; replaces SANDBOX_ALLOW_NETWORK",
+			Constants.SANDBOX_ALLOW_NETWORK);
 	public static final Key NAMESPACE_SCRUB_ENV = add("NAMESPACE_SCRUB_ENV", "true", Scope.NAMESPACE,
 			"true starts the python and node jails with only the kept environment variables (see "
 					+ "SANDBOX_ENV_ALLOWLIST); false passes the server's whole environment, secrets included");
 	public static final Key NAMESPACE_EXEC_FALLBACK = add("NAMESPACE_EXEC_FALLBACK", "fakechroot", Scope.NAMESPACE,
 			"One-shot commands have no namespace jail: fakechroot runs them in the user's chroot, "
 					+ "refuse fails them");
+
+	// ------------------------------------------------------------------ nono
+
+	public static final Key NONO_CLI = add("NONO_CLI", "nono", Scope.NONO,
+			"Path to the nono CLI binary");
+	public static final Key NONO_ROOT_DIR = add("NONO_ROOT_DIR", "", Scope.NONO,
+			"Parent directory for per-user nono rw/ro workspaces; defaults to <userChroot>/.nono-sandbox");
+	public static final Key NONO_ALLOW_ALL_NETWORK = add("NONO_ALLOW_ALL_NETWORK", "false", Scope.NONO,
+			"true gives nono workers unrestricted outbound network and NONO_ALLOW_DOMAINS is ignored; false uses "
+					+ "NONO_ALLOW_DOMAINS, and blocks all network when that is empty; replaces SANDBOX_ALLOW_NETWORK",
+			Constants.SANDBOX_ALLOW_NETWORK);
+	public static final Key NONO_ALLOW_DOMAINS = add("NONO_ALLOW_DOMAINS", "", Scope.NONO,
+			"Comma-separated egress domains allowed through nono's proxy when NONO_ALLOW_ALL_NETWORK is false; "
+					+ "empty blocks all network");
+	public static final Key NONO_IO_DIR = add("NONO_IO_DIR", "", Scope.NONO,
+			"Short parent folder for per-worker io sockets; defaults to <NONO_ROOT_DIR>/<user>/io; replaces SANDBOX_IO_DIR",
+			Constants.SANDBOX_IO_DIR);
+	public static final Key NONO_SCRUB_ENV = add("NONO_SCRUB_ENV", "true", Scope.NONO,
+			"true starts nono-jailed workers and commands with only the kept environment variables");
+	public static final Key NONO_READ_PATHS = add("NONO_READ_PATHS", "", Scope.NONO,
+			"Extra comma-separated host paths granted read-only inside nono sandboxes");
+	public static final Key NONO_PHANTOM_SECRETS = add("NONO_PHANTOM_SECRETS", "true", Scope.NONO,
+			"true brokers SANDBOX_SECRETS through nono's TLS-intercepting proxy using phantom tokens so raw values never enter Python");
+	public static final Key NONO_SECRET_PROXY = add("NONO_SECRET_PROXY", "false", Scope.NONO,
+			"true (with NONO_PHANTOM_SECRETS and NONO_ALLOW_DOMAINS) runs one standalone nono proxy per user, so a project "
+					+ "that declares SANDBOX_SECRETS can be loaded after the Python worker started without restarting it; "
+					+ "needs Landlock ABI 4 or newer (kernel 6.7+)");
 
 	// ------------------------------------------------------------------ openshell
 
@@ -237,6 +298,9 @@ public final class SandboxSettings {
 		if (Constants.SANDBOX_MODE_OPENSHELL.equalsIgnoreCase(mode)) {
 			return Mode.OPENSHELL;
 		}
+		if (Constants.SANDBOX_MODE_NONO.equalsIgnoreCase(mode)) {
+			return Mode.NONO;
+		}
 		if ("NAMESPACE".equalsIgnoreCase(mode) || "NSJAIL".equalsIgnoreCase(mode)) {
 			return Mode.NAMESPACE;
 		}
@@ -256,6 +320,11 @@ public final class SandboxSettings {
 	/** Whether user-scoped OpenShell sandboxes apply: jailing is on and the mode is OPENSHELL. */
 	public static boolean openShellEnabled() {
 		return chrootEnabled() && mode() == Mode.OPENSHELL;
+	}
+
+	/** Whether user-scoped nono sandboxes apply: jailing is on and the mode is NONO. */
+	public static boolean nonoEnabled() {
+		return chrootEnabled() && mode() == Mode.NONO;
 	}
 
 	// ------------------------------------------------------------------ logging

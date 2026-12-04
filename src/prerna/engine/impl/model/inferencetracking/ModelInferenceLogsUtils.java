@@ -3418,11 +3418,13 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * Fetches workspace-resource rows by workspace and optional resource types.
+	 * Fetches the workspace-resource rows of a workspace, only those of the given
+	 * resource types when some are given.
 	 *
 	 * @param workspaceId   workspace identifier
-	 * @param resourceTypes resource types filter (nullable)
-	 * @return workspace resource rows
+	 * @param resourceTypes the resource types to return, such as SKILL or VECTOR;
+	 *                      null or empty returns every type
+	 * @return workspace resource rows, or null when they cannot be read
 	 */
 	public static List<Map<String, Object>> getWorkspaceResourcesByType(String workspaceId,
 			List<String> resourceTypes) {
@@ -3435,7 +3437,7 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(new QueryColumnSelector("WORKSPACE_RESOURCE__RESOURCE_SUBTYPE", "resource_subtype"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("WORKSPACE_RESOURCE__WORKSPACE_ID", "==", workspaceId));
-		if (resourceTypes != null && resourceTypes.isEmpty()) {
+		if (resourceTypes != null && !resourceTypes.isEmpty()) {
 			qs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("WORKSPACE_RESOURCE__RESOURCE_TYPE", "==", resourceTypes));
 		}

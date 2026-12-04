@@ -52,13 +52,13 @@ public class WorkSetTwinPersonaReactor extends AbstractCollaborationReactor {
 		String projectId = getString(ReactorKeysEnum.PROJECT.getKey());
 		Boolean enabled = getBoolean(ENABLED);
 		if (projectId == null || projectId.isBlank() || enabled == null) {
-			throw new IllegalArgumentException("Pass the Digital Twin's id as project, and enabled as true or false");
+			throw new IllegalArgumentException("Pass the persona's id as project, and enabled as true or false");
 		}
 		projectId = projectId.trim();
 		// One answer whether it is missing, someone else's, or not a twin. The persona is its creator's own, so it
 		// is theirs to switch whatever access they have to the twin now, and nobody else's.
 		if (!SecurityProjectUtils.isProjectCreator(user, projectId) || !SecurityProjectUtils.isDigitalTwin(projectId)) {
-			throw new IllegalArgumentException("Digital Twin " + projectId + " does not exist or is not yours");
+			throw new IllegalArgumentException("Persona " + projectId + " does not exist or is not yours");
 		}
 		return mapResult(WorkTwinPersona.setTwin(user, projectId, enabled));
 	}

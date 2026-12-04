@@ -88,7 +88,7 @@ public final class CollaborationSkills {
 	/** Deletes one of the user's own skills; routines and the assistant drop it on their next run. */
 	public static void delete(User user, String skillId) {
 		if (!isMine(user, skillId)) {
-			throw new IllegalArgumentException("Pick one of your own Collaboration skills; " + skillId
+			throw new IllegalArgumentException("Pick one of your own Teamwork skills; " + skillId
 					+ " is not one of them");
 		}
 		if (AbstractSecurityUtils.adminOnlySkillDelete() && !Boolean.TRUE.equals(SecurityAdminUtils.userIsAdmin(user))) {
@@ -144,7 +144,7 @@ public final class CollaborationSkills {
 
 	/** Keeps the ids the user owns and tagged, in order and without repeats; throws on any other. */
 	public static List<String> requireMine(User user, Collection<?> skillIds) {
-		return require(skillIds, skillId -> isMine(user, skillId), "Pick one of your own Collaboration skills; ");
+		return require(skillIds, skillId -> isMine(user, skillId), "Pick one of your own Teamwork skills; ");
 	}
 
 	/** Drops the ids the user no longer owns or untagged; used at run time, when nobody can be asked. */
