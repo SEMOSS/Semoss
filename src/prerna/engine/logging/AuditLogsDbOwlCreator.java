@@ -48,6 +48,9 @@ public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
 			addTable(ProjectErrorStore.TABLE, List.of(
 					Pair.with("EVENT_ID", "VARCHAR(36)"),
 					Pair.with("PROJECT_ID", "VARCHAR(255)"),
+					Pair.with("ENGINE_ID", "VARCHAR(255)"),
+					Pair.with("PROVIDER_STATUS", "VARCHAR(12)"),
+					Pair.with("PROVIDER_REASON", "VARCHAR(128)"),
 					Pair.with("OCCURRED_AT", "VARCHAR(24)"),
 					Pair.with("ERROR_DAY", "VARCHAR(10)"),
 					Pair.with("OPERATION_NAME", "VARCHAR(128)"),
