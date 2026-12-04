@@ -87,9 +87,11 @@ public class AdminMyProjectsReactorUnitTests {
 
 	@Test
 	void testKeysToGet() {
-		assertEquals(14, reactor.keysToGet.length);
+		assertEquals(15, reactor.keysToGet.length);
 		assertEquals(ReactorKeysEnum.FILTER_WORD.getKey(), reactor.keysToGet[0]);
-		assertEquals("createdByMe", reactor.keysToGet[13]);
+		assertEquals("permissionUser", reactor.keysToGet[10]);
+		assertEquals("permissionUserType", reactor.keysToGet[11]);
+		assertEquals("createdByMe", reactor.keysToGet[14]);
 	}
 
 	@Test
@@ -226,11 +228,11 @@ public class AdminMyProjectsReactorUnitTests {
 	}
 
 	/**
-	 * Stubs the admin project list to return the projects given when the reactor reads
-	 * it with no filters.
+	 * Stubs the admin project list to return the projects given when the reactor
+	 * reads it with no filters.
 	 */
 	private static void stubProjectSettings(SecurityAdminUtils adminUtils, List<Map<String, Object>> projects) {
 		when(adminUtils.getAllProjectSettings(isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
-				isNull(), isNull(), eq(List.of()))).thenReturn(projects);
+				isNull(), isNull(), isNull(), eq(List.of()))).thenReturn(projects);
 	}
 }

@@ -65,6 +65,7 @@ public class RequestEngineReactor extends AbstractReactor {
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
+		String userType = token.getProvider().toString();
 		// check user permission for the engine
 		Integer currentUserPermission = SecurityEngineUtils.getUserEnginePermission(userId, engineId);
 		if (currentUserPermission != null && requestPermission == currentUserPermission) {
@@ -73,17 +74,16 @@ public class RequestEngineReactor extends AbstractReactor {
 		}
 		// check user pending permission for engine
 		Integer currentPendingUserPermission = SecurityEngineUtils.getUserAccessRequestEnginePermission(userId,
-				engineId);
+				userType, engineId);
 		if (currentPendingUserPermission != null && requestPermission == currentPendingUserPermission) {
 			throw new IllegalArgumentException(
 					"This user has already requested access to this engine with the given permission level");
 		}
 		// checking to make sure you can request access
 		boolean canRequest = SecurityEngineUtils.engineIsDiscoverable(engineId)
-				|| SecurityEngineUtils.userHasExplicitAccess(user, engineId);
+				|| SecurityEngineUtils.getCurrentUserEngineLevel(user, engineId) != null;
 		String engineType = String.valueOf(SecurityEngineUtils.getEngineType(engineId)).toLowerCase();
 		if (canRequest) {
-			String userType = token.getProvider().toString();
 			SecurityEngineUtils.setUserAccessRequest(userId, userType, engineId, requestComment, requestPermission,
 					user);
 

@@ -37,8 +37,13 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.util.Timeout;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -57,6 +62,12 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 	private static final String BASE = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0";
 	private static final int BATCH = 20;
 	private static final int SEARCH_PAGE = 50;
+	// Graph answers an app's parallel requests to one mailbox with a wait of 8 to 10 s, so one owner's searches and
+	// reads take turns; a turn that does not come in time is taken anyway
+	private static final Map<String, Semaphore> TURNS = new ConcurrentHashMap<>();
+	private static final int TURN_WAIT_SECONDS = 30;
+	// one search page; the index answers in about a second, so a slow call is a failure, not a wait
+	private static final Timeout SEARCH_TIMEOUT = Timeout.ofSeconds(8);
 	private static final int CONVERSATION_BATCH = 10;
 	private static final int CONVERSATION_PAGE = 25;
 	// what the rules need of a message, and no body
@@ -67,8 +78,8 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 			+ "parentFolderId,isDraft,bodyPreview";
 	private static final int RETRIES = 3;
 	private static final long MAX_WAIT_MS = 10000;
-	private static final String MAIL_SELECT = "subject,from,toRecipients,ccRecipients,body,uniqueBody,receivedDateTime,"
-			+ "conversationId,webLink,hasAttachments";
+	private static final String MAIL_SELECT = "id,subject,from,toRecipients,ccRecipients,body,uniqueBody,"
+			+ "receivedDateTime,conversationId,webLink,hasAttachments,isDraft,parentFolderId,internetMessageId";
 	// the base attachment properties only, so a listing never carries file bytes
 	private static final String ATTACHMENT_SELECT = "id,name,contentType,size,isInline";
 
@@ -84,11 +95,40 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 		return "teams".equals(source) ? fromChat(message) : message;
 	}
 
+	// runs the work once this owner's other Graph calls are done
+	static <T> T inTurn(User user, Callable<T> work) throws Exception {
+		String key;
+		try {
+			key = CollaborationDbUtils.ownerOf(user).getValue0();
+		} catch (RuntimeException e) {
+			key = "unknown";
+		}
+		Semaphore turn = TURNS.computeIfAbsent(key, k -> new Semaphore(1, true));
+		long asked = System.nanoTime();
+		boolean held = turn.tryAcquire(TURN_WAIT_SECONDS, TimeUnit.SECONDS);
+		long waited = (System.nanoTime() - asked) / 1_000_000;
+		if (waited > 100) {
+			classLogger.info("A Graph call waited {} ms for the owner's other calls to finish", waited);
+		}
+		try {
+			return work.call();
+		} finally {
+			if (held) {
+				turn.release();
+			}
+		}
+	}
+
 	// Graph's own index over subject and body: one search, followed page by page up to max. $search cannot be combined
 	// with $filter, so the dates ride in the query; a source that rejects them is asked again without
 	@Override
-	@SuppressWarnings("unchecked")
 	public List<Map<String, Object>> search(User user, List<String> terms, boolean all, Instant from, Instant to,
+			int max) throws Exception {
+		return inTurn(user, () -> searchPages(user, terms, all, from, to, max));
+	}
+
+	@SuppressWarnings("unchecked")
+	private List<Map<String, Object>> searchPages(User user, List<String> terms, boolean all, Instant from, Instant to,
 			int max) throws Exception {
 		String token = MicrosoftLoginUtils.getValidAccessToken(user);
 		String words = String.join(all ? " AND " : " OR ", terms.stream().map(t -> t.replace("\"", " ")).toList());
@@ -102,7 +142,7 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 				while (url != null && out.size() < max) {
 					Map<String, Object> page = CollaborationDbUtils.parseMap(
 							HttpHelperUtility.getRequest(ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API),
-									MicrosoftLoginUtils.getBearerHeader(token), null, null, null));
+									MicrosoftLoginUtils.getBearerHeader(token), null, null, null, SEARCH_TIMEOUT));
 					if (page.get("value") instanceof List<?> values) {
 						for (Object value : values) {
 							out.add((Map<String, Object>) value);
@@ -205,9 +245,24 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 
 	// Graph $batch, 20 a call: one round trip instead of one per message
 	@Override
-	@SuppressWarnings("unchecked")
 	public List<Fetched> fetchAll(User user, String source, String conversationId, List<String> graphIds) {
+		try {
+			return inTurn(user, () -> fetchBatches(user, source, conversationId, graphIds));
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("The message read was interrupted", e);
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private List<Fetched> fetchBatches(User user, String source, String conversationId, List<String> graphIds) {
 		Fetched[] out = new Fetched[graphIds.size()];
+		long readStarted = System.nanoTime();
+		int waitedMs = 0;
 		String token;
 		try {
 			token = MicrosoftLoginUtils.getValidAccessToken(user);
@@ -269,6 +324,9 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 				}
 				requests = again;
 				if (!requests.isEmpty()) {
+					classLogger.warn("Graph asked to retry {} message reads (attempt {}); waiting {} ms", requests.size(),
+							attempt + 1, wait);
+					waitedMs += (int) wait;
 					try {
 						Thread.sleep(wait);
 					} catch (InterruptedException e) {
@@ -278,6 +336,8 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 				}
 			}
 		}
+		classLogger.info("Graph read {} messages in {} ms, {} ms of it waiting to retry", graphIds.size(),
+				(System.nanoTime() - readStarted) / 1_000_000, waitedMs);
 		List<Fetched> list = new ArrayList<>();
 		for (Fetched f : out) {
 			list.add(f == null ? new Fetched(null, new IllegalStateException("No reply from Graph")) : f);

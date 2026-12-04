@@ -468,6 +468,7 @@ public final class BrainProfileUtils {
 					return row;
 				}, ownerId, ownerType);
 		settings.put("sourcesJson", CollaborationSourceUtils.getSourcesEnabled(ownerId, ownerType));
+		settings.put("brainEnabled", CollaborationUtils.brainEnabled());
 		return settings;
 	}
 
@@ -607,7 +608,7 @@ public final class BrainProfileUtils {
 			turnedOn |= on && !Boolean.TRUE.equals(wasEnabled.get(source.getKey()))
 					&& !"calendar".equals(source.getKey());
 		}
-		if (turnedOn && BrainSync.lastRun(ownerId, ownerType) != null) {
+		if (CollaborationUtils.brainEnabled() && turnedOn && BrainSync.lastRun(ownerId, ownerType) != null) {
 			// pull in what was missed (or Teams' first window) now instead of at the next check
 			try {
 				BrainSync.start(user);

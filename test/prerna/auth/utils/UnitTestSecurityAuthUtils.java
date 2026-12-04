@@ -108,6 +108,7 @@ public class UnitTestSecurityAuthUtils {
 			statement.close();
 			connection.close();
 		}
+		CatalogDependencyLinks.markChanged();
 
 		return tables;
 	}

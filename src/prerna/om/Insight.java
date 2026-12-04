@@ -150,6 +150,7 @@ public class Insight implements Serializable {
 	 * full databases if the insight is saved
 	 */
 	private transient String insightFolder;
+	private transient boolean insightFolderGranted;
 	private transient String appFolder;
 	private transient String userFolder;
 	private transient List<InsightFile> loadInsightFiles = new Vector<>();
@@ -253,10 +254,9 @@ public class Insight implements Serializable {
 			this.pragmap.put("xCache", Utility.getDIHelperProperty("X_CACHE").trim());
 		}
 		// put the pragmap
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
-			if (this.user != null) {
-				this.user.getSandbox().grantFolder(getInsightFolder());
-			}
+		if (this.user != null) {
+			// asks for the folder, which grants it to the user's sandbox
+			getInsightFolder();
 		}
 	}
 
@@ -1657,8 +1657,38 @@ public class Insight implements Serializable {
 		if (!f.exists() || !f.isDirectory()) {
 			f.mkdirs();
 		}
+		grantInsightFolderOnce();
 
 		return this.insightFolder;
+	}
+
+	/**
+	 * Gives the user's sandbox this insight's own folder under the shared insight cache, the first
+	 * time the folder is asked for with a user known. Nothing else under the cache is ever granted,
+	 * so this is the only way the worker reaches it. An insight is built before its user is set, so
+	 * this cannot be done in the constructor. A saved insight's folder is inside its project, which
+	 * is granted by the user's permission on the project.
+	 */
+	private void grantInsightFolderOnce() {
+		if (this.insightFolderGranted || isSavedInsight()
+				|| !Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
+			return;
+		}
+		User folderUser = getUser();
+		if (folderUser == null) {
+			return;
+		}
+		// set first so a grant that asks for the folder again does not recurse
+		this.insightFolderGranted = true;
+		try {
+			if (!folderUser.getSandbox().grantFolder(this.insightFolder)) {
+				// the next time the folder is asked for, try again
+				this.insightFolderGranted = false;
+			}
+		} catch (RuntimeException e) {
+			this.insightFolderGranted = false;
+			classLogger.warn("Could not give the user's sandbox the insight folder {}", this.insightFolder, e);
+		}
 	}
 
 	/**
@@ -1669,6 +1699,7 @@ public class Insight implements Serializable {
 	 */
 	public void setInsightFolder(String insightFolder) {
 		this.insightFolder = insightFolder;
+		this.insightFolderGranted = false;
 	}
 
 	/**

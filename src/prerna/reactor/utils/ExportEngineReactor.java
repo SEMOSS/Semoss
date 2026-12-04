@@ -43,6 +43,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.engine.api.IEngine;
@@ -127,7 +128,8 @@ public class ExportEngineReactor extends AbstractReactor {
 			}
 			// the current metadata files are left out, since they are written again below
 			List<String> ignoreFiles = Arrays.asList(engineNameAndId + "/" + engineName + IEngine.METADATA_FILE_SUFFIX,
-					engineNameAndId + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX);
+					engineNameAndId + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX,
+					engineNameAndId + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX);
 
 			// closing the archive writes its directory, so a close that fails fails the
 			// export instead of handing out a broken zip
@@ -138,6 +140,13 @@ public class ExportEngineReactor extends AbstractReactor {
 				ZipUtils.zipObjectToFile(zos, engineNameAndId,
 						outputDir + "/" + engineName + IEngine.METADATA_FILE_SUFFIX, engineMeta);
 				logger.info("Done zipping engine metadata...");
+
+				logger.info("Grabbing engine dependencies to write to temporary file to zip...");
+				List<Map<String, Object>> engineDependencies = SecurityCatalogDependencyUtils
+						.getDependencyDetails(engineId);
+				ZipUtils.zipObjectToFile(zos, engineNameAndId,
+						outputDir + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX, engineDependencies);
+				logger.info("Done zipping engine dependencies...");
 
 				// zip up the model metadata so the MODELMETADATA values travel with the engine
 				if (IEngine.CATALOG_TYPE.MODEL == engine.getCatalogType()) {

@@ -43,6 +43,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * @deprecated use {@link GetWorkspaceReactor}
@@ -86,6 +87,9 @@ public class GetWorkspaceKnowledgeBaseReactor extends AbstractReactor {
 		List<Map<String, Object>> knowledgeBase = new ArrayList<>();
 		List<Map<String, Object>> workspaceKnowledgeEntries = ModelInferenceLogsUtils
 				.getWorkspaceResourcesByType(workspaceId, List.of(IEngine.CATALOG_TYPE.VECTOR.toString()));
+		if (workspaceKnowledgeEntries == null) {
+			throw new IllegalStateException("Could not read the knowledge base of workspace " + workspaceId);
+		}
 		for (Map<String, Object> workspaceKnowledgeEntry : workspaceKnowledgeEntries) {
 			String knowledgeId = (String) workspaceKnowledgeEntry.get("resource_id");
 			if (knowledgeId == null) {
@@ -102,18 +106,17 @@ public class GetWorkspaceKnowledgeBaseReactor extends AbstractReactor {
 		return new NounMetadata(knowledgeBase, PixelDataType.MAP);
 	}
 
-	@SuppressWarnings("unchecked")
 	private Map<String, Object> getMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey());
 		if (mapGrs != null && !mapGrs.isEmpty()) {
 			List<NounMetadata> mapInputs = mapGrs.getNounsOfType(PixelDataType.MAP);
 			if (mapInputs != null && !mapInputs.isEmpty()) {
-				return (Map<String, Object>) mapInputs.get(0).getValue();
+				return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
 			}
 		}
 		List<NounMetadata> mapInputs = this.curRow.getNounsOfType(PixelDataType.MAP);
 		if (mapInputs != null && !mapInputs.isEmpty()) {
-			return (Map<String, Object>) mapInputs.get(0).getValue();
+			return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
 		}
 		return new HashMap<>();
 	}

@@ -184,7 +184,8 @@ public class MicrosoftOutlookMailHelper {
 	private static final Set<String> KEYWORD_JOINS = Set.of("AND", "OR", "NOT", "NEAR", "ONEAR");
 
 	/** What a walk of the folder tree reads of each folder. */
-	private static final String TREE_FOLDER_FIELDS = "id,displayName,totalItemCount,unreadItemCount,childFolderCount";
+	private static final String TREE_FOLDER_FIELDS = "id,displayName,parentFolderId,totalItemCount,unreadItemCount,"
+			+ "childFolderCount";
 
 	/** How many folders one read of a level of the folder tree asks for. */
 	private static final int FOLDER_PAGE_SIZE = 100;
@@ -1402,6 +1403,29 @@ public class MicrosoftOutlookMailHelper {
 		}
 		Map<String, Object> folder = readMap(response);
 		return folder == null ? null : (String) folder.get("id");
+	}
+
+	/**
+	 * The id Graph knows the signed in user's Online Archive by: the In-Place
+	 * Archive mailbox Exchange keeps beside the main one. It goes where the mailbox
+	 * does in a read.
+	 *
+	 * <p>
+	 * Only Graph's beta endpoint names the archive and reads it, so this is asked
+	 * of a helper made with that address. Graph asks for {@code User.Read.All} to
+	 * read these settings.
+	 * </p>
+	 *
+	 * @param accessToken the signed in user's token
+	 * @return the archive mailbox's id, or null when the user has no archive
+	 */
+	public String archiveMailboxId(String accessToken) {
+		String response = HttpHelperUtility.getRequest(userPath(null) + "/settings/exchange", headers(accessToken),
+				null, null, null);
+		throwOnError(response, "find the Online Archive");
+		Map<String, Object> settings = readMap(response);
+		return settings != null && settings.get("inPlaceArchiveMailboxId") instanceof String id && !id.isBlank() ? id
+				: null;
 	}
 
 	/**

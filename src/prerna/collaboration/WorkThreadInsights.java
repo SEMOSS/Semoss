@@ -131,6 +131,9 @@ public final class WorkThreadInsights {
 	 * run is still going.
 	 */
 	public static Map<String, Object> request(User user, String threadId, boolean force) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return Map.of("threadId", threadId == null ? "" : threadId, "status", DONE, "skipped", "live");
+		}
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
@@ -147,7 +150,7 @@ public final class WorkThreadInsights {
 
 	/** After a sync: the threads with new mail, on the background pool. Muted and automated threads are skipped. */
 	public static void queue(User user, String ownerId, String ownerType, Collection<String> threadIds) {
-		if (threadIds.isEmpty()) {
+		if (!CollaborationUtils.brainEnabled() || threadIds.isEmpty()) {
 			return;
 		}
 		try {

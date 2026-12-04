@@ -296,15 +296,43 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	///
-	/// getActualUserEnginePermission
+	/// getCurrentUserEngineLevel
 	///
 
 	@Test
-	void testGetActualUserEnginePermission() {
+	void testGetCurrentUserEngineLevel_owner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
 
-		assertEquals("OWNER", SecurityEngineUtils.getActualUserEnginePermission(user, "testId"));
+		assertEquals(AccessPermissionEnum.OWNER, SecurityEngineUtils.getCurrentUserEngineLevel(user, "testId"));
+	}
+
+	@Test
+	void testGetCurrentUserEngineLevel_noAccessAndPublic() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+
+		assertNull(SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
+
+		SecurityEngineUtils.setEngineGlobal(user, "testId", true);
+		assertEquals(AccessPermissionEnum.READ_ONLY, SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
+	}
+
+	@Test
+	void testGetCurrentUserEngineLevel_theHigherOfOwnAndTeam() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, "user2id", "testId", "READ_ONLY");
+		assertEquals(AccessPermissionEnum.READ_ONLY, SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
+
+		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(user);
+		teams.addGroup(user, "team", "CUSTOM", "a team");
+		teams.addUserToGroup(user, "team", "user2id", "NATIVE", null);
+		teams.addGroupEnginePermission(user, "team", "CUSTOM", "testId", AccessPermissionEnum.EDIT.getId(), null);
+
+		assertEquals(AccessPermissionEnum.EDIT, SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
 	}
 
 	///
@@ -402,7 +430,51 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
 
-		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("adminid", "testId"));
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("adminid", "NATIVE", "testId"));
+	}
+
+	/**
+	 * Asking again replaces the request that waited, and a request that was
+	 * withdrawn no longer waits.
+	 */
+	@Test
+	void testGetUserAccessRequestEnginePermission_readsTheRequestThatWaits() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to read it",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to change it",
+				AccessPermissionEnum.EDIT.getId(), user2);
+		assertEquals(AccessPermissionEnum.EDIT.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+
+		assertTrue(OwnAccessRequests.withdraw(OwnAccessRequests.ENGINE, "testId", user2));
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+	}
+
+	/**
+	 * The same id under another login type is another person, with no request, and
+	 * no login type matches the id alone.
+	 */
+	@Test
+	void testGetUserAccessRequestEnginePermission_isOfTheLoginTypeAsked() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to read it",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "GOOGLE", "testId"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", null, "testId"));
 	}
 
 	///
@@ -949,6 +1021,34 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct("otherId", "adminid", null)));
 	}
 
+	/**
+	 * The teams given the engine and people's favorites of it go with the engine,
+	 * and another engine keeps its own.
+	 */
+	@Test
+	void testDeleteEngine_removesTeamAccessAndFavorites() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		UnitTestSecurityAuthUtils.createEngine("otherId", "otherAlias", user);
+		for (String engineId : List.of("testId", "otherId")) {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					"INSERT INTO GROUPENGINEPERMISSION (ID, TYPE, ENGINEID, PERMISSION) VALUES (?,?,?,?)", ps -> {
+						ps.setString(1, "data");
+						ps.setString(2, "CUSTOM");
+						ps.setString(3, engineId);
+						ps.setInt(4, AccessPermissionEnum.READ_ONLY.getId());
+					});
+			SecurityEngineUtils.setEngineFavorite(user, engineId, true);
+		}
+
+		SecurityEngineUtils.deleteEngine(user, "testId");
+
+		assertEquals(0L, rowsOfEngine("GROUPENGINEPERMISSION", "testId"));
+		assertEquals(0L, rowsOfEngine("USERENGINEPREFERENCE", "testId"));
+		assertEquals(1L, rowsOfEngine("GROUPENGINEPERMISSION", "otherId"));
+		assertEquals(1L, favoriteRows("otherId"));
+	}
+
 	///
 	/// addEngineUser and editEngineUserPermission with a model usage limit
 	///
@@ -1315,8 +1415,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertTrue(engines.contains("testId2"));
 
 		// NOTE: This seems weird that two methods called something similar differ on if
-		// the engine is set to
-		// global
+		// the engine is set to global
 		assertTrue(SecurityEngineUtils.userHasExplicitAccess(user2, "testId"));
 		assertFalse(SecurityEngineUtils.userHasExplicitAccess(user2, "testId2"));
 	}
@@ -1893,6 +1992,11 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	private long favoriteRows(String engineId) throws SQLException {
 		return ((Number) UnitTestGroupTables.queryValue(securityDb,
 				"SELECT COUNT(*) FROM USERENGINEPREFERENCE WHERE ENGINEID=? AND FAVORITE=TRUE", engineId)).longValue();
+	}
+
+	private long rowsOfEngine(String table, String engineId) throws SQLException {
+		return ((Number) UnitTestGroupTables.queryValue(securityDb,
+				"SELECT COUNT(*) FROM " + table + " WHERE ENGINEID=?", engineId)).longValue();
 	}
 
 	private static String pendingRequestId(String engineId) {

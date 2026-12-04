@@ -646,7 +646,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		for (Map<String, ?> request : requests) {
 			userIds.add(ValueUtils.toStringOrNull(request.get("userid")));
 		}
-		Map<String, Integer> current = readExistingLevels(target, userIds);
+		Map<String, Integer> current = readHighestLevelIdByUserId(target, userIds);
 		List<PermissionChange> changes = new ArrayList<>();
 		for (Map<String, ?> request : requests) {
 			String userId = ValueUtils.toStringOrNull(request.get("userid"));
@@ -902,8 +902,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * <li>What does each change ask for: who, which level, and until when
 	 * ({@link #readChangeFields})? A subject in the batch twice is refused.</li>
 	 * <li>What access does everyone in the batch have now
-	 * ({@link #readExistingLevels})? On an engine, is it a model, and which usage
-	 * limits are defined on it ({@link EngineUsageLimits})?</li>
+	 * ({@link #readHighestLevelIdByUserId})? On an engine, is it a model, and which
+	 * usage limits are defined on it ({@link EngineUsageLimits})?</li>
 	 * <li>Can each change be made, given the user's permissions and that access?
 	 * Each type of change has its own rules: {@link #validatePersonChange},
 	 * {@link #validateTeamChange}, {@link #validateModelLimitChange},
@@ -983,7 +983,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		// row that is really there. On an engine, whether it is a model and the
 		// usage limits defined on it now are read once too, so step 6 knows which
 		// limit each change leaves and whether it changes.
-		Map<String, Integer> existingLevels = readExistingLevels(target, userIds);
+		Map<String, Integer> existingLevels = readHighestLevelIdByUserId(target, userIds);
 		EngineUsageLimits limits = target.getResourceType() == PermissionTargetResource.TargetResourceType.ENGINE
 				? EngineUsageLimits.read(target.getId())
 				: null;
@@ -1152,13 +1152,13 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 *
 	 * <p>
 	 * On a project, an engine or an insight, every permission comes from the user's
-	 * highest current level there ({@link CurrentPermissionLevel#of}), whether it
-	 * was given to them directly or to a team they are in: editors change people's
-	 * access, and owners also give Author access and change which teams have
-	 * access. On a model, only owners set usage limits: anyone's, team limits, the
-	 * public use limit and the total. Editors still give and change Read-Only and
-	 * Editor access, and the limit stays as it is. On a custom team, changing its
-	 * members or its managers needs the user to manage it.
+	 * highest current level there ({@link CurrentPermissionLevel#levelIdOf}),
+	 * whether it was given to them directly or to a team they are in: editors
+	 * change people's access, and owners also give Author access and change which
+	 * teams have access. On a model, only owners set usage limits: anyone's, team
+	 * limits, the public use limit and the total. Editors still give and change
+	 * Read-Only and Editor access, and the limit stays as it is. On a custom team,
+	 * changing its members or its managers needs the user to manage it.
 	 * </p>
 	 *
 	 * <p>
@@ -1185,7 +1185,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		case ENGINE:
 		case INSIGHT: {
 			Integer level = adminMode ? Integer.valueOf(AccessPermissionEnum.OWNER.getId())
-					: CurrentPermissionLevel.of(user, target);
+					: CurrentPermissionLevel.levelIdOf(user, target);
 			allowed.setCanChangePeople(level != null && AccessPermissionEnum.isEditor(level));
 			allowed.setOwner(level != null && AccessPermissionEnum.isOwner(level));
 			allowed.setCanChangeTeams(allowed.isOwner());
@@ -1333,7 +1333,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			String level = to == null ? null : to.getLevel();
 			validation.setLevelId(
 					options.readsLevelsLeniently() ? Integer.valueOf(AccessPermissionEnum.getIdByPermission(level))
-							: levelId(level));
+							: levelIdOfName(level));
 			if (validation.getLevelId() == null) {
 				validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
 						"The change for " + subject.describe() + " does not say which access level to give");
@@ -1402,7 +1402,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 		PermissionGrant to = change.getTo();
-		validation.setLevelId(levelId(to == null ? null : to.getLevel()));
+		validation.setLevelId(levelIdOfName(to == null ? null : to.getLevel()));
 		if (validation.getLevelId() == null) {
 			validation.block(PermissionProblem.ErrorCode.NOT_WELL_FORMED,
 					"The change for " + subject.describe() + " does not say which access level to give");
@@ -1692,7 +1692,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 		// Step 2: what level does the team have now? It is read from the team's row
 		// on the target.
-		Integer currentLevelId = readCurrentTeamLevel(target, validation.getSubjectId(), validation.getSubjectType());
+		Integer currentLevelId = readTeamLevelId(target, validation.getSubjectId(), validation.getSubjectType());
 		validation.setCurrentLevelId(currentLevelId);
 
 		// Step 3: can the change be made, given that level?
@@ -2119,7 +2119,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 *         in the map
 	 * @throws IllegalArgumentException when the rows cannot be read
 	 */
-	private static Map<String, Integer> readExistingLevels(PermissionTargetResource target, List<String> userIds) {
+	private static Map<String, Integer> readHighestLevelIdByUserId(PermissionTargetResource target,
+			List<String> userIds) {
 		Map<String, Integer> levels = new HashMap<>();
 		String table = permissionTable(target);
 		if (userIds.isEmpty() || table == null) {
@@ -2155,7 +2156,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * @return a team's current level on a project, an engine or an insight, or null
 	 *         for none
 	 */
-	private static Integer readCurrentTeamLevel(PermissionTargetResource target, String groupId, String groupType) {
+	private static Integer readTeamLevelId(PermissionTargetResource target, String groupId, String groupType) {
 		switch (target.getResourceType()) {
 		case PROJECT:
 			return SecurityGroupProjectUtils.getGroupProjectPermission(groupId, groupType, target.getId());
@@ -2893,7 +2894,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			}
 			Integer level = asAdmin ? Integer.valueOf(AccessPermissionEnum.OWNER.getId())
 					: levels.computeIfAbsent((isProject ? "P:" : "E:") + targetId,
-							key -> currentLevel(user, isProject ? PermissionTargetResource.project(targetId)
+							key -> readCurrentLevelId(user, isProject ? PermissionTargetResource.project(targetId)
 									: PermissionTargetResource.engine(targetId)));
 			if (level == null || !AccessPermissionEnum.isEditor(level)) {
 				continue;
@@ -2956,9 +2957,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		}
 	}
 
-	private static Integer currentLevel(User user, PermissionTargetResource target) {
+	private static Integer readCurrentLevelId(User user, PermissionTargetResource target) {
 		try {
-			return CurrentPermissionLevel.of(user, target);
+			return CurrentPermissionLevel.levelIdOf(user, target);
 		} catch (IllegalArgumentException e) {
 			return null;
 		}
@@ -3286,11 +3287,11 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * @return the id of an access level, or null for anything but {@code OWNER},
 	 *         {@code EDIT} or {@code READ_ONLY}
 	 */
-	static Integer levelId(String level) {
-		if (ValueUtils.isBlank(level)) {
+	static Integer levelIdOfName(String levelName) {
+		if (ValueUtils.isBlank(levelName)) {
 			return null;
 		}
-		switch (level.trim().toUpperCase(Locale.ROOT)) {
+		switch (levelName.trim().toUpperCase(Locale.ROOT)) {
 		case "OWNER":
 			return AccessPermissionEnum.OWNER.getId();
 		case "EDIT":
