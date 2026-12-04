@@ -65,6 +65,8 @@ public class GetDatabaseSMSSReactor extends AbstractReactor {
 		return super.getReactorDefinition().description(
 				"Returns the smss of a database for its owner to edit, with every secret masked, and the hash a save of it hands back")
 				.key(ReactorKeysEnum.DATABASE, "The database id")
-				.output(Map.class, "The masked smss text (smss) and the hash of the smss as it is now (smssHash)");
+				.output(Map.class, "The masked smss text (smss), the hash of the smss as it is now (smssHash), "
+						+ "and its values in the order the text holds them, each with its key, its value (null for a secret), "
+						+ "where it is stored, and whether it is locked or can be removed (entries)");
 	}
 }
