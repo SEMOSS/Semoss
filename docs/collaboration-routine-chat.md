@@ -41,6 +41,14 @@ Microsoft access remain integration checks after deployment.
 The mailbox list's **Add to Chat** and the opened message/thread's **Add to
 Context** use `BrainImportChatMail` to import the permitted conversation and file
 it under relevant existing topics. Merely opening mail does not import it.
+Adding to chat is consent to ingest, not a topic assignment. The normal Brain
+classifier scores permitted message content against existing topics, including
+the "Something else" option, and uses the existing filing/review thresholds.
+Folder links alone do not file explicitly added mail. Unrelated or low-confidence
+threads stay unassigned; near matches retain Brain's normal suggested/review state.
+Re-adding a thread re-evaluates automatic links (including earlier folder-based
+filing); manually assigned and accepted onboarding links remain unchanged.
+Classifier failures are surfaced and do not erase existing topic links.
 
 Explicitly adding mail waives existing person-level topic exclusions for that
 thread, including future replies. The topic rules remain active for other
