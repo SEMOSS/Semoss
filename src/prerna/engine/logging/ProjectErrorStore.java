@@ -353,40 +353,64 @@ public final class ProjectErrorStore {
 	/** Returns one newest-first page with totals and error-type counts for the selected filters. */
 	public static Map<String, Object> read(User user, String project, String category, String range, String search,
 			String outcome, int page) throws Exception {
+		return read(user, project, category, range, search, outcome, page, null, null);
+	}
+
+	/** Reads app errors filtered by an optional session user identity. */
+	public static Map<String, Object> read(User user, String project, String category, String range, String search,
+			String outcome, int page, String userId, String userType) throws Exception {
 		if (project == null || project.isBlank() || project.length() > 255 || user == null
 				|| !SecurityProjectUtils.userIsOwner(user, project)) {
 			throw new IllegalArgumentException("Project ownership is required to view app errors.");
 		}
-		return readResource(project, false, category, range, search, outcome, page);
+		return readResource(project, false, category, range, search, outcome, page, userId, userType);
 	}
 
 	/** Reads model failure attempts for the engine owner. */
 	public static Map<String, Object> readEngine(User user, String engine, String category, String range,
 			String search, String outcome, int page) throws Exception {
+		return readEngine(user, engine, category, range, search, outcome, page, null, null);
+	}
+
+	/** Reads model errors filtered by an optional session user identity. */
+	public static Map<String, Object> readEngine(User user, String engine, String category, String range,
+			String search, String outcome, int page, String userId, String userType) throws Exception {
 		if (engine == null || engine.isBlank() || engine.length() > 255 || user == null
 				|| !SecurityEngineUtils.userIsOwner(user, engine)) {
 			throw new IllegalArgumentException("Engine ownership is required to view model errors.");
 		}
-		return readResource(engine, true, category, range, search, outcome, page);
+		return readResource(engine, true, category, range, search, outcome, page, userId, userType);
 	}
 
 	private static Map<String, Object> readResource(String resource, boolean engine, String category, String range,
-			String search, String outcome, int page) throws Exception {
+			String search, String outcome, int page, String userId, String userType) throws Exception {
 		if (page < 0 || page > MAX_PAGE) {
 			throw new IllegalArgumentException("Invalid page.");
 		}
-		Filter filter = filter(resource, engine, category, range, search, outcome);
+		Filter baseFilter = filter(resource, engine, category, range, search, outcome);
+		Filter filter = baseFilter;
+		if (userId != null || userType != null) {
+			if (userId == null || userId.isBlank() || userId.length() > 255
+					|| userType == null || userType.isBlank() || userType.length() > 255) {
+				throw new IllegalArgumentException("User ID and login type must be supplied together.");
+			}
+			List<String> values = new ArrayList<>(baseFilter.values());
+			values.add(userId);
+			values.add(userType);
+			filter = new Filter(baseFilter.where() + " AND USER_ID = ? AND USER_TYPE = ?", values);
+		}
+		final Filter selectedFilter = filter;
 		IRDBMSEngine db = database();
 		if (db == null) {
 			return Map.of("available", false, "events", List.of(), "types", List.of(), "total", 0, "stopped", 0,
-					"hasNext", false);
+					"hasNext", false, "users", List.of());
 		}
 		String pageSql = db.getQueryUtil().addLimitOffsetToQuery(new StringBuilder("""
 				SELECT EVENT_ID, OCCURRED_AT, OPERATION_NAME, ERROR_CATEGORY, ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL, ENGINE_ID, PROVIDER_STATUS, PROVIDER_REASON
 				FROM PROJECT_ERROR_EVENT
 				""" + filter.where() + " ORDER BY OCCURRED_AT DESC, EVENT_ID DESC"),
 				PAGE_SIZE + 1L, (long) PAGE_SIZE * page).toString();
-		var events = QueryExecutionUtility.queryList(db, pageSql, ps -> bind(ps, filter), rs -> {
+		var events = QueryExecutionUtility.queryList(db, pageSql, ps -> bind(ps, selectedFilter), rs -> {
 			Map<String, Object> event = new LinkedHashMap<>();
 			event.put("id", rs.getString("EVENT_ID"));
 			event.put("when", rs.getString("OCCURRED_AT"));
@@ -405,16 +429,21 @@ public final class ProjectErrorStore {
 		var totals = QueryExecutionUtility.queryList(db, """
 				SELECT COUNT(*) AS TOTAL_ERRORS, SUM(CASE WHEN OUTCOME = 'STOPPED' THEN 1 ELSE 0 END) AS STOPPED_ERRORS
 				FROM PROJECT_ERROR_EVENT
-				""" + filter.where(), ps -> bind(ps, filter), rs -> Map.of("total", rs.getLong("TOTAL_ERRORS"),
+				""" + filter.where(), ps -> bind(ps, selectedFilter), rs -> Map.of("total", rs.getLong("TOTAL_ERRORS"),
 						"stopped", rs.getLong("STOPPED_ERRORS"))).getFirst();
 		var types = QueryExecutionUtility.queryList(db, """
 				SELECT ERROR_TYPE, COUNT(*) AS ERROR_COUNT FROM PROJECT_ERROR_EVENT
 				""" + filter.where() + " GROUP BY ERROR_TYPE ORDER BY ERROR_COUNT DESC, ERROR_TYPE ASC",
-				ps -> bind(ps, filter),
+				ps -> bind(ps, selectedFilter),
 				rs -> Map.of("errorType", rs.getString("ERROR_TYPE"), "count", rs.getLong("ERROR_COUNT")));
+		var users = QueryExecutionUtility.queryList(db, """
+				SELECT DISTINCT USER_ID, USER_TYPE FROM PROJECT_ERROR_EVENT
+				""" + baseFilter.where() + " AND USER_ID IS NOT NULL AND USER_TYPE IS NOT NULL"
+				+ " ORDER BY USER_ID, USER_TYPE", ps -> bind(ps, baseFilter),
+				rs -> Map.of("userId", rs.getString("USER_ID"), "userType", rs.getString("USER_TYPE")));
 		boolean hasNext = events.size() > PAGE_SIZE;
 		return Map.of("available", true, "events", hasNext ? events.subList(0, PAGE_SIZE) : events, "types", types,
-				"total", totals.get("total"), "stopped", totals.get("stopped"), "hasNext", hasNext && page < MAX_PAGE);
+				"total", totals.get("total"), "stopped", totals.get("stopped"), "hasNext", hasNext && page < MAX_PAGE, "users", users);
 	}
 
 	private static Filter filter(String project, boolean engine, String category, String range, String search, String outcome) {
