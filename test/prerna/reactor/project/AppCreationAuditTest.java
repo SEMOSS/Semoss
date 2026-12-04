@@ -48,12 +48,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.project.impl.ProjectPortalsHelper;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.reactor.security.SetProjectMetadataReactor;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
@@ -134,21 +136,25 @@ class AppCreationAuditTest {
 
 	@Test
 	void blocksSaveEmitsOneSafeProjectUpdate() throws Exception {
-		saveBlocks(false);
+		saveBlocks(false, false);
 	}
 
 	@Test
 	void blocksSaveWriteFailureDoesNotEmitSuccess() throws Exception {
-		saveBlocks(true);
+		saveBlocks(true, false);
 	}
 
-	private void saveBlocks(boolean fail) throws Exception {
+	@Test
+	void blocksSaveIsKeptWhenItsDependenciesCannotBeRecorded() throws Exception {
+		saveBlocks(false, true);
+	}
+
+	private void saveBlocks(boolean fail, boolean dependencyWriteFails) throws Exception {
 		User user = mock(User.class);
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		IProject project = mock(IProject.class);
 		when(project.getProjectName()).thenReturn("Existing app");
-		when(project.getEngineDependencies()).thenReturn(Map.of());
 		var reactor = new SaveAppBlocksJsonReactor() {
 			@Override
 			protected void organizeKeys() {
@@ -160,6 +166,8 @@ class AppCreationAuditTest {
 		store.makeNoun("json").add(new NounMetadata(Map.of("privateSource", "secret"), PixelDataType.MAP));
 		reactor.setNounStore(store);
 		try (var security = mockStatic(SecurityProjectUtils.class);
+				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
+				var sync = mockStatic(CatalogDependencySync.class);
 				var utility = mockStatic(Utility.class);
 				var assets = mockStatic(AssetUtility.class);
 				var json = mockStatic(GsonUtility.class);
@@ -176,9 +184,18 @@ class AppCreationAuditTest {
 				json.when(() -> GsonUtility.writeObjectToJsonFile(any(), any(), any()))
 						.thenThrow(new IOException("Cannot write blocks"));
 				assertThrows(IllegalArgumentException.class, reactor::execute);
+				dependencies.verifyNoInteractions();
+				sync.verifyNoInteractions();
 				audit.verifyNoInteractions();
 			} else {
+				dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any()))
+						.thenCallRealMethod();
+				if (dependencyWriteFails) {
+					sync.when(() -> CatalogDependencySync.syncBlocks(any(), any()))
+							.thenThrow(new IllegalStateException("Unable to save the dependencies of project"));
+				}
 				reactor.execute();
+				sync.verify(() -> CatalogDependencySync.syncBlocks(user, "project"), times(1));
 				audit.verify(
 						() -> UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE,
 								"project", "Existing app", Map.of("changedFields", List.of("blocks", "dependencies"))),
@@ -265,7 +282,7 @@ class AppCreationAuditTest {
 
 			IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, reactor::execute);
 
-			assertEquals("A Digital Twin cannot be cloned.", refused.getMessage());
+			assertEquals("A persona cannot be cloned.", refused.getMessage());
 			helper.verifyNoInteractions();
 		}
 	}

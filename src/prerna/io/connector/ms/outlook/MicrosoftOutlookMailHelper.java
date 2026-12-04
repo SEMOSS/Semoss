@@ -59,6 +59,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
+import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ConnectorPage;
 import prerna.query.parsers.MailSearchParser;
 import prerna.security.HttpHelperUtility;
@@ -183,7 +184,8 @@ public class MicrosoftOutlookMailHelper {
 	private static final Set<String> KEYWORD_JOINS = Set.of("AND", "OR", "NOT", "NEAR", "ONEAR");
 
 	/** What a walk of the folder tree reads of each folder. */
-	private static final String TREE_FOLDER_FIELDS = "id,displayName,totalItemCount,unreadItemCount,childFolderCount";
+	private static final String TREE_FOLDER_FIELDS = "id,displayName,parentFolderId,totalItemCount,unreadItemCount,"
+			+ "childFolderCount";
 
 	/** How many folders one read of a level of the folder tree asks for. */
 	private static final int FOLDER_PAGE_SIZE = 100;
@@ -398,7 +400,7 @@ public class MicrosoftOutlookMailHelper {
 			int end = Math.min(offset + UPLOAD_CHUNK_BYTES, bytes.length);
 			Map<String, String> chunkHeaders = new HashMap<>();
 			chunkHeaders.put("Content-Range", "bytes " + offset + "-" + (end - 1) + "/" + bytes.length);
-			HttpHelperUtility.putRequestBytesBody(uploadUrl.toString(), chunkHeaders,
+			HttpHelperUtility.putRequestBytesBody(ConnectorGuards.requirePreAuthenticated(uploadUrl.toString()), chunkHeaders,
 					Arrays.copyOfRange(bytes, offset, end), ContentType.APPLICATION_OCTET_STREAM, null, null, null);
 		}
 	}
@@ -978,7 +980,9 @@ public class MicrosoftOutlookMailHelper {
 				}
 				messages.add(message);
 			}
-			next = page != null && page.get("@odata.nextLink") instanceof String link ? link : null;
+			next = page != null && page.get("@odata.nextLink") instanceof String link
+					? ConnectorGuards.requireUnder(link, this.graphBaseUrl)
+					: null;
 			pages++;
 		} while (searching && next != null && pages < MAX_SEARCH_PAGES && messages.size() < query.top);
 
@@ -1317,7 +1321,9 @@ public class MicrosoftOutlookMailHelper {
 					appendFolderLevel(accessToken, mailbox, id, path, depth + 1, tree);
 				}
 			}
-			url = page != null && page.get("@odata.nextLink") instanceof String next ? next : null;
+			url = page != null && page.get("@odata.nextLink") instanceof String next
+					? ConnectorGuards.requireUnder(next, this.graphBaseUrl)
+					: null;
 		}
 	}
 
@@ -1353,6 +1359,29 @@ public class MicrosoftOutlookMailHelper {
 		}
 		Map<String, Object> folder = readMap(response);
 		return folder == null ? null : (String) folder.get("id");
+	}
+
+	/**
+	 * The id Graph knows the signed in user's Online Archive by: the In-Place
+	 * Archive mailbox Exchange keeps beside the main one. It goes where the mailbox
+	 * does in a read.
+	 *
+	 * <p>
+	 * Only Graph's beta endpoint names the archive and reads it, so this is asked
+	 * of a helper made with that address. Graph asks for {@code User.Read.All} to
+	 * read these settings.
+	 * </p>
+	 *
+	 * @param accessToken the signed in user's token
+	 * @return the archive mailbox's id, or null when the user has no archive
+	 */
+	public String archiveMailboxId(String accessToken) {
+		String response = HttpHelperUtility.getRequest(userPath(null) + "/settings/exchange", headers(accessToken),
+				null, null, null);
+		throwOnError(response, "find the Online Archive");
+		Map<String, Object> settings = readMap(response);
+		return settings != null && settings.get("inPlaceArchiveMailboxId") instanceof String id && !id.isBlank() ? id
+				: null;
 	}
 
 	/**

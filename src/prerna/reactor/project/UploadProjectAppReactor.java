@@ -47,6 +47,8 @@ import com.google.gson.reflect.TypeToken;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -56,6 +58,7 @@ import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -195,6 +198,7 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		File finalProjectFolderF = null;
 		File finalProjectVersionF = null;
 		File finalProjectAssetF = null;
+		List<Map<String, Object>> exportedDependencies = new ArrayList<>();
 		boolean projectAddedToDIHelper = false;
 		boolean replacingExistingProject = false;
 		try {
@@ -376,9 +380,11 @@ public class UploadProjectAppReactor extends AbstractReactor {
 					SecurityProjectUtils.deleteProject(user, projectId);
 				}
 			} else {
+				exportedDependencies = SecurityCatalogDependencyUtils.readDependencyFile(
+						new File(finalProjectAssetF, projectName + IEngine.DEPENDENCIES_FILE_SUFFIX));
 				File[] assetsFilesToDelete = finalProjectAssetF
 						.listFiles((dir, name) -> name.endsWith(IEngine.METADATA_FILE_SUFFIX)
-								|| name.endsWith(IProject.DEPENDENCIES_FILE_SUFFIX)
+								|| name.endsWith(IEngine.DEPENDENCIES_FILE_SUFFIX)
 								|| name.endsWith(Constants.SEMOSS_EXTENSION));
 				cleanUpFolders(assetsFilesToDelete);
 			}
@@ -393,10 +399,8 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		ClusterUtil.pushProject(projectId);
 
 		Map<String, Object> engineIdMap = ProjectHelper.extractEngineIdsFromProjectFolder(finalProjectFolderF);
-		// update the project dependencies table only with valid engineIds
-		if (agentMetadata == null && engineIdMap.containsKey("success")) {
-			Map<String, Object> successMap = (Map<String, Object>) engineIdMap.get("success");
-			SecurityProjectUtils.updateProjectDependenciesWithoutType(user, projectId, successMap.keySet());
+		if (agentMetadata == null) {
+			recordUploadedDependencies(user, projectId, exportedDependencies, engineIdMap);
 		}
 
 		UserAuditTrailUtils.recordProjectLifecycle(user,
@@ -424,8 +428,30 @@ public class UploadProjectAppReactor extends AbstractReactor {
 	}
 
 	/**
+	 * Records what an uploaded app depends on: the dependencies its export listed,
+	 * and the engines and projects whose ids are in its files. The upload has
+	 * already happened, so a failure is logged and does not fail it.
 	 *
-	 * @param fileToDelete
+	 * @param user                 who uploaded the app
+	 * @param projectId            the app
+	 * @param exportedDependencies the rows of the export's dependency file
+	 * @param engineIdMap          the ids found in the app's files, under success
+	 */
+	private static void recordUploadedDependencies(User user, String projectId,
+			List<Map<String, Object>> exportedDependencies, Map<String, Object> engineIdMap) {
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId, () -> {
+			List<Dependency> dependencies = new ArrayList<>(
+					SecurityCatalogDependencyUtils.fromExported(exportedDependencies));
+			dependencies.addAll(CatalogDependencyDerivation.fromProjectFiles(engineIdMap));
+			SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
+					SecurityCatalogDependencyUtils.resolveCatalogType(projectId), dependencies);
+		});
+	}
+
+	/**
+	 * Deletes each file or folder that exists, logging the ones it cannot delete.
+	 *
+	 * @param fileToDelete the files and folders to delete
 	 */
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {

@@ -243,6 +243,29 @@ public final class ValueUtils {
 	}
 
 	/**
+	 * Read a whole number that cannot be negative, such as a count or a depth a
+	 * request sends, with an error that names it.
+	 *
+	 * @param value the text
+	 * @param name  what the number is, in words, such as {@code "depth"}
+	 * @return the number, or null when the text is null or blank
+	 * @throws IllegalArgumentException when the text is not a whole number that
+	 *                                  fits an int, or the number is negative
+	 */
+	public static Integer parseNonNegativeWholeNumber(String value, String name) {
+		Integer number;
+		try {
+			number = parseWholeNumber(value);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("The " + name + " must be a whole number, not '" + value + "'");
+		}
+		if (number != null && number < 0) {
+			throw new IllegalArgumentException("The " + name + " cannot be negative");
+		}
+		return number;
+	}
+
+	/**
 	 * Read a number that may come as a number or as text, such as a value read from
 	 * JSON or a form.
 	 *

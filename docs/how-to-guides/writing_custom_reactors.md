@@ -238,7 +238,7 @@ As per the `SEMOSS/backend-training` repository's `README.md`:
         LoadApp(project = "<your-project-id>");
         CompileAppReactors(project = "<your-project-id>");
         ```
-        Replace `<your-project-id>` with the actual ID of your project. `LoadApp` sets the insight's context to your project, so the insight finds the project's custom reactors, Python files, and MCP tools. `CompileAppReactors` clears the project's cached classes, compiles the reactors in its `assets/java` directory, and returns the compiler output. Add `release = true` to save the compiled reactors to cloud storage so every container picks them up; a release takes edit access to the project.
+        Replace `<your-project-id>` with the actual ID of your project. `LoadApp` sets the insight's context to your project, so the insight finds the project's custom reactors, Python files, and MCP tools. It returns a message and the project's named dependencies, each dependency name mapped to its engine or project id. `CompileAppReactors` clears the project's cached classes, compiles the reactors in its `assets/java` directory, and returns the compiler output. Add `release = true` to save the compiled reactors to cloud storage so every container picks them up; a release takes edit access to the project.
 
 3.  **Publishing as MCP Tools**:
     *   To let agents call your reactors, generate the app's Pixel MCP tools after compiling:

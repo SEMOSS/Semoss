@@ -1225,22 +1225,17 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Lists the ids of the custom teams the login belongs to, leaving out
-	 * memberships that have ended.
-	 * 
-	 * @param accessToken
-	 * @return
+	 * Lists the ids of the custom teams the login belongs to, by its id and login
+	 * type, leaving out memberships that have ended.
+	 *
+	 * @param accessToken the login
+	 * @return the ids of its custom teams; empty when they cannot be read
 	 */
 	public static List<String> getUserCustomGroups(AccessToken accessToken) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> groups = new ArrayList<>();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__GROUPID"));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__TYPE", "==", accessToken.getProvider()));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__USERID", "==", accessToken.getId()));
-		qs.addExplicitFilter(getUnexpiredFilter("CUSTOMGROUPASSIGNMENT__ENDDATE"));
+		SelectQueryStruct qs = CurrentPermissionLevel.currentMembershipsQuery(accessToken.getId(),
+				accessToken.getProvider().getLabel());
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				Object[] values = wrapper.next().getValues();

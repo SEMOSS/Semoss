@@ -83,7 +83,8 @@ public class BrainRememberReactor extends AbstractCollaborationReactor {
 		}
 		// in a chat with one topic, a new memory with no about is about that topic
 		// unless it is for everywhere
-		if (about.isEmpty() && replaces == null && !Boolean.TRUE.equals(getBoolean(EVERYWHERE))) {
+		if (CollaborationUtils.brainEnabled() && about.isEmpty() && replaces == null
+				&& !Boolean.TRUE.equals(getBoolean(EVERYWHERE))) {
 			List<String> topics = BrainTopicBrief.chatTopics(user, room());
 			if (topics.size() == 1) {
 				about.add(Map.of("type", BrainMemoryUtils.TOPIC, "id", topics.get(0)));
@@ -123,13 +124,20 @@ public class BrainRememberReactor extends AbstractCollaborationReactor {
 						"The complete memory or corrected replacement: one plain-language sentence, at most 500 characters, "
 								+ "without internal ids or source labels")
 				.key(KIND,
-						"preference: how the owner wants things done; fact: something true about a person, topic, account, "
-								+ "or thread")
+						CollaborationUtils.brainEnabled()
+								? "preference: how the owner wants things done; fact: something true about a person, topic, account, "
+										+ "or thread"
+								: "preference: how the owner wants things done; fact: something true about a person, account, "
+										+ "or thread")
 				.key(ABOUT,
-						"Who or what it is about, as {type, id} with ids from the context block (participants' personId, "
-								+ "topic ids, threadId). For a new memory, omission defaults to the chat's sole topic unless "
-								+ "everywhere is true. In a chat with several topics, name the one you mean. "
-								+ "For a replacement, omission keeps the existing links")
+						CollaborationUtils.brainEnabled()
+								? "Who or what it is about, as {type, id} with ids from the context block (participants' personId, "
+										+ "topic ids, threadId). For a new memory, omission defaults to the chat's sole topic unless "
+										+ "everywhere is true. In a chat with several topics, name the one you mean. "
+										+ "For a replacement, omission keeps the existing links"
+								: "Who or what it is about, as {type, id} with ids from the context or tools (participants' personId, "
+										+ "threadId). Set everywhere true for a memory that applies everywhere. "
+										+ "For a replacement, omission keeps the existing links")
 				.key(REPLACES,
 						"Id of the existing memory to update, from What you remember, a memory tool result, or SearchMemories. "
 								+ "Use this for corrections instead of creating duplicates; the old memory is kept as history. "
@@ -162,8 +170,11 @@ public class BrainRememberReactor extends AbstractCollaborationReactor {
 						new JSONObject()
 								.put("type",
 										new JSONObject().put("type", "string").put("enum",
-												new JSONArray(List.of(BrainMemoryUtils.PERSON, BrainMemoryUtils.TOPIC,
-														BrainMemoryUtils.ACCOUNT, BrainMemoryUtils.THREAD))))
+												new JSONArray(CollaborationUtils.brainEnabled()
+														? List.of(BrainMemoryUtils.PERSON, BrainMemoryUtils.TOPIC,
+																BrainMemoryUtils.ACCOUNT, BrainMemoryUtils.THREAD)
+														: List.of(BrainMemoryUtils.PERSON, BrainMemoryUtils.ACCOUNT,
+																BrainMemoryUtils.THREAD))))
 								.put("id", new JSONObject().put("type", "string")))
 				.put("required", new JSONArray(List.of("type", "id")));
 		properties.getJSONObject(ABOUT).put("type", "array").put("items", ref);

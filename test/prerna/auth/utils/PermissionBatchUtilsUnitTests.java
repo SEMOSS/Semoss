@@ -138,14 +138,14 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 	@ParameterizedTest
 	@CsvSource({ "OWNER,1", "edit,2", " READ_ONLY ,3" })
 	void levelId_readsTheThreeLevels(String level, int id) {
-		assertEquals(id, PermissionBatchUtils.levelId(level));
+		assertEquals(id, PermissionBatchUtils.levelIdOfName(level));
 	}
 
 	@ParameterizedTest
 	@NullAndEmptySource
 	@ValueSource(strings = { "DISCOVERABLE", "4", "author" })
 	void levelId_nullForAnythingElse(String level) {
-		assertNull(PermissionBatchUtils.levelId(level));
+		assertNull(PermissionBatchUtils.levelIdOfName(level));
 	}
 
 	@Test

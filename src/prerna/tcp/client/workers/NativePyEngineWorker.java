@@ -100,6 +100,14 @@ public class NativePyEngineWorker implements Runnable {
 	/** Writes the rows to a file and sets the payload to the path the Python process should open. */
 	private void writeResultFile(IRawSelectWrapper wrapper) throws IOException {
 		String name = "a_" + Utility.getRandomString(5) + ".json";
+		Path nonoDir = this.sandbox == null ? null : this.sandbox.nonoResultDir();
+		if (nonoDir != null) {
+			// a nono worker cannot see the host insight folder, so write where it may read (and delete)
+			String fileLocation = nonoDir.resolve(name).toString();
+			Utility.writeResultToJson(fileLocation, wrapper, null, ESCAPE_QUOTES);
+			ps.payload = new Object[] { fileLocation.replace("\\", "/") };
+			return;
+		}
 		if (this.sandbox == null || !this.sandbox.isOpenShell()) {
 			String fileLocation = insight.getInsightFolder() + "/" + name;
 			Utility.writeResultToJson(fileLocation, wrapper, null, ESCAPE_QUOTES);

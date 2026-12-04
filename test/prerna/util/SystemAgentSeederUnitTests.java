@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.util;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -55,6 +56,7 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.agent.config.AgentConfigLoader;
+import prerna.reactor.security.CatalogDependencySync;
 
 class SystemAgentSeederUnitTests {
 
@@ -371,10 +373,46 @@ class SystemAgentSeederUnitTests {
 	@Test
 	void disabledInferenceLogsDatabaseDoesNotWriteWorkspaceData() {
 		try (var registry = mockStatic(SystemEngineRegistry.class);
-				var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(false);
 			SystemAgentSeeder.seed(Constants.AGENT_PPTX_REVIEWER);
+			SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX_REVIEWER);
 			workspaces.verifyNoInteractions();
+			syncs.verifyNoInteractions();
+		}
+	}
+
+	@Test
+	void aSeededAgentsDependenciesAreRecordedAfterTheSeedWithNoUser() {
+		String id = Constants.AGENT_PPTX_REVIEWER;
+		try (var registry = mockStatic(SystemEngineRegistry.class);
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
+			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
+
+			SystemAgentSeeder.seed(id);
+			syncs.verifyNoInteractions();
+
+			SystemAgentSeeder.recordDependencies(id);
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, id));
+		}
+	}
+
+	@Test
+	void aDependencyWriteThatFailsIsLoggedAndTheNextAgentIsStillRecorded() {
+		try (var registry = mockStatic(SystemEngineRegistry.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
+			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			syncs.when(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX))
+					.thenThrow(new IllegalStateException("The resources of agent could not be read"));
+
+			assertDoesNotThrow(() -> SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX));
+			SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX_REVIEWER);
+
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX));
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX_REVIEWER));
 		}
 	}
 }
