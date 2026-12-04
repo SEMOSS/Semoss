@@ -160,7 +160,7 @@ final class WorkRoutine {
 		}
 
 		String failed() {
-			return "The " + label + " failed. Check your Microsoft connection and Collaboration model, then "
+			return "The " + label + " failed. Check your Microsoft connection and Teamwork model, then "
 					+ (scheduled() ? "run it again, or wait for its next scheduled run." : "it runs again on the next request.");
 		}
 
@@ -264,7 +264,7 @@ final class WorkRoutine {
 		Map<String, Object> result = new LinkedHashMap<>(row == null ? kind.defaults() : settings(kind, row));
 		boolean enabled = row != null && Boolean.TRUE.equals(row.get("enabled"));
 		boolean schedulerAvailable = schedulerAvailable();
-		String mailboxId = mailboxId(owner);
+		String mailboxId = mailboxId(owner, user);
 		boolean mailboxAvailable = mailboxToken(mailboxId, user) != null;
 		boolean pythonAvailable = PyUtils.pyEnabled();
 		boolean assistantAvailable = pythonAvailable && model(user) != null;
@@ -277,7 +277,7 @@ final class WorkRoutine {
 		result.put("availabilityMessage", !schedulerAvailable ? "The SEMOSS scheduler is unavailable. Ask your administrator to enable it."
 				: !mailboxAvailable ? mailboxUnavailable(mailboxId)
 				: !pythonAvailable ? kind.pythonDisabled()
-				: !assistantAvailable ? "Ask your administrator to configure a Collaboration text model and grant your primary account access." : null);
+				: !assistantAvailable ? "Ask your administrator to configure a Teamwork text model and grant your primary account access." : null);
 		// a routine the daily brief runs has no run of its own to come
 		result.put("nextRunAt", enabled && schedulerAvailable && kind.scheduled()
 				&& !WorkCustomRoutine.BRIEF.equals(result.get("delivery")) ? nextRun(slot) : null);
@@ -296,7 +296,7 @@ final class WorkRoutine {
 		boolean enabled = (Boolean) config.remove("enabled");
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Slot slot = new Slot(kind, owner, routineId);
-		String mailboxId = enabled ? mailboxId(owner) : null;
+		String mailboxId = enabled ? mailboxId(owner, user) : null;
 		AccessToken mailboxToken = enabled ? mailboxToken(mailboxId, user) : null;
 		if (enabled) {
 			if (!schedulerAvailable()) {
@@ -309,7 +309,7 @@ final class WorkRoutine {
 				throw new IllegalArgumentException(kind.pythonDisabled());
 			}
 			if (model(user) == null) {
-				throw new IllegalArgumentException("A Collaboration text model is required for " + kind.label() + "s");
+				throw new IllegalArgumentException("A Teamwork text model is required for " + kind.label() + "s");
 			}
 		}
 		synchronized (CollaborationDbUtils.ownerLock(kind.id(), owner.getValue0(), owner.getValue1())) {
@@ -332,6 +332,13 @@ final class WorkRoutine {
 						}
 					}
 					if (enabled) {
+						if (!CollaborationUtils.brainEnabled() && mailboxId(owner) == null && mailboxId != null) {
+							String upn = mailboxToken.getEmail() != null && !mailboxToken.getEmail().isBlank()
+									? mailboxToken.getEmail()
+									: mailboxToken.getUsername();
+							CollaborationSourceUtils.saveOwner(owner.getValue0(), owner.getValue1(), mailboxId, upn,
+									"active");
+						}
 						if (turningOn) {
 							MicrosoftGraphCredentialStore.save(mailboxToken);
 						}
@@ -585,7 +592,7 @@ final class WorkRoutine {
 			}
 			String engine = model(user);
 			if (engine == null) {
-				throw new RoutineFailure(CAUSE_MODEL, "A Collaboration text model is required for " + kind.label() + "s.");
+				throw new RoutineFailure(CAUSE_MODEL, "A Teamwork text model is required for " + kind.label() + "s.");
 			}
 			// a kind's agent step can need the routine's own id, such as for its reference documents
 			Map<String, Object> agentSettings = new LinkedHashMap<>(config);
@@ -845,6 +852,9 @@ final class WorkRoutine {
 	// The sync node's background job and its thread summaries read Graph through this same user and can outlive the
 	// run; a scheduler session user ends with them, so it keeps the lent token until then.
 	private static boolean syncReading(User user, Pair<String, String> owner) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return false;
+		}
 		Map<String, Object> sync = CollaborationJobUtils.latest(owner.getValue0(), owner.getValue1(), BrainSync.KIND);
 		return sync != null && CollaborationJobUtils.RUNNING.equals(sync.get("status"))
 				|| WorkThreadInsights.pendingCount(user) > 0;
@@ -855,7 +865,23 @@ final class WorkRoutine {
 				rs -> rs.getString(1), owner.getValue0(), owner.getValue1());
 	}
 
+	private static String mailboxId(Pair<String, String> owner, User user) {
+		String id = mailboxId(owner);
+		if ((id == null || id.isBlank()) && !CollaborationUtils.brainEnabled() && user != null) {
+			AccessToken ms = user.getAccessToken(AuthProvider.MICROSOFT);
+			if (ms != null && ms.getId() != null && !ms.getId().isBlank()) {
+				return ms.getId();
+			}
+		}
+		return id;
+	}
+
 	private static String mailboxUnavailable(String msId) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return msId == null || msId.isBlank()
+					? "Connect your Microsoft 365 account before enabling this routine."
+					: "Scheduled access needs a renewable Microsoft 365 sign-in. Sign out of Microsoft and reconnect, then enable this routine.";
+		}
 		return msId == null || msId.isBlank()
 				? "Connect your Microsoft inbox in Brain and complete the initial mail import before enabling this routine."
 				: "Your inbox is linked in Brain, but scheduled access needs a renewable Microsoft sign-in. "

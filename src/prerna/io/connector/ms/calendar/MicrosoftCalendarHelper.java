@@ -40,11 +40,18 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 import org.apache.hc.core5.http.ContentType;
@@ -54,6 +61,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 
+import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ConnectorPage;
 import prerna.io.connector.ConnectorTimes;
 import prerna.io.connector.calendar.AbstractRespondToEventReactor;
@@ -195,6 +203,18 @@ public class MicrosoftCalendarHelper {
 	 *                  event whose own time has none
 	 */
 	public record EventTranscript(List<String> lines, List<Instant> elsewhere) {
+	}
+
+	/** How many meetings have their transcripts listed at once, for a listing that marks the ones with one. */
+	private static final int LOOKUPS_AT_ONCE = 6;
+
+	/**
+	 * A Teams meeting's transcripts.
+	 *
+	 * @param url     where Graph lists them
+	 * @param started the id of each by when it started, oldest first
+	 */
+	private record MeetingTranscripts(String url, NavigableMap<Instant, String> started) {
 	}
 
 	private MicrosoftCalendarHelper() {
@@ -501,57 +521,164 @@ public class MicrosoftCalendarHelper {
 			throw new IllegalArgumentException("This event has no Teams meeting, so it has no transcript.");
 		}
 		try {
-			// the link is quoted inside the filter, and the whole filter is then encoded
-			String filter = "JoinWebUrl eq '" + event.joinUrl().replace("'", "''") + "'";
-			List<Map<String, Object>> meetings = readValues(
-					get(GRAPH_BASE + "/me/onlineMeetings?$filter=" + encode(filter), accessToken, false));
-			if (meetings.isEmpty() || meetings.get(0).get("id") == null) {
+			MeetingTranscripts meeting = listTranscripts(accessToken, event.joinUrl());
+			if (meeting == null) {
 				throw new IllegalArgumentException(NO_MEETING);
 			}
-			String transcripts = GRAPH_BASE + "/me/onlineMeetings/" + encode(meetings.get(0).get("id").toString())
-					+ "/transcripts";
-
-			// when each transcript of the meeting started, oldest first
-			NavigableMap<Instant, String> all = new TreeMap<>();
-			String url = transcripts;
-			for (int page = 0; url != null && page < TRANSCRIPT_PAGES; page++) {
-				Map<String, Object> response = readMap(get(url, accessToken, false));
-				for (Map<String, Object> transcript : values(response)) {
-					Instant started = ConnectorTimes
-							.parseProviderTime(ValueUtils.toStringOrNull(transcript.get("createdDateTime")));
-					if (started != null && transcript.get("id") != null) {
-						all.put(started, transcript.get("id").toString());
-					}
-				}
-				url = nextLink(response);
-			}
-
-			// shortcut: a sitting's transcripts are told apart by when they started, since
-			// Graph does not say which sitting one belongs to, so a sitting of a series held
-			// far from its own time is not found; upgrade if Graph ever links the two
-			EventTime last = event.end() == null ? event.start() : event.end();
-			NavigableMap<Instant, String> own = all.subMap(
-					event.start().localIn(ZoneOffset.UTC).toInstant(ZoneOffset.UTC).minus(SITTING_SLACK), true,
-					last.localIn(ZoneOffset.UTC).toInstant(ZoneOffset.UTC).plus(SITTING_SLACK), true);
-			if (own.isEmpty() && !event.isRecurring()) {
-				// a one-off held at another time than planned: its transcripts are still its own
-				own = all;
-				while (own.size() > ONE_OFF_TRANSCRIPTS) {
-					own.pollFirstEntry();
-				}
-			}
+			NavigableMap<Instant, String> own = sittingTranscripts(meeting.started(), event);
 
 			List<String> lines = new ArrayList<>();
 			for (Map.Entry<Instant, String> transcript : own.entrySet()) {
 				// transcription that was stopped and started again leaves several, in order
 				lines.add("[Transcript started " + ConnectorTimes.format(transcript.getKey()) + "]");
-				lines.addAll(MicrosoftCalendarEventMapper.transcriptLines(
-						transcriptContent(transcripts + "/" + encode(transcript.getValue()) + "/content", accessToken)));
+				lines.addAll(MicrosoftCalendarEventMapper.transcriptLines(transcriptContent(
+						meeting.url() + "/" + encode(transcript.getValue()) + "/content", accessToken)));
 			}
-			return new EventTranscript(lines, own.isEmpty() ? List.copyOf(all.keySet()) : List.of());
+			return new EventTranscript(lines, own.isEmpty() ? List.copyOf(meeting.started().keySet()) : List.of());
 		} catch (HttpStatusException e) {
 			throw transcriptRefusal(e);
 		}
+	}
+
+	/**
+	 * Says which events have a transcript to read, without reading any: what
+	 * {@link #getEventTranscript} would find for each, for a listing to mark.
+	 *
+	 * <p>
+	 * Only an event with a Teams meeting that has started is looked up, and events
+	 * that share a meeting, as the sittings of a series do, are looked up once.
+	 * </p>
+	 *
+	 * @param accessToken Microsoft Graph access token for the user
+	 * @param events      the events, as {@link #listEvents} read them
+	 * @return the ids of the events that have a transcript
+	 * @throws IllegalArgumentException when Microsoft would not let the transcripts
+	 *                                  of any of the meetings be listed
+	 */
+	public static Set<String> findTranscribedEvents(String accessToken, List<CalendarEvent> events) {
+		return findTranscribedEvents(events, Instant.now(), joinUrl -> {
+			MeetingTranscripts meeting = listTranscripts(accessToken, joinUrl);
+			return meeting == null ? new TreeMap<>() : meeting.started();
+		});
+	}
+
+	/**
+	 * @param events the events
+	 * @param now    when it is, since nothing has been said yet in a meeting still
+	 *               to come
+	 * @param lookup when each transcript of the meeting behind a join link started
+	 * @return the ids of the events that have a transcript
+	 * @see #findTranscribedEvents(String, List)
+	 */
+	static Set<String> findTranscribedEvents(List<CalendarEvent> events, Instant now,
+			Function<String, NavigableMap<Instant, String>> lookup) {
+		List<CalendarEvent> held = events.stream().filter(event -> !ValueUtils.isBlank(event.joinUrl())
+				&& event.start() != null && !instant(event.start()).isAfter(now)).toList();
+
+		Map<String, NavigableMap<Instant, String>> found = new HashMap<>();
+		HttpStatusException refused = null;
+		int refusals = 0;
+		Map<String, Future<NavigableMap<Instant, String>>> asked = new LinkedHashMap<>();
+		// each meeting is two requests or more, so a month of them is read several at a time
+		try (ExecutorService pool = Executors.newFixedThreadPool(LOOKUPS_AT_ONCE)) {
+			for (CalendarEvent event : held) {
+				asked.computeIfAbsent(event.joinUrl(), joinUrl -> pool.submit(() -> lookup.apply(joinUrl)));
+			}
+			for (Map.Entry<String, Future<NavigableMap<Instant, String>>> one : asked.entrySet()) {
+				try {
+					found.put(one.getKey(), one.getValue().get());
+				} catch (ExecutionException e) {
+					if (!(e.getCause() instanceof HttpStatusException failure)) {
+						throw new IllegalStateException("The meeting transcripts could not be listed.", e.getCause());
+					}
+					// one meeting the user may not read does not keep the rest from being marked
+					refusals++;
+					refused = refused == null ? failure : refused;
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new IllegalStateException("Listing the meeting transcripts was interrupted.", e);
+				}
+			}
+		}
+		// refused every time, it is the sign in or the organization, which is worth saying
+		if (refused != null && refusals == asked.size()) {
+			throw transcriptRefusal(refused);
+		}
+
+		Set<String> transcribed = new LinkedHashSet<>();
+		for (CalendarEvent event : held) {
+			NavigableMap<Instant, String> all = found.get(event.joinUrl());
+			if (all != null && !sittingTranscripts(all, event).isEmpty()) {
+				transcribed.add(event.id());
+			}
+		}
+		return transcribed;
+	}
+
+	/**
+	 * Lists the transcripts of the Teams meeting behind a join link.
+	 *
+	 * @param accessToken Microsoft Graph access token for the user
+	 * @param joinUrl     the link an event joins its meeting by
+	 * @return the transcripts, or null when Teams has no meeting for the link that
+	 *         the signed in user can read
+	 */
+	private static MeetingTranscripts listTranscripts(String accessToken, String joinUrl) {
+		// the link is quoted inside the filter, and the whole filter is then encoded
+		String filter = "JoinWebUrl eq '" + joinUrl.replace("'", "''") + "'";
+		List<Map<String, Object>> meetings = readValues(
+				get(GRAPH_BASE + "/me/onlineMeetings?$filter=" + encode(filter), accessToken, false));
+		if (meetings.isEmpty() || meetings.get(0).get("id") == null) {
+			return null;
+		}
+		String transcripts = GRAPH_BASE + "/me/onlineMeetings/" + encode(meetings.get(0).get("id").toString())
+				+ "/transcripts";
+
+		// when each transcript of the meeting started, oldest first
+		NavigableMap<Instant, String> all = new TreeMap<>();
+		String url = transcripts;
+		for (int page = 0; url != null && page < TRANSCRIPT_PAGES; page++) {
+			Map<String, Object> response = readMap(get(url, accessToken, false));
+			for (Map<String, Object> transcript : values(response)) {
+				Instant started = ConnectorTimes
+						.parseProviderTime(ValueUtils.toStringOrNull(transcript.get("createdDateTime")));
+				if (started != null && transcript.get("id") != null) {
+					all.put(started, transcript.get("id").toString());
+				}
+			}
+			url = nextLink(response);
+		}
+		return new MeetingTranscripts(transcripts, all);
+	}
+
+	/**
+	 * Picks one sitting's transcripts out of its meeting's.
+	 *
+	 * @param all   the id of each of the meeting's transcripts by when it started
+	 * @param event the sitting
+	 * @return the ones that are the sitting's, oldest first
+	 */
+	// shortcut: a sitting's transcripts are told apart by when they started, since
+	// Graph does not say which sitting one belongs to, so a sitting of a series held
+	// far from its own time is not found; upgrade if Graph ever links the two
+	private static NavigableMap<Instant, String> sittingTranscripts(NavigableMap<Instant, String> all,
+			CalendarEvent event) {
+		EventTime last = event.end() == null ? event.start() : event.end();
+		NavigableMap<Instant, String> own = all.subMap(instant(event.start()).minus(SITTING_SLACK), true,
+				instant(last).plus(SITTING_SLACK), true);
+		if (own.isEmpty() && !event.isRecurring()) {
+			// a one-off held at another time than planned: its transcripts are still its own.
+			// A copy, since a link people kept meeting on is shared by more than one event
+			own = new TreeMap<>(all);
+			while (own.size() > ONE_OFF_TRANSCRIPTS) {
+				own.pollFirstEntry();
+			}
+		}
+		return own;
+	}
+
+	private static Instant instant(EventTime time) {
+		return time.localIn(ZoneOffset.UTC).toInstant(ZoneOffset.UTC);
 	}
 
 	/**
@@ -754,7 +881,9 @@ public class MicrosoftCalendarHelper {
 	}
 
 	private static String get(String url, String accessToken, boolean textBody) {
-		return HttpHelperUtility.getRequest(url, headers(accessToken, textBody), null, null, null);
+		// a nextLink comes back in the response, and the request carries the token
+		return HttpHelperUtility.getRequest(ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API),
+				headers(accessToken, textBody), null, null, null);
 	}
 
 	/**

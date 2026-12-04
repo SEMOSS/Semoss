@@ -85,6 +85,7 @@ import prerna.util.FileSystemUtil;
 import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.pptx.SemossPptxInspector;
+import prerna.util.sandbox.SandboxSettings;
 
 final class PlatformAgentToolHandlers {
 
@@ -107,6 +108,7 @@ final class PlatformAgentToolHandlers {
 	private static final int DEFAULT_SKILL_MAX_BYTES = 8 * 1024;
 	private static final int HARD_SKILL_MAX_BYTES = 200 * 1024;
 	private static final int MAX_COMMAND_LENGTH = 4000;
+	private static final int MAX_BASH_OUTPUT_LENGTH = 40_000;
 	private static final String PROP_ENABLE_BASH = "AGENT_DEFAULT_TOOLS_ENABLE_BASH";
 	private static final int MAX_PYTHON_CODE_LENGTH = 200_000;
 	private static final int MAX_PYTHON_OUTPUT_LENGTH = 40_000;
@@ -243,16 +245,28 @@ final class PlatformAgentToolHandlers {
 						List.of(PARAM_PATH)),
 				PlatformAgentToolHandlers::copyAgentFile));
 		if (isBashEnabled()) {
-			add(tools, handler("BashCommand", """
-					Executes one command in the working directory. Allowed commands: %s. \
-					One command per call: no pipes, chaining, redirects (including 2>&1), $(), or backticks. \
-					Use working-directory-relative paths; no absolute paths, ~ paths, or .. . \
-					node, npm, npx are not available here; use ExecuteNodeCode for JavaScript. \
-					Capture output via the tool result, not shell redirects.\
-					""".formatted(describeAllowedCommands()), objectSchema(props(prop("command", stringProp(
-					"Single command to execute. Shell chains, pipes, redirects, and command substitution are blocked.")),
-					prop("description", stringProp("Short reason for running the command."))), List.of("command")),
-					PlatformAgentToolHandlers::bashCommand));
+			if (SandboxSettings.nonoEnabled() || SandboxSettings.openShellEnabled()) {
+				add(tools, handler("BashCommand", """
+						Executes a bash command in the sandboxed working directory. Pipes, chaining (&&, ||, ;), \
+						redirects (>, <, 2>&1), and standard Unix tools are allowed inside the sandbox. \
+						Keep output concise (e.g. pipe through head/tail when inspecting large files).\
+						""",
+						objectSchema(props(prop("command", stringProp("Bash command to execute inside the sandbox.")),
+								prop("description", stringProp("Short reason for running the command."))),
+								List.of("command")),
+						PlatformAgentToolHandlers::bashCommand));
+			} else {
+				add(tools, handler("BashCommand", """
+						Executes one command in the working directory. Allowed commands: %s. \
+						One command per call: no pipes, chaining, redirects (including 2>&1), $(), or backticks. \
+						Use working-directory-relative paths; no absolute paths, ~ paths, or .. . \
+						node, npm, npx are not available here; use ExecuteNodeCode for JavaScript. \
+						Capture output via the tool result, not shell redirects.\
+						""".formatted(describeAllowedCommands()), objectSchema(props(prop("command", stringProp(
+						"Single command to execute. Shell chains, pipes, redirects, and command substitution are blocked.")),
+						prop("description", stringProp("Short reason for running the command."))), List.of("command")),
+						PlatformAgentToolHandlers::bashCommand));
+			}
 		}
 		if (isPythonToolEnabled()) {
 			add(tools, handler("ExecutePythonCode", """
@@ -854,9 +868,14 @@ final class PlatformAgentToolHandlers {
 		if (command.length() > MAX_COMMAND_LENGTH) {
 			return "Error: command exceeds maximum length of " + MAX_COMMAND_LENGTH;
 		}
-		String validationError = validateCommand(command);
-		if (validationError != null) {
-			return "Error: " + validationError;
+		boolean sandboxedBash = (SandboxSettings.nonoEnabled() || SandboxSettings.openShellEnabled())
+				&& tc.ctx.getInsight() != null && tc.ctx.getInsight().getUser() != null
+				&& tc.ctx.getInsight().getUser().getUserSymlinkHelper() != null;
+		if (!sandboxedBash) {
+			String validationError = validateCommand(command);
+			if (validationError != null) {
+				return "Error: " + validationError;
+			}
 		}
 		if (description != null && !description.trim().isEmpty()) {
 			logger.info("[BashCommand] [{}] executing: {}", description, command);
@@ -880,7 +899,14 @@ final class PlatformAgentToolHandlers {
 			cmdUtil.setWorkingDir(tc.root);
 			throw new IllegalArgumentException("Command attempted to navigate outside the working directory sandbox.");
 		}
-		return output == null ? "" : output;
+		if (output == null) {
+			return "";
+		}
+		if (output.length() > MAX_BASH_OUTPUT_LENGTH) {
+			String marker = "\n[output truncated at " + MAX_BASH_OUTPUT_LENGTH + " characters]";
+			return output.substring(0, MAX_BASH_OUTPUT_LENGTH - marker.length()) + marker;
+		}
+		return output;
 	}
 
 	private static String executePythonCode(Map<String, Object> params, ToolContext tc) {

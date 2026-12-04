@@ -84,12 +84,11 @@ public final class WorkTwinIndex {
 	private static final int PDF_PAGES = 5;
 	// a document larger than this is not opened to be read
 	private static final long MAX_DOCUMENT_BYTES = 50L * 1024 * 1024;
-	private static final int MAX_TOKENS = 200;
 	private static final int ATTEMPTS = 2;
 
 	private static final String INSTRUCTIONS = """
-			You describe one file of a person's Digital Twin, so an assistant can tell which file to open for \
-			a question. A Digital Twin is an assistant that answers other people's questions about one person \
+			You describe one file of a person's persona, so an assistant can tell which file to open for \
+			a question. A persona is an assistant that answers other people's questions about one person \
 			from copies of that person's emails, Teams chats and files.
 
 			The input is JSON: "name", the file's name with its folder, and "text", the start of its contents. \
@@ -156,7 +155,7 @@ public final class WorkTwinIndex {
 			String engine = BrainTopicModel.engine(user);
 			IModelEngine model = engine == null ? null : Utility.getModel(engine);
 			if (model == null) {
-				note = "Descriptions need Collaboration's text model; an admin sets " + Constants.COLLAB_LLM_ENGINE_ID
+				note = "Descriptions need Teamwork's text model; an admin sets " + Constants.COLLAB_LLM_ENGINE_ID
 						+ " in RDF_Map.prop";
 			} else {
 				describer = describer(model, user);
@@ -174,7 +173,7 @@ public final class WorkTwinIndex {
 					save(user, project, assetFolder, outcome.entries());
 				}
 			} catch (IOException e) {
-				throw new IllegalStateException("The Digital Twin's files could not be read: " + e.getMessage(), e);
+				throw new IllegalStateException("The persona's files could not be read: " + e.getMessage(), e);
 			}
 		}
 		// counts only: file names and what they hold stay out of the log
@@ -289,7 +288,6 @@ public final class WorkTwinIndex {
 			for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
 				Map<String, Object> params = new LinkedHashMap<>();
 				params.put("temperature", 0);
-				params.put("max_tokens", MAX_TOKENS);
 				params.put("schema", SCHEMA);
 				// an insight of its own: nothing goes through a room
 				Insight insight = new Insight();
