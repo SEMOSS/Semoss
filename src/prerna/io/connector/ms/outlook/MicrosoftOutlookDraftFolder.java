@@ -37,7 +37,6 @@ import prerna.collaboration.BrainProfileUtils;
 import prerna.io.connector.mail.ComposedMail;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.util.ValueUtils;
-import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * Moves a finished draft into the folder the user picked in their Collaboration
@@ -63,10 +62,6 @@ public final class MicrosoftOutlookDraftFolder {
 	 */
 	public static ComposedMail place(User user, ComposedMail draft) {
 		if (draft == null || draft.id() == null) {
-			return draft;
-		}
-		if (!MicrosoftGraphIdentity.actsAsSignedInUser()) {
-			// the folder is one in the owner's own mailbox, not a Microsoft agent's
 			return draft;
 		}
 		String folderId = BrainProfileUtils.draftFolderId(user);

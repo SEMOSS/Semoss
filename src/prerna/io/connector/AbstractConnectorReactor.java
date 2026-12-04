@@ -28,8 +28,7 @@
 package prerna.io.connector;
 
 import prerna.auth.AuthProvider;
-import prerna.io.connector.ms.agent.MicrosoftAgentScope;
-import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
+import prerna.io.connector.ms.obo.MicrosoftOboScope;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
@@ -53,48 +52,11 @@ public abstract class AbstractConnectorReactor extends AbstractReactor {
 
 	@Override
 	public final NounMetadata execute() {
-		try (CredentialScope scope = openCredentialScope()) {
+		requireLogin(getAuthProvider());
+		// null, so nothing changes, unless this is a Microsoft reactor and
+		// ms_agent_mode is obo
+		try (MicrosoftOboScope obo = MicrosoftOboScope.openFor(getAuthProvider(), this.insight)) {
 			return executeAuthenticated();
 		}
-	}
-
-	/**
-	 * Decides whose credentials the reactor runs with, before it runs: the user's
-	 * own login to {@link #getAuthProvider()}, which has to be there.
-	 *
-	 * <p>
-	 * A Microsoft reactor may instead run as a Microsoft agent identity, when the
-	 * insight has one ({@link MicrosoftAgentScope}). Then that identity is checked
-	 * as allowed instead, and is the one the Microsoft helpers use on this thread
-	 * until the scope is closed.
-	 * </p>
-	 *
-	 * @return what to close when the reactor is done
-	 */
-	protected CredentialScope openCredentialScope() {
-		AuthProvider provider = getAuthProvider();
-		if (provider == AuthProvider.MICROSOFT) {
-			// the insight may act as a Microsoft agent identity instead of the user
-			MicrosoftGraphIdentity agent = MicrosoftAgentScope.open(this.insight, () -> requireLogin(provider));
-			if (agent != null) {
-				return agent::close;
-			}
-		}
-		requireLogin(provider);
-		return CredentialScope.NONE;
-	}
-
-	/**
-	 * What a reactor closes when it is done with the credentials it ran with.
-	 */
-	@FunctionalInterface
-	protected interface CredentialScope extends AutoCloseable {
-
-		/** Nothing to close: the user's own login. */
-		CredentialScope NONE = () -> {
-		};
-
-		@Override
-		void close();
 	}
 }

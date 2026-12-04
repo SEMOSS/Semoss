@@ -179,9 +179,6 @@ public class Insight implements Serializable {
 
 	// active project context used to resolve project-scoped reactors and assets
 	private String contextProjectId = null;
-	// the Microsoft identity the Microsoft reactors act as: a Microsoft agent
-	// profile's name, "user" for the user's own login, or null for the default
-	private String microsoftIdentity = null;
 	private String contextProjectName = null;
 
 	// set to true after setContext() successfully changes the context
@@ -846,30 +843,6 @@ public class Insight implements Serializable {
 	 */
 	public boolean isSavedInsight() {
 		return this.projectId != null && this.rdbmsId != null;
-	}
-
-	/**
-	 * The Microsoft identity this insight's Microsoft reactors act as, as chosen
-	 * with {@code MicrosoftIdentity}.
-	 *
-	 * @return a Microsoft agent profile's name, {@code user} for the user's own
-	 *         Microsoft login, or null for the default (a profile bound to the
-	 *         project, else the user's own login)
-	 */
-	public String getMicrosoftIdentity() {
-		return this.microsoftIdentity;
-	}
-
-	/**
-	 * Chooses the Microsoft identity this insight's Microsoft reactors act as.
-	 * Whether the user may use it is checked when it is chosen and again each
-	 * time a reactor runs.
-	 *
-	 * @param microsoftIdentity a profile's name, {@code user}, or null for the
-	 *                          default
-	 */
-	public void setMicrosoftIdentity(String microsoftIdentity) {
-		this.microsoftIdentity = microsoftIdentity;
 	}
 
 	/**

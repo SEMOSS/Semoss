@@ -67,7 +67,6 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
 import prerna.util.ValueUtils;
-import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * The OneDrive operations of Microsoft Graph, as plain calls.
@@ -211,7 +210,7 @@ public class MicrosoftOneDriveHelper {
 	 */
 	public static Map<String, Object> getMyDrive(String accessToken) throws Exception {
 		try {
-			String response = HttpHelperUtility.getRequest(drivePath(null), headers(accessToken), null, null,
+			String response = HttpHelperUtility.getRequest(GRAPH_BASE + "/me/drive", headers(accessToken), null, null,
 					null);
 			Map<String, Object> drive = readMap(response);
 			if (drive == null) {
@@ -348,7 +347,7 @@ public class MicrosoftOneDriveHelper {
 
 		Exception sharedWithMeFailure = null;
 		try {
-			String response = HttpHelperUtility.getRequest(drivePath(null) + "/sharedWithMe", headers(accessToken),
+			String response = HttpHelperUtility.getRequest(GRAPH_BASE + "/me/drive/sharedWithMe", headers(accessToken),
 					null, null, null);
 			for (Map<String, Object> item : valueList(response)) {
 				Map<String, Object> described = MicrosoftOneDriveItemMapper.toDriveItem(item, null);
@@ -425,7 +424,7 @@ public class MicrosoftOneDriveHelper {
 	public static List<Map<String, Object>> listRecentFiles(String accessToken, Instant since, int limit)
 			throws Exception {
 		try {
-			String url = drivePath(null) + "/root/delta?token="
+			String url = GRAPH_BASE + "/me/drive/root/delta?token="
 					+ encodePathSegment(since.truncatedTo(ChronoUnit.SECONDS).toString()) + "&$top=" + PAGE_SIZE;
 			// shortcut: the owner's own drive only, so a file changed in a SharePoint
 			// library or a Teams channel is missed; add the search index, sorted by last
@@ -1611,9 +1610,7 @@ public class MicrosoftOneDriveHelper {
 	 */
 	private static String drivePath(String driveId) {
 		if (ValueUtils.isBlank(driveId)) {
-			// "/me" for the signed in user, unless a Microsoft agent identity says
-			// otherwise
-			return MicrosoftGraphIdentity.userPath(GRAPH_BASE, null) + "/drive";
+			return GRAPH_BASE + "/me/drive";
 		}
 		return GRAPH_BASE + "/drives/" + ConnectorGuards.segment(driveId);
 	}

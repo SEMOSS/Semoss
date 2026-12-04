@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.io.connector.ms.agent;
+package prerna.io.connector.ms.obo;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -40,28 +40,28 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 
-/** Settings, users and a fake Entra shared by the agent identity tests. */
-final class AgentFixtures {
+/** Settings, users and a fake Entra shared by the on-behalf-of tests. */
+final class OboFixtures {
 
 	static final String BLUEPRINT = "11111111-1111-1111-1111-111111111111";
 	static final String AGENT = "22222222-2222-2222-2222-222222222222";
 	static final String TENANT = "contoso.onmicrosoft.com";
 	static final String ENDPOINT = "https://login.microsoftonline.com/" + TENANT + "/oauth2/v2.0/token";
 
-	private AgentFixtures() {
+	private OboFixtures() {
 
 	}
 
-	/** A complete autonomous profile named ops, for ada, plus overrides. */
+	/** A complete obo deployment, with the SEMOSS Microsoft login, plus overrides. */
 	static Map<String, String> settings(String... overrides) {
 		Map<String, String> settings = new HashMap<>();
-		settings.put("ms_agent_profiles", "ops");
-		settings.put("ms_agent_ops_tenant", TENANT);
-		settings.put("ms_agent_ops_blueprint_client_id", BLUEPRINT);
-		settings.put("ms_agent_ops_blueprint_secret", "s3cret");
-		settings.put("ms_agent_ops_agent_identity_id", AGENT);
-		settings.put("ms_agent_ops_target_user", "ops@contoso.com");
-		settings.put("ms_agent_ops_allowed_users", "ada@contoso.com");
+		settings.put("ms_agent_mode", "obo");
+		settings.put("ms_tenant", TENANT);
+		settings.put("ms_client_id", "semoss-app");
+		settings.put("ms_secret_key", "semoss-secret");
+		settings.put("ms_agent_blueprint_client_id", BLUEPRINT);
+		settings.put("ms_agent_blueprint_secret", "s3cret");
+		settings.put("ms_agent_identity_id", AGENT);
 		for (int i = 0; i + 1 < overrides.length; i += 2) {
 			if (overrides[i + 1] == null) {
 				settings.remove(overrides[i]);
@@ -72,35 +72,31 @@ final class AgentFixtures {
 		return settings;
 	}
 
-	static MicrosoftAgentProfile profile(String... overrides) {
-		return MicrosoftAgentProfile.read("ops", settings(overrides)::get);
+	static MicrosoftOboSettings obo(String... overrides) {
+		return new MicrosoftOboSettings(settings(overrides)::get);
 	}
 
-	/** A signed in user whose primary login has this email, and maybe a Microsoft login. */
-	static User user(String email, AccessToken msToken) {
+	/** A signed in user with this email and, unless null, a Microsoft login with this refresh token. */
+	static User user(String email, String refreshToken) {
 		User user = mock(User.class);
 		AccessToken primary = new AccessToken();
 		primary.setProvider(AuthProvider.NATIVE);
 		primary.setId(email);
 		primary.setEmail(email);
+		AccessToken ms = new AccessToken();
+		ms.setProvider(AuthProvider.MICROSOFT);
+		ms.setId("ms-" + email);
+		ms.setEmail(email);
+		ms.setAccess_token(email + "-own-token");
+		ms.setRefresh_token(refreshToken);
 		when(user.isLoggedIn()).thenReturn(true);
 		when(user.getPrimaryLoginToken()).thenReturn(primary);
-		when(user.getAccessToken(AuthProvider.MICROSOFT)).thenReturn(msToken);
+		when(user.getAccessToken(AuthProvider.MICROSOFT)).thenReturn(ms);
 		return user;
 	}
 
-	static AccessToken msLogin(String refreshToken) {
-		AccessToken token = new AccessToken();
-		token.setProvider(AuthProvider.MICROSOFT);
-		token.setId("ms-ada");
-		token.setEmail("ada@contoso.com");
-		token.setAccess_token("ada-graph-token");
-		token.setRefresh_token(refreshToken);
-		return token;
-	}
-
 	/** Answers each token request with T1, T2, ... and records it. */
-	static final class FakeEntra implements MicrosoftAgentTokenProvider.TokenEndpoint {
+	static final class FakeEntra implements MicrosoftOboTokenProvider.TokenEndpoint {
 		final List<String> urls = new ArrayList<>();
 		final List<Map<String, String>> forms = new ArrayList<>();
 		int refuseAt = -1;
@@ -119,13 +115,14 @@ final class AgentFixtures {
 		}
 	}
 
-	static MicrosoftAgentTokenProvider provider(FakeEntra entra, Map<String, String> social,
-			Map<String, String> env, MicrosoftAgentTokenProvider.MetadataEndpoint metadata) {
-		return new MicrosoftAgentTokenProvider(entra, metadata, social::get, env::get);
+	static MicrosoftOboTokenProvider provider(FakeEntra entra, Map<String, String> env,
+			MicrosoftOboTokenProvider.MetadataEndpoint metadata) {
+		Map<String, String> social = settings();
+		return new MicrosoftOboTokenProvider(entra, metadata, social::get, env::get);
 	}
 
-	static MicrosoftAgentTokenProvider provider(FakeEntra entra) {
-		return provider(entra, new HashMap<>(), new HashMap<>(), (url, headers) -> {
+	static MicrosoftOboTokenProvider provider(FakeEntra entra) {
+		return provider(entra, new HashMap<>(), (url, headers) -> {
 			throw new AssertionError("no managed identity call expected");
 		});
 	}

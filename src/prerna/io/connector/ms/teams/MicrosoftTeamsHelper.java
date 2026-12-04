@@ -53,7 +53,6 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.security.HttpHelperUtility;
-import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * Helper utility for Microsoft Teams connector operations.
@@ -125,7 +124,7 @@ public class MicrosoftTeamsHelper {
 	 * @throws Exception if the list retrieval fails
 	 */
 	public static List<Map<String, Object>> listTeams(String accessToken, int limit) throws Exception {
-		final String JOINED_TEAMS = MicrosoftGraphIdentity.userPath(GRAPH_BASE, null) + "/joinedTeams";
+		final String JOINED_TEAMS = GRAPH_BASE + "/me/joinedTeams";
 
 		try {
 			Map<String, String> headers = MicrosoftLoginUtils.getBearerHeader(accessToken);
