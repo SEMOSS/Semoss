@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.auth.utils.reactors.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,7 +35,8 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutEdge;
+import prerna.auth.utils.CatalogDependencyDirection;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutEdge;
 
 /**
  * Tracing what a catalog item reaches in the admin dependency map, without a

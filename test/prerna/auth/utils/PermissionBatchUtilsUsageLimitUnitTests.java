@@ -703,6 +703,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 		dependOnTheModel();
 		execute("INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) VALUES (?,?,?,?)",
 				PROJECT_ID, "CODE", DATABASE_ID, IEngine.CATALOG_TYPE.DATABASE.name());
+		CatalogDependencyLinks.markChanged();
 
 		// a shared rule cannot be a person's limit, so the model refuses the change
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, PROJECT_ID,
@@ -899,6 +900,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 		UnitTestSecurityAuthUtils.createProject(PROJECT_ID, "limited project", owner);
 		execute("INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) VALUES (?,?,?,?)",
 				PROJECT_ID, "CODE", MODEL_ID, IEngine.CATALOG_TYPE.MODEL.name());
+		CatalogDependencyLinks.markChanged();
 	}
 
 	private static ModelUsageLimit direct(String userId) {

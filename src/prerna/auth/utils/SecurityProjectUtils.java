@@ -329,6 +329,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to save the project row of project {}", Utility.cleanLogString(projectId), e);
 		}
+		// Saving the project row can change its type on every link it is part of, so
+		// the kept links are read again
+		CatalogDependencyLinks.markChanged();
 
 		// the project's insights and their metadata, and on a reload the permissions
 		// of insights that no longer exist, in a second transaction, so a failure
@@ -662,6 +665,10 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to update project properties in the security database", e);
+		} finally {
+			// A new project type is written on every link the project is part of, so the
+			// kept links are read again
+			CatalogDependencyLinks.markChanged();
 		}
 	}
 
@@ -669,7 +676,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * Updates a project's name, type, cost and global flag on the caller's
 	 * connection, in its transaction. A project type is kept current on the
 	 * project's dependency links too, the links it has and the links to it
-	 * ({@link SecurityCatalogDependencyUtils#updateProjectType}).
+	 * ({@link SecurityCatalogDependencyUtils#updateProjectType}), and the caller
+	 * marks the links changed once its transaction has committed
+	 * ({@link CatalogDependencyLinks#markChanged()}).
 	 *
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction

@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.masterdatabase.util;
+package prerna.reactor.masterdatabase;
 
 import java.io.File;
 import java.io.IOException;
@@ -55,12 +55,23 @@ public class GenerateMetamodelUtility {
 	private static final Logger classLogger = LogManager.getLogger(GenerateMetamodelUtility.class);
 	private static final Gson GSON = new GsonBuilder().create();
 
+	private GenerateMetamodelUtility() {
+	}
+
 	/**
-	 * 
-	 * @param databaseId
-	 * @return
+	 * The positions of a database's metamodel tables. They are read from the local
+	 * master database, then from the positions cached for the database, and last
+	 * from the position file beside its OWL, which is laid out first when it does
+	 * not exist. Positions read from anywhere but the local master database are
+	 * saved there.
+	 *
+	 * @param databaseId   the database
+	 * @param databaseName its name, for laying out its OWL
+	 * @param smssFile     the path of its smss file, to find its OWL
+	 * @return the {@code top} and {@code left} of each table, by name; empty when
+	 *         none can be read
 	 */
-	public static Map<String, Object> getMetamodelPositions(String databaseId, String databaseName, String smssFile) {
+	static Map<String, Object> getMetamodelPositions(String databaseId, String databaseName, String smssFile) {
 		Map<String, Object> positions = MasterDatabaseUtility.getMetamodelPositions(databaseId);
 
 		// Could not find in database, read from file

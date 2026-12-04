@@ -154,6 +154,8 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		assertEquals("Embeds", embedder.get("description"));
 		assertEquals(false, embedder.get("isDelegated"));
 		assertNull(embedder.get("delegatedPermission"));
+		assertEquals("OWN", embedder.get("access"));
+		assertEquals("OWN", edges.get("agent1|vector1|KNOWLEDGE").get("access"));
 	}
 
 	@Test
@@ -172,7 +174,9 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		assertEquals(VECTOR_TYPE, vector.get("type"));
 		assertEquals("DEPENDENCIES", vector.get("side"));
 		assertEquals(1, vector.get("depth"));
-		assertEquals(Set.of("agent1|vector1|KNOWLEDGE"), byId(graph.get("edges")).keySet());
+		Map<String, Map<String, Object>> edges = byId(graph.get("edges"));
+		assertEquals(Set.of("agent1|vector1|KNOWLEDGE"), edges.keySet());
+		assertEquals("GAP", edges.get("agent1|vector1|KNOWLEDGE").get("access"));
 		assertFalse(graph.toString().contains(MODEL));
 	}
 
@@ -228,7 +232,9 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		assertEquals(AGENT, throughHidden.get("source"));
 		assertEquals(UserCatalogDependencyGraph.HIDDEN_DEPENDENTS_ID, throughHidden.get("target"));
 		assertEquals(false, throughHidden.get("isDelegated"));
+		assertNull(throughHidden.get("access"));
 		Map<String, Object> fromHidden = edges.get("hidden-dependents|model1|HIDDEN");
+		assertNull(fromHidden.get("access"));
 		assertEquals(UserCatalogDependencyGraph.HIDDEN_DEPENDENTS_ID, fromHidden.get("source"));
 		assertEquals(MODEL, fromHidden.get("target"));
 		assertEquals(UserCatalogDependencyGraph.HIDDEN_ROLE, fromHidden.get("role"));
@@ -250,6 +256,7 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 				.get("agent1|vector1|KNOWLEDGE");
 		assertEquals(true, asReader.get("isDelegated"));
 		assertNull(asReader.get("delegatedPermission"));
+		assertEquals("DELEGATED", asReader.get("access"));
 
 		Map<String, Map<String, Object>> asOwner = byId(UserCatalogDependencyGraph
 				.read(admin, AGENT, AGENT_TYPE, CatalogDependencyDirection.DEPENDENCIES, null).get("edges"));
@@ -257,6 +264,28 @@ public class UserCatalogDependencyGraphUnitTests extends AbstractSecurityUtilsUn
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
 				asOwner.get("agent1|vector1|KNOWLEDGE").get("delegatedPermission"));
 		assertEquals(false, asOwner.get("vector1|model1|EMBEDDER").get("isDelegated"));
+	}
+
+	@Test
+	void aLinkThePermissionOfTheAgentBehindItCoversIsAGapWhereItsItemIsUsedOnItsOwn() throws Exception {
+		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, AGENT, MEMBER_ID, READ_ONLY);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, MEMBER_ID, VECTOR, READ_ONLY);
+		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
+			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
+			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
+			SecurityEngineUtils.setEngineGranteePermission(admin, AGENT, "PROJECT", MODEL, READ_ONLY, null);
+		}
+
+		Map<String, Map<String, Object>> fromTheAgent = byId(UserCatalogDependencyGraph
+				.read(member, AGENT, AGENT_TYPE, CatalogDependencyDirection.DEPENDENCIES, null).get("edges"));
+		assertEquals("OWN", fromTheAgent.get("agent1|vector1|KNOWLEDGE").get("access"));
+		assertEquals("DELEGATED", fromTheAgent.get("vector1|model1|EMBEDDER").get("access"));
+		assertEquals(false, fromTheAgent.get("vector1|model1|EMBEDDER").get("isDelegated"));
+
+		Map<String, Map<String, Object>> fromTheVector = byId(UserCatalogDependencyGraph
+				.read(member, VECTOR, VECTOR_TYPE, CatalogDependencyDirection.BOTH, null).get("edges"));
+		assertEquals("GAP", fromTheVector.get("vector1|model1|EMBEDDER").get("access"));
+		assertEquals("OWN", fromTheVector.get("agent1|vector1|KNOWLEDGE").get("access"));
 	}
 
 	@Test

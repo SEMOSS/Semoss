@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.masterdatabase.util;
+package prerna.auth.utils.reactors.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,10 +41,10 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutEdge;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutNode;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Position;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Result;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutEdge;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutNode;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.Position;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.Result;
 
 /**
  * The admin dependency map's layout and cycle detection, without a database.

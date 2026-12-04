@@ -30,9 +30,9 @@ package prerna.reactor.security;
 import java.util.Map;
 
 import prerna.auth.User;
-import prerna.auth.utils.AdminCatalogDependencyGraph;
 import prerna.auth.utils.CatalogDependencyDirection;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.reactors.admin.AdminCatalogDependencyGraph;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;

@@ -60,10 +60,10 @@ import prerna.auth.utils.CatalogDependencyReader.DescriptionsAndTags;
  * </p>
  *
  * <p>
- * The links are read a level at a time, one query for each level, and the
- * dependencies, their descriptions and tags, and the user's permissions and
- * access requests in a fixed number of queries, whatever the number of
- * dependencies.
+ * The links come from the ones {@link CatalogDependencyLinks} keeps, walked a
+ * level at a time, and the dependencies, their descriptions and tags, and the
+ * user's permissions and access requests are read in a fixed number of queries,
+ * whatever the number of dependencies.
  * </p>
  */
 public final class UserCatalogDependencies {
