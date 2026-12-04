@@ -196,6 +196,8 @@ public final class UserAuditTrailUtils {
 					new AuditedAction(AuditEventType.ENGINE_METADATA_UPDATE, AuditTargetType.ENGINE)),
 			Map.entry("SetEngineDisplayName",
 					new AuditedAction(AuditEventType.ENGINE_DISPLAY_NAME_UPDATE, AuditTargetType.ENGINE)),
+			Map.entry("SetModelId",
+					new AuditedAction(AuditEventType.ENGINE_METADATA_UPDATE, AuditTargetType.MODEL)),
 			Map.entry("SetProjectMetadata",
 					new AuditedAction(AuditEventType.PROJECT_METADATA_UPDATE, AuditTargetType.PROJECT)),
 			Map.entry("LoadProjectMetadata",
