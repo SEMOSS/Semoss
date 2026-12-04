@@ -40,6 +40,7 @@ import prerna.io.connector.mail.MailApp;
 import prerna.io.connector.mail.MailRecipients;
 import prerna.io.connector.mail.OutgoingMail;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * Replies to a message in the signed in user's own Microsoft 365 mailbox,
@@ -80,7 +81,9 @@ public class MicrosoftOutlookReplyMailReactor extends AbstractReplyMailReactor {
 				request.attachments().stream().map(file -> file.getAbsolutePath()).toArray(String[]::new));
 
 		// a Collaboration owner's reply is HTML in their font and signature; anyone else's goes as given
-		BrainDraftFormat.Format look = BrainDraftFormat.forOwner(user);
+		// the owner's look is for the owner's own mailbox, not a Microsoft agent's
+		BrainDraftFormat.Format look = MicrosoftGraphIdentity.actsAsSignedInUser() ? BrainDraftFormat.forOwner(user)
+				: null;
 		boolean html = look != null || request.html();
 		String body = look == null ? request.body() : BrainDraftFormat.body(look, request.body(), request.html());
 		Map<String, Object> draft;

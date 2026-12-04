@@ -40,6 +40,7 @@ import prerna.io.connector.mail.MailApp;
 import prerna.io.connector.mail.OutgoingMail;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.util.ValueUtils;
+import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * Saves an email as a draft in the signed in user's own Microsoft 365 mailbox,
@@ -64,7 +65,9 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 	protected ComposedMail saveDraft(User user, OutgoingMail mail) throws Exception {
 		// a Collaboration owner's draft is in their font and signature, from their own address so Outlook lists a
 		// sender; anyone else's goes as given with no from address, so it belongs to the token's mailbox
-		BrainDraftFormat.Format look = BrainDraftFormat.forOwner(user);
+		// the owner's look is for the owner's own mailbox, not a Microsoft agent's
+		BrainDraftFormat.Format look = MicrosoftGraphIdentity.actsAsSignedInUser() ? BrainDraftFormat.forOwner(user)
+				: null;
 		String[] sender = look == null ? null : BrainDraftFormat.sender(user);
 		Map<String, Object> message = MicrosoftOutlookMailHelper.buildMessage(mail.subject(),
 				look == null ? mail.body() : BrainDraftFormat.body(look, mail.body(), mail.html()), look != null || mail.html(),
@@ -97,6 +100,11 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 	private static String outlookId(User user, String id) {
 		if (!id.startsWith("email:")) {
 			return id;
+		}
+		if (!MicrosoftGraphIdentity.actsAsSignedInUser()) {
+			throw new IllegalArgumentException(
+					"An emailRef names mail in your own Brain, which a Microsoft agent identity cannot answer;"
+							+ " pass an id a read returned.");
 		}
 		Map<String, Object> email = BrainThreadMessages.composeSource(user, id);
 		if (email == null || !(email.get("id") instanceof String outlookId)) {

@@ -36,6 +36,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 import prerna.io.connector.IAccessTokenFiller;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -87,12 +88,22 @@ public final class MicrosoftLoginUtils {
 	 * user object and whatever reads it next gets the new one.
 	 * </p>
 	 *
+	 * <p>
+	 * While a reactor runs as a Microsoft agent identity for this user
+	 * ({@link MicrosoftGraphIdentity}), the token is the agent's instead.
+	 * </p>
+	 *
 	 * @param user the user to act for
 	 * @return an access token for the Microsoft provider
 	 * @throws Exception if the user is not logged in to Microsoft, or their login
 	 *                   can no longer be refreshed
 	 */
 	public static String getValidAccessToken(User user) throws Exception {
+		MicrosoftGraphIdentity agent = MicrosoftGraphIdentity.forUser(user);
+		if (agent != null) {
+			// the reactor runs as a Microsoft agent identity, for this user
+			return agent.accessToken();
+		}
 		if (user == null) {
 			throwLoginError(getLoginErrorDetails());
 		}
@@ -161,6 +172,10 @@ public final class MicrosoftLoginUtils {
 	 * @return the Microsoft account email, or null when it is unavailable
 	 */
 	public static String getMicrosoftEmail(User user) {
+		MicrosoftGraphIdentity agent = MicrosoftGraphIdentity.forUser(user);
+		if (agent != null) {
+			return agent.email();
+		}
 		if (user == null) {
 			return null;
 		}

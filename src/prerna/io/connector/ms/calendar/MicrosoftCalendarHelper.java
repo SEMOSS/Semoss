@@ -77,6 +77,7 @@ import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
 import prerna.security.HttpStatusException;
 import prerna.util.ValueUtils;
+import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * The calendar operations of Microsoft Graph, as plain calls.
@@ -483,7 +484,7 @@ public class MicrosoftCalendarHelper {
 		body.put("endTime", utcMoment(end));
 		body.put("availabilityViewInterval", AVAILABILITY_INTERVAL);
 
-		String response = HttpHelperUtility.postRequestStringBody(GRAPH_BASE + "/me/calendar/getSchedule",
+		String response = HttpHelperUtility.postRequestStringBody(mailboxPath(null) + "/calendar/getSchedule",
 				headers(accessToken, false), GSON.toJson(body), ContentType.APPLICATION_JSON, null, null, null);
 		List<Availability> entries = new ArrayList<>();
 		for (Map<String, Object> entry : readValues(response)) {
@@ -521,7 +522,7 @@ public class MicrosoftCalendarHelper {
 			throw new IllegalArgumentException("This event has no Teams meeting, so it has no transcript.");
 		}
 		try {
-			MeetingTranscripts meeting = listTranscripts(accessToken, event.joinUrl());
+			MeetingTranscripts meeting = listTranscripts(accessToken, mailboxPath(null), event.joinUrl());
 			if (meeting == null) {
 				throw new IllegalArgumentException(NO_MEETING);
 			}
@@ -556,8 +557,11 @@ public class MicrosoftCalendarHelper {
 	 *                                  of any of the meetings be listed
 	 */
 	public static Set<String> findTranscribedEvents(String accessToken, List<CalendarEvent> events) {
+		// worked out here: the lookups run on other threads, which have no Microsoft
+		// identity of their own
+		String me = mailboxPath(null);
 		return findTranscribedEvents(events, Instant.now(), joinUrl -> {
-			MeetingTranscripts meeting = listTranscripts(accessToken, joinUrl);
+			MeetingTranscripts meeting = listTranscripts(accessToken, me, joinUrl);
 			return meeting == null ? new TreeMap<>() : meeting.started();
 		});
 	}
@@ -619,19 +623,21 @@ public class MicrosoftCalendarHelper {
 	 * Lists the transcripts of the Teams meeting behind a join link.
 	 *
 	 * @param accessToken Microsoft Graph access token for the user
+	 * @param me          the url of the signed in user, {@link #mailboxPath(String)}
+	 *                    of null
 	 * @param joinUrl     the link an event joins its meeting by
 	 * @return the transcripts, or null when Teams has no meeting for the link that
 	 *         the signed in user can read
 	 */
-	private static MeetingTranscripts listTranscripts(String accessToken, String joinUrl) {
+	private static MeetingTranscripts listTranscripts(String accessToken, String me, String joinUrl) {
 		// the link is quoted inside the filter, and the whole filter is then encoded
 		String filter = "JoinWebUrl eq '" + joinUrl.replace("'", "''") + "'";
 		List<Map<String, Object>> meetings = readValues(
-				get(GRAPH_BASE + "/me/onlineMeetings?$filter=" + encode(filter), accessToken, false));
+				get(me + "/onlineMeetings?$filter=" + encode(filter), accessToken, false));
 		if (meetings.isEmpty() || meetings.get(0).get("id") == null) {
 			return null;
 		}
-		String transcripts = GRAPH_BASE + "/me/onlineMeetings/" + encode(meetings.get(0).get("id").toString())
+		String transcripts = me + "/onlineMeetings/" + encode(meetings.get(0).get("id").toString())
 				+ "/transcripts";
 
 		// when each transcript of the meeting started, oldest first
@@ -893,11 +899,9 @@ public class MicrosoftCalendarHelper {
 	 * @return the url up to the mailbox
 	 */
 	private static String mailboxPath(String mailbox) {
-		if (ValueUtils.isBlank(mailbox)) {
-			// the delegated shape, where the token already says who this is
-			return GRAPH_BASE + "/me";
-		}
-		return GRAPH_BASE + "/users/" + encode(mailbox.trim());
+		// "/me" for the signed in user, unless a Microsoft agent identity says
+		// otherwise
+		return MicrosoftGraphIdentity.userPath(GRAPH_BASE, mailbox);
 	}
 
 	/**
