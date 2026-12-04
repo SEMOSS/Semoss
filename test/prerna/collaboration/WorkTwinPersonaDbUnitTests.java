@@ -129,11 +129,11 @@ class WorkTwinPersonaDbUnitTests {
 		assertEquals(false, WorkTwinPersona.get(user).get("exists"));
 
 		Map<String, Object> saved = WorkTwinPersona.save(user, Map.of("voice",
-				"  ## Digital Twin\r\nShort and direct.\n\n\n\n# No small talk.  ", "short", "x".repeat(900)));
+				"  ## Persona\r\nShort and direct.\n\n\n\n# No small talk.  ", "short", "x".repeat(900)));
 		assertEquals(true, saved.get("exists"));
 		Map<?, ?> sections = (Map<?, ?>) saved.get("sections");
 		// no line can pass for a heading of the prompt, and blank runs close up
-		assertEquals("Digital Twin\nShort and direct.\n\nNo small talk.", sections.get("voice"));
+		assertEquals("Persona\nShort and direct.\n\nNo small talk.", sections.get("voice"));
 		assertEquals(400, ((String) sections.get("short")).length());
 		assertEquals("", sections.get("limits"));
 		assertEquals(WorkTwinPersona.SECTIONS.keySet(), sections.keySet());
@@ -144,7 +144,7 @@ class WorkTwinPersonaDbUnitTests {
 		changes.put("limits", "Pay and HR matters: send people to Dana Smith.");
 		sections = (Map<?, ?>) WorkTwinPersona.save(user, changes).get("sections");
 		assertEquals("", sections.get("short"));
-		assertEquals("Digital Twin\nShort and direct.\n\nNo small talk.", sections.get("voice"));
+		assertEquals("Persona\nShort and direct.\n\nNo small talk.", sections.get("voice"));
 		assertEquals("Pay and HR matters: send people to Dana Smith.", sections.get("limits"));
 	}
 
@@ -168,7 +168,7 @@ class WorkTwinPersonaDbUnitTests {
 		WorkTwinPersona.save(user, Map.of("voice", "Direct.", "limits", "Budgets: ask Dana Smith."));
 		String block = WorkTwinPersona.block(ownerId, ownerType, TWIN, "Robin Reyes");
 		assertNotNull(block);
-		assertTrue(block.startsWith("## Persona of Robin Reyes\n"), block);
+		assertTrue(block.startsWith("## Style of Robin Reyes\n"), block);
 		// in reading order, under titles the server wrote
 		assertTrue(block.indexOf("### Voice\nDirect.") < block
 				.indexOf("### Leave to Robin Reyes\nBudgets: ask Dana Smith."), block);
@@ -332,8 +332,8 @@ class WorkTwinPersonaDbUnitTests {
 		assertFalse(text.contains("About decide."), text);
 		assertFalse(text.contains("About review."), text);
 		// it is the text of a tool's result, never a twin's section of a prompt
-		assertFalse(text.contains("## Persona of"), text);
-		assertFalse(text.contains("Digital Twin"), text);
+		assertFalse(text.contains("## Style of"), text);
+		assertFalse(text.contains("persona") || text.contains("Digital Twin"), text);
 
 		assertEquals(Map.of("enabled", false), WorkTwinPersona.setAssistant(user, false));
 		WorkTwinPersona.setAssistant(user, false);

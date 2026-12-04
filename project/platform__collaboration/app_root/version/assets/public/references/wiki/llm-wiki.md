@@ -8,7 +8,7 @@ organize, or lint their personal knowledge wiki.
 ## Where the wiki lives and how to reach it
 
 The wiki always lives in the authenticated owner's SEMOSS user asset folder at
-`USER_ROOT/version/assets/llm-wiki`, regardless of which Collaboration chat or SEMOSS room
+`USER_ROOT/version/assets/llm-wiki`, regardless of which Teamwork chat or SEMOSS room
 is open. It is never stored only inside a chat's room directory (`ROOT`).
 
 Room file tools (`ReadFile`, `WriteFile`, `EditFile`, `MultiEdit`, `MoveFile`, `DeleteFile`,
@@ -119,9 +119,9 @@ Initialize only when the owner explicitly asks and `exists` is `False`. Confirm 
 domain if unclear, run `wiki.init(title, domain)`, then tailor `schema.md` for the owner's
 domain and initial tag vocabulary. Do not pre-generate empty placeholder concept pages.
 
-### 2. Ingest (Collaboration-integrated)
+### 2. Ingest (Teamwork-integrated)
 
-1. Gather the source using Collaboration tools:
+1. Gather the source using Teamwork tools:
    - Email threads: `SearchMail` -> `ReadThread(conversationId=..., includeAttachments=true)`.
    - Teams chats: `ListChats(query=..., person=...)` -> `ListChatMessages(chatId=...)`.
    - OneDrive / email attachments: `DownloadDriveFile` or `DownloadAttachment` into `ROOT`,

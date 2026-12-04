@@ -282,7 +282,7 @@ class AppCreationAuditTest {
 
 			IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, reactor::execute);
 
-			assertEquals("A Digital Twin cannot be cloned.", refused.getMessage());
+			assertEquals("A persona cannot be cloned.", refused.getMessage());
 			helper.verifyNoInteractions();
 		}
 	}

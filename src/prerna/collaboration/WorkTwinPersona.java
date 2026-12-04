@@ -144,7 +144,7 @@ public final class WorkTwinPersona {
 				}
 			}
 			if (sections.isEmpty()) {
-				throw new IllegalArgumentException("Write at least one section, or delete the persona");
+				throw new IllegalArgumentException("Write at least one section, or delete your style");
 			}
 			write(ownerId, ownerType, "BRIEF_JSON", CollaborationDbUtils.toJson(sections));
 		}

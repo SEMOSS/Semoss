@@ -158,7 +158,7 @@ public class CollaborationDbUtils {
 			}
 		} catch (SQLException e) {
 			classLogger.error("Collaboration query failed [{}]", sql, e);
-			throw new IllegalStateException("Collaboration query failed", e);
+			throw new IllegalStateException("Teamwork query failed", e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, ps, rs);
 		}
@@ -177,7 +177,7 @@ public class CollaborationDbUtils {
 			}
 		} catch (SQLException e) {
 			classLogger.error("Collaboration query failed [{}]", sql, e);
-			throw new IllegalStateException("Collaboration query failed", e);
+			throw new IllegalStateException("Teamwork query failed", e);
 		}
 		return rows;
 	}
@@ -215,7 +215,7 @@ public class CollaborationDbUtils {
 				return update(batch, sql, params);
 			} catch (SQLException e) {
 				classLogger.error("Collaboration update failed [{}]", sql, e);
-				throw new IllegalStateException("Collaboration update failed", e);
+				throw new IllegalStateException("Teamwork update failed", e);
 			}
 		}
 		IRDBMSEngine engine = db();
@@ -233,7 +233,7 @@ public class CollaborationDbUtils {
 		} catch (SQLException e) {
 			rollback(conn);
 			classLogger.error("Collaboration update failed [{}]", sql, e);
-			throw new IllegalStateException("Collaboration update failed", e);
+			throw new IllegalStateException("Teamwork update failed", e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, ps);
 		}
@@ -248,7 +248,7 @@ public class CollaborationDbUtils {
 				work.run(batch);
 			} catch (SQLException e) {
 				classLogger.error("Collaboration transaction failed", e);
-				throw new IllegalStateException("Collaboration transaction failed", e);
+				throw new IllegalStateException("Teamwork transaction failed", e);
 			}
 			return;
 		}
@@ -267,7 +267,7 @@ public class CollaborationDbUtils {
 		} catch (SQLException e) {
 			rollback(conn);
 			classLogger.error("Collaboration transaction failed", e);
-			throw new IllegalStateException("Collaboration transaction failed", e);
+			throw new IllegalStateException("Teamwork transaction failed", e);
 		} catch (RuntimeException e) {
 			// before setAutoCommit(true) below, which would commit the partial work
 			rollback(conn);
@@ -298,7 +298,7 @@ public class CollaborationDbUtils {
 			try {
 				work.run(BATCH.get());
 			} catch (SQLException e) {
-				throw new IllegalStateException("Collaboration batch failed", e);
+				throw new IllegalStateException("Teamwork batch failed", e);
 			}
 			return;
 		}

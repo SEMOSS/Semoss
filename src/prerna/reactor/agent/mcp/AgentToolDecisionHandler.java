@@ -181,7 +181,7 @@ public final class AgentToolDecisionHandler {
 		boolean collaborationTool = CollaborationAgentTools.isTool(toolName) && CollaborationAgentTools.isToolMeta(storedToolMeta);
 		boolean twinFile = collaborationTool && CollaborationAgentTools.isTwinFileTool(toolName);
 		if (twinFile && (roomId == null || roomId.isBlank())) {
-			throw new IllegalStateException("This approval has no Digital Twin chat. Request the change again.");
+			throw new IllegalStateException("This approval has no persona chat. Request the change again.");
 		}
 		String engineId = delegationSubmit || delegationRequest || collaborationTool ? null
 				: AbstractReactor.resolveContextEngineId(engineIdFromPendingAction(pendingAction), this.insight);
@@ -201,7 +201,7 @@ public final class AgentToolDecisionHandler {
 					expectedTwin = run == null ? null : run.get("workspaceId");
 				}
 				if (!WorkTwinFiles.approvalMatches(executionRoom, expectedTwin)) {
-					throw new IllegalStateException("The Digital Twin in this chat changed. Request the change again.");
+					throw new IllegalStateException("The persona in this chat changed. Request the change again.");
 				}
 			}
 			if (twinFile || MCPUtility.ROOM_MCP_ID.equals(engineId)) {
