@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.masterdatabase.util;
+package prerna.util.layout;
 
 import java.awt.geom.Rectangle2D;
 import java.util.ArrayList;
@@ -36,7 +36,7 @@ import java.util.Map;
 import java.util.Map.Entry;
 
 /**
- * Separates the rectangles of a metamodel layout so no two overlap.
+ * Separates the rectangles of a layout so no two overlap.
  */
 public class Rectangles {
 

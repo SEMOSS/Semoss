@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.masterdatabase.util;
+package prerna.auth.utils.reactors.admin;
 
 import java.awt.geom.Rectangle2D;
 import java.nio.charset.StandardCharsets;
@@ -54,6 +54,9 @@ import org.graphstream.graph.implementations.MultiGraph;
 import org.graphstream.ui.layout.Layout;
 import org.graphstream.ui.layout.springbox.implementations.SpringBox;
 
+import prerna.util.layout.ForceLayouts;
+import prerna.util.layout.Rectangles;
+
 /**
  * Lays out the catalog dependency graph for the admin dependency map: a
  * position in pixels for every engine and project, which weakly connected
@@ -69,27 +72,27 @@ import org.graphstream.ui.layout.springbox.implementations.SpringBox;
  * the nodes without any link follow below as one block, grouped by type.
  * </p>
  */
-public final class CatalogDependencyGraphLayout {
+final class CatalogDependencyGraphLayout {
 
 	/** The width of a node's box, in pixels */
-	public static final double NODE_WIDTH = 240;
+	static final double NODE_WIDTH = 240;
 	/** The height of a node's box, in pixels */
-	public static final double NODE_HEIGHT = 64;
+	static final double NODE_HEIGHT = 64;
 	/** The space kept between the boxes of one component */
 	static final double NODE_GAP = 40;
 	/** The space kept between two components, and before the isolated block */
-	static final double COMPONENT_GAP = 200;
+	private static final double COMPONENT_GAP = 200;
 	/** Pixels per SpringBox unit across */
-	static final double SCALE_X = 320;
+	private static final double SCALE_X = 320;
 	/** Pixels per SpringBox unit down */
-	static final double SCALE_Y = 160;
+	private static final double SCALE_Y = 160;
 	/** The width to height ratio the packing aims for */
-	static final double ASPECT = 16.0 / 9.0;
+	private static final double ASPECT = 16.0 / 9.0;
 	/**
 	 * Above this many nodes a component is snapped to a grid rather than separated
 	 * with {@link Rectangles}, which compares every pair
 	 */
-	public static final int DEFAULT_GRID_THRESHOLD = 2_500;
+	private static final int DEFAULT_GRID_THRESHOLD = 2_500;
 
 	private static final double CELL_WIDTH = NODE_WIDTH + NODE_GAP;
 	private static final double CELL_HEIGHT = NODE_HEIGHT + NODE_GAP;
@@ -97,15 +100,15 @@ public final class CatalogDependencyGraphLayout {
 	/**
 	 * A node to place: its id, its type to group isolated nodes by, and its name
 	 */
-	public record LayoutNode(String id, String type, String name) {
+	record LayoutNode(String id, String type, String name) {
 	}
 
 	/** A link from the item that depends (source) to what it depends on (target) */
-	public record LayoutEdge(String id, String source, String target) {
+	record LayoutEdge(String id, String source, String target) {
 	}
 
 	/** A node's top left corner, in pixels */
-	public record Position(double x, double y) {
+	record Position(double x, double y) {
 	}
 
 	/**
@@ -125,14 +128,14 @@ public final class CatalogDependencyGraphLayout {
 	 * @param width          the width of the whole layout, in pixels
 	 * @param height         the height of the whole layout, in pixels
 	 */
-	public record Result(Map<String, Position> positions, Map<String, Integer> components, Set<String> inCycleEdges,
+	record Result(Map<String, Position> positions, Map<String, Integer> components, Set<String> inCycleEdges,
 			int cycles, int componentCount, int isolatedCount, double width, double height) {
 
 		/**
 		 * Keeps the positions, components and links in cycles read only, in their
 		 * order.
 		 */
-		public Result {
+		Result {
 			positions = Collections.unmodifiableMap(positions);
 			components = Collections.unmodifiableMap(components);
 			inCycleEdges = Collections.unmodifiableSet(inCycleEdges);
@@ -171,7 +174,7 @@ public final class CatalogDependencyGraphLayout {
 	 *              not both nodes is left out
 	 * @return the layout
 	 */
-	public static Result layout(Collection<LayoutNode> nodes, Collection<LayoutEdge> edges) {
+	static Result layout(Collection<LayoutNode> nodes, Collection<LayoutEdge> edges) {
 		return layout(nodes, edges, DEFAULT_GRID_THRESHOLD);
 	}
 
@@ -383,7 +386,7 @@ public final class CatalogDependencyGraphLayout {
 				graph.addEdge(edge.id(), edge.source(), edge.target());
 			}
 		}
-		GenerateMetamodelLayout.computeLayout(layout);
+		ForceLayouts.settle(layout);
 
 		Map<String, double[]> scaled = new LinkedHashMap<>();
 		for (String id : ids) {

@@ -525,8 +525,10 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * Keeps a project's type current on every link it is part of: the links to what
 	 * it depends on, and the links of the items that depend on it. Runs on the
 	 * caller's connection, in the transaction that changes the project's type, so
-	 * the project and its links never disagree. A type that is not a project type
-	 * changes nothing.
+	 * the project and its links never disagree, and the caller marks the links
+	 * changed once that transaction has committed
+	 * ({@link CatalogDependencyLinks#markChanged()}). A type that is not a project
+	 * type changes nothing.
 	 *
 	 * @param connection  the security database connection, in the caller's
 	 *                    transaction
@@ -567,6 +569,10 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to delete the dependencies of {}", Utility.cleanLogString(catalogId), e);
+		} finally {
+			// The kept links are read again on the next read, whether the delete
+			// committed or not
+			CatalogDependencyLinks.markChanged();
 		}
 	}
 
@@ -590,6 +596,17 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		}
 	}
 
+	/**
+	 * Runs a write to the links in one transaction, and marks the links changed
+	 * once it has ended ({@link CatalogDependencyLinks#markChanged()}), so the next
+	 * read reads them again.
+	 *
+	 * @param catalogId the engine id or project id whose links are written
+	 * @param action    what the write does, for the log, such as {@code set the
+	 *                  dependencies of}
+	 * @param work      the write
+	 * @throws IllegalStateException when the write fails; nothing is changed
+	 */
 	private static void inTransaction(String catalogId, String action, WriteWork work) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
@@ -602,6 +619,10 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to {} {}", action, catalogId, e);
 			throw new IllegalStateException("Unable to save the dependencies of " + catalogId, e);
+		} finally {
+			// The transaction has committed or rolled back, so the next read of the links
+			// sees what the database holds now
+			CatalogDependencyLinks.markChanged();
 		}
 	}
 

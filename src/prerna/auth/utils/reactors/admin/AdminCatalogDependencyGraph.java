@@ -25,12 +25,13 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.auth.utils.reactors.admin;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -41,13 +42,19 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+
 import prerna.auth.AccessPermissionEnum;
+import prerna.auth.utils.CatalogDependencyDirection;
+import prerna.auth.utils.CatalogDependencyReader;
 import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutEdge;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutNode;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Position;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutEdge;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutNode;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.Position;
 
 /**
  * The catalog dependency graph of the whole platform, for an admin: every
@@ -63,14 +70,53 @@ import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Position;
  *
  * <p>
  * The security database is read in a fixed number of queries, whatever the size
- * of the graph: every link, every engine and every project
- * ({@link CatalogDependencyReader}), and the descriptions of the catalog items
- * shown. The permission a link's dependency gives the catalog item that has it
- * comes from the permissions the engine access check keeps, so it adds no query
- * for each link.
+ * of the graph: every engine and every project ({@link CatalogDependencyReader}),
+ * and the descriptions of the catalog items shown. The links come from the ones
+ * {@code CatalogDependencyLinks} keeps, and the permission a link's dependency
+ * gives the catalog item that has it from the permissions the engine access
+ * check keeps, so neither adds a query. A layout is kept for the nodes and links
+ * it placed ({@link #LAYOUTS}), so the same graph is laid out once.
  * </p>
  */
 public final class AdminCatalogDependencyGraph {
+
+	/** How many layouts {@link #LAYOUTS} keeps */
+	private static final int LAYOUTS_KEPT = 16;
+	/** The order the nodes of a {@link LayoutInput} are kept in */
+	private static final Comparator<LayoutNode> NODE_ORDER = Comparator.comparing(LayoutNode::id);
+	/** The order the links of a {@link LayoutInput} are kept in */
+	private static final Comparator<LayoutEdge> EDGE_ORDER = Comparator.comparing(LayoutEdge::id);
+	/**
+	 * The last layouts made, by the nodes and links they placed. A layout depends
+	 * on nothing else ({@link CatalogDependencyGraphLayout}), so a kept one is
+	 * right for as long as it is kept, and a rename, a new link or a deleted item
+	 * makes a new input that is laid out again. Past {@value #LAYOUTS_KEPT}, the
+	 * ones least likely to be asked for again go first.
+	 */
+	private static final Cache<LayoutInput, CatalogDependencyGraphLayout.Result> LAYOUTS = Caffeine.newBuilder()
+			.maximumSize(LAYOUTS_KEPT).build();
+
+	/**
+	 * What a layout places, each in order of id, so the same graph read in any
+	 * order is the same input.
+	 *
+	 * @param nodes the nodes
+	 * @param edges the links
+	 */
+	private record LayoutInput(List<LayoutNode> nodes, List<LayoutEdge> edges) {
+
+		/**
+		 * The input for a set of nodes and links.
+		 *
+		 * @param nodes the nodes
+		 * @param edges the links
+		 * @return the input, each in order of id
+		 */
+		private static LayoutInput of(Collection<LayoutNode> nodes, Collection<LayoutEdge> edges) {
+			return new LayoutInput(nodes.stream().sorted(NODE_ORDER).toList(),
+					edges.stream().sorted(EDGE_ORDER).toList());
+		}
+	}
 
 	/**
 	 * A catalog item shown on the graph.
@@ -112,14 +158,18 @@ public final class AdminCatalogDependencyGraph {
 	 */
 	public static Map<String, Object> read(String catalogId, CatalogDependencyDirection direction, Integer depth) {
 		Map<String, CatalogItem> catalogItemById = CatalogDependencyReader.readAllCatalogItems();
+		// Every link by its edge id, in order of id, so the same link is drawn once
 		Map<String, DependencyLink> linkByEdgeId = new TreeMap<>();
 		for (DependencyLink link : CatalogDependencyReader.readAllLinks()) {
-			linkByEdgeId.putIfAbsent(link.catalogId() + "|" + link.dependencyId() + "|" + link.role().name(), link);
+			linkByEdgeId.putIfAbsent(link.edgeId(), link);
 		}
 		List<LayoutEdge> allEdges = new ArrayList<>(linkByEdgeId.size());
 		Map<String, Set<String>> dependencyIdsByCatalogId = new HashMap<>();
 		Map<String, Set<String>> dependentIdsByDependencyId = new HashMap<>();
 		Map<String, String> linkedTypeById = new HashMap<>();
+		// Each link as an edge to lay out, what each catalog item uses and is used by,
+		// for its counts, and the type each id was linked with, for an id that is no
+		// longer an engine or a project
 		linkByEdgeId.forEach((edgeId, link) -> {
 			allEdges.add(new LayoutEdge(edgeId, link.catalogId(), link.dependencyId()));
 			dependencyIdsByCatalogId.computeIfAbsent(link.catalogId(), id -> new HashSet<>()).add(link.dependencyId());
@@ -131,14 +181,18 @@ public final class AdminCatalogDependencyGraph {
 
 		Set<String> shownIds;
 		List<LayoutEdge> shownEdges;
+		// The whole platform: every engine and project, and every id a link names
 		if (catalogId == null) {
 			shownIds = new TreeSet<>(catalogItemById.keySet());
 			shownIds.addAll(linkedTypeById.keySet());
 			shownEdges = allEdges;
 		} else {
+			// The id must be an engine, a project, or an id a link names
 			if (!catalogItemById.containsKey(catalogId) && !linkedTypeById.containsKey(catalogId)) {
 				throw new IllegalArgumentException("No engine or project has the id " + catalogId);
 			}
+			// What one catalog item reaches in the direction asked, as deep as asked, and
+			// the links among those items
 			shownIds = new TreeSet<>(trace(allEdges, catalogId, direction, depth));
 			shownEdges = edgesAmong(allEdges, shownIds);
 		}
@@ -146,6 +200,8 @@ public final class AdminCatalogDependencyGraph {
 		List<ShownNode> shownNodes = new ArrayList<>(shownIds.size());
 		List<LayoutNode> layoutNodes = new ArrayList<>(shownIds.size());
 		Map<String, String> typeByDescribedId = new LinkedHashMap<>();
+		// An id that is no longer an engine or a project is drawn by its id and the
+		// type its links have, and only the others have a description to read
 		for (String id : shownIds) {
 			CatalogItem catalogItem = catalogItemById.get(id);
 			String type = catalogItem == null ? CatalogTypes.normalizeIfKnown(linkedTypeById.get(id))
@@ -158,7 +214,10 @@ public final class AdminCatalogDependencyGraph {
 				typeByDescribedId.put(id, type);
 			}
 		}
-		CatalogDependencyGraphLayout.Result layout = CatalogDependencyGraphLayout.layout(layoutNodes, shownEdges);
+		// The same nodes and links always get the same layout, so one made for them
+		// before is used again
+		CatalogDependencyGraphLayout.Result layout = LAYOUTS.get(LayoutInput.of(layoutNodes, shownEdges),
+				input -> CatalogDependencyGraphLayout.layout(input.nodes(), input.edges()));
 		Map<String, String> descriptionById = CatalogDependencyReader.readDescriptions(typeByDescribedId);
 
 		List<Map<String, Object>> nodes = new ArrayList<>(shownNodes.size());
@@ -186,6 +245,8 @@ public final class AdminCatalogDependencyGraph {
 			}
 			Map<String, Object> edge = describeEdge(shownEdge.id(), link);
 			edge.put("inCycle", layout.inCycleEdges().contains(shownEdge.id()));
+			// The level the dependency gives the catalog item that has it, from the
+			// permissions the engine access check keeps
 			AccessPermissionEnum delegatedPermission = SecurityCatalogDependencyUtils.getDelegatedPermission(
 					link.catalogId(), link.catalogType(), link.dependencyId(), link.dependencyType(), link.role());
 			edge.put("delegatedPermission", delegatedPermission == null ? null : delegatedPermission.getId());

@@ -209,6 +209,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 				"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
 						+ "VALUES ('automation1', 'AUTOMATION', 'model1', 'MODEL')",
 				QueryExecutionUtility.NO_PARAMETERS);
+		CatalogDependencyLinks.markChanged();
 		Map<String, Object> legacy = SecurityCatalogDependencyUtils.getDependencyDetails("automation1").get(0);
 		assertEquals(false, legacy.get("is_automatic"));
 		assertEquals("MANUAL", legacy.get("role"));
@@ -708,6 +709,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 						"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
 								+ "VALUES ('app1', 'CODE', 'database1', 'RETIRED')",
 						QueryExecutionUtility.NO_PARAMETERS);
+		CatalogDependencyLinks.markChanged();
 
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1", "readerid",
 				"NATIVE", "READ_ONLY", null);

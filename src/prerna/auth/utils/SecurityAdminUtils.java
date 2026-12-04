@@ -1814,38 +1814,76 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Every engine and then every project a person can use now, one row each, in
-	 * order of id, by the rules the platform's own access checks read
+	 * What a person can use now, and how they get through each dependency link,
+	 * for an admin's User Access view.
+	 *
+	 * <p>
+	 * {@code access} has every engine and then every project they can use, one row
+	 * each, in order of id, by the rules the platform's own access checks read
 	 * ({@link CurrentPermissionLevel}): their own grants in effect, the grants of
 	 * the custom teams they are in now, and the public engines and projects. Login
 	 * provider groups are only known while the person is signed in, so they are not
 	 * counted. The highest level wins; a tie goes to the person's own grant, then a
 	 * team's, then the item being public.
+	 * </p>
+	 *
+	 * <p>
+	 * {@code links} has every link a path of theirs reaches, walked from everything
+	 * they can use the way the engine access check lets their calls through
+	 * ({@link CatalogDependencyReach}), in the order the walk reached them; a link
+	 * no path reaches is left out. {@code reachedIds} has the engines and projects
+	 * they reach only through delegated permissions.
+	 * </p>
 	 *
 	 * @param userId   the person's login id
 	 * @param userType the login's type, such as {@code NATIVE}; null or blank
 	 *                 matches the id alone
-	 * @return a row for each engine and project with its {@code id}, its
-	 *         {@code kind} ({@code ENGINE} or {@code PROJECT}), the person's
-	 *         {@code permission} (1 owner, 2 edit, 3 read only), its {@code source}
-	 *         ({@code DIRECT}, {@code TEAM} or {@code PUBLIC}), and the
-	 *         {@code teamId} and {@code teamType} of the custom team that gives it,
-	 *         null for any other source
+	 * @return {@code access}, a row for each engine and project with its
+	 *         {@code id}, its {@code kind} ({@code ENGINE} or {@code PROJECT}), the
+	 *         person's {@code permission} (1 owner, 2 edit, 3 read only), its
+	 *         {@code source} ({@code DIRECT}, {@code TEAM} or {@code PUBLIC}), and
+	 *         the {@code teamId} and {@code teamType} of the custom team that gives
+	 *         it, null for any other source; {@code links}, a row for each link
+	 *         reached with its {@code id} (the catalog item, the dependency and the
+	 *         role, joined with {@code |}, as the admin graph names its edges), its
+	 *         {@code access} ({@code OWN}, {@code DELEGATED} or {@code GAP}) and
+	 *         {@code delegatedTo}, the ids of the apps, agents and engines whose
+	 *         delegated permissions cover it on the paths that are covered; and
+	 *         {@code reachedIds}, in order
 	 * @throws IllegalArgumentException when no id is given, or the rows cannot be
 	 *                                  read
+	 * @throws IllegalStateException    when the links cannot be read
 	 */
-	public static List<Map<String, Object>> getUserCatalogAccess(String userId, String userType) {
+	public static Map<String, Object> getUserCatalogAccess(String userId, String userType) {
 		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor(userId, userType);
-		List<Map<String, Object>> rows = new ArrayList<>();
-		addAccessRows(rows, CatalogTypes.Kind.ENGINE, permissions.accessByEngineId());
-		addAccessRows(rows, CatalogTypes.Kind.PROJECT, permissions.accessByProjectId());
-		return rows;
+		// What the person can use themselves, engines first, then projects
+		List<Map<String, Object>> access = new ArrayList<>();
+		addAccessRows(access, CatalogTypes.Kind.ENGINE, permissions.accessByEngineId());
+		addAccessRows(access, CatalogTypes.Kind.PROJECT, permissions.accessByProjectId());
+
+		// How they get through each link their calls can reach, walked from
+		// everything they can use, each named by the edge id the admin graph gives it
+		CatalogDependencyReach reach = CatalogDependencyReach.fromEverythingUsable(permissions);
+		List<Map<String, Object>> links = new ArrayList<>(reach.links().size());
+		for (CatalogDependencyReach.ReachedLink reached : reach.links()) {
+			Map<String, Object> link = new LinkedHashMap<>();
+			link.put("id", reached.link().edgeId());
+			link.put("access", reached.access().name());
+			link.put("delegatedTo", new ArrayList<>(reached.delegatedTo()));
+			links.add(link);
+		}
+
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("access", access);
+		result.put("links", links);
+		result.put("reachedIds", new ArrayList<>(reach.reachedThroughDelegation()));
+		return result;
 	}
 
 	/**
-	 * Adds one row for each engine or project a person can use, for
-	 * {@link #getUserCatalogAccess}: its id, its kind, the level, where the level
-	 * comes from, and the team that gives it.
+	 * Adds one row for each engine or project a person can use, for the
+	 * {@code access} of {@link #getUserCatalogAccess}: its id, its kind, the level,
+	 * where the level comes from, and the team that gives it.
 	 *
 	 * @param rows   the rows to add to
 	 * @param kind   whether they are engines or projects

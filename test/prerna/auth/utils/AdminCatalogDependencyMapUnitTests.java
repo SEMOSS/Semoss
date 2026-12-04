@@ -54,6 +54,7 @@ import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.UserAccess;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
+import prerna.auth.utils.reactors.admin.AdminCatalogDependencyGraph;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.usage.ModelUsageCost;
@@ -116,6 +117,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 					ps.setBoolean(6, true);
 					ps.setString(7, CatalogDependencyRole.SKILL.name());
 				});
+		CatalogDependencyLinks.markChanged();
 	}
 
 	private static Map<String, Map<String, Object>> byId(Object rows) {
@@ -278,6 +280,7 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 					ps.setString(6, NATIVE);
 					ps.setBoolean(7, false);
 				});
+		CatalogDependencyLinks.markChanged();
 
 		Map<String, Object> graph = AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null);
 
@@ -414,13 +417,41 @@ public class AdminCatalogDependencyMapUnitTests extends AbstractSecurityUtilsUni
 		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", admin);
 		groups.addGroupProjectPermission(admin, "team", "CUSTOM", "teamproject", 3, null);
 
-		List<Map<String, Object>> rows = SecurityAdminUtils.getUserCatalogAccess("memberid", NATIVE);
+		Map<String, Object> catalogAccess = SecurityAdminUtils.getUserCatalogAccess("memberid", NATIVE);
 		assertEquals(List.of(
 				Map.of("id", "teamonly", "kind", "ENGINE", "permission", 2, "source", "TEAM", "teamId", "team",
 						"teamType", "CUSTOM"),
 				Map.of("id", "teamproject", "kind", "PROJECT", "permission", 3, "source", "TEAM", "teamId", "team",
 						"teamType", "CUSTOM")),
-				rows);
+				catalogAccess.get("access"));
+		assertEquals(List.of(), catalogAccess.get("links"));
+		assertEquals(List.of(), catalogAccess.get("reachedIds"));
+	}
+
+	@Test
+	void aPersonsCatalogAccessSaysHowTheyGetThroughEachLinkTheirCallsReach() throws Exception {
+		createGraph();
+		UnitTestSecurityAuthUtils.createUser("member", false);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, "agent1", "memberid", "READ_ONLY");
+		try (MockedStatic<ModelUsageCost> prices = mockStatic(ModelUsageCost.class)) {
+			prices.when(() -> ModelUsageCost.hasKnownPrices(anyString())).thenReturn(false);
+			prices.when(() -> ModelUsageCost.priceEntry(anyString())).thenReturn(null);
+			SecurityEngineUtils.setEngineGranteePermission(admin, "agent1", "PROJECT", "vector1", "READ_ONLY", null);
+		}
+
+		Map<String, Object> catalogAccess = SecurityAdminUtils.getUserCatalogAccess("memberid", NATIVE);
+
+		assertEquals(List.of(
+				Map.of("id", "agent1|gone|SKILL", "access", "GAP", "delegatedTo", List.of()),
+				Map.of("id", "agent1|model1|AGENT_MODEL", "access", "GAP", "delegatedTo", List.of()),
+				Map.of("id", "agent1|vector1|MANUAL", "access", "DELEGATED", "delegatedTo", List.of("agent1")),
+				Map.of("id", "vector1|model1|EMBEDDER", "access", "GAP", "delegatedTo", List.of())),
+				catalogAccess.get("links"));
+		assertEquals(List.of("vector1"), catalogAccess.get("reachedIds"));
+		Map<String, Map<String, Object>> edges = byId(
+				AdminCatalogDependencyGraph.read(null, CatalogDependencyDirection.BOTH, null).get("edges"));
+		assertTrue(edges.keySet().containsAll(List.of("agent1|gone|SKILL", "agent1|model1|AGENT_MODEL",
+				"agent1|vector1|MANUAL", "vector1|model1|EMBEDDER")));
 	}
 
 	/**

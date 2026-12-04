@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.masterdatabase.util;
+package prerna.reactor.masterdatabase;
 
 import java.awt.geom.Rectangle2D;
 import java.io.File;
@@ -39,7 +39,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
-import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -60,6 +59,8 @@ import prerna.engine.impl.owl.ReadOnlyOWLEngine;
 import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.layout.ForceLayouts;
+import prerna.util.layout.Rectangles;
 
 /**
  * Lays out metamodels for the metamodel page: the {@code top} and {@code left}
@@ -73,13 +74,6 @@ public class GenerateMetamodelLayout {
 
 	private static final Gson PRETTY_GSON = new GsonBuilder().setPrettyPrinting().create();
 
-	/** How settled the force layout has to be before it stops */
-	private static final double LAYOUT_STABILIZATION = 0.9;
-	/** The most steps the force layout runs, however unsettled */
-	private static final int MAX_LAYOUT_STEPS = 1_000;
-	/** The longest the force layout runs, however unsettled */
-	private static final long LAYOUT_TIME_LIMIT_MS = 5_000;
-
 	/*
 	 * Roughly the size a table is drawn at on the metamodel page, for placing new
 	 * tables beside saved ones
@@ -88,6 +82,9 @@ public class GenerateMetamodelLayout {
 	private static final double TABLE_HEADER_PX = 50;
 	private static final double TABLE_ROW_PX = 54;
 	private static final double TABLE_GAP_PX = 60;
+
+	private GenerateMetamodelLayout() {
+	}
 
 	/**
 	 * Lays out a database's metamodel from its OWL file and writes the positions
@@ -99,7 +96,7 @@ public class GenerateMetamodelLayout {
 	 * @param engineName the database's name, for reading its OWL
 	 * @param owlF       the database's OWL file
 	 */
-	public static void generateLayout(String engineId, String engineName, File owlF) {
+	static void generateLayout(String engineId, String engineName, File owlF) {
 		Map<String, Map<String, Double>> positionMap = null;
 		// the owl is stored as an RDF/XML file
 		try (RDFFileSesameEngine rfse = new RDFFileSesameEngine()) {
@@ -136,7 +133,7 @@ public class GenerateMetamodelLayout {
 				graph.addEdge(edge, start, end);
 			}
 
-			computeLayout(layout);
+			ForceLayouts.settle(layout);
 
 			Map<String, Rectangle2D> rectangles = GenerateMetamodelLayout.getRectangles(graph, nodeSizes);
 			Rectangles fixRectangles = new Rectangles();
@@ -214,7 +211,7 @@ public class GenerateMetamodelLayout {
 			graph.addEdge(edge, start, end);
 		}
 
-		computeLayout(layout);
+		ForceLayouts.settle(layout);
 
 		return graph;
 	}
@@ -283,7 +280,7 @@ public class GenerateMetamodelLayout {
 			graph.addEdge(edge, start, end);
 		});
 
-		computeLayout(layout);
+		ForceLayouts.settle(layout);
 
 		return graph;
 	}
@@ -386,30 +383,6 @@ public class GenerateMetamodelLayout {
 	}
 
 	/**
-	 * Runs the force layout until it settles, or until it has run
-	 * {@value #MAX_LAYOUT_STEPS} steps or {@value #LAYOUT_TIME_LIMIT_MS}
-	 * milliseconds, so a large or restless graph cannot keep the request waiting. A
-	 * layout stopped early is still usable, since the tables are separated
-	 * afterwards.
-	 *
-	 * @param layout the layout the graph sends its nodes and edges to
-	 */
-	static void computeLayout(Layout layout) {
-		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(LAYOUT_TIME_LIMIT_MS);
-		int steps = 0;
-		while (steps < MAX_LAYOUT_STEPS && layout.getStabilization() < LAYOUT_STABILIZATION) {
-			layout.compute();
-			steps++;
-			if (System.nanoTime() - deadline >= 0) {
-				break;
-			}
-		}
-		if (layout.getStabilization() < LAYOUT_STABILIZATION) {
-			classLogger.info("Stopped the metamodel layout after {} steps, before it settled", steps);
-		}
-	}
-
-	/**
 	 * A saved position, read from the map of {@code top} and {@code left} the page
 	 * saves.
 	 *
@@ -503,7 +476,7 @@ public class GenerateMetamodelLayout {
 			}
 		}
 
-		computeLayout(layout);
+		ForceLayouts.settle(layout);
 
 		return graph;
 	}
@@ -587,7 +560,7 @@ public class GenerateMetamodelLayout {
 			graph.addEdge(edge, start, end);
 		}
 
-		computeLayout(layout);
+		ForceLayouts.settle(layout);
 
 		return graph;
 	}

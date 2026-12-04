@@ -28,12 +28,14 @@
 package prerna.auth.utils;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyReach.LinkAccess;
+import prerna.auth.utils.CatalogDependencyReach.ReachedLink;
+import prerna.auth.utils.CatalogDependencyReach.Start;
 import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
 
@@ -43,34 +45,26 @@ import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
  * answers as a list of what is missing and not as a graph.
  *
  * <p>
+ * The check walks every path the item's calls take ({@link CatalogDependencyReach}).
  * A dependency is covered when the user can use it themselves: they have a
  * level on it, or it is public ({@link CurrentPermissionLevel}). One they
  * cannot use is still covered when it gives a delegated permission to the
  * catalog item that depends on it, or to the app or agent whose code is behind
  * a chain of engines that reaches it, as the engine access check lets those
- * calls through. It is then listed as delegated. A dependency covered neither
- * way is missing.
+ * calls through. It is then listed as delegated. A dependency is missing when a
+ * path reaches it with nothing to cover it, such as a model an app calls
+ * through an agent that the model gives nothing, even when the app's own calls
+ * to it are covered.
  * </p>
  *
  * <p>
  * What a covered dependency depends on is checked in turn. Nothing below a
- * missing one is read. A dependency the user has no access to and that is not
- * discoverable is private: its id and type are listed, and not its name.
+ * missing one is read on the path that misses it. A dependency the user has no
+ * access to and that is not discoverable is private: its id and type are
+ * listed, and not its name.
  * </p>
  */
 public final class UserCatalogDependencyAccess {
-
-	/**
-	 * A dependency the user cannot use themselves.
-	 *
-	 * @param link          the link that needs it, from the catalog item that
-	 *                      depends on it
-	 * @param delegatedToId the id of the app, agent or engine the dependency gives
-	 *                      a delegated permission to; null when it gives none, so
-	 *                      the dependency is missing
-	 */
-	private record UnusableDependency(DependencyLink link, String delegatedToId) {
-	}
 
 	private UserCatalogDependencyAccess() {
 
@@ -84,51 +78,41 @@ public final class UserCatalogDependencyAccess {
 	 * @param catalogId   the engine or project
 	 * @param catalogType its engine type or project type
 	 * @return {@code ready}, whether nothing is missing; {@code missing}, each
-	 *         dependency the user cannot use and nothing covers; and
-	 *         {@code delegated}, each one they cannot use themselves that a
-	 *         delegated permission covers, with {@code delegatedTo}, the id of the
-	 *         app, agent or engine that holds it. Each has its {@code id},
-	 *         {@code kind}, {@code type}, {@code isPrivate}, its {@code name} when
-	 *         it is not private, {@code dependentId}, the id of the catalog item
-	 *         that depends on it, and {@code role}, why
+	 *         dependency the user cannot use that a path reaches with nothing to
+	 *         cover it; and {@code delegated}, each one they cannot use themselves
+	 *         that delegated permissions cover on every path, with
+	 *         {@code delegatedTo}, the ids of the apps, agents and engines that
+	 *         hold them, in order. Each has its {@code id}, {@code kind},
+	 *         {@code type}, {@code isPrivate}, its {@code name} when it is not
+	 *         private, {@code dependentId}, the id of the catalog item that depends
+	 *         on it, and {@code role}, why
 	 * @throws IllegalStateException when the dependencies cannot be read
 	 */
 	public static Map<String, Object> check(User user, String catalogId, String catalogType) {
 		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor(user);
-		Map<String, String> appBehindCallsById = new HashMap<>();
-		appBehindCallsById.put(catalogId, CatalogTypes.isProjectType(catalogType) ? catalogId : null);
-		List<UnusableDependency> unusableDependencies = new ArrayList<>();
-		CatalogDependencyReader.walkDependenciesOf(catalogId, null, (link, depth) -> {
-			String appBehindCalls = appBehindCallsById.get(link.catalogId());
-			boolean canUse = permissions.canUse(link.dependencyId(), link.dependencyType());
-			String delegatedToId = canUse ? null
-					: SecurityCatalogDependencyUtils.getDelegatedPermissionHolder(link.catalogId(), link.catalogType(),
-							link.dependencyId(), link.dependencyType(), link.role(), appBehindCalls);
-			if (!canUse) {
-				unusableDependencies.add(new UnusableDependency(link, delegatedToId));
-			}
-			if (!canUse && delegatedToId == null) {
-				return false;
-			}
-			if (!appBehindCallsById.containsKey(link.dependencyId())) {
-				appBehindCallsById.put(link.dependencyId(), appBehindCallsOfDependency(link, appBehindCalls));
-			}
-			return true;
-		});
+		// Every path the item's calls take, from the item alone. The links whose
+		// dependency the user can use themselves need nothing listed
+		List<ReachedLink> unusableDependencies = CatalogDependencyReach
+				.walk(permissions, List.of(Start.of(catalogId, catalogType))).links().stream()
+				.filter(reached -> reached.access() != LinkAccess.OWN).toList();
 
+		// The names and types of those dependencies, read together
 		Map<String, String> typeByCatalogId = new LinkedHashMap<>();
 		unusableDependencies.forEach(
 				unusable -> typeByCatalogId.put(unusable.link().dependencyId(), unusable.link().dependencyType()));
 		Map<String, CatalogItem> catalogItemById = CatalogDependencyReader.readCatalogItems(typeByCatalogId);
 		List<Map<String, Object>> missing = new ArrayList<>();
 		List<Map<String, Object>> delegated = new ArrayList<>();
-		for (UnusableDependency unusable : unusableDependencies) {
+		for (ReachedLink unusable : unusableDependencies) {
 			Map<String, Object> row = describeDependency(permissions, unusable.link(),
 					catalogItemById.get(unusable.link().dependencyId()));
-			if (unusable.delegatedToId() == null) {
+			// A path reaches the dependency with nothing to cover it, so a call may fail
+			// for the user: it is missing
+			if (unusable.access() == LinkAccess.GAP) {
 				missing.add(row);
 			} else {
-				row.put("delegatedTo", unusable.delegatedToId());
+				// Delegated permissions cover every path to it, and their holders are named
+				row.put("delegatedTo", new ArrayList<>(unusable.delegatedTo()));
 				delegated.add(row);
 			}
 		}
@@ -137,25 +121,6 @@ public final class UserCatalogDependencyAccess {
 		result.put("missing", missing);
 		result.put("delegated", delegated);
 		return result;
-	}
-
-	/**
-	 * The app or agent whose code is behind the calls a dependency makes: the
-	 * dependency itself when it is a project, or the one behind the catalog item
-	 * that depends on it when the link's role lets that catalog item act for an app
-	 * ({@link CatalogDependencyRole#itemCanHaveDelegatedPermissions()}).
-	 *
-	 * @param link           the link that reaches the dependency
-	 * @param appBehindCalls the project id of the app or agent behind the calls of
-	 *                       the catalog item that depends on it, or null
-	 * @return the project id, or null when the dependency is called for the user
-	 *         alone
-	 */
-	private static String appBehindCallsOfDependency(DependencyLink link, String appBehindCalls) {
-		if (CatalogTypes.isProjectType(link.dependencyType())) {
-			return link.dependencyId();
-		}
-		return link.role().itemCanHaveDelegatedPermissions() ? appBehindCalls : null;
 	}
 
 	/**

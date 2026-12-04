@@ -39,6 +39,9 @@ import java.util.Set;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.access.UserAccess;
+import prerna.auth.utils.CatalogDependencyReach.LinkAccess;
+import prerna.auth.utils.CatalogDependencyReach.ReachedLink;
+import prerna.auth.utils.CatalogDependencyReach.Start;
 import prerna.auth.utils.CatalogDependencyReader.CatalogItem;
 import prerna.auth.utils.CatalogDependencyReader.DependencyLink;
 import prerna.auth.utils.CatalogDependencyReader.DescriptionsAndTags;
@@ -59,8 +62,16 @@ import prerna.auth.utils.CatalogDependencyReader.DescriptionsAndTags;
  * </p>
  *
  * <p>
- * The links are read a level at a time, one query for each level of the walk,
- * and the catalog items, their descriptions and the user's permissions in a
+ * Every edge carries what it means for the user ({@link CatalogDependencyReach}),
+ * from the paths that start at the root and at each catalog item shown that
+ * uses it, when the user can use them: whether they can use the dependency
+ * themselves, reach it through delegated permissions on every path, or reach it
+ * on a path that nothing covers.
+ * </p>
+ *
+ * <p>
+ * The links come from the ones {@link CatalogDependencyLinks} keeps, and the
+ * catalog items, their descriptions and the user's permissions are read in a
  * fixed number of queries, whatever the size of the graph.
  * </p>
  */
@@ -109,7 +120,10 @@ public final class UserCatalogDependencyGraph {
 	 *         {@code hiddenCount}, the number of catalog items that use the root,
 	 *         or something that uses it, that the user cannot view. The node that
 	 *         stands for them has an edge, in the role {@link #HIDDEN_ROLE}, to
-	 *         each node one of them uses
+	 *         each node one of them uses. Each edge's {@code access} is
+	 *         {@code OWN}, {@code DELEGATED} or {@code GAP}
+	 *         ({@link LinkAccess}), or null when no path of the user's reaches
+	 *         it
 	 * @throws IllegalStateException when the graph cannot be read
 	 */
 	public static Map<String, Object> read(User user, String catalogId, String catalogType,
@@ -170,7 +184,8 @@ public final class UserCatalogDependencyGraph {
 		graph.put("root", catalogId);
 		graph.put("nodes",
 				buildNodes(user, permissions, placedNodeById, hiddenDependentIds.size(), nearestHiddenDepth));
-		List<Map<String, Object>> edges = buildEdges(permissions, linkByEdgeId, edgeTargetByEdgeId);
+		List<Map<String, Object>> edges = buildEdges(permissions, linkByEdgeId, edgeTargetByEdgeId,
+				accessByEdgeId(permissions, placedNodeById));
 		for (String usedId : idsUsedByHiddenDependents) {
 			edges.add(buildEdge(HIDDEN_DEPENDENTS_ID + "|" + usedId + "|" + HIDDEN_ROLE, HIDDEN_DEPENDENTS_ID, usedId,
 					HIDDEN_ROLE, true, null, null));
@@ -252,20 +267,50 @@ public final class UserCatalogDependencyGraph {
 	}
 
 	/**
-	 * Builds the edges: each link with why it exists and whether the dependency
-	 * gives the catalog item that depends on it a delegated permission. The level
-	 * of that permission is sent only to the editors and owners of the catalog item
-	 * that depends on it, who can read it there already.
+	 * What each link means for the user, from the paths that start at the root and
+	 * at each catalog item shown that uses it, those the user can use themselves.
+	 *
+	 * @param permissions    the user's permissions
+	 * @param placedNodeById where each catalog item sits, by id
+	 * @return each reached link's access, by {@link DependencyLink#edgeId()}
+	 */
+	private static Map<String, LinkAccess> accessByEdgeId(UserCatalogPermissions permissions,
+			Map<String, PlacedNode> placedNodeById) {
+		List<Start> starts = new ArrayList<>();
+		// The paths start at the root and at the items shown that use it, those the
+		// user can use. What the root uses is not a start: it is reached from the root,
+		// so every path counted goes through the root or something that uses it
+		placedNodeById.forEach((id, placed) -> {
+			if (placed.side() != Side.DEPENDENCIES && permissions.canUse(id, placed.catalogType())) {
+				starts.add(Start.of(id, placed.catalogType()));
+			}
+		});
+		Map<String, LinkAccess> accessByEdgeId = new HashMap<>();
+		for (ReachedLink reached : CatalogDependencyReach.walk(permissions, starts).links()) {
+			accessByEdgeId.put(reached.link().edgeId(), reached.access());
+		}
+		return accessByEdgeId;
+	}
+
+	/**
+	 * Builds the edges: each link with why it exists, what it means for the user,
+	 * and whether the dependency gives the catalog item that depends on it a
+	 * delegated permission. The level of that permission is sent only to the
+	 * editors and owners of the catalog item that depends on it, who can read it
+	 * there already.
 	 *
 	 * @param permissions        the user's permissions
 	 * @param linkByEdgeId       the links to send, by edge id
 	 * @param edgeTargetByEdgeId for a link up from the root, the node its edge ends
 	 *                           at: its dependency, or the node that stands for the
 	 *                           hidden dependents
+	 * @param accessByEdgeId     what each link reached means for the user, by
+	 *                           {@link DependencyLink#edgeId()}
 	 * @return the edges
 	 */
 	private static List<Map<String, Object>> buildEdges(UserCatalogPermissions permissions,
-			Map<String, DependencyLink> linkByEdgeId, Map<String, String> edgeTargetByEdgeId) {
+			Map<String, DependencyLink> linkByEdgeId, Map<String, String> edgeTargetByEdgeId,
+			Map<String, LinkAccess> accessByEdgeId) {
 		List<Map<String, Object>> edges = new ArrayList<>();
 		linkByEdgeId.forEach((edgeId, link) -> {
 			String edgeTargetId = edgeTargetByEdgeId.getOrDefault(edgeId, link.dependencyId());
@@ -280,13 +325,20 @@ public final class UserCatalogDependencyGraph {
 			edge.put("isDelegated", delegatedPermission != null);
 			edge.put("delegatedPermission",
 					delegatedPermission != null && canEditCatalogItem ? delegatedPermission.getId() : null);
+			// An edge to the node that stands for the dependents the user cannot view
+			// says nothing of how they get through it; any other edge no path reaches has
+			// no access either
+			LinkAccess access = HIDDEN_DEPENDENTS_ID.equals(edgeTargetId) ? null
+					: accessByEdgeId.get(link.edgeId());
+			edge.put("access", access == null ? null : access.name());
 			edges.add(edge);
 		});
 		return edges;
 	}
 
 	/**
-	 * Builds an edge with no delegated permission.
+	 * Builds an edge with no delegated permission, that no path of the user's
+	 * reaches.
 	 *
 	 * @param edgeId      its id
 	 * @param sourceId    the node that uses
@@ -310,6 +362,7 @@ public final class UserCatalogDependencyGraph {
 		edge.put("description", description);
 		edge.put("isDelegated", false);
 		edge.put("delegatedPermission", null);
+		edge.put("access", null);
 		return edge;
 	}
 

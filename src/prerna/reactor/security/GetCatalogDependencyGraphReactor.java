@@ -43,8 +43,8 @@ import prerna.util.ValueUtils;
 /**
  * The dependency graph around an engine or a project the user can view, for its
  * Ontology tab: what it uses and what uses it, as nodes and edges in one shape,
- * each node with the user's own access to it, as
- * {@link UserCatalogDependencyGraph} reads it.
+ * each node with the user's own access to it and each edge with what it means
+ * for the user, as {@link UserCatalogDependencyGraph} reads it.
  */
 public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 
@@ -79,8 +79,11 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 						+ "private to the user has only its id and type, and nothing below it is read. Items that "
 						+ "use it and that the user cannot view are counted in hiddenCount and stand behind one "
 						+ "node, with an edge in the role HIDDEN to each node one of them uses. Each edge runs from "
-						+ "the item that uses to the item that is used, with its role and isDelegated when the used "
-						+ "item gives the using item a permission.")
+						+ "the item that uses to the item that is used, with its role, isDelegated when the used "
+						+ "item gives the using item a permission, and access: OWN when the user can use the used "
+						+ "item, DELEGATED when delegated permissions cover every path of the user's calls that "
+						+ "reaches it, GAP when a path reaches it with nothing to cover it, or null when no path of "
+						+ "the user's reaches it.")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id to start from")
 				.key(DIRECTION, "Optional: DEPENDENCIES, DEPENDENTS or BOTH (the default)")
 				.key(DEPTH, "Optional: how many links to follow at most each way; no limit by default")

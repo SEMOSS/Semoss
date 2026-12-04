@@ -43,7 +43,6 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.filters.IQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.util.Constants;
@@ -52,15 +51,24 @@ import prerna.util.SystemEngineRegistry;
 import prerna.util.ValueUtils;
 
 /**
- * Reads catalog dependencies: the links of many catalog items in one query, a
- * walk of them a level at a time for the reads that follow them all the way
- * down ({@link UserCatalogDependencies}, {@link UserCatalogDependencyGraph} and
- * {@link UserCatalogDependencyAccess}), and every link and every catalog item
- * for the graph of the whole platform ({@link AdminCatalogDependencyGraph}). A
+ * Reads catalog dependencies: the links of many catalog items, a walk of them a
+ * level at a time for the reads that follow them all the way down
+ * ({@link UserCatalogDependencies}, {@link UserCatalogDependencyGraph} and
+ * {@link CatalogDependencyReach}), and every link and every catalog item for
+ * the graph of the whole platform
+ * ({@link prerna.auth.utils.reactors.admin.AdminCatalogDependencyGraph}). A
  * catalog item is an engine or a project. A dependency link is a row of
  * CATALOGDEPENDENCIES: one catalog item depends on another.
+ *
+ * <p>
+ * The links come from {@link CatalogDependencyLinks}, which reads all of them in
+ * one query and keeps them until one is written. The catalog items, their
+ * descriptions and their tags are read from the security database on every
+ * call, so a name, a description or a change to who may see an item shows at
+ * once.
+ * </p>
  */
-final class CatalogDependencyReader {
+public final class CatalogDependencyReader {
 
 	private static final Logger classLogger = LogManager.getLogger(CatalogDependencyReader.class);
 
@@ -91,9 +99,20 @@ final class CatalogDependencyReader {
 	 * @param addedByUserType that user's login type
 	 * @param dateAdded       when the link was added
 	 */
-	record DependencyLink(String catalogId, String catalogType, String dependencyId, String dependencyType,
+	public record DependencyLink(String catalogId, String catalogType, String dependencyId, String dependencyType,
 			boolean isAutomatic, CatalogDependencyRole role, String name, String description, String addedByUserId,
 			String addedByUserType, String dateAdded) {
+
+		/**
+		 * The id of the link's edge on a graph, the same on every read: the catalog
+		 * item that has the dependency, the dependency and the role, joined with
+		 * {@code |}.
+		 *
+		 * @return the id, such as {@code app1|model1|MODEL}
+		 */
+		public String edgeId() {
+			return this.catalogId + "|" + this.dependencyId + "|" + this.role.name();
+		}
 	}
 
 	/**
@@ -108,7 +127,7 @@ final class CatalogDependencyReader {
 	 * @param createdByUserId   the id of the user who made it
 	 * @param createdByUserType that user's login type
 	 */
-	record CatalogItem(String name, String type, String subtype, boolean isDiscoverable, boolean isPublic,
+	public record CatalogItem(String name, String type, String subtype, boolean isDiscoverable, boolean isPublic,
 			String dateCreated, String createdByUserId, String createdByUserType) {
 	}
 
@@ -161,11 +180,12 @@ final class CatalogDependencyReader {
 	 * one of them.
 	 *
 	 * @param catalogIds the engine ids and project ids
-	 * @return the links, a catalog item's link to itself left out
+	 * @return the links, a catalog item's link to itself left out, in the order of
+	 *         the catalog item, the dependency and the role
 	 * @throws IllegalStateException when they cannot be read
 	 */
 	static List<DependencyLink> readDependenciesOf(Collection<String> catalogIds) {
-		return readLinks("CATALOGID", catalogIds);
+		return CatalogDependencyLinks.current().dependenciesOf(catalogIds);
 	}
 
 	/**
@@ -173,26 +193,28 @@ final class CatalogDependencyReader {
 	 * one of them.
 	 *
 	 * @param catalogIds the engine ids and project ids
-	 * @return the links, a catalog item's link to itself left out
+	 * @return the links, a catalog item's link to itself left out, in the order of
+	 *         the catalog item, the dependency and the role
 	 * @throws IllegalStateException when they cannot be read
 	 */
 	static List<DependencyLink> readDependentsOf(Collection<String> catalogIds) {
-		return readLinks("DEPENDENCYID", catalogIds);
+		return CatalogDependencyLinks.current().dependentsOf(catalogIds);
 	}
 
 	/**
 	 * Reads every link there is.
 	 *
-	 * @return the links, a catalog item's link to itself left out
+	 * @return the links, a catalog item's link to itself left out, in the order of
+	 *         the catalog item, the dependency and the role
 	 * @throws IllegalStateException when they cannot be read
 	 */
-	static List<DependencyLink> readAllLinks() {
-		return queryLinks(null);
+	public static List<DependencyLink> readAllLinks() {
+		return CatalogDependencyLinks.current().all();
 	}
 
 	/**
-	 * Walks what a catalog item depends on, a level at a time: one query reads the
-	 * links of every catalog item of a level. Each link read is given to the
+	 * Walks what a catalog item depends on, a level at a time: the links of every
+	 * catalog item of a level are read together. Each link read is given to the
 	 * visitor, which says whether to read what its dependency depends on. What a
 	 * catalog item depends on is read once, so a cycle ends.
 	 *
@@ -216,40 +238,18 @@ final class CatalogDependencyReader {
 	}
 
 	/**
-	 * Reads the links with one of their two ids among a set of catalog items.
+	 * Reads every link from the security database, in the order of the catalog item
+	 * that has the dependency, the dependency, and the role. Only
+	 * {@link CatalogDependencyLinks} calls it; every other read takes the links it
+	 * keeps.
 	 *
-	 * @param idColumn   the column the ids are matched on: CATALOGID for the links
-	 *                   the catalog items have, DEPENDENCYID for the links to them
-	 * @param catalogIds the engine ids and project ids
 	 * @return the links, a catalog item's link to itself left out
 	 * @throws IllegalStateException when they cannot be read
 	 */
-	private static List<DependencyLink> readLinks(String idColumn, Collection<String> catalogIds) {
-		List<String> ids = new ArrayList<>(catalogIds);
-		List<DependencyLink> links = new ArrayList<>();
-		for (int start = 0; start < ids.size(); start += MAX_IDS_PER_QUERY) {
-			links.addAll(queryLinks(
-					SimpleQueryFilter.makeColToValFilter(SecurityCatalogDependencyUtils.TABLE + "__" + idColumn, "==",
-							ids.subList(start, Math.min(ids.size(), start + MAX_IDS_PER_QUERY)))));
-		}
-		return links;
-	}
-
-	/**
-	 * Reads the links a filter keeps, in the order of the catalog item that has the
-	 * dependency, the dependency, and the role.
-	 *
-	 * @param filter the links to read; null for every link
-	 * @return the links, a catalog item's link to itself left out
-	 * @throws IllegalStateException when they cannot be read
-	 */
-	private static List<DependencyLink> queryLinks(IQueryFilter filter) {
+	static List<DependencyLink> queryAllLinks() {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		for (String column : LINK_COLUMNS) {
 			qs.addSelector(new QueryColumnSelector(SecurityCatalogDependencyUtils.TABLE + "__" + column));
-		}
-		if (filter != null) {
-			qs.addExplicitFilter(filter);
 		}
 		qs.addOrderBy(SecurityCatalogDependencyUtils.TABLE + "__CATALOGID");
 		qs.addOrderBy(SecurityCatalogDependencyUtils.TABLE + "__DEPENDENCYID");
@@ -317,7 +317,7 @@ final class CatalogDependencyReader {
 	 * @return each one, by id; an id both tables have is the engine
 	 * @throws IllegalStateException when they cannot be read
 	 */
-	static Map<String, CatalogItem> readAllCatalogItems() {
+	public static Map<String, CatalogItem> readAllCatalogItems() {
 		Map<String, CatalogItem> catalogItems = queryEnginesOrProjects(false, null);
 		queryEnginesOrProjects(true, null).forEach(catalogItems::putIfAbsent);
 		return catalogItems;
@@ -397,7 +397,7 @@ final class CatalogDependencyReader {
 	 *                        which says the table it is read from
 	 * @return each one's description, by id; one that has none has no entry
 	 */
-	static Map<String, String> readDescriptions(Map<String, String> typeByCatalogId) {
+	public static Map<String, String> readDescriptions(Map<String, String> typeByCatalogId) {
 		return readMetadata(typeByCatalogId, List.of(Constants.DESCRIPTION)).descriptionById();
 	}
 
