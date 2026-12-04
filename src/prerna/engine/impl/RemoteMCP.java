@@ -176,7 +176,7 @@ public class RemoteMCP implements IMCP {
 				transportBuilder.httpRequestCustomizer(authCustomizer);
 			}
 			transport = transportBuilder.build();
-			client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(60))
+			client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(300))
 					.capabilities(ClientCapabilities.builder().roots(true).build()).build();
 		}
 	}
