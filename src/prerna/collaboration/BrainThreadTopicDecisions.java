@@ -154,6 +154,20 @@ public final class BrainThreadTopicDecisions {
 		});
 	}
 
+	/** Clears rejections for every candidate topic, allowing them to be suggested again. */
+	public static void unignoreThreadForTopics(String ownerId, String ownerType, String threadId,
+			List<String> topicIds) {
+		if (topicIds == null || topicIds.isEmpty()) {
+			return;
+		}
+		CollaborationDbUtils.batch(conn -> {
+			lockThread(ownerId, ownerType, threadId);
+			for (String topicId : ownedTopics(ownerId, ownerType, topicIds)) {
+				remember(ownerId, ownerType, threadId, topicId, false);
+			}
+		});
+	}
+
 	/** Inserts the link unless the thread is already filed under the topic. */
 	private static void fileThreadToTopic(String ownerId, String ownerType, String threadId, String topicId) {
 		if (CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
