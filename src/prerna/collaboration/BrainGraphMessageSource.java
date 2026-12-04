@@ -187,6 +187,7 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 			}
 			Map<String, Integer> collected = new HashMap<>();
 			Map<String, Integer> retries = new HashMap<>();
+			Map<String, java.util.Set<String>> visited = new HashMap<>();
 			while (!pending.isEmpty()) {
 				Map<String, Object> reply = CollaborationDbUtils.parseMap(HttpHelperUtility.postRequestStringBody(
 						BASE + "/$batch", MicrosoftLoginUtils.getBearerHeader(token),
@@ -220,9 +221,15 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 						}
 						collected.put(id, have);
 						// the rest of a long conversation, from the link Graph gives for the next page
-						if (have < perConversation && body.get("@odata.nextLink") instanceof String link
-								&& link.startsWith(BASE)) {
-							next.put(id, Map.of("id", id, "method", "GET", "url", link.substring(BASE.length())));
+						if (have < perConversation && body.containsKey("@odata.nextLink")) {
+							Object value = body.get("@odata.nextLink");
+							if (!(value instanceof String link) || !link.startsWith(BASE + "/")
+									|| !visited.computeIfAbsent(id, k -> new java.util.HashSet<>()).add(link)) {
+								classLogger.warn("Graph returned an invalid continuation for a conversation");
+								unread.incrementAndGet();
+							} else {
+								next.put(id, Map.of("id", id, "method", "GET", "url", link.substring(BASE.length())));
+							}
 						}
 					} else {
 						classLogger.warn("Graph could not list a conversation of the topic: status {}", status);
@@ -235,7 +242,7 @@ final class BrainGraphMessageSource implements BrainMessageSource {
 						Thread.sleep(wait);
 					} catch (InterruptedException e) {
 						Thread.currentThread().interrupt();
-						break;
+						throw new IllegalStateException("Interrupted while listing mailbox conversations", e);
 					}
 				}
 			}
