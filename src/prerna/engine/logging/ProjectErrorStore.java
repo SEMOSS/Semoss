@@ -59,6 +59,8 @@ import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 
 import prerna.auth.User;
+import prerna.auth.AccessToken;
+import java.util.LinkedHashMap;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.logging.SemossLogUtils;
@@ -68,7 +70,7 @@ import prerna.tcp.client.ResponseTimeoutException;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
-/** Stores app-scoped error occurrences with bounded, payload-free diagnostic fields. */
+/** Stores app-scoped occurrences and session actors for the owner error dashboard. */
 public final class ProjectErrorStore {
 	static final String TABLE = "PROJECT_ERROR_EVENT";
 	private static final Logger LOG = LogManager.getLogger(ProjectErrorStore.class);
@@ -119,7 +121,7 @@ public final class ProjectErrorStore {
 		case "TypeError", "RangeError", "ReferenceError", "SyntaxError", "Error", "UnhandledRejection", "ResourceError" -> type;
 		default -> throw new IllegalArgumentException("Unsupported browser error type.");
 		};
-		return enqueue(project, "Browser", new ErrorType(Category.BROWSER, safeType), "BROWSER");
+		return enqueue(insight.getUser(), project, "Browser", new ErrorType(Category.BROWSER, safeType), "BROWSER");
 	}
 
 	private static void record(Insight insight, String operation, String pixel, Throwable failure, Object returnedError,
@@ -143,7 +145,7 @@ public final class ProjectErrorStore {
 			}
 			Matcher fallback = CALL.matcher(pixel == null ? "" : pixel.stripLeading());
 			String name = identifier(operation) ? operation : fallback.lookingAt() ? fallback.group(1) : "Pixel";
-			enqueue(project, name, error, stopped ? "STOPPED" : "ERROR");
+			enqueue(insight.getUser(), project, name, error, stopped ? "STOPPED" : "ERROR");
 		} catch (RuntimeException e) {
 			reportDrop(e);
 		}
@@ -214,11 +216,17 @@ public final class ProjectErrorStore {
 		return name != null && IDENTIFIER.matcher(name).matches();
 	}
 
-	private static boolean enqueue(String project, String operation, ErrorType type, String outcome) {
+	private static boolean enqueue(User user, String project, String operation, ErrorType type, String outcome) {
 		IRDBMSEngine db = database();
 		if (db == null || project.length() > 255) {
 			return false;
 		}
+		// Snapshot the actor before queueing. The worker does not own the request session.
+		AccessToken login = user == null ? null : user.getPrimaryLoginToken();
+		String actorId = login == null ? null : bounded(login.getId());
+		String actorType = login == null || login.getProvider() == null ? null : login.getProvider().getLabel();
+		String actorName = login == null ? null : bounded(login.getName());
+		String actorEmail = login == null ? null : bounded(login.getEmail());
 		String id = UUID.randomUUID().toString();
 		Instant now = Instant.now();
 		String day = now.atOffset(ZoneOffset.UTC).toLocalDate().toString();
@@ -230,8 +238,8 @@ public final class ProjectErrorStore {
 					QueryExecutionUtility.executeUpdate(db, """
 							INSERT INTO PROJECT_ERROR_EVENT
 								(EVENT_ID, PROJECT_ID, OCCURRED_AT, ERROR_DAY, OPERATION_NAME, ERROR_CATEGORY,
-								 ERROR_TYPE, OUTCOME, REQUEST_ID)
-							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+								 ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL)
+							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 							""", ps -> {
 						ps.setQueryTimeout(3);
 						ps.setString(1, id);
@@ -243,6 +251,10 @@ public final class ProjectErrorStore {
 						ps.setString(7, type.exception());
 						ps.setString(8, outcome);
 						ps.setString(9, reference);
+						ps.setString(10, actorId);
+						ps.setString(11, actorType);
+						ps.setString(12, actorName);
+						ps.setString(13, actorEmail);
 					});
 				} catch (Exception e) {
 					reportDrop(e);
@@ -255,6 +267,10 @@ public final class ProjectErrorStore {
 		}
 	}
 
+	private static String bounded(String value) {
+		return value == null ? null : value.substring(0, Math.min(value.length(), 255));
+	}
+
 	private static void reportDrop(Exception e) {
 		long dropped = DROPPED.incrementAndGet();
 		if ((dropped & (dropped - 1)) == 0) {
@@ -262,7 +278,7 @@ public final class ProjectErrorStore {
 		}
 	}
 
-	/** Returns one newest-first page with totals and daily counts for the selected filters. */
+	/** Returns one newest-first page with totals and error-type counts for the selected filters. */
 	public static Map<String, Object> read(User user, String project, String category, String range, String search,
 			String outcome, int page) throws Exception {
 		if (project == null || project.isBlank() || project.length() > 255 || user == null
@@ -275,34 +291,41 @@ public final class ProjectErrorStore {
 		Filter filter = filter(project, category, range, search, outcome);
 		IRDBMSEngine db = database();
 		if (db == null) {
-			return Map.of("available", false, "events", List.of(), "days", List.of(), "total", 0, "stopped", 0,
+			return Map.of("available", false, "events", List.of(), "types", List.of(), "total", 0, "stopped", 0,
 					"hasNext", false);
 		}
 		String pageSql = db.getQueryUtil().addLimitOffsetToQuery(new StringBuilder("""
-				SELECT EVENT_ID, OCCURRED_AT, OPERATION_NAME, ERROR_CATEGORY, ERROR_TYPE, OUTCOME, REQUEST_ID
+				SELECT EVENT_ID, OCCURRED_AT, OPERATION_NAME, ERROR_CATEGORY, ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL
 				FROM PROJECT_ERROR_EVENT
 				""" + filter.where() + " ORDER BY OCCURRED_AT DESC, EVENT_ID DESC"),
 				PAGE_SIZE + 1L, (long) PAGE_SIZE * page).toString();
-		var events = QueryExecutionUtility.queryList(db, pageSql, ps -> bind(ps, filter), rs -> Map.of(
-				"id", rs.getString("EVENT_ID"), "when", rs.getString("OCCURRED_AT"),
-				"operation", rs.getString("OPERATION_NAME"), "category", rs.getString("ERROR_CATEGORY"),
-				"errorType", rs.getString("ERROR_TYPE"), "outcome", rs.getString("OUTCOME"),
-				"requestId", Objects.toString(rs.getString("REQUEST_ID"), "")));
+		var events = QueryExecutionUtility.queryList(db, pageSql, ps -> bind(ps, filter), rs -> {
+			Map<String, Object> event = new LinkedHashMap<>();
+			event.put("id", rs.getString("EVENT_ID"));
+			event.put("when", rs.getString("OCCURRED_AT"));
+			event.put("operation", rs.getString("OPERATION_NAME"));
+			event.put("category", rs.getString("ERROR_CATEGORY"));
+			event.put("errorType", rs.getString("ERROR_TYPE"));
+			event.put("outcome", rs.getString("OUTCOME"));
+			for (String[] field : List.of(new String[]{"requestId", "REQUEST_ID"}, new String[]{"userId", "USER_ID"},
+					new String[]{"userType", "USER_TYPE"}, new String[]{"userName", "USER_NAME"},
+					new String[]{"userEmail", "USER_EMAIL"})) {
+				event.put(field[0], Objects.toString(rs.getString(field[1]), ""));
+			}
+			return event;
+		});
 		var totals = QueryExecutionUtility.queryList(db, """
 				SELECT COUNT(*) AS TOTAL_ERRORS, SUM(CASE WHEN OUTCOME = 'STOPPED' THEN 1 ELSE 0 END) AS STOPPED_ERRORS
 				FROM PROJECT_ERROR_EVENT
 				""" + filter.where(), ps -> bind(ps, filter), rs -> Map.of("total", rs.getLong("TOTAL_ERRORS"),
 						"stopped", rs.getLong("STOPPED_ERRORS"))).getFirst();
-		// Limit the chart to the most recent fourteen UTC days even when the list shows all history.
-		List<String> trendValues = new ArrayList<>(filter.values());
-		trendValues.add(LocalDate.now(ZoneOffset.UTC).minusDays(13).toString());
-		Filter trendFilter = new Filter(filter.where() + " AND ERROR_DAY >= ?", trendValues);
-		var days = QueryExecutionUtility.queryList(db, """
-				SELECT ERROR_DAY, COUNT(*) AS ERROR_COUNT FROM PROJECT_ERROR_EVENT
-				""" + trendFilter.where() + " GROUP BY ERROR_DAY ORDER BY ERROR_DAY", ps -> bind(ps, trendFilter),
-				rs -> Map.of("date", rs.getString("ERROR_DAY"), "count", rs.getLong("ERROR_COUNT")));
+		var types = QueryExecutionUtility.queryList(db, """
+				SELECT ERROR_TYPE, COUNT(*) AS ERROR_COUNT FROM PROJECT_ERROR_EVENT
+				""" + filter.where() + " GROUP BY ERROR_TYPE ORDER BY ERROR_COUNT DESC, ERROR_TYPE ASC",
+				ps -> bind(ps, filter),
+				rs -> Map.of("errorType", rs.getString("ERROR_TYPE"), "count", rs.getLong("ERROR_COUNT")));
 		boolean hasNext = events.size() > PAGE_SIZE;
-		return Map.of("available", true, "events", hasNext ? events.subList(0, PAGE_SIZE) : events, "days", days,
+		return Map.of("available", true, "events", hasNext ? events.subList(0, PAGE_SIZE) : events, "types", types,
 				"total", totals.get("total"), "stopped", totals.get("stopped"), "hasNext", hasNext && page < MAX_PAGE);
 	}
 

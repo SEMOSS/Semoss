@@ -54,7 +54,11 @@ public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
 					Pair.with("ERROR_CATEGORY", "VARCHAR(40)"),
 					Pair.with("ERROR_TYPE", "VARCHAR(128)"),
 					Pair.with("OUTCOME", "VARCHAR(16)"),
-					Pair.with("REQUEST_ID", "VARCHAR(36)")));
+					Pair.with("REQUEST_ID", "VARCHAR(36)"),
+					Pair.with("USER_ID", "VARCHAR(255)"),
+					Pair.with("USER_TYPE", "VARCHAR(255)"),
+					Pair.with("USER_NAME", "VARCHAR(255)"),
+					Pair.with("USER_EMAIL", "VARCHAR(255)")));
 		}
 	}
 
