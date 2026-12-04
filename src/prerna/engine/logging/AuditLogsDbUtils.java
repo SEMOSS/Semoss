@@ -126,7 +126,8 @@ public class AuditLogsDbUtils {
 			if (systemDatabase) {
 				AbstractOwlCreator.syncIndexes(auditLogsDb, conn,
 						List.of(OwlIndex.of("PROJECT_ERROR_TIME_INDEX", ProjectErrorStore.TABLE, "PROJECT_ID", "OCCURRED_AT",
-								"EVENT_ID"), OwlIndex.of("PROJECT_ERROR_DAY_INDEX", ProjectErrorStore.TABLE, "PROJECT_ID", "ERROR_DAY")));
+								"EVENT_ID"), OwlIndex.of("PROJECT_ERROR_DAY_INDEX", ProjectErrorStore.TABLE, "PROJECT_ID", "ERROR_DAY"),
+								OwlIndex.of("MODEL_ERROR_TIME_INDEX", ProjectErrorStore.TABLE, "ENGINE_ID", "OCCURRED_AT", "EVENT_ID")));
 			}
 			if (!conn.getAutoCommit()) {
 				conn.commit();

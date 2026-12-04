@@ -232,13 +232,27 @@ public class PipelineInvocationHandler implements InvocationHandler {
 			decision = EngineAccessGuard.check(this.engineId, this.catalogType, this.forPlatformUse, method, args);
 		} catch (EngineAccessRefusedException refusal) {
 			logRefusal(method, args, refusal);
+			recordModelFailure(method, args, refusal);
 			throw refusal;
 		}
 		EngineCallPermission.State previous = EngineCallPermission.begin(this.answering, decision.grantee());
-		try {
-			return invokeWithPipeline(method, args, decision);
+		try (var errorScope = prerna.engine.logging.ProjectErrorStore.openModelCall()) {
+			try {
+				return invokeWithPipeline(method, args, decision);
+			} catch (Throwable failure) {
+				recordModelFailure(method, args, failure);
+				throw failure;
+			}
 		} finally {
 			EngineCallPermission.restore(previous);
+		}
+	}
+
+	private void recordModelFailure(Method method, Object[] args, Throwable failure) {
+		if (this.catalogType == IEngine.CATALOG_TYPE.MODEL
+				&& java.util.Set.of("ask", "askRoom", "embeddings", "imageEmbeddings", "instruct").contains(method.getName())) {
+			prerna.engine.logging.ProjectErrorStore.recordModel(contextInsight(args), ThreadStore.getUser(),
+					this.engineId, method.getName(), failure);
 		}
 	}
 

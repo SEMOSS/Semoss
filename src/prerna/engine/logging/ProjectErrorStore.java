@@ -59,6 +59,10 @@ import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityEngineUtils;
+import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
+import prerna.engine.impl.model.usage.ModelUsageLimitException;
+import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.auth.AccessToken;
 import java.util.LinkedHashMap;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -70,7 +74,7 @@ import prerna.tcp.client.ResponseTimeoutException;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
-/** Stores app-scoped occurrences and session actors for the owner error dashboard. */
+/** Stores app errors and model failure attempts with session actors for owner dashboards. */
 public final class ProjectErrorStore {
 	static final String TABLE = "PROJECT_ERROR_EVENT";
 	private static final Logger LOG = LogManager.getLogger(ProjectErrorStore.class);
@@ -86,13 +90,73 @@ public final class ProjectErrorStore {
 
 	private enum Category {
 		UNKNOWN_REACTOR, INVALID_SYNTAX, WRONG_PARAMETER_TYPE, INVALID_PARAMETER_VALUE, NULL_POINTER,
-		TIMEOUT, ACCESS, CANCELLED, DATABASE, IO, BROWSER, OTHER
+		TIMEOUT, ACCESS, CANCELLED, DATABASE, IO, BROWSER, OTHER, RATE_LIMIT, PROVIDER_UNAVAILABLE, PROVIDER_ERROR, USAGE_LIMIT, USAGE_CHECK_UNAVAILABLE
 	}
 
 	private record ErrorType(Category category, String exception) {}
 	private record Filter(String where, List<String> values) {}
 
 	private ProjectErrorStore() {}
+
+	private static final ThreadLocal<IdentityHashMap<Throwable, Boolean>> MODEL_FAILURES = new ThreadLocal<>();
+
+	/** Keeps propagated failures from counting twice across nested model proxies. */
+	public interface ModelCallScope extends AutoCloseable {
+		@Override void close();
+	}
+
+	/** Opens one model invocation scope, shared with any nested targets. */
+	public static ModelCallScope openModelCall() {
+		if (MODEL_FAILURES.get() != null) {
+			return () -> {};
+		}
+		MODEL_FAILURES.set(new IdentityHashMap<>());
+		return MODEL_FAILURES::remove;
+	}
+
+	/** Records a failed model invocation even when there is no calling app. */
+	public static void recordModel(Insight insight, User caller, String engineId, String operation, Throwable failure) {
+		try {
+			var recorded = MODEL_FAILURES.get();
+			var causes = new IdentityHashMap<Throwable, Boolean>();
+			Throwable current = failure;
+			while (current != null && causes.size() < 16 && causes.put(current, Boolean.TRUE) == null) {
+				if (recorded != null && recorded.containsKey(current)) {
+					return;
+				}
+				current = current.getCause();
+			}
+			if (recorded != null) {
+				recorded.putAll(causes);
+			}
+			String status = "";
+			String reason = "";
+			ErrorType type = classify(failure, null, null);
+			var seen = new IdentityHashMap<Throwable, Boolean>();
+			Throwable cause = failure;
+			while (cause != null && seen.size() < 16 && seen.put(cause, Boolean.TRUE) == null) {
+				if (cause instanceof ModelUsageLimitException limit) {
+					type = new ErrorType(limit.isUnavailable() ? Category.USAGE_CHECK_UNAVAILABLE : Category.USAGE_LIMIT,
+							cause.getClass().getSimpleName());
+				}
+				if (cause instanceof SemossModelEngineException model
+						&& model.getErrorResponse() instanceof AskErrorModelEngineResponse response) {
+					status = Integer.toString(response.getCode());
+					reason = identifier(response.getReason()) ? response.getReason() : "";
+					Category category = response.getCode() == 429 ? Category.RATE_LIMIT
+							: response.getCode() >= 500 ? Category.PROVIDER_UNAVAILABLE
+							: response.getCode() == 401 || response.getCode() == 403 ? Category.ACCESS : Category.PROVIDER_ERROR;
+					type = new ErrorType(category, cause.getClass().getSimpleName());
+				}
+				cause = cause.getCause();
+			}
+			// App errors are recorded at the Pixel boundary. Keep attempts scoped to
+			// the engine so a recovered router attempt does not become an app failure.
+			enqueue(insight == null ? caller : insight.getUser(), null, engineId, operation, type, "ATTEMPT_FAILED", status, reason);
+		} catch (RuntimeException e) {
+			reportDrop(e);
+		}
+	}
 
 	/** Captures errors thrown by a Pixel operation or returned as error metadata. */
 	public static void recordPixel(Insight insight, String operation, String pixel, Throwable failure,
@@ -217,8 +281,13 @@ public final class ProjectErrorStore {
 	}
 
 	private static boolean enqueue(User user, String project, String operation, ErrorType type, String outcome) {
+		return enqueue(user, project, null, operation, type, outcome, "", "");
+	}
+
+	private static boolean enqueue(User user, String project, String engineId, String operation, ErrorType type,
+			String outcome, String providerStatus, String providerReason) {
 		IRDBMSEngine db = database();
-		if (db == null || project.length() > 255) {
+		if (db == null || (project != null && project.length() > 255) || (engineId != null && engineId.length() > 255)) {
 			return false;
 		}
 		// Snapshot the actor before queueing. The worker does not own the request session.
@@ -238,8 +307,8 @@ public final class ProjectErrorStore {
 					QueryExecutionUtility.executeUpdate(db, """
 							INSERT INTO PROJECT_ERROR_EVENT
 								(EVENT_ID, PROJECT_ID, OCCURRED_AT, ERROR_DAY, OPERATION_NAME, ERROR_CATEGORY,
-								 ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL)
-							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+								 ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL, ENGINE_ID, PROVIDER_STATUS, PROVIDER_REASON)
+							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 							""", ps -> {
 						ps.setQueryTimeout(3);
 						ps.setString(1, id);
@@ -255,6 +324,9 @@ public final class ProjectErrorStore {
 						ps.setString(11, actorType);
 						ps.setString(12, actorName);
 						ps.setString(13, actorEmail);
+						ps.setString(14, engineId);
+						ps.setString(15, providerStatus);
+						ps.setString(16, providerReason);
 					});
 				} catch (Exception e) {
 					reportDrop(e);
@@ -285,17 +357,32 @@ public final class ProjectErrorStore {
 				|| !SecurityProjectUtils.userIsOwner(user, project)) {
 			throw new IllegalArgumentException("Project ownership is required to view app errors.");
 		}
+		return readResource(project, false, category, range, search, outcome, page);
+	}
+
+	/** Reads model failure attempts for the engine owner. */
+	public static Map<String, Object> readEngine(User user, String engine, String category, String range,
+			String search, String outcome, int page) throws Exception {
+		if (engine == null || engine.isBlank() || engine.length() > 255 || user == null
+				|| !SecurityEngineUtils.userIsOwner(user, engine)) {
+			throw new IllegalArgumentException("Engine ownership is required to view model errors.");
+		}
+		return readResource(engine, true, category, range, search, outcome, page);
+	}
+
+	private static Map<String, Object> readResource(String resource, boolean engine, String category, String range,
+			String search, String outcome, int page) throws Exception {
 		if (page < 0 || page > MAX_PAGE) {
 			throw new IllegalArgumentException("Invalid page.");
 		}
-		Filter filter = filter(project, category, range, search, outcome);
+		Filter filter = filter(resource, engine, category, range, search, outcome);
 		IRDBMSEngine db = database();
 		if (db == null) {
 			return Map.of("available", false, "events", List.of(), "types", List.of(), "total", 0, "stopped", 0,
 					"hasNext", false);
 		}
 		String pageSql = db.getQueryUtil().addLimitOffsetToQuery(new StringBuilder("""
-				SELECT EVENT_ID, OCCURRED_AT, OPERATION_NAME, ERROR_CATEGORY, ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL
+				SELECT EVENT_ID, OCCURRED_AT, OPERATION_NAME, ERROR_CATEGORY, ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL, ENGINE_ID, PROVIDER_STATUS, PROVIDER_REASON
 				FROM PROJECT_ERROR_EVENT
 				""" + filter.where() + " ORDER BY OCCURRED_AT DESC, EVENT_ID DESC"),
 				PAGE_SIZE + 1L, (long) PAGE_SIZE * page).toString();
@@ -309,7 +396,8 @@ public final class ProjectErrorStore {
 			event.put("outcome", rs.getString("OUTCOME"));
 			for (String[] field : List.of(new String[]{"requestId", "REQUEST_ID"}, new String[]{"userId", "USER_ID"},
 					new String[]{"userType", "USER_TYPE"}, new String[]{"userName", "USER_NAME"},
-					new String[]{"userEmail", "USER_EMAIL"})) {
+					new String[]{"userEmail", "USER_EMAIL"}, new String[]{"engineId", "ENGINE_ID"},
+					new String[]{"providerStatus", "PROVIDER_STATUS"}, new String[]{"providerReason", "PROVIDER_REASON"})) {
 				event.put(field[0], Objects.toString(rs.getString(field[1]), ""));
 			}
 			return event;
@@ -329,8 +417,8 @@ public final class ProjectErrorStore {
 				"total", totals.get("total"), "stopped", totals.get("stopped"), "hasNext", hasNext && page < MAX_PAGE);
 	}
 
-	private static Filter filter(String project, String category, String range, String search, String outcome) {
-		StringBuilder sql = new StringBuilder(" WHERE PROJECT_ID = ?");
+	private static Filter filter(String project, boolean engine, String category, String range, String search, String outcome) {
+		StringBuilder sql = new StringBuilder(engine ? " WHERE ENGINE_ID = ?" : " WHERE PROJECT_ID = ?");
 		List<String> args = new ArrayList<>();
 		args.add(project);
 		if (category != null && !"ALL".equals(category)) {
@@ -349,7 +437,7 @@ public final class ProjectErrorStore {
 			args.add(LocalDate.now(ZoneOffset.UTC).minusDays(days - 1L).toString());
 		}
 		if (outcome != null && !"ALL".equals(outcome)) {
-			if (!List.of("ERROR", "STOPPED", "BROWSER").contains(outcome)) {
+			if (!List.of("ERROR", "STOPPED", "BROWSER", "ATTEMPT_FAILED").contains(outcome)) {
 				throw new IllegalArgumentException("Invalid outcome.");
 			}
 			sql.append(" AND OUTCOME = ?");
