@@ -38,13 +38,21 @@ import static prerna.io.connector.ms.obo.OboFixtures.obo;
 import static prerna.io.connector.ms.obo.OboFixtures.provider;
 import static prerna.io.connector.ms.obo.OboFixtures.user;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
 import java.security.Signature;
+import java.security.cert.X509Certificate;
+import java.security.spec.MGF1ParameterSpec;
+import java.security.spec.PSSParameterSpec;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,8 +63,11 @@ import org.junit.jupiter.api.io.TempDir;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.io.connector.ms.obo.OboFixtures.FakeEntra;
+import prerna.sablecc2.om.PixelOperationType;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 
 class MicrosoftOboTokenProviderUnitTests {
 
@@ -85,9 +96,57 @@ class MicrosoftOboTokenProviderUnitTests {
 
 	@Test
 	void needsARefreshToken() {
-		IllegalStateException e = assertThrows(IllegalStateException.class,
+		SemossPixelException e = assertThrows(SemossPixelException.class,
 				() -> provider(new FakeEntra()).getGraphToken(obo(), user("ada@contoso.com", null)));
-		assertTrue(e.getMessage().contains("offline_access"));
+		assertLoginRequired(e, "offline_access");
+	}
+
+	@Test
+	void anExpiredLoginAsksTheUserToSignInAgain() {
+		FakeEntra entra = new FakeEntra();
+		entra.refuseAt = 1;
+		entra.refusal = "{\"error\":\"invalid_grant\",\"error_description\":\"AADSTS70008: The refresh token has"
+				+ " expired due to inactivity.\\r\\nTrace ID: t\",\"error_codes\":[70008]}";
+		SemossPixelException e = assertThrows(SemossPixelException.class,
+				() -> provider(entra).getGraphToken(obo(), user("ada@contoso.com", "old")));
+		assertLoginRequired(e, "AADSTS70008");
+		assertEquals(1, entra.forms.size());
+	}
+
+	@Test
+	void missingConsentIsNotFixedBySigningIn() {
+		FakeEntra entra = new FakeEntra();
+		entra.refuseAt = 1;
+		entra.refusal = "{\"error\":\"invalid_grant\",\"error_description\":\"AADSTS65001: The user or"
+				+ " administrator has not consented.\",\"error_codes\":[65001],\"suberror\":\"consent_required\"}";
+		IllegalStateException e = assertThrows(IllegalStateException.class,
+				() -> provider(entra).getGraphToken(obo(), user("ada@contoso.com", "r")));
+		assertTrue(e.getMessage().contains("AADSTS65001"), e.getMessage());
+		assertTrue(e.getMessage().contains("consented to"), e.getMessage());
+	}
+
+	@Test
+	void theRotatedRefreshTokenReplacesTheStoredOne() {
+		FakeEntra entra = new FakeEntra();
+		entra.rotateRefreshTokens = true;
+		User ada = user("ada@contoso.com", "first");
+		provider(entra).getGraphToken(obo(), ada);
+		assertEquals("R1", ada.getAccessToken(AuthProvider.MICROSOFT).getRefresh_token());
+	}
+
+	@Test
+	void expiredTokensLeaveTheCache() {
+		FakeEntra entra = new FakeEntra();
+		MicrosoftOboTokenProvider tokens = provider(entra);
+		long[] now = { 1_000_000L };
+		tokens.setClock(() -> now[0]);
+		tokens.getGraphToken(obo(), user("ada@contoso.com", "r1"));
+		// ada's Graph token and the shared exchange token
+		assertEquals(2, tokens.cached());
+		now[0] += 3_600_000L;
+		tokens.getGraphToken(obo(), user("bob@contoso.com", "r2"));
+		// ada's is gone; bob's and a new exchange token are kept
+		assertEquals(2, tokens.cached());
 	}
 
 	@Test
@@ -112,6 +171,10 @@ class MicrosoftOboTokenProviderUnitTests {
 		IllegalStateException e = assertThrows(IllegalStateException.class,
 				() -> provider(entra).getGraphToken(obo(), user("ada@contoso.com", "r")));
 		assertTrue(e.getMessage().contains("blueprint exchange token"), e.getMessage());
+		// Entra's reason and correlation id, without the trace lines
+		assertTrue(e.getMessage().contains("AADSTS7000215: Invalid client secret provided."), e.getMessage());
+		assertTrue(e.getMessage().contains("c0rr"), e.getMessage());
+		assertFalse(e.getMessage().contains("Trace ID"), e.getMessage());
 
 		FakeEntra noAssertion = new FakeEntra();
 		noAssertion.refuseAt = 1;
@@ -186,6 +249,57 @@ class MicrosoftOboTokenProviderUnitTests {
 		assertEquals(BLUEPRINT, claims.get("sub"));
 		assertEquals(ENDPOINT, claims.get("aud"));
 		assertEquals(JWT_BEARER, entra.forms.get(0).get("client_assertion_type"));
+	}
+
+	@Test
+	void aCertificateBesideTheKeySignsWithPss(@TempDir Path dir) throws Exception {
+		Path p12 = dir.resolve("blueprint.p12");
+		Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+				"-genkeypair", "-alias", "b", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=blueprint",
+				"-validity", "2", "-storetype", "PKCS12", "-keystore", p12.toString(), "-storepass", "changeit")
+				.redirectErrorStream(true).start();
+		assertEquals(0, keytool.waitFor());
+		KeyStore store = KeyStore.getInstance("PKCS12");
+		try (InputStream in = Files.newInputStream(p12)) {
+			store.load(in, "changeit".toCharArray());
+		}
+		PrivateKey key = (PrivateKey) store.getKey("b", "changeit".toCharArray());
+		X509Certificate certificate = (X509Certificate) store.getCertificate("b");
+		Base64.Encoder mime = Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII));
+		Path pem = dir.resolve("blueprint.pem");
+		Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n" + mime.encodeToString(key.getEncoded())
+				+ "\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\n"
+				+ mime.encodeToString(certificate.getEncoded()) + "\n-----END CERTIFICATE-----\n");
+		String sha1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(certificate.getEncoded()));
+
+		FakeEntra entra = new FakeEntra();
+		provider(entra).blueprintExchangeToken(obo("ms_agent_blueprint_secret", null,
+				"ms_agent_blueprint_certificate_path", pem.toString(), "ms_agent_blueprint_certificate_thumbprint",
+				sha1));
+		String[] parts = entra.forms.get(0).get("client_assertion").split("\\.");
+		Map<String, Object> header = json(parts[0]);
+		assertEquals("PS256", header.get("alg"));
+		assertEquals(Base64.getUrlEncoder().withoutPadding()
+				.encodeToString(MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded())),
+				header.get("x5t#S256"));
+		Signature pss = Signature.getInstance("RSASSA-PSS");
+		pss.setParameter(new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1));
+		pss.initVerify(certificate.getPublicKey());
+		pss.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
+		assertTrue(pss.verify(Base64.getUrlDecoder().decode(parts[2])));
+
+		// a thumbprint of some other certificate is caught here, not by Entra
+		IllegalStateException wrong = assertThrows(IllegalStateException.class,
+				() -> provider(new FakeEntra()).blueprintExchangeToken(obo("ms_agent_blueprint_secret", null,
+						"ms_agent_blueprint_certificate_path", pem.toString(),
+						"ms_agent_blueprint_certificate_thumbprint", "0A1B2C3D")));
+		assertTrue(wrong.getMessage().contains("thumbprint"), wrong.getMessage());
+	}
+
+	private static void assertLoginRequired(SemossPixelException e, String says) {
+		assertTrue(e.getNoun().getOpType().contains(PixelOperationType.LOGGIN_REQUIRED_ERROR));
+		String message = String.valueOf(((Map<?, ?>) e.getNoun().getValue()).get("message"));
+		assertTrue(message.contains(says), message);
 	}
 
 	private static Map<String, Object> json(String part) {

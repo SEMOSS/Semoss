@@ -95,23 +95,31 @@ final class OboFixtures {
 		return user;
 	}
 
-	/** Answers each token request with T1, T2, ... and records it. */
+	/**
+	 * Answers each token request with T1, T2, ... and a rotated refresh token R1,
+	 * R2, ..., and records it.
+	 */
 	static final class FakeEntra implements MicrosoftOboTokenProvider.TokenEndpoint {
 		final List<String> urls = new ArrayList<>();
 		final List<Map<String, String>> forms = new ArrayList<>();
 		int refuseAt = -1;
+		/** What a refusal says; Entra's answer to an unknown client by default. */
+		String refusal = "{\"error\":\"invalid_client\",\"error_description\":\"AADSTS7000215: Invalid client"
+				+ " secret provided.\\r\\nTrace ID: abc\\r\\nCorrelation ID: c0rr\",\"error_codes\":[7000215],"
+				+ "\"correlation_id\":\"c0rr\"}";
+		boolean rotateRefreshTokens;
 
 		@Override
-		public AccessToken post(String url, Map<String, String> form) {
+		public MicrosoftOboTokenProvider.TokenReply post(String url, Map<String, String> form) {
 			this.urls.add(url);
 			this.forms.add(new LinkedHashMap<>(form));
-			if (this.forms.size() == this.refuseAt) {
-				return null;
+			int n = this.forms.size();
+			if (n == this.refuseAt) {
+				return new MicrosoftOboTokenProvider.TokenReply(400, this.refusal);
 			}
-			AccessToken token = new AccessToken();
-			token.setAccess_token("T" + this.forms.size());
-			token.setExpires_in(3600);
-			return token;
+			String refresh = this.rotateRefreshTokens ? ",\"refresh_token\":\"R" + n + "\"" : "";
+			return new MicrosoftOboTokenProvider.TokenReply(200,
+					"{\"access_token\":\"T" + n + "\",\"expires_in\":3600" + refresh + "}");
 		}
 	}
 

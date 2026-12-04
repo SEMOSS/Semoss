@@ -28,6 +28,7 @@
 package prerna.io.connector.ms.obo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -36,6 +37,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static prerna.io.connector.ms.obo.OboFixtures.obo;
 import static prerna.io.connector.ms.obo.OboFixtures.settings;
@@ -57,6 +60,7 @@ import prerna.om.Insight;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.security.HttpStatusException;
 import prerna.util.SocialPropertiesUtil;
 
 class MicrosoftOboScopeUnitTests {
@@ -83,6 +87,61 @@ class MicrosoftOboScopeUnitTests {
 			assertNull(MicrosoftOboScope.forUser(bob));
 		}
 		assertEquals("ada@contoso.com-own-token", MicrosoftLoginUtils.getValidAccessToken(ada));
+	}
+
+	@Test
+	void aCopyOfTheSameUserGetsTheAgentToo() throws Exception {
+		User ada = user("ada@contoso.com", "r");
+		// a sub agent or a room may hold its own User for the same person
+		User adaCopy = user("ada@contoso.com", "r");
+		try (MicrosoftOboScope scope = MicrosoftOboScope.enter(obo(), ada, tokens("agent-token"))) {
+			assertEquals("agent-token", MicrosoftLoginUtils.getValidAccessToken(adaCopy));
+		}
+		assertFalse(MicrosoftOboScope.sameUser(ada, null));
+		assertFalse(MicrosoftOboScope.sameUser(ada, user("bob@contoso.com", "r")));
+	}
+
+	@Test
+	void a401FromGraphDropsTheCachedTokens() {
+		User ada = user("ada@contoso.com", "r");
+		MicrosoftOboTokenProvider tokens = tokens("agent-token");
+		MicrosoftOboSettings settings = obo();
+		try (MicrosoftOboScope scope = MicrosoftOboScope.enter(settings, ada, tokens)) {
+			MicrosoftOboScope.onFailure(new IllegalStateException("x", new HttpStatusException("forbidden", 403)));
+			verify(tokens, never()).invalidate(any(), any());
+			MicrosoftOboScope.onFailure(new IllegalStateException("x", new HttpStatusException("expired", 401)));
+			verify(tokens).invalidate(settings, ada);
+		}
+		// with no scope open, nothing to drop
+		MicrosoftOboScope.onFailure(new HttpStatusException("expired", 401));
+	}
+
+	@Test
+	void aReactorThatFailsWith401DropsTheCachedTokens() {
+		User ada = user("ada@contoso.com", "r");
+		MicrosoftOboTokenProvider tokens = tokens("agent-token");
+		AbstractConnectorReactor reactor = new AbstractConnectorReactor() {
+			@Override
+			protected AuthProvider getAuthProvider() {
+				return AuthProvider.MICROSOFT;
+			}
+
+			@Override
+			protected NounMetadata executeAuthenticated() {
+				throw new HttpStatusException("expired", 401);
+			}
+		};
+		Insight insight = mock(Insight.class);
+		when(insight.getUser()).thenReturn(ada);
+		reactor.setInsight(insight);
+		MicrosoftOboTokenProvider shared = MicrosoftOboTokenProvider.getInstance();
+		try (MockedStatic<SocialPropertiesUtil> mocked = social(settings());
+				MockedStatic<MicrosoftOboTokenProvider> provider = mockStatic(MicrosoftOboTokenProvider.class)) {
+			provider.when(MicrosoftOboTokenProvider::getInstance).thenReturn(tokens);
+			assertThrows(HttpStatusException.class, reactor::execute);
+		}
+		verify(tokens).invalidate(any(), org.mockito.ArgumentMatchers.eq(ada));
+		assertSame(shared, MicrosoftOboTokenProvider.getInstance());
 	}
 
 	@Test

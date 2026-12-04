@@ -30,6 +30,7 @@ package prerna.io.connector.ms.obo;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.function.Function;
 
 import prerna.util.SocialPropertiesUtil;
@@ -75,6 +76,8 @@ public final class MicrosoftOboSettings {
 
 	static final String DEFAULT_AUTHORITY = "https://login.microsoftonline.com";
 	static final String DEFAULT_GRAPH_SCOPE = "https://graph.microsoft.com/.default";
+	/** Tenant names that stand for more than one tenant. */
+	private static final Set<String> SHARED_TENANTS = Set.of("common", "organizations", "consumers");
 
 	private final boolean obo;
 	private final String authority;
@@ -143,6 +146,11 @@ public final class MicrosoftOboSettings {
 		List<String> missing = new ArrayList<>();
 		if (this.tenantId == null) {
 			missing.add("ms_agent_tenant (or ms_tenant)");
+		} else if (SHARED_TENANTS.contains(this.tenantId.toLowerCase(Locale.ROOT))) {
+			// the blueprint asks for its exchange token in its own tenant; Entra
+			// refuses client credentials at common, organizations and consumers
+			missing.add("ms_agent_tenant (the agent's tenant id or domain; '" + this.tenantId
+					+ "' names no one tenant)");
 		}
 		if (this.blueprintClientId == null) {
 			missing.add("ms_agent_blueprint_client_id");
