@@ -36,7 +36,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
+import prerna.io.connector.ms.obo.MicrosoftOboScope;
 import prerna.io.connector.IAccessTokenFiller;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -89,8 +89,9 @@ public final class MicrosoftLoginUtils {
 	 * </p>
 	 *
 	 * <p>
-	 * While a reactor runs as a Microsoft agent identity for this user
-	 * ({@link MicrosoftGraphIdentity}), the token is the agent's instead.
+	 * While a Microsoft reactor runs with {@code ms_agent_mode} set to
+	 * {@code obo}, the token is the one a Microsoft agent identity holds on this
+	 * user's behalf instead ({@link MicrosoftOboScope}).
 	 * </p>
 	 *
 	 * @param user the user to act for
@@ -99,10 +100,10 @@ public final class MicrosoftLoginUtils {
 	 *                   can no longer be refreshed
 	 */
 	public static String getValidAccessToken(User user) throws Exception {
-		MicrosoftGraphIdentity agent = MicrosoftGraphIdentity.forUser(user);
-		if (agent != null) {
-			// the reactor runs as a Microsoft agent identity, for this user
-			return agent.accessToken();
+		MicrosoftOboScope obo = MicrosoftOboScope.forUser(user);
+		if (obo != null) {
+			// ms_agent_mode is obo: the agent identity's token for this user
+			return obo.accessToken();
 		}
 		if (user == null) {
 			throwLoginError(getLoginErrorDetails());
@@ -172,10 +173,6 @@ public final class MicrosoftLoginUtils {
 	 * @return the Microsoft account email, or null when it is unavailable
 	 */
 	public static String getMicrosoftEmail(User user) {
-		MicrosoftGraphIdentity agent = MicrosoftGraphIdentity.forUser(user);
-		if (agent != null) {
-			return agent.email();
-		}
 		if (user == null) {
 			return null;
 		}

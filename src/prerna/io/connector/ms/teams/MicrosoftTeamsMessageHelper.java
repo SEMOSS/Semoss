@@ -63,7 +63,6 @@ import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.security.HttpHelperUtility;
 import prerna.util.ValueUtils;
-import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * The Teams messaging operations of Microsoft Graph, as plain calls.
@@ -540,7 +539,7 @@ public class MicrosoftTeamsMessageHelper {
 	 * @return the url
 	 */
 	private static String chatsUrl(String expand, int pageSize, boolean newestFirst) {
-		return MicrosoftGraphIdentity.userPath(GRAPH_BASE, null) + "/chats?$expand=" + expand + "&$top=" + pageSize
+		return GRAPH_BASE + "/me/chats?$expand=" + expand + "&$top=" + pageSize
 				+ (newestFirst ? "&$orderby=lastMessagePreview/createdDateTime%20desc" : "");
 	}
 
@@ -675,7 +674,7 @@ public class MicrosoftTeamsMessageHelper {
 		}
 		// Graph filters chats by a member's name only, so each one found is matched on
 		// ids
-		String url = MicrosoftGraphIdentity.userPath(GRAPH_BASE, null) + "/chats?$expand=members&$filter="
+		String url = GRAPH_BASE + "/me/chats?$expand=members&$filter="
 				+ encode("members/any(o: o/displayname eq '" + name.replace("'", "''") + "')");
 		try {
 			// shortcut: a match past the first MAX_CHATS_SCANNED chats with that person is
@@ -1436,8 +1435,7 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static String signedInUserId(String accessToken) throws Exception {
 		Map<String, Object> me = readMap(
-				HttpHelperUtility.getRequest(MicrosoftGraphIdentity.userPath(GRAPH_BASE, null) + "?$select=id",
-						headers(accessToken), null, null, null));
+				HttpHelperUtility.getRequest(GRAPH_BASE + "/me?$select=id", headers(accessToken), null, null, null));
 		if (me == null || me.get(ID) == null) {
 			throw new IllegalStateException("Microsoft Graph returned no id for the signed in user.");
 		}

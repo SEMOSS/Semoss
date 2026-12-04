@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.io.connector.ms.agent;
+package prerna.io.connector.ms.obo;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -57,38 +57,33 @@ import prerna.util.SocialPropertiesUtil;
 import prerna.util.ValueUtils;
 
 /**
- * Gets Microsoft Graph tokens for a {@link MicrosoftAgentProfile} through its
- * agent identity blueprint, as Microsoft Entra Agent ID describes.
+ * Gets a Microsoft Graph token that a Microsoft Entra agent identity holds on a
+ * user's behalf.
+ *
+ * <ol>
+ * <li>The user's assertion: the user's Microsoft refresh token, from their
+ * SEMOSS Microsoft login, is redeemed by the SEMOSS app registration
+ * ({@code ms_client_id}) for the blueprint's scope
+ * ({@code ms_agent_obo_user_scope}). The result is a token for the user whose
+ * audience is the blueprint.</li>
+ * <li>T1: the blueprint gets an exchange token for its agent identity:
+ * {@code client_credentials} for {@code api://AzureADTokenExchange/.default},
+ * with {@code fmi_path} naming the agent identity, signed with the blueprint's
+ * credential (a client secret, a certificate, or a federated managed
+ * identity).</li>
+ * <li>The Graph token: the agent identity uses the {@code jwt-bearer} grant with
+ * {@code requested_token_use=on_behalf_of}, the user's assertion, and T1 as its
+ * client assertion.</li>
+ * </ol>
  *
  * <p>
- * Every flow starts with the blueprint getting an exchange token, T1, for its
- * agent identity: {@code client_credentials} for
- * {@code api://AzureADTokenExchange/.default} with {@code fmi_path} naming the
- * agent identity, signed with the blueprint's own credential (a client secret,
- * a certificate, or a managed identity federated with the blueprint). The agent
- * identity then sends T1 as its {@code client_assertion}:
- * </p>
- * <ul>
- * <li>autonomous: {@code client_credentials} for Graph;</li>
- * <li>agent user: {@code client_credentials} for another exchange token, T2,
- * then {@code user_fic} with T2 as the user's federated credential and the
- * agent user as {@code username} or {@code user_id};</li>
- * <li>on behalf of: the {@code jwt-bearer} grant, with
- * {@code requested_token_use=on_behalf_of} and, as the assertion, a token for
- * the signed in user whose audience is the blueprint. SEMOSS gets that token by
- * redeeming the user's Microsoft refresh token for the profile's
- * {@code obo_user_scope}, which the SEMOSS app registration has to be allowed to
- * ask for.</li>
- * </ul>
- *
- * <p>
- * Tokens are cached in this JVM until two minutes before they expire: per
- * profile, and per user too for the on-behalf-of flow.
+ * T1 is cached per settings and the Graph token per user, in this JVM, until
+ * two minutes before they expire.
  * </p>
  */
-public class MicrosoftAgentTokenProvider {
+public class MicrosoftOboTokenProvider {
 
-	private static final Logger classLogger = LogManager.getLogger(MicrosoftAgentTokenProvider.class);
+	private static final Logger classLogger = LogManager.getLogger(MicrosoftOboTokenProvider.class);
 
 	static final String EXCHANGE_SCOPE = "api://AzureADTokenExchange/.default";
 	static final String EXCHANGE_RESOURCE = "api://AzureADTokenExchange";
@@ -118,7 +113,7 @@ public class MicrosoftAgentTokenProvider {
 		String get(String url, Map<String, String> headers) throws Exception;
 	}
 
-	private static final MicrosoftAgentTokenProvider INSTANCE = new MicrosoftAgentTokenProvider(
+	private static final MicrosoftOboTokenProvider INSTANCE = new MicrosoftOboTokenProvider(
 			(url, form) -> HttpHelperUtility.getAccessToken(url, form, true, true),
 			(url, headers) -> HttpHelperUtility.getRequest(url, headers, null, null, null),
 			key -> SocialPropertiesUtil.getInstance().getProperty(key), System::getenv);
@@ -136,11 +131,11 @@ public class MicrosoftAgentTokenProvider {
 	 * @param tokens      posts to Entra's token endpoint
 	 * @param metadata    reads the managed identity endpoint
 	 * @param settings    {@code social.properties}, for the SEMOSS Microsoft
-	 *                    login the on-behalf-of flow redeems
+	 *                    login whose refresh token is redeemed
 	 * @param environment the process environment, for App Service's managed
 	 *                    identity endpoint
 	 */
-	public MicrosoftAgentTokenProvider(TokenEndpoint tokens, MetadataEndpoint metadata,
+	public MicrosoftOboTokenProvider(TokenEndpoint tokens, MetadataEndpoint metadata,
 			Function<String, String> settings, Function<String, String> environment) {
 		this.tokens = tokens;
 		this.metadata = metadata;
@@ -149,51 +144,50 @@ public class MicrosoftAgentTokenProvider {
 	}
 
 	/** @return the provider the reactors share */
-	public static MicrosoftAgentTokenProvider getInstance() {
+	public static MicrosoftOboTokenProvider getInstance() {
 		return INSTANCE;
 	}
 
 	/**
-	 * A Graph token for a profile, from the cache when one is still good.
+	 * The agent identity's Graph token for a user, from the cache when one is
+	 * still good.
 	 *
-	 * @param profile the profile
-	 * @param user    the SEMOSS user; its Microsoft login is used by the
-	 *                on-behalf-of flow only
+	 * @param obo  the deployment's settings
+	 * @param user the signed in user
 	 * @return the Graph access token
-	 * @throws IllegalStateException when Entra refuses a step
+	 * @throws IllegalStateException when the user's login cannot be redeemed or
+	 *                               Entra refuses a step
 	 */
-	public String getGraphToken(MicrosoftAgentProfile profile, User user) {
-		String key = graphKey(profile, user);
+	public String getGraphToken(MicrosoftOboSettings obo, User user) {
+		String key = graphKey(obo, user);
 		Cached hit = this.cache.get(key);
 		if (hit != null && System.currentTimeMillis() < hit.usableUntil()) {
 			return hit.token();
 		}
-		String token;
-		switch (profile.getFlow()) {
-		case AUTONOMOUS:
-			token = agentClientCredentials(profile, profile.getGraphScope(), "Graph token");
-			break;
-		case AGENT_USER:
-			token = agentUserToken(profile);
-			break;
-		case OBO:
-			token = onBehalfOfToken(profile, user, key);
-			break;
-		default:
-			throw new IllegalStateException("Unknown flow " + profile.getFlow());
-		}
-		return token;
+		String assertion = userAssertion(obo, user);
+		Map<String, String> form = new LinkedHashMap<>();
+		form.put("client_id", obo.getAgentIdentityId());
+		form.put("scope", obo.getGraphScope());
+		form.put("client_assertion_type", JWT_BEARER_ASSERTION);
+		form.put("client_assertion", blueprintExchangeToken(obo));
+		form.put("grant_type", JWT_BEARER_GRANT);
+		form.put("assertion", assertion);
+		form.put("requested_token_use", "on_behalf_of");
+		AccessToken token = request(obo, form, "on-behalf-of token");
+		remember(key, token);
+		return token.getAccess_token();
 	}
 
 	/**
-	 * Drops a profile's cached Graph token, so the next call asks Entra again.
+	 * Drops a user's cached Graph token and the blueprint's exchange token, so the
+	 * next call asks Entra again.
 	 *
-	 * @param profile the profile
-	 * @param user    the user, for the on-behalf-of flow
+	 * @param obo  the deployment's settings
+	 * @param user the user
 	 */
-	public void invalidate(MicrosoftAgentProfile profile, User user) {
-		this.cache.remove(graphKey(profile, user));
-		this.cache.remove(exchangeKey(profile));
+	public void invalidate(MicrosoftOboSettings obo, User user) {
+		this.cache.remove(graphKey(obo, user));
+		this.cache.remove(exchangeKey(obo));
 	}
 
 	/** Drops every cached token. */
@@ -201,83 +195,28 @@ public class MicrosoftAgentTokenProvider {
 		this.cache.clear();
 	}
 
-	// ------------------------------------------------------------------
-	// the flows
-	// ------------------------------------------------------------------
-
-	private String agentClientCredentials(MicrosoftAgentProfile profile, String scope, String step) {
-		Map<String, String> form = agentForm(profile, scope);
-		form.put("grant_type", "client_credentials");
-		AccessToken token = request(profile, form, step);
-		if (!EXCHANGE_SCOPE.equals(scope)) {
-			remember(graphKeyFor(profile, null), token);
-		}
-		return token.getAccess_token();
-	}
-
-	private String agentUserToken(MicrosoftAgentProfile profile) {
-		// T2: the agent identity's own exchange token, which stands in for the agent
-		// user's credential
-		Map<String, String> t2Form = agentForm(profile, EXCHANGE_SCOPE);
-		t2Form.put("grant_type", "client_credentials");
-		String t2 = request(profile, t2Form, "agent exchange token").getAccess_token();
-
-		Map<String, String> form = agentForm(profile, profile.getGraphScope());
-		form.put("grant_type", "user_fic");
-		form.put("user_federated_identity_credential", t2);
-		String agentUser = profile.getAgentUser();
-		form.put(agentUser.contains("@") ? "username" : "user_id", agentUser);
-		AccessToken token = request(profile, form, "agent user token");
-		remember(graphKeyFor(profile, null), token);
-		return token.getAccess_token();
-	}
-
-	private String onBehalfOfToken(MicrosoftAgentProfile profile, User user, String key) {
-		String assertion = userAssertion(profile, user);
-		Map<String, String> form = agentForm(profile, profile.getGraphScope());
-		form.put("grant_type", JWT_BEARER_GRANT);
-		form.put("assertion", assertion);
-		form.put("requested_token_use", "on_behalf_of");
-		AccessToken token = request(profile, form, "on-behalf-of token");
-		remember(key, token);
-		return token.getAccess_token();
-	}
-
-	/**
-	 * The agent identity's side of every flow: its client id, the scope, and T1 as
-	 * its client assertion.
-	 */
-	private Map<String, String> agentForm(MicrosoftAgentProfile profile, String scope) {
-		Map<String, String> form = new LinkedHashMap<>();
-		form.put("client_id", profile.getAgentIdentityId());
-		form.put("scope", scope);
-		form.put("client_assertion_type", JWT_BEARER_ASSERTION);
-		form.put("client_assertion", blueprintExchangeToken(profile));
-		return form;
-	}
-
 	/**
 	 * T1: the blueprint's exchange token for its agent identity.
 	 */
-	String blueprintExchangeToken(MicrosoftAgentProfile profile) {
-		String key = exchangeKey(profile);
+	String blueprintExchangeToken(MicrosoftOboSettings obo) {
+		String key = exchangeKey(obo);
 		Cached hit = this.cache.get(key);
 		if (hit != null && System.currentTimeMillis() < hit.usableUntil()) {
 			return hit.token();
 		}
 		Map<String, String> form = new LinkedHashMap<>();
-		form.put("client_id", profile.getBlueprintClientId());
+		form.put("client_id", obo.getBlueprintClientId());
 		form.put("scope", EXCHANGE_SCOPE);
 		form.put("grant_type", "client_credentials");
-		form.put("fmi_path", profile.getAgentIdentityId());
-		if (profile.getBlueprintSecret() != null) {
-			form.put("client_secret", profile.getBlueprintSecret());
+		form.put("fmi_path", obo.getAgentIdentityId());
+		if (obo.getBlueprintSecret() != null) {
+			form.put("client_secret", obo.getBlueprintSecret());
 		} else {
 			form.put("client_assertion_type", JWT_BEARER_ASSERTION);
-			form.put("client_assertion", profile.getCertificatePath() != null ? certificateAssertion(profile)
-					: managedIdentityAssertion(profile));
+			form.put("client_assertion",
+					obo.getCertificatePath() != null ? certificateAssertion(obo) : managedIdentityAssertion(obo));
 		}
-		AccessToken token = request(profile, form, "blueprint exchange token");
+		AccessToken token = request(obo, form, "blueprint exchange token");
 		remember(key, token);
 		return token.getAccess_token();
 	}
@@ -286,12 +225,11 @@ public class MicrosoftAgentTokenProvider {
 	 * A token for the signed in user whose audience is the blueprint, from the
 	 * user's Microsoft refresh token.
 	 */
-	String userAssertion(MicrosoftAgentProfile profile, User user) {
+	String userAssertion(MicrosoftOboSettings obo, User user) {
 		AccessToken msToken = user == null ? null : user.getAccessToken(AuthProvider.MICROSOFT);
 		if (msToken == null || ValueUtils.isBlank(msToken.getRefresh_token())) {
-			throw new IllegalStateException("The Microsoft agent identity '" + profile.getName()
-					+ "' acts on your behalf, which needs your Microsoft login with offline_access."
-					+ " Sign in to Microsoft again.");
+			throw new IllegalStateException("Microsoft 365 is reached through an agent acting on your behalf,"
+					+ " which needs your Microsoft login with offline_access. Sign in to Microsoft again.");
 		}
 		String clientId = firstSetting("ms_client_id", "ms_graphapi_client_id");
 		String secret = firstSetting("ms_secret_key", "ms_graphapi_secret_key");
@@ -308,13 +246,13 @@ public class MicrosoftAgentTokenProvider {
 		form.put("client_id", clientId);
 		form.put("grant_type", "refresh_token");
 		form.put("refresh_token", msToken.getRefresh_token());
-		form.put("scope", profile.getOboUserScope());
+		form.put("scope", obo.getOboUserScope());
 		if (secret != null) {
 			form.put("client_secret", secret);
 		}
 		AccessToken assertion = this.tokens.post(tokenUrl, form);
 		if (assertion == null || ValueUtils.isBlank(assertion.getAccess_token())) {
-			throw new IllegalStateException("Microsoft would not give a token for " + profile.getOboUserScope()
+			throw new IllegalStateException("Microsoft would not give a token for " + obo.getOboUserScope()
 					+ " to act on your behalf. Check that the SEMOSS app registration may ask for that scope and"
 					+ " that it has been consented to, then sign in to Microsoft again.");
 		}
@@ -329,19 +267,19 @@ public class MicrosoftAgentTokenProvider {
 	 * A client assertion signed with the blueprint's certificate: RS256, with the
 	 * certificate's SHA-1 thumbprint as {@code x5t}.
 	 */
-	String certificateAssertion(MicrosoftAgentProfile profile) {
+	String certificateAssertion(MicrosoftOboSettings obo) {
 		try {
-			RSAPrivateKey key = readPrivateKey(profile.getCertificatePath());
+			RSAPrivateKey key = readPrivateKey(obo.getCertificatePath());
 			Base64.Encoder url = Base64.getUrlEncoder().withoutPadding();
 			Map<String, Object> header = new LinkedHashMap<>();
 			header.put("alg", "RS256");
 			header.put("typ", "JWT");
-			header.put("x5t", url.encodeToString(hex(profile.getCertificateThumbprint())));
+			header.put("x5t", url.encodeToString(hex(obo.getCertificateThumbprint())));
 			long now = System.currentTimeMillis() / 1000L;
 			Map<String, Object> claims = new LinkedHashMap<>();
-			claims.put("aud", profile.tokenEndpoint());
-			claims.put("iss", profile.getBlueprintClientId());
-			claims.put("sub", profile.getBlueprintClientId());
+			claims.put("aud", obo.tokenEndpoint());
+			claims.put("iss", obo.getBlueprintClientId());
+			claims.put("sub", obo.getBlueprintClientId());
 			claims.put("jti", UUID.randomUUID().toString());
 			claims.put("nbf", now);
 			claims.put("iat", now);
@@ -353,8 +291,8 @@ public class MicrosoftAgentTokenProvider {
 			rsa.update(signed.getBytes(StandardCharsets.US_ASCII));
 			return signed + "." + url.encodeToString(rsa.sign());
 		} catch (Exception e) {
-			throw new IllegalStateException("The certificate of the Microsoft agent profile '" + profile.getName()
-					+ "' could not be used: " + e.getMessage(), e);
+			throw new IllegalStateException("The agent blueprint's certificate could not be used: " + e.getMessage(),
+					e);
 		}
 	}
 
@@ -386,8 +324,8 @@ public class MicrosoftAgentTokenProvider {
 	 * A token from the host's managed identity, for the token exchange audience,
 	 * which Entra accepts from a blueprint that federates with that identity.
 	 */
-	String managedIdentityAssertion(MicrosoftAgentProfile profile) {
-		String identity = profile.getManagedIdentity();
+	String managedIdentityAssertion(MicrosoftOboSettings obo) {
+		String identity = obo.getManagedIdentity();
 		boolean userAssigned = !"system".equalsIgnoreCase(identity);
 		String endpoint = this.environment.apply("IDENTITY_ENDPOINT");
 		String header = this.environment.apply("IDENTITY_HEADER");
@@ -414,8 +352,8 @@ public class MicrosoftAgentTokenProvider {
 			}
 			return token.toString();
 		} catch (Exception e) {
-			throw new IllegalStateException("The managed identity of the Microsoft agent profile '"
-					+ profile.getName() + "' gave no token: " + e.getMessage(), e);
+			throw new IllegalStateException("The managed identity gave no token for the agent blueprint: "
+					+ e.getMessage(), e);
 		}
 	}
 
@@ -423,13 +361,13 @@ public class MicrosoftAgentTokenProvider {
 	// helpers
 	// ------------------------------------------------------------------
 
-	private AccessToken request(MicrosoftAgentProfile profile, Map<String, String> form, String step) {
-		AccessToken token = this.tokens.post(profile.tokenEndpoint(), form);
+	private AccessToken request(MicrosoftOboSettings obo, Map<String, String> form, String step) {
+		AccessToken token = this.tokens.post(obo.tokenEndpoint(), form);
 		if (token == null || ValueUtils.isBlank(token.getAccess_token())) {
-			classLogger.warn("Entra refused the {} for Microsoft agent profile {}", step, profile.getName());
-			throw new IllegalStateException("Microsoft Entra refused the " + step + " for the Microsoft agent identity '"
-					+ profile.getName() + "'. Check the profile's blueprint, credential, agent identity and the"
-					+ " permissions granted to it; the server log has Entra's answer.");
+			classLogger.warn("Entra refused the {} for agent identity {}", step, obo.getAgentIdentityId());
+			throw new IllegalStateException("Microsoft Entra refused the " + step + " for the Microsoft agent identity."
+					+ " Check the ms_agent_* settings (blueprint, credential, agent identity) and the permissions"
+					+ " granted to the agent identity; the server log has Entra's answer.");
 		}
 		return token;
 	}
@@ -440,25 +378,17 @@ public class MicrosoftAgentTokenProvider {
 		this.cache.put(key, new Cached(token.getAccess_token(), System.currentTimeMillis() + usable));
 	}
 
-	private String graphKey(MicrosoftAgentProfile profile, User user) {
-		return graphKeyFor(profile, profile.getFlow() == MicrosoftAgentProfile.Flow.OBO ? user : null);
+	private static String graphKey(MicrosoftOboSettings obo, User user) {
+		AccessToken primary = user == null ? null : user.getPrimaryLoginToken();
+		String who = primary == null ? String.valueOf(System.identityHashCode(user))
+				: primary.getProvider() + ":" + primary.getId();
+		// and which Microsoft account, should the user sign in to another
+		AccessToken msToken = user == null ? null : user.getAccessToken(AuthProvider.MICROSOFT);
+		return "graph|" + obo.cacheKey() + "|" + who + "|" + (msToken == null ? "" : msToken.getId());
 	}
 
-	private static String graphKeyFor(MicrosoftAgentProfile profile, User user) {
-		String who = "";
-		if (user != null) {
-			AccessToken primary = user.getPrimaryLoginToken();
-			who = primary == null ? String.valueOf(System.identityHashCode(user))
-					: primary.getProvider() + ":" + primary.getId();
-			// and which Microsoft account, should the user sign in to another
-			AccessToken msToken = user.getAccessToken(AuthProvider.MICROSOFT);
-			who += "|" + (msToken == null ? "" : msToken.getId());
-		}
-		return "graph|" + profile.cacheKey() + "|" + who;
-	}
-
-	private static String exchangeKey(MicrosoftAgentProfile profile) {
-		return "exchange|" + profile.cacheKey();
+	private static String exchangeKey(MicrosoftOboSettings obo) {
+		return "exchange|" + obo.cacheKey();
 	}
 
 	private String firstSetting(String... keys) {

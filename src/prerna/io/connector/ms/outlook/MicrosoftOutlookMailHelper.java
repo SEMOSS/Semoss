@@ -64,7 +64,6 @@ import prerna.io.connector.ConnectorPage;
 import prerna.query.parsers.MailSearchParser;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Utility;
-import prerna.io.connector.ms.agent.MicrosoftGraphIdentity;
 
 /**
  * The Outlook mail operations of Microsoft Graph, as plain calls.
@@ -1481,9 +1480,11 @@ public class MicrosoftOutlookMailHelper {
 	 * @return the url up to the mailbox
 	 */
 	private String userPath(String mailbox) {
-		// "/me" for the signed in user, unless a Microsoft agent identity says
-		// otherwise
-		return MicrosoftGraphIdentity.userPath(this.graphBaseUrl, mailbox);
+		if (mailbox == null || mailbox.trim().isEmpty()) {
+			// the delegated shape, where the token already says who this is
+			return this.graphBaseUrl + "/me";
+		}
+		return this.graphBaseUrl + "/users/" + encode(mailbox.trim());
 	}
 
 	/**
