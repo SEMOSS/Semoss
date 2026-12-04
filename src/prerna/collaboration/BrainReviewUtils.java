@@ -273,7 +273,7 @@ public final class BrainReviewUtils {
 		
 		// Extract picked topic IDs from paramValues if confirm action
 		List<String> topicsToProcess = candidates;
-		if ("Confirm".equals(action) && paramValues != null) {
+		if (("Confirm".equals(action) || "confirm".equals(action)) && paramValues != null) {
 			Object pickedIds = paramValues.get("pickedTopicIds");
 			if (pickedIds instanceof List<?> list) {
 				topicsToProcess = list.stream().map(String::valueOf).toList();
@@ -283,7 +283,7 @@ public final class BrainReviewUtils {
 		if (DISMISSED.equals(status)) {
 			BrainThreadTopicDecisions.ignoreThreadForTopics(ownerId, ownerType, threadId, candidates);
 		} else if (ACCEPTED.equals(status)) {
-			if ("Confirm".equals(action)) {
+			if ("Confirm".equals(action) || "confirm".equals(action)) {
 				// File only the picked topics (or all candidates if none were picked)
 				BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, threadId, topicsToProcess, null);
 			} else {
@@ -346,9 +346,7 @@ public final class BrainReviewUtils {
 		return switch (kind) {
 		case NEW_TOPIC -> "New topic suggested: " + topicName(ownerId, ownerType, data.get("candidate"));
 		case TOPIC_CHOICE ->
-			threadSubject(ownerId, ownerType, refId) + (data.get("candidates") instanceof List<?> l && l.size() == 1
-					? " may belong to " + topicName(ownerId, ownerType, l.get(0))
-					: " fits more than one topic");
+		threadSubject(ownerId, ownerType, refId) + " may belong to one of the suggested topics";
 		case ADD_PERSON -> "Add " + personName(ownerId, ownerType, refId) + " to "
 				+ topicName(ownerId, ownerType, data.get("suggestedTopic")) + "?";
 		default -> threadSubject(ownerId, ownerType, refId) + " has no topic";
