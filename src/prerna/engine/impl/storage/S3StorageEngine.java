@@ -39,6 +39,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -893,8 +894,25 @@ public class S3StorageEngine extends AbstractStorageEngine {
 
 		Files.createDirectories(destinationPath.getParent());
 		// Download and write the object
+		Instant objectLastModified = null;
 		try (ResponseInputStream<GetObjectResponse> s3Object = this.client.getObject(getRequest)) {
 			Files.copy(s3Object, destinationPath, StandardCopyOption.REPLACE_EXISTING);
+			objectLastModified = s3Object.response().lastModified();
+		}
+
+		// Files.copy stamps the file with the time of the download. Give it the
+		// object's last modified time instead so that every pod holding the same
+		// object has the same file timestamp. Anything that compares that timestamp
+		// (for example the local master's check for a changed OWL) would otherwise see
+		// a change on every pod that pulls the object. It also keeps the sync skip in
+		// syncStorageToLocal exact - a file is only up to date if it is at least as
+		// new as the object.
+		if (objectLastModified != null) {
+			try {
+				Files.setLastModifiedTime(destinationPath, FileTime.fromMillis(objectLastModified.toEpochMilli()));
+			} catch (IOException e) {
+				classLogger.warn("Unable to set the last modified time of {} to match {}", destinationPath, key, e);
+			}
 		}
 
 		classLogger.info("File downloaded from S3: {} -> {}", key, destinationPath);
