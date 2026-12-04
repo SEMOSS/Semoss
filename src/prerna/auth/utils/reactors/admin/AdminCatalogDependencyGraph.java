@@ -54,7 +54,7 @@ import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutEdge;
 import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutNode;
-import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.Position;
+import prerna.util.layout.PackedGraphLayout.Position;
 
 /**
  * The catalog dependency graph of the whole platform, for an admin: every
