@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
 import java.nio.file.Files;
@@ -91,7 +92,7 @@ class RoomMCPTest {
 				MCPUtility.ROOM_MCP_ID, "name", MCPUtility.ROOM_MCP_NAME)));
 		Timestamp now = Timestamp.from(Instant.now());
 		Room room;
-		try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
 			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(options), null, null);
@@ -142,7 +143,7 @@ class RoomMCPTest {
 				MCPUtility.ROOM_MCP_ID, "name", MCPUtility.ROOM_MCP_NAME)));
 		Timestamp now = Timestamp.from(Instant.now());
 		Room room;
-		try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
 			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(options), null, null);
@@ -171,7 +172,7 @@ class RoomMCPTest {
 
 		Timestamp now = Timestamp.from(Instant.now());
 		Room room;
-		try (MockedStatic<Utility> utility = mockStatic(Utility.class)) {
+		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
 			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(Map.of()), null, null);

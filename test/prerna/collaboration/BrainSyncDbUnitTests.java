@@ -361,7 +361,7 @@ class BrainSyncDbUnitTests {
 	void aMessageCutOffByALockTimeoutFailsTheRunSoItsWindowIsReadAgain() {
 		BrainMailImport.Run run = spy(new BrainMailImport.Run(ownerId, ownerType, true));
 		Map<String, Object> header = mailbox.get(0);
-		doThrow(new IllegalStateException("Collaboration update failed",
+		doThrow(new IllegalStateException("Teamwork update failed",
 				new SQLException("Timeout trying to lock table", "HYT00"))).when(run).importOne(header);
 		assertThrows(IllegalStateException.class,
 				() -> CollaborationDbUtils.batch(conn -> run.importIsolated(conn, header)));
@@ -372,7 +372,7 @@ class BrainSyncDbUnitTests {
 	void aMessageThatClashesWithARowIsStillSkippedAlone() throws Exception {
 		BrainMailImport.Run run = spy(new BrainMailImport.Run(ownerId, ownerType, true));
 		Map<String, Object> header = mailbox.get(0);
-		doThrow(new IllegalStateException("Collaboration update failed",
+		doThrow(new IllegalStateException("Teamwork update failed",
 				new SQLException("Unique index or primary key violation", "23505"))).when(run).importOne(header);
 		CollaborationDbUtils.batch(conn -> run.importIsolated(conn, header));
 		assertEquals(1, run.unsaved);
@@ -931,6 +931,11 @@ class BrainSyncDbUnitTests {
 			// before the topic is made
 			assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null, "Lyft", null,
 					null, null, null, null, null, List.of("G9")));
+			// the Online Archive is only read live, so its mail is refused in words the owner can act on
+			assertEquals(
+					"An email in the Online Archive cannot be added to a topic. Move it into the mailbox in Outlook first",
+					assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null,
+							"Lyft", null, null, null, null, null, null, List.of("archive:G9"))).getMessage());
 			sql("UPDATE SOURCE_CONNECTION SET ENABLED = FALSE WHERE OWNER_ID = ? AND OWNER_TYPE = ?", ownerId,
 					ownerType);
 			assertTrue(assertThrows(IllegalArgumentException.class, () -> BrainAgentEdits.editTopic(user, null, null,

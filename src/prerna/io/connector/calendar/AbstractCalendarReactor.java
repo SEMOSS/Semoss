@@ -58,6 +58,8 @@ public abstract class AbstractCalendarReactor extends AbstractConnectorAppReacto
 	public static final String LIMIT = "limit";
 	public static final String OFFSET = "offset";
 	public static final String INCLUDE_BODY = "includeBody";
+	public static final String INCLUDE_CANCELLED = "includeCancelled";
+	public static final String INCLUDE_ALL_ATTENDEES = "includeAllAttendees";
 	public static final String MAX_BODY_CHARS = "maxBodyChars";
 	public static final String SCHEDULES = "schedules";
 	public static final String BODY = "body";

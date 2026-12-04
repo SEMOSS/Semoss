@@ -43,6 +43,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -56,9 +57,12 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.User;
+import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.engine.impl.owl.AbstractOwlCreator.OwlIndex;
+import prerna.om.Insight;
+import prerna.om.ThreadStore;
 import prerna.util.ConnectionUtils;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -154,7 +158,7 @@ public class CollaborationDbUtils {
 			}
 		} catch (SQLException e) {
 			classLogger.error("Collaboration query failed [{}]", sql, e);
-			throw new IllegalStateException("Collaboration query failed", e);
+			throw new IllegalStateException("Teamwork query failed", e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, ps, rs);
 		}
@@ -173,7 +177,7 @@ public class CollaborationDbUtils {
 			}
 		} catch (SQLException e) {
 			classLogger.error("Collaboration query failed [{}]", sql, e);
-			throw new IllegalStateException("Collaboration query failed", e);
+			throw new IllegalStateException("Teamwork query failed", e);
 		}
 		return rows;
 	}
@@ -211,7 +215,7 @@ public class CollaborationDbUtils {
 				return update(batch, sql, params);
 			} catch (SQLException e) {
 				classLogger.error("Collaboration update failed [{}]", sql, e);
-				throw new IllegalStateException("Collaboration update failed", e);
+				throw new IllegalStateException("Teamwork update failed", e);
 			}
 		}
 		IRDBMSEngine engine = db();
@@ -229,7 +233,7 @@ public class CollaborationDbUtils {
 		} catch (SQLException e) {
 			rollback(conn);
 			classLogger.error("Collaboration update failed [{}]", sql, e);
-			throw new IllegalStateException("Collaboration update failed", e);
+			throw new IllegalStateException("Teamwork update failed", e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, ps);
 		}
@@ -244,7 +248,7 @@ public class CollaborationDbUtils {
 				work.run(batch);
 			} catch (SQLException e) {
 				classLogger.error("Collaboration transaction failed", e);
-				throw new IllegalStateException("Collaboration transaction failed", e);
+				throw new IllegalStateException("Teamwork transaction failed", e);
 			}
 			return;
 		}
@@ -263,7 +267,7 @@ public class CollaborationDbUtils {
 		} catch (SQLException e) {
 			rollback(conn);
 			classLogger.error("Collaboration transaction failed", e);
-			throw new IllegalStateException("Collaboration transaction failed", e);
+			throw new IllegalStateException("Teamwork transaction failed", e);
 		} catch (RuntimeException e) {
 			// before setAutoCommit(true) below, which would commit the partial work
 			rollback(conn);
@@ -294,7 +298,7 @@ public class CollaborationDbUtils {
 			try {
 				work.run(BATCH.get());
 			} catch (SQLException e) {
-				throw new IllegalStateException("Collaboration batch failed", e);
+				throw new IllegalStateException("Teamwork batch failed", e);
 			}
 			return;
 		}
@@ -516,15 +520,17 @@ public class CollaborationDbUtils {
 		} catch (RuntimeException e) {
 			classLogger.error("Moving work item chats into WORK_TASK_ROOM failed; retrying next boot", e);
 		}
-		// Work Brain raised from routine results before imports kept them out; nothing
-		// matches once it is done
-		try {
-			BrainMailImport.dismissRoutineResultWork();
-		} catch (RuntimeException e) {
-			classLogger.error("Dismissing Work raised from routine results failed; retrying next boot", e);
+		if (CollaborationUtils.brainEnabled()) {
+			// Work Brain raised from routine results before imports kept them out; nothing
+			// matches once it is done
+			try {
+				BrainMailImport.dismissRoutineResultWork();
+			} catch (RuntimeException e) {
+				classLogger.error("Dismissing Work raised from routine results failed; retrying next boot", e);
+			}
+			BrainMailWebhook.startRenewals();
+			BrainSync.startSchedule();
 		}
-		BrainMailWebhook.startRenewals();
-		BrainSync.startSchedule();
 	}
 
 	/**
@@ -546,7 +552,7 @@ public class CollaborationDbUtils {
 			// and run claims.
 			var queryUtil = collaborationDb.getQueryUtil();
 			for (String routineTable : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
-					"WORK_EVENT_PLANNING_ROUTINE")) {
+					"WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE")) {
 				String routineIndex = routineTable + "_OWNER_UNIQUE";
 				if (queryUtil.allowIfExistsIndexSyntax() || !queryUtil.indexExists(collaborationDb, routineIndex,
 						routineTable, collaborationDb.getDatabase(), collaborationDb.getSchema())) {
@@ -740,6 +746,26 @@ public class CollaborationDbUtils {
 		classLogger.info("Widening {}.{} from VARCHAR({}) to {}", table, column, current, type);
 		try (Statement stmt = conn.createStatement()) {
 			stmt.execute(sql);
+		}
+	}
+
+	/**
+	 * Runs an internal non-streaming model ask isolated from any active RunAgent
+	 * or Pixel job stream on {@link ThreadStore} so thinking and JSON deltas
+	 * never leak into a caller's chat room SSE stream.
+	 */
+	static String isolatedAsk(IModelEngine model, User user, String prompt, String instructions,
+			Map<String, Object> params) {
+		Map<String, Object> callParams = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
+		callParams.put("stream", Boolean.FALSE);
+		Insight insight = new Insight();
+		insight.setUser(user);
+		String previousJobId = ThreadStore.getJobId();
+		ThreadStore.setJobId(null);
+		try {
+			return model.ask(prompt, instructions, insight, callParams).getStringResponse();
+		} finally {
+			ThreadStore.setJobId(previousJobId);
 		}
 	}
 }

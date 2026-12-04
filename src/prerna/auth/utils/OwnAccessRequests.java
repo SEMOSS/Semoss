@@ -63,6 +63,15 @@ final class OwnAccessRequests {
 	/** The engine access requests table and the column naming the engine */
 	static final Target ENGINE = new Target("ENGINEACCESSREQUEST", "ENGINEID");
 
+	/**
+	 * The access requests table of projects or of engines.
+	 *
+	 * @param table  the requests table
+	 * @param column the column naming the project or engine
+	 */
+	record Target(String table, String column) {
+	}
+
 	private OwnAccessRequests() {
 	}
 
@@ -105,9 +114,36 @@ final class OwnAccessRequests {
 	}
 
 	/**
-	 * Withdraws the user's access request on a project or an engine that waits
-	 * for a decision. The request is kept, marked withdrawn by the user, so the
-	 * record shows it was made and taken back.
+	 * Reads the level of every access request of the user that waits for a
+	 * decision, on projects or on engines, in one query.
+	 *
+	 * @param target the requests table of projects or of engines
+	 * @param user   the signed in user
+	 * @return the level asked for by project or engine id, the latest request's
+	 *         when one id has several
+	 */
+	static Map<String, Integer> requestedLevelByTargetId(Target target, User user) {
+		String table = target.table();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector(table + "__" + target.column(), "TARGET_ID"));
+		qs.addSelector(new QueryColumnSelector(table + "__PERMISSION", "PERMISSION"));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(table + "__APPROVER_DECISION", "==", WAITING));
+		qs.addExplicitFilter(AbstractSecurityUtils.getUserIdAndTypeFilter(user, table + "__REQUEST_USERID",
+				table + "__REQUEST_TYPE"));
+		qs.addOrderBy(new QueryColumnOrderBySelector(table + "__REQUEST_TIMESTAMP", "DESC"));
+		Map<String, Integer> levels = new LinkedHashMap<>();
+		for (Map<String, Object> row : QueryExecutionUtility.flushRsToMap(SystemEngineRegistry.getSecurityDb(), qs)) {
+			if (row.get("TARGET_ID") != null && row.get("PERMISSION") instanceof Number level) {
+				levels.putIfAbsent(row.get("TARGET_ID").toString(), level.intValue());
+			}
+		}
+		return levels;
+	}
+
+	/**
+	 * Withdraws the user's access request on a project or an engine that waits for
+	 * a decision. The request is kept, marked withdrawn by the user, so the record
+	 * shows it was made and taken back.
 	 *
 	 * @param target   the requests table of the project or the engine
 	 * @param targetId the project or engine id
@@ -155,15 +191,6 @@ final class OwnAccessRequests {
 			throw new IllegalArgumentException("An error occurred withdrawing the access request: " + e.getMessage(),
 					e);
 		}
-	}
-
-	/**
-	 * A table of access requests and the column that names what each is for.
-	 *
-	 * @param table  the requests table
-	 * @param column the column naming the project or engine
-	 */
-	record Target(String table, String column) {
 	}
 
 }

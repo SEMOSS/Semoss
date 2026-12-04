@@ -757,12 +757,13 @@ public class Constants {
 	public static final String PROJECT_REACTOR_SHARED_PACKAGES = "PROJECT_REACTOR_SHARED_PACKAGES";
 	public static final String CHROOT_DIR = "CHROOT_DIR";
 
-	// FAKECHROOT (the default) / NAMESPACE (legacy NSJAIL is accepted) / OPENSHELL.
+	// FAKECHROOT (the default) / NAMESPACE (legacy NSJAIL is accepted) / NONO / OPENSHELL.
 	// Any other value, including OFF and SECCOMP_ONLY, means FAKECHROOT: only
 	// CHROOT_ENABLE=false turns jailing off. Parsed in prerna.util.sandbox.SandboxSettings.
 	// OPENSHELL runs the worker as the main process of an OpenShell sandbox instead of a
 	// child process of Tomcat. See prerna.util.openshell.OpenShellTransport.
 	public static final String SANDBOX_MODE = "SANDBOX_MODE";
+	public static final String SANDBOX_MODE_NONO = "NONO";
 	public static final String SANDBOX_MODE_OPENSHELL = "OPENSHELL";
 	public static final String SANDBOX_IO_DIR = "SANDBOX_IO_DIR";
 	// Colon/semicolon-separated executable directories exposed inside sandboxes
@@ -1087,6 +1088,8 @@ public class Constants {
 	// collaboration db (Brain and Work)
 	public static final String COLLABORATION_DATABASE_ENABLED = "COLLABORATION_DATABASE_ENABLED";
 	public static final String COLLABORATION_DB = "Collaboration";
+	// true (default) = legacy Brain ingestion, Topics, and auto-built Work; false = live mode
+	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";

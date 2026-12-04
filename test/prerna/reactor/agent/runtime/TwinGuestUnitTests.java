@@ -51,7 +51,7 @@ import prerna.reactor.agent.subagent.SubAgentToolSynthesizer;
  */
 class TwinGuestUnitTests {
 
-	private static final String REFUSED = " is not available in a chat with a Digital Twin. Nothing was run. "
+	private static final String REFUSED = " is not available in a chat with a persona. Nothing was run. "
 			+ "Do not retry it.";
 
 	// the asker's mail, calendar, Teams, memory, topics, routines and skills, and how they write: GetWritingStyle

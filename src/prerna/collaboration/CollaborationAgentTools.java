@@ -73,7 +73,6 @@ import prerna.io.connector.ms.teams.MicrosoftTeamsListChatMessagesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListChatsReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListFilesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsListTeamsReactor;
-import prerna.io.connector.ms.teams.MicrosoftTeamsSearchMessagesReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsSendChatMessageReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsUploadFileReactor;
 import prerna.om.Insight;
@@ -194,7 +193,6 @@ public final class CollaborationAgentTools {
 		REACTORS.put("ListChats", MicrosoftTeamsListChatsReactor.class);
 		REACTORS.put("GetChat", MicrosoftTeamsGetChatReactor.class);
 		REACTORS.put("ListChatMessages", MicrosoftTeamsListChatMessagesReactor.class);
-		REACTORS.put("SearchTeamsMessages", MicrosoftTeamsSearchMessagesReactor.class);
 		REACTORS.put("GetChatMessage", MicrosoftTeamsGetChatMessageReactor.class);
 		REACTORS.put("SendChatMessage", MicrosoftTeamsSendChatMessageReactor.class);
 		REACTORS.put("DownloadMessageAttachment", MicrosoftTeamsDownloadMessageAttachmentReactor.class);
@@ -270,10 +268,37 @@ public final class CollaborationAgentTools {
 			"DeleteEvent", "RespondToEvent", "ListChannels", "ListChannelFiles", "DownloadChannelFile",
 			"UploadChannelFile", "GetChat", "GetChatMessage", "ListMySkills", "OpenSkill", "PublishSkill",
 			"UseSkillInAssistant", "EditTopic", "EditThread", "ListRoutines", "ManageRoutine");
+
+	private static final Set<String> LIVE_DROPPED = Set.of("ListTopics", "EditTopic", "TagTopic", "RelatedThreads",
+			"EditThread");
+
+	private static final Map<String, String> LIVE_WORK_DESCRIPTIONS = Map.of(
+			"ListMyWork",
+			"The owner's tracked to-do list: their open work items (outcomes they are driving), each with its open "
+					+ "steps, plus loose steps. Use it when the owner asks what is on their plate, for their to-do "
+					+ "list, or what they owe someone. For mail waiting on a reply, use WorkWhatNeedsMe or SearchMail.",
+			"GetWork",
+			"One of the owner's tracked work items in full: every step and its status, the timeline of updates and "
+					+ "decisions, and linked threads.",
+			"SaveWork",
+			"Creates or changes one of the owner's tracked work items: an outcome they are driving (add single asks "
+					+ "with AddStep). Leave out taskId to create one with a title. Pass taskId to rename it, set status "
+					+ "(active, waiting, blocked, done, dropped), next step, who it waits on, due date, or add a note.",
+			"AddStep",
+			"Adds a to-do step to the owner's tracked list when they ask (\"add X to my list\", \"remind me to Y by "
+					+ "Friday\"): under a work item when it serves one, or as a standalone step. A step for someone else "
+					+ "(assigneeId) is something the owner is waiting on.",
+			"UpdateStep",
+			"Changes a step on the owner's tracked list when they say what happened: mark it done, dropped, or waiting, "
+					+ "with an outcome note; change its text or due date; or move it under a work item.");
+
+	private static final Set<String> LIVE_STRIPPED_WORK_PARAMS = Set.of("topicId", "topicIds", "removeTopicIds",
+			"includeSuggested");
+
 	// what the chat card calls a tool when its words alone would not say it
 	private static final Map<String, String> TITLES = Map.of("ShowItem", "Open Beside Chat", "UseSkillInAssistant",
-			"Digital Twin Skills", "SaveToDigitalTwin", "Add a File to This Twin", "RemoveFromDigitalTwin",
-			"Remove a File From This Twin");
+			"Digital Twin Skills", "SaveToDigitalTwin", "Add a File to This Persona", "RemoveFromDigitalTwin",
+			"Remove a File From This Persona", "WorkWhatNeedsMe", "What Needs Me");
 
 	// said first in a mail tool's description, so the model knows which side of
 	// Brain it is on
@@ -288,9 +313,25 @@ public final class CollaborationAgentTools {
 			"[Brain: other mail, meetings, and chats that belong with a thread you already have]", "ListM365Mail",
 			"[Microsoft 365, direct: Outlook as it is now, outside Brain. Brain's never-ingest rules "
 					+ "and exclusions do NOT apply here, and mail Brain has not classified can show up. Use it after "
-					+ "SearchMail finds nothing, or when the owner asks about Outlook itself.]");
+					+ "SearchMail finds nothing, or when the owner asks about Outlook itself or about their Online "
+					+ "Archive, which Brain does not read.]");
 
-	private static volatile Map<String, JSONObject> toolsByName;
+	private static final Map<String, String> LIVE_SOURCE_NOTES = Map.of(
+			"ListMyWork", "[Work: the owner's tracked to-do list and work items]",
+			"SaveDraft", "[Outlook: saves a draft in the owner's drafts folder for them to review; it never sends]",
+			"SearchMail",
+			"[Microsoft 365, live: searches the owner's mail across subject, body, and participants, or filters by "
+					+ "folder, dates, unreadOnly, or focusedOnly, with keep-out rules applied]",
+			"ReadThread",
+			"[Microsoft 365, live: reads an email conversation's messages as clean text with keep-out rules applied]",
+			"WorkWhatNeedsMe",
+			"[Microsoft 365, live: scans recent Focused Inbox mail on demand for asks needing the owner's reply or action]",
+			"ListM365Mail",
+			"[Microsoft 365, raw folder listing: lists messages directly from a specific Outlook folder. Use "
+					+ "SearchMail for searching, person lookup, or keep-out-filtered reads.]");
+
+	private static volatile Map<String, JSONObject> legacyToolsByName;
+	private static volatile Map<String, JSONObject> liveToolsByName;
 
 	private CollaborationAgentTools() {
 	}
@@ -426,7 +467,7 @@ public final class CollaborationAgentTools {
 			String input) {
 		JSONObject tool = tools().get(toolName);
 		if (tool == null) {
-			return ToolExecutionResult.error(null, "Unknown collaboration tool: " + toolName);
+			return ToolExecutionResult.error(null, "Unknown Teamwork tool: " + toolName);
 		}
 		// models fill optional arguments with "" (ListTopics status "" failed,
 		// accountId "" matched no topic),
@@ -502,23 +543,37 @@ public final class CollaborationAgentTools {
 	}
 
 	private static Map<String, JSONObject> tools() {
-		Map<String, JSONObject> loaded = toolsByName;
+		boolean brainEnabled = CollaborationUtils.brainEnabled();
+		Map<String, JSONObject> loaded = brainEnabled ? legacyToolsByName : liveToolsByName;
 		if (loaded == null) {
 			synchronized (CollaborationAgentTools.class) {
-				if (toolsByName == null) {
-					toolsByName = load();
+				if (brainEnabled) {
+					if (legacyToolsByName == null) {
+						legacyToolsByName = load(true);
+					}
+					loaded = legacyToolsByName;
+				} else {
+					if (liveToolsByName == null) {
+						liveToolsByName = load(false);
+					}
+					loaded = liveToolsByName;
 				}
-				loaded = toolsByName;
 			}
 		}
 		return loaded;
 	}
 
-	private static Map<String, JSONObject> load() {
+	private static Map<String, JSONObject> load(boolean brainEnabled) {
 		// reactor descriptions name other reactors; the model knows them by tool name
 		Map<String, String> toolNameOf = new LinkedHashMap<>();
 		Map<String, JSONObject> built = new LinkedHashMap<>();
-		REACTORS.forEach((name, type) -> {
+		Map<String, Class<? extends AbstractReactor>> registry = new LinkedHashMap<>(REACTORS);
+		if (!brainEnabled) {
+			LIVE_DROPPED.forEach(registry::remove);
+			registerOptionalLiveReactor(registry, "WorkWhatNeedsMe",
+					"prerna.reactor.collaboration.WorkWhatNeedsMeReactor");
+		}
+		registry.forEach((name, type) -> {
 			try {
 				JSONObject tool = type.getDeclaredConstructor().newInstance().asMcpTool();
 				JSONObject meta = tool.optJSONObject("_meta");
@@ -544,12 +599,20 @@ public final class CollaborationAgentTools {
 			return built;
 		}
 		Pattern reactorName = Pattern.compile("\\b(" + String.join("|", toolNameOf.keySet()) + ")\\b");
+		Map<String, String> notes = brainEnabled ? SOURCE_NOTES : LIVE_SOURCE_NOTES;
 		for (JSONObject tool : built.values()) {
-			String note = SOURCE_NOTES.get(tool.getString("name"));
+			String name = tool.getString("name");
+			String note = notes.get(name);
+			String baseDescription = !brainEnabled && LIVE_WORK_DESCRIPTIONS.containsKey(name)
+					? LIVE_WORK_DESCRIPTIONS.get(name)
+					: tool.getString("description");
 			tool.put("description",
-					(note == null ? "" : note + " ") + renamed(tool.getString("description"), reactorName, toolNameOf));
+					(note == null ? "" : note + " ") + renamed(baseDescription, reactorName, toolNameOf));
 			JSONObject properties = tool.getJSONObject("inputSchema").optJSONObject("properties");
 			if (properties != null) {
+				if (!brainEnabled && LIVE_WORK_DESCRIPTIONS.containsKey(name)) {
+					LIVE_STRIPPED_WORK_PARAMS.forEach(properties::remove);
+				}
 				for (String key : properties.keySet()) {
 					JSONObject property = properties.getJSONObject(key);
 					property.put("description", renamed(property.optString("description"), reactorName, toolNameOf));
@@ -565,12 +628,24 @@ public final class CollaborationAgentTools {
 			// native view.
 			if (ui.optString(MCPUtility.UI_RESOURCE_URI).isBlank()) {
 				ui.put(MCPUtility.UI_RESOURCE_URI,
-						MCPUtility.UI_COMPONENT_SCHEME + "collaboration/tool?tool=" + tool.getString("name"));
+						MCPUtility.UI_COMPONENT_SCHEME + "collaboration/tool?tool=" + name);
 			}
 			// System tools have no MCP project to query for their approval fields.
 			meta.put("SMSS_TOOL_INPUT_SCHEMA", new JSONObject(tool.getJSONObject("inputSchema").toString()));
 		}
 		return built;
+	}
+
+	private static void registerOptionalLiveReactor(Map<String, Class<? extends AbstractReactor>> registry,
+			String toolName, String className) {
+		try {
+			Class<?> clazz = Class.forName(className);
+			if (AbstractReactor.class.isAssignableFrom(clazz)) {
+				registry.put(toolName, clazz.asSubclass(AbstractReactor.class));
+			}
+		} catch (ClassNotFoundException e) {
+			classLogger.debug("Live collaboration tool {} ({}) is not available yet", toolName, className);
+		}
 	}
 
 	private static String renamed(String text, Pattern reactorName, Map<String, String> toolNameOf) {

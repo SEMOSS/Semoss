@@ -75,6 +75,7 @@ import org.apache.commons.io.FileUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -96,6 +97,7 @@ import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.GenRowFilters;
+import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.IQuerySort;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -705,14 +707,15 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 
 	@Test
 	void getRoomById() throws Exception {
-		Room expected = new Room("", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true, "", "",
-				"");
+		Room expected = new Room("roomId", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true, "",
+				"", "");
 
 		when(conn.prepareStatement("SELECT * FROM ROOM WHERE ROOM_ID = ? and USER_ID = ?"))
 				.thenThrow(SQLException.class).thenReturn(ps);
 		when(ps.executeQuery()).thenReturn(rs);
 		when(rs.next()).thenReturn(false).thenReturn(true);
 		when(rs.getString(anyString())).thenReturn("");
+		when(rs.getString("ROOM_ID")).thenReturn("roomId");
 		when(rs.getBoolean(anyString())).thenReturn(true);
 		when(rs.getTimestamp(anyString())).thenReturn(new Timestamp(0));
 
@@ -1048,6 +1051,56 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			assertTrue(expected.toString().equals(ModelInferenceLogsUtils
 					.getWorkspaceResourcesByType("workspaceId", List.of("resourceType")).toString()));
 		}
+	}
+
+	@Test
+	void getWorkspaceResourcesByType_readsOnlyTheTypesGiven() throws Exception {
+		try (MockedStatic<WrapperManager> staticWrapper = Mockito.mockStatic(WrapperManager.class)) {
+			staticWrapper.when(() -> WrapperManager.getInstance()).thenReturn(wrapperManager);
+			ArgumentCaptor<SelectQueryStruct> query = ArgumentCaptor.forClass(SelectQueryStruct.class);
+			when(wrapperManager.getRawWrapper(eq(engine), query.capture())).thenReturn(rawWrapper);
+			when(rawWrapper.hasNext()).thenReturn(false);
+
+			assertEquals(List.of(),
+					ModelInferenceLogsUtils.getWorkspaceResourcesByType("workspaceId", List.of("VECTOR", "SKILL")));
+
+			List<SimpleQueryFilter> typeFilters = filtersOn(query.getValue(), "WORKSPACE_RESOURCE__RESOURCE_TYPE");
+			assertEquals(1, typeFilters.size());
+			assertEquals("==", typeFilters.get(0).getComparator());
+			assertEquals(List.of("VECTOR", "SKILL"), typeFilters.get(0).getRComparison().getValue());
+			assertEquals(1, filtersOn(query.getValue(), "WORKSPACE_RESOURCE__WORKSPACE_ID").size());
+		}
+	}
+
+	@Test
+	void getWorkspaceResourcesByType_readsEveryTypeWhenNoneAreGiven() throws Exception {
+		try (MockedStatic<WrapperManager> staticWrapper = Mockito.mockStatic(WrapperManager.class)) {
+			staticWrapper.when(() -> WrapperManager.getInstance()).thenReturn(wrapperManager);
+			ArgumentCaptor<SelectQueryStruct> query = ArgumentCaptor.forClass(SelectQueryStruct.class);
+			when(wrapperManager.getRawWrapper(eq(engine), query.capture())).thenReturn(rawWrapper);
+			when(rawWrapper.hasNext()).thenReturn(false);
+
+			ModelInferenceLogsUtils.getWorkspaceResourcesByType("workspaceId", null);
+			ModelInferenceLogsUtils.getWorkspaceResourcesByType("workspaceId", List.of());
+
+			assertEquals(2, query.getAllValues().size());
+			for (SelectQueryStruct read : query.getAllValues()) {
+				assertTrue(filtersOn(read, "WORKSPACE_RESOURCE__RESOURCE_TYPE").isEmpty());
+				assertEquals(1, filtersOn(read, "WORKSPACE_RESOURCE__WORKSPACE_ID").size());
+			}
+		}
+	}
+
+	/**
+	 * The simple filters of a query on one column.
+	 *
+	 * @param query  the query read
+	 * @param column the column, as TABLE__COLUMN
+	 * @return its filters on that column
+	 */
+	private static List<SimpleQueryFilter> filtersOn(SelectQueryStruct query, String column) {
+		return query.getExplicitFilters().getAllSimpleQueryFilters().stream()
+				.filter(filter -> filter.getAllQueryStructNames().contains(column)).toList();
 	}
 
 	@Test
