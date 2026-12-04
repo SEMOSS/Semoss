@@ -306,104 +306,129 @@ public final class AgentRunner {
 
 			insight.setRoomForInsight(room);
 
-			AgentRunTarget target = resolveWorkingTarget(room, insight, params, effectiveWorkspaceId);
-			String filePath = target.getWorkingDirectory();
-			if (filePath != null && !filePath.trim().isEmpty()) {
-				params.put(FILE_PATH_PARAM_KEY, filePath);
-			}
-			// Older configuration reads "project"; bridge an explicit project space.
-			if (target.isProject() && ValueUtils.trimToNull(params.get(PARAM_SPACE)) != null) {
-				params.put(PARAM_PROJECT, target.getProjectId());
-			}
-
-			SandboxPolicy sandboxPolicy = buildSandboxPolicyFromParams(params);
-
-			// Resolve the shared agent config once for all harnesses.
-			AgentConfig agentConfig = AgentConfigLoader.load(room, filePath, modelId, params, agentParams, maxTurns,
-					maxReflections, explicitWorkspaceId);
-
-			try {
-				reportSkillsNotLoaded(runId, SkillStager.stage(filePath, agentConfig.getSkills(), insight.getUser()));
-			} catch (Exception e) {
-				classLogger.warn("AgentRunner: skill staging failed for room='{}': {}", roomId, e.getMessage(), e);
-			}
-
-			AgentRunContext ctx = AgentRunContext.builder().room(room).modelEngine(modelEngine).insight(insight)
-					.userId(room.getUserId()).input(input).userText(userText).runId(runId).sandboxPolicy(sandboxPolicy)
-					.mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls).spawnDepth(resolveSpawnDepth())
-					.resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig).build();
-
-			IAgentHarness harness = AgentHarnessRegistry.getOrDefault(harnessType);
-			classLogger.info("AgentRunner: using harness '{}' for room={}", harness.getName(), roomId);
-			if (hasMediaInput(ctx) && !harness.supportsMediaInput()) {
-				throw new IllegalArgumentException(
-						"RunAgent media input is not supported for harnessType='" + harness.getName() + "'");
-			}
-			if (!resumeMode && ctx.getSpawnDepth() == 0) {
-				AgentRoomNamer.nameRoomAsync(roomId, userText, modelId, room.getUserId(), insight,
-						agentRun == null ? null : agentRun.getAgentId());
-			}
-
-			// Apply a temporary workspace overlay so room-based lookups match AgentConfig.
-			List<IAgentRunHook> hooks = ctx.getAgentConfig().getRunHooks();
-			WorkspaceOverlay wsOverlay = applyWorkspaceOverlay(room, explicitWorkspaceId);
-			AgentHarnessResult result = null;
-			try {
-				// Lifecycle: onRoomCreation - observation-only, exceptions swallowed
-				for (IAgentRunHook h : hooks) {
-					try {
-						h.onRoomCreation(ctx);
-					} catch (Exception hookEx) {
-						classLogger.warn("AgentRunner: onRoomCreation hook {} threw - logging and continuing",
-								h.getClass().getSimpleName(), hookEx);
+			AgentRunTarget originalTarget = resolveWorkingTarget(room, insight, params, effectiveWorkspaceId);
+			String priorInsightFolder = insight.getInsightFolder();
+			try (prerna.reactor.apptest.AppChanges.Session change = prerna.reactor.apptest.AppChanges
+					.begin(originalTarget, insight.getUser(), harnessType)) {
+				try {
+					AgentRunTarget target = change == null ? originalTarget : change.target();
+					if (change != null) {
+						input += change.instructions();
 					}
-				}
-				// Lifecycle: beforeRun - veto point, exceptions abort the run
-				for (IAgentRunHook h : hooks) {
-					h.beforeRun(ctx);
-				}
-				// Lifecycle: afterAgentInit - observation-only, exceptions swallowed
-				for (IAgentRunHook h : hooks) {
-					try {
-						h.afterAgentInit(ctx);
-					} catch (Exception hookEx) {
-						classLogger.warn("AgentRunner: afterAgentInit hook {} threw - logging and continuing",
-								h.getClass().getSimpleName(), hookEx);
+					String filePath = target.getWorkingDirectory();
+					if (filePath != null && !filePath.trim().isEmpty()) {
+						params.put(FILE_PATH_PARAM_KEY, filePath);
 					}
-				}
-				result = harness.execute(ctx);
-			} finally {
-				AgentHarnessResult finalResult = result;
-				// Lifecycle: afterRun - observation-only, exceptions swallowed
-				for (IAgentRunHook h : hooks) {
-					try {
-						h.afterRun(ctx, finalResult);
-					} catch (Exception hookEx) {
-						classLogger.warn("AgentRunner: afterRun hook {} threw - logging and continuing",
-								h.getClass().getSimpleName(), hookEx);
+					// Older configuration reads "project"; bridge an explicit project space.
+					if (target.isProject() && ValueUtils.trimToNull(params.get(PARAM_SPACE)) != null) {
+						params.put(PARAM_PROJECT, target.getProjectId());
 					}
-				}
-				// Lifecycle: beforeAgentDeInit - last chance before overlay is restored
-				for (IAgentRunHook h : hooks) {
+
+					SandboxPolicy sandboxPolicy = buildSandboxPolicyFromParams(params);
+
+					// Resolve the shared agent config once for all harnesses.
+					AgentConfig agentConfig = AgentConfigLoader.load(room, filePath, modelId, params, agentParams, maxTurns,
+							maxReflections, explicitWorkspaceId);
+
 					try {
-						h.beforeAgentDeInit(ctx, finalResult);
-					} catch (Exception hookEx) {
-						classLogger.warn("AgentRunner: beforeAgentDeInit hook {} threw - logging and continuing",
-								h.getClass().getSimpleName(), hookEx);
-					}
-				}
-				restoreWorkspaceOverlay(room, wsOverlay);
-				if (ClusterUtil.IS_CLUSTER) {
-					try {
-						target.pushToCluster();
+						reportSkillsNotLoaded(runId, SkillStager.stage(filePath, agentConfig.getSkills(), insight.getUser()));
 					} catch (Exception e) {
-						classLogger.warn("AgentRunner: post-agent target push failed for target={}", target, e);
+						classLogger.warn("AgentRunner: skill staging failed for room='{}': {}", roomId, e.getMessage(), e);
 					}
-					pushRoomAfterRun(roomId);
+
+					AgentRunContext ctx = AgentRunContext.builder().room(room).modelEngine(modelEngine).insight(insight)
+							.userId(room.getUserId()).input(input).userText(userText).runId(runId).sandboxPolicy(sandboxPolicy)
+							.mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls).spawnDepth(resolveSpawnDepth())
+							.resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig).build();
+
+					IAgentHarness harness = AgentHarnessRegistry.getOrDefault(harnessType);
+					classLogger.info("AgentRunner: using harness '{}' for room={}", harness.getName(), roomId);
+					if (hasMediaInput(ctx) && !harness.supportsMediaInput()) {
+						throw new IllegalArgumentException(
+								"RunAgent media input is not supported for harnessType='" + harness.getName() + "'");
+					}
+					if (!resumeMode && ctx.getSpawnDepth() == 0) {
+						AgentRoomNamer.nameRoomAsync(roomId, userText, modelId, room.getUserId(), insight,
+								agentRun == null ? null : agentRun.getAgentId());
+					}
+
+					// Apply a temporary workspace overlay so room-based lookups match AgentConfig.
+					List<IAgentRunHook> hooks = ctx.getAgentConfig().getRunHooks();
+					WorkspaceOverlay wsOverlay = applyWorkspaceOverlay(room, explicitWorkspaceId);
+					AgentHarnessResult result = null;
+					try {
+						// Lifecycle: onRoomCreation - observation-only, exceptions swallowed
+						for (IAgentRunHook h : hooks) {
+							try {
+								h.onRoomCreation(ctx);
+							} catch (Exception hookEx) {
+								classLogger.warn("AgentRunner: onRoomCreation hook {} threw - logging and continuing",
+										h.getClass().getSimpleName(), hookEx);
+							}
+						}
+						// Lifecycle: beforeRun - veto point, exceptions abort the run
+						for (IAgentRunHook h : hooks) {
+							h.beforeRun(ctx);
+						}
+						// Lifecycle: afterAgentInit - observation-only, exceptions swallowed
+						for (IAgentRunHook h : hooks) {
+							try {
+								h.afterAgentInit(ctx);
+							} catch (Exception hookEx) {
+								classLogger.warn("AgentRunner: afterAgentInit hook {} threw - logging and continuing",
+										h.getClass().getSimpleName(), hookEx);
+							}
+						}
+						result = harness.execute(ctx);
+					} finally {
+						AgentHarnessResult finalResult = result;
+						// Lifecycle: afterRun - observation-only, exceptions swallowed
+						for (IAgentRunHook h : hooks) {
+							try {
+								h.afterRun(ctx, finalResult);
+							} catch (Exception hookEx) {
+								classLogger.warn("AgentRunner: afterRun hook {} threw - logging and continuing",
+										h.getClass().getSimpleName(), hookEx);
+							}
+						}
+						// Lifecycle: beforeAgentDeInit - last chance before overlay is restored
+						for (IAgentRunHook h : hooks) {
+							try {
+								h.beforeAgentDeInit(ctx, finalResult);
+							} catch (Exception hookEx) {
+								classLogger.warn("AgentRunner: beforeAgentDeInit hook {} threw - logging and continuing",
+										h.getClass().getSimpleName(), hookEx);
+							}
+						}
+						restoreWorkspaceOverlay(room, wsOverlay);
+						if (ClusterUtil.IS_CLUSTER) {
+							try {
+								target.pushToCluster();
+							} catch (Exception e) {
+								classLogger.warn("AgentRunner: post-agent target push failed for target={}", target, e);
+							}
+							pushRoomAfterRun(roomId);
+						}
+					}
+
+					if (change != null) {
+						String outcome = change.finish(result);
+						String parent = result == null ? null : result.getFinalOutputMessageId();
+						var completion = room.appendHarnessResponse(outcome, parent, modelEngine, insight);
+						result = new AgentHarnessResult((result == null ? "" : result.getFinalText() + "\n\n") + outcome,
+								result == null ? 0 : result.getIterations(),
+								result == null ? List.of() : result.getToolCallRecords(),
+								result == null ? 0 : result.getReflectionsUsed(),
+								result == null ? null : result.getInputMessageId(), completion.getMessageId(),
+								result == null ? null : result.getCompletionError());
+					}
+					return result;
+				} finally {
+					if (change != null) {
+						insight.setInsightFolder(priorInsightFolder);
+					}
 				}
 			}
-
-			return result;
 		} finally {
 			if (agentRun != null) {
 				agentRun.close();

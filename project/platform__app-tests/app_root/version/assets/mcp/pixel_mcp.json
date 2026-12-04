@@ -1,0 +1,1920 @@
+{
+  "tools": [
+    {
+      "name": "ManageAppTestDatabase",
+      "description": "Configure isolated H2 fixtures for this app. Enabled configurations are used automatically by RunAppTests with a fresh database per test. Open/close a disposable preview for manual recording. Never print or save the preview URL, which contains temporary credentials.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Explicit app project ID, never the toolbox ID."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "save",
+              "open",
+              "close"
+            ],
+            "description": "get reads configuration; save validates and persists fixtures; open creates a fresh recording preview; close destroys it."
+          },
+          "configuration": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "sourceEngineId": {
+                "type": "string",
+                "description": "Original H2 database ID the app already references. No ID edits in app code are needed."
+              },
+              "schemaSql": {
+                "type": "string",
+                "description": "Simple CREATE TABLE and CREATE INDEX statements for the test schema."
+              },
+              "seedSql": {
+                "type": "string",
+                "description": "Synthetic literal INSERT statements, or empty text. Never copy real rows or credentials."
+              }
+            },
+            "required": [
+              "enabled"
+            ],
+            "additionalProperties": false
+          },
+          "environmentId": {
+            "type": "string",
+            "description": "Only for close; returned by open for this app/user."
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "RunAppTests",
+      "description": "Replay explicitly selected recording UUIDs for the app being edited. Set all=true only for an intentional full regression run; omitted selection is an error. Reserved suite __platform_smoke__ provides limited visibility/runtime-error coverage only. Poll GetAppTestRun. An enabled ManageAppTestDatabase configuration automatically uses isolated H2 fixtures; a setup/unsupported-operation error must never be bypassed by disabling the configuration.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Explicit current app project id. Never use the toolbox id or a different app."
+          },
+          "suite": {
+            "type": "string",
+            "description": "Single recording UUID, or __platform_smoke__ for a limited visibility check. Names are not accepted. Mutually exclusive with recordingIds and all=true."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional additional exact recording-name/startPath filter within the explicit selection. Does not select tests by itself."
+          },
+          "repeat": {
+            "type": "integer",
+            "description": "Optional 1 to 5. Replays each recording this many times in fresh browsers; it passes only if every replay passes, and differing results are reported FLAKY."
+          },
+          "recordingIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 25,
+            "uniqueItems": true,
+            "description": "Relevant recording UUIDs from ListAppTestRecordings for this app; mutually exclusive with suite and all=true."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Set true only for an intentional full regression run of this app; mutually exclusive with recordingIds and suite. No selection never means all."
+          },
+          "headless": {
+            "type": "boolean",
+            "description": "Default true. False is permitted only when APP_TEST_ALLOW_HEADED=true in server RDF_Map.prop. Opens Chromium on the backend desktop, not in the remote user browser; a graphical session and full browser installation are required."
+          },
+          "keepOpen": {
+            "type": "boolean",
+            "description": "Default false; requires headless=false and server APP_TEST_ALLOW_HEADED=true. Keep only the final window open for up to 60 seconds, or until manually closed. Another app run waits until inspection ends; inspection does not change results."
+          }
+        },
+        "required": [
+          "project"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "RunAppTests",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "runId, explicit target, status and maxFixAttempts"
+      }
+    },
+    {
+      "name": "GetAppTestRun",
+      "description": "Read a caller-owned run. RUNNING, COMPLETED, ERROR or NO_TESTS. Check counts/classifications; action-only recordings are SKIPPED/NO_ASSERTIONS. scope PAGE_VISIBILITY_SMOKE verifies page visibility only and provides no saved workflow coverage; always report this limited scope. Inspect AMBIGUOUS_SELECTOR (multiple targets), INVALID_SELECTOR (malformed CSS), WRONG_PAGE (route barrier), CLEANUP_FAILED and availableTestIds; these are not generic environment errors. Report historyWarning separately. Use only the runId returned by RunAppTests; use persisted history after restart/eviction.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "GetAppTestRun",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "Caller-owned report with target, status, summary, tests and optional reason/evidence"
+      }
+    },
+    {
+      "name": "ListAppTestRecordings",
+      "description": "Discover tests for the app being edited. Returns only id, name and description per recording; no steps, selectors or values. Use GetAppTestRecording to read one relevant definition only when needed. Malformed files are returned separately in invalid with file/code/reason; valid tests remain available. Do not silently exclude invalid definitions from a full coverage claim.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "ListAppTestRecordings",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "description"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "invalid": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "file": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "target",
+          "recordings"
+        ]
+      }
+    },
+    {
+      "name": "GetAppTestRecording",
+      "description": "Read one complete test definition by UUID for the app being edited. Call only when its steps/expectations are needed; running selected IDs does not require reading their definitions first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Explicit current app project id, never toolbox id."
+          },
+          "recordingId": {
+            "type": "string",
+            "description": "One recording UUID from ListAppTestRecordings."
+          }
+        },
+        "required": [
+          "project",
+          "recordingId"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "GetAppTestRecording",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "Explicit target and one complete recording definition",
+        "properties": {
+          "target": {
+            "type": "string"
+          },
+          "recording": {
+            "type": "object",
+            "description": "Declarative test object, never a JSON string. Omit id for new tests; use the saved UUID for updates. Paths are relative to portals/. pagePath is the expected route BEFORE a step; framePath contains strings for nested iframes, not row/lane containers. Optional cleanupSteps, per-attempt variables and explicit portal-root route matching are supported.",
+            "required": [
+              "name",
+              "description",
+              "steps"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Explain the workflow and expected outcome this test verifies."
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "Declarative action/assertion. Optional pagePath is the app-relative top-level URL expected before the step; replay waits for it, including query/hash routes.",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "CLICK",
+                        "FILL",
+                        "SELECT",
+                        "CHECK",
+                        "KEY",
+                        "SCROLL",
+                        "ASSERT_TEXT",
+                        "ASSERT_VISIBLE",
+                        "NAVIGATE",
+                        "ASSERT_VALUE",
+                        "ASSERT_CHECKED",
+                        "ASSERT_COUNT",
+                        "ASSERT_HIDDEN",
+                        "ASSERT_ABSENT",
+                        "ASSERT_URL",
+                        "WAIT_FOR",
+                        "DRAG"
+                      ]
+                    },
+                    "selector": {
+                      "type": "string",
+                      "description": "CSS selector required except for NAVIGATE and ASSERT_URL. Prefer a unique data-testid."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Required for NAVIGATE and ASSERT_URL; app-relative destination/expected route, never url. An explicit empty string means portal root."
+                    },
+                    "pagePath": {
+                      "type": "string",
+                      "description": "App-relative URL expected BEFORE this action, not its destination; preserve entry filename/query/hash."
+                    },
+                    "framePath": {
+                      "type": "array",
+                      "maxItems": 5,
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Optional CSS selectors for nested iframes; omit or [] for the app document."
+                    },
+                    "value": {
+                      "type": "string",
+                      "description": "String required for FILL, SELECT or ASSERT_VALUE. SELECT/ASSERT_VALUE use the option/input value, not option labels."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Required for ASSERT_TEXT; checks element text content, not input/select value."
+                    },
+                    "exact": {
+                      "type": "boolean"
+                    },
+                    "checked": {
+                      "type": "boolean",
+                      "description": "Required for CHECK and ASSERT_CHECKED."
+                    },
+                    "key": {
+                      "type": "string",
+                      "description": "Required for KEY."
+                    },
+                    "x": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "y": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000,
+                      "description": "Expected match count for ASSERT_COUNT; ASSERT_ABSENT requires zero matches."
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "visible",
+                        "hidden",
+                        "attached",
+                        "detached"
+                      ],
+                      "description": "Required for WAIT_FOR; no fixed sleeps."
+                    },
+                    "timeoutMs": {
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 30000,
+                      "description": "Optional bounded step timeout, also limited by the remaining run deadline."
+                    },
+                    "targetSelector": {
+                      "type": "string",
+                      "description": "DRAG destination in the same framePath; selector is the source."
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CLICK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "FILL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SELECT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CHECK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "KEY"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "key"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SCROLL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "x",
+                        "y"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_TEXT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "text"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VISIBLE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "NAVIGATE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VALUE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_CHECKED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_COUNT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "count"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_HIDDEN"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_ABSENT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_URL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "WAIT_FOR"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "state"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "DRAG"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "targetSelector"
+                      ]
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 300
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "description": "Omit for a new test. For updates use its saved UUID, also used as its filename; never a test name or app id."
+              },
+              "startPath": {
+                "type": "string",
+                "description": "Relative to portals/, including entry filename/query/hash. Empty string means portal root. Example: index.html?env=test#/boards/b1. No leading slash."
+              },
+              "version": {
+                "type": "integer",
+                "enum": [
+                  1
+                ]
+              },
+              "routeMatch": {
+                "type": "string",
+                "enum": [
+                  "EXACT",
+                  "PORTAL_ROOT"
+                ],
+                "description": "Default EXACT. PORTAL_ROOT explicitly treats portal directory/index.html and empty/#/#/ fragments as equivalent only at the portal entry. Queries always match exactly."
+              },
+              "useVariables": {
+                "type": "boolean",
+                "description": "Default false. Enable built-in {{runId}}, {{testId}}, {{attemptId}}, {{uniqueId}} placeholders. uniqueId is consistent within an attempt and differs across repeats."
+              },
+              "cleanupSteps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "Declarative action/assertion. Optional pagePath is the app-relative top-level URL expected before the step; replay waits for it, including query/hash routes.",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "CLICK",
+                        "FILL",
+                        "SELECT",
+                        "CHECK",
+                        "KEY",
+                        "SCROLL",
+                        "ASSERT_TEXT",
+                        "ASSERT_VISIBLE",
+                        "NAVIGATE",
+                        "ASSERT_VALUE",
+                        "ASSERT_CHECKED",
+                        "ASSERT_COUNT",
+                        "ASSERT_HIDDEN",
+                        "ASSERT_ABSENT",
+                        "ASSERT_URL",
+                        "WAIT_FOR",
+                        "DRAG"
+                      ]
+                    },
+                    "selector": {
+                      "type": "string",
+                      "description": "CSS selector required except for NAVIGATE and ASSERT_URL. Prefer a unique data-testid."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Required for NAVIGATE and ASSERT_URL; app-relative destination/expected route, never url. An explicit empty string means portal root."
+                    },
+                    "pagePath": {
+                      "type": "string",
+                      "description": "App-relative URL expected BEFORE this action, not its destination; preserve entry filename/query/hash."
+                    },
+                    "framePath": {
+                      "type": "array",
+                      "maxItems": 5,
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Optional CSS selectors for nested iframes; omit or [] for the app document."
+                    },
+                    "value": {
+                      "type": "string",
+                      "description": "String required for FILL, SELECT or ASSERT_VALUE. SELECT/ASSERT_VALUE use the option/input value, not option labels."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Required for ASSERT_TEXT; checks element text content, not input/select value."
+                    },
+                    "exact": {
+                      "type": "boolean"
+                    },
+                    "checked": {
+                      "type": "boolean",
+                      "description": "Required for CHECK and ASSERT_CHECKED."
+                    },
+                    "key": {
+                      "type": "string",
+                      "description": "Required for KEY."
+                    },
+                    "x": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "y": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000,
+                      "description": "Expected match count for ASSERT_COUNT; ASSERT_ABSENT requires zero matches."
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "visible",
+                        "hidden",
+                        "attached",
+                        "detached"
+                      ],
+                      "description": "Required for WAIT_FOR; no fixed sleeps."
+                    },
+                    "timeoutMs": {
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 30000,
+                      "description": "Optional bounded step timeout, also limited by the remaining run deadline."
+                    },
+                    "targetSelector": {
+                      "type": "string",
+                      "description": "DRAG destination in the same framePath; selector is the source."
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CLICK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "FILL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SELECT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CHECK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "KEY"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "key"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SCROLL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "x",
+                        "y"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_TEXT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "text"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VISIBLE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "NAVIGATE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VALUE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_CHECKED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_COUNT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "count"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_HIDDEN"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_ABSENT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_URL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "WAIT_FOR"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "state"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "DRAG"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "targetSelector"
+                      ]
+                    }
+                  ]
+                },
+                "minItems": 0,
+                "maxItems": 50
+              }
+            }
+          }
+        },
+        "required": [
+          "target",
+          "recording"
+        ]
+      }
+    },
+    {
+      "name": "SaveAppTestRecording",
+      "description": "Save a recorded workflow with optional assertions. Do not change tests merely to hide app failures.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "recording": {
+            "type": "object",
+            "description": "Declarative test object, never a JSON string. Omit id for new tests; use the saved UUID for updates. Paths are relative to portals/. pagePath is the expected route BEFORE a step; framePath contains strings for nested iframes, not row/lane containers. Optional cleanupSteps, per-attempt variables and explicit portal-root route matching are supported.",
+            "required": [
+              "name",
+              "description",
+              "steps"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Explain the workflow and expected outcome this test verifies."
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "Declarative action/assertion. Optional pagePath is the app-relative top-level URL expected before the step; replay waits for it, including query/hash routes.",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "CLICK",
+                        "FILL",
+                        "SELECT",
+                        "CHECK",
+                        "KEY",
+                        "SCROLL",
+                        "ASSERT_TEXT",
+                        "ASSERT_VISIBLE",
+                        "NAVIGATE",
+                        "ASSERT_VALUE",
+                        "ASSERT_CHECKED",
+                        "ASSERT_COUNT",
+                        "ASSERT_HIDDEN",
+                        "ASSERT_ABSENT",
+                        "ASSERT_URL",
+                        "WAIT_FOR",
+                        "DRAG"
+                      ]
+                    },
+                    "selector": {
+                      "type": "string",
+                      "description": "CSS selector required except for NAVIGATE and ASSERT_URL. Prefer a unique data-testid."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Required for NAVIGATE and ASSERT_URL; app-relative destination/expected route, never url. An explicit empty string means portal root."
+                    },
+                    "pagePath": {
+                      "type": "string",
+                      "description": "App-relative URL expected BEFORE this action, not its destination; preserve entry filename/query/hash."
+                    },
+                    "framePath": {
+                      "type": "array",
+                      "maxItems": 5,
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Optional CSS selectors for nested iframes; omit or [] for the app document."
+                    },
+                    "value": {
+                      "type": "string",
+                      "description": "String required for FILL, SELECT or ASSERT_VALUE. SELECT/ASSERT_VALUE use the option/input value, not option labels."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Required for ASSERT_TEXT; checks element text content, not input/select value."
+                    },
+                    "exact": {
+                      "type": "boolean"
+                    },
+                    "checked": {
+                      "type": "boolean",
+                      "description": "Required for CHECK and ASSERT_CHECKED."
+                    },
+                    "key": {
+                      "type": "string",
+                      "description": "Required for KEY."
+                    },
+                    "x": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "y": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000,
+                      "description": "Expected match count for ASSERT_COUNT; ASSERT_ABSENT requires zero matches."
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "visible",
+                        "hidden",
+                        "attached",
+                        "detached"
+                      ],
+                      "description": "Required for WAIT_FOR; no fixed sleeps."
+                    },
+                    "timeoutMs": {
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 30000,
+                      "description": "Optional bounded step timeout, also limited by the remaining run deadline."
+                    },
+                    "targetSelector": {
+                      "type": "string",
+                      "description": "DRAG destination in the same framePath; selector is the source."
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CLICK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "FILL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SELECT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CHECK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "KEY"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "key"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SCROLL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "x",
+                        "y"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_TEXT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "text"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VISIBLE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "NAVIGATE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VALUE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_CHECKED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_COUNT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "count"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_HIDDEN"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_ABSENT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_URL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "WAIT_FOR"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "state"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "DRAG"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "targetSelector"
+                      ]
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 300
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "description": "Omit for a new test. For updates use its saved UUID, also used as its filename; never a test name or app id."
+              },
+              "startPath": {
+                "type": "string",
+                "description": "Relative to portals/, including entry filename/query/hash. Empty string means portal root. Example: index.html?env=test#/boards/b1. No leading slash."
+              },
+              "version": {
+                "type": "integer",
+                "enum": [
+                  1
+                ]
+              },
+              "routeMatch": {
+                "type": "string",
+                "enum": [
+                  "EXACT",
+                  "PORTAL_ROOT"
+                ],
+                "description": "Default EXACT. PORTAL_ROOT explicitly treats portal directory/index.html and empty/#/#/ fragments as equivalent only at the portal entry. Queries always match exactly."
+              },
+              "useVariables": {
+                "type": "boolean",
+                "description": "Default false. Enable built-in {{runId}}, {{testId}}, {{attemptId}}, {{uniqueId}} placeholders. uniqueId is consistent within an attempt and differs across repeats."
+              },
+              "cleanupSteps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "Declarative action/assertion. Optional pagePath is the app-relative top-level URL expected before the step; replay waits for it, including query/hash routes.",
+                  "required": [
+                    "type"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "CLICK",
+                        "FILL",
+                        "SELECT",
+                        "CHECK",
+                        "KEY",
+                        "SCROLL",
+                        "ASSERT_TEXT",
+                        "ASSERT_VISIBLE",
+                        "NAVIGATE",
+                        "ASSERT_VALUE",
+                        "ASSERT_CHECKED",
+                        "ASSERT_COUNT",
+                        "ASSERT_HIDDEN",
+                        "ASSERT_ABSENT",
+                        "ASSERT_URL",
+                        "WAIT_FOR",
+                        "DRAG"
+                      ]
+                    },
+                    "selector": {
+                      "type": "string",
+                      "description": "CSS selector required except for NAVIGATE and ASSERT_URL. Prefer a unique data-testid."
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "Required for NAVIGATE and ASSERT_URL; app-relative destination/expected route, never url. An explicit empty string means portal root."
+                    },
+                    "pagePath": {
+                      "type": "string",
+                      "description": "App-relative URL expected BEFORE this action, not its destination; preserve entry filename/query/hash."
+                    },
+                    "framePath": {
+                      "type": "array",
+                      "maxItems": 5,
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Optional CSS selectors for nested iframes; omit or [] for the app document."
+                    },
+                    "value": {
+                      "type": "string",
+                      "description": "String required for FILL, SELECT or ASSERT_VALUE. SELECT/ASSERT_VALUE use the option/input value, not option labels."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "Required for ASSERT_TEXT; checks element text content, not input/select value."
+                    },
+                    "exact": {
+                      "type": "boolean"
+                    },
+                    "checked": {
+                      "type": "boolean",
+                      "description": "Required for CHECK and ASSERT_CHECKED."
+                    },
+                    "key": {
+                      "type": "string",
+                      "description": "Required for KEY."
+                    },
+                    "x": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "y": {
+                      "type": "number",
+                      "description": "Required for SCROLL."
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 10000,
+                      "description": "Expected match count for ASSERT_COUNT; ASSERT_ABSENT requires zero matches."
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "visible",
+                        "hidden",
+                        "attached",
+                        "detached"
+                      ],
+                      "description": "Required for WAIT_FOR; no fixed sleeps."
+                    },
+                    "timeoutMs": {
+                      "type": "integer",
+                      "minimum": 100,
+                      "maximum": 30000,
+                      "description": "Optional bounded step timeout, also limited by the remaining run deadline."
+                    },
+                    "targetSelector": {
+                      "type": "string",
+                      "description": "DRAG destination in the same framePath; selector is the source."
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CLICK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "FILL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SELECT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "CHECK"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "KEY"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "key"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "SCROLL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "x",
+                        "y"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_TEXT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "text"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VISIBLE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "NAVIGATE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_VALUE"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "value"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_CHECKED"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "checked"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_COUNT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "count"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_HIDDEN"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_ABSENT"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "ASSERT_URL"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "path"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "WAIT_FOR"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "state"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "enum": [
+                            "DRAG"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "selector",
+                        "targetSelector"
+                      ]
+                    }
+                  ]
+                },
+                "minItems": 0,
+                "maxItems": 50
+              }
+            }
+          }
+        },
+        "required": [
+          "project",
+          "recording"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "SaveAppTestRecording",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "Saved id, version, name, description, startPath, steps, updatedAt"
+      }
+    },
+    {
+      "name": "DeleteAppTestRecording",
+      "description": "Delete a recording only when explicitly requested; never remove tests to make a run pass.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "recordingId": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string",
+            "description": "Only an explicit filename returned in ListAppTestRecordings.invalid. Deletes malformed tests, never a valid test; mutually exclusive with recordingId."
+          }
+        },
+        "required": [
+          "project"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "DeleteAppTestRecording",
+        "SMSS_MCP_EXECUTION": "ask",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "deleted boolean"
+      }
+    },
+    {
+      "name": "ListAppTestRuns",
+      "description": "List compact persisted test-run summaries and latest per-test results for the current app. Optionally filter one recording UUID. No definitions or private evidence. History retains 100 finished runs plus active runs.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Required current app project id."
+          },
+          "recordingId": {
+            "type": "string",
+            "description": "Optional single test UUID to filter history."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          }
+        },
+        "required": [
+          "project"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "ListAppTestRuns",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "Explicit app target and compact persisted history."
+      }
+    },
+    {
+      "name": "GetAppTestRunHistory",
+      "description": "Read one persisted compact app test run. Optional recordingId returns only that test. No screenshots, selectors or captured page text. Requires app edit access.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string",
+            "description": "Run UUID from ListAppTestRuns."
+          },
+          "recordingId": {
+            "type": "string",
+            "description": "Optional single test UUID within the run."
+          }
+        },
+        "required": [
+          "project",
+          "runId"
+        ]
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "GetAppTestRunHistory",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "description": "Explicit app target and compact persisted history."
+      }
+    },
+    {
+      "name": "ManageAppTestChanges",
+      "description": "App chat automatically edits tested branches from master by default, builds and runs saved workflows, then fast-forwards only a passing candidate. Inspect status, owner-only build logs and historical results or abandon a retained candidate. Advanced base/build overrides cannot disable testing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "get",
+              "save",
+              "buildLog",
+              "abandon",
+              "testResult"
+            ]
+          },
+          "configuration": {
+            "type": "object",
+            "properties": {
+              "baseBranch": {
+                "type": "string",
+                "description": "Advanced base branch override; master is the default."
+              },
+              "buildCommand": {
+                "type": "string",
+                "description": "Advanced build override; empty automatically runs the existing build script in assets or assets/client, with no build needed for static HTML."
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "additionalProperties": false
+      },
+      "_meta": {
+        "SMSS_FUNCTION_NAME": "ManageAppTestChanges",
+        "SMSS_MCP_EXECUTION": "auto",
+        "SMSS_MCP_UI": {
+          "displayLocation": "inline"
+        }
+      }
+    }
+  ]
+}
