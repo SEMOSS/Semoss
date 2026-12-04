@@ -564,7 +564,7 @@ final class HarnessToolExecutor {
 				// outside Collaboration the name belongs to whatever toolbox the twin was given
 				|| (CollaborationAgentTools.appliesTo(ctx.getRoom()) && CollaborationAgentTools.isTool(toolName)
 						&& !ownFileTool);
-		return refused ? toolName + " is not available in a chat with a Digital Twin. Nothing was run. Do not retry it."
+		return refused ? toolName + " is not available in a chat with a persona. Nothing was run. Do not retry it."
 				: null;
 	}
 
@@ -612,7 +612,7 @@ final class HarnessToolExecutor {
 			// Approved changes run in the decision handler. A missing or stale tool
 			// definition must never run one here.
 			if (CollaborationAgentTools.isTwinFileTool(tc.rawToolName)) {
-				return new ToolExecOutcome("The file change needs a separate approval from the twin's owner.", false);
+				return new ToolExecOutcome("The file change needs a separate approval from the persona's owner.", false);
 			}
 			ToolExecutionResult result = CollaborationAgentTools.execute(tc.rawToolName, tc.toolParams,
 					ctx.getInsight(), ctx.getInput());

@@ -232,7 +232,7 @@ public class GetWorkspaceReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Get an accessible agent workspace and its configuration")
 				.key(INCLUDE_TWIN_FILE_ACCESS, key -> key.type(Boolean.class).description(
-						"Include digital_twin_file_access for the caller. A twin's creator with edit access can manage "
+						"Include digital_twin_file_access for the caller. A persona's creator with edit access can manage "
 								+ "its file copies in chat. Other callers receive read access."))
 				.output(Map.class, "The workspace, its agent configuration, and any requested capabilities");
 	}

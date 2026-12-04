@@ -113,7 +113,7 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		}
 		if (SecurityProjectUtils.isDigitalTwin(projectTemplateId)) {
 			// the clone would be an ordinary project holding every file of the twin
-			throw new IllegalArgumentException("A Digital Twin cannot be cloned.");
+			throw new IllegalArgumentException("A persona cannot be cloned.");
 		}
 
 		// Create new project

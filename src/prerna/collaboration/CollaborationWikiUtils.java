@@ -339,8 +339,8 @@ public final class CollaborationWikiUtils {
 			Object role = profile == null || !(profile.get("role") instanceof Map<?, ?> r) ? null : r.get("value");
 			String title = first.isEmpty() ? "My notes" : first + "'s notes";
 			String domain = role == null || String.valueOf(role).isBlank()
-					? "What the owner has asked Collaboration to keep for later chats."
-					: "What the owner has asked Collaboration to keep for later chats, as a " + role + ".";
+					? "What the owner has asked Teamwork to keep for later chats."
+					: "What the owner has asked Teamwork to keep for later chats, as a " + role + ".";
 			ensureInitialized(user, title, domain);
 			snapshot(user, "notes: start");
 		} catch (RuntimeException e) {

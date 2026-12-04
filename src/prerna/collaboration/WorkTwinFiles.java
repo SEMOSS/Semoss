@@ -103,12 +103,12 @@ public final class WorkTwinFiles {
 		// one answer whether the chat has no agent, its agent is not a twin, or the twin is someone else's:
 		// only its owner is told that an agent is a twin
 		if (!canManage(user, twinId)) {
-			throw new IllegalArgumentException("Files can only be added in your own chat with a twin you share");
+			throw new IllegalArgumentException("Files can only be added in your own chat with a persona you share");
 		}
 		Path source = chatFile(Path.of(Room.roomFolderPath(room.getId())), path);
 		IProject project = Utility.getProject(twinId);
 		if (project == null) {
-			throw new IllegalArgumentException("The Digital Twin could not be opened");
+			throw new IllegalArgumentException("The persona could not be opened");
 		}
 		Path folder = filesFolder(project);
 		String requested = FOLDER + "/" + source.getFileName();
@@ -130,7 +130,7 @@ public final class WorkTwinFiles {
 				// the file is in the twin; a placeholder that stays is taken out by the next pass
 				classLogger.warn("A Digital Twin's placeholder files could not be removed: {}", e.toString());
 			}
-			record(user, project, folder, List.of(saved), dropped, "add: " + saved + " from a chat with the twin");
+			record(user, project, folder, List.of(saved), dropped, "add: " + saved + " from a chat with the persona");
 		} finally {
 			lock.unlock();
 		}
@@ -148,14 +148,14 @@ public final class WorkTwinFiles {
 	 */
 	public static Map<String, Object> addWikiPages(User user, String twinId, List<String> paths) {
 		if (!canManage(user, twinId)) {
-			throw new IllegalArgumentException("Digital Twin " + twinId + " does not exist or is not yours to change");
+			throw new IllegalArgumentException("Persona " + twinId + " does not exist or is not yours to change");
 		}
 		if (paths == null || paths.isEmpty()) {
 			throw new IllegalArgumentException("Select at least one wiki page");
 		}
 		IProject project = Utility.getProject(twinId);
 		if (project == null) {
-			throw new IllegalArgumentException("The Digital Twin could not be opened");
+			throw new IllegalArgumentException("The persona could not be opened");
 		}
 		Path folder = filesFolder(project);
 		boolean strict = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE));
@@ -257,7 +257,7 @@ public final class WorkTwinFiles {
 						"add: " + addedRelPaths.size() + " wiki page(s)");
 			}
 		} catch (IOException e) {
-			throw new IllegalStateException("Could not copy wiki pages to the Digital Twin: " + e.getMessage(), e);
+			throw new IllegalStateException("Could not copy wiki pages to the persona: " + e.getMessage(), e);
 		} finally {
 			if (stagingDir != null) {
 				FileUtils.deleteQuietly(stagingDir.toFile());
@@ -288,11 +288,11 @@ public final class WorkTwinFiles {
 	public static Map<String, Object> remove(User user, Room room, String path) {
 		String twinId = room == null ? null : agentOf(room);
 		if (!canManage(user, twinId)) {
-			throw new IllegalArgumentException("Files can only be removed in your own chat with a twin you share");
+			throw new IllegalArgumentException("Files can only be removed in your own chat with a persona you share");
 		}
 		IProject project = Utility.getProject(twinId);
 		if (project == null) {
-			throw new IllegalArgumentException("The Digital Twin could not be opened");
+			throw new IllegalArgumentException("The persona could not be opened");
 		}
 		Path folder = filesFolder(project);
 		String removed;
@@ -304,7 +304,7 @@ public final class WorkTwinFiles {
 				List<String> changedAssets = new ArrayList<>();
 				removed = removeSharedCopy(folder, path, changedAssets);
 				record(user, project, folder.getParent(), changedAssets, List.of(removed),
-						"remove: " + removed + " from a chat with the twin");
+						"remove: " + removed + " from a chat with the persona");
 			} catch (IOException e) {
 				throw new IllegalStateException("The shared copy could not be removed", e);
 			} finally {
@@ -348,7 +348,7 @@ public final class WorkTwinFiles {
 		if (!AgentFilesIndex.listFiles(folder).containsKey(name)
 				|| !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
 				|| !target.toRealPath().equals(folder.toRealPath().resolve(name))) {
-			throw new IllegalArgumentException("No shared document at that path in this Digital Twin");
+			throw new IllegalArgumentException("No shared document at that path in this persona");
 		}
 		Path sources = assets.resolve(WorkTwinUpdates.RECORD);
 		Map<Path, String> replacements = new LinkedHashMap<>();

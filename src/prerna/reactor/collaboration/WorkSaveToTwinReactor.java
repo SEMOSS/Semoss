@@ -67,12 +67,12 @@ public class WorkSaveToTwinReactor extends AbstractCollaborationReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Adds a file from this chat's folder to the files of the Digital Twin this chat is with, where "
-						+ "every chat with the twin reads it and everyone the twin is shared with can read it. Only in "
-						+ "the chat the twin's owner has with their own twin, and only when they ask for it. The file "
+				"Adds a file from this chat's folder to the files of the persona this chat is with, where "
+						+ "every chat with the persona reads it and everyone the persona is shared with can read it. Only in "
+						+ "the chat the persona's owner has with their own persona, and only when they ask for it. The file "
 						+ "is one the owner put into this chat, or a note written into the chat's folder first. A name "
-						+ "the twin already has gets a numbered copy; nothing is replaced")
+						+ "the persona already has gets a numbered copy; nothing is replaced")
 				.key(PATH, "The file, relative to this chat's folder, such as notes/about-me.md")
-				.output(Map.class, "file, where the copy is among the twin's files, as an agent:/ path");
+				.output(Map.class, "file, where the copy is among the persona's files, as an agent:/ path");
 	}
 }

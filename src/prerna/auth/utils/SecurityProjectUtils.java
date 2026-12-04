@@ -138,7 +138,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	public static final String DIGITAL_TWIN_METAKEY = "digital_twin";
 	/** Why sharing a Digital Twin beyond named people is refused. */
-	public static final String DIGITAL_TWIN_PEOPLE_ONLY = "A Digital Twin can only be shared with named people";
+	public static final String DIGITAL_TWIN_PEOPLE_ONLY = "A persona can only be shared with named people";
 
 	/**
 	 * Add an entire project into the security db - Expectation is not to call this
@@ -3443,7 +3443,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					});
 		} catch (Exception e) {
 			classLogger.error("Failed to mark a project as a Digital Twin", e);
-			throw new IllegalStateException("Unable to mark the project as a Digital Twin", e);
+			throw new IllegalStateException("Unable to mark the project as a persona", e);
 		}
 	}
 
