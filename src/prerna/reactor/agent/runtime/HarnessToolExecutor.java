@@ -56,6 +56,7 @@ import prerna.auth.User;
 import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationTaint;
+import prerna.collaboration.ComposedEmail;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.MessageUtils;
@@ -680,7 +681,8 @@ final class HarnessToolExecutor {
 					ctx.getInsight(), ctx.getInput());
 			String output = result.isSuccess() ? String.valueOf(result.getOutput()) : result.getError();
 			if (result.isSuccess()) {
-				CollaborationTaint.record(ctx.getRunId(), ctx.getInsight().getUser(), tc.rawToolName, output);
+				CollaborationTaint.record(ctx.getRoom().getId(), ctx.getInsight().getUser(), tc.rawToolName, output);
+				ComposedEmail.record(ctx.getRoom().getId(), tc.rawToolName, tc.toolParams);
 				output = MCPUtility.externalizeToolResultMedia(output, ctx.getRoom());
 			}
 			return new ToolExecOutcome(output, result.isSuccess());

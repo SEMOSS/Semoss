@@ -97,13 +97,14 @@ public final class ApprovalContext {
 	private static Map<String, Object> recipients(User user, Map<String, Object> action, Map<String, Object> args) {
 		String toolName = action.get("toolName") == null ? null : String.valueOf(action.get("toolName"));
 		Object actionId = action.get("actionId");
+		String roomId = action.get("roomId") == null ? null : String.valueOf(action.get("roomId"));
 		if (actionId == null) {
-			return BrainRecipientCheck.forToolCall(user, toolName, args);
+			return BrainRecipientCheck.forToolCall(user, toolName, args, roomId);
 		}
 		String key = actionId + "|" + args.hashCode();
 		Map<String, Object> cached = RECIPIENTS.getIfPresent(key);
 		if (cached == null) {
-			cached = BrainRecipientCheck.forToolCall(user, toolName, args);
+			cached = BrainRecipientCheck.forToolCall(user, toolName, args, roomId);
 			if (cached != null && Boolean.TRUE.equals(cached.get("resolved"))) {
 				RECIPIENTS.put(key, cached);
 			}
