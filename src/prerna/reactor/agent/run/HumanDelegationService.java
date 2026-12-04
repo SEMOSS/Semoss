@@ -136,7 +136,7 @@ public final class HumanDelegationService {
 		}
 		if (!CollaborationUtils
 				.isCollaborationRoom(ModelInferenceLogsUtils.getRoomById(parent.roomId(), ownerInsight.getUserId()))) {
-			throw new IllegalStateException(TOOL_NAME + " is only available in collaboration rooms");
+			throw new IllegalStateException(TOOL_NAME + " is only available in Teamwork rooms");
 		}
 		String question = bounded(args, "question", MAX_QUESTION_LENGTH, true);
 		String context = bounded(args, "context", MAX_CONTEXT_LENGTH, false);
@@ -827,7 +827,7 @@ public final class HumanDelegationService {
 	public static ToolExecutionResult findPersonFromTool(Insight insight, Room room, Map<String, Object> params) {
 		try {
 			if (!CollaborationUtils.isCollaborationRoom(room) || delegationActionId(room) != null) {
-				throw new IllegalStateException(FIND_PERSON_TOOL_NAME + " is only available in collaboration rooms");
+				throw new IllegalStateException(FIND_PERSON_TOOL_NAME + " is only available in Teamwork rooms");
 			}
 			User user = requireUser(insight);
 			String query = bounded(params, "query", 200, true);

@@ -326,7 +326,7 @@ public final class WorkTwinUpdates {
 		job.count("byTwin", byTwin);
 		if (!unopened.isEmpty()) {
 			boolean one = unopened.size() == 1;
-			throw new IllegalStateException("Could not open " + (one ? "this Digital Twin" : "these Digital Twins")
+			throw new IllegalStateException("Could not open " + (one ? "this persona" : "these personas")
 					+ " to check " + (one ? "it" : "them") + ": " + String.join(", ", unopened));
 		}
 	}
@@ -1025,10 +1025,10 @@ public final class WorkTwinUpdates {
 	 */
 	public static boolean copied(User user, String projectId, String path) {
 		if (projectId == null || path == null || !COPY_PATH.matcher(path).matches()) {
-			throw new IllegalArgumentException("Pass a Digital Twin as project and one of its copies as path");
+			throw new IllegalArgumentException("Pass a persona as project and one of its copies as path");
 		}
 		if (!ownedTwins(user).containsKey(projectId)) {
-			throw new IllegalArgumentException("That is not a Digital Twin of yours");
+			throw new IllegalArgumentException("That is not a persona of yours");
 		}
 		List<Copy> held = copies(projectId);
 		Copy copy = held == null ? null
