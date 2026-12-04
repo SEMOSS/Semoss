@@ -47,6 +47,7 @@ import com.google.gson.reflect.TypeToken;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -292,7 +293,7 @@ public class UploadProjectReactor extends AbstractReactor {
 				}
 
 				File dependenciesFile = new File(
-						finalProjectFolderF.getAbsolutePath() + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX);
+						finalProjectFolderF.getAbsolutePath() + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX);
 				if (agentMetadata == null && dependenciesFile.exists() && dependenciesFile.isFile()) {
 					List<Map<String, Object>> projectDependencies = (List<Map<String, Object>>) GsonUtility
 							.readJsonFileToObject(dependenciesFile, new TypeToken<List<Map<String, Object>>>() {
@@ -301,11 +302,7 @@ public class UploadProjectReactor extends AbstractReactor {
 					// GsonUtility.readJsonFileToObject(dependenciesFile, new
 					// TypeToken<List<String>>() {}.getType());
 					if (projectDependencies != null && !projectDependencies.isEmpty()) {
-						List<String> dependentEngineIds = new ArrayList<>();
-						for (Map<String, Object> dep : projectDependencies) {
-							dependentEngineIds.add((String) dep.get("engine_id"));
-						}
-						SecurityProjectUtils.updateProjectDependenciesWithoutType(user, projectId, dependentEngineIds);
+						recordExportedDependencies(user, projectId, projectDependencies);
 					}
 					// delete this file since values can update and file is dynamically generated on
 					// export
@@ -356,8 +353,25 @@ public class UploadProjectReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param fileToDelete
+	 * Records the dependencies an uploaded project's export listed. The upload has
+	 * already happened, so a failure is logged and does not fail it.
+	 *
+	 * @param user                 who uploaded the project
+	 * @param projectId            the project
+	 * @param exportedDependencies the rows of the export's dependency file
+	 */
+	private static void recordExportedDependencies(User user, String projectId,
+			List<Map<String, Object>> exportedDependencies) {
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
+				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
+						SecurityCatalogDependencyUtils.resolveCatalogType(projectId),
+						SecurityCatalogDependencyUtils.fromExported(exportedDependencies)));
+	}
+
+	/**
+	 * Deletes each file or folder that exists, logging the ones it cannot delete.
+	 *
+	 * @param fileToDelete the files and folders to delete
 	 */
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {

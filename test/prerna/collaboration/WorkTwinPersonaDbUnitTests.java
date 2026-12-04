@@ -55,6 +55,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -66,8 +67,9 @@ import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
 /**
- * A person's persona against an in-memory H2 Collaboration schema: what is kept, which twin's prompt gets it, what
- * their own assistant is given, and what a data reset leaves.
+ * A person's persona against an in-memory H2 Collaboration schema: what is
+ * kept, which twin's prompt gets it, what their own assistant is given, and
+ * what a data reset leaves.
  */
 class WorkTwinPersonaDbUnitTests {
 
@@ -126,8 +128,8 @@ class WorkTwinPersonaDbUnitTests {
 	void aSectionIsKeptAsPlainTextWithinItsSize() {
 		assertEquals(false, WorkTwinPersona.get(user).get("exists"));
 
-		Map<String, Object> saved = WorkTwinPersona.save(user,
-				Map.of("voice", "  ## Persona\r\nShort and direct.\n\n\n\n# No small talk.  ", "short", "x".repeat(900)));
+		Map<String, Object> saved = WorkTwinPersona.save(user, Map.of("voice",
+				"  ## Persona\r\nShort and direct.\n\n\n\n# No small talk.  ", "short", "x".repeat(900)));
 		assertEquals(true, saved.get("exists"));
 		Map<?, ?> sections = (Map<?, ?>) saved.get("sections");
 		// no line can pass for a heading of the prompt, and blank runs close up
@@ -168,8 +170,8 @@ class WorkTwinPersonaDbUnitTests {
 		assertNotNull(block);
 		assertTrue(block.startsWith("## Style of Robin Reyes\n"), block);
 		// in reading order, under titles the server wrote
-		assertTrue(block.indexOf("### Voice\nDirect.") < block.indexOf("### Leave to Robin Reyes\nBudgets: ask Dana Smith."),
-				block);
+		assertTrue(block.indexOf("### Voice\nDirect.") < block
+				.indexOf("### Leave to Robin Reyes\nBudgets: ask Dana Smith."), block);
 		// someone else's persona is never read
 		assertNull(WorkTwinPersona.block("someone-else", ownerType, TWIN, "Robin Reyes"));
 		assertNull(WorkTwinPersona.block(ownerId, "OTHER", TWIN, "Robin Reyes"));
@@ -213,7 +215,8 @@ class WorkTwinPersonaDbUnitTests {
 			int cap = WorkTwinPersona.SECTIONS.get(key);
 			assertEquals(cap / 50, lines(body, key), key);
 		}
-		// the examples are cut to the whole lines there is room for, never dropped mid-line
+		// the examples are cut to the whole lines
+		// there is room for, never dropped mid-line
 		int examples = lines(body, "examples");
 		assertTrue(examples > 0 && examples < 1500 / 50, String.valueOf(examples));
 	}
@@ -250,7 +253,8 @@ class WorkTwinPersonaDbUnitTests {
 		WorkTwinPersona.save(user, Map.of("voice", "Direct."));
 		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class)) {
 			security.when(() -> SecurityProjectUtils.getProjectCreator(TWIN)).thenReturn(Pair.with(ownerId, ownerType));
-			security.when(() -> SecurityProjectUtils.getUserProjectPermission(ownerId, TWIN)).thenReturn(1);
+			security.when(() -> SecurityProjectUtils.getCurrentProjectLevelOfPerson(ownerId, ownerType, TWIN))
+					.thenReturn(AccessPermissionEnum.OWNER);
 
 			// Collaboration is off: nothing is read at all
 			assertNull(WorkTwinPersona.promptBlock(TWIN, "Robin Reyes"));
@@ -260,14 +264,19 @@ class WorkTwinPersonaDbUnitTests {
 			assertTrue(WorkTwinPersona.promptBlock(TWIN, "Robin Reyes").contains("### Voice\nDirect."));
 			assertNull(WorkTwinPersona.promptBlock(null, "Robin Reyes"));
 
-			// an editor still gets it, someone who can only read the twin or has no access does not
-			security.when(() -> SecurityProjectUtils.getUserProjectPermission(ownerId, TWIN)).thenReturn(2);
+			// an editor still gets it, someone who can
+			// only read the twin or has no access does not
+			security.when(() -> SecurityProjectUtils.getCurrentProjectLevelOfPerson(ownerId, ownerType, TWIN))
+					.thenReturn(AccessPermissionEnum.EDIT);
 			assertNotNull(WorkTwinPersona.promptBlock(TWIN, "Robin Reyes"));
-			security.when(() -> SecurityProjectUtils.getUserProjectPermission(ownerId, TWIN)).thenReturn(3);
+			security.when(() -> SecurityProjectUtils.getCurrentProjectLevelOfPerson(ownerId, ownerType, TWIN))
+					.thenReturn(AccessPermissionEnum.READ_ONLY);
 			assertNull(WorkTwinPersona.promptBlock(TWIN, "Robin Reyes"));
-			security.when(() -> SecurityProjectUtils.getUserProjectPermission(ownerId, TWIN)).thenReturn(null);
+			security.when(() -> SecurityProjectUtils.getCurrentProjectLevelOfPerson(ownerId, ownerType, TWIN))
+					.thenReturn(null);
 			assertNull(WorkTwinPersona.promptBlock(TWIN, "Robin Reyes"));
-			security.when(() -> SecurityProjectUtils.getUserProjectPermission(ownerId, TWIN)).thenReturn(1);
+			security.when(() -> SecurityProjectUtils.getCurrentProjectLevelOfPerson(ownerId, ownerType, TWIN))
+					.thenReturn(AccessPermissionEnum.OWNER);
 
 			// an id without its login type could be another person's
 			security.when(() -> SecurityProjectUtils.getProjectCreator(TWIN)).thenReturn(Pair.with(ownerId, null));
@@ -276,7 +285,8 @@ class WorkTwinPersonaDbUnitTests {
 			assertNull(WorkTwinPersona.promptBlock(TWIN, "Robin Reyes"));
 
 			// a lookup that fails is a run without a persona, never a failed run
-			security.when(() -> SecurityProjectUtils.getProjectCreator(TWIN)).thenThrow(new IllegalStateException("down"));
+			security.when(() -> SecurityProjectUtils.getProjectCreator(TWIN))
+					.thenThrow(new IllegalStateException("down"));
 			assertNull(WorkTwinPersona.promptBlock(TWIN, "Robin Reyes"));
 		}
 	}
@@ -355,7 +365,8 @@ class WorkTwinPersonaDbUnitTests {
 		String text = WorkTwinPersona.forMainTwin(user);
 		assertNotNull(text);
 		assertTrue(text.startsWith("## How the owner thinks\n"), text);
-		// who they are, how they decide, what they check, their standing answers and what is left to them
+		// who they are, how they decide, what they check, their standing answers and
+		// what is left to them
 		int at = -1;
 		for (String section : List.of("### In short\nAbout short.", "### How the owner decides\nAbout decide.",
 				"### What the owner checks when reviewing work\nAbout review.",

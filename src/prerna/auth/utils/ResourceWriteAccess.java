@@ -271,7 +271,7 @@ final class ResourceWriteAccess {
 		return switch (level) {
 		case OWNER -> CurrentPermissionLevel.isOwner(user, target);
 		case EDIT -> CurrentPermissionLevel.canEdit(user, target);
-		case READ_ONLY -> CurrentPermissionLevel.ofOrNull(user, target) != null;
+		case READ_ONLY -> CurrentPermissionLevel.levelIdOfOrNullOnError(user, target) != null;
 		};
 	}
 

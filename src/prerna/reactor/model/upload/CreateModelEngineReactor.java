@@ -47,7 +47,9 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -67,7 +69,8 @@ public class CreateModelEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateModelEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.MODEL.getKey();
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
+			+ ReactorKeysEnum.MODEL.getKey();
 
 	public CreateModelEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.MODEL_DETAILS.getKey(),
@@ -163,8 +166,13 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			model.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(modelId, modelName, model, smssFile);
 			SecurityEngineUtils.addEngine(modelId, global, user);
+			Object routerConfig = modelDetails.get(ModelRouterEngine.ROUTER_CONFIG_JSON);
+			if (routerConfig instanceof String routerJson) {
+				CatalogDependencyDerivation.syncRouterJson(user, modelId, routerJson);
+			}
 			if (modelDescription != null) {
-				SecurityEngineUtils.updateEngineMetadata(user, modelId, Map.of(Constants.DESCRIPTION, modelDescription));
+				SecurityEngineUtils.updateEngineMetadata(user, modelId,
+						Map.of(Constants.DESCRIPTION, modelDescription));
 			}
 
 			SecurityEngineUtils.addEngineOwner(user, modelId);
