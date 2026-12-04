@@ -32,9 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -59,13 +62,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.mockito.ArgumentCaptor;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityEngineUtils;
+import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.Room;
+import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
@@ -81,6 +89,11 @@ class BrainThreadFreshnessDbUnitTests {
 	private Connection connection;
 	private MockedStatic<SystemEngineRegistry> registry;
 	private MockedStatic<WorkThreadInsights> insights;
+	private MockedStatic<Utility> utility;
+	private MockedStatic<SecurityEngineUtils> security;
+	private MockedStatic<BrainClassifier> classifiers;
+	private BrainClassifier classifier;
+	private BrainClassifier.Scores topicScores;
 	private User user;
 	private String ownerId;
 	private String ownerType;
@@ -128,6 +141,19 @@ class BrainThreadFreshnessDbUnitTests {
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		// summaries need a model; queued work is not under test here
 		insights = mockStatic(WorkThreadInsights.class);
+		utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_CLASSIFIER_ENGINE_ID)).thenReturn("test-model");
+		IModelEngine model = mock(IModelEngine.class);
+		utility.when(() -> Utility.getModel("test-model")).thenReturn(model);
+		security = mockStatic(SecurityEngineUtils.class);
+		security.when(() -> SecurityEngineUtils.userCanViewEngine(any(User.class), anyString())).thenReturn(true);
+		classifier = mock(BrainClassifier.class, CALLS_REAL_METHODS);
+		when(classifier.version()).thenReturn("test-relevance");
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.95, BrainThreadClassifier.OTHER_TOPIC, 0.05),
+				0, 0, 0, Map.of());
+		when(classifier.score(any(), any(), any())).thenAnswer(call -> topicScores);
+		classifiers = mockStatic(BrainClassifier.class);
+		classifiers.when(() -> BrainClassifier.forEngine("test-model", model)).thenReturn(classifier);
 		try (Statement statement = connection.createStatement()) {
 			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil)
 					.getDBSchema()) {
@@ -160,6 +186,9 @@ class BrainThreadFreshnessDbUnitTests {
 
 	@AfterEach
 	void tearDown() throws Exception {
+		classifiers.close();
+		security.close();
+		utility.close();
 		insights.close();
 		registry.close();
 		connection.close();
@@ -201,6 +230,88 @@ class BrainThreadFreshnessDbUnitTests {
 		assertThrows(IllegalArgumentException.class,
 				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
 		assertEquals(0, count("BRAIN_THREAD"));
+	}
+
+	@Test
+	void explicitChatImportDoesNotTreatAThreadOverrideOrFolderAsTopicRelevance() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Unrelated event', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1", seedKyle(), null, null);
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.02, BrainThreadClassifier.OTHER_TOPIC, 0.98),
+				0, 0, 0, Map.of());
+
+		Map<String, Object> result = BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertNotNull(result.get("threadId"));
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		assertEquals(0, count("BRAIN_THREAD_TOPIC"));
+		ArgumentCaptor<BrainClassifier.ThreadInput> input = ArgumentCaptor.forClass(BrainClassifier.ThreadInput.class);
+		verify(classifier).score(input.capture(), any(), any());
+		assertEquals("Aldercrest proposal", input.getValue().subject());
+		assertTrue(input.getValue().messages().stream().anyMatch(message -> message.text().contains("Looks fine to me.")));
+	}
+
+	@Test
+	void explicitChatImportUsesContentToChooseAnotherTopicInsteadOfTheFoldersTopic() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Unrelated event', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-2', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		topicScores = new BrainClassifier.Scores(
+				Map.of("topic-1", 0.01, "topic-2", 0.98, BrainThreadClassifier.OTHER_TOPIC, 0.01), 0, 0, 0, Map.of());
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+		assertEquals("topic-2", value("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC"));
+		assertEquals("test-relevance", value("SELECT CLASSIFIER_VERSION FROM BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitlyAddingAnUncertainThreadDoesNotForceAFiling() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.51, BrainThreadClassifier.OTHER_TOPIC, 0.49),
+				0, 0, 0, Map.of());
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(0, count("BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitChatImportRechecksAutomaticFolderLinksButLeavesManualLinksAlone() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Unrelated event', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		String thread = onlyThread(BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox)));
+		BrainThreadClassifier.fileByFolder(ownerId, ownerType, List.of(thread));
+		assertEquals(BrainMailFolders.FILED, value("SELECT CLASSIFIER_VERSION FROM BRAIN_THREAD_TOPIC"));
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.02, BrainThreadClassifier.OTHER_TOPIC, 0.98),
+				0, 0, 0, Map.of());
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(0, count("BRAIN_THREAD_TOPIC"));
+		BrainThreadUtils.linkThreadTopic(user, thread, "topic-1", false, false);
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals("you", value("SELECT SOURCE FROM BRAIN_THREAD_TOPIC"));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void failedReclassificationDoesNotDeleteExistingAutomaticLinks() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		String thread = onlyThread(BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox)));
+		BrainThreadClassifier.fileByFolder(ownerId, ownerType, List.of(thread));
+		when(classifier.score(any(), any(), any())).thenThrow(new IllegalStateException("Classifier unavailable"));
+		assertThrows(IllegalStateException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+		assertEquals(BrainMailFolders.FILED, value("SELECT CLASSIFIER_VERSION FROM BRAIN_THREAD_TOPIC"));
 	}
 
 	@Test

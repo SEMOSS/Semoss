@@ -148,7 +148,7 @@ public final class BrainChatMail {
 			});
 			threadId = imported[0];
 		}
-		BrainThreadClassifier.fileImportedThread(user, insight, threadId);
+		BrainThreadClassifier.fileImportedThread(user, insight, threadId, messages);
 		requireReadable(user, ownerId, ownerType, threadId, messageId, messages);
 		return Map.of("threadId", threadId);
 	}

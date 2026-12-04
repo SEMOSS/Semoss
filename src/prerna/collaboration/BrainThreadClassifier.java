@@ -251,23 +251,19 @@ public final class BrainThreadClassifier {
 	}
 
 	/** File one explicitly imported thread using the usual topic confidence and rejection policy. */
-	static void fileImportedThread(User user, Insight insight, String threadId) {
+	static void fileImportedThread(User user, Insight insight, String threadId, BrainMessageSource source) {
 		var owner = CollaborationDbUtils.ownerOf(user);
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
 		if (CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-				+ "AND THREAD_ID = ?", ownerId, ownerType, threadId)
+				+ "AND THREAD_ID = ? AND (SOURCE = ? OR CLASSIFIER_VERSION = ?)", ownerId, ownerType, threadId,
+				BrainProfileUtils.YOU, BrainTopicOnboarding.VERSION)
 				|| topics(ownerId, ownerType).isEmpty()) {
-			return;
-		}
-		String folderTopic = BrainMailFolders.topicFor(ownerId, ownerType, threadId,
-				BrainMailFolders.linkedTopics(ownerId, ownerType));
-		if (folderTopic != null && linkFolder(ownerId, ownerType, threadId, folderTopic)) {
 			return;
 		}
 		Context ctx = context(user, insight, false);
 		Map<String, Object> read = BrainThreadMessages.read(user, ownerId, ownerType, threadId,
-				ctx.window().messages(), BrainMessageSource.current());
+				ctx.window().messages(), source);
 		List<Map<String, Object>> messages = used(read);
 		if (messages.isEmpty()) {
 			return;
@@ -275,8 +271,27 @@ public final class BrainThreadClassifier {
 		String subject = CollaborationDbUtils.queryOne("SELECT SUBJECT FROM BRAIN_THREAD WHERE OWNER_ID = ? "
 				+ "AND OWNER_TYPE = ? AND THREAD_ID = ?", rs -> CollaborationDbUtils.getString(rs, "SUBJECT"),
 				ownerId, ownerType, threadId);
-		fileTopic(ctx, threadId, modelScores(ctx, threadId, subject, messages, false), true,
-				vipTopics(ctx, threadId, (String) read.get("source"), messages));
+		BrainClassifier.Scores scores = modelScores(ctx, threadId, subject, messages, false);
+		CollaborationDbUtils.batch(conn -> {
+			BrainTopicReviewProfiles.lock(ownerId, ownerType);
+			BrainThreadTopicDecisions.lockThread(ownerId, ownerType, threadId);
+			if (CollaborationDbUtils.exists("SELECT 1 FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+					+ "AND THREAD_ID = ? AND (SOURCE = ? OR CLASSIFIER_VERSION = ?)", ownerId, ownerType, threadId,
+					BrainProfileUtils.YOU, BrainTopicOnboarding.VERSION)) {
+				return;
+			}
+			CollaborationDbUtils.update(conn, "DELETE FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
+					+ "AND THREAD_ID = ?", ownerId, ownerType, threadId);
+			CollaborationDbUtils.update(conn, "UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ? "
+					+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REF_TYPE = ? AND REF_ID = ? AND KIND = ? AND STATUS = ?",
+					BrainReviewUtils.DISMISSED, CollaborationDbUtils.now(), WorkItemUtils.BRAIN, ownerId, ownerType,
+					"thread", threadId, BrainReviewUtils.TOPIC_CHOICE, BrainReviewUtils.OPEN);
+			fileTopic(ctx, threadId, scores, true, vipTopics(ctx, threadId, (String) read.get("source"), messages));
+			CollaborationDbUtils.update(conn, "UPDATE WORK_ITEM SET LINK_TOPIC_ID = NULL WHERE OWNER_ID = ? "
+					+ "AND OWNER_TYPE = ? AND THREAD_ID = ? AND LINK_TOPIC_ID IS NOT NULL AND LINK_TOPIC_ID NOT IN "
+					+ "(SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?)",
+					ownerId, ownerType, threadId, ownerId, ownerType, threadId);
+		});
 	}
 
 	@FunctionalInterface
