@@ -54,6 +54,8 @@ import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
 /**
  * Clones an existing skill into a new skill-project owned by the calling user.
@@ -82,8 +84,8 @@ import prerna.util.AssetUtility;
  * Inputs:
  * <ul>
  * <li>{@code skillId} - source skill identifier (required)</li>
- * <li>{@code name} - name for the new skill. Defaults to
- * {@code "Copy of <original>"}.</li>
+ * <li>{@code name} - name for the new skill. Defaults to the source's name
+ * followed by {@code "Copy"} ({@link Utility#defaultCloneName(String)}).</li>
  * </ul>
  *
  * <p>
@@ -129,9 +131,12 @@ public class CloneSkillReactor extends AbstractReactor {
 		String sourceName = source.name;
 		String sourceDescription = source.description;
 
-		String newName = (nameInput != null && !nameInput.isEmpty()) ? nameInput : "Copy of " + sourceName;
-		if (newName.contains("/") || newName.contains("\\") || newName.contains("..")) {
-			throw new IllegalArgumentException("Skill name must not contain path separators or '..'");
+		// the default name leaves out the characters a name cannot hold, so it always
+		// follows the rule for a new skill's name
+		String newName = (nameInput != null && !nameInput.isEmpty()) ? nameInput : Utility.defaultCloneName(sourceName);
+		if (!Utility.validateName(newName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 		String newSkillId = GUID.v7().toString();
 		String newSlug = Skill.slugify(newName);
@@ -202,6 +207,8 @@ public class CloneSkillReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Clones a skill into a new skill-project owned by the caller")
 				.key(SKILL_ID, "Identifier of the source skill to clone")
-				.key(ReactorKeysEnum.CATALOG_NAME, "Name for the cloned skill. Defaults to 'Copy of <original>'");
+				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone, which starts with a letter and holds only "
+						+ "letters, numbers, spaces, _ and -. Defaults to the skill name, without the characters a "
+						+ "name cannot hold, followed by \"" + Constants.CLONE_NAME_SUFFIX + "\"");
 	}
 }
