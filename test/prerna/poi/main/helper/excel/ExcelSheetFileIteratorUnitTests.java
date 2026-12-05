@@ -179,7 +179,9 @@ public class ExcelSheetFileIteratorUnitTests extends SemossUnitTest {
 		query.setColumnTypes(Map.of(INT_COL_NAME, "INT"));
 
 		try (ExcelSheetFileIterator rows = new ExcelSheetFileIterator(sheet, query)) {
-			assertThrows(IllegalArgumentException.class, rows::next);
+			IllegalArgumentException error = assertThrows(IllegalArgumentException.class, rows::next);
+			assertEquals("Excel value exceeds INT range in column " + INT_COL_NAME
+					+ ". Set the column type to DOUBLE and retry.", error.getMessage());
 		}
 	}
 

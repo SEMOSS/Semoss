@@ -289,7 +289,8 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 				if (val instanceof Number number) {
 					double numeric = number.doubleValue();
 					if (numeric < Integer.MIN_VALUE || numeric > Integer.MAX_VALUE) {
-						throw new IllegalArgumentException("Excel value exceeds INT range in column " + this.headers[i]);
+						throw new IllegalArgumentException("Excel value exceeds INT range in column " + this.headers[i]
+								+ ". Set the column type to DOUBLE and retry.");
 					}
 					cleanRow[i] = number.intValue();
 				} else {
