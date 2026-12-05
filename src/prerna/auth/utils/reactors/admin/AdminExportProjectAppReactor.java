@@ -133,6 +133,8 @@ public class AdminExportProjectAppReactor extends AbstractReactor {
 
 			logger.info("Grabbing project metadata to write to temporary file to zip...");
 			Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, null, false);
+			// With no folder prefix the metadata, dependency and agent files sit at
+			// the top level of the archive, next to the asset folder
 			ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
 					projectMeta);
 			logger.info("Done zipping project metadata...");

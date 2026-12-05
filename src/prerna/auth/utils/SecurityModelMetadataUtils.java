@@ -206,10 +206,14 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		copyIfPresent(properties, details, Constants.BENCHMARKS);
 		copyIfPresent(properties, details, Constants.PRICING);
 
+		// The smss values go over what is stored, and the catalog entry fills only
+		// what neither gives
 		Map<String, Object> existing = getModelMetadata(engineId);
 		Map<String, Object> merged = toDetails(existing);
 		merged.putAll(details);
 		StaticModelMetadataCatalog.applyStaticDefaults(merged);
+		// A model with a row keeps its stored token limits, NULL included, over the
+		// smss and the catalog
 		if (existing != null) {
 			merged.put(Constants.CONTEXT_WINDOW, existing.get("contextWindow"));
 			merged.put(Constants.MAX_TOKENS, existing.get("maxOutputTokens"));
@@ -478,6 +482,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			changedFields.add(Constants.CATALOG_MODEL_KEY);
 		}
 		result.put("catalogModelKey", catalogModelKey);
+		// The catalog entry picked by hand names the entry to read, else the model id
 		String lookupId = catalogModelKey != null ? catalogModelKey : modelId;
 		if (lookupId == null) {
 			result.put("status", "NO_MODEL_ID");
@@ -492,6 +497,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			result.put("status", "ERROR");
 			return result;
 		}
+		// MODELMETADATA keeps no description, so the catalog's is left out
 		defaults.remove(Constants.DESCR);
 
 		if (defaults.isEmpty() && changedFields.isEmpty()) {
@@ -506,6 +512,8 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 				continue;
 			}
 			Object current = merged.get(key);
+			// With force, a stored value that differs from the catalog's is replaced;
+			// otherwise only an empty one is filled
 			boolean changed = force ? !sameNormalizedValue(key, current, entry.getValue())
 					: nullableString(current) == null;
 			if (changed) {
@@ -764,6 +772,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		normalizePricingProperty(single);
 		Object json = single.get(Constants.PRICING);
 		List<?> entries = json == null ? null : parseStoredPricing(json.toString());
+		// An update that leaves no prices at all drops the entry cost limits use too
 		if (entries == null) {
 			return true;
 		}
@@ -843,6 +852,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			details.put(key, null);
 			return;
 		}
+		// An identifier is upper case, each run of spaces and hyphens one underscore
 		if (identifier) {
 			value = value.trim().toUpperCase(Locale.ROOT).replaceAll("[\\s-]+", "_");
 			if (!IDENTIFIER_PATTERN.matcher(value).matches()) {
@@ -891,6 +901,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	}
 
 	private static List<String> parseList(Object value) {
+		// A list comes as a collection, a JSON array, or text separated by commas
 		if (value == null) {
 			return List.of();
 		}
@@ -917,6 +928,8 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 				}
 				return values;
 			} catch (RuntimeException e) {
+				// Not valid JSON: the brackets are dropped and the rest read as text
+				// separated by commas
 				stringValue = stringValue.substring(1, stringValue.length() - 1);
 			}
 		}
@@ -999,6 +1012,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			details.put(key, null);
 			return;
 		}
+		// A full date first, else a year and month
 		try {
 			details.put(key, LocalDate.parse(value).toString());
 		} catch (DateTimeParseException e) {
@@ -1171,6 +1185,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		if (value == null || value.toString().trim().isEmpty()) {
 			return null;
 		}
+		// A number with a fraction, such as 5.5, is refused, while 5.0 reads as 5
 		if (value instanceof Number number) {
 			try {
 				return new BigDecimal(number.toString()).longValueExact();

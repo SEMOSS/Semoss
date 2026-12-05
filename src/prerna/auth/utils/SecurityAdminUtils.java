@@ -68,8 +68,6 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.InsightAdministrator;
 import prerna.project.api.IProject;
-import prerna.query.querystruct.AbstractQueryStruct;
-import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.OrQueryFilter;
@@ -91,6 +89,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.ParameterizedQuery;
 import prerna.util.SandboxedClassLoading;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -149,6 +148,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
+		// Only admins get the instance, so holding one shows the caller is an admin
 		if (userIsAdmin(user)) {
 			return instance;
 		}
@@ -179,6 +179,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
+		// Any admin row whose id is one of the user's login ids counts; the login
+		// type is not matched here
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("SMSS_USER__ADMIN", "==", true, PixelDataType.BOOLEAN));
@@ -228,6 +230,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				Object[] row = wrapper.next().getValues();
+				// Any admin row other than this id and type means another admin exists
 				if ((row[0] + "").equals(userId) && (row[1] + "").equals(type)) {
 					continue;
 				} else {
@@ -442,6 +445,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ENGINE__ENGINEID", "!=", subQs));
 			subQs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
+			// A row with no level is no access, so its engine stays in the list
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
 		}
@@ -536,6 +540,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("PROJECT__PROJECTID", "!=", subQs));
 			subQs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userId));
+			// A row with no level is no access, so its project stays in the list
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
 		}
@@ -644,6 +649,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			and2.addFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT_USER_PERMISSIONS__PERMISSION", "!=", null,
 					PixelDataType.CONST_INT));
 
+			// Both levels are set here: a lower id is a higher level, so the smaller
+			// id is kept
 			SimpleQueryFilter maxPermFilter = SimpleQueryFilter.makeColToColFilter(
 					"INSIGHT_USER_PERMISSIONS__PERMISSION", "<", "INSIGHT_GROUP_PERMISSIONS__PERMISSION");
 			SimpleQueryFilter userOwnerFilter = SimpleQueryFilter.makeColToValFilter(
@@ -682,6 +689,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		{
 			SelectQueryStruct qs2 = new SelectQueryStruct();
 			qs2.addSelector(new QueryColumnSelector(userInsightPrefix + "INSIGHTID", "INSIGHTID"));
+			// The lowest id across the user's logins is their highest level on each
+			// insight
 			qs2.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
 					userInsightPrefix + "PERMISSION", "PERMISSION"));
 			qs2.addGroupBy(new QueryColumnSelector(userInsightPrefix + "INSIGHTID", "INSIGHTID"));
@@ -740,6 +749,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			if (!groupInsightOrFilters.isEmpty()) {
 				qs3.addExplicitFilter(groupInsightOrFilters);
 			} else {
+				// The user has no groups, so the subquery keeps only rows whose group id
+				// and type are null
 				AndQueryFilter andFilter1 = new AndQueryFilter();
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupInsightPermission + "TYPE", "==", null));
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupInsightPermission + "ID", "==", null));
@@ -778,6 +789,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			if (!groupProjectOrFilters.isEmpty()) {
 				qs4.addExplicitFilter(groupProjectOrFilters);
 			} else {
+				// The user has no groups, so the subquery keeps only rows whose group id
+				// and type are null
 				AndQueryFilter andFilter1 = new AndQueryFilter();
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "TYPE", "==", null));
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "ID", "==", null));
@@ -921,15 +934,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 
 	// TODO >>> Kunal: update below method
 	/**
-	 * Get all user databases
-	 * 
-	 * @param userId
-	 * @return
-	 * @throws IllegalArgumentException
+	 * Lists every insight of a project with the level a user holds on each. An
+	 * insight the user holds no level on comes back with a null
+	 * {@code insight_permission} and {@code user_id}.
+	 *
+	 * @param projectId the project
+	 * @param userId    the user's id
+	 * @return a row per insight, ordered by insight name
+	 * @throws IllegalArgumentException when the query fails
 	 */
 	public List<Map<String, Object>> getAllUserInsightAccess(String projectId, String userId)
 			throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// Every insight of the project, with the user's level on it when they hold
+		// one, from a left join on their insight permission rows
 		String query = "SELECT DISTINCT " + "INSIGHT.INSIGHTID AS \"insight_id\", "
 				+ "INSIGHT.INSIGHTNAME AS \"insight_name\", " + "INSIGHT.GLOBAL AS \"insight_public\", "
 				+ "INSIGHT.PROJECTID AS \"project_id\", " + "SUB_Q.NAME AS \"insight_permission\", "
@@ -937,14 +955,13 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				+ "SELECT USERINSIGHTPERMISSION.INSIGHTID, " + "PERMISSION.NAME, " + "USERINSIGHTPERMISSION.USERID "
 				+ "FROM USERINSIGHTPERMISSION "
 				+ "INNER JOIN PERMISSION on USERINSIGHTPERMISSION.PERMISSION=PERMISSION.ID "
-				+ "WHERE USERINSIGHTPERMISSION.PROJECTID = '" + projectId + "' AND USERINSIGHTPERMISSION.USERID = '"
-				+ userId + "'" + ") AS SUB_Q ON SUB_Q.INSIGHTID = INSIGHT.INSIGHTID " + "WHERE INSIGHT.PROJECTID = '"
-				+ projectId + "' ORDER BY INSIGHT.INSIGHTNAME";
-
-		HardSelectQueryStruct qs = new HardSelectQueryStruct();
-		qs.setQuery(query);
-		qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
+				+ "WHERE USERINSIGHTPERMISSION.PROJECTID = ? AND USERINSIGHTPERMISSION.USERID = ?"
+				+ ") AS SUB_Q ON SUB_Q.INSIGHTID = INSIGHT.INSIGHTID " + "WHERE INSIGHT.PROJECTID = ? "
+				+ "ORDER BY INSIGHT.INSIGHTNAME";
+		// The ids are bound as parameters, so their text never becomes part of the
+		// SQL; a row limit and query timeout of 0 set neither
+		return QueryExecutionUtility.flushRsToMap(securityDb,
+				new ParameterizedQuery(query, Arrays.asList(projectId, userId, projectId), 0), 0);
 	}
 
 	/**
@@ -1029,6 +1046,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 						"For native users, the id and the username must match and cannot be udpated");
 			}
 		} else {
+			// Only native logins keep a password here, so one sent for another type is
+			// ignored
 			password = null;
 		}
 
@@ -1135,6 +1154,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					editUserPs.setString(i++, userId);
 					editUserPs.setString(i++, type);
 				});
+				// The default is saved in the same transaction, and only when a user row
+				// with this id and type was updated
 				if (updated > 0 && changeAllModelsDefault) {
 					SecurityModelUsageLimitUtils.setLimit(connection, allModelsKey, allModelsDefault, null);
 				}
@@ -1155,6 +1176,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		 * HMM what to do about this one should i update?
 		 */
 		if (updatePassword) {
+			// The new password also goes into the password history the reuse rule
+			// checks; a failure there is logged and the edit stands
 			java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
 			try {
 				SecurityNativeUserUtils.storeUserPassword(userId, type, newHashPass, newSalt, timestamp);
@@ -1209,6 +1232,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		Map<String, Object> newRoles = new LinkedHashMap<>();
 		Set<String> keys = new HashSet<>(before.keySet());
 		keys.addAll(after.keySet());
+		// Only the fields whose value changed are recorded, with the roles kept
+		// apart from the profile fields
 		for (String key : keys) {
 			Object oldValue = normalizeAuditValue(before.get(key));
 			Object newValue = normalizeAuditValue(after.get(key));
@@ -1303,6 +1328,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			String[] deleteQueries = new String[] { "DELETE FROM ENGINEPERMISSION WHERE USERID=?",
 					"DELETE FROM PROJECTPERMISSION WHERE USERID=?",
 					"DELETE FROM USERINSIGHTPERMISSION WHERE USERID=?", };
+			// Each delete runs on its own: a checked failure is logged and the next
+			// delete still runs, while a runtime failure stops the method
 			for (String query : deleteQueries) {
 				try {
 					String boundQuery = query;
@@ -1525,6 +1552,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				// first do a delete
 				String deleteQ = "DELETE FROM USERMETA WHERE METAKEY=? AND USERID=? AND TYPE=?";
 
+				// Only the keys being set are cleared; the user's other metadata stays
 				QueryExecutionUtility.executeBatch(connection, deleteQ, metadata.keySet(), (deletePs, field) -> {
 					int parameterIndex = 1;
 					deletePs.setString(parameterIndex++, field);
@@ -1540,6 +1568,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					for (String field : metadata.keySet()) {
 						Object val = metadata.get(field);
 						List<Object> values = new ArrayList<>();
+						// A collection is stored as one row per item, with its position as
+						// the order
 						if (val instanceof Collection) {
 							values.addAll((Collection<Object>) val);
 						} else {
@@ -1751,6 +1781,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// -1, the query's own default, leaves it with no limit or offset
 		Long long_limit = -1L;
 		Long long_offset = -1L;
 		if (limit != null && !limit.trim().isEmpty()) {
@@ -2061,6 +2092,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				if (sortKey == null || sortDirection == null) {
 					throw new SemossPixelException("Sort parameters cannot contain null keys or values");
 				}
+				// Keys match without underscores and in any case, so project_name and
+				// PROJECTNAME are the same key
 				String normalizedKey = sortKey.replace("_", "").toUpperCase();
 				if ("PROJECTNAME".equals(normalizedKey)) {
 					qs.addOrderBy("low_project_name", sortDirection);
@@ -2075,6 +2108,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// -1, the query's own default, leaves it with no limit or offset
 		Long long_limit = -1L;
 		Long long_offset = -1L;
 		if (limit != null && !limit.trim().isEmpty()) {
@@ -3118,9 +3152,9 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * insight rows, user permissions and user preferences from the security
 	 * database.
 	 *
-	 * @param projectId
-	 * @param insightIds
-	 * @throws Exception
+	 * @param projectId  the project
+	 * @param insightIds the insights to delete
+	 * @throws Exception when either database cannot delete them
 	 */
 	public void deleteProjectInsights(String projectId, List<String> insightIds) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -3131,18 +3165,19 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		admin.dropInsight(insightIds);
 
 		// delete from the security database
-		String insightFilters = createFilter(insightIds);
-		// TODO:
-		// TODO:
-		// TODO:
-		// TODO:
-		String query = "DELETE FROM INSIGHT WHERE INSIGHTID " + insightFilters + " AND PROJECTID='" + projectId + "';";
-		query += "DELETE FROM USERINSIGHTPERMISSION  WHERE INSIGHTID " + insightFilters + " AND PROJECTID='" + projectId
-				+ "';";
-		query += "DELETE FROM USERINSIGHTPREFERENCE WHERE INSIGHTID " + insightFilters + " AND PROJECTID='" + projectId
-				+ "'";
-		securityDb.insertData(query);
-		securityDb.commit();
+		// The three deletes run in one transaction, with the ids bound as parameters
+		// so their text never becomes part of the SQL
+		QueryExecutionUtility.write(securityDb, connection -> {
+			for (String table : new String[] { "INSIGHT", "USERINSIGHTPERMISSION", "USERINSIGHTPREFERENCE" }) {
+				QueryExecutionUtility.executeBatch(connection,
+						"DELETE FROM " + table + " WHERE INSIGHTID = ? AND PROJECTID = ?", insightIds,
+						(statement, insightId) -> {
+							statement.setString(1, insightId);
+							statement.setString(2, projectId);
+						});
+			}
+			return null;
+		});
 		for (String insightId : insightIds) {
 			UserAuditTrailUtils.recordEvent(adminAudit(null, AuditEventType.INSIGHT_DELETE)
 					.target(AuditTargetType.INSIGHT, insightId, null).context(projectId, null, insightId, null));
@@ -3366,10 +3401,13 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		// Filter for sub-query
 		{
 			SelectQueryStruct subQs = new SelectQueryStruct();
+			// Engine permissions name a person by id alone, so every login with an id
+			// that holds a level is left out
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
 			// Sub-query itself
 			subQs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID"));
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
+			// A row with no level is no access, so its user stays in the list
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
 		}
@@ -3412,11 +3450,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		// Filter for sub-query
 		{
 			SelectQueryStruct subQs = new SelectQueryStruct();
+			// Project permissions name a person by id alone, so every login with an id
+			// that holds a level is left out
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
 			// Sub-query itself
 			subQs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__USERID"));
 			subQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
+			// A row with no level is no access, so its user stays in the list
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
 		}
@@ -3459,6 +3500,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		// Filter for sub-query
 		{
 			SelectQueryStruct subQs = new SelectQueryStruct();
+			// Insight permissions name a person by id alone, so every login with an id
+			// that holds a level is left out
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
 			// Sub-query itself
 			subQs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__USERID"));
@@ -3466,6 +3509,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 			subQs.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
+			// A row with no level is no access, so its user stays in the list
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "!=",
 					null, PixelDataType.NULL_VALUE));
 		}
@@ -3649,6 +3693,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		ZonedDateTime dateToFilter = ZonedDateTime.now(ZoneId.of("UTC"));
 		dateToFilter = dateToFilter.minusDays(numDaysSinceLastLogin);
 
+		// Lock every account whose last login is on or before the cutoff; an account
+		// with no last login does not match
 		String query = "UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN<=?";
 		try {
 			ZonedDateTime boundDateToFilter = dateToFilter;
@@ -3692,6 +3738,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (daysToLock < 0) {
 			return new ArrayList<>();
 		}
+		// The warning starts daysToLockEmail days before the account would lock
 		int daysSinceLastLoginToSendEmail = (daysToLock - daysToLockEmail);
 		if (daysSinceLastLoginToSendEmail < 0) {
 			classLogger.warn(
@@ -3706,6 +3753,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__LASTLOGIN"));
+		// Keep the accounts not locked yet: LOCKED is null or false
 		List<Boolean> values = new ArrayList<>();
 		values.add(null);
 		values.add(false);
@@ -3781,6 +3829,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		dateToFilter = dateToFilter.minusDays(numDaysSinceLastLogin);
 		java.sql.Timestamp sqlTimestamp = Utility.getSqlTimestampUTC(dateToFilter);
 
+		// Lock every account whose last login is on or before the cutoff, then unlock
+		// every account that signed in after it; each update commits on its own
 		String[] queries = new String[] { "UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN<=?",
 				"UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN>?" };
 		boolean[] queryUpdateBool = new boolean[] { true, false };

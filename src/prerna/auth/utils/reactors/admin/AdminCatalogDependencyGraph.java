@@ -304,6 +304,8 @@ public final class AdminCatalogDependencyGraph {
 		}
 		Set<String> reached = new LinkedHashSet<>();
 		reached.add(root);
+		// DEPENDENCIES and BOTH follow what the root depends on, and DEPENDENTS
+		// and BOTH follow what depends on it
 		if (direction != CatalogDependencyDirection.DEPENDENTS) {
 			reached.addAll(breadthFirst(dependencies, root, depth));
 		}
@@ -330,12 +332,16 @@ public final class AdminCatalogDependencyGraph {
 		while (!queue.isEmpty()) {
 			String id = queue.poll();
 			int at = distance.get(id);
+			// A node at the depth limit is kept, but the links out of it are not
+			// followed
 			if (depth != null && at >= depth) {
 				continue;
 			}
 			List<String> neighbours = new ArrayList<>(next.getOrDefault(id, List.of()));
 			Collections.sort(neighbours);
 			for (String neighbour : neighbours) {
+				// Each node is queued once, at its shortest distance, so the walk ends
+				// even when the links form a cycle
 				if (!distance.containsKey(neighbour)) {
 					distance.put(neighbour, at + 1);
 					queue.add(neighbour);

@@ -51,7 +51,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -66,7 +65,6 @@ import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.project.api.IProject;
 import prerna.query.interpreters.sql.ParameterizedSqlInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
@@ -86,6 +84,8 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@BeforeEach
 	void setup() {
 		securityDb = SystemEngineRegistry.getSecurityDb();
+		// The tables are emptied after each test, so this makes sure the security
+		// database in use is the junit copy
 		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		assertNotNull(this.securityDb);
 	}
@@ -101,209 +101,9 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@Test
 	void testDefaultVariables() {
 		assertFalse(AbstractSecurityUtils.adminSetExporter());
-		assertFalse(AbstractSecurityUtils.adminOnlyProjectAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyProjectDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyProjectAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyProjectSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyProjectSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlyWorkspaceAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyWorkspaceDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyWorkspaceAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyWorkspaceSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyWorkspaceSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlySkillAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlySkillDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlySkillAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlySkillSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlySkillSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlyDatabaseAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyDatabaseDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyDatabaseAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyDatabaseSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyDatabaseSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlyModelAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyModelDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyModelAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyModelSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyModelSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlyStorageAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyStorageDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyStorageAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyStorageSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyVectorAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyVectorDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyVectorAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyVectorSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyVectorSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlyFunctionAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyFunctionDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyFunctionAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyFunctionSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyFunctionSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlyGuardrailAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyGuardrailDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyGuardrailSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyGuardrailSetDiscoverable());
-		assertFalse(AbstractSecurityUtils.adminOnlyVenvAdd());
-		assertFalse(AbstractSecurityUtils.adminOnlyVenvDelete());
-		assertFalse(AbstractSecurityUtils.adminOnlyVenvAddAccess());
-		assertFalse(AbstractSecurityUtils.adminOnlyVenvSetPublic());
-		assertFalse(AbstractSecurityUtils.adminOnlyVenvSetDiscoverable());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightSetPublic());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightAddAccess());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightShare());
-	}
-
-	@Test
-	void testAdminOnlyProjectFlagsRouteByProjectType() {
-		AbstractSecurityUtils.adminOnlyProjectAdd = true;
-		AbstractSecurityUtils.adminOnlyProjectDelete = false;
-		AbstractSecurityUtils.adminOnlyProjectAddAccess = true;
-		AbstractSecurityUtils.adminOnlyProjectSetPublic = false;
-		AbstractSecurityUtils.adminOnlyProjectSetDiscoverable = true;
-		AbstractSecurityUtils.adminOnlyWorkspaceAdd = false;
-		AbstractSecurityUtils.adminOnlyWorkspaceDelete = true;
-		AbstractSecurityUtils.adminOnlyWorkspaceAddAccess = false;
-		AbstractSecurityUtils.adminOnlyWorkspaceSetPublic = true;
-		AbstractSecurityUtils.adminOnlyWorkspaceSetDiscoverable = false;
-		AbstractSecurityUtils.adminOnlySkillAdd = true;
-		AbstractSecurityUtils.adminOnlySkillDelete = true;
-		AbstractSecurityUtils.adminOnlySkillAddAccess = false;
-		AbstractSecurityUtils.adminOnlySkillSetPublic = false;
-		AbstractSecurityUtils.adminOnlySkillSetDiscoverable = true;
-
-		try {
-			assertAdminOnlyProjectFlags(IProject.PROJECT_TYPE.BLOCKS, true, false, true, false, true);
-			assertAdminOnlyProjectFlags(IProject.PROJECT_TYPE.CODE, true, false, true, false, true);
-			assertAdminOnlyProjectFlags(IProject.PROJECT_TYPE.INSIGHTS, true, false, true, false, true);
-			assertAdminOnlyProjectFlags(IProject.PROJECT_TYPE.WORKSPACE, false, true, false, true, false);
-			assertAdminOnlyProjectFlags(IProject.PROJECT_TYPE.SKILL, true, true, false, false, true);
-		} finally {
-			AbstractSecurityUtils.adminOnlyProjectAdd = false;
-			AbstractSecurityUtils.adminOnlyProjectDelete = false;
-			AbstractSecurityUtils.adminOnlyProjectAddAccess = false;
-			AbstractSecurityUtils.adminOnlyProjectSetPublic = false;
-			AbstractSecurityUtils.adminOnlyProjectSetDiscoverable = false;
-			AbstractSecurityUtils.adminOnlyWorkspaceAdd = false;
-			AbstractSecurityUtils.adminOnlyWorkspaceDelete = false;
-			AbstractSecurityUtils.adminOnlyWorkspaceAddAccess = false;
-			AbstractSecurityUtils.adminOnlyWorkspaceSetPublic = false;
-			AbstractSecurityUtils.adminOnlyWorkspaceSetDiscoverable = false;
-			AbstractSecurityUtils.adminOnlySkillAdd = false;
-			AbstractSecurityUtils.adminOnlySkillDelete = false;
-			AbstractSecurityUtils.adminOnlySkillAddAccess = false;
-			AbstractSecurityUtils.adminOnlySkillSetPublic = false;
-			AbstractSecurityUtils.adminOnlySkillSetDiscoverable = false;
-		}
-	}
-
-	private static void assertAdminOnlyProjectFlags(IProject.PROJECT_TYPE type, boolean add, boolean delete,
-			boolean addAccess, boolean setPublic, boolean setDiscoverable) {
-		assertEquals(add, AbstractSecurityUtils.adminOnlyProjectAdd(type));
-		assertEquals(delete, AbstractSecurityUtils.adminOnlyProjectDelete(type));
-		assertEquals(addAccess, AbstractSecurityUtils.adminOnlyProjectAddAccess(type));
-		assertEquals(setPublic, AbstractSecurityUtils.adminOnlyProjectSetPublic(type));
-		assertEquals(setDiscoverable, AbstractSecurityUtils.adminOnlyProjectSetDiscoverable(type));
-	}
-
-	@Test
-	void testAdminOnlyEngineAdd_EngineId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
-
-		assertFalse(AbstractSecurityUtils.adminOnlyEngineAdd("testEngine"));
-	}
-
-	@ParameterizedTest
-	@EnumSource(IEngine.CATALOG_TYPE.class)
-	void testAdminOnlyEngineAdd(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.PROJECT) {
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> AbstractSecurityUtils.adminOnlyEngineAdd(type));
-			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
-		} else {
-			assertFalse(AbstractSecurityUtils.adminOnlyEngineAdd(type));
-		}
-	}
-
-	@Test
-	void testAdminOnlyEngineDelete_EngineId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
-
-		assertFalse(AbstractSecurityUtils.adminOnlyEngineDelete("testEngine"));
-	}
-
-	@ParameterizedTest
-	@EnumSource(IEngine.CATALOG_TYPE.class)
-	void testAdminOnlyEngineDelete(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.PROJECT) {
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> AbstractSecurityUtils.adminOnlyEngineDelete(type));
-			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
-		} else {
-			assertFalse(AbstractSecurityUtils.adminOnlyEngineDelete(type));
-		}
-	}
-
-	@Test
-	void testAdminOnlyEngineAddAccess_EngineId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
-
-		assertFalse(AbstractSecurityUtils.adminOnlyEngineAddAccess("testEngine"));
-	}
-
-	@ParameterizedTest
-	@EnumSource(IEngine.CATALOG_TYPE.class)
-	void testAdminOnlyEngineAddAccess(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.PROJECT) {
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> AbstractSecurityUtils.adminOnlyEngineAddAccess(type));
-			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
-		} else {
-			assertFalse(AbstractSecurityUtils.adminOnlyEngineAddAccess(type));
-		}
-	}
-
-	@Test
-	void testAdminOnlyEngineSetPublic_EngineId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
-
-		assertFalse(AbstractSecurityUtils.adminOnlyEngineSetPublic("testEngine"));
-	}
-
-	@ParameterizedTest
-	@EnumSource(IEngine.CATALOG_TYPE.class)
-	void testAdminOnlyEngineSetPublic(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.PROJECT) {
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> AbstractSecurityUtils.adminOnlyEngineSetPublic(type));
-			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
-		} else {
-			assertFalse(AbstractSecurityUtils.adminOnlyEngineSetPublic(type));
-		}
-	}
-
-	@Test
-	void testAdminOnlyEngineDiscoverable_EngineId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testEngine", "testName", user);
-
-		assertFalse(AbstractSecurityUtils.adminOnlyEngineSetDiscoverable("testEngine"));
-	}
-
-	@ParameterizedTest
-	@EnumSource(IEngine.CATALOG_TYPE.class)
-	void testAdminOnlyEngineDiscoverable(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.PROJECT) {
-			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> AbstractSecurityUtils.adminOnlyEngineSetDiscoverable(type));
-			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
-		} else {
-			assertFalse(AbstractSecurityUtils.adminOnlyEngineSetDiscoverable(type));
-		}
 	}
 
 	@Test
@@ -418,6 +218,8 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 
 	@Test
 	void testInitialize_engineBackfillFailureRollsBackTheEngineTypes() throws Exception {
+		// The constraint refuses the display name "refused", which the backfill
+		// copies from the engine name of the row below
 		securityDb.insertData(
 				"ALTER TABLE ENGINE ADD CONSTRAINT TEST_REFUSE_DISPLAY_NAME CHECK (ENGINEDISPLAYNAME <> 'refused')");
 		try {
@@ -458,6 +260,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 
 	@Test
 	void testInitialize_projectBackfillFailureRollsBackTheDisplayNames() throws Exception {
+		// The constraint refuses a template flag on the project named "refused"
 		securityDb.insertData("ALTER TABLE PROJECT ADD CONSTRAINT TEST_REFUSE_TEMPLATE CHECK "
 				+ "(IS_TEMPLATE IS NULL OR PROJECTNAME <> 'refused')");
 		try {
@@ -984,6 +787,8 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 
 	@Test
 	void preparedIdentityFiltersRetainOriginalValuesWithoutSqlSanitizers() {
+		// Every Utility method runs as usual except the two SQL sanitizers, which
+		// fail the test when called
 		try (var sanitizerGuard = org.mockito.Mockito.mockStatic(Utility.class, invocation -> {
 			String method = invocation.getMethod().getName();
 			if (method.equals("inputSQLSanitizer") || method.equals("inputSanitizer")) {

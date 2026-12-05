@@ -133,6 +133,8 @@ public final class SecurityModelUsageLimitUtils {
 			+ "AND (SELECT COUNT(DISTINCT U.TYPE) FROM SMSS_USER U WHERE U.ID = MODELUSAGELIMIT.SUBJECTID "
 			+ "AND U.TYPE IS NOT NULL AND U.TYPE <> '') = 1";
 
+	// Shared rules first, then each person's; within each, by metric and window in
+	// the order their enums list them, then by window length
 	private static final Comparator<ModelUsageLimitRule> RULE_ORDER = Comparator
 			.comparing((ModelUsageLimitRule rule) -> rule.getCounts() == null ? 0 : rule.getCounts().ordinal())
 			.reversed().thenComparing(rule -> rule.getMetric() == null ? 0 : rule.getMetric().ordinal())
@@ -220,10 +222,12 @@ public final class SecurityModelUsageLimitUtils {
 			return null;
 		}
 		ModelUsageLimitKey untyped = ModelUsageLimitKey.direct(engineId, userId, null);
+		// A login type given: the limit kept with it, else the one kept with none
 		if (type != null) {
 			ModelUsageLimit typed = limits.get(ModelUsageLimitKey.direct(engineId, userId, type));
 			return typed != null ? typed : limits.get(untyped);
 		}
+		// No login type given: the limit kept with none, else the user id's only one
 		if (limits.containsKey(untyped)) {
 			return limits.get(untyped);
 		}
@@ -297,6 +301,8 @@ public final class SecurityModelUsageLimitUtils {
 		Set<String> engineIds = new LinkedHashSet<>();
 		Set<String> allModelsIds = new LinkedHashSet<>();
 		boolean anyAllModels = false;
+		// A key on a model is read with all of that model's limits; the keys with no
+		// model are read together, in one more query
 		for (ModelUsageLimitKey key : keys) {
 			if (key.engineId() != null) {
 				engineIds.add(key.engineId());
@@ -311,6 +317,8 @@ public final class SecurityModelUsageLimitUtils {
 		for (String engineId : engineIds) {
 			read.putAll(getEngineLimits(engineId));
 		}
+		// The limits with no model: the platform default, and the all-models defaults
+		// and team totals of the subjects asked for
 		if (anyAllModels) {
 			StringBuilder sql = new StringBuilder(SELECT_LIMITS)
 					.append(" WHERE L.ENGINEID IS NULL AND (L.LIMITTYPE = ?");
@@ -324,6 +332,8 @@ public final class SecurityModelUsageLimitUtils {
 			sql.append(")");
 			read.putAll(readLimits(sql.toString(), values));
 		}
+		// A person's grant on a model is matched as findDirectLimit matches its login
+		// type; every other key is matched exactly
 		for (ModelUsageLimitKey key : keys) {
 			ModelUsageLimit limit = key.isDirect()
 					? findDirectLimit(read, key.engineId(), key.subjectId(), key.subjectType())
@@ -397,6 +407,8 @@ public final class SecurityModelUsageLimitUtils {
 				rowOf.put(key, limitRow);
 				unlimited.put(key, Boolean.TRUE.equals(row[4]));
 				List<ModelUsageLimitRule> keyRules = rules.computeIfAbsent(key, k -> new ArrayList<>());
+				// The outer join gives a limit with no rules, such as an Unlimited one, a
+				// single row with no metric
 				if (row[5] != null) {
 					keyRules.add(
 							ruleOf((String) row[5], (Long) row[6], (String) row[7], (Integer) row[8], (String) row[9]));
@@ -502,6 +514,8 @@ public final class SecurityModelUsageLimitUtils {
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
 		String byId = by == null ? null : by.getValue0();
 		String byType = by == null ? null : by.getValue1();
+		// The new row keeps when and by whom the key's limit was first added; a key
+		// with no row before is added now, by whoever makes this change
 		Timestamp addedOn = added == null || added[0] == null ? now : (Timestamp) added[0];
 		String addedById = added == null ? byId : (String) added[1];
 		String addedByType = added == null ? byType : (String) added[2];
@@ -532,6 +546,7 @@ public final class SecurityModelUsageLimitUtils {
 					ps.setLong(index++, rule.getAmount());
 				}
 				ps.setString(index++, rule.getWindow().name());
+				// A window length of 1 is kept as NULL, which ruleOf reads back as 1
 				if (rule.getWindowLength() == 1) {
 					ps.setNull(index++, Types.INTEGER);
 				} else {
@@ -630,6 +645,7 @@ public final class SecurityModelUsageLimitUtils {
 	 * {@link #markChanged()} once its transaction has committed.
 	 */
 	private static void deleteWhere(Connection connection, String where, List<String> values) throws Exception {
+		// The rules go first, while the limit rows that select them are still there
 		QueryExecutionUtility.executeUpdate(connection,
 				"DELETE FROM MODELUSAGELIMITRULE WHERE LIMITID IN (SELECT ID FROM MODELUSAGELIMIT WHERE " + where + ")",
 				ps -> bindAll(ps, values));
@@ -862,6 +878,8 @@ public final class SecurityModelUsageLimitUtils {
 			if (rule.getCounts() == Counts.EACH_PERSON && ceiling) {
 				return describe(key) + " has shared rules only";
 			}
+			// A limit across all models has no model id and may count cost, since only
+			// the models with known prices add to it
 			if (rule.getMetric() == Metric.COST && key.engineId() != null && !costLimitsAvailable) {
 				return "This model has no known prices, so its limits cannot count cost";
 			}

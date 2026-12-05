@@ -34,6 +34,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteProjectRunner;
@@ -71,7 +74,9 @@ public class DeleteWorkspaceReactor extends AbstractReactor {
 					"Workspace " + workspaceId + " is a built-in system agent and cannot be deleted");
 		}
 
-		if (AbstractSecurityUtils.adminOnlyWorkspaceDelete()) {
+		// When workspace deletes are kept for admins, this reactor refuses every
+		// caller, admins included; admins delete through AdminDeleteWorkspaceReactor
+		if (CatalogAdminSettings.adminOnly(Resource.WORKSPACE, Operation.DELETE)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -81,11 +86,25 @@ public class DeleteWorkspaceReactor extends AbstractReactor {
 					+ " does not exist or user does not have permissions to delete the workspace. "
 					+ "User must be the owner to perform this function.");
 		}
+		// The id must name a workspace, so this reactor never deletes another kind of
+		// project the user owns, such as an app or a skill
+		IProject project = null;
+		if (AbstractSecurityUtils.containsProjectId(workspaceId)) {
+			project = Utility.getProject(workspaceId);
+			if (project == null || project.getProjectType() != IProject.PROJECT_TYPE.WORKSPACE) {
+				throw new IllegalArgumentException("Project " + workspaceId + " is not a workspace");
+			}
+		}
 		try {
+			// Removes the workspace row and its resource links from the model
+			// inference logs and detaches the rooms that pointed at it
 			ModelInferenceLogsUtils.deleteWorkspaceEntry(workspaceId);
-			if (AbstractSecurityUtils.containsProjectId(workspaceId)) {
-				IProject project = Utility.getProject(workspaceId);
+			// The workspace's project is torn down only when the security database
+			// has it
+			if (project != null) {
 				deleteProject(project);
+				// In a cluster the project is also removed from cloud storage, on a
+				// background thread
 				if (ClusterUtil.IS_CLUSTER) {
 					Thread.ofVirtual().start(new DeleteProjectRunner(workspaceId));
 				}

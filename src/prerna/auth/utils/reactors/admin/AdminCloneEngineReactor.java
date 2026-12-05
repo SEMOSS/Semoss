@@ -109,9 +109,13 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 			if (sourceName == null || sourceName.trim().isEmpty()) {
 				sourceName = source.getEngineName();
 			}
+			// Path separators in the source name become dashes, so the default name
+			// passes the check below
 			cloneName = sourceName.replace('/', '-').replace('\\', '-') + DEFAULT_NAME_SUFFIX;
 		}
 		cloneName = cloneName.trim();
+		// The name becomes part of the clone's folder and smss file names, so a
+		// path separator in it is refused
 		if (cloneName.contains("/") || cloneName.contains("\\")) {
 			throw new IllegalArgumentException("The name of the clone cannot contain / or \\");
 		}

@@ -58,6 +58,8 @@ public class AdminUnlockProjectsReactor extends AbstractReactor {
 		
 		boolean retBool = false;
 		ConcurrentMap<String, ReentrantLock> locks = ProjectSyncUtility.getAllLocks(this.insight.getUser());
+		// Each lock released is also taken out of the map, so the next
+		// getProjectLock call for that project makes a fresh lock
 		if(projectId == null) {
 			// unlock any current locks in use
 			for(String key : locks.keySet()) {

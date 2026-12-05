@@ -61,6 +61,8 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -190,7 +192,7 @@ public final class ProjectHelper {
 			AbstractReactor.throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyProjectAdd(projectType) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(projectType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			AbstractReactor.throwFunctionalityOnlyExposedForAdminsError();
 		}
 		AbstractSecurityUtils.requireNoEngineWithId(projectId);
@@ -363,6 +365,9 @@ public final class ProjectHelper {
 			if (hasSavedInsights(source.getParent())) {
 				return false;
 			}
+			// The MVStore header is a short line of text at the start of the file. ISO
+			// 8859-1 maps each byte to one character, so any binary bytes read after the
+			// header still decode
 			byte[] header = new byte[512];
 			int read;
 			try (java.io.InputStream in = Files.newInputStream(source)) {
@@ -398,6 +403,7 @@ public final class ProjectHelper {
 			return false;
 		}
 		try (Stream<Path> files = Files.walk(version)) {
+			// A .mosfet file under a .git folder does not count
 			return files.anyMatch(path -> path.getFileName().toString().endsWith(".mosfet")
 					&& !path.toString().contains(File.separator + ".git" + File.separator));
 		}
@@ -497,6 +503,8 @@ public final class ProjectHelper {
 			insightSmssProp.put(Constants.USERNAME, "");
 			insightSmssProp.put(Constants.PASSWORD, "");
 		} else {
+			// An H2 url names the database without the .mv.db extension, which H2 adds
+			// to find the file
 			connURL = rdbmsInsightsType.getUrlPrefix() + ":nio:" + insightDatabaseLoc.replace(".mv.db", "");
 			insightSmssProp.put(Constants.USERNAME, "sa");
 			insightSmssProp.put(Constants.PASSWORD, "");
@@ -553,6 +561,8 @@ public final class ProjectHelper {
 					// TEMPORARY CHECK! - added 01/29/2022
 					if (!allCols.contains(InsightAdministrator.CACHE_MINUTES_COL.toUpperCase())
 							&& !allCols.contains(InsightAdministrator.CACHE_MINUTES_COL.toLowerCase())) {
+						// A database that accepts ADD COLUMN IF NOT EXISTS gets that form; the
+						// others get a plain ADD COLUMN, here and for each column below
 						if (queryUtil.allowIfExistsModifyColumnSyntax()) {
 							insightsRdbms.insertData(queryUtil.alterTableAddColumnIfNotExists(
 									InsightAdministrator.TABLE_NAME, InsightAdministrator.CACHE_MINUTES_COL, "INT"));
@@ -727,6 +737,8 @@ public final class ProjectHelper {
 		Pattern UUID_PATTERN = Pattern.compile(UUID_PATTERN_STRING);
 		String folderPath = finalProjectFolderF.getAbsolutePath();
 
+		// Bytes that are not valid UTF-8 become replacement characters, so a file
+		// in another encoding is still searched instead of failing the read
 		CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
 				.onUnmappableCharacter(CodingErrorAction.REPLACE);
 
@@ -751,6 +763,8 @@ public final class ProjectHelper {
 					Map<String, Integer> localCountMap = new HashMap<>();
 
 					lines.forEach(line -> {
+						// Splitting on every character but letters, digits and hyphens leaves a
+						// UUID inside quotes, a path or json as a token of its own
 						String[] tokens = line.split(TOKEN_SPLIT_REGEX);
 						for (String token : tokens) {
 							Matcher matcher = UUID_PATTERN.matcher(token.trim());

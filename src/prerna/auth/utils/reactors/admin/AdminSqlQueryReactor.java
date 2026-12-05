@@ -155,6 +155,8 @@ public class AdminSqlQueryReactor extends AbstractReactor {
 
 		List<SqlScriptSplitter.Statement> statements = splitScript(sqlQuery);
 		try {
+			// Text the splitter could not split comes back empty and runs below as
+			// one statement, as submitted
 			if (statements.size() > 1) {
 				return executeScript(statements, databaseId, limitStr, commitStr);
 			}
@@ -293,6 +295,7 @@ public class AdminSqlQueryReactor extends AbstractReactor {
 			try {
 				results.add(
 						runScriptStatement(index, statement, queryType, databaseId, limitStr, commitStr, startedAt));
+				// Every statement that is not a read counts as a committed write
 				if (queryType != QueryType.SELECT) {
 					committedWrites++;
 				}
@@ -581,6 +584,7 @@ public class AdminSqlQueryReactor extends AbstractReactor {
 			List<QueryType> queryTypes, SqlTransactionResult result) {
 		List<Map<String, Object>> results = new ArrayList<>(statements.size());
 		for (SqlTransactionResult.StatementResult statementResult : result.getStatements()) {
+			// The result numbers its statements from 1
 			int index = statementResult.getStatement() - 1;
 			Map<String, Object> entry = statementResult(index, statements.get(index), queryTypes.get(index),
 					statementResult.getStatus().name(), statementResult.getTimeToRun());
@@ -683,6 +687,8 @@ public class AdminSqlQueryReactor extends AbstractReactor {
 					.add(new NounMetadata(qs, PixelDataType.QUERY_STRUCT));
 			execQueryNounStore.makeGenRowStruct("commit").add(new NounMetadata(commit, PixelDataType.BOOLEAN));
 
+			// AdminExecQueryReactor runs the raw SQL on the engine and records the
+			// write in the admin audit
 			AdminExecQueryReactor execReactor = new AdminExecQueryReactor();
 			execReactor.setInsight(this.insight);
 			execReactor.setNounStore(execQueryNounStore);

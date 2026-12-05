@@ -70,6 +70,7 @@ import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionProblem;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.date.SemossDate;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
@@ -650,6 +651,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		List<PermissionChange> changes = new ArrayList<>();
 		for (Map<String, ?> request : requests) {
 			String userId = ValueUtils.toStringOrNull(request.get("userid"));
+			// A person whose only rows have no level maps to null and gets an add,
+			// which writeChange saves as a change of that row
 			PermissionChange.Action action = current.get(userId) != null ? PermissionChange.Action.CHANGE
 					: PermissionChange.Action.ADD;
 			changes.add(new PermissionChange(action, PermissionSubject.ofUser(userId, null),
@@ -880,6 +883,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		Set<String> targets = new HashSet<>();
 		for (PermissionBatch batch : batches) {
 			PermissionBatchValidation validation = validateBatch(user, batch, options);
+			// The first batch on a target that is not blocked claims it, and any later
+			// batch on the same target is blocked as a duplicate; a blocked batch
+			// claims nothing
 			if (!validation.isBlocked() && !targets.add(targetKey(validation.getTarget()))) {
 				validation.block(PermissionProblem.ErrorCode.DUPLICATE,
 						"This " + nounFor(validation.getTarget()) + " is in more than one batch");
@@ -1059,6 +1065,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				|| isTeamTarget(validation.getTarget())) {
 			return false;
 		}
+		// Every change must remove the access of the user's primary login id
 		String userId = User.getPrimaryUserIdAndTypePair(user).getValue0();
 		for (PermissionChangeValidation change : validation.getChanges()) {
 			PermissionChange accessChange = change.getChange();
@@ -1247,10 +1254,10 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	private static boolean isAddAdminOnly(PermissionTargetResource target) {
 		switch (target.getResourceType()) {
 		case PROJECT:
-			return AbstractSecurityUtils.adminOnlyProjectAddAccess(target.getId());
+			return CatalogAdminSettings.adminOnlyForProject(target.getId(), Operation.ADD_ACCESS);
 		case ENGINE:
 			try {
-				return AbstractSecurityUtils.adminOnlyEngineAddAccess(target.getId());
+				return CatalogAdminSettings.adminOnlyForEngine(target.getId(), Operation.ADD_ACCESS);
 			} catch (IllegalArgumentException e) {
 				return false;
 			}
@@ -1311,6 +1318,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 						"The change for " + subject.describe() + " does not say what type of team it is");
 				return;
 			}
+			// A team's type is stored as the label of the login provider it names, or
+			// as given when it names no provider, such as a custom team, or when the
+			// options keep it
 			validation.setSubjectType(options.keepsTeamType() ? subject.getType()
 					: AuthProvider.getProviderLabel(subject.getType().trim()));
 		} else if (!ValueUtils.isBlank(subject.getType())) {
@@ -1331,6 +1341,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		PermissionGrant to = change.getTo();
 		if (needsLevel) {
 			String level = to == null ? null : to.getLevel();
+			// Read leniently, anything but a level's name is Read-Only, as the single
+			// and bulk permission methods read it; read strictly, it is null
 			validation.setLevelId(
 					options.readsLevelsLeniently() ? Integer.valueOf(AccessPermissionEnum.getIdByPermission(level))
 							: levelIdOfName(level));
@@ -1386,6 +1398,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 		validation.setSubjectType(granteeType);
+		// On a project, only an app with the project's id is the project itself; an
+		// engine that shares the id is another grantee
 		boolean isItself = validation.getSubjectId().equals(target.getId())
 				&& (!isProjectTarget || PermissionSubject.PROJECT_TYPE.equals(granteeType));
 		if (isItself) {
@@ -1511,6 +1525,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		// move or drop its end date. Otherwise an editor could keep their access past
 		// its end, or turn the access a team gives them into a lasting grant of their
 		// own.
+		// The subject is matched against the ids of every login the user is signed
+		// in with, since the person permission tables keep only the user id
 		boolean isSelf = user != null
 				&& AbstractSecurityUtils.getUserFiltersQs(user).contains(validation.getSubjectId());
 		if (isSelf && action != PermissionChange.Action.REMOVE && !allowed.isOwner()) {
@@ -1624,6 +1640,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return false;
 		}
 		Timestamp current = readEngineEndDate(target.getId(), validation.getSubjectId());
+		// Access that never ends now is shortened by any end date
 		return current == null || endDate.before(current);
 	}
 
@@ -2138,6 +2155,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				String userId = String.valueOf(row[0]);
 				Integer level = row[1] instanceof Number number ? Integer.valueOf(number.intValue()) : null;
 				Integer best = levels.get(userId);
+				// A person's first row is kept, and a later row with a level replaces it
+				// when the kept row has no level or a lower one, which is a higher id
 				if (!levels.containsKey(userId) || (level != null && (best == null || level < best))) {
 					levels.put(userId, level);
 				}
@@ -2191,6 +2210,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		String projectId = target.getProjectId();
 		String subjectId = validation.getSubjectId();
 		String subjectType = validation.getSubjectType();
+		// Only removals, a team's members and managers, and a model's public use
+		// and total have no level, and what they write has none, so this default
+		// is never saved
 		int level = validation.getLevelId() == null ? AccessPermissionEnum.READ_ONLY.getId() : validation.getLevelId();
 		Timestamp endDate = validation.getEndDate();
 
@@ -2289,6 +2311,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					ps.setString(1, subjectId);
 					ps.setString(2, id);
 				});
+				// When the options ask for it, the person also loses their permissions on
+				// the project's insights, in the same transaction
 				if (options.removesInsightPermissions()) {
 					QueryExecutionUtility.executeUpdate(conn, DELETE_PROJECT_USER_INSIGHTS, ps -> {
 						ps.setString(1, subjectId);
@@ -2826,6 +2850,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return accessToEngines;
 		}
 		List<Map<String, Object>> rows = SecurityEngine2EngineUtils.getEnginesGivingAccessTo(grantee);
+		// The limits of every model among the rows are read in one call; a project
+		// or an engine that is not a model has no limit to read
 		List<ModelUsageLimitKey> limitKeys = new ArrayList<>();
 		for (Map<String, Object> row : rows) {
 			if (IEngine.CATALOG_TYPE.MODEL.name().equals(row.get("ENGINETYPE"))) {
@@ -2892,21 +2918,28 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					|| !matchesSearch(search, target, subject)) {
 				continue;
 			}
+			// The user's level on each target is read once and reused for its other
+			// grants; the key names the kind, since a project and an engine can share
+			// an id
 			Integer level = asAdmin ? Integer.valueOf(AccessPermissionEnum.OWNER.getId())
 					: levels.computeIfAbsent((isProject ? "P:" : "E:") + targetId,
 							key -> readCurrentLevelId(user, isProject ? PermissionTargetResource.project(targetId)
 									: PermissionTargetResource.engine(targetId)));
+			// The target's editors and owners see its grants; only owners change them
 			if (level == null || !AccessPermissionEnum.isEditor(level)) {
 				continue;
 			}
 			Map<String, Object> access = new LinkedHashMap<>();
 			access.put("level", AccessPermissionEnum.getPermissionValueById(String.valueOf(row.get("PERMISSION"))));
 			access.put("endDate", toIsoUtc(row.get("ENDDATE")));
+			// Filled in below, for the grants of the page that are on a model
 			access.put("usageLimit", null);
 			grants.add(new ListedGrant(target, subject, access, AccessPermissionEnum.isOwner(level)));
 		}
 		grants.sort(Comparator.comparing((ListedGrant grant) -> sortName(grant.target()))
 				.thenComparing(grant -> sortName(grant.subject())));
+		// The page is cut from the sorted list after the offset; a limit of 0 or
+		// less keeps every grant after it. Only the page's usage limits are read
 		int from = Math.min(Math.max(offset, 0), grants.size());
 		int to = limit > 0 ? Math.min(from + limit, grants.size()) : grants.size();
 		List<ListedGrant> page = grants.subList(from, to);
@@ -2970,6 +3003,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		target.put("resourceType", isProject ? PermissionTargetResource.TargetResourceType.PROJECT.name()
 				: PermissionTargetResource.TargetResourceType.ENGINE.name());
 		target.put("id", row.get("ENGINEID"));
+		// The type kept on the row or, on a row that keeps none, the target
+		// engine's catalog type from its ENGINE row
 		Object engineType = row.get("ENGINETYPE") != null ? row.get("ENGINETYPE") : row.get("TARGETCATALOGTYPE");
 		target.put("type", isProject ? PermissionSubject.PROJECT_TYPE : engineType);
 		target.put("name", isProject ? nameOf(row.get("TARGETPROJECTDISPLAYNAME"), row.get("TARGETPROJECTNAME"))
@@ -3109,6 +3144,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 					: SecurityEngineUtils.getEngineUsers(user, from.getId(), null, null, -1, -1);
 		case TEAM: {
 			requireCanReadMembers(user, from.getId(), context, asAdmin);
+			// A member's row names the person userid, so it is copied to id, the key
+			// the rows of a project and an engine use
 			List<Map<String, Object>> people = new ArrayList<>();
 			for (Map<String, Object> member : AdminSecurityGroupUtils.getUncheckedInstance()
 					.getGroupMembers(from.getId(), null, -1, -1)) {
@@ -3268,6 +3305,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			local = new Timestamp(date.getTime()).toLocalDateTime();
 		} else if (value != null && !ValueUtils.isBlank(value.toString())) {
 			try {
+				// A date read as text has a space between the date and the time, where
+				// ISO 8601 puts a T
 				local = LocalDateTime.parse(value.toString().trim().replace(' ', 'T'));
 			} catch (DateTimeParseException e) {
 				classLogger.warn("Could not read the end date {}", value);
@@ -3412,6 +3451,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			keys.add(rule.getMetric() + ":" + rule.getWindow() + ":" + rule.getWindowLength() + ":" + rule.getCounts()
 					+ ":" + rule.getAmount());
 		}
+		// Sorted, so two limits with the same rules in another order compare equal
 		Collections.sort(keys);
 		return keys;
 	}

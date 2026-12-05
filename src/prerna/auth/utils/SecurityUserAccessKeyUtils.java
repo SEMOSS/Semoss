@@ -111,6 +111,7 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(USERNAME_COL));
 		qs.addSelector(new QueryColumnSelector(EMAIL_COL));
 
+		// Join SMSS_USER on the user id for the owner's name, username and email
 		qs.addRelation(USERID_COL, SMSS_USER_USERID_COL, "inner.join");
 
 		// since we had a bad name
@@ -125,6 +126,8 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
 				Object[] values = wrapper.next().getValues();
+				// Seven values without the old ID column, and eight with it, the old id
+				// last
 				if (values.length == 7) {
 					int index = 0;
 					saltedSecretKey = (String) values[index++];
@@ -165,6 +168,7 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		AccessToken token = new AccessToken();
 		AuthProvider provider = AuthProvider.getProviderFromString(loginType);
 		token.setProvider(provider);
+		// A row with no USERID keeps its owner in the old ID column
 		if (userId == null) {
 			token.setId(oldUserId);
 		} else {
@@ -174,6 +178,8 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		token.setUsername(username);
 		token.setEmail(email);
 
+		// Check the account's lock and, when it is not locked, record the login; a
+		// failure here is logged and the token is still returned
 		try {
 			SecurityUpdateUtils.validateUserLogin(token);
 		} catch (Exception e) {
@@ -261,6 +267,8 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 	public static Map<String, String> createUserAccessToken(AccessToken accessToken, String tokenName,
 			String tokenDescription) throws SQLException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// Both keys are random UUIDs. Only the secret key's hash and salt are
+		// stored, and the secret key itself is returned to the caller once
 		String salt = AbstractSecurityUtils.generateSalt();
 		String accessKey = UUID.randomUUID().toString();
 		String secretKey = UUID.randomUUID().toString();

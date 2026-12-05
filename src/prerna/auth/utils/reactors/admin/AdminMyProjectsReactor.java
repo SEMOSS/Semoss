@@ -96,6 +96,7 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 		GenRowStruct createdByGrs = getGenRowStruct(CREATED_BY);
 		List<Pair<String, String>> createdBy = AbstractSecurityUtils
 				.getCreatorPairs(createdByGrs == null ? null : createdByGrs.getAllValues());
+		// createdByMe adds every login of the caller's session to the creators
 		if (getBoolean(CREATED_BY_ME, false)) {
 			createdBy.addAll(User.getUserIdAndType(user));
 		}
@@ -105,6 +106,8 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 				effectivePermissions, createdBy);
 
 		if (!projectInfo.isEmpty() && (!noMeta || includeUserT)) {
+			// Each project's place in the page, so the rows read by project id below
+			// are added to the right map
 			Map<String, Integer> index = new HashMap<>(projectInfo.size());
 			int size = projectInfo.size();
 			// now we want to add most executed insights
@@ -116,6 +119,8 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 			}
 
 			if (!noMeta) {
+				// The metadata of every project on the page in one query, without
+				// markdown
 				try (IRawSelectWrapper wrapper = SecurityProjectUtils.getProjectMetadataWrapper(index.keySet(),
 						getMetaKeys(), true)) {
 					while (wrapper.hasNext()) {
