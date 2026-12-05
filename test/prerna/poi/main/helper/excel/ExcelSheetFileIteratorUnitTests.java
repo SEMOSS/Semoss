@@ -171,6 +171,19 @@ public class ExcelSheetFileIteratorUnitTests extends SemossUnitTest {
 	}
 
 	@Test
+	void rejectsOverflowWhenImportingAnIntColumn() throws IOException {
+		sheet.getRow(1).getCell(1).setCellValue(5_551_234_567d);
+		ExcelQueryStruct query = new ExcelQueryStruct();
+		query.setSheetName(sheetName);
+		query.setSheetRange("B1:B6");
+		query.setColumnTypes(Map.of(INT_COL_NAME, "INT"));
+
+		try (ExcelSheetFileIterator rows = new ExcelSheetFileIterator(sheet, query)) {
+			assertThrows(IllegalArgumentException.class, rows::next);
+		}
+	}
+
+	@Test
 	void test_getQs() throws IOException {
 		ExcelQueryStruct qs = new ExcelQueryStruct();
 		qs.setSheetName(sheetName);
