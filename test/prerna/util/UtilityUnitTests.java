@@ -188,6 +188,19 @@ class UtilityUnitTests {
 	}
 
 	@Test
+	void aCloneIsNamedAfterItsSourceWithoutTheCharactersANameCannotHold() {
+		assertEquals("Sales 2024 v2 Copy", Utility.defaultCloneName("Sales (2024).v2"));
+		assertEquals("Sales Data Copy", Utility.defaultCloneName("2024 Sales/Data"));
+	}
+
+	@Test
+	void aCloneOfASourceWithNoLetterIsNamedCopy() {
+		assertEquals("Copy", Utility.defaultCloneName(null));
+		assertEquals("Copy", Utility.defaultCloneName("2024 (1)"));
+		assertTrue(Utility.validateName(Utility.defaultCloneName("2024 (1)")));
+	}
+
+	@Test
 	void textWithNoLetterBecomesAnEmptyName() {
 		assertEquals("", Utility.toValidName(null));
 		assertEquals("", Utility.toValidName("2024 (1)"));

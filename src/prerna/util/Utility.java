@@ -2739,6 +2739,19 @@ public final class Utility {
 	}
 
 	/**
+	 * Builds the name a clone gets when none is given for it, for an engine or a
+	 * skill: the source's name made valid with {@link #toValidName(String)},
+	 * followed by {@link Constants#CLONE_NAME_SUFFIX}. The result always passes
+	 * {@link #validateName(String)}.
+	 *
+	 * @param sourceName the name of what is cloned, or null
+	 * @return the clone's default name, such as "Sales 2024 Copy"
+	 */
+	public static String defaultCloneName(String sourceName) {
+		return (toValidName(sourceName) + " " + Constants.CLONE_NAME_SUFFIX).trim();
+	}
+
+	/**
 	 * 
 	 * @param size
 	 * @return

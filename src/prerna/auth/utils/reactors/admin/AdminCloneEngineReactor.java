@@ -44,6 +44,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
+import prerna.util.Constants;
 import prerna.util.EngineCloneUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -64,8 +65,6 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 
 	private static final String ENGINE_ID_KEY = "engineId";
 
-	/** Appended to the source display name when no name is given for the clone. */
-	private static final String DEFAULT_NAME_SUFFIX = " Copy";
 	/** Audit detail key holding the id of the engine that was cloned. */
 	private static final String CLONED_FROM_DETAIL = "clonedFrom";
 
@@ -111,7 +110,7 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 			}
 			// The source name can hold characters a name cannot, so the default name
 			// leaves them out and passes the check below
-			cloneName = Utility.toValidName(sourceName) + DEFAULT_NAME_SUFFIX;
+			cloneName = Utility.defaultCloneName(sourceName);
 		}
 		cloneName = cloneName.trim();
 		// The same name rules as creating an engine. The name also becomes part of
@@ -165,7 +164,7 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 				""").key(ENGINE_ID_KEY, "The id of the engine to clone")
 				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone, which starts with a letter and holds only "
 						+ "letters, numbers, spaces, _ and -. Defaults to the engine name, without the characters a "
-						+ "name cannot hold, followed by \"" + DEFAULT_NAME_SUFFIX.trim() + "\"")
+						+ "name cannot hold, followed by \"" + Constants.CLONE_NAME_SUFFIX + "\"")
 				.output(Map.class, "The catalog details of the clone");
 	}
 
