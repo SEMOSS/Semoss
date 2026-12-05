@@ -78,11 +78,21 @@ public class PixelList implements Iterable<Pixel> {
 	 * @param p
 	 */
 	public void addPixel(Pixel p) {
-		pixelList.add(p);
-		idToIndexHash.put(p.getId(), this.pixelList.size() - 1);
-		syncLastPixel();
-		// increment the counter
-//		counter.getAndIncrement();
+		synchronized (this.pixelList) {
+			pixelList.add(p);
+			idToIndexHash.put(p.getId(), this.pixelList.size() - 1);
+			syncLastPixel();
+		}
+	}
+
+	/** Assigns a result's recipe ID and records it if the caller keeps errors or it succeeded. */
+	public void addResultPixel(Pixel pixel, boolean maintainErrors) {
+		synchronized (this.pixelList) {
+			pixel.setId(Integer.toString(this.pixelList.size()));
+			if (maintainErrors || !pixel.isReturnedError()) {
+				addPixel(pixel);
+			}
+		}
 	}
 
 	public void syncLastPixel() {
@@ -226,7 +236,7 @@ public class PixelList implements Iterable<Pixel> {
 	 * @return
 	 */
 	public List<Pixel> addPixel(List<String> pixelRecipe) {
-		synchronized (this) {
+		synchronized (this.pixelList) {
 			List<Pixel> subset = Collections.synchronizedList(new ArrayList<>());
 			for (int i = 0; i < pixelRecipe.size(); i++) {
 				int intVal = this.pixelList.size();// counter.getAndIncrement();

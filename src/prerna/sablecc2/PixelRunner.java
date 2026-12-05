@@ -252,22 +252,14 @@ public class PixelRunner {
 		Pixel pixel = null;
 		if (!isMeta) {
 			PixelList pixelList = this.insight.getPixelList();
-			pixel = pixelList.addPixel(origExpression);
+			pixel = new Pixel(null, origExpression);
 			// add if there is an error or warning
 			determineErrorOrWarning(pixel, result);
 			pixel.setEndingFrameHeaders(InsightUtility.getAllFrameHeaders(this.insight.getVarStore()));
 			if (this.translation != null) {
 				Pixel.translationMerge(pixel, this.translation.getPixelObj());
 			}
-			if (pixel.isReturnedError() && !this.maintainErrors) {
-				// we actually need to remove this from the pixel list
-				// there is also no sync required
-				List<String> removeId = new ArrayList<String>();
-				removeId.add(pixel.getId());
-				pixelList.removeIds(removeId, false);
-			} else {
-				pixelList.syncLastPixel();
-			}
+			pixelList.addResultPixel(pixel, this.maintainErrors);
 			// store this pixel
 			// in the return pixel list
 			this.returnPixelList.add(pixel);
