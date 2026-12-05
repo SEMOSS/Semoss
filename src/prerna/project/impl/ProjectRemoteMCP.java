@@ -30,7 +30,7 @@ package prerna.project.impl;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -46,6 +46,7 @@ import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
+import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.ValueUtils;
 
@@ -69,6 +70,82 @@ public final class ProjectRemoteMCP {
 			IProject.MCP_AUTH_TOKEN, IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS,
 			IProject.MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS, IProject.MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS,
 			IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB);
+
+	/**
+	 * An external MCP server for a project: its http or https url, and the optional
+	 * authentication scheme and credential sent to it. Each value is trimmed, a
+	 * blank scheme or credential is null, and the endpoint is checked when the
+	 * record is made, so a server always has a usable endpoint.
+	 *
+	 * @param endpoint   the http or https url of the server
+	 * @param authScheme the authentication scheme, such as Bearer or Basic, or null
+	 *                   for Bearer when there is a credential
+	 * @param authToken  the credential, or null for none
+	 */
+	public record ExternalServer(String endpoint, String authScheme, String authToken) {
+
+		/**
+		 * Trims the values and checks the endpoint.
+		 *
+		 * @throws IllegalArgumentException when the endpoint is blank or not an
+		 *                                  absolute http or https url with a host
+		 */
+		public ExternalServer {
+			endpoint = ValueUtils.requireNonBlank(endpoint, "An external MCP server needs an endpoint");
+			validateEndpoint(endpoint);
+			authScheme = ValueUtils.trimToNull(authScheme);
+			authToken = ValueUtils.trimToNull(authToken);
+		}
+
+		/**
+		 * The external MCP server these values name, or null when all three are blank.
+		 *
+		 * @param endpoint   the http or https url of the server, or blank for none
+		 * @param authScheme the authentication scheme, or blank for none
+		 * @param authToken  the credential, or blank for none
+		 * @return the server, or null for none
+		 * @throws IllegalArgumentException when a scheme or credential comes without an
+		 *                                  endpoint, or the endpoint is not an absolute
+		 *                                  http or https url with a host
+		 */
+		public static ExternalServer of(String endpoint, String authScheme, String authToken) {
+			if (!ValueUtils.isBlank(endpoint)) {
+				return new ExternalServer(endpoint, authScheme, authToken);
+			}
+			if (!ValueUtils.isBlank(authScheme) || !ValueUtils.isBlank(authToken)) {
+				throw new IllegalArgumentException(
+						"An external MCP auth scheme or token needs the mcpEndpoint of the server it is for");
+			}
+			return null;
+		}
+
+		/**
+		 * The smss keys and values that point a project at this server, a missing
+		 * scheme or credential as an empty value.
+		 *
+		 * @return {@link IProject#MCP_ENDPOINT}, {@link IProject#MCP_AUTH_SCHEME} and
+		 *         {@link IProject#MCP_AUTH_TOKEN} with their plain values, which the
+		 *         smss writers escape
+		 */
+		public Map<String, String> smssValues() {
+			Map<String, String> values = new LinkedHashMap<>();
+			values.put(IProject.MCP_ENDPOINT, endpoint);
+			values.put(IProject.MCP_AUTH_SCHEME, authScheme == null ? "" : authScheme);
+			values.put(IProject.MCP_AUTH_TOKEN, authToken == null ? "" : authToken);
+			return values;
+		}
+
+		/**
+		 * The server as text for logs and error messages, with the credential masked.
+		 *
+		 * @return the endpoint, the scheme and a masked credential
+		 */
+		@Override
+		public String toString() {
+			return "ExternalServer[endpoint=" + endpoint + ", authScheme=" + authScheme + ", authToken="
+					+ (authToken == null ? null : Constants.SENSITIVE_INFO_MASK) + "]";
+		}
+	}
 
 	private ProjectRemoteMCP() {
 	}
@@ -179,9 +256,10 @@ public final class ProjectRemoteMCP {
 	/**
 	 * Saves a project's external MCP endpoint and credential on its smss, or clears
 	 * all three when the endpoint is null, so the project serves its own tools
-	 * again. The loaded project follows the smss, its cached MCP handler is dropped
-	 * so the next MCP call uses the new endpoint, the credential is recorded for
-	 * redaction, and the smss is pushed to the cluster.
+	 * again. The values are trimmed and written escaped. The loaded project follows
+	 * the smss, its cached MCP handler is dropped so the next MCP call uses the new
+	 * endpoint, the credential is recorded for redaction, and the smss is pushed to
+	 * the cluster.
 	 *
 	 * @param project    the project
 	 * @param endpoint   the http or https url of the external MCP server, or null
@@ -193,19 +271,11 @@ public final class ProjectRemoteMCP {
 	 *                                  https url, or the smss cannot be written
 	 */
 	public static void save(IProject project, String endpoint, String authScheme, String authToken) {
-		Map<String, String> smssUpdates = new HashMap<>();
 		// Empty values clear the keys, and the project reads a blank endpoint as no
 		// external MCP server
-		if (endpoint == null) {
-			smssUpdates.put(IProject.MCP_ENDPOINT, "");
-			smssUpdates.put(IProject.MCP_AUTH_SCHEME, "");
-			smssUpdates.put(IProject.MCP_AUTH_TOKEN, "");
-		} else {
-			validateEndpoint(endpoint);
-			smssUpdates.put(IProject.MCP_ENDPOINT, endpoint);
-			smssUpdates.put(IProject.MCP_AUTH_SCHEME, authScheme == null ? "" : authScheme);
-			smssUpdates.put(IProject.MCP_AUTH_TOKEN, authToken == null ? "" : authToken);
-		}
+		Map<String, String> smssUpdates = endpoint == null
+				? Map.of(IProject.MCP_ENDPOINT, "", IProject.MCP_AUTH_SCHEME, "", IProject.MCP_AUTH_TOKEN, "")
+				: new ExternalServer(endpoint, authScheme, authToken).smssValues();
 
 		String projectId = project.getProjectId();
 		try {

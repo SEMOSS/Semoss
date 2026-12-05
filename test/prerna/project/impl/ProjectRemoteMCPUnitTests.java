@@ -29,7 +29,10 @@ package prerna.project.impl;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -39,6 +42,8 @@ import java.io.IOException;
 import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 
 import org.junit.jupiter.api.AfterEach;
@@ -232,6 +237,67 @@ class ProjectRemoteMCPUnitTests {
 
 		assertEquals(before, Files.readString(smss));
 		verify(project, never()).resetMCP();
+	}
+
+	@Test
+	void aTokenThatTriesToAddALineIsSavedAsOneValue() throws IOException {
+		Path smss = folder.resolve("project.smss");
+		Files.writeString(smss, "CONNECTION_URL\tjdbc:h2:mem:project\n");
+		Properties smssProp = new Properties();
+		IProject project = project(smss, smssProp);
+		String token = "secret\\token\nCONNECTION_URL\tjdbc:h2:mem:other";
+
+		ProjectRemoteMCP.save(project, ENDPOINT, null, token);
+
+		Properties written = read(smss);
+		assertEquals(token, written.getProperty(IProject.MCP_AUTH_TOKEN));
+		assertEquals("jdbc:h2:mem:project", written.getProperty("CONNECTION_URL"));
+		assertEquals(token, smssProp.getProperty(IProject.MCP_AUTH_TOKEN));
+	}
+
+	@Test
+	void anExternalServerIsTrimmedAndABlankSchemeOrTokenIsNone() {
+		ProjectRemoteMCP.ExternalServer server = new ProjectRemoteMCP.ExternalServer(" " + ENDPOINT + " ", " ",
+				" secret-token ");
+
+		assertEquals(new ProjectRemoteMCP.ExternalServer(ENDPOINT, null, "secret-token"), server);
+	}
+
+	@Test
+	void noExternalServerIsNamedWhenAllThreeAreBlank() {
+		assertNull(ProjectRemoteMCP.ExternalServer.of(null, " ", ""));
+	}
+
+	@Test
+	void anExternalMcpSchemeOrTokenWithoutAnEndpointIsRefused() {
+		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
+				() -> ProjectRemoteMCP.ExternalServer.of(" ", "Basic", null));
+
+		assertTrue(refusal.getMessage().contains("mcpEndpoint"), refusal.getMessage());
+	}
+
+	@Test
+	void anExternalServerWhoseEndpointIsNotAUrlIsRefused() {
+		assertThrows(IllegalArgumentException.class,
+				() -> ProjectRemoteMCP.ExternalServer.of("ftp://mcp.example.com/mcp", null, "secret-token"));
+	}
+
+	@Test
+	void anExternalServerGivesItsSmssValuesWithEmptyValuesForNone() {
+		Map<String, String> values = new ProjectRemoteMCP.ExternalServer(ENDPOINT, null, null).smssValues();
+
+		assertEquals(List.of(IProject.MCP_ENDPOINT, IProject.MCP_AUTH_SCHEME, IProject.MCP_AUTH_TOKEN),
+				List.copyOf(values.keySet()));
+		assertEquals(Map.of(IProject.MCP_ENDPOINT, ENDPOINT, IProject.MCP_AUTH_SCHEME, "", IProject.MCP_AUTH_TOKEN, ""),
+				values);
+	}
+
+	@Test
+	void anExternalServerAsTextHidesItsToken() {
+		String text = new ProjectRemoteMCP.ExternalServer(ENDPOINT, "Basic", "secret-token").toString();
+
+		assertTrue(text.contains(ENDPOINT), text);
+		assertFalse(text.contains("secret-token"), text);
 	}
 
 	private static IProject project(Path smss, Properties smssProp) {

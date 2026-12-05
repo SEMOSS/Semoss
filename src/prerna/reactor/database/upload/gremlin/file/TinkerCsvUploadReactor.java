@@ -149,10 +149,11 @@ public class TinkerCsvUploadReactor extends AbstractDatabaseUploadFileReactor {
 		logger.info("{}. Complete...", stepCounter);
 		stepCounter++;
 
+		// the maps are escaped, so the smss reads back the JSON exactly
 		String json = GSON.toJson(((TinkerEngine) this.database).getTypeMap());
-		String mapProp = "TYPE_MAP" + "\t" + json + "\n";
+		String mapProp = "TYPE_MAP" + "\t" + Utility.escapePropertyValue(json) + "\n";
 		json = GSON.toJson(((TinkerEngine) this.database).getNameMap());
-		mapProp += "NAME_MAP" + "\t" + json + "\n";
+		mapProp += "NAME_MAP" + "\t" + Utility.escapePropertyValue(json) + "\n";
 		Files.write(Paths.get(this.tempSmss.getAbsolutePath()), mapProp.getBytes(), StandardOpenOption.APPEND);
 
 //		logger.info(stepCounter + ". Start generating default database insights");

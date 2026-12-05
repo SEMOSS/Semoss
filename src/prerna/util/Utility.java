@@ -77,6 +77,10 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.text.translate.AggregateTranslator;
+import org.apache.commons.text.translate.CharSequenceTranslator;
+import org.apache.commons.text.translate.JavaUnicodeEscaper;
+import org.apache.commons.text.translate.LookupTranslator;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -128,6 +132,12 @@ public final class Utility {
 	// A query parameter such as @Title@, or @Title-value@ where the value can hold
 	// slashes, dots and colons
 	private static final String SPECIFIED_PATTERN = "[@]{1}\\w+[-]*[\\w/.:]+[@]";
+	// Writes a value the way Properties.load reads it back: a backslash and the
+	// control characters Properties.load knows by letter are escaped by letter, and
+	// every other character outside printable ASCII becomes a unicode escape
+	private static final CharSequenceTranslator PROPERTY_VALUE_ESCAPER = new AggregateTranslator(new LookupTranslator(
+			Map.<CharSequence, CharSequence>of("\\", "\\\\", "\t", "\\t", "\n", "\\n", "\r", "\\r", "\f", "\\f")),
+			JavaUnicodeEscaper.outsideOf(0x20, 0x7e));
 
 	/**
 	 * Matches the given query against a specified pattern. While the next substring
@@ -2037,6 +2047,25 @@ public final class Utility {
 			}
 		}
 		return retProp;
+	}
+
+	/**
+	 * Escapes a value for a line of an smss or other properties file, so
+	 * {@link #loadProperties(String)} reads it back exactly as given. Backslashes
+	 * and control characters are escaped, so a value can never end its line early,
+	 * add a line of its own or run on into the next line. Characters outside
+	 * printable ASCII are written as unicode escapes, since Properties.load reads a
+	 * file as ISO 8859-1. It is for values only: a key also needs its spaces,
+	 * {@code =} and {@code :} escaped.
+	 *
+	 * @param value the value, or null for an empty value
+	 * @return the escaped value
+	 */
+	public static String escapePropertyValue(Object value) {
+		if (value == null) {
+			return "";
+		}
+		return PROPERTY_VALUE_ESCAPER.translate(value.toString());
 	}
 
 	/**

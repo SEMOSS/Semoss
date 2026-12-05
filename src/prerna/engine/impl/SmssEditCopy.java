@@ -47,8 +47,6 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
-import org.apache.commons.text.StringEscapeUtils;
-
 import prerna.engine.api.IEngine;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
@@ -56,6 +54,7 @@ import prerna.query.parsers.PropertiesTextParser;
 import prerna.security.SensitiveKeys;
 import prerna.util.Constants;
 import prerna.util.ContentChangedException;
+import prerna.util.Utility;
 
 /**
  * The copy of an engine's or project's smss that its owners, and admins, read
@@ -213,7 +212,7 @@ public final class SmssEditCopy {
 			text.append(SECRET_SECTION_HEADER);
 			for (Map.Entry<String, String> secret : secrets.entrySet()) {
 				text.append('\n').append(secret.getKey()).append('\t')
-						.append(StringEscapeUtils.escapeJava(secret.getValue()));
+						.append(Utility.escapePropertyValue(secret.getValue()));
 			}
 		}
 		Set<String> lockedKeys = lockedKeysOf(engine);
