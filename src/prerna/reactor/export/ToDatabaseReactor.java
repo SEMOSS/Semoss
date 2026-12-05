@@ -28,12 +28,10 @@
 package prerna.reactor.export;
 
 import java.io.IOException;
-import java.sql.ResultSetMetaData;
-import java.sql.SQLException;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -49,6 +47,7 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.SqlTransactionException;
 import prerna.engine.api.SqlTransactionResult.Outcome;
 import prerna.engine.impl.owl.WriteOWLEngine;
+import prerna.engine.impl.pipeline.PipelineInvocationHandler;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.database.upload.rdbms.RdbmsUploadReactorUtility;
@@ -302,39 +301,45 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 	 */
 	private void replaceTable(IRDBMSEngine engine, AbstractSqlQueryUtil sql, String[] headers, String[] sqlTypes,
 			SemossDataType[] types) {
+		if (sql.getDbType() != RdbmsTypeEnum.POSTGRES) {
+			throw new IllegalArgumentException("Overwriting an existing table is supported only on PostgreSQL. "
+					+ "Load the data into a new table instead.");
+		}
+		if (PipelineInvocationHandler.guardsMethod(engine, "insertData")
+				|| PipelineInvocationHandler.guardsMethod(engine, "bulkInsertPreparedStatement")) {
+			throw new IllegalArgumentException("This database has write guardrails that cannot check this overwrite. "
+					+ "Load the data into a new table instead.");
+		}
 		String stagingTable = "SMSSLOAD" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+		String target = sql.isSelectorKeyword(this.targetTable) ? sql.getEscapeKeyword(this.targetTable) : this.targetTable;
+		String stage = null;
 		boolean removeStaging = false;
 		try {
-			boolean transactionalDdl = QueryExecutionUtility.read(engine, connection -> {
-				var metadata = connection.getMetaData();
-				if (!metadata.supportsTransactions()) {
-					throw new IllegalArgumentException("This database cannot safely overwrite a table without transactions");
-				}
-				return metadata.supportsDataDefinitionAndDataManipulationTransactions()
-						&& !metadata.dataDefinitionCausesTransactionCommit()
-						&& !metadata.dataDefinitionIgnoredInTransactions();
-			});
-			if (!transactionalDdl && sql.getDbType() != RdbmsTypeEnum.H2_DB) {
-				throw new IllegalArgumentException("This database cannot safely replace an existing table. "
-						+ "Load the data into a new table instead");
+			String schema = QueryExecutionUtility.queryOne(engine,
+					"SELECT n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+							+ "WHERE c.oid = pg_catalog.to_regclass(?) AND c.relkind = 'r' "
+							+ "AND c.relpersistence <> 't' AND NOT c.relispartition",
+					ps -> ps.setString(1, target), rs -> rs.getString(1));
+			if (schema == null) {
+				throw new IllegalArgumentException("Could not find an ordinary PostgreSQL table named " + this.targetTable);
 			}
-			engine.insertData(sql.createTable(stagingTable, headers, sqlTypes));
+			String namespace = "\"" + schema.replace("\"", "\"\"") + "\".";
+			stage = namespace + stagingTable;
+			// The CREATE helper sanitizes bare table names, so qualify its generated name afterward.
+			String create = sql.createTable(stagingTable, headers, sqlTypes);
+			engine.insertData(create.replaceFirst(stagingTable, Matcher.quoteReplacement(stage)));
 			removeStaging = true;
-			DatabaseExportRows.insertStaged(engine, stagingTable, headers, types, this.task, this.genId, this.batchSize,
+			DatabaseExportRows.insertStaged(engine, stage, headers, types, this.task, this.genId, this.batchSize,
 					this.getLogger(CLASS_NAME));
 
-			if (transactionalDdl) {
-				engine.executeInTransaction(List.of(sql.dropTable(this.targetTable),
-						sql.alterTableName(stagingTable, this.targetTable)), 0, 0);
-				removeStaging = false;
-			} else {
-				replaceRows(engine, sql, stagingTable, headers);
-			}
+			engine.executeInTransaction(List.of(sql.dropTable(namespace + target),
+					sql.alterTableName(stage, target)), 0, 0);
+			removeStaging = false;
 		} catch (SqlTransactionException e) {
 			if (e.getResult().getOutcome() == Outcome.UNKNOWN) {
 				removeStaging = false;
 				throw new IllegalArgumentException("Could not confirm replacement of " + this.targetTable
-						+ ". Check the destination and staging table " + stagingTable + " before retrying", e);
+						+ ". Check the destination and staging table " + stage + " before retrying", e);
 			}
 			throw new IllegalArgumentException("Could not replace table " + this.targetTable, e);
 		} catch (RuntimeException e) {
@@ -344,63 +349,12 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 		} finally {
 			if (removeStaging) {
 				try {
-					engine.insertData(sql.dropTable(stagingTable));
+					engine.insertData(sql.dropTable(stage));
 				} catch (Exception e) {
-					classLogger.warn("Could not remove staging table {} from database {}", stagingTable, this.engineId, e);
+					classLogger.warn("Could not remove staging table {} from database {}", stage, this.engineId, e);
 				}
 			}
 		}
-	}
-
-	/** Retains the existing schema when the database commits DDL separately. */
-	private void replaceRows(IRDBMSEngine engine, AbstractSqlQueryUtil sql, String stagingTable, String[] headers)
-			throws Exception {
-		String destination = quotedKeyword(sql, this.targetTable);
-		QueryExecutionUtility.read(engine, connection -> {
-			try (var current = connection.createStatement();
-					var staged = connection.createStatement();
-					var before = current.executeQuery("SELECT * FROM " + destination + " WHERE 1 = 0");
-					var after = staged.executeQuery("SELECT * FROM " + stagingTable + " WHERE 1 = 0")) {
-				ResultSetMetaData destinationSchema = before.getMetaData();
-				if (!sameSchema(destinationSchema, after.getMetaData())) {
-					throw new IllegalArgumentException("This database cannot safely replace a table with a different "
-							+ "schema. Load the data into a new table instead");
-				}
-				try (var references = connection.getMetaData().getExportedKeys(destinationSchema.getCatalogName(1),
-						destinationSchema.getSchemaName(1), destinationSchema.getTableName(1))) {
-					if (references.next()) {
-						throw new IllegalArgumentException("Cannot overwrite a table referenced by a foreign key");
-					}
-				}
-			}
-			return null;
-		});
-		String columns = String.join(", ", Arrays.stream(headers, this.genId ? 1 : 0, headers.length)
-				.map(column -> quotedKeyword(sql, column)).toList());
-		engine.executeInTransaction(List.of("DELETE FROM " + destination,
-				"INSERT INTO " + destination + " (" + columns + ") SELECT " + columns + " FROM " + stagingTable), 0, 0);
-	}
-
-	private static boolean sameSchema(ResultSetMetaData before, ResultSetMetaData after) throws SQLException {
-		int columns = before.getColumnCount();
-		if (columns != after.getColumnCount()) {
-			return false;
-		}
-		for (int column = 1; column <= columns; column++) {
-			if (!before.getColumnName(column).equals(after.getColumnName(column))
-					|| before.getColumnType(column) != after.getColumnType(column)
-					|| before.getPrecision(column) != after.getPrecision(column)
-					|| before.getScale(column) != after.getScale(column)
-					|| before.isNullable(column) != after.isNullable(column)
-					|| before.isAutoIncrement(column) != after.isAutoIncrement(column)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	private static String quotedKeyword(AbstractSqlQueryUtil sql, String name) {
-		return sql.isSelectorKeyword(name) ? sql.getEscapeKeyword(name) : name;
 	}
 
 	///////////////////////////////////////////////////////////////////////////
