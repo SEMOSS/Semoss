@@ -29,6 +29,9 @@ package prerna.sablecc2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 import java.util.List;
 import java.util.Properties;
@@ -36,6 +39,7 @@ import java.util.Properties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import prerna.om.Insight;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -50,6 +54,22 @@ class PixelRunnerUnitTests {
 	@AfterEach
 	void forgetRecordedSecrets() {
 		SecretRedactor.forgetSecrets(OWNER);
+	}
+
+	@Test
+	void failedResultsReachTheCallerWithoutEnteringTheSharedRecipe() {
+		Insight insight = spy(new Insight());
+		doAnswer(call -> {
+			assertTrue(insight.getPixelList().getPixelRecipe().isEmpty());
+			return call.callRealMethod();
+		}).when(insight).getVarStore();
+		PixelRunner runner = new PixelRunner();
+		runner.setInsight(insight);
+
+		runner.addResult("FailedStep();", NounMetadata.getErrorNounMessage("Failed step"), false);
+
+		assertTrue(insight.getPixelList().getPixelRecipe().isEmpty());
+		assertTrue(runner.getReturnPixelList().getFirst().isReturnedError());
 	}
 
 	@Test
