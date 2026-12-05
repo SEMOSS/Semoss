@@ -35,6 +35,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Vector;
@@ -52,6 +53,7 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.api.SqlTransactionResult;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.om.ThreadStore;
@@ -278,6 +280,12 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 	// need to clean up the exception it will never be thrown
 	public void insertData(String query) throws SQLException {
 		getContext().insertData(query);
+	}
+
+	@Override
+	public SqlTransactionResult executeInTransaction(List<String> statements, int timeoutSeconds, int maxRows)
+			throws SQLException {
+		return getContext().executeInTransaction(statements, timeoutSeconds, maxRows);
 	}
 
 	@Override
