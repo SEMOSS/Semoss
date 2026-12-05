@@ -28,11 +28,12 @@
 package prerna.reactor.export;
 
 import java.io.IOException;
-import java.sql.PreparedStatement;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
-import java.util.Date;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -43,9 +44,10 @@ import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
-import prerna.date.SemossDate;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.api.SqlTransactionException;
+import prerna.engine.api.SqlTransactionResult.Outcome;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.reactor.AbstractReactor;
@@ -59,8 +61,10 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EngineSyncUtility;
 import prerna.util.InternalUtility;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
+import prerna.util.sql.RdbmsTypeEnum;
 
 public class ToDatabaseReactor extends TaskBuilderReactor {
 
@@ -210,38 +214,9 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 			}
 		}
 
-		// check if overriding to an existing table
-		// that all the columns are there
 		if (this.override) {
-			// just update the metadata in case columns have changed
-			logger.info("Deleting existing table data and creating new table");
-
-			try {
-				if (queryUtil.allowsIfExistsTableSyntax()) {
-					targetEngine.insertData(queryUtil.dropTableIfExists(this.targetTable));
-				} else {
-					targetEngine.insertData(queryUtil.dropTable(this.targetTable));
-				}
-			} catch (Exception e) {
-				classLogger.error("Failed to drop table {} in database {}", this.targetTable, this.engineId, e);
-				throw new SemossPixelException(new NounMetadata(
-						"Error occurred trying to delete the existing table with message = " + e.getMessage(),
-						PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-			}
-
-			try {
-				targetEngine.insertData(queryUtil.createTable(this.targetTable, headers, sqlTypes));
-			} catch (Exception e) {
-				classLogger.error("Failed to create table {} in database {}", this.targetTable, this.engineId, e);
-				throw new SemossPixelException(new NounMetadata(
-						"Error occurred trying to create the new table with message = " + e.getMessage(),
-						PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-			}
-
-			logger.info("Finished deleting existing table data and creating new table");
-			// else if newTable create the table
+			replaceTable(targetEngine, queryUtil, headers, sqlTypes, types);
 		} else if (this.newTable) {
-			// create the table
 			logger.info("Creating new table ");
 			try {
 				targetEngine.insertData(queryUtil.createTable(this.targetTable, headers, sqlTypes));
@@ -262,159 +237,9 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 			}
 		}
 
-		Object[] getPreparedStatementArgs;
-		// prepared statements differ if we generate id
-		if (this.genId) {
-			getPreparedStatementArgs = new Object[headers.length];
-			getPreparedStatementArgs[0] = targetTable;
-			for (int headerIndex = 1; headerIndex < headers.length; headerIndex++) {
-				getPreparedStatementArgs[headerIndex] = headers[headerIndex];
-			}
-		} else {
-			getPreparedStatementArgs = new Object[headers.length + 1];
-			getPreparedStatementArgs[0] = targetTable;
-			for (int headerIndex = 0; headerIndex < headers.length; headerIndex++) {
-				getPreparedStatementArgs[headerIndex + 1] = headers[headerIndex];
-			}
-		}
-		PreparedStatement ps = null;
-		try {
-			ps = targetEngine.bulkInsertPreparedStatement(getPreparedStatementArgs);
-		} catch (SQLException e) {
-			throw new IllegalArgumentException(
-					"An error occurred creating the prepared statement with message = " + e.getMessage());
-		}
-		try {
-			// keep a batch size so we dont get heapspace
-			int count = 0;
-
-			logger.info("Begin inserting new data");
-			// we loop through every row of task result
-			while (this.task.hasNext()) {
-				Object[] nextRow = this.task.next().getValues();
-				// we need to loop through every value and cast appropriately
-				for (int colIndex = 0; colIndex < nextRow.length; colIndex++) {
-					SemossDataType type = types[colIndex];
-					if (type == SemossDataType.INT) {
-						if (nextRow[colIndex] instanceof Number) {
-							ps.setInt(colIndex + 1, ((Number) nextRow[colIndex]).intValue());
-						} else {
-							Integer value = Utility.getInteger(nextRow[colIndex] + "");
-							if (value != null) {
-								ps.setInt(colIndex + 1, value);
-							} else {
-								ps.setNull(colIndex + 1, java.sql.Types.INTEGER);
-							}
-						}
-					} else if (type == SemossDataType.DOUBLE) {
-						if (nextRow[colIndex] instanceof Number) {
-							double d = ((Number) nextRow[colIndex]).doubleValue();
-							if (Double.isFinite(d)) {
-								ps.setDouble(colIndex + 1, d);
-							} else {
-								ps.setNull(colIndex + 1, java.sql.Types.DOUBLE);
-							}
-						} else {
-							Double value = Utility.getDouble(nextRow[colIndex] + "");
-							if (value != null && Double.isFinite(value)) {
-								ps.setDouble(colIndex + 1, value);
-							} else {
-								ps.setNull(colIndex + 1, java.sql.Types.DOUBLE);
-							}
-						}
-					} else if (type == SemossDataType.DATE) {
-						if (nextRow[colIndex] == null) {
-							ps.setNull(colIndex + 1, java.sql.Types.DATE);
-						} else if (nextRow[colIndex] instanceof SemossDate) {
-							Date d = ((SemossDate) nextRow[colIndex]).getDate();
-							if (d != null) {
-								ps.setDate(colIndex + 1, new java.sql.Date(d.getTime()));
-							} else {
-								ps.setNull(colIndex + 1, java.sql.Types.DATE);
-							}
-						} else {
-							SemossDate value = SemossDate.genDateObj(nextRow[colIndex] + "");
-							if (value != null) {
-								ps.setDate(colIndex + 1, new java.sql.Date(value.getDate().getTime()));
-							} else {
-								ps.setNull(colIndex + 1, java.sql.Types.DATE);
-							}
-						}
-					} else if (type == SemossDataType.TIMESTAMP) {
-						if (nextRow[colIndex] == null) {
-							ps.setNull(colIndex + 1, java.sql.Types.DATE);
-						} else if (nextRow[colIndex] instanceof SemossDate) {
-							Date d = ((SemossDate) nextRow[colIndex]).getDate();
-							if (d != null) {
-								ps.setTimestamp(colIndex + 1, new java.sql.Timestamp(d.getTime()));
-							} else {
-								ps.setNull(colIndex + 1, java.sql.Types.TIMESTAMP);
-							}
-						} else {
-							SemossDate value = SemossDate.genDateObj(nextRow[colIndex] + "");
-							if (value != null) {
-								ps.setTimestamp(colIndex + 1, new java.sql.Timestamp(value.getDate().getTime()));
-							} else {
-								ps.setNull(colIndex + 1, java.sql.Types.TIMESTAMP);
-							}
-						}
-					} else if (type == SemossDataType.BOOLEAN) {
-						if (nextRow[colIndex] == null) {
-							ps.setNull(colIndex + 1, java.sql.Types.BOOLEAN);
-						} else {
-							Boolean var = Boolean.parseBoolean(nextRow[colIndex] + "");
-							ps.setBoolean(colIndex + 1, var);
-						}
-					} else {
-						if (nextRow[colIndex] == null) {
-							ps.setNull(colIndex + 1, java.sql.Types.VARCHAR);
-						} else {
-							String value = nextRow[colIndex] + "";
-							if (value.length() > 800) {
-								value = value.substring(0, 796) + "...";
-							}
-							ps.setString(colIndex + 1, value + "");
-						}
-					}
-				}
-				// add it
-				ps.addBatch();
-
-				// batch commit based on size
-				if (++count % this.batchSize == 0) {
-					logger.info("Executing batch .... row num = {}", count);
-					ps.executeBatch();
-				}
-			}
-
-			// well, we are done looping through now
-			logger.info("Executing final batch .... row num = {}", count);
-			ps.executeBatch(); // insert any remaining records
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to insert rows into table {} of database {}", this.targetTable,
-					this.engineId, e);
-			throw new IllegalArgumentException(
-					"An error occurred persisting data into the database with message = " + e.getMessage());
-		} finally {
-			if (ps != null) {
-				try {
-					ps.close();
-				} catch (SQLException e) {
-					classLogger.error("Failed to close the insert statement for table {} of database {}",
-							this.targetTable, this.engineId, e);
-				}
-				if (targetEngine.isConnectionPooling()) {
-					try {
-						ps.getConnection().close();
-					} catch (SQLException e) {
-						classLogger.error("Failed to close the connection used to insert into table {} of database {}",
-								this.targetTable, this.engineId, e);
-					}
-				}
-			}
+		if (!this.override) {
+			DatabaseExportRows.insert(targetEngine, this.targetTable, headers, types, this.task, this.genId,
+					this.batchSize, logger);
 		}
 
 		if (this.ignoreOWL) {
@@ -469,6 +294,113 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 				logger.info("Finished adding concept to the OWL. Total time = {} seconds", (end - start) / 1000);
 			}
 		}
+	}
+
+	/**
+	 * Loads a replacement before changing the destination. The final drop and rename
+	 * must commit together, so a failed rename leaves the original table in place.
+	 */
+	private void replaceTable(IRDBMSEngine engine, AbstractSqlQueryUtil sql, String[] headers, String[] sqlTypes,
+			SemossDataType[] types) {
+		String stagingTable = "SMSSLOAD" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+		boolean removeStaging = false;
+		try {
+			boolean transactionalDdl = QueryExecutionUtility.read(engine, connection -> {
+				var metadata = connection.getMetaData();
+				if (!metadata.supportsTransactions()) {
+					throw new IllegalArgumentException("This database cannot safely overwrite a table without transactions");
+				}
+				return metadata.supportsDataDefinitionAndDataManipulationTransactions()
+						&& !metadata.dataDefinitionCausesTransactionCommit()
+						&& !metadata.dataDefinitionIgnoredInTransactions();
+			});
+			if (!transactionalDdl && sql.getDbType() != RdbmsTypeEnum.H2_DB) {
+				throw new IllegalArgumentException("This database cannot safely replace an existing table. "
+						+ "Load the data into a new table instead");
+			}
+			engine.insertData(sql.createTable(stagingTable, headers, sqlTypes));
+			removeStaging = true;
+			DatabaseExportRows.insert(engine, stagingTable, headers, types, this.task, this.genId, this.batchSize,
+					this.getLogger(CLASS_NAME));
+
+			if (transactionalDdl) {
+				engine.executeInTransaction(List.of(sql.dropTable(this.targetTable),
+						sql.alterTableName(stagingTable, this.targetTable)), 0, 0);
+				removeStaging = false;
+			} else {
+				replaceRows(engine, sql, stagingTable, headers);
+			}
+		} catch (SqlTransactionException e) {
+			if (e.getResult().getOutcome() == Outcome.UNKNOWN) {
+				removeStaging = false;
+				throw new IllegalArgumentException("Could not confirm replacement of " + this.targetTable
+						+ ". Check the destination and staging table " + stagingTable + " before retrying", e);
+			}
+			throw new IllegalArgumentException("Could not replace table " + this.targetTable, e);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Could not replace table " + this.targetTable + ": " + e.getMessage(), e);
+		} finally {
+			if (removeStaging) {
+				try {
+					engine.insertData(sql.dropTable(stagingTable));
+				} catch (Exception e) {
+					classLogger.warn("Could not remove staging table {} from database {}", stagingTable, this.engineId, e);
+				}
+			}
+		}
+	}
+
+	/** Retains the existing schema when the database commits DDL separately. */
+	private void replaceRows(IRDBMSEngine engine, AbstractSqlQueryUtil sql, String stagingTable, String[] headers)
+			throws Exception {
+		String destination = quotedKeyword(sql, this.targetTable);
+		QueryExecutionUtility.read(engine, connection -> {
+			try (var current = connection.createStatement();
+					var staged = connection.createStatement();
+					var before = current.executeQuery("SELECT * FROM " + destination + " WHERE 1 = 0");
+					var after = staged.executeQuery("SELECT * FROM " + stagingTable + " WHERE 1 = 0")) {
+				ResultSetMetaData destinationSchema = before.getMetaData();
+				if (!sameSchema(destinationSchema, after.getMetaData())) {
+					throw new IllegalArgumentException("This database cannot safely replace a table with a different "
+							+ "schema. Load the data into a new table instead");
+				}
+				try (var references = connection.getMetaData().getExportedKeys(destinationSchema.getCatalogName(1),
+						destinationSchema.getSchemaName(1), destinationSchema.getTableName(1))) {
+					if (references.next()) {
+						throw new IllegalArgumentException("Cannot overwrite a table referenced by a foreign key");
+					}
+				}
+			}
+			return null;
+		});
+		String columns = String.join(", ", Arrays.stream(headers, this.genId ? 1 : 0, headers.length)
+				.map(column -> quotedKeyword(sql, column)).toList());
+		engine.executeInTransaction(List.of("DELETE FROM " + destination,
+				"INSERT INTO " + destination + " (" + columns + ") SELECT " + columns + " FROM " + stagingTable), 0, 0);
+	}
+
+	private static boolean sameSchema(ResultSetMetaData before, ResultSetMetaData after) throws SQLException {
+		int columns = before.getColumnCount();
+		if (columns != after.getColumnCount()) {
+			return false;
+		}
+		for (int column = 1; column <= columns; column++) {
+			if (!before.getColumnName(column).equals(after.getColumnName(column))
+					|| before.getColumnType(column) != after.getColumnType(column)
+					|| before.getPrecision(column) != after.getPrecision(column)
+					|| before.getScale(column) != after.getScale(column)
+					|| before.isNullable(column) != after.isNullable(column)
+					|| before.isAutoIncrement(column) != after.isAutoIncrement(column)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static String quotedKeyword(AbstractSqlQueryUtil sql, String name) {
+		return sql.isSelectorKeyword(name) ? sql.getEscapeKeyword(name) : name;
 	}
 
 	///////////////////////////////////////////////////////////////////////////
