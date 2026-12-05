@@ -28,19 +28,24 @@
 package prerna.sablecc2;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Properties;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import prerna.om.Insight;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.security.SecretRedactor;
 import prerna.usertracking.AuditSanitizer;
+import prerna.util.SandboxedJavaExecution;
 
 class PixelRunnerUnitTests {
 
@@ -50,6 +55,24 @@ class PixelRunnerUnitTests {
 	@AfterEach
 	void forgetRecordedSecrets() {
 		SecretRedactor.forgetSecrets(OWNER);
+		SandboxedJavaExecution.clearSandboxRootForCurrentThread();
+	}
+
+	@Test
+	void aRunLeavesTheThreadWithTheSandboxFolderItFound(@TempDir Path folder) {
+		// a reactor's insight.runPixel runs inside the run that set the user's folder
+		String outerFolder = folder.toAbsolutePath().normalize().toString();
+		SandboxedJavaExecution.setSandboxRootForCurrentThread(outerFolder);
+
+		new PixelRunner().runPixel("1;", new Insight());
+
+		assertEquals(outerFolder, SandboxedJavaExecution.sandboxRootForCurrentThread());
+
+		// a run on a thread that had no folder leaves none behind for the next request
+		SandboxedJavaExecution.clearSandboxRootForCurrentThread();
+		new PixelRunner().runPixel("1;", new Insight());
+
+		assertNull(SandboxedJavaExecution.sandboxRootForCurrentThread());
 	}
 
 	@Test

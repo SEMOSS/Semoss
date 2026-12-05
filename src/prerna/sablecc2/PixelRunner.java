@@ -155,6 +155,8 @@ public class PixelRunner {
 
 		final boolean USER_CHROOT = insight.getUser() != null
 				&& Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE));
+		// a reactor that runs pixel through its insight nests this call inside another run
+		final String outerSandboxRoot = SandboxedJavaExecution.sandboxRootForCurrentThread();
 		try {
 			if (USER_CHROOT) {
 				SandboxedJavaExecution
@@ -218,8 +220,8 @@ public class PixelRunner {
 			this.encodingList.clear();
 			this.encodedTextToOriginal.clear();
 
-			// always clear the sandbox
-			SandboxedJavaExecution.clearSandboxRootForCurrentThread();
+			// give back the folder this run found, so the outer run keeps its user's folder
+			SandboxedJavaExecution.setSandboxRootForCurrentThread(outerSandboxRoot);
 		}
 	}
 
