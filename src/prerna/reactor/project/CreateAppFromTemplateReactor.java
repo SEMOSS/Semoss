@@ -97,6 +97,11 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(this.keysToGet[index++]) + "");
 		String gitProvider = this.keyValue.get(this.keysToGet[index++]);
 		String gitCloneUrl = this.keyValue.get(this.keysToGet[index++]);
+		// the same name rules as creating a project
+		if (newProjectName == null || !Utility.validateName(newProjectName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
+		}
 
 		// make sure valid id for user
 		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectTemplateId)) {

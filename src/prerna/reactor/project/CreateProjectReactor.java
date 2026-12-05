@@ -44,13 +44,11 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
-import prerna.util.ValueUtils;
 
 /**
  * Creates a standard SEMOSS project after applying authentication, naming, and
@@ -61,7 +59,8 @@ import prerna.util.ValueUtils;
  * created through their dedicated reactors.
  * <p>
  * The new project's MCP can point at an external MCP server in the same call,
- * as SetRemoteMCP does.
+ * as SetRemoteMCP does. The server goes into the project's first smss, so the
+ * project is created with it or not at all.
  */
 public class CreateProjectReactor extends AbstractReactor {
 
@@ -153,38 +152,19 @@ public class CreateProjectReactor extends AbstractReactor {
 		String gitProvider = this.keyValue.get(this.keysToGet[index++]);
 		String gitCloneUrl = this.keyValue.get(this.keysToGet[index++]);
 
-		String mcpEndpoint = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MCP_ENDPOINT.getKey()));
-		String mcpAuthScheme = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MCP_AUTH_SCHEME.getKey()));
-		String mcpAuthToken = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MCP_AUTH_TOKEN.getKey()));
-		// the external MCP is checked before the project exists, so a refused call
-		// creates nothing
-		if (mcpEndpoint == null) {
-			if (mcpAuthScheme != null || mcpAuthToken != null) {
-				throw new IllegalArgumentException(
-						"An external MCP auth scheme or token needs the mcpEndpoint of the server it is for");
-			}
-		} else {
-			ProjectRemoteMCP.requireUserCanSet(user, mcpEndpoint, null);
-			ProjectRemoteMCP.validateEndpoint(mcpEndpoint);
-		}
+		// The endpoint is checked here, and generateNewProject checks that the user
+		// may set it, both before the project exists, so a refused call creates
+		// nothing
+		ProjectRemoteMCP.ExternalServer externalMcp = ProjectRemoteMCP.ExternalServer.of(
+				this.keyValue.get(ReactorKeysEnum.MCP_ENDPOINT.getKey()),
+				this.keyValue.get(ReactorKeysEnum.MCP_AUTH_SCHEME.getKey()),
+				this.keyValue.get(ReactorKeysEnum.MCP_AUTH_TOKEN.getKey()));
 
 		// generateNewProject runs the publisher and admin only checks for adding a
-		// project of this type, registers it in the security database and makes
-		// the user owner
+		// project of this type, writes the external MCP server into the project's
+		// first smss, registers it in the security database and makes the user owner
 		IProject project = ProjectHelper.generateNewProject(projectName, projectType, global, gitProvider, gitCloneUrl,
-				this.insight.getUser(), logger);
-
-		NounMetadata mcpWarning = null;
-		if (mcpEndpoint != null) {
-			try {
-				ProjectRemoteMCP.save(project, mcpEndpoint, mcpAuthScheme, mcpAuthToken);
-			} catch (IllegalArgumentException | SemossPixelException e) {
-				// the project exists, so it is returned with what to set again
-				mcpWarning = NounMetadata.getWarningNounMessage(
-						"The project was created, but its external MCP could not be saved. Set it with SetRemoteMCP. "
-								+ e.getMessage());
-			}
-		}
+				externalMcp, this.insight.getUser(), logger);
 
 		Map<String, Object> retMap = UploadUtilities.getProjectReturnData(this.insight.getUser(),
 				project.getProjectId());
@@ -194,9 +174,6 @@ public class CreateProjectReactor extends AbstractReactor {
 				PixelOperationType.MARKET_PLACE_ADDITION);
 		if (warning != null) {
 			retNoun.addAdditionalReturn(warning);
-		}
-		if (mcpWarning != null) {
-			retNoun.addAdditionalReturn(mcpWarning);
 		}
 		return retNoun;
 	}

@@ -278,7 +278,8 @@ public final class UploadUtilities {
 		if (engineName == null || engineName.isEmpty()) {
 			throw new IllegalArgumentException("Need to provide a name for the database");
 		}
-		// both become the engine folder and file names, so check them before anything is written
+		// both become the engine folder and file names,
+		// so check them before anything is written
 		Utility.requireSafePathSegment(engineName, "engine name");
 		Utility.requireSafePathSegment(engineId, "engine id");
 
@@ -645,7 +646,7 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", jnlName);
+								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -674,7 +675,7 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", jnlName);
+								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -1494,44 +1495,8 @@ public final class UploadUtilities {
 		details.keySet().removeIf(CATALOG_NAME_KEY::equalsIgnoreCase);
 	}
 
-	static String escapeSmssPropertyValue(Object value) {
-		if (value == null) {
-			return "";
-		}
-
-		String stringValue = value.toString();
-		StringBuilder escapedValue = new StringBuilder(stringValue.length());
-		for (int i = 0; i < stringValue.length(); i++) {
-			char character = stringValue.charAt(i);
-			switch (character) {
-			case '\\':
-				escapedValue.append("\\\\");
-				break;
-			case '\t':
-				escapedValue.append("\\t");
-				break;
-			case '\r':
-				escapedValue.append("\\r");
-				break;
-			case '\n':
-				escapedValue.append("\\n");
-				break;
-			case '\f':
-				escapedValue.append("\\f");
-				break;
-			default:
-				if (character < 0x20 || character > 0x7e) {
-					escapedValue.append(String.format("\\u%04x", (int) character));
-				} else {
-					escapedValue.append(character);
-				}
-			}
-		}
-		return escapedValue.toString();
-	}
-
 	private static void writeSmssProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
-		bufferedWriter.write(key + "\t" + escapeSmssPropertyValue(value) + "\n");
+		bufferedWriter.write(key + "\t" + Utility.escapePropertyValue(value) + "\n");
 	}
 
 	/**
@@ -1543,8 +1508,9 @@ public final class UploadUtilities {
 	 * @return
 	 */
 	private static String getEngineTempSmssLoc(IEngine.CATALOG_TYPE engineType, String engineId, String engineName) {
-		// the id and name come from callers and remote APIs, so the file has to stay in the engine folder;
-		// each is checked on its own, since the unique name normalizes away segments such as ..
+		// the id and name come from callers and remote APIs, so the file has to stay
+		// in the engine folder; each is checked on its own, since the unique name
+		// normalizes away segments such as ..
 		Utility.requireSafePathSegment(engineId, "engine id");
 		if (engineName != null) {
 			Utility.requireSafePathSegment(engineName, "engine name");

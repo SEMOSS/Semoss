@@ -77,6 +77,10 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.text.translate.AggregateTranslator;
+import org.apache.commons.text.translate.CharSequenceTranslator;
+import org.apache.commons.text.translate.JavaUnicodeEscaper;
+import org.apache.commons.text.translate.LookupTranslator;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -105,7 +109,6 @@ import prerna.engine.api.IReactorFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.IVenvEngine;
-import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.om.IStringExportProcessor;
 import prerna.project.api.IProject;
@@ -128,6 +131,12 @@ public final class Utility {
 	// A query parameter such as @Title@, or @Title-value@ where the value can hold
 	// slashes, dots and colons
 	private static final String SPECIFIED_PATTERN = "[@]{1}\\w+[-]*[\\w/.:]+[@]";
+	// Writes a value the way Properties.load reads it back: a backslash and the
+	// control characters Properties.load knows by letter are escaped by letter, and
+	// every other character outside printable ASCII becomes a unicode escape
+	private static final CharSequenceTranslator PROPERTY_VALUE_ESCAPER = new AggregateTranslator(new LookupTranslator(
+			Map.<CharSequence, CharSequence>of("\\", "\\\\", "\t", "\\t", "\n", "\\n", "\r", "\\r", "\f", "\\f")),
+			JavaUnicodeEscaper.outsideOf(0x20, 0x7e));
 
 	/**
 	 * Matches the given query against a specified pattern. While the next substring
@@ -1813,8 +1822,10 @@ public final class Utility {
 		return normalizedString;
 	}
 
-	// true when the value (e.g. an id from the DB or a remote API) is one folder/file name: not blank, not . or .., no separator or NUL
-	// checked again after NFKC, since normalizePath applies it and full-width forms can turn into / \ or .
+	// true when the value (e.g. an id from the DB or a remote API) is one
+	// folder/file name: not blank, not . or .., no separator or NUL
+	// checked again after NFKC, since normalizePath applies it and full-width
+	// forms can turn into / \ or .
 	public static boolean isSafePathSegment(String value) {
 		return value != null && isSingleName(value) && isSingleName(Normalizer.normalize(value, Form.NFKC));
 	}
@@ -1824,7 +1835,8 @@ public final class Utility {
 				&& value.indexOf('\\') < 0 && value.indexOf('\0') < 0;
 	}
 
-	// returns the value, or logs and throws IllegalArgumentException when it is not a single safe name
+	// returns the value, or logs and throws
+	// IllegalArgumentException when it is not a single safe name
 	public static String requireSafePathSegment(String value, String what) {
 		if (!isSafePathSegment(value)) {
 			classLogger.warn("Refused {} that is not a single safe folder name: {}", what, cleanLogString(value));
@@ -1833,8 +1845,9 @@ public final class Utility {
 		return value;
 	}
 
-	// one name (e.g. an id from the DB or a remote API) under a folder; logs and throws IllegalArgumentException
-	// unless it is a single safe name whose normalized path is a direct child of the folder
+	// one name (e.g. an id from the DB or a remote API) under a folder; logs and
+	// throws IllegalArgumentException unless it is a single safe name whose
+	// normalized path is a direct child of the folder
 	public static String childPath(String folder, String name, String what) {
 		requireSafePathSegment(name, what);
 		Path base = checkedBaseFolder(folder, what);
@@ -1843,12 +1856,14 @@ public final class Utility {
 			classLogger.warn("Refused {} that leaves its folder: {}", what, cleanLogString(name));
 			throw new IllegalArgumentException("Not a valid " + what);
 		}
-		// same string form callers had before (folder + separator + name), from the checked name
+		// same string form callers had before (folder + separator + name),
+		// from the checked name
 		return folder + File.separator + child.getFileName();
 	}
 
-	// a relative path (sub folders allowed) under a folder; logs and throws IllegalArgumentException when it is
-	// blank, absolute, changes under NFKC or would leave the folder; returns the normalized path
+	// a relative path (sub folders allowed) under a folder; logs and throws
+	// IllegalArgumentException when it is blank, absolute, changes under NFKC or
+	// would leave the folder; returns the normalized path
 	public static String pathWithin(String folder, String relative, String what) {
 		if (relative == null || relative.isBlank() || relative.indexOf('\0') >= 0
 				|| !relative.equals(Normalizer.normalize(relative, Form.NFKC))) {
@@ -1874,7 +1889,8 @@ public final class Utility {
 		return Path.of(folder).toAbsolutePath().normalize();
 	}
 
-	// characters the file system does not allow (e.g. : on Windows) are logged like any other refused value
+	// characters the file system does not allow (e.g. : on Windows) are logged like
+	// any other refused value
 	private static Path checkedPath(String value, String what) {
 		try {
 			return Path.of(value);
@@ -1884,7 +1900,8 @@ public final class Utility {
 		}
 	}
 
-	// the real path of the nearest existing part, so a folder that is not created yet still compares true
+	// the real path of the nearest existing part, so a folder that is not created
+	// yet still compares true
 	private static Path realPathOfExisting(Path path) {
 		Path existing = path;
 		while (existing != null && !Files.exists(existing)) {
@@ -2037,6 +2054,25 @@ public final class Utility {
 			}
 		}
 		return retProp;
+	}
+
+	/**
+	 * Escapes a value for a line of an smss or other properties file, so
+	 * {@link #loadProperties(String)} reads it back exactly as given. Backslashes
+	 * and control characters are escaped, so a value can never end its line early,
+	 * add a line of its own or run on into the next line. Characters outside
+	 * printable ASCII are written as unicode escapes, since Properties.load reads a
+	 * file as ISO 8859-1. It is for values only: a key also needs its spaces,
+	 * {@code =} and {@code :} escaped.
+	 *
+	 * @param value the value, or null for an empty value
+	 * @return the escaped value
+	 */
+	public static String escapePropertyValue(Object value) {
+		if (value == null) {
+			return "";
+		}
+		return PROPERTY_VALUE_ESCAPER.translate(value.toString());
 	}
 
 	/**
@@ -2685,6 +2721,21 @@ public final class Utility {
 	public static Boolean validateName(String name) {
 		String regex = "^[a-zA-Z][a-zA-Z0-9 _-]*$";
 		return name.matches(regex);
+	}
+
+	/**
+	 * Turns text, such as a display name, into a name {@link #validateName(String)}
+	 * accepts: each run of characters a name cannot hold becomes one space, and
+	 * anything before the first letter is left out.
+	 *
+	 * @param text the text, or null
+	 * @return the name, or an empty string when the text has no letter
+	 */
+	public static String toValidName(String text) {
+		if (text == null) {
+			return "";
+		}
+		return text.replaceAll("[^a-zA-Z0-9_-]+", " ").replaceFirst("^[^a-zA-Z]+", "").trim();
 	}
 
 	/**

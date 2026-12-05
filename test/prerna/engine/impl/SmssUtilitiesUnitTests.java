@@ -428,6 +428,53 @@ public class SmssUtilitiesUnitTests extends SemossUnitTest {
 	}
 
 	@Test
+	void testCreateTempProjectSmssWritesTheAdditionalPropertiesExactly() throws IOException {
+		Path base = tempDir.resolve("Semoss");
+		Files.createDirectories(base.resolve("project"));
+		Properties coreProp = new Properties();
+		coreProp.setProperty(Constants.BASE_FOLDER, base.toAbsolutePath().toString());
+		InternalUtility.setCoreProp(coreProp);
+		// A value that tried to add a line of its own stays one value
+		String token = "secret\\token\n" + IEngine.PIPELINE + "\tother.json";
+
+		File f = SmssUtilities.createTemporaryProjectSmss("pid", "pname", IProject.PROJECT_TYPE.CODE, null, null,
+				RdbmsTypeEnum.H2_DB,
+				Map.of(IProject.MCP_ENDPOINT, "https://mcp.example.com/mcp", IProject.MCP_AUTH_TOKEN, token));
+
+		Properties load = new Properties();
+		try (InputStream in = Files.newInputStream(f.toPath())) {
+			load.load(in);
+		}
+
+		assertEquals("pid", load.getProperty(Constants.PROJECT));
+		assertEquals("https://mcp.example.com/mcp", load.getProperty(IProject.MCP_ENDPOINT));
+		assertEquals(token, load.getProperty(IProject.MCP_AUTH_TOKEN));
+		assertEquals("pipeline.json", load.getProperty(IEngine.PIPELINE));
+	}
+
+	@Test
+	void testCreateTempProjectSmssWritesTheNameAndGitDetailsExactly() throws IOException {
+		Path base = tempDir.resolve("Semoss");
+		Files.createDirectories(base.resolve("project"));
+		Properties coreProp = new Properties();
+		coreProp.setProperty(Constants.BASE_FOLDER, base.toAbsolutePath().toString());
+		InternalUtility.setCoreProp(coreProp);
+		String projectName = "Caf\u00e9 Sales";
+		// A clone url that tried to add a line of its own stays one value
+		String gitCloneUrl = "https://git.example.com/team/repo.git\n" + Constants.PROJECT + "\tother";
+
+		File f = SmssUtilities.createTemporaryProjectSmss("pid", projectName, IProject.PROJECT_TYPE.CODE, "github",
+				gitCloneUrl, RdbmsTypeEnum.H2_DB);
+
+		Properties load = Utility.loadProperties(f);
+		assertEquals("pid", load.getProperty(Constants.PROJECT));
+		assertEquals(projectName, load.getProperty(Constants.PROJECT_ALIAS));
+		assertEquals(projectName, load.getProperty(Constants.PROJECT_DISPLAY_NAME));
+		assertEquals("github", load.getProperty(Constants.PROJECT_GIT_PROVIDER));
+		assertEquals(gitCloneUrl, load.getProperty(Constants.PROJECT_GIT_CLONE));
+	}
+
+	@Test
 	void testCreateTempAsset() throws IOException {
 		Path base = tempDir.resolve("Semoss");
 		Files.createDirectories(base);

@@ -37,19 +37,6 @@ import org.junit.jupiter.api.Test;
 class UploadUtilitiesUnitTests {
 
 	@Test
-	void smssValuesPreserveControlCharactersBackslashesAndUnicode() {
-		String value = "First line\nSecond line with \\${PLACEHOLDER}\tand caf\u00e9";
-		String serialized = UploadUtilities.escapeSmssPropertyValue(value);
-
-		assertEquals(value, Utility.loadPropertiesString("PROPERTY\t" + serialized).getProperty("PROPERTY"));
-	}
-
-	@Test
-	void nullSmssValueIsWrittenAsEmpty() {
-		assertEquals("", UploadUtilities.escapeSmssPropertyValue(null));
-	}
-
-	@Test
 	void catalogNameIsDroppedFromEngineDetailsInAnyCase() {
 		Map<String, Object> details = new HashMap<>();
 		details.put(UploadUtilities.CATALOG_NAME_KEY, "My PII Filter");
@@ -59,8 +46,7 @@ class UploadUtilitiesUnitTests {
 
 		UploadUtilities.removeCatalogName(details);
 
-		assertEquals(Map.of("MODEL_NAME", "urchade/gliner_multi-v2.1", "GUARDRAIL_TYPE", "EMBEDDED_GLINER"),
-				details);
+		assertEquals(Map.of("MODEL_NAME", "urchade/gliner_multi-v2.1", "GUARDRAIL_TYPE", "EMBEDDED_GLINER"), details);
 	}
 
 	@Test

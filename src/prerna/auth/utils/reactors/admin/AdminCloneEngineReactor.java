@@ -109,15 +109,16 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 			if (sourceName == null || sourceName.trim().isEmpty()) {
 				sourceName = source.getEngineName();
 			}
-			// Path separators in the source name become dashes, so the default name
-			// passes the check below
-			cloneName = sourceName.replace('/', '-').replace('\\', '-') + DEFAULT_NAME_SUFFIX;
+			// The source name can hold characters a name cannot, so the default name
+			// leaves them out and passes the check below
+			cloneName = Utility.toValidName(sourceName) + DEFAULT_NAME_SUFFIX;
 		}
 		cloneName = cloneName.trim();
-		// The name becomes part of the clone's folder and smss file names, so a
-		// path separator in it is refused
-		if (cloneName.contains("/") || cloneName.contains("\\")) {
-			throw new IllegalArgumentException("The name of the clone cannot contain / or \\");
+		// The same name rules as creating an engine. The name also becomes part of
+		// the clone's folder and smss file names
+		if (!Utility.validateName(cloneName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 
 		logger.info("Cloning engine {} as {}", Utility.cleanLogString(engineId), Utility.cleanLogString(cloneName));
@@ -156,12 +157,15 @@ public class AdminCloneEngineReactor extends AbstractReactor {
 
 				Inputs:
 				  engineId    (required) - the id of the engine to clone.
-				  catalogName (optional) - the name of the clone; defaults to the engine name followed by "Copy".
+				  catalogName (optional) - the name of the clone, which starts with a letter and holds only \
+				letters, numbers, spaces, _ and -; defaults to the engine name, without the characters a name \
+				cannot hold, followed by "Copy".
 
 				Returns a map (MARKET_PLACE_ADDITION/UPLOAD_RETURN_MAP) with the catalog details of the clone.
 				""").key(ENGINE_ID_KEY, "The id of the engine to clone")
-				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone. Defaults to the engine name followed by \""
-						+ DEFAULT_NAME_SUFFIX.trim() + "\"")
+				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone, which starts with a letter and holds only "
+						+ "letters, numbers, spaces, _ and -. Defaults to the engine name, without the characters a "
+						+ "name cannot hold, followed by \"" + DEFAULT_NAME_SUFFIX.trim() + "\"")
 				.output(Map.class, "The catalog details of the clone");
 	}
 

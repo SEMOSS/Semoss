@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -49,8 +50,6 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import prerna.auth.User;
-import prerna.auth.utils.CatalogAdminSettings;
-import prerna.auth.utils.SecurityAdminUtils;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
@@ -58,7 +57,6 @@ import prerna.project.impl.ProjectRemoteMCP;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
@@ -73,12 +71,13 @@ import prerna.util.UploadUtilities;
  * (inference-tracking WORKSPACE row + WORKSPACE_RESOURCE links for workspaces;
  * skill-metadata wiring for skills) that {@code CreateProject} does not
  * perform. Leaving those paths open let callers create half-materialized
- * projects that downstream readers couldn't see — see the AgentPicker bug
- * that motivated this guard.
+ * projects that downstream readers couldn't see — see the AgentPicker bug that
+ * motivated this guard.
  *
  * <p>
- * It also covers the external MCP a project can be created with: the endpoint
- * and the user's right to set it are checked before the project exists.
+ * It also covers the external MCP a project can be created with: the reactor
+ * checks the endpoint before the project exists and hands the server to
+ * {@link ProjectHelper}, which writes it into the project's first smss.
  */
 class CreateProjectReactorTest {
 
@@ -125,8 +124,7 @@ class CreateProjectReactorTest {
 	void rejectsSkillType() {
 		setKeys("MyProject", "SKILL");
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> reactor.execute());
-		assertTrue(ex.getMessage().contains("SKILL"),
-				"error must name the rejected type — actual: " + ex.getMessage());
+		assertTrue(ex.getMessage().contains("SKILL"), "error must name the rejected type — actual: " + ex.getMessage());
 		assertTrue(ex.getMessage().contains("CreateSkill"),
 				"error must point caller at CreateSkill — actual: " + ex.getMessage());
 	}
@@ -176,33 +174,13 @@ class CreateProjectReactorTest {
 	// ---------- external MCP ----------
 
 	@Test
-	void anExternalMcpFromANonAdminIsRefusedBeforeTheProjectIsCreated() {
-		setKeys("MyProject", "CODE");
-		reactor.keyValue.put(ReactorKeysEnum.MCP_ENDPOINT.getKey(), ENDPOINT);
-		// ProjectHelper is mocked so the test can check that no project is created
-		try (MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
-				MockedStatic<SecurityAdminUtils> admins = Mockito.mockStatic(SecurityAdminUtils.class);
-				MockedStatic<ProjectHelper> helper = Mockito.mockStatic(ProjectHelper.class)) {
-			settings.when(CatalogAdminSettings::adminOnlyExternalMcp).thenReturn(true);
-			admins.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(false);
-
-			SemossPixelException refusal = assertThrows(SemossPixelException.class, () -> reactor.execute());
-
-			assertEquals("Only admins can point a project at an external MCP server", refusal.getMessage());
-			helper.verifyNoInteractions();
-		}
-	}
-
-	@Test
 	void anExternalMcpEndpointThatIsNotAUrlIsRefusedBeforeTheProjectIsCreated() {
 		setKeys("MyProject", "CODE");
 		reactor.keyValue.put(ReactorKeysEnum.MCP_ENDPOINT.getKey(), "ftp://mcp.example.com/mcp");
-		// The mocked settings leave the external MCP open to everyone, so only the
-		// url check can refuse the call
-		try (MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
-				MockedStatic<ProjectHelper> helper = Mockito.mockStatic(ProjectHelper.class)) {
-			assertThrows(IllegalArgumentException.class, () -> reactor.execute());
+		try (MockedStatic<ProjectHelper> helper = Mockito.mockStatic(ProjectHelper.class)) {
+			IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> reactor.execute());
 
+			assertEquals("The remote MCP endpoint must be an absolute http or https url", refusal.getMessage());
 			helper.verifyNoInteractions();
 		}
 	}
@@ -222,48 +200,39 @@ class CreateProjectReactorTest {
 	@Test
 	void aProjectIsCreatedWithItsExternalMcpInOneCall() {
 		setKeys("MyProject", "CODE");
-		reactor.keyValue.put(ReactorKeysEnum.MCP_ENDPOINT.getKey(), ENDPOINT);
+		reactor.keyValue.put(ReactorKeysEnum.MCP_ENDPOINT.getKey(), " " + ENDPOINT + " ");
 		reactor.keyValue.put(ReactorKeysEnum.MCP_AUTH_SCHEME.getKey(), "Basic");
 		reactor.keyValue.put(ReactorKeysEnum.MCP_AUTH_TOKEN.getKey(), "secret-token");
 		IProject project = newProject();
-		// generateNewProject returns the mocked project, ProjectRemoteMCP only
-		// records its calls, and the return data and audit row need no database
+		// generateNewProject returns the mocked project only when it is handed the
+		// trimmed server, and the return data and audit row need no database
 		try (MockedStatic<ProjectHelper> helper = Mockito.mockStatic(ProjectHelper.class);
-				MockedStatic<ProjectRemoteMCP> remote = Mockito.mockStatic(ProjectRemoteMCP.class);
 				MockedStatic<UploadUtilities> uploads = Mockito.mockStatic(UploadUtilities.class);
 				MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class)) {
 			helper.when(() -> ProjectHelper.generateNewProject(eq("MyProject"), eq(IProject.PROJECT_TYPE.CODE),
-					eq(false), any(), any(), eq(user), any())).thenReturn(project);
+					eq(false), any(), any(), eq(new ProjectRemoteMCP.ExternalServer(ENDPOINT, "Basic", "secret-token")),
+					eq(user), any())).thenReturn(project);
 
 			NounMetadata result = reactor.execute();
 
-			remote.verify(() -> ProjectRemoteMCP.requireUserCanSet(user, ENDPOINT, null));
-			remote.verify(() -> ProjectRemoteMCP.save(project, ENDPOINT, "Basic", "secret-token"));
+			assertEquals(PixelOperationType.MARKET_PLACE_ADDITION, result.getOpType().get(0));
 			assertTrue(result.getAdditionalReturn().isEmpty());
 		}
 	}
 
 	@Test
-	void aProjectWhoseExternalMcpCannotBeSavedIsReturnedWithAWarning() {
+	void aProjectWithoutAnExternalMcpIsCreatedWithNone() {
 		setKeys("MyProject", "CODE");
-		reactor.keyValue.put(ReactorKeysEnum.MCP_ENDPOINT.getKey(), ENDPOINT);
 		IProject project = newProject();
 		try (MockedStatic<ProjectHelper> helper = Mockito.mockStatic(ProjectHelper.class);
-				MockedStatic<ProjectRemoteMCP> remote = Mockito.mockStatic(ProjectRemoteMCP.class);
 				MockedStatic<UploadUtilities> uploads = Mockito.mockStatic(UploadUtilities.class);
 				MockedStatic<UserAuditTrailUtils> audit = Mockito.mockStatic(UserAuditTrailUtils.class)) {
 			helper.when(() -> ProjectHelper.generateNewProject(eq("MyProject"), eq(IProject.PROJECT_TYPE.CODE),
-					eq(false), any(), any(), eq(user), any())).thenReturn(project);
-			remote.when(() -> ProjectRemoteMCP.save(project, ENDPOINT, null, null))
-					.thenThrow(new IllegalArgumentException("disk full"));
+					eq(false), any(), any(), isNull(), eq(user), any())).thenReturn(project);
 
 			NounMetadata result = reactor.execute();
 
-			assertEquals(1, result.getAdditionalReturn().size());
-			NounMetadata warning = result.getAdditionalReturn().get(0);
-			assertTrue(warning.getOpType().contains(PixelOperationType.WARNING));
-			assertTrue(String.valueOf(warning.getValue()).contains("could not be saved"));
-			assertTrue(String.valueOf(warning.getValue()).contains("disk full"));
+			assertTrue(result.getAdditionalReturn().isEmpty());
 		}
 	}
 
