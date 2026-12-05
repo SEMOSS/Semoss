@@ -57,15 +57,15 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.access.ModelUsageLimit;
+import prerna.auth.access.EngineGrantee;
 import prerna.auth.access.PermissionChange;
 import prerna.auth.access.PermissionErrorRules;
 import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionProblem;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
+import prerna.auth.access.UserAccess;
 import prerna.date.SemossDate;
-import prerna.engine.api.IEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -86,6 +86,7 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.query.querystruct.selectors.QueryIfSelector;
+import prerna.query.querystruct.selectors.QueryOpaqueSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.lexer.LexerException;
@@ -93,17 +94,17 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.parser.ParserException;
 import prerna.usertracking.AuditEventType;
-import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
 import prerna.util.EmailUtility;
 import prerna.util.InsightsRDBMSUtils;
+import prerna.util.InternalUtility;
 import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 
@@ -113,15 +114,52 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	private static final String INSUFFICIENT_PRIVILEGES = "Insufficient privileges to modify this project's permissions.";
 	private static final String NOT_HIGH_ENOUGH = "The user doesn't have the high enough permissions to modify this users project permission.";
+	static final String PROJECT_GRANTEES_NEED_OWNER = "Only this project's owners can change which apps and engines "
+			+ "can use it.";
+	static final String PROJECT_GRANTEE_HAS_NO_ACCESS = "This app or engine does not currently have access to the "
+			+ "project.";
+	static final String PROJECT_GRANTEE_WRITE_FAILED = "An error occurred saving this access to the project";
 	private static final String INSERT_PROJECT = "INSERT INTO PROJECT (PROJECTID, PROJECTNAME, TYPE, COST, GLOBAL, "
-			+ "DISCOVERABLE, IS_TEMPLATE, CREATEDBY, CREATEDBYTYPE, DATECREATED, DATELASTEDITED, PROJECTDISPLAYNAME) "
-			+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)";
+			+ "DISCOVERABLE, IS_TEMPLATE, HAS_CUSTOM_LOGIN, CREATEDBY, CREATEDBYTYPE, DATECREATED, DATELASTEDITED, "
+			+ "PROJECTDISPLAYNAME) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
 	private static final String UPDATE_PROJECT = "UPDATE PROJECT SET PROJECTNAME=?, TYPE=?, COST=?, GLOBAL=? "
 			+ "WHERE PROJECTID=?";
 	private static final String SELECT_STORED_INSIGHTS = "SELECT INSIGHTID, INSIGHTNAME, LAYOUT, GLOBAL, CACHEABLE, "
 			+ "CACHEMINUTES, CACHECRON, CACHEDON, CACHEENCRYPT, RECIPE, SCHEMANAME FROM INSIGHT WHERE PROJECTID=?";
 	private static final String SELECT_STORED_INSIGHT_META = "SELECT INSIGHTID, METAKEY, METAVALUE, METAORDER "
 			+ "FROM INSIGHTMETA WHERE PROJECTID=?";
+
+	/**
+	 * Marks a project as a Digital Twin: an agent that holds copies of its owner's
+	 * emails, chats and files, so it is shared with named people only. Only
+	 * {@link #markDigitalTwin} writes it; {@link #updateProjectMetadata} never sets
+	 * or clears it.
+	 */
+	public static final String DIGITAL_TWIN_METAKEY = "digital_twin";
+	/** Why sharing a Digital Twin beyond named people is refused. */
+	public static final String DIGITAL_TWIN_PEOPLE_ONLY = "A persona can only be shared with named people";
+
+	/**
+	 * A project's insights and their metadata as the security database keeps them,
+	 * read together for its insights database.
+	 */
+	private record StoredProjectInsights(List<StoredInsight> insights, List<StoredInsightMeta> metadata) {
+	}
+
+	/**
+	 * One of a project's insights as the security database keeps it.
+	 */
+	private record StoredInsight(String insightId, String insightName, String layout, boolean global, boolean cacheable,
+			int cacheMinutes, String cacheCron, LocalDateTime cachedOn, boolean cacheEncrypt, String recipe,
+			String schemaName) {
+	}
+
+	/**
+	 * One metadata value of one of a project's insights as the security database
+	 * keeps it.
+	 */
+	private record StoredInsightMeta(String insightId, String metaKey, String metaValue, int metaOrder) {
+	}
 
 	/**
 	 * Add an entire project into the security db - Expectation is not to call this
@@ -150,8 +188,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * </p>
 	 * <ol>
 	 * <li>The insights database is opened: the loaded project's, or else the one
-	 * its smss file names. A failure to open it is thrown, and nothing is
-	 * written.</li>
+	 * its smss file names. A failure to open it is thrown, and nothing is written.
+	 * A project whose type does not hold insights has none, so step 3 is
+	 * skipped.</li>
 	 * <li>A first security database transaction registers the project, or updates
 	 * its name, type, cost and global flag when it is registered already. It
 	 * commits before the insights are copied, so the project is registered even
@@ -174,13 +213,19 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * @param projectId the project
 	 * @param global    whether the project is public, for a project not yet
 	 *                  registered or reloaded
-	 * @param user      the user recorded as the creator of a project not yet
-	 *                  registered, or null
-	 * @throws Exception when the insights database cannot be opened
+	 * @param user      the signed in user, recorded as the creator of a project not
+	 *                  yet registered: creating one needs the creation rules and an
+	 *                  id no engine has, and reloading one needs the user to be
+	 *                  able to edit it; or null when the platform registers the
+	 *                  project from its smss, which gives no one access to it
+	 * @throws IllegalArgumentException when the user may not create or reload the
+	 *                                  project, or an engine has the id of a new
+	 *                                  project
+	 * @throws Exception                when the insights database cannot be opened
 	 */
 	public static void addProject(String projectId, boolean global, User user) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String smssFile = DIHelper.getInstance().getProjectProperty(projectId + "_" + Constants.STORE) + "";
+		String smssFile = InternalUtility.getProjectSmssPath(projectId) + "";
 		Properties prop = Utility.loadProperties(smssFile);
 		boolean isTemplate = Boolean.parseBoolean(prop.getProperty(Constants.IS_TEMPLATE, "false"));
 
@@ -202,6 +247,12 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					Utility.cleanLogString(SmssUtilities.getUniqueName(prop)));
 			return;
 		}
+		if (user != null && projectExists) {
+			ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
+		} else if (user != null) {
+			requireNoEngineWithId(projectId);
+			ResourceWriteAccess.requireProjectCreation(user, IProject.PROJECT_TYPE.fromSmss(prop), global);
+		}
 
 		classLogger.info("Security database going to add project with alias = {}", Utility.cleanLogString(projectName));
 
@@ -212,8 +263,10 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (Utility.projectLoaded(projectId)) {
 			rne = Utility.getProject(projectId).getInsightDatabase();
 			projectLoaded = true;
-		} else {
+		} else if (IProject.PROJECT_TYPE.fromSmss(prop).holdsInsights()) {
 			rne = ProjectHelper.loadInsightsEngine(prop, classLogger);
+		} else {
+			rne = null;
 		}
 
 		AbstractSqlQueryUtil securityQueryUtil = securityDb.getQueryUtil();
@@ -276,11 +329,14 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to save the project row of project {}", Utility.cleanLogString(projectId), e);
 		}
+		// Saving the project row can change its type on every link it is part of, so
+		// the kept links are read again
+		CatalogDependencyLinks.markChanged();
 
 		// the project's insights and their metadata, and on a reload the permissions
 		// of insights that no longer exist, in a second transaction, so a failure
 		// leaves the insight rows that were there
-		if (projectSaved) {
+		if (projectSaved && rne != null) {
 			try {
 				QueryExecutionUtility.write(securityDb, connection -> {
 					// on a reload, the insights with permissions now; an insight that still
@@ -341,7 +397,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (reloadInsights) {
 			classLogger.info("Modifying force reload to false");
 			try {
-				Utility.changePropertiesFileValue(smssFile, Constants.RELOAD_INSIGHTS, "false");
+				InternalUtility.changePropertiesFileValue(smssFile, Constants.RELOAD_INSIGHTS, "false");
 			} catch (IOException e) {
 				classLogger.error("Failed to set RELOAD_INSIGHTS to false in the smss file of project {}",
 						Utility.cleanLogString(projectId), e);
@@ -448,8 +504,35 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		addProject(projectId, projectName, projectDisplayName, projectType, projectCost, global, false, user);
 	}
 
+	/**
+	 * Adds a new project to the security database. The project is not discoverable,
+	 * and the user, when given, is recorded as its creator.
+	 *
+	 * <p>
+	 * A user needs the creation rules: the publisher rule, the admin only rule for
+	 * the project's type, and for a public project the admin only rule for making
+	 * one public. A user, admins included, never creates a project with the id of
+	 * an engine. With no user, the platform registers the project, which gives no
+	 * one access to it.
+	 *
+	 * @param projectId          the new project's id
+	 * @param projectName        its name
+	 * @param projectDisplayName its display name, or blank for its name
+	 * @param projectType        its type, as a {@link IProject.PROJECT_TYPE} name
+	 * @param projectCost        its cost
+	 * @param global             whether it is public
+	 * @param isTemplate         whether it is a template
+	 * @param user               the signed in user who creates it, or null when the
+	 *                           platform registers it
+	 * @throws IllegalArgumentException when the user may not create the project, or
+	 *                                  an engine has its id
+	 */
 	public static void addProject(String projectId, String projectName, String projectDisplayName, String projectType,
 			String projectCost, boolean global, boolean isTemplate, User user) {
+		if (user != null) {
+			requireNoEngineWithId(projectId);
+		}
+		ResourceWriteAccess.requireProjectCreation(user, projectTypeOf(projectType), global);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
 			QueryExecutionUtility.write(securityDb, connection -> {
@@ -466,9 +549,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Inserts a project's PROJECT row on the caller's connection, in its
-	 * transaction. The project is not discoverable, it was created and last edited
-	 * now, and the user, when given, is recorded as its creator. A blank display
-	 * name gives the project's name as its display name.
+	 * transaction. The project is not discoverable, has no login page of its own,
+	 * was created and last edited now, and the user, when given, is recorded as its
+	 * creator. A blank display name gives the project's name as its display name.
 	 *
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction
@@ -486,6 +569,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			ps.setBoolean(parameterIndex++, global);
 			ps.setBoolean(parameterIndex++, false);
 			ps.setBoolean(parameterIndex++, isTemplate);
+			ps.setBoolean(parameterIndex++, false);
 			if (user != null) {
 				AuthProvider ap = user.getPrimaryLogin();
 				AccessToken token = user.getAccessToken(ap);
@@ -505,29 +589,70 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		});
 	}
 
-	public static void addProjectOwner(User user, String projectId, String userId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Pair<String, String> userDetails = User.getPrimaryUserIdAndTypePair(user);
-
-		String query = "INSERT INTO PROJECTPERMISSION (USERID, PERMISSION, PROJECTID, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE, DATEADDED) VALUES (?,?,?,?,?,?)";
+	/**
+	 * The project type a type name stands for: a blank name is an INSIGHTS project,
+	 * as in an smss, and a name that is no type is none.
+	 *
+	 * @param projectType the type name, or null
+	 * @return the type, or null when the name is no project type
+	 */
+	private static IProject.PROJECT_TYPE projectTypeOf(String projectType) {
+		if (projectType == null || projectType.isBlank()) {
+			return IProject.PROJECT_TYPE.INSIGHTS;
+		}
 		try {
-			QueryExecutionUtility.executeUpdate(securityDb, query, ps -> {
-				int parameterIndex = 1;
-				ps.setString(parameterIndex++, userId);
-				ps.setInt(parameterIndex++, AccessPermissionEnum.OWNER.getId());
-				ps.setString(parameterIndex++, projectId);
-				ps.setString(parameterIndex++, userDetails.getValue0());
-				ps.setString(parameterIndex++, userDetails.getValue1());
-				ps.setTimestamp(parameterIndex++, Utility.getCurrentSqlTimestampUTC());
-			});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			classLogger.error("Failed to add project owner", e);
+			return IProject.PROJECT_TYPE.valueOf(projectType.trim());
+		} catch (IllegalArgumentException e) {
+			return null;
 		}
 	}
 
-	public static void updateProject(String projectID, String projectName, String projectType, String projectCost,
+	/**
+	 * Makes the user who created a new project its owner, with an OWNER row for
+	 * each of their logins that records them as the person who gave it. The project
+	 * must be new: created by this user, with no one given access to it yet. In an
+	 * admin operation, or the platform's own work, the user is made the owner of
+	 * any project.
+	 *
+	 * @param user      the signed in user who created the project
+	 * @param projectId the project
+	 * @throws IllegalArgumentException when there is no user, the project already
+	 *                                  has access given out, or the user did not
+	 *                                  create it
+	 */
+	public static void addProjectOwner(User user, String projectId) {
+		if (user == null) {
+			throw new IllegalArgumentException("A signed in user is needed to own project " + projectId);
+		}
+		ResourceWriteAccess.requireNewOwner(user, PermissionTargetResource.project(projectId));
+		Pair<String, String> userDetails = User.getPrimaryUserIdAndTypePair(user);
+		Set<String> userIds = new LinkedHashSet<>();
+		for (AuthProvider login : user.getLogins()) {
+			userIds.add(user.getAccessToken(login).getId());
+		}
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		String query = "INSERT INTO PROJECTPERMISSION (USERID, PERMISSION, PROJECTID, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE, DATEADDED) VALUES (?,?,?,?,?,?)";
+		for (String userId : userIds) {
+			try {
+				QueryExecutionUtility.executeUpdate(securityDb, query, ps -> {
+					int parameterIndex = 1;
+					ps.setString(parameterIndex++, userId);
+					ps.setInt(parameterIndex++, AccessPermissionEnum.OWNER.getId());
+					ps.setString(parameterIndex++, projectId);
+					ps.setString(parameterIndex++, userDetails.getValue0());
+					ps.setString(parameterIndex++, userDetails.getValue1());
+					ps.setTimestamp(parameterIndex++, Utility.getCurrentSqlTimestampUTC());
+				});
+			} catch (RuntimeException e) {
+				throw e;
+			} catch (Exception e) {
+				classLogger.error("Failed to add project owner", e);
+			}
+		}
+		SecurityModelUsageLimitUtils.markChanged();
+	}
+
+	static void updateProject(String projectID, String projectName, String projectType, String projectCost,
 			boolean global) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
@@ -540,12 +665,20 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to update project properties in the security database", e);
+		} finally {
+			// A new project type is written on every link the project is part of, so the
+			// kept links are read again
+			CatalogDependencyLinks.markChanged();
 		}
 	}
 
 	/**
 	 * Updates a project's name, type, cost and global flag on the caller's
-	 * connection, in its transaction.
+	 * connection, in its transaction. A project type is kept current on the
+	 * project's dependency links too, the links it has and the links to it
+	 * ({@link SecurityCatalogDependencyUtils#updateProjectType}), and the caller
+	 * marks the links changed once its transaction has committed
+	 * ({@link CatalogDependencyLinks#markChanged()}).
 	 *
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction
@@ -561,6 +694,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			ps.setBoolean(parameterIndex++, global);
 			ps.setString(parameterIndex++, projectId);
 		});
+		SecurityCatalogDependencyUtils.updateProjectType(connection, projectId, projectType);
 	}
 
 	/**
@@ -585,25 +719,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Delete just the insights for a project
-	 * 
-	 * @param appId
-	 */
-	public static void deleteInsightsFromProjectForRecreation(String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String deleteQuery = "DELETE FROM INSIGHT WHERE PROJECTID=?";
-		try {
-			QueryExecutionUtility.executeUpdate(securityDb, deleteQuery, ps -> {
-				int parameterIndex = 1;
-				ps.setString(parameterIndex++, projectId);
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to delete project insights before recreation", e);
-			throw new IllegalArgumentException("An error occurred deleting the insights for project " + projectId);
-		}
-	}
-
-	/**
 	 * Builds a new insights database for the project in the given folder from the
 	 * insights and insight metadata stored in the security database, and returns
 	 * its file once the database is closed.
@@ -619,15 +734,18 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * failure is logged and the file is returned without it.
 	 * </p>
 	 *
+	 * @param user       the signed in user, who needs to be able to edit the
+	 *                   project, or null for the platform's own work
 	 * @param projectId  the project
 	 * @param folderPath the folder the new insights database is made in
 	 * @return the new insights database's file
-	 * @throws Exception when the new insights database cannot be made
+	 * @throws IllegalArgumentException when the user cannot edit the project
+	 * @throws Exception                when the new insights database cannot be
+	 *                                  made
 	 */
-	public static File createInsightsDatabase(String projectId, String folderPath) throws Exception {
+	public static File createInsightsDatabase(User user, String projectId, String folderPath) throws Exception {
+		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		// TODO: potentially take into consideration playsheet legacy insights
 
 		IProject project = Utility.getProject(projectId);
 		RdbmsTypeEnum insightType = project.getInsightDatabase().getQueryUtil().getDbType();
@@ -760,45 +878,15 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * A project's insights and their metadata as the security database keeps them,
-	 * read together for its insights database.
-	 */
-	private record StoredProjectInsights(List<StoredInsight> insights, List<StoredInsightMeta> metadata) {
-	}
-
-	/**
-	 * One of a project's insights as the security database keeps it.
-	 */
-	private record StoredInsight(String insightId, String insightName, String layout, boolean global, boolean cacheable,
-			int cacheMinutes, String cacheCron, LocalDateTime cachedOn, boolean cacheEncrypt, String recipe,
-			String schemaName) {
-	}
-
-	/**
-	 * One metadata value of one of a project's insights as the security database
-	 * keeps it.
-	 */
-	private record StoredInsightMeta(String insightId, String metaKey, String metaValue, int metaOrder) {
-	}
-
-	/**
-	 * Try to reconcile and get the engine id
+	 * This method is deprecated. Please do not use and expect an projectId for
+	 * input in your method.
 	 * 
 	 * @return
 	 */
+	@Deprecated
 	public static String testUserProjectIdForAlias(User user, String potentialId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> ids = new ArrayList<String>();
-
-		// String userFilters = getUserFilters(user);
-		// String query = "SELECT DISTINCT PROJECTPERMISSION.PROJECTID "
-		// + "FROM PROJECTPERMISSION INNER JOIN PROJECT ON
-		// PROJECT.PROJECTID=PROJECTPERMISSION.PROJECTID "
-		// + "WHERE PROJECT.PROJECTNAME='" + potentialId + "' AND
-		// PROJECTPERMISSION.USERID IN " + userFilters;
-		//
-		// IRawSelectWrapper wrapper =
-		// WrapperManager.getInstance().getRawWrapper(securityDb, query);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
@@ -965,29 +1053,29 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get what permission the user has for a given app
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
-	 */
-	public static String getActualUserProjectPermission(User user, String projectId) {
-		String userPermission = SecurityUserProjectUtils.getActualUserProjectPermission(user, projectId);
-		List<String> groupUserPermissions = SecurityUserProjectUtils.getActualGroupUserProjectPermission(user,
-				projectId);
-		return SecurityUserProjectUtils.getHighestProjectPermission(userPermission, groupUserPermissions);
-	}
-
-	/**
 	 * Get a list of the project ids
 	 * 
 	 * @return
 	 */
 	public static List<String> getAllProjectIds() {
+		return getAllProjectIds(null);
+	}
+
+	/**
+	 * Lists the ids of every project on the server that has one of the given
+	 * project types.
+	 *
+	 * @param projectTypes the project types to list, as PROJECT.TYPE holds them;
+	 *                     null or empty lists the projects of every type
+	 * @return the project ids
+	 */
+	public static List<String> getAllProjectIds(List<String> projectTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
+		if (projectTypes != null && !projectTypes.isEmpty()) {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__TYPE", "==", projectTypes));
+		}
 		return QueryExecutionUtility.flushToListString(securityDb, qs);
 	}
 
@@ -1161,6 +1249,31 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * Whether a project has a login page of its own in its portal, so its portal is
+	 * served to signed out visitors for them to sign in there. A project without
+	 * one is served only to signed in users who can view it.
+	 *
+	 * @param projectId the project
+	 * @return true only when the project's custom login flag is true; false when
+	 *         the flag cannot be read
+	 */
+	public static boolean projectHasCustomLogin(String projectId) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("PROJECT__HAS_CUSTOM_LOGIN", "==", true, PixelDataType.BOOLEAN));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTID", "==", projectId));
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			return wrapper.hasNext();
+		} catch (Exception e) {
+			classLogger.error("Could not read whether project {} has a custom login page",
+					Utility.cleanLogString(projectId), e);
+			return false;
+		}
+	}
+
+	/**
 	 * Determine whether a user may clone a project. The project's owners can always
 	 * clone it; anyone else must be able to view the project, and its owner must
 	 * have enabled it as a template.
@@ -1269,10 +1382,13 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * write go through ProjectPortalsHelper, which owns when a change counts as
 	 * one.
 	 *
-	 * @param user      user performing the write
+	 * @param user      user performing the write, who needs to be able to edit the
+	 *                  project
 	 * @param projectId project that was written to
+	 * @throws IllegalArgumentException when the user cannot edit the project
 	 */
 	public static void setPortalPublish(User user, String projectId) {
+		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String updateQ = "UPDATE PROJECT SET DATELASTEDITED=?, PORTALPUBLISHED=?, PORTALPUBLISHEDUSER=?, PORTALPUBLISHEDTYPE=? WHERE PROJECTID=?";
@@ -1305,12 +1421,14 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Records that the project's reactors were compiled now, by the user's primary
-	 * login.
-	 * 
-	 * @param user
-	 * @param projectId
+	 * login. The user needs to be able to edit the project.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project
+	 * @throws IllegalArgumentException when the user cannot edit the project
 	 */
 	public static void setReactorCompilation(User user, String projectId) {
+		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String updateQ = "UPDATE PROJECT SET REACTORSCOMPILED=?, REACTORSCOMPILEDUSER=?, REACTORSCOMPILEDTYPE=? WHERE PROJECTID=?";
@@ -1351,6 +1469,61 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * The user's access level on the project now, for a request that checks several
+	 * things against one reading of it. It is the highest level among the grants in
+	 * effect, given to the user directly or to a team they are in, as
+	 * {@link #userCanEditProject} reads it, or read-only on a public project they
+	 * have no grant on, as {@link #userCanViewProject} allows. A grant that has
+	 * ended does not count, and is not removed.
+	 *
+	 * @param user      the user
+	 * @param projectId the project
+	 * @return the level, or null when the user has no access to the project
+	 */
+	public static AccessPermissionEnum getCurrentUserProjectLevel(User user, String projectId) {
+		UserAccess access = getCurrentUserProjectAccess(user, projectId);
+		return access == null ? null : access.level();
+	}
+
+	/**
+	 * The level a person holds on the project now, for a person who need not be
+	 * signed in: the highest among their own grant and the grants of the custom
+	 * teams they are in. Login provider groups are known only from a signed in
+	 * session, so their grants are not counted, and neither is the project being
+	 * public.
+	 *
+	 * @param userId    the person's login id
+	 * @param userType  the login's type, such as NATIVE
+	 * @param projectId the project
+	 * @return the level, or null when the person holds none now
+	 * @throws IllegalArgumentException when the rows cannot be read
+	 */
+	public static AccessPermissionEnum getCurrentProjectLevelOfPerson(String userId, String userType,
+			String projectId) {
+		Integer levelId = CurrentPermissionLevel.levelIdOf(userId, userType,
+				PermissionTargetResource.project(projectId));
+		return levelId == null ? null : AccessPermissionEnum.findById(levelId);
+	}
+
+	/**
+	 * The user's access on the project now, as {@link #getCurrentUserProjectLevel}
+	 * reads it, and where it comes from: their own grant, the team whose grant
+	 * gives the highest level, or the project being public.
+	 *
+	 * @param user      the user
+	 * @param projectId the project
+	 * @return the access, or null when the user has no access to the project
+	 */
+	public static UserAccess getCurrentUserProjectAccess(User user, String projectId) {
+		if (user == null) {
+			return null;
+		}
+		return CurrentPermissionLevel.toUserAccess(
+				CurrentPermissionLevel.levelAndTeamOfOrNullOnError(user, PermissionTargetResource.project(projectId)),
+				() -> projectIsGlobal(projectId));
+	}
+
+	/**
 	 * Whether the user can edit the project, as an editor or an owner. Grants that
 	 * have ended do not count.
 	 *
@@ -1362,18 +1535,24 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the request pending database permission for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param projectId
-	 * @return
+	 * The level a person asked for on the project, in their request that waits for
+	 * a decision.
+	 *
+	 * @param userId    the person's id
+	 * @param userType  the person's login type, or null to match the id alone
+	 * @param projectId the project
+	 * @return the level's id, or null when no request of theirs waits
 	 */
-	public static Integer getUserAccessRequestProjectPermission(String userId, String projectId) {
+	public static Integer getUserAccessRequestProjectPermission(String userId, String userType, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTACCESSREQUEST__PERMISSION"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__REQUEST_USERID", "==", userId));
+		if (!ValueUtils.isBlank(userType)) {
+			qs.addExplicitFilter(
+					SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__REQUEST_TYPE", "==", userType));
+		}
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
@@ -1424,16 +1603,27 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	public static List<Map<String, Object>> getProjectUsers(User user, String projectId, String searchParam,
 			String permission, long limit, long offset) throws IllegalAccessException {
-		if (!userCanViewProject(user, projectId)) {
+		if (!userCanSeeProjectPeople(user, projectId)) {
 			throw new IllegalAccessException("The user does not have access to view this project");
 		}
 		return SecurityUserProjectUtils.getProjectUsers(projectId, searchParam, permission, limit, offset);
 	}
 
+	/**
+	 * Whether a user may see who a project is shared with, and who it is not:
+	 * anyone who can view it, except on a Digital Twin, whose people are for those
+	 * who can change it. Someone a twin is only shared with is not told who else
+	 * has it, and gets the answer they would get for a project they cannot view.
+	 */
+	private static boolean userCanSeeProjectPeople(User user, String projectId) {
+		return userCanViewProject(user, projectId)
+				&& (!isDigitalTwin(projectId) || userCanEditProject(user, projectId));
+	}
+
 	public static long getProjectUsersCount(User user, String projectId, String searchParam, String permission)
 			throws IllegalAccessException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		if (!userCanViewProject(user, projectId)) {
+		if (!userCanSeeProjectPeople(user, projectId)) {
 			throw new IllegalAccessException("The user does not have access to view this project");
 		}
 		boolean hasSearchParam = searchParam != null && !(searchParam = searchParam.trim()).isEmpty();
@@ -1549,22 +1739,43 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Delete all values
-	 * 
-	 * @param projectId
+	 * Deletes a project's rows from the security database: the project and the
+	 * people and teams who can use it, its insights with the people and teams who
+	 * can use each, their metadata, frames and access requests, people's
+	 * preferences for the project and its insights (their favorites and what they
+	 * hid), the project's metadata, asset engines, access requests, dependencies,
+	 * the engines and projects it was given, the apps and agents it was given to,
+	 * its GitHub link and its usage limits. The user needs to own the project; the
+	 * user who created it can also delete it before anyone is given access to it,
+	 * which is how a failed creation is cleaned up.
+	 *
+	 * @param user      the signed in user, or null for the platform's own work
+	 * @param projectId the project
+	 * @throws IllegalArgumentException when the user may not delete the project
 	 */
-	public static void deleteProject(String projectId) {
+	public static void deleteProject(User user, String projectId) {
+		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.OWNER);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> deletes = new ArrayList<>();
 		deletes.add("DELETE FROM PROJECT WHERE PROJECTID=?");
 		deletes.add("DELETE FROM INSIGHT WHERE PROJECTID=?");
 		deletes.add("DELETE FROM PROJECTPERMISSION WHERE PROJECTID=?");
+		deletes.add("DELETE FROM GROUPPROJECTPERMISSION WHERE PROJECTID=?");
+		deletes.add("DELETE FROM USERINSIGHTPERMISSION WHERE PROJECTID=?");
+		deletes.add("DELETE FROM GROUPINSIGHTPERMISSION WHERE PROJECTID=?");
 		deletes.add("DELETE FROM USERPROJECTPREFERENCE WHERE PROJECTID=?");
 		deletes.add("DELETE FROM USERINSIGHTPREFERENCE WHERE PROJECTID=?");
 		deletes.add("DELETE FROM PROJECTMETA WHERE PROJECTID=?");
+		deletes.add("DELETE FROM INSIGHTMETA WHERE PROJECTID=?");
+		deletes.add("DELETE FROM INSIGHTFRAMES WHERE PROJECTID=?");
 		deletes.add("DELETE FROM ASSETENGINE WHERE PROJECTID=?");
 		deletes.add("DELETE FROM PROJECTACCESSREQUEST WHERE PROJECTID=?");
-		deletes.add("DELETE FROM PROJECTDEPENDENCIES WHERE PROJECTID=?");
+		deletes.add("DELETE FROM INSIGHTACCESSREQUEST WHERE PROJECTID=?");
+		deletes.add("DELETE FROM GITHUB_PROJECT_LINK WHERE PROJECT_ID=?");
+		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE='"
+				+ PermissionSubject.PROJECT_TYPE + "'");
+		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND ENGINETYPE='"
+				+ PermissionSubject.PROJECT_TYPE + "'");
 		for (String deleteQuery : deletes) {
 			try {
 				QueryExecutionUtility.executeUpdate(securityDb, deleteQuery, ps -> ps.setString(1, projectId));
@@ -1574,6 +1785,134 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to delete project", e);
 			}
 		}
+		SecurityCatalogDependencyUtils.deleteAllDependencies(projectId);
+		try {
+			QueryExecutionUtility.write(securityDb, connection -> {
+				SecurityModelUsageLimitUtils.deleteGranteeLimits(connection, projectId, PermissionSubject.PROJECT_TYPE);
+				return null;
+			});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to delete the project's model usage limits", e);
+		} finally {
+			SecurityModelUsageLimitUtils.markChanged();
+		}
+	}
+
+	/**
+	 * Gives an app or an agent a permission on a project, or changes the one it
+	 * has, as a permission batch. An app's custom reactors or an agent's runs use
+	 * the permission in place of the signed in user's own, so an agent can use a
+	 * skill its users cannot open, or an app can work with another app. A project
+	 * gives access to apps and agents only, never to an engine. Only the project's
+	 * owners can, and where only admins give access to the project, only in admin
+	 * mode ({@link SecurityAdminUtils#setProjectGranteePermission}).
+	 *
+	 * @param user              the user giving the access
+	 * @param granteeEngineId   the app or agent given the access
+	 * @param granteeEngineType its catalog type, {@code PROJECT}
+	 * @param projectId         the project
+	 * @param permission        the level, READ_ONLY or EDIT
+	 * @param endDate           when the access ends, or null
+	 * @throws IllegalAccessException when the user is not an owner of the project
+	 */
+	public static void setProjectGranteePermission(User user, String granteeEngineId, String granteeEngineType,
+			String projectId, String permission, String endDate) throws IllegalAccessException {
+		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.project(projectId),
+				List.of(projectGranteePermissionChange(granteeEngineId, granteeEngineType, projectId,
+						new PermissionGrant(permission, endDate))),
+				PermissionBatchOptions.bulkAccessManagement(false), projectGranteeErrorRules(endDate));
+	}
+
+	/**
+	 * Takes away the permission a project gives an app, an agent or an engine, as a
+	 * permission batch. Only the project's owners can.
+	 *
+	 * @param user              the user taking the access away
+	 * @param granteeEngineId   the app or engine
+	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app or an
+	 *                          agent
+	 * @param projectId         the project
+	 * @throws IllegalAccessException when the user is not an owner of the project
+	 */
+	public static void removeProjectGranteePermission(User user, String granteeEngineId, String granteeEngineType,
+			String projectId) throws IllegalAccessException {
+		PermissionBatchUtils.saveChanges(user, PermissionTargetResource.project(projectId),
+				List.of(PermissionChange.remove(PermissionSubject.ofEngine(granteeEngineId, granteeEngineType))),
+				PermissionBatchOptions.bulkAccessManagement(false), projectGranteeRemovalErrorRules());
+	}
+
+	/**
+	 * Reads the apps, agents and engines a project gives a permission to, for the
+	 * project's editors and owners: each with its subject, the grantee's id,
+	 * catalog type, name (its display name when it has one) and subtype (an app's
+	 * project type or an engine's subtype), and its access, the level and the end
+	 * date.
+	 *
+	 * @param user      the user asking
+	 * @param projectId the project
+	 * @return one entry for each app and engine, ordered by catalog type and id
+	 * @throws IllegalAccessException when the user cannot edit the project
+	 */
+	public static List<Map<String, Object>> getProjectGranteePermissions(User user, String projectId)
+			throws IllegalAccessException {
+		if (projectId == null || projectId.isBlank()) {
+			throw new IllegalArgumentException("The project id must not be null or blank");
+		}
+		String id = projectId.trim();
+		if (!PermissionBatchUtils.canViewEngines(user, PermissionTargetResource.project(id), false)) {
+			throw new IllegalAccessException(
+					"Only this project's editors and owners can see which apps and engines can use it");
+		}
+		return PermissionBatchUtils.readProjectGrantees(id);
+	}
+
+	/**
+	 * The messages the single methods for a permission a project gives throw.
+	 *
+	 * @param endDate the end date given, named when it cannot be read
+	 * @return the rules
+	 */
+	static PermissionErrorRules projectGranteeErrorRules(String endDate) {
+		return new PermissionErrorRules(endDate)
+				.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, PROJECT_GRANTEES_NEED_OWNER)
+				.illegalArgument(PermissionProblem.ErrorCode.SUBJECT_MISSING,
+						SecurityEngineUtils.GRANTEE_DOES_NOT_EXIST)
+				.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED, PROJECT_GRANTEE_WRITE_FAILED);
+	}
+
+	/**
+	 * The messages the single methods throw when the permission a project gives is
+	 * taken away.
+	 *
+	 * @return the rules
+	 */
+	static PermissionErrorRules projectGranteeRemovalErrorRules() {
+		return new PermissionErrorRules()
+				.illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, PROJECT_GRANTEES_NEED_OWNER)
+				.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS, PROJECT_GRANTEE_HAS_NO_ACCESS)
+				.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED, PROJECT_GRANTEE_WRITE_FAILED);
+	}
+
+	/**
+	 * Builds the change that leaves an app, an agent or an engine with a grant on a
+	 * project: an add when the project gives it none now, otherwise a change.
+	 *
+	 * @param granteeEngineId   the app or engine
+	 * @param granteeEngineType its catalog type, {@code PROJECT} for an app or an
+	 *                          agent
+	 * @param projectId         the project
+	 * @param grant             the level, READ_ONLY or EDIT, and the end date
+	 * @return the change
+	 */
+	static PermissionChange projectGranteePermissionChange(String granteeEngineId, String granteeEngineType,
+			String projectId, PermissionGrant grant) {
+		PermissionSubject grantee = PermissionSubject.ofEngine(granteeEngineId, granteeEngineType);
+		String catalogType = PermissionBatchUtils.catalogTypeOf(granteeEngineType);
+		boolean given = granteeEngineId != null && catalogType != null && SecurityEngine2EngineUtils
+				.getGranteePermission(new EngineGrantee(granteeEngineId.trim(), catalogType), projectId, true) != null;
+		return given ? PermissionChange.change(grantee, grant) : PermissionChange.add(grantee, grant);
 	}
 
 	/**
@@ -1601,31 +1940,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Deletes the user's grant on the project. Called when that grant has expired.
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @return
-	 */
-	public static void removeExpiredProjectUser(String userId, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String deleteQuery = "DELETE FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?";
-		try {
-			QueryExecutionUtility.executeUpdate(securityDb, deleteQuery, ps -> {
-				int parameterIndex = 1;
-				ps.setString(parameterIndex++, userId);
-				ps.setString(parameterIndex++, projectId);
-			});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new IllegalArgumentException("An error occurred removing the user permissions for this project");
-		}
-		UserAuditTrailUtils.recordExpiredPermissionRemoval(AuditTargetType.PROJECT, projectId, projectId, null, null,
-				userId);
-	}
-
-	/**
 	 * Set if the project is public to all users on this instance
 	 * 
 	 * @param user
@@ -1639,6 +1953,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (!SecurityUserProjectUtils.userIsOwner(user, projectId)) {
 			throw new IllegalAccessException(
 					"The user doesn't have the permission to set this project as global. Only the owner or an admin can perform this action.");
+		}
+		if (global) {
+			requireNotDigitalTwin(projectId);
 		}
 
 		try {
@@ -1668,6 +1985,10 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (!SecurityUserProjectUtils.userIsOwner(user, projectId)) {
 			throw new IllegalAccessException(
 					"The user doesn't have permission to set this project as a template. Only the owner or an admin can perform this action.");
+		}
+		if (isTemplate) {
+			// a template can be cloned by anyone who can view it
+			requireNotDigitalTwin(projectId);
 		}
 		boolean updated = setProjectTemplate(projectId, isTemplate);
 		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_TEMPLATE_UPDATE, projectId, null,
@@ -1711,11 +2032,76 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Set a project and all its insights to be global
-	 * 
-	 * @param projectId
+	 * Sets whether a project has a login page of its own in its portal. With it,
+	 * the portal is served to signed out visitors so they can sign in there;
+	 * without it, only signed in users who can view the project get the portal.
+	 * Only the project's owners can change it, and a Digital Twin never has one,
+	 * since it is shared with named people only.
+	 *
+	 * @param user           the signed in user
+	 * @param projectId      the project
+	 * @param hasCustomLogin whether the project has its own login page
+	 * @throws IllegalAccessException   when the user is not an owner of the project
+	 * @throws IllegalArgumentException when the project is a Digital Twin, or does
+	 *                                  not exist
+	 */
+	public static void setProjectCustomLogin(User user, String projectId, boolean hasCustomLogin)
+			throws IllegalAccessException {
+		if (!userIsOwner(user, projectId)) {
+			throw new IllegalAccessException("Only this project's owners can change whether it has its own login page");
+		}
+		if (hasCustomLogin) {
+			requireNotDigitalTwin(projectId);
+		}
+		updateProjectCustomLogin(projectId, hasCustomLogin);
+		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_CUSTOM_LOGIN_UPDATE, projectId, null,
+				Map.of("field", "customLogin", "customLogin", hasCustomLogin));
+	}
+
+	/**
+	 * Writes a project's custom login flag, with no permission check. The callers
+	 * check who may change it first: {@link #setProjectCustomLogin} for the
+	 * project's owners, and {@link SecurityAdminUtils#setProjectCustomLogin} for
+	 * admins.
+	 *
+	 * @param projectId      the project
+	 * @param hasCustomLogin whether the project has its own login page
+	 * @throws IllegalArgumentException when the project does not exist, or the flag
+	 *                                  cannot be written
+	 */
+	static void updateProjectCustomLogin(String projectId, boolean hasCustomLogin) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		try {
+			QueryExecutionUtility.write(securityDb, connection -> {
+				try (PreparedStatement ps = connection
+						.prepareStatement("UPDATE PROJECT SET HAS_CUSTOM_LOGIN=? WHERE PROJECTID=?")) {
+					ps.setBoolean(1, hasCustomLogin);
+					ps.setString(2, projectId);
+					if (ps.executeUpdate() != 1) {
+						throw new IllegalArgumentException("Project " + projectId + " does not exist");
+					}
+				}
+				return null;
+			});
+		} catch (IllegalArgumentException e) {
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Could not set whether project {} has a custom login page",
+					Utility.cleanLogString(projectId), e);
+			throw new IllegalArgumentException("Could not set whether the project has its own login page", e);
+		}
+	}
+
+	/**
+	 * Makes a project and all its insights public. Only the platform's own work
+	 * does, inside a platform operation, such as seeding the platform's own
+	 * projects.
+	 *
+	 * @param projectId the project
+	 * @throws IllegalArgumentException when the call is not the platform's own work
 	 */
 	public static void setProjectCompletelyGlobal(String projectId) {
+		ResourceWriteAccess.requirePlatform("make project " + projectId + " and its insights public");
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
 			QueryExecutionUtility.write(securityDb, connection -> {
@@ -1764,6 +2150,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (!SecurityProjectUtils.userIsOwner(user, projectId)) {
 			throw new IllegalAccessException(
 					"The user doesn't have the permission to set this project as discoverable. Only the owner or an admin can perform this action.");
+		}
+		if (discoverable) {
+			requireNotDigitalTwin(projectId);
 		}
 
 		try {
@@ -1815,1015 +2204,34 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/*
-	 * Project Dependencies
-	 */
-
-	/**
-	 * Update the project dependencies Will delete existing values and then perform
-	 * a bulk insert
-	 * 
-	 * @param user
-	 * @param projectId
-	 * @param dependentEngineIds
-	 */
-	@Deprecated
-	public static void updateProjectDependenciesWithoutType(User user, String projectId,
-			Collection<String> dependentEngineIds) {
-		List<Map<String, Object>> depEngines = new ArrayList<>();
-		for (String depEngineId : dependentEngineIds) {
-			Map<String, Object> depEngine = new HashMap<>();
-			depEngine.put("ENGINEID", depEngineId);
-			IEngine engine = null;
-			try {
-				engine = Utility.getEngine(depEngineId);
-				depEngine.put("ENGINETYPE", engine.getCatalogType().name());
-			} catch (Exception ex) {
-				// ignore
-			}
-			if (engine == null) {
-				engine = Utility.getProject(depEngineId);
-				depEngine.put("ENGINETYPE", IEngine.CATALOG_TYPE.PROJECT.name());
-			}
-			depEngines.add(depEngine);
-		}
-		updateProjectDependencies(user, projectId, depEngines);
-	}
-
-	/**
-	 * Update the project dependencies Will delete existing values and then perform
-	 * a bulk insert
-	 * 
-	 * @param user
-	 * @param projectId
-	 * @param dependentEngineIds
-	 */
-	public static void updateProjectDependencies(User user, String projectId,
-			List<Map<String, Object>> dependentEngines) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			QueryExecutionUtility.write(securityDb, connection -> {
-				// first do a delete
-				String deleteQ = "DELETE FROM PROJECTDEPENDENCIES WHERE PROJECTID=?";
-
-				QueryExecutionUtility.executeUpdate(connection, deleteQ, deletePs -> {
-					int parameterIndex = 1;
-					deletePs.setString(parameterIndex++, projectId);
-				});
-
-				if (dependentEngines != null && !dependentEngines.isEmpty()) {
-					AccessToken token = user.getPrimaryLoginToken();
-					java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-					// now we do the new insert with the order of the tags
-					String query = securityDb.getQueryUtil().createInsertPreparedStatementString("PROJECTDEPENDENCIES",
-							new String[] { "PROJECTID", "ENGINEID", "ENGINETYPE", "USERID", "TYPE", "DATEADDED" });
-
-					QueryExecutionUtility.executeBatch(connection, query, dependentEngines, (ps, depEngine) -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, projectId);
-						ps.setString(parameterIndex++, (String) depEngine.get("ENGINEID"));
-						ps.setString(parameterIndex++, (String) depEngine.get("ENGINETYPE"));
-						ps.setString(parameterIndex++, token.getId());
-						ps.setString(parameterIndex++, token.getProvider().getLabel());
-						ps.setTimestamp(parameterIndex++, timestamp);
-					});
-
-				}
-				return null;
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to update project dependency mappings", e);
-		}
-	}
-
-	/**
-	 * Remove dependency from project
-	 * 
-	 * @param user
-	 * @param projectId
-	 * @param dependentEngineId
-	 */
-	public static void removeProjectDependency(User user, String projectId, String dependentEngineId)
-			throws IllegalAccessException {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		if (!SecurityUserProjectUtils.userCanEditProject(user, projectId)) {
-			throw new IllegalAccessException("User does not have permissions to remove dependencies");
-		}
-
-		String deleteQ = "DELETE FROM PROJECTDEPENDENCIES WHERE PROJECTID=? AND ENGINEID=?";
-		try {
-			QueryExecutionUtility.executeUpdate(securityDb, deleteQ, deletePs -> {
-				int parameterIndex = 1;
-				deletePs.setString(parameterIndex++, projectId);
-				deletePs.setString(parameterIndex++, dependentEngineId);
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to remove project dependency mappings", e);
-		}
-	}
-
-	/**
-	 * Get project dependencies
-	 * 
-	 * @param projectId
-	 * @return
-	 */
-	public static List<Map<String, Object>> getProjectDependencies(String projectId) {
-		return getProjectDependencies(projectId, false);
-	}
-
-	/**
-	 * Get project dependencies with optional subdependencies
-	 * 
-	 * @param projectId
-	 * @param subdependencies if true, recursively fetch subdependencies
-	 * @return
-	 */
-	public static List<Map<String, Object>> getProjectDependencies(String projectId, boolean subdependencies) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		if (subdependencies) {
-			Set<String> visited = new HashSet<>();
-			List<Map<String, Object>> allDependencies = new ArrayList<>();
-			getProjectDependenciesRecursive(projectId, visited, allDependencies);
-			return allDependencies;
-		} else {
-			SelectQueryStruct qs = new SelectQueryStruct();
-			qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__PROJECTID", "parent_id"));
-			qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINEID", "engine_id"));
-			qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINETYPE", "engine_type"));
-			qs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__PROJECTID", "==", projectId));
-			return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-		}
-	}
-
-	/**
-	 * Helper method to recursively fetch project dependencies
-	 * 
-	 * @param projectId
-	 * @param visited         Set to track visited projects to avoid circular
-	 *                        dependencies
-	 * @param allDependencies Accumulated list of all dependencies
-	 */
-	private static void getProjectDependenciesRecursive(String projectId, Set<String> visited,
-			List<Map<String, Object>> allDependencies) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// Avoid circular dependencies
-		if (visited.contains(projectId)) {
-			return;
-		}
-		visited.add(projectId);
-
-		// Query direct dependencies
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__PROJECTID", "parent_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINEID", "engine_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINETYPE", "engine_type"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__PROJECTID", "==", projectId));
-
-		List<Map<String, Object>> directDependencies = QueryExecutionUtility.flushRsToMap(securityDb, qs);
-
-		// Add direct dependencies and recurse for PROJECT type dependencies
-		for (Map<String, Object> dependency : directDependencies) {
-			allDependencies.add(dependency);
-			String engineId = (String) dependency.get("engine_id");
-			getProjectDependenciesRecursive(engineId, visited, allDependencies);
-		}
-	}
-
-	/**
-	 * Get project dependency details
-	 * 
-	 * @param projectId
-	 * @return
-	 */
-	public static List<Map<String, Object>> getProjectDependencyDetails(String projectId) {
-		return getProjectDependencyDetails(projectId, false);
-	}
-
-	/**
-	 * Get project dependency details with optional subdependencies
-	 * 
-	 * @param projectId
-	 * @param subdependencies if true, recursively fetch subdependencies
-	 * @return
-	 */
-	public static List<Map<String, Object>> getProjectDependencyDetails(String projectId, boolean subdependencies) {
-		if (subdependencies) {
-			Set<String> visited = new HashSet<>();
-			List<Map<String, Object>> allDependencies = new ArrayList<>();
-			getProjectDependencyDetailsRecursive(projectId, visited, allDependencies);
-			return allDependencies;
-		} else {
-			return getProjectDependencyDetailsQuery(projectId);
-		}
-	}
-
-	/**
-	 * Helper method to recursively fetch project dependency details
-	 * 
-	 * @param projectId
-	 * @param visited         Set to track visited projects to avoid circular
-	 *                        dependencies
-	 * @param allDependencies Accumulated list of all dependencies
-	 */
-	private static void getProjectDependencyDetailsRecursive(String projectId, Set<String> visited,
-			List<Map<String, Object>> allDependencies) {
-		// Avoid circular dependencies
-		if (visited.contains(projectId)) {
-			return;
-		}
-		visited.add(projectId);
-
-		// Query direct dependencies
-		List<Map<String, Object>> directDependencies = getProjectDependencyDetailsQuery(projectId);
-
-		// Add direct dependencies and recurse for PROJECT type dependencies
-		for (Map<String, Object> dependency : directDependencies) {
-			allDependencies.add(dependency);
-
-			String engineId = (String) dependency.get("engine_id");
-			getProjectDependencyDetailsRecursive(engineId, visited, allDependencies);
-		}
-	}
-
-	/**
-	 * Query to get project dependency details for a single project
-	 * 
-	 * @param projectId
-	 * @return
-	 */
-	private static List<Map<String, Object>> getProjectDependencyDetailsQuery(String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__PROJECTID", "parent_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINEID", "engine_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINETYPE", "engine_type"));
-
-		// Use conditional selectors based on engine type
-		QueryIfSelector engineNameSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__PROJECTNAME"), new QueryColumnSelector("ENGINE__ENGINENAME"),
-				"engine_name");
-		qs.addSelector(engineNameSelector);
-
-		QueryIfSelector engineSubtypeSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__TYPE"), new QueryColumnSelector("ENGINE__ENGINESUBTYPE"),
-				"engine_subtype");
-		qs.addSelector(engineSubtypeSelector);
-
-		QueryIfSelector engineDateCreatedSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__DATECREATED"), new QueryColumnSelector("ENGINE__DATECREATED"),
-				"engine_date_created");
-		qs.addSelector(engineDateCreatedSelector);
-
-		QueryIfSelector engineDiscoverableSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__DISCOVERABLE"), new QueryColumnSelector("ENGINE__DISCOVERABLE"),
-				"engine_discoverable");
-		qs.addSelector(engineDiscoverableSelector);
-
-		QueryIfSelector engineGlobalSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__GLOBAL"), new QueryColumnSelector("ENGINE__GLOBAL"), "engine_global");
-		qs.addSelector(engineGlobalSelector);
-
-		// Add joins with proper join conditions
-		qs.addRelation("PROJECTDEPENDENCIES__ENGINEID", "ENGINE__ENGINEID", "left.outer.join");
-		qs.addRelation("PROJECTDEPENDENCIES__ENGINEID", "PROJECT__PROJECTID", "left.outer.join");
-
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__PROJECTID", "==", projectId));
-
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
-	 * Get project dependency details with user and group permissions
-	 * 
-	 * @param projectId
-	 * @param user
-	 * @return
-	 */
-	public static List<Map<String, Object>> getProjectDependencyDetails(String projectId, User user) {
-		return getProjectDependencyDetails(projectId, user, false);
-	}
-
-	/**
-	 * Get project dependency details with user and group permissions and optional
-	 * subdependencies
-	 * 
-	 * @param projectId
-	 * @param user
-	 * @param subdependencies if true, recursively fetch subdependencies
-	 * @return
-	 */
-	public static List<Map<String, Object>> getProjectDependencyDetails(String projectId, User user,
-			boolean subdependencies) {
-		if (subdependencies) {
-			Set<String> visited = new HashSet<>();
-			List<Map<String, Object>> allDependencies = new ArrayList<>();
-			getProjectDependencyDetailsWithUserRecursive(projectId, user, visited, allDependencies);
-
-			// Calculate can_view_dependencies for each dependency
-			calculateCanViewDependencies(allDependencies);
-
-			return allDependencies;
-		} else {
-			return getProjectDependencyDetailsWithUserQuery(projectId, user);
-		}
-	}
-
-	/**
-	 * Calculate can_view_dependencies field for each dependency by checking if user
-	 * has view access to all subdependencies. Works from leaf nodes up the tree.
-	 * Now accounts for both user permissions and group permissions.
-	 * 
-	 * @param allDependencies List of all dependencies (flat structure)
-	 */
-	private static void calculateCanViewDependencies(List<Map<String, Object>> allDependencies) {
-		// Build a map of engineId -> dependency for quick lookup
-		Map<String, Map<String, Object>> dependencyMap = new HashMap<>();
-		for (Map<String, Object> dep : allDependencies) {
-			String engineId = (String) dep.get("engine_id");
-			dependencyMap.put(engineId, dep);
-		}
-
-		// Build a map of parent -> list of children directly from allDependencies
-		// Since we already recursively fetched everything, we have all the parent-child
-		// relationships
-		Map<String, List<String>> childrenMap = new HashMap<>();
-
-		for (Map<String, Object> dep : allDependencies) {
-			String parentId = (String) dep.get("parent_id");
-			String engineId = (String) dep.get("engine_id");
-
-			// Add this engine as a child of its parent (skip self-references to prevent
-			// infinite loops)
-			if (parentId != null && !parentId.equals(engineId)) {
-				childrenMap.computeIfAbsent(parentId, k -> new ArrayList<>()).add(engineId);
-			}
-		}
-
-		// Calculate can_view_dependencies from leaf nodes up
-		Map<String, Boolean> canViewCache = new HashMap<>();
-		Set<String> visiting = new HashSet<>();
-		for (Map<String, Object> dep : allDependencies) {
-			String engineId = (String) dep.get("engine_id");
-			boolean canView = calculateCanViewRecursive(engineId, dependencyMap, childrenMap, canViewCache, visiting);
-			dep.put("can_view_dependencies", canView);
-		}
-	}
-
-	/**
-	 * Recursively calculate if user can view all subdependencies for a given engine
-	 * 
-	 * @param engineId      The engine ID to check
-	 * @param dependencyMap Map of engineId -> dependency data
-	 * @param childrenMap   Map of engineId -> list of child engine IDs
-	 * @param canViewCache  Cache to avoid recalculating
-	 * @param visiting      Set of engine IDs currently being processed (to detect
-	 *                      circular dependencies)
-	 * @return true if user has view access to this engine and all its
-	 *         subdependencies
-	 */
-	private static boolean calculateCanViewRecursive(String engineId, Map<String, Map<String, Object>> dependencyMap,
-			Map<String, List<String>> childrenMap, Map<String, Boolean> canViewCache, Set<String> visiting) {
-		// Check cache first
-		if (canViewCache.containsKey(engineId)) {
-			return canViewCache.get(engineId);
-		}
-
-		// Detect circular dependency - if we're already visiting this node, there's a
-		// cycle. Every node in the visiting set has already had its own
-		// hasViewPermission
-		// checked, so the back-edge doesn't introduce any new permission requirement.
-		// Return true to avoid poisoning the result for all nodes in the cycle.
-		if (visiting.contains(engineId)) {
-			return true;
-		}
-
-		Map<String, Object> dependency = dependencyMap.get(engineId);
-		if (dependency == null) {
-			canViewCache.put(engineId, false);
-			return false;
-		}
-
-		// Check if user has view permission for this engine
-		// Account for both user permissions and group permissions
-		boolean hasViewPermission = false;
-		Integer permission = (Integer) dependency.get("permission");
-		Integer groupPermission = (Integer) dependency.get("group_permission");
-		Boolean isGlobal = (Boolean) dependency.get("engine_global");
-
-		// User has view permission if they have any user permission, group permission,
-		// or if engine is global
-		hasViewPermission = (permission != null) || (groupPermission != null) || (isGlobal != null && isGlobal);
-
-		// If this is a leaf node (no children), return the permission status
-		List<String> children = childrenMap.get(engineId);
-		if (children == null || children.isEmpty()) {
-			canViewCache.put(engineId, hasViewPermission);
-			return hasViewPermission;
-		}
-
-		// Mark this node as being visited to detect cycles
-		visiting.add(engineId);
-
-		try {
-			// If this has children, check all subdependencies
-			boolean allChildrenViewable = true;
-			for (String childId : children) {
-				if (!calculateCanViewRecursive(childId, dependencyMap, childrenMap, canViewCache, visiting)) {
-					allChildrenViewable = false;
-					break;
-				}
-			}
-
-			// User can view dependencies if they have permission for this node AND all
-			// children are viewable
-			boolean result = hasViewPermission && allChildrenViewable;
-			canViewCache.put(engineId, result);
-			return result;
-		} finally {
-			// Remove from visiting set after processing
-			visiting.remove(engineId);
-		}
-	}
-
-	/**
-	 * Helper method to recursively fetch project dependency details with user
-	 * permissions
-	 * 
-	 * @param projectId
-	 * @param user
-	 * @param visited         Set to track visited projects to avoid circular
-	 *                        dependencies
-	 * @param allDependencies Accumulated list of all dependencies
-	 */
-	private static void getProjectDependencyDetailsWithUserRecursive(String projectId, User user, Set<String> visited,
-			List<Map<String, Object>> allDependencies) {
-		// Avoid circular dependencies
-		if (visited.contains(projectId)) {
-			return;
-		}
-		visited.add(projectId);
-
-		// Query direct dependencies
-		List<Map<String, Object>> directDependencies = getProjectDependencyDetailsWithUserQuery(projectId, user);
-
-		// Add direct dependencies and recurse for PROJECT type dependencies
-		for (Map<String, Object> dependency : directDependencies) {
-			allDependencies.add(dependency);
-			String engineId = (String) dependency.get("engine_id");
-			getProjectDependencyDetailsWithUserRecursive(engineId, user, visited, allDependencies);
-		}
-	}
-
-	/**
-	 * Query to get project dependency details with user and group permissions for a
-	 * single project
-	 * 
-	 * @param projectId
-	 * @param user
-	 * @return
-	 */
-	private static List<Map<String, Object>> getProjectDependencyDetailsWithUserQuery(String projectId, User user) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String userId = user.getPrimaryLoginToken().getId();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__PROJECTID", "parent_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINEID", "engine_id"));
-		qs.addSelector(new QueryColumnSelector("PROJECTDEPENDENCIES__ENGINETYPE", "engine_type"));
-
-		// Use conditional selectors based on engine type
-		QueryIfSelector engineNameSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__PROJECTNAME"), new QueryColumnSelector("ENGINE__ENGINENAME"),
-				"engine_name");
-		qs.addSelector(engineNameSelector);
-
-		QueryIfSelector engineSubtypeSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__TYPE"), new QueryColumnSelector("ENGINE__ENGINESUBTYPE"),
-				"engine_subtype");
-		qs.addSelector(engineSubtypeSelector);
-
-		QueryIfSelector engineDateCreatedSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__DATECREATED"), new QueryColumnSelector("ENGINE__DATECREATED"),
-				"engine_date_created");
-		qs.addSelector(engineDateCreatedSelector);
-
-		QueryIfSelector engineDiscoverableSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__DISCOVERABLE"), new QueryColumnSelector("ENGINE__DISCOVERABLE"),
-				"engine_discoverable");
-		qs.addSelector(engineDiscoverableSelector);
-
-		QueryIfSelector engineGlobalSelector = QueryIfSelector.makeQueryIfSelector(
-				SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-				new QueryColumnSelector("PROJECT__GLOBAL"), new QueryColumnSelector("ENGINE__GLOBAL"), "engine_global");
-		qs.addSelector(engineGlobalSelector);
-
-		// Add joins with proper join conditions
-		qs.addRelation("PROJECTDEPENDENCIES__ENGINEID", "ENGINE__ENGINEID", "left.outer.join");
-		qs.addRelation("PROJECTDEPENDENCIES__ENGINEID", "PROJECT__PROJECTID", "left.outer.join");
-
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__PROJECTID", "==", projectId));
-
-		// METADATA sub-query - conditional based on type (ENGINEMETA vs PROJECTMETA)
-		{
-			// ENGINE metadata sub-query for description
-			SelectQueryStruct engineMetaQs = new SelectQueryStruct();
-			engineMetaQs.addSelector(new QueryColumnSelector("ENGINEMETA__ENGINEID", "ENGINEID"));
-			engineMetaQs.addSelector(new QueryColumnSelector("ENGINEMETA__METAVALUE", "DESCRIPTION"));
-			engineMetaQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("ENGINEMETA__METAKEY", "==", "description"));
-			engineMetaQs.addGroupBy(new QueryColumnSelector("ENGINEMETA__ENGINEID"));
-			engineMetaQs.addGroupBy(new QueryColumnSelector("ENGINEMETA__METAVALUE"));
-
-			SubqueryRelationship engineMetaRel = new SubqueryRelationship(engineMetaQs, "EM", "left.outer.join",
-					new String[] { "EM__ENGINEID", "ENGINE__ENGINEID", "=" });
-			qs.addRelation(engineMetaRel);
-
-			// PROJECT metadata sub-query for description
-			SelectQueryStruct projectMetaQs = new SelectQueryStruct();
-			projectMetaQs.addSelector(new QueryColumnSelector("PROJECTMETA__PROJECTID", "PROJECTID"));
-			projectMetaQs.addSelector(new QueryColumnSelector("PROJECTMETA__METAVALUE", "DESCRIPTION"));
-			projectMetaQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("PROJECTMETA__METAKEY", "==", "description"));
-			projectMetaQs.addGroupBy(new QueryColumnSelector("PROJECTMETA__PROJECTID"));
-			projectMetaQs.addGroupBy(new QueryColumnSelector("PROJECTMETA__METAVALUE"));
-
-			SubqueryRelationship projectMetaRel = new SubqueryRelationship(projectMetaQs, "PM", "left.outer.join",
-					new String[] { "PM__PROJECTID", "PROJECT__PROJECTID", "=" });
-			qs.addRelation(projectMetaRel);
-
-			// Use conditional selector for description
-			QueryIfSelector descriptionSelector = QueryIfSelector.makeQueryIfSelector(
-					SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-					new QueryColumnSelector("PM__DESCRIPTION"), new QueryColumnSelector("EM__DESCRIPTION"),
-					"description");
-			qs.addSelector(descriptionSelector);
-
-			// ENGINE metadata sub-query for tags - aggregated since there can be multiple
-			SelectQueryStruct engineTagsQs = new SelectQueryStruct();
-			engineTagsQs.addSelector(new QueryColumnSelector("ENGINEMETA__ENGINEID", "ENGINEID"));
-			QueryFunctionSelector engineTagsAggregator = new QueryFunctionSelector();
-			engineTagsAggregator.setFunction(QueryFunctionHelper.GROUP_CONCAT);
-			engineTagsAggregator.addInnerSelector(new QueryColumnSelector("ENGINEMETA__METAVALUE"));
-			engineTagsAggregator.setAlias("TAGS");
-			engineTagsQs.addSelector(engineTagsAggregator);
-			engineTagsQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEMETA__METAKEY", "==", "tag"));
-			engineTagsQs.addGroupBy(new QueryColumnSelector("ENGINEMETA__ENGINEID"));
-
-			SubqueryRelationship engineTagsRel = new SubqueryRelationship(engineTagsQs, "ET", "left.outer.join",
-					new String[] { "ET__ENGINEID", "ENGINE__ENGINEID", "=" });
-			qs.addRelation(engineTagsRel);
-
-			// PROJECT metadata sub-query for tags - aggregated since there can be multiple
-			SelectQueryStruct projectTagsQs = new SelectQueryStruct();
-			projectTagsQs.addSelector(new QueryColumnSelector("PROJECTMETA__PROJECTID", "PROJECTID"));
-			QueryFunctionSelector projectTagsAggregator = new QueryFunctionSelector();
-			projectTagsAggregator.setFunction(QueryFunctionHelper.GROUP_CONCAT);
-			projectTagsAggregator.addInnerSelector(new QueryColumnSelector("PROJECTMETA__METAVALUE"));
-			projectTagsAggregator.setAlias("TAGS");
-			projectTagsQs.addSelector(projectTagsAggregator);
-			projectTagsQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTMETA__METAKEY", "==", "tag"));
-			projectTagsQs.addGroupBy(new QueryColumnSelector("PROJECTMETA__PROJECTID"));
-
-			SubqueryRelationship projectTagsRel = new SubqueryRelationship(projectTagsQs, "PT", "left.outer.join",
-					new String[] { "PT__PROJECTID", "PROJECT__PROJECTID", "=" });
-			qs.addRelation(projectTagsRel);
-
-			// Use conditional selector for tags
-			QueryIfSelector tagsSelector = QueryIfSelector.makeQueryIfSelector(
-					SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-					new QueryColumnSelector("PT__TAGS"), new QueryColumnSelector("ET__TAGS"), "tags");
-			qs.addSelector(tagsSelector);
-		}
-
-		// PERMISSION sub-query - conditional based on type (ENGINEPERMISSION vs
-		// PROJECTPERMISSION)
-		{
-			// ENGINE permissions sub-query
-			SelectQueryStruct enginePermQs = new SelectQueryStruct();
-			enginePermQs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID", "ENGINEID"));
-			enginePermQs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION", "PERMISSION"));
-			enginePermQs.addRelation("ENGINEPERMISSION__PERMISSION", "PERMISSION__ID", "inner.join");
-			enginePermQs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "PERMISSION_NAME"));
-			enginePermQs
-					.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
-			enginePermQs.addGroupBy(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
-			enginePermQs.addGroupBy(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
-			enginePermQs.addGroupBy(new QueryColumnSelector("PERMISSION__NAME"));
-
-			SubqueryRelationship enginePermRel = new SubqueryRelationship(enginePermQs, "EP", "left.outer.join",
-					new String[] { "EP__ENGINEID", "ENGINE__ENGINEID", "=" });
-			qs.addRelation(enginePermRel);
-
-			// PROJECT permissions sub-query
-			SelectQueryStruct projectPermQs = new SelectQueryStruct();
-			projectPermQs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID", "PROJECTID"));
-			projectPermQs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION", "PERMISSION"));
-			projectPermQs.addRelation("PROJECTPERMISSION__PERMISSION", "PERMISSION__ID", "inner.join");
-			projectPermQs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "PERMISSION_NAME"));
-			projectPermQs
-					.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userId));
-			projectPermQs.addGroupBy(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-			projectPermQs.addGroupBy(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
-			projectPermQs.addGroupBy(new QueryColumnSelector("PERMISSION__NAME"));
-
-			SubqueryRelationship projectPermRel = new SubqueryRelationship(projectPermQs, "PP", "left.outer.join",
-					new String[] { "PP__PROJECTID", "PROJECT__PROJECTID", "=" });
-			qs.addRelation(projectPermRel);
-
-			// Use conditional selectors for permissions
-			QueryIfSelector permissionSelector = QueryIfSelector.makeQueryIfSelector(
-					SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-					new QueryColumnSelector("PP__PERMISSION"), new QueryColumnSelector("EP__PERMISSION"), "permission");
-			qs.addSelector(permissionSelector);
-
-			QueryIfSelector permissionNameSelector = QueryIfSelector.makeQueryIfSelector(
-					SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-					new QueryColumnSelector("PP__PERMISSION_NAME"), new QueryColumnSelector("EP__PERMISSION_NAME"),
-					"permission_name");
-			qs.addSelector(permissionNameSelector);
-		}
-
-		// GROUP PERMISSION sub-query - conditional based on type (GROUPENGINEPERMISSION
-		// vs
-		// GROUPPROJECTPERMISSION)
-		{
-			// Build the group filter once for reuse
-			OrQueryFilter groupOrFilters = new OrQueryFilter();
-			if (user != null) {
-				List<AuthProvider> logins = user.getLogins();
-				for (AuthProvider login : logins) {
-					AccessToken accessToken = user.getAccessToken(login);
-					Collection<String> userGroups = accessToken.getUserGroups();
-					String userGroupType = accessToken.getUserGroupType();
-					Collection<String> userCustomGroups = AdminSecurityGroupUtils.getUserCustomGroups(accessToken);
-					if (!userCustomGroups.isEmpty()) {
-						AndQueryFilter customAndFilter = new AndQueryFilter();
-						customAndFilter.addFilter(
-								SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__TYPE", "==", "CUSTOM"));
-						customAndFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ID",
-								"==", userCustomGroups));
-						groupOrFilters.addFilter(customAndFilter);
-					}
-					if (!userGroups.isEmpty()) {
-						AndQueryFilter andFilter = new AndQueryFilter();
-						andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__TYPE", "==",
-								userGroupType));
-						andFilter.addFilter(
-								SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ID", "==", userGroups));
-						groupOrFilters.addFilter(andFilter);
-					}
-				}
-			}
-
-			// ENGINE group permissions sub-query
-			SelectQueryStruct engineGroupPermQs = new SelectQueryStruct();
-			engineGroupPermQs.addSelector(new QueryColumnSelector("GROUPENGINEPERMISSION__ENGINEID", "ENGINEID"));
-			engineGroupPermQs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
-					"GROUPENGINEPERMISSION__PERMISSION", "PERMISSION"));
-			engineGroupPermQs.addGroupBy(new QueryColumnSelector("GROUPENGINEPERMISSION__ENGINEID"));
-			if (!groupOrFilters.isEmpty()) {
-				engineGroupPermQs.addExplicitFilter(groupOrFilters);
-			} else {
-				AndQueryFilter nullFilter = new AndQueryFilter();
-				nullFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__TYPE", "==", null));
-				nullFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ID", "==", null));
-				engineGroupPermQs.addExplicitFilter(nullFilter);
-			}
-
-			SubqueryRelationship engineGroupPermRel = new SubqueryRelationship(engineGroupPermQs, "EGP",
-					"left.outer.join", new String[] { "EGP__ENGINEID", "ENGINE__ENGINEID", "=" });
-			qs.addRelation(engineGroupPermRel);
-
-			// PROJECT group permissions sub-query
-			OrQueryFilter groupProjectOrFilters = new OrQueryFilter();
-			if (user != null) {
-				List<AuthProvider> logins = user.getLogins();
-				for (AuthProvider login : logins) {
-					AccessToken accessToken = user.getAccessToken(login);
-					Collection<String> userGroups = accessToken.getUserGroups();
-					String userGroupType = accessToken.getUserGroupType();
-					Collection<String> userCustomGroups = AdminSecurityGroupUtils.getUserCustomGroups(accessToken);
-					if (!userCustomGroups.isEmpty()) {
-						AndQueryFilter customAndFilter = new AndQueryFilter();
-						customAndFilter.addFilter(
-								SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__TYPE", "==", "CUSTOM"));
-						customAndFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__ID",
-								"==", userCustomGroups));
-						groupProjectOrFilters.addFilter(customAndFilter);
-					}
-					if (!userGroups.isEmpty()) {
-						AndQueryFilter andFilter = new AndQueryFilter();
-						andFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__TYPE", "==",
-								userGroupType));
-						andFilter.addFilter(
-								SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__ID", "==", userGroups));
-						groupProjectOrFilters.addFilter(andFilter);
-					}
-				}
-			}
-
-			SelectQueryStruct projectGroupPermQs = new SelectQueryStruct();
-			projectGroupPermQs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PROJECTID", "PROJECTID"));
-			projectGroupPermQs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
-					"GROUPPROJECTPERMISSION__PERMISSION", "PERMISSION"));
-			projectGroupPermQs.addGroupBy(new QueryColumnSelector("GROUPPROJECTPERMISSION__PROJECTID"));
-			if (!groupProjectOrFilters.isEmpty()) {
-				projectGroupPermQs.addExplicitFilter(groupProjectOrFilters);
-			} else {
-				AndQueryFilter nullFilter = new AndQueryFilter();
-				nullFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__TYPE", "==", null));
-				nullFilter.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__ID", "==", null));
-				projectGroupPermQs.addExplicitFilter(nullFilter);
-			}
-
-			SubqueryRelationship projectGroupPermRel = new SubqueryRelationship(projectGroupPermQs, "PGP",
-					"left.outer.join", new String[] { "PGP__PROJECTID", "PROJECT__PROJECTID", "=" });
-			qs.addRelation(projectGroupPermRel);
-
-			// Use conditional selector for group permission based on engine type
-			QueryIfSelector groupPermissionSelector = QueryIfSelector.makeQueryIfSelector(
-					SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-					new QueryColumnSelector("PGP__PERMISSION"), new QueryColumnSelector("EGP__PERMISSION"),
-					"group_permission");
-			qs.addSelector(groupPermissionSelector);
-		}
-
-		// ACCESS REQUEST sub-query - conditional based on type (ENGINEACCESSREQUEST vs
-		// PROJECTACCESSREQUEST)
-		{
-			// ENGINE access requests sub-query
-			SelectQueryStruct engineAccReqQs = new SelectQueryStruct();
-			engineAccReqQs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__PERMISSION", "PERMISSION"));
-			engineAccReqQs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__ENGINEID", "ENGINEID"));
-			engineAccReqQs.addRelation("ENGINEACCESSREQUEST__ENGINEID", "ENGINE__ENGINEID", "inner.join");
-			engineAccReqQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__REQUEST_USERID", "==", userId));
-			engineAccReqQs.addExplicitFilter(SimpleQueryFilter
-					.makeColToValFilter("ENGINEACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
-
-			SubqueryRelationship engineAReqRel = new SubqueryRelationship(engineAccReqQs, "EAR", "left.outer.join",
-					new String[] { "EAR__ENGINEID", "ENGINE__ENGINEID", "=" });
-			qs.addRelation(engineAReqRel);
-
-			// PROJECT access requests sub-query
-			SelectQueryStruct projectAccReqQs = new SelectQueryStruct();
-			projectAccReqQs.addSelector(new QueryColumnSelector("PROJECTACCESSREQUEST__PERMISSION", "PERMISSION"));
-			projectAccReqQs.addSelector(new QueryColumnSelector("PROJECTACCESSREQUEST__PROJECTID", "PROJECTID"));
-			projectAccReqQs.addRelation("PROJECTACCESSREQUEST__PROJECTID", "PROJECT__PROJECTID", "inner.join");
-			projectAccReqQs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__REQUEST_USERID", "==", userId));
-			projectAccReqQs.addExplicitFilter(SimpleQueryFilter
-					.makeColToValFilter("PROJECTACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
-
-			SubqueryRelationship projectAReqRel = new SubqueryRelationship(projectAccReqQs, "PAR", "left.outer.join",
-					new String[] { "PAR__PROJECTID", "PROJECT__PROJECTID", "=" });
-			qs.addRelation(projectAReqRel);
-
-			// Use conditional selector for access permission
-			QueryIfSelector accessPermissionSelector = QueryIfSelector.makeQueryIfSelector(
-					SimpleQueryFilter.makeColToValFilter("PROJECTDEPENDENCIES__ENGINETYPE", "==", "PROJECT"),
-					new QueryColumnSelector("PAR__PERMISSION"), new QueryColumnSelector("EAR__PERMISSION"),
-					"access_permission");
-			qs.addSelector(accessPermissionSelector);
-		}
-
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
-	 * Gives a person the requested access to the engines and projects a project
-	 * depends on, or asks their owners for it. On a model, a person added gets no
-	 * usage limit, and a person whose access changes keeps theirs.
-	 *
-	 * @param requester           the user asking
-	 * @param projectId           the project
-	 * @param newUserId           the person
-	 * @param newUserType         the person's login type
-	 * @param requestedPermission the level, by name
-	 * @param endDate             when the access ends, or null
-	 * @return the engines and projects by what was done for each
-	 */
-	public static Map<String, Object> propagateProjectPermission(User requester, String projectId, String newUserId,
-			String newUserType, String requestedPermission, String endDate) {
-		return propagate(requester, projectId, newUserId, newUserType, requestedPermission, endDate, null);
-	}
-
-	/**
-	 * Gives a person the requested access to the engines and projects a project
-	 * depends on, or asks their owners for it. Only a model's owners set a limit
-	 * that differs from the current one.
-	 *
-	 * @param requester           the user asking
-	 * @param projectId           the project
-	 * @param newUserId           the person
-	 * @param newUserType         the person's login type
-	 * @param requestedPermission the level, by name
-	 * @param endDate             when the access ends, or null
-	 * @param usageLimit          the person's model usage limit on each model given
-	 *                            or changed, or null for no limit defined
-	 * @return the engines and projects by what was done for each
-	 */
-	public static Map<String, Object> propagateProjectPermission(User requester, String projectId, String newUserId,
-			String newUserType, String requestedPermission, String endDate, ModelUsageLimit usageLimit) {
-		return propagate(requester, projectId, newUserId, newUserType, requestedPermission, endDate,
-				new PermissionGrant().withUsageLimit(usageLimit));
-	}
-
-	/**
-	 * Does the work of both propagateProjectPermission methods: for each engine and
-	 * project the project depends on, it gives the person the requested level, or
-	 * files an access request for its owners when the requester is Read-Only or has
-	 * no access there.
-	 *
-	 * @param limit the person's model usage limit on the models: a grant that gives
-	 *              {@code usageLimit}
-	 *              ({@link PermissionGrant#isUsageLimitGiven()}), or null for none,
-	 *              so a person whose access changes keeps theirs
-	 */
-	private static Map<String, Object> propagate(User requester, String projectId, String newUserId, String newUserType,
-			String requestedPermission, String endDate, PermissionGrant limit) {
-		Map<String, Object> ret = new HashMap<String, Object>();
-
-		// get the requested permission as a numeric -- it was passed as a string
-		Integer requestedPermissionNumeric = AccessPermissionEnum.getIdByPermission(requestedPermission);
-
-		List<String> alreadyHaveAccess = new ArrayList<>();
-		List<String> requestAlreadyExists = new ArrayList<>();
-		List<String> newRequestAdded = new ArrayList<>();
-		List<String> accessGranted = new ArrayList<>();
-		List<String> couldNotAddRequest = new ArrayList<>();
-
-		// loop through the dependencies and process request according to the
-		// requestor's permissions on each engine.
-		List<Map<String, Object>> dependentEngines = SecurityProjectUtils.getProjectDependencies(projectId);
-		for (int i = 0; i < dependentEngines.size(); i++) {
-			Map<String, Object> dependentEngine = dependentEngines.get(i);
-			String dependentEngineId = (String) dependentEngine.get("engine_id");
-			String dependentEngineType = (String) dependentEngine.get("engine_type");
-
-			Integer currentPendingUserPermission;
-			Integer requesterEnginePermission;
-			Integer currentNewUserPermission;
-			boolean isEngine = false;
-			// only a model has usage limits
-			PermissionGrant engineLimit = IEngine.CATALOG_TYPE.MODEL.name().equals(dependentEngineType) ? limit : null;
-
-			if (dependentEngineType == null
-					|| IEngine.CATALOG_TYPE.valueOf(dependentEngineType) != IEngine.CATALOG_TYPE.PROJECT) {
-				isEngine = true;
-				currentPendingUserPermission = SecurityEngineUtils.getUserAccessRequestEnginePermission(newUserId,
-						dependentEngineId);
-				requesterEnginePermission = SecurityEngineUtils
-						.getUserEnginePermission(User.getSingleLogginName(requester), dependentEngineId);
-				currentNewUserPermission = SecurityEngineUtils.getUserEnginePermission(newUserId, dependentEngineId);
-			} else {
-				currentPendingUserPermission = SecurityProjectUtils.getUserAccessRequestProjectPermission(newUserId,
-						dependentEngineId);
-				requesterEnginePermission = SecurityProjectUtils
-						.getUserProjectPermission(User.getSingleLogginName(requester), dependentEngineId);
-				currentNewUserPermission = SecurityProjectUtils.getUserProjectPermission(newUserId, dependentEngineId);
-			}
-
-			// if newUser is requesting permission which he/she already has access, take no
-			// action
-			if (currentNewUserPermission == requestedPermissionNumeric) {
-				alreadyHaveAccess.add(dependentEngineId);
-				classLogger.info("User already has {} access to {}", requestedPermission, dependentEngineId);
-				// if newUser has already requested this access and it is still pending, take no
-				// action
-			} else if (currentPendingUserPermission != null
-					&& requestedPermissionNumeric == currentPendingUserPermission) {
-				requestAlreadyExists.add(dependentEngineId);
-				classLogger.info("user has already requested {} access to {} and the request is pending.",
-						requestedPermission, dependentEngineId);
-				// if requester has insufficient privileges on the engine so forward request to
-				// engine owner
-			} else if (requesterEnginePermission == null || requesterEnginePermission == 3) {
-				try {
-					if (isEngine) {
-						SecurityEngineUtils.setUserAccessRequest(newUserId, newUserType, dependentEngineId,
-								"No Comment at this time", requestedPermissionNumeric, requester);
-					} else {
-						SecurityProjectUtils.setUserAccessRequest(newUserId, newUserType, dependentEngineId,
-								"No Comment at this time", requestedPermissionNumeric, requester);
-					}
-					newRequestAdded.add(dependentEngineId);
-					classLogger.info("User has forwarded {}'s request to the owner of engine {}", newUserId,
-							dependentEngineId);
-				} catch (Exception e) {
-					couldNotAddRequest.add(dependentEngineId);
-					classLogger.error("Failed to propagate project permissions to related artifacts", e);
-				}
-				// if the newUser has permissions on the engine but not to the level requested,
-				// edit the existing record
-			} else if (requesterEnginePermission < 3 && currentNewUserPermission != null
-					&& currentNewUserPermission > requestedPermissionNumeric) {
-				try {
-					if (isEngine) {
-						editDependentEngineUser(requester, newUserId, newUserType, dependentEngineId,
-								requestedPermission, endDate, engineLimit);
-					} else {
-						SecurityProjectUtils.editProjectUserPermission(requester, newUserId, newUserType,
-								dependentEngineId, requestedPermission, endDate);
-					}
-
-					accessGranted.add(dependentEngineId);
-					classLogger.info("User has updated permission for {} to {}", newUserId, dependentEngineId);
-				} catch (IllegalAccessException | IllegalArgumentException e) {
-					couldNotAddRequest.add(dependentEngineId);
-					classLogger.error("Failed to propagate project permissions to related artifacts", e);
-				}
-				// if none of the above and requestor has proper permission, add user to the
-				// engine permission database
-			} else if (requesterEnginePermission < 3 && currentNewUserPermission == null) {
-				try {
-					if (isEngine) {
-						addDependentEngineUser(requester, newUserId, dependentEngineId, requestedPermission, endDate,
-								engineLimit);
-					} else {
-						SecurityProjectUtils.addProjectUser(requester, newUserId, dependentEngineId,
-								requestedPermission, endDate);
-					}
-
-					accessGranted.add(dependentEngineId);
-					classLogger.info("User has added {} to {}", newUserId, dependentEngineId);
-				} catch (IllegalAccessException | IllegalArgumentException e) {
-					couldNotAddRequest.add(dependentEngineId);
-					classLogger.error("Failed to propagate project permissions to related artifacts", e);
-				}
-			} else {
-				couldNotAddRequest.add(dependentEngineId);
-				classLogger.info("User could not add or forward {}'s request for engine {}", newUserId,
-						dependentEngineId);
-			}
-		}
-
-		ret.put("Successfully processed permission propagation", true);
-		ret.put("alreadyHaveAccess", alreadyHaveAccess);
-		ret.put("requestAlreadyExists", requestAlreadyExists);
-		ret.put("newRequestAdded", newRequestAdded);
-		ret.put("accessGranted", accessGranted);
-		ret.put("couldNotAddRequest", couldNotAddRequest);
-		return ret;
-	}
-
-	/**
-	 * Gives a person access to an engine a project depends on, with the usage limit
-	 * given, or none.
-	 *
-	 * @param limit on a model, the limit the propagation gives; null for none
-	 */
-	private static void addDependentEngineUser(User requester, String newUserId, String engineId, String level,
-			String endDate, PermissionGrant limit) throws IllegalAccessException {
-		SecurityEngineUtils.addEngineUser(requester, newUserId, engineId, level, endDate,
-				limit == null ? null : limit.getUsageLimit());
-	}
-
-	/**
-	 * Changes a person's access to an engine a project depends on. Their usage
-	 * limit is kept unless one is given.
-	 *
-	 * @param limit on a model, the limit the propagation gives; null for none
-	 */
-	private static void editDependentEngineUser(User requester, String newUserId, String newUserType, String engineId,
-			String level, String endDate, PermissionGrant limit) throws IllegalAccessException {
-		if (limit != null && limit.isUsageLimitGiven()) {
-			SecurityEngineUtils.editEngineUserPermission(requester, newUserId, newUserType, engineId, level, endDate,
-					limit.getUsageLimit());
-		} else {
-			SecurityEngineUtils.editEngineUserPermission(requester, newUserId, newUserType, engineId, level, endDate);
-		}
-	}
-
-	/*
 	 * Project Metadata
 	 */
 
 	/**
 	 * Update the project metadata Will delete existing values and then perform a
-	 * bulk insert
-	 * 
-	 * @param projectId
-	 * @param metadata
+	 * bulk insert. The Digital Twin mark is left as it is, whatever the metadata
+	 * says about it.
+	 *
+	 * The user needs to be able to edit the project.
+	 *
+	 * @param user      the signed in user, or null for the platform's own work
+	 * @param projectId the project
+	 * @param metadata  the values by metadata key
+	 * @throws IllegalArgumentException when the user cannot edit the project
 	 */
-	public static void updateProjectMetadata(String projectId, Map<String, Object> metadata) {
+	public static void updateProjectMetadata(User user, String projectId, Map<String, Object> metadata) {
+		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// the mark is not metadata: nothing that sets a project's metadata, an
+		// uploaded project's metadata file included, may set or clear it
+		Map<String, Object> writable = new HashMap<>(metadata);
+		writable.remove(DIGITAL_TWIN_METAKEY);
 		try {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				// first do a delete
 				String deleteQ = "DELETE FROM PROJECTMETA WHERE METAKEY=? AND PROJECTID=?";
 
-				QueryExecutionUtility.executeBatch(connection, deleteQ, metadata.keySet(), (deletePs, field) -> {
+				QueryExecutionUtility.executeBatch(connection, deleteQ, writable.keySet(), (deletePs, field) -> {
 					int parameterIndex = 1;
 					deletePs.setString(parameterIndex++, field);
 					deletePs.setString(parameterIndex++, projectId);
@@ -2834,8 +2242,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 						new String[] { "PROJECTID", "METAKEY", "METAVALUE", "METAORDER" });
 
 				QueryExecutionUtility.executeBatch(connection, query, ps -> {
-					for (String field : metadata.keySet()) {
-						Object val = metadata.get(field);
+					for (String field : writable.keySet()) {
+						Object val = writable.get(field);
 						List<Object> values = new ArrayList<>();
 						if (val instanceof List) {
 							values = (List<Object>) val;
@@ -2925,6 +2333,145 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * Whether a project is a Digital Twin, by the presence of its mark. Only the
+	 * key is matched, since METAVALUE is a CLOB.
+	 *
+	 * @throws IllegalStateException when the mark cannot be read, so a check that
+	 *                               depends on it never passes by mistake
+	 */
+	public static boolean isDigitalTwin(String projectId) {
+		try {
+			return !QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
+					"SELECT PROJECTID FROM PROJECTMETA WHERE METAKEY = ? AND PROJECTID = ?", ps -> {
+						ps.setString(1, DIGITAL_TWIN_METAKEY);
+						ps.setString(2, projectId);
+					}, rs -> rs.getString(1)).isEmpty();
+		} catch (Exception e) {
+			classLogger.error("Failed to read whether a project is a Digital Twin", e);
+			throw new IllegalStateException("Unable to read project metadata", e);
+		}
+	}
+
+	/**
+	 * The display name of the person who created a project, such as the person a
+	 * Digital Twin answers about. A user is an id and a login type, so both are
+	 * matched; a project stored without its creator's login type matches the id
+	 * alone.
+	 *
+	 * @return the name, or null when the project has no creator on record, the
+	 *         creator has no name, or the lookup fails
+	 */
+	public static String getProjectCreatorName(String projectId) {
+		try {
+			List<String> names = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
+					"SELECT SMSS_USER.NAME FROM PROJECT INNER JOIN SMSS_USER ON SMSS_USER.ID = PROJECT.CREATEDBY "
+							+ "AND (PROJECT.CREATEDBYTYPE IS NULL OR SMSS_USER.TYPE = PROJECT.CREATEDBYTYPE) "
+							+ "WHERE PROJECT.PROJECTID = ?",
+					ps -> ps.setString(1, projectId), rs -> rs.getString(1));
+			for (String name : names) {
+				if (name != null && !name.isBlank()) {
+					return name.trim();
+				}
+			}
+			return null;
+		} catch (Exception e) {
+			// the name only words a prompt, so a failed lookup is not an error
+			classLogger.warn("Could not read who created project {}", projectId, e);
+			return null;
+		}
+	}
+
+	/**
+	 * Whether a user created a project, such as whether they are the person a
+	 * Digital Twin answers about. A user is an id and a login type, so both are
+	 * matched against any of the user's logins; a project stored without its
+	 * creator's login type matches the id alone.
+	 *
+	 * @return false as well when the project has no creator on record or the lookup
+	 *         fails, so what is kept for a creator is never given by mistake
+	 */
+	public static boolean isProjectCreator(User user, String projectId) {
+		Pair<String, String> creator = user == null ? null : getProjectCreator(projectId);
+		if (creator == null) {
+			return false;
+		}
+		for (Pair<String, String> login : User.getUserIdAndType(user)) {
+			if (login.getValue0().equals(creator.getValue0())
+					&& (creator.getValue1() == null || login.getValue1().equals(creator.getValue1()))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Who created a project, as the id and login type on its row.
+	 *
+	 * @return the id with its login type, which is null where the project was
+	 *         stored without one; null when the project has no creator on record or
+	 *         the lookup fails
+	 */
+	public static Pair<String, String> getProjectCreator(String projectId) {
+		if (projectId == null) {
+			return null;
+		}
+		try {
+			List<String[]> creators = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
+					"SELECT CREATEDBY, CREATEDBYTYPE FROM PROJECT WHERE PROJECTID = ?",
+					ps -> ps.setString(1, projectId), rs -> new String[] { rs.getString(1), rs.getString(2) });
+			for (String[] creator : creators) {
+				if (creator[0] != null && !creator[0].isBlank()) {
+					return Pair.with(creator[0], creator[1]);
+				}
+			}
+			return null;
+		} catch (Exception e) {
+			classLogger.warn("Could not read who created project {}", projectId, e);
+			return null;
+		}
+	}
+
+	/**
+	 * Refuses a way of sharing a Digital Twin beyond named people, such as making
+	 * it public, discoverable or a template, serving its portal to signed out
+	 * visitors, or giving a team or everyone access.
+	 *
+	 * @throws IllegalArgumentException when the project is a Digital Twin
+	 */
+	public static void requireNotDigitalTwin(String projectId) {
+		if (isDigitalTwin(projectId)) {
+			throw new IllegalArgumentException(DIGITAL_TWIN_PEOPLE_ONLY);
+		}
+	}
+
+	/**
+	 * Marks a new project as a Digital Twin. Nothing takes the mark off; it goes
+	 * when the project is deleted. The user needs to own the project.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project
+	 * @throws IllegalArgumentException when the user does not own the project
+	 */
+	public static void markDigitalTwin(User user, String projectId) {
+		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.OWNER);
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		try {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					securityDb.getQueryUtil().createInsertPreparedStatementString("PROJECTMETA",
+							new String[] { "PROJECTID", "METAKEY", "METAVALUE", "METAORDER" }),
+					ps -> {
+						ps.setString(1, projectId);
+						ps.setString(2, DIGITAL_TWIN_METAKEY);
+						ps.setString(3, "true");
+						ps.setInt(4, 0);
+					});
+		} catch (Exception e) {
+			classLogger.error("Failed to mark a project as a Digital Twin", e);
+			throw new IllegalStateException("Unable to mark the project as a persona", e);
+		}
+	}
+
+	/**
 	 * Get the metadata for a specific project
 	 * 
 	 * @param projectId
@@ -2976,16 +2523,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean checkUserHasAccessToProject(String projectId, String userId) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			boolean isExpired = SecurityUserProjectUtils.projectPermissionIsExpired(userId, projectId);
-			if (isExpired) {
-				removeExpiredProjectUser(userId, projectId);
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to verify user access to the project", e);
-			throw e;
-		}
-
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__USERID"));
@@ -3014,9 +2551,10 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			long limit, long offset) throws IllegalAccessException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		/*
-		 * Security check to make sure that the user can view the application provided.
+		 * Security check to make sure that the user can view the application provided,
+		 * and its people: who is not on a Digital Twin's list says who is.
 		 */
-		if (!userCanViewProject(user, projectId)) {
+		if (!userCanSeeProjectPeople(user, projectId)) {
 			throw new IllegalAccessException("The user does not have access to view this project");
 		}
 
@@ -3164,9 +2702,18 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "GLOBAL", "project_global"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "DISCOVERABLE", "project_discoverable"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "IS_TEMPLATE", "project_is_template"));
+		qs1.addSelector(new QueryColumnSelector(projectPrefix + "HAS_CUSTOM_LOGIN", "project_has_custom_login"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CATALOGNAME", "project_catalog_name"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CREATEDBY", "project_created_by"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CREATEDBYTYPE", "project_created_by_type"));
+		if (projectMetadataFilter != null && projectMetadataFilter.containsKey(DIGITAL_TWIN_METAKEY)) {
+			// A legacy untyped creator id may identify people on more than one provider.
+			qs1.addSelector(new QueryOpaqueSelector(
+					"(SELECT CASE WHEN COUNT(*) = 1 THEN MIN(creator.NAME) END "
+							+ "FROM SMSS_USER creator WHERE creator.ID = PROJECT.CREATEDBY "
+							+ "AND (PROJECT.CREATEDBYTYPE IS NULL OR creator.TYPE = PROJECT.CREATEDBYTYPE))",
+					"digital_twin_owner_name"));
+		}
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "DATECREATED", "project_date_created"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "DATELASTEDITED", "project_date_last_edited"));
 
@@ -3517,6 +3064,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("PROJECT__GLOBAL", "project_global"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__DISCOVERABLE", "project_discoverable"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__IS_TEMPLATE", "project_is_template"));
+		qs.addSelector(new QueryColumnSelector("PROJECT__HAS_CUSTOM_LOGIN", "project_has_custom_login"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__CATALOGNAME", "project_catalog_name"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__CREATEDBY", "project_created_by"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__CREATEDBYTYPE", "project_created_by_type"));
@@ -3636,6 +3184,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("PROJECT__GLOBAL", "project_global"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__DISCOVERABLE", "project_discoverable"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__IS_TEMPLATE", "project_is_template"));
+		qs.addSelector(new QueryColumnSelector("PROJECT__HAS_CUSTOM_LOGIN", "project_has_custom_login"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__CATALOGNAME", "project_catalog_name"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__CREATEDBY", "project_created_by"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__CREATEDBYTYPE", "project_created_by_type"));
@@ -4175,6 +3724,34 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addRelation("PROJECTACCESSREQUEST__REQUEST_USERID", "SMSS_USER__ID", "inner.join");
 		qs.addRelation("PROJECTACCESSREQUEST__REQUEST_TYPE", "SMSS_USER__TYPE", "inner.join");
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
+	}
+
+	/**
+	 * The signed in user's own access request on a project that waits for a
+	 * decision, made with any of their logins. Asking again replaces it, so there
+	 * is at most one.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project
+	 * @return the request: {@code id}, {@code permission} (the level asked for),
+	 *         {@code comment} and {@code requestedAt} (UTC, ISO 8601); null when
+	 *         the user has none waiting
+	 */
+	public static Map<String, Object> getUserWaitingAccessRequest(User user, String projectId) {
+		return OwnAccessRequests.waiting(OwnAccessRequests.PROJECT, projectId, user);
+	}
+
+	/**
+	 * Withdraws the signed in user's own access request on a project that waits for
+	 * a decision. The request is kept, marked withdrawn by the user.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project
+	 * @return true when a waiting request was withdrawn, false when the user had
+	 *         none
+	 */
+	public static boolean withdrawUserAccessRequest(User user, String projectId) {
+		return OwnAccessRequests.withdraw(OwnAccessRequests.PROJECT, projectId, user);
 	}
 
 	/**

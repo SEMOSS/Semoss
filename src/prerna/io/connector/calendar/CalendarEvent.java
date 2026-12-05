@@ -70,13 +70,14 @@ import prerna.io.connector.ConnectorOutput;
  *                                   fires
  * @param categories                 what it is tagged with
  * @param isRecurring                whether it is one sitting of a series
+ * @param seriesId                   the series it is a sitting of, or null for a one-off
  * @param body                       the readable text of its description
  */
 public record CalendarEvent(String id, String subject, EventTime start, EventTime end, String timeZone,
 		boolean isAllDay, String location, String organizer, String organizerName, List<EventAttendee> attendees,
 		String webLink, String joinUrl, boolean isOnlineMeeting, boolean isCancelled, String showAs, String importance,
 		String responseStatus, Integer reminderMinutesBeforeStart, List<String> categories, boolean isRecurring,
-		String body) {
+		String seriesId, String body) {
 
 	public CalendarEvent {
 		attendees = attendees == null ? List.of() : List.copyOf(attendees);
@@ -96,9 +97,16 @@ public record CalendarEvent(String id, String subject, EventTime start, EventTim
 	public Map<String, Object> toListMap(boolean includeBody, int maxBodyChars, int maxAttendees) {
 		Map<String, Object> output = toMap(false, 0);
 		output.remove("reminderMinutesBeforeStart");
+		// links and series ids are long and a listing is not where they are used; GetEvent has them
+		output.remove("webLink");
+		output.remove("joinUrl");
+		output.remove("seriesId");
+		// the full count always, so a reader knows whether the list it was given is everyone
+		if (!this.attendees.isEmpty()) {
+			output.put("attendeeCount", this.attendees.size());
+		}
 		if (this.attendees.size() > maxAttendees) {
 			output.put("attendees", this.attendees.stream().limit(maxAttendees).map(EventAttendee::toMap).toList());
-			output.put("attendeeCount", this.attendees.size());
 			output.put("attendeesTruncated", true);
 		}
 		if (includeBody) {
@@ -172,6 +180,7 @@ public record CalendarEvent(String id, String subject, EventTime start, EventTim
 		ConnectorOutput.putIfPresent(output, "reminderMinutesBeforeStart", this.reminderMinutesBeforeStart);
 		output.put("categories", this.categories);
 		output.put("isRecurring", this.isRecurring);
+		ConnectorOutput.putIfPresent(output, "seriesId", this.seriesId);
 		if (includeBody) {
 			ConnectorOutput.putText(output, "body", this.body, maxBodyChars);
 		}

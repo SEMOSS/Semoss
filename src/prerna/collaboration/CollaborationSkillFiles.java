@@ -86,7 +86,7 @@ public final class CollaborationSkillFiles {
 	/** Copies one of the user's own skills into the room as skills/&lt;slug&gt;/, replacing any older draft. */
 	public static Map<String, Object> open(User user, String roomId, String skillId) {
 		if (!CollaborationSkills.isMine(user, skillId)) {
-			throw new IllegalArgumentException("Pick one of your own Collaboration skills; " + skillId
+			throw new IllegalArgumentException("Pick one of your own Teamwork skills; " + skillId
 					+ " is not one of them");
 		}
 		SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
@@ -187,6 +187,7 @@ public final class CollaborationSkillFiles {
 			throw new IllegalStateException("Could not publish the skill: " + e.getMessage(), e);
 		}
 		commit(skillId, info.displayName, created ? "created" : "updated");
+		SkillProjects.pushContent(skillId);
 		UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.SKILL_UPDATE, AuditTargetType.SKILL, skillId,
 				info.displayName, skillId, null, null, Map.of("published", true));
 		result.put("note", "Published. Tell the owner in a sentence or two what the skill does; no need to read it "
@@ -398,7 +399,7 @@ public final class CollaborationSkillFiles {
 			if (gitFolder == null || !Files.isDirectory(Path.of(gitFolder, ".git"))) {
 				return;
 			}
-			GitRepoUtils.addAllChangesAndCommit(gitFolder, false, "Collaboration skill " + name + ": " + note);
+			GitRepoUtils.addAllChangesAndCommit(gitFolder, false, "Teamwork skill " + name + ": " + note);
 		} catch (Exception e) {
 			classLogger.warn("Could not record a version of skill {}: {}", skillId, e.getMessage());
 		}

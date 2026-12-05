@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.project;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -47,12 +48,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.project.impl.ProjectPortalsHelper;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.reactor.security.SetProjectMetadataReactor;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
@@ -112,12 +115,11 @@ class AppCreationAuditTest {
 		try (var security = mockStatic(SecurityProjectUtils.class);
 				var inputs = mockStatic(UploadInputUtility.class);
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
-			inputs.when(() -> UploadInputUtility.getProjectNameOrId(store)).thenReturn("alias");
-			security.when(() -> SecurityProjectUtils.testUserProjectIdForAlias(user, "alias")).thenReturn("project");
+			inputs.when(() -> UploadInputUtility.getProjectNameOrId(store)).thenReturn("project");
 			security.when(() -> SecurityProjectUtils.userCanEditProject(user, "project")).thenReturn(true);
 			security.when(SecurityProjectUtils::getAllMetakeys).thenReturn(List.of("description"));
 			if (fail) {
-				security.when(() -> SecurityProjectUtils.updateProjectMetadata("project", metadata))
+				security.when(() -> SecurityProjectUtils.updateProjectMetadata(user, "project", metadata))
 						.thenThrow(new IllegalStateException("Database unavailable"));
 				assertThrows(IllegalStateException.class, reactor::execute);
 				audit.verifyNoInteractions();
@@ -134,21 +136,25 @@ class AppCreationAuditTest {
 
 	@Test
 	void blocksSaveEmitsOneSafeProjectUpdate() throws Exception {
-		saveBlocks(false);
+		saveBlocks(false, false);
 	}
 
 	@Test
 	void blocksSaveWriteFailureDoesNotEmitSuccess() throws Exception {
-		saveBlocks(true);
+		saveBlocks(true, false);
 	}
 
-	private void saveBlocks(boolean fail) throws Exception {
+	@Test
+	void blocksSaveIsKeptWhenItsDependenciesCannotBeRecorded() throws Exception {
+		saveBlocks(false, true);
+	}
+
+	private void saveBlocks(boolean fail, boolean dependencyWriteFails) throws Exception {
 		User user = mock(User.class);
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		IProject project = mock(IProject.class);
 		when(project.getProjectName()).thenReturn("Existing app");
-		when(project.getEngineDependencies()).thenReturn(Map.of());
 		var reactor = new SaveAppBlocksJsonReactor() {
 			@Override
 			protected void organizeKeys() {
@@ -160,6 +166,8 @@ class AppCreationAuditTest {
 		store.makeNoun("json").add(new NounMetadata(Map.of("privateSource", "secret"), PixelDataType.MAP));
 		reactor.setNounStore(store);
 		try (var security = mockStatic(SecurityProjectUtils.class);
+				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
+				var sync = mockStatic(CatalogDependencySync.class);
 				var utility = mockStatic(Utility.class);
 				var assets = mockStatic(AssetUtility.class);
 				var json = mockStatic(GsonUtility.class);
@@ -167,7 +175,6 @@ class AppCreationAuditTest {
 				var cluster = mockStatic(ClusterUtil.class);
 				var portals = mockStatic(ProjectPortalsHelper.class);
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
-			security.when(() -> SecurityProjectUtils.testUserProjectIdForAlias(user, "project")).thenReturn("project");
 			security.when(() -> SecurityProjectUtils.userCanEditProject(user, "project")).thenReturn(true);
 			utility.when(() -> Utility.getProject("project")).thenReturn(project);
 			assets.when(() -> AssetUtility.getProjectPortalsFolder("project")).thenReturn(directory.toString());
@@ -177,9 +184,18 @@ class AppCreationAuditTest {
 				json.when(() -> GsonUtility.writeObjectToJsonFile(any(), any(), any()))
 						.thenThrow(new IOException("Cannot write blocks"));
 				assertThrows(IllegalArgumentException.class, reactor::execute);
+				dependencies.verifyNoInteractions();
+				sync.verifyNoInteractions();
 				audit.verifyNoInteractions();
 			} else {
+				dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any()))
+						.thenCallRealMethod();
+				if (dependencyWriteFails) {
+					sync.when(() -> CatalogDependencySync.syncBlocks(any(), any()))
+							.thenThrow(new IllegalStateException("Unable to save the dependencies of project"));
+				}
 				reactor.execute();
+				sync.verify(() -> CatalogDependencySync.syncBlocks(user, "project"), times(1));
 				audit.verify(
 						() -> UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE,
 								"project", "Existing app", Map.of("changedFields", List.of("blocks", "dependencies"))),
@@ -199,7 +215,7 @@ class AppCreationAuditTest {
 		var reactor = new CreateAppFromBlocksReactor() {
 			@Override
 			protected void organizeKeys() {
-				keyValue.put("project", "Test app");
+				keyValue.put("catalogName", "Test app");
 				keyValue.put("global", "false");
 			}
 		};
@@ -241,6 +257,37 @@ class AppCreationAuditTest {
 	}
 
 	@Test
+	void aDigitalTwinIsNotCloned() {
+		User user = mock(User.class);
+		Insight insight = mock(Insight.class);
+		when(insight.getUser()).thenReturn(user);
+		IProject twin = mock(IProject.class);
+		when(twin.getProjectType()).thenReturn(IProject.PROJECT_TYPE.WORKSPACE);
+		var reactor = new CreateAppFromTemplateReactor() {
+			@Override
+			protected void organizeKeys() {
+				keyValue.put("catalogName", "Copy of my twin");
+				keyValue.put("projectTemplate", "twin");
+			}
+		};
+		reactor.setInsight(insight);
+		try (var helper = mockStatic(ProjectHelper.class);
+				var utility = mockStatic(Utility.class);
+				var security = mockStatic(SecurityProjectUtils.class)) {
+			// even its owner, who may clone any project of theirs
+			security.when(() -> SecurityProjectUtils.userCanViewProject(user, "twin")).thenReturn(true);
+			security.when(() -> SecurityProjectUtils.userCanCloneProject(user, "twin")).thenReturn(true);
+			security.when(() -> SecurityProjectUtils.isDigitalTwin("twin")).thenReturn(true);
+			utility.when(() -> Utility.getProject("twin")).thenReturn(twin);
+
+			IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, reactor::execute);
+
+			assertEquals("A persona cannot be cloned.", refused.getMessage());
+			helper.verifyNoInteractions();
+		}
+	}
+
+	@Test
 	void templateCloneAuditsTheNewProjectNotTheSource() {
 		User user = mock(User.class);
 		Insight insight = mock(Insight.class);
@@ -252,7 +299,7 @@ class AppCreationAuditTest {
 		var reactor = new CreateAppFromTemplateReactor() {
 			@Override
 			protected void organizeKeys() {
-				keyValue.put("project", "Cloned app");
+				keyValue.put("catalogName", "Cloned app");
 				keyValue.put("projectTemplate", "template");
 			}
 		};

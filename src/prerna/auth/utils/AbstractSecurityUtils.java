@@ -35,7 +35,6 @@ import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.sql.Connection;
 import java.sql.Timestamp;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -82,7 +81,7 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
+import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemDefaultEngines;
 import prerna.util.SystemEngineRegistry;
@@ -97,8 +96,6 @@ public abstract class AbstractSecurityUtils {
 	static boolean adminSetPublisher = false;
 	static boolean adminSetExporter = false;
 	static String ADMIN_ADDED_USER = "ADMIN_ADDED_USER";
-	static boolean anonymousUsersEnabled = false;
-	static boolean anonymousUsersUploadData = false;
 
 	static boolean adminOnlyProjectAdd = false;
 	static boolean adminOnlyProjectDelete = false;
@@ -195,23 +192,7 @@ public abstract class AbstractSecurityUtils {
 		// this is to update the bad naming in the security db for type values
 		updateUserTypeEnum();
 
-		Object anonymousUsers = Utility.getDIHelperLocalProperty(Constants.ANONYMOUS_USER_ALLOWED);
-		if (anonymousUsers == null) {
-			anonymousUsersEnabled = false;
-		} else {
-			anonymousUsersEnabled = (anonymousUsers instanceof Boolean && ((boolean) anonymousUsers))
-					|| (Boolean.parseBoolean(anonymousUsers.toString()));
-		}
-
-		Object anonymousUsersData = Utility.getDIHelperLocalProperty(Constants.ANONYMOUS_USER_UPLOAD_DATA);
-		if (anonymousUsersData == null) {
-			anonymousUsersUploadData = false;
-		} else {
-			anonymousUsersUploadData = (anonymousUsersData instanceof Boolean && ((boolean) anonymousUsersData))
-					|| (Boolean.parseBoolean(anonymousUsersData.toString()));
-		}
-
-		Object adminSetsPublisher = Utility.getDIHelperLocalProperty(Constants.ADMIN_SET_PUBLISHER);
+		Object adminSetsPublisher = InternalUtility.getLocalProperty(Constants.ADMIN_SET_PUBLISHER);
 		if (adminSetsPublisher == null) {
 			adminSetPublisher = false;
 		} else {
@@ -219,7 +200,7 @@ public abstract class AbstractSecurityUtils {
 					|| (Boolean.parseBoolean(adminSetsPublisher.toString()));
 		}
 
-		Object adminSetsExporter = Utility.getDIHelperLocalProperty(Constants.ADMIN_SET_EXPORTER);
+		Object adminSetsExporter = InternalUtility.getLocalProperty(Constants.ADMIN_SET_EXPORTER);
 		if (adminSetsExporter == null) {
 			adminSetExporter = false;
 		} else {
@@ -289,14 +270,6 @@ public abstract class AbstractSecurityUtils {
 		adminOnlyInsightAddAccess = Utility.getApplicationAdminOnlyInsightAddAccess();
 
 		adminOnlyInsightShare = Utility.getApplicationAdminOnlyInsightShare();
-	}
-
-	public static boolean anonymousUsersEnabled() {
-		return anonymousUsersEnabled;
-	}
-
-	public static boolean anonymousUserUploadData() {
-		return anonymousUsersEnabled() && anonymousUsersUploadData;
 	}
 
 	@Deprecated
@@ -751,10 +724,11 @@ public abstract class AbstractSecurityUtils {
 			final String VARCHAR_20 = "VARCHAR(20)";
 			final String VARCHAR_255 = "VARCHAR(255)";
 			final String VARCHAR_500 = "VARCHAR(500)";
+			final String VARCHAR_2000 = "VARCHAR(2000)";
 
 			// 2021-08-06
-			// on h2 when you renmae a column it doens't update/change anything on the index
-			// name
+			// on h2 when you renmae a column it doens't update/change anything on the
+			// index name
 			// also had some invalid indexes on certain tables
 			if (allowIfExistsIndexs) {
 				String sql = queryUtil.dropIndexIfExists("INSIGHT_ENGINEID_INDEX", "INSIGHT");
@@ -823,10 +797,9 @@ public abstract class AbstractSecurityUtils {
 
 			// ENGINE
 			colNames = new String[] { "ENGINEID", "ENGINENAME", "ENGINEDISPLAYNAME", "GLOBAL", "DISCOVERABLE",
-					"CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "ENGINETYPE", "ENGINESUBTYPE", "COST", "TOOL_APP", };
+					"CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "ENGINETYPE", "ENGINESUBTYPE", "COST", };
 			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					VARCHAR_255 };
+					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255 };
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExists("ENGINE", colNames, types);
 				classLogger.info("Running sql {}", sql);
@@ -860,6 +833,11 @@ public abstract class AbstractSecurityUtils {
 						classLogger.info("Running sql {}", dropTypeColumn);
 						securityDb.insertData(dropTypeColumn);
 					}
+				}
+				if (allCols.stream().anyMatch("TOOL_APP"::equalsIgnoreCase)) {
+					String dropToolAppColumn = queryUtil.alterTableDropColumn("ENGINE", "TOOL_APP");
+					classLogger.info("Running sql {}", dropToolAppColumn);
+					securityDb.insertData(dropToolAppColumn);
 				}
 
 				// engines with no type are databases, and existing rows get their display name
@@ -1078,10 +1056,8 @@ public abstract class AbstractSecurityUtils {
 
 			// MODELUSAGELIMITRULE
 			// the rules of a model usage limit; LIMITWINDOW, since WINDOW is a reserved
-			// word
-			// in postgres; WINDOWLENGTH is how many minutes or hours a minute or hour
-			// window
-			// is, null for 1
+			// word in postgres; WINDOWLENGTH is how many minutes or hours a minute or hour
+			// window is, null for 1
 			colNames = new String[] { "LIMITID", "METRIC", "AMOUNT", "LIMITWINDOW", "WINDOWLENGTH", "COUNTS" };
 			types = new String[] { VARCHAR_255, VARCHAR_20, "BIGINT", VARCHAR_20, INTEGER_DATATYPE_NAME, VARCHAR_20 };
 			if (allowIfExistsTable) {
@@ -1284,13 +1260,13 @@ public abstract class AbstractSecurityUtils {
 			// Type and cost are the main questions -
 			boolean projectExists = queryUtil.tableExists(conn, "PROJECT", database, schema);
 			colNames = new String[] { "PROJECTID", "PROJECTNAME", "PROJECTDISPLAYNAME", "GLOBAL", "DISCOVERABLE",
-					"IS_TEMPLATE", "CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "DATELASTEDITED", "TYPE", "COST",
-					"CATALOGNAME", "PORTALPUBLISHED", "PORTALPUBLISHEDUSER", "PORTALPUBLISHEDTYPE", "REACTORSCOMPILED",
-					"REACTORSCOMPILEDUSER", "REACTORSCOMPILEDTYPE" };
+					"IS_TEMPLATE", "HAS_CUSTOM_LOGIN", "CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "DATELASTEDITED",
+					"TYPE", "COST", "CATALOGNAME", "PORTALPUBLISHED", "PORTALPUBLISHEDUSER", "PORTALPUBLISHEDTYPE",
+					"REACTORSCOMPILED", "REACTORSCOMPILEDUSER", "REACTORSCOMPILEDTYPE" };
 			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
+					BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
+					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
+					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExists("PROJECT", colNames, types);
 				classLogger.info("Running sql {}", sql);
@@ -1318,14 +1294,18 @@ public abstract class AbstractSecurityUtils {
 					}
 				}
 
-				// existing rows get their display name from their canonical name, and rows with
-				// no template flag are not templates, in one transaction
+				// existing rows get their display name from their canonical name, rows with no
+				// template flag are not templates, and rows with no custom login flag have no
+				// login page of their own, in one transaction
 				QueryExecutionUtility.write(securityDb, connection -> {
 					QueryExecutionUtility.executeUpdate(connection,
 							"UPDATE PROJECT SET PROJECTDISPLAYNAME = PROJECTNAME WHERE PROJECTDISPLAYNAME IS NULL OR PROJECTDISPLAYNAME = ''",
 							QueryExecutionUtility.NO_PARAMETERS);
 					QueryExecutionUtility.executeUpdate(connection,
 							"UPDATE PROJECT SET IS_TEMPLATE = ? WHERE IS_TEMPLATE IS NULL",
+							ps -> ps.setBoolean(1, false));
+					QueryExecutionUtility.executeUpdate(connection,
+							"UPDATE PROJECT SET HAS_CUSTOM_LOGIN = ? WHERE HAS_CUSTOM_LOGIN IS NULL",
 							ps -> ps.setBoolean(1, false));
 					return null;
 				});
@@ -1621,38 +1601,56 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 
-			// PROJECTDEPENDENCIES
-			colNames = new String[] { "PROJECTID", "ENGINEID", "ENGINETYPE", "USERID", "TYPE", "DATEADDED" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME };
+			// CATALOGDEPENDENCIES
+			colNames = new String[] { "CATALOGID", "CATALOGTYPE", "DEPENDENCYID", "DEPENDENCYTYPE", "USERID", "TYPE",
+					"DATEADDED", "IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION" };
+			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
+					TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_2000 };
 			defaultValues = null;
 			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PROJECTDEPENDENCIES", colNames, types);
+				String sql = queryUtil.createTableIfNotExists(SecurityCatalogDependencyUtils.TABLE, colNames, types);
 				classLogger.info("Running sql {}", sql);
 				securityDb.insertData(sql);
 			} else {
 				// see if table exists
-				if (!queryUtil.tableExists(conn, "PROJECTDEPENDENCIES", database, schema)) {
+				if (!queryUtil.tableExists(conn, SecurityCatalogDependencyUtils.TABLE, database, schema)) {
 					// make the table
-					String sql = queryUtil.createTable("PROJECTDEPENDENCIES", colNames, types);
+					String sql = queryUtil.createTable(SecurityCatalogDependencyUtils.TABLE, colNames, types);
 					classLogger.info("Running sql {}", sql);
 					securityDb.insertData(sql);
 				}
 			}
 			// handle column changes
 			{
-				List<String> projectCols = queryUtil.getTableColumns(conn, "PROJECTDEPENDENCIES", database, schema);
+				List<String> dependencyCols = queryUtil.getTableColumns(conn, SecurityCatalogDependencyUtils.TABLE,
+						database, schema);
 				for (int i = 0; i < colNames.length; i++) {
 					String col = colNames[i];
-					if (!projectCols.contains(col) && !projectCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, projectCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("PROJECTDEPENDENCIES", col, types[i]);
+					if (!dependencyCols.contains(col) && !dependencyCols.contains(col.toLowerCase())) {
+						classLogger.info("Column '{}' is not present in current list of columns: {}", col,
+								dependencyCols);
+						String addColumnSql = queryUtil.alterTableAddColumn(SecurityCatalogDependencyUtils.TABLE, col,
+								types[i]);
 						classLogger.info("Running sql {}", addColumnSql);
 						securityDb.insertData(addColumnSql);
 					}
 				}
 			}
-			performDependencyUpdate(securityDb);
+			for (String indexColumn : new String[] { "CATALOGID", "DEPENDENCYID" }) {
+				String indexName = SecurityCatalogDependencyUtils.TABLE + "_" + indexColumn + "_INDEX";
+				if (allowIfExistsIndexs) {
+					String sql = queryUtil.createIndexIfNotExists(indexName, SecurityCatalogDependencyUtils.TABLE,
+							indexColumn);
+					classLogger.info("Running sql {}", sql);
+					securityDb.insertData(sql);
+				} else if (!queryUtil.indexExists(securityDb, indexName, SecurityCatalogDependencyUtils.TABLE, database,
+						schema)) {
+					String sql = queryUtil.createIndex(indexName, SecurityCatalogDependencyUtils.TABLE, indexColumn);
+					classLogger.info("Running sql {}", sql);
+					securityDb.insertData(sql);
+				}
+			}
+			CatalogDependencyMigration.migrate(securityDb);
 
 			/**
 			 * 
@@ -2305,9 +2303,37 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 			// every team grant has a date, which orders the teams a person's model calls
-			// are
-			// billed to
+			// are billed to
 			setMissingDatesAdded(securityDb, "GROUPENGINEPERMISSION");
+
+			removeProjectEnginePermissionTable(securityDb, conn, queryUtil, database, schema);
+			colNames = new String[] { "ENGINEID", "ENGINETYPE", "GRANTEEENGINEID", "GRANTEEENGINETYPE", "PERMISSION",
+					"DATEADDED", "ENDDATE", "PERMISSIONGRANTEDBY", "PERMISSIONGRANTEDBYTYPE" };
+			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
+					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
+			if (allowIfExistsTable) {
+				String sql = queryUtil.createTableIfNotExists("ENGINE2ENGINEPERMISSION", colNames, types);
+				classLogger.info("Running sql {}", sql);
+				securityDb.insertData(sql);
+			} else {
+				if (!queryUtil.tableExists(conn, "ENGINE2ENGINEPERMISSION", database, schema)) {
+					String sql = queryUtil.createTable("ENGINE2ENGINEPERMISSION", colNames, types);
+					classLogger.info("Running sql {}", sql);
+					securityDb.insertData(sql);
+				}
+			}
+			if (allowIfExistsIndexs || !queryUtil.indexExists(securityDb, "ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE",
+					"ENGINE2ENGINEPERMISSION", database, schema)) {
+				List<String> granteeColumns = List.of("ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE");
+				String sql = allowIfExistsIndexs
+						? queryUtil.createIndexIfNotExists("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE",
+								"ENGINE2ENGINEPERMISSION", granteeColumns)
+						: queryUtil.createIndex("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE", "ENGINE2ENGINEPERMISSION",
+								granteeColumns);
+				sql = sql.replaceFirst("(?i)CREATE INDEX", "CREATE UNIQUE INDEX");
+				classLogger.info("Running sql {}", sql);
+				securityDb.insertData(sql);
+			}
 
 			// GROUP PROJECT PERMISSION
 			// TODO::: look into how we want to allow user hiding of projects that are
@@ -2494,46 +2520,6 @@ public abstract class AbstractSecurityUtils {
 						classLogger.info("Running sql {}", addColumnSql);
 						securityDb.insertData(addColumnSql);
 					}
-				}
-			}
-
-			// TOKEN
-			colNames = new String[] { "IPADDR", "VAL", "DATEADDED", "CLIENTID" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("TOKEN", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "TOKEN", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("TOKEN", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// MAKING MODIFICATION FOR ADDING ID COLUMN - 10/03/2022
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "TOKEN", database, schema);
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				if (!allCols.contains("CLIENTID") && !allCols.contains("clientid")) {
-					String addIdColumn = queryUtil.alterTableAddColumn("TOKEN", "CLIENTID", VARCHAR_255);
-					classLogger.info("Running sql {}", addIdColumn);
-					securityDb.insertData(addIdColumn);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("TOKEN_IPADDR_INDEX", "TOKEN", "IPADDR");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "TOKEN_IPADDR_INDEX", "TOKEN", database, schema)) {
-					String sql = queryUtil.createIndex("TOKEN_IPADDR_INDEX", "TOKEN", "IPADDR");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
 				}
 			}
 
@@ -2872,24 +2858,34 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 
-			// Insert default row for DEFAULTMODEL into USERMETAKEYS if not exists, in one
-			// transaction
+			// Insert the metakeys the platform defines into USERMETAKEYS, in one
+			// transaction. Each key is inserted only when it is missing, so a key added
+			// in a later release reaches a deployment whose table is already populated,
+			// and a key an admin has reconfigured is left as they set it.
 			{
 				String[] userMetaKeyColNames = colNames;
 				String[] userMetaKeyTypes = types;
+				String[] platformMetakeys = new String[] { Constants.DEFAULT_TEXT_GENERATION_MODEL_KEY,
+						Constants.DEFAULT_CODE_GENERATION_MODEL_KEY, Constants.PLAYGROUND_DEFAULT_INPUT_TEXT_MODEL_KEY,
+						Constants.PLAYGROUND_DEFAULT_CHAT_MODE_KEY, Constants.PLAYGROUND_DEFAULT_CHAT_AGENT_KEY };
 				try {
 					QueryExecutionUtility.write(securityDb, connection -> {
-						Long count = QueryExecutionUtility.queryOne(connection,
-								"select count(*) from " + Constants.USER_METAKEYS, QueryExecutionUtility.NO_PARAMETERS,
-								rs -> rs.getLong(1));
-						if (count != null && count == 0) {
-							int order = 0;
+						List<String> existingKeys = QueryExecutionUtility.queryList(connection,
+								"select METAKEY from " + Constants.USER_METAKEYS, QueryExecutionUtility.NO_PARAMETERS,
+								rs -> rs.getString(1));
+						Integer maxOrder = QueryExecutionUtility.queryOne(connection,
+								"select max(DISPLAYORDER) from " + Constants.USER_METAKEYS,
+								QueryExecutionUtility.NO_PARAMETERS, rs -> {
+									int value = rs.getInt(1);
+									return rs.wasNull() ? null : value;
+								});
+						int order = maxOrder == null ? 0 : maxOrder + 1;
+						for (String metakey : platformMetakeys) {
+							if (existingKeys.contains(metakey)) {
+								continue;
+							}
 							insertRows(connection, queryUtil, Constants.USER_METAKEYS, userMetaKeyColNames,
-									userMetaKeyTypes,
-									new Object[] { Constants.DEFAULT_TEXT_GENERATION_MODEL_KEY, "single", order++,
-											"select-box", null },
-									new Object[] { Constants.DEFAULT_CODE_GENERATION_MODEL_KEY, "single", order++,
-											"select-box", null });
+									userMetaKeyTypes, new Object[] { metakey, "single", order++, "select-box", null });
 						}
 						return null;
 					});
@@ -3149,6 +3145,33 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
+	 * Removes the table that kept the permissions engines gave apps before
+	 * {@code ENGINE2ENGINEPERMISSION} kept them with the permissions engines give
+	 * other engines, together with the App Limits on those permissions. Their
+	 * owners give them again. The limits go first, so a start up that stops between
+	 * the two removes them again on the next start.
+	 *
+	 * @param securityDb the security database
+	 * @param conn       a connection to it
+	 * @param queryUtil  its query utility
+	 * @param database   its database name
+	 * @param schema     its schema
+	 */
+	static void removeProjectEnginePermissionTable(IRDBMSEngine securityDb, Connection conn,
+			AbstractSqlQueryUtil queryUtil, String database, String schema) throws Exception {
+		if (!queryUtil.tableExists(conn, "PROJECTENGINEPERMISSION", database, schema)) {
+			return;
+		}
+		SecurityModelUsageLimitUtils.deleteLimitsOfType(conn, "PROJECT");
+		if (!conn.getAutoCommit()) {
+			conn.commit();
+		}
+		String sql = queryUtil.dropTable("PROJECTENGINEPERMISSION");
+		classLogger.info("Running sql {}", sql);
+		securityDb.removeData(sql);
+	}
+
+	/**
 	 * Gives the rows of a team table with no DATEADDED the current UTC time, so
 	 * every team grant and membership has a place in the order a person's model
 	 * calls are billed to their teams.
@@ -3204,6 +3227,7 @@ public abstract class AbstractSecurityUtils {
 		allValues.put("ENGINEPERMISSION", new String[] { "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPENGINEPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPMANAGERS", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
+		allValues.put("ENGINE2ENGINEPERMISSION", new String[] { "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPINSIGHTPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPPROJECTPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("INSIGHTACCESSREQUEST", new String[] { "REQUEST_TYPE", "APPROVER_TYPE", "SUBMITTED_BY_TYPE" });
@@ -3211,7 +3235,7 @@ public abstract class AbstractSecurityUtils {
 		allValues.put("PASSWORD_RESET", new String[] { "TYPE" });
 		allValues.put("PROJECT", new String[] { "CREATEDBYTYPE", "PORTALPUBLISHEDTYPE", "REACTORSCOMPILEDTYPE" });
 		allValues.put("PROJECTACCESSREQUEST", new String[] { "REQUEST_TYPE", "APPROVER_TYPE", "SUBMITTED_BY_TYPE" });
-		allValues.put("PROJECTDEPENDENCIES", new String[] { "TYPE" });
+		allValues.put(SecurityCatalogDependencyUtils.TABLE, new String[] { "TYPE" });
 		allValues.put("SESSION_SHARE", new String[] { "TYPE" });
 		allValues.put("SMSS_GROUP", new String[] { "TYPE", "USERIDTYPE" });
 		allValues.put("SMSS_USER", new String[] { "TYPE" });
@@ -3322,53 +3346,6 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
-	 * Fills the engine type of the project dependencies that have none: the
-	 * engine's type for an engine, and PROJECT for a project. Engines and projects
-	 * are filled in a transaction each; one that fails is logged and saves nothing,
-	 * and the other is still filled.
-	 *
-	 * @param securityDb the security database
-	 */
-	@Deprecated
-	private static void performDependencyUpdate(IRDBMSEngine securityDb) {
-		String[] queryArray = new String[] { """
-				SELECT PROJECTDEPENDENCIES.ENGINEID, ENGINE.ENGINETYPE FROM ENGINE \
-				INNER JOIN PROJECTDEPENDENCIES on PROJECTDEPENDENCIES.ENGINEID=ENGINE.ENGINEID \
-				WHERE PROJECTDEPENDENCIES.ENGINETYPE IS NULL
-				""", """
-				SELECT PROJECTDEPENDENCIES.ENGINEID, 'PROJECT' AS PROJECTTYPE FROM PROJECT \
-				INNER JOIN PROJECTDEPENDENCIES on PROJECTDEPENDENCIES.ENGINEID=PROJECT.PROJECTID \
-				WHERE PROJECTDEPENDENCIES.ENGINETYPE IS NULL
-				""" };
-		String updateQuery = "UPDATE PROJECTDEPENDENCIES SET ENGINETYPE=? WHERE ENGINEID=?";
-
-		for (String query : queryArray) {
-			try {
-				QueryExecutionUtility.write(securityDb, connection -> {
-					Map<String, String> existing = new HashMap<>();
-					for (String[] row : QueryExecutionUtility.queryList(connection, query,
-							QueryExecutionUtility.NO_PARAMETERS,
-							rs -> new String[] { rs.getString(1), rs.getString(2) })) {
-						existing.put(row[0], row[1]);
-					}
-					if (!existing.isEmpty()) {
-						QueryExecutionUtility.executeBatch(connection, updateQuery, existing.entrySet(),
-								(ps, entry) -> {
-									ps.setString(1, entry.getValue());
-									ps.setString(2, entry.getKey());
-								});
-					}
-					return null;
-				});
-			} catch (RuntimeException e) {
-				throw e;
-			} catch (Exception e) {
-				classLogger.error("Error filling PROJECTDEPENDENCIES engine types using query: {}", query, e);
-			}
-		}
-	}
-
-	/**
 	 * Whether an engine with this name exists in the security database. Also true
 	 * when ignoreDatabase leaves the name out of security.
 	 * 
@@ -3460,6 +3437,34 @@ public abstract class AbstractSecurityUtils {
 		return exists;
 	}
 
+	/**
+	 * Refuses the id of a new engine when a project already has it, so an engine
+	 * and a project never share an id.
+	 *
+	 * @param engineId the new engine's id
+	 * @throws IllegalArgumentException when a project has the id
+	 */
+	public static void requireNoProjectWithId(String engineId) {
+		if (containsProjectId(engineId)) {
+			throw new IllegalArgumentException(
+					"A project already has the id " + engineId + ". An engine cannot have the same id as a project.");
+		}
+	}
+
+	/**
+	 * Refuses the id of a new project when an engine already has it, so a project
+	 * and an engine never share an id.
+	 *
+	 * @param projectId the new project's id
+	 * @throws IllegalArgumentException when an engine has the id
+	 */
+	public static void requireNoEngineWithId(String projectId) {
+		if (containsEngineId(projectId)) {
+			throw new IllegalArgumentException(
+					"An engine already has the id " + projectId + ". A project cannot have the same id as an engine.");
+		}
+	}
+
 	public static boolean ignoreDatabase(String databaseId) {
 		// dont add default semoss databases to security
 		if (SystemDefaultEngines.getDatabaseIgnoreSecurity().contains(databaseId)) {
@@ -3470,7 +3475,7 @@ public abstract class AbstractSecurityUtils {
 			return true;
 		}
 		// so that way all those Asset apps do not appear a bunch of times
-		String smssFile = DIHelper.getInstance().getEngineProperty(databaseId + "_" + Constants.STORE) + "";
+		String smssFile = InternalUtility.getEngineSmssPath(databaseId) + "";
 		File smssF = new File(smssFile);
 		if (smssFile != null && smssF.exists() && smssF.isFile()) {
 			Properties prop = Utility.loadProperties(smssFile);
@@ -4263,20 +4268,6 @@ public abstract class AbstractSecurityUtils {
 		ZonedDateTime zdt = ZonedDateTime.parse(endDate);
 		ZonedDateTime gmt = zdt.withZoneSameInstant(ZoneId.of("UTC"));
 		return java.sql.Timestamp.valueOf(gmt.toLocalDateTime());
-	}
-
-	/**
-	 * Check if permission end date has expired
-	 * 
-	 * @param endDate
-	 */
-	public static boolean endDateIsExpired(SemossDate endDate) throws Exception {
-		LocalDateTime currentTime = LocalDateTime.now();
-		if (endDate == null) {
-			return false;
-		}
-		LocalDateTime formattedEndDate = endDate.getLocalDateTime();
-		return formattedEndDate.isBefore(currentTime);
 	}
 
 }

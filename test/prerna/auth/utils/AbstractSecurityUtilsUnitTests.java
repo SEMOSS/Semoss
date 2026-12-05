@@ -39,8 +39,6 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.sql.SQLException;
 import java.sql.Timestamp;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -66,7 +64,6 @@ import prerna.auth.access.ModelUsageLimitRule;
 import prerna.auth.access.ModelUsageLimitRule.Counts;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
-import prerna.date.SemossDate;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.project.api.IProject;
@@ -74,7 +71,8 @@ import prerna.query.interpreters.sql.ParameterizedSqlInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
+import prerna.util.DIHelperTestUtils;
+import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -102,8 +100,6 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 
 	@Test
 	void testDefaultVariables() {
-		assertFalse(AbstractSecurityUtils.anonymousUsersEnabled());
-		assertFalse(AbstractSecurityUtils.anonymousUserUploadData());
 		assertFalse(AbstractSecurityUtils.adminSetExporter());
 		assertFalse(AbstractSecurityUtils.adminOnlyProjectAdd());
 		assertFalse(AbstractSecurityUtils.adminOnlyProjectDelete());
@@ -148,6 +144,11 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		assertFalse(AbstractSecurityUtils.adminOnlyGuardrailDelete());
 		assertFalse(AbstractSecurityUtils.adminOnlyGuardrailSetPublic());
 		assertFalse(AbstractSecurityUtils.adminOnlyGuardrailSetDiscoverable());
+		assertFalse(AbstractSecurityUtils.adminOnlyVenvAdd());
+		assertFalse(AbstractSecurityUtils.adminOnlyVenvDelete());
+		assertFalse(AbstractSecurityUtils.adminOnlyVenvAddAccess());
+		assertFalse(AbstractSecurityUtils.adminOnlyVenvSetPublic());
+		assertFalse(AbstractSecurityUtils.adminOnlyVenvSetDiscoverable());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightSetPublic());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightAddAccess());
 		assertFalse(AbstractSecurityUtils.adminOnlyInsightShare());
@@ -216,7 +217,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@ParameterizedTest
 	@EnumSource(IEngine.CATALOG_TYPE.class)
 	void testAdminOnlyEngineAdd(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.VENV || type == IEngine.CATALOG_TYPE.PROJECT) {
+		if (type == IEngine.CATALOG_TYPE.PROJECT) {
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 					() -> AbstractSecurityUtils.adminOnlyEngineAdd(type));
 			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
@@ -236,7 +237,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@ParameterizedTest
 	@EnumSource(IEngine.CATALOG_TYPE.class)
 	void testAdminOnlyEngineDelete(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.VENV || type == IEngine.CATALOG_TYPE.PROJECT) {
+		if (type == IEngine.CATALOG_TYPE.PROJECT) {
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 					() -> AbstractSecurityUtils.adminOnlyEngineDelete(type));
 			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
@@ -256,7 +257,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@ParameterizedTest
 	@EnumSource(IEngine.CATALOG_TYPE.class)
 	void testAdminOnlyEngineAddAccess(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.VENV || type == IEngine.CATALOG_TYPE.PROJECT) {
+		if (type == IEngine.CATALOG_TYPE.PROJECT) {
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 					() -> AbstractSecurityUtils.adminOnlyEngineAddAccess(type));
 			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
@@ -276,7 +277,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@ParameterizedTest
 	@EnumSource(IEngine.CATALOG_TYPE.class)
 	void testAdminOnlyEngineSetPublic(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.VENV || type == IEngine.CATALOG_TYPE.PROJECT) {
+		if (type == IEngine.CATALOG_TYPE.PROJECT) {
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 					() -> AbstractSecurityUtils.adminOnlyEngineSetPublic(type));
 			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
@@ -296,7 +297,7 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@ParameterizedTest
 	@EnumSource(IEngine.CATALOG_TYPE.class)
 	void testAdminOnlyEngineDiscoverable(IEngine.CATALOG_TYPE type) {
-		if (type == IEngine.CATALOG_TYPE.VENV || type == IEngine.CATALOG_TYPE.PROJECT) {
+		if (type == IEngine.CATALOG_TYPE.PROJECT) {
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
 					() -> AbstractSecurityUtils.adminOnlyEngineSetDiscoverable(type));
 			assertEquals("Admin only configuration must be defined for catalog type = " + type, e.getMessage());
@@ -395,8 +396,8 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	@Test
 	void testInitialize_indexesModelUsageLimitsByEngineLimitTypeAndSubjectId() throws Exception {
 		List<String> columns = QueryExecutionUtility.queryList(securityDb,
-				"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'MODELUSAGELIMIT_SUBJECT_INDEX' "
-						+ "ORDER BY ORDINAL_POSITION",
+				"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.INDEX_COLUMNS "
+						+ "WHERE INDEX_NAME = 'MODELUSAGELIMIT_SUBJECT_INDEX' ORDER BY ORDINAL_POSITION",
 				QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getString(1));
 
 		// SUBJECTTYPE is left out, so the key fits the index size MySQL allows with
@@ -443,6 +444,19 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
+	void testInitialize_backfillsProjectCustomLoginFlagsAsOff() throws Exception {
+		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME, GLOBAL) VALUES (?,?,?)", "publicproject", "name1", true);
+		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME) VALUES (?,?)", "privateproject", "name2");
+
+		AbstractSecurityUtils.initialize();
+
+		assertEquals(Boolean.FALSE,
+				queryValue("SELECT HAS_CUSTOM_LOGIN FROM PROJECT WHERE PROJECTID=?", "publicproject"));
+		assertEquals(Boolean.FALSE,
+				queryValue("SELECT HAS_CUSTOM_LOGIN FROM PROJECT WHERE PROJECTID=?", "privateproject"));
+	}
+
+	@Test
 	void testInitialize_projectBackfillFailureRollsBackTheDisplayNames() throws Exception {
 		securityDb.insertData("ALTER TABLE PROJECT ADD CONSTRAINT TEST_REFUSE_TEMPLATE CHECK "
 				+ "(IS_TEMPLATE IS NULL OR PROJECTNAME <> 'refused')");
@@ -460,17 +474,39 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		}
 	}
 
+	/**
+	 * The old rows include one with no type, ones with the generic PROJECT type, a
+	 * repeat and a dependency that is gone. A second start, or another server
+	 * starting at the same time, moves nothing.
+	 */
 	@Test
-	void testInitialize_fillsTheEngineTypesOfProjectDependencies() throws Exception {
+	void testInitialize_movesProjectDependenciesToCatalogDependenciesWithTheirTypes() throws Exception {
+		execute("CREATE TABLE PROJECTDEPENDENCIES (PROJECTID VARCHAR(255), ENGINEID VARCHAR(255), "
+				+ "ENGINETYPE VARCHAR(255), USERID VARCHAR(255), TYPE VARCHAR(255), DATEADDED TIMESTAMP)");
 		execute("INSERT INTO ENGINE (ENGINEID, ENGINENAME, ENGINETYPE) VALUES (?,?,?)", "engine1", "name1", "MODEL");
-		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME) VALUES (?,?)", "project1", "name1");
+		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME, TYPE) VALUES (?,?,?)", "app", "app", "CODE");
+		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME, TYPE) VALUES (?,?,?)", "skill1", "skill1", "SKILL");
+		execute("INSERT INTO PROJECT (PROJECTID, PROJECTNAME) VALUES (?,?)", "legacy", "legacy");
 		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID) VALUES (?,?)", "app", "engine1");
-		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID) VALUES (?,?)", "app", "project1");
+		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID, ENGINETYPE) VALUES (?,?,?)", "app", "skill1",
+				"PROJECT");
+		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID, ENGINETYPE) VALUES (?,?,?)", "app", "legacy",
+				"PROJECT");
+		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID, ENGINETYPE) VALUES (?,?,?)", "app", "engine1",
+				"MODEL");
+		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID, ENGINETYPE) VALUES (?,?,?)", "app", "gone",
+				"MODEL");
 
 		AbstractSecurityUtils.initialize();
 
-		assertEquals("MODEL", queryValue("SELECT ENGINETYPE FROM PROJECTDEPENDENCIES WHERE ENGINEID=?", "engine1"));
-		assertEquals("PROJECT", queryValue("SELECT ENGINETYPE FROM PROJECTDEPENDENCIES WHERE ENGINEID=?", "project1"));
+		assertEquals(List.of("app|CODE|engine1|MODEL", "app|CODE|legacy|INSIGHTS", "app|CODE|skill1|SKILL"),
+				strings("SELECT CATALOGID || '|' || CATALOGTYPE || '|' || DEPENDENCYID || '|' || DEPENDENCYTYPE "
+						+ "FROM CATALOGDEPENDENCIES ORDER BY DEPENDENCYID"));
+		assertFalse(securityDb.getQueryUtil().tableExists(securityDb, "PROJECTDEPENDENCIES", securityDb.getDatabase(),
+				securityDb.getSchema()));
+
+		AbstractSecurityUtils.initialize();
+		assertEquals(3, count("SELECT COUNT(*) FROM CATALOGDEPENDENCIES"));
 	}
 
 	@Test
@@ -680,12 +716,12 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		properties.setProperty(Constants.IS_ASSET_APP, "true");
 		UnitTestSecurityAuthUtils.createSmssFileFromProps(properties, databaseFolder, "test.smss");
 		String smssFile = databaseFolder + File.separator + "test.smss";
-		DIHelper.getInstance().setEngineProperty("test_" + Constants.STORE, smssFile);
+		InternalUtility.setEngineSmssPath("test", smssFile);
 
 		assertTrue(AbstractSecurityUtils.ignoreDatabase("test"));
 
 		// teardown this test
-		DIHelper.getInstance().removeEngineProperty("test_" + Constants.STORE);
+		DIHelperTestUtils.removeEngineSmssPath("test");
 	}
 
 	@Test
@@ -944,23 +980,6 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		Timestamp ts = AbstractSecurityUtils.calculateEndDate(nowString);
 		// probably figure out a better way to test the timestamp is in utc.
 		assertNotNull(ts);
-	}
-
-	@Test
-	void testEndDateIsExpired_null() throws Exception {
-		assertFalse(AbstractSecurityUtils.endDateIsExpired(null));
-	}
-
-	@Test
-	void testEndDateIsExpired_true() throws Exception {
-		SemossDate semossDate = new SemossDate(LocalDateTime.now().minusDays(2), ZoneId.of("UTC"));
-		assertTrue(AbstractSecurityUtils.endDateIsExpired(semossDate));
-	}
-
-	@Test
-	void testEndDateIsExpired_false() throws Exception {
-		SemossDate semossDate = new SemossDate(LocalDateTime.now().plusDays(2), ZoneId.of("UTC"));
-		assertFalse(AbstractSecurityUtils.endDateIsExpired(semossDate));
 	}
 
 	@Test

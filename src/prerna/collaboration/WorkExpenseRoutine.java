@@ -88,6 +88,13 @@ public final class WorkExpenseRoutine {
 		Map<String, Object> result = new LinkedHashMap<>(routine);
 		result.put("documentsId", DOCUMENTS_ID);
 		result.put("subjects", SUBJECTS);
+		boolean brainEnabled = CollaborationUtils.brainEnabled();
+		result.put("automaticTriggerAvailable", brainEnabled);
+		if (!brainEnabled) {
+			result.put("triggerNote",
+					"Automatic expense review triggers on background mail sync, which is disabled in live mode. "
+							+ "Run manually via WorkRunExpenseRoutine with threadId/conversationId and messageKey.");
+		}
 		return result;
 	}
 
@@ -118,6 +125,9 @@ public final class WorkExpenseRoutine {
 	 * @param inbound [messageKey, threadId, subject] of each new message someone else sent
 	 */
 	static void onNewMail(String ownerId, String ownerType, List<String[]> inbound) {
+		if (!CollaborationUtils.brainEnabled()) {
+			return;
+		}
 		List<String> threadIds = new ArrayList<>();
 		List<String> messageKeys = new ArrayList<>();
 		for (String[] message : inbound) {
@@ -217,8 +227,10 @@ public final class WorkExpenseRoutine {
 				+ "matches, give the name alone. In a few short paragraphs, no lists, it asks the questions or sets "
 				+ "the conditions from Before you respond, or for Decline gives the reason and the guideline behind "
 				+ "it; it never says the request is approved. Write it as the owner, signed with their first name "
-				+ "from the Owner section. Do not call SaveDraft for it: the routine saves it in the owner's drafts "
-				+ "as a reply to the request.\n"
+				+ "from the Owner section. Use what GetWritingStyle returns only for how the draft sounds: give no "
+				+ "standing answer from the owner's style, hold nothing back because of it, and add no Note line, "
+				+ "since what the draft asks or sets comes from Before you respond. Do not call SaveDraft for it: "
+				+ "the routine saves it in the owner's drafts as a reply to the request.\n"
 				+ "- Last, a level-3 heading Request and a two-column table with what was asked: who requested it and "
 				+ "the sponsoring PPMD, dates, location, meeting type, forecast (all expenses), attendees and attendee "
 				+ "level, KPI per person, DU chargeback, funding code, sleeping rooms, the stated policy exceptions, "

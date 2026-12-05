@@ -28,13 +28,20 @@
 package prerna.reactor.agent.skill;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,6 +50,10 @@ import java.util.stream.Stream;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
+
+import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
+import prerna.engine.impl.pipeline.AgentRunOperation;
 
 /**
  * Materializes attached skills into a working directory so Claude Code's
@@ -58,8 +69,9 @@ import org.json.JSONObject;
  * folder).</li>
  * <li>Checks the existing {@code .skill-meta} sidecar at
  * {@code <workingDir>/.claude/skills/<slug>/.skill-meta}. If the source
- * folder's last-modified time matches what we previously staged, the cache hits
- * and the copy is skipped.</li>
+ * folder's fingerprint (every entry's path and every file's content) matches
+ * the one recorded when it was last staged, the cache hits and the copy is
+ * skipped.</li>
  * <li>Otherwise: wipes any previously-staged skill folder for this slug, copies
  * the source folder over, then writes the {@code .skill-meta} sidecar.</li>
  * </ol>
@@ -82,25 +94,50 @@ public final class SkillStager {
 	private static final String CLAUDE_DIR = ".claude";
 	private static final String SKILLS_DIR = "skills";
 	private static final String SKILL_META_FILE = ".skill-meta";
+	private static final String FINGERPRINT_ALGORITHM = "SHA-256";
+	/**
+	 * Why a skill the person cannot open, and the agent was not given, is left out
+	 */
+	static final String NO_ACCESS = "You cannot open this skill and the agent was not given access to it, so this "
+			+ "run does not have it. An owner of the skill can give this agent access on the skill's Access Control "
+			+ "tab.";
+	/** Why a skill with no SKILL.md is left out */
+	static final String NO_CONTENT = "This skill has no SKILL.md to load.";
+	/** Why a skill that could not be copied is left out */
+	static final String NOT_COPIED = "This skill could not be copied into the run.";
 
 	private SkillStager() {
 	}
 
 	/**
+	 * A skill attached to the run that staging left out, and why.
+	 *
+	 * @param skillId the skill
+	 * @param reason  why it was left out, for the person running the agent
+	 */
+	public record SkillNotLoaded(String skillId, String reason) {
+	}
+
+	/**
 	 * Stage every skill ref in {@code skillRefs} under
-	 * {@code <workingDir>/.claude/skills/}. Skipped silently when
-	 * {@code workingDir} is blank or {@code skillRefs} is empty.
+	 * {@code <workingDir>/.claude/skills/}. Nothing is staged when
+	 * {@code workingDir} is blank or {@code skillRefs} is empty. A skill is staged
+	 * only when the person can view it or the agent whose run this is was given it
+	 * ({@code AgentRunOperation}); that is checked before the skill is loaded.
 	 *
 	 * @param workingDir agent's working directory
 	 * @param skillRefs  merged skill references: each map should contain
 	 *                   {@code skill_id} (required)
+	 * @param user       the person the run is for, or null
+	 * @return the skills left out, with why, so the run can show them
 	 */
-	public static void stage(String workingDir, List<Map<String, String>> skillRefs) {
+	public static List<SkillNotLoaded> stage(String workingDir, List<Map<String, String>> skillRefs, User user) {
+		List<SkillNotLoaded> notLoaded = new ArrayList<>();
 		if (workingDir == null || workingDir.trim().isEmpty()) {
-			return;
+			return notLoaded;
 		}
 		if (skillRefs == null || skillRefs.isEmpty()) {
-			return;
+			return notLoaded;
 		}
 
 		Path skillsRoot = Paths.get(workingDir, CLAUDE_DIR, SKILLS_DIR);
@@ -108,7 +145,7 @@ public final class SkillStager {
 			Files.createDirectories(skillsRoot);
 		} catch (IOException e) {
 			logger.warn("SkillStager: failed to create skills root '{}': {}", skillsRoot, e.getMessage());
-			return;
+			return notLoaded;
 		}
 
 		int staged = 0;
@@ -127,9 +164,17 @@ public final class SkillStager {
 				continue;
 			}
 			try {
+				if (!canOpen(user, skillId)) {
+					logger.warn("SkillStager: skill '{}' cannot be opened by the person or the agent; skipping",
+							skillId);
+					notLoaded.add(new SkillNotLoaded(skillId, NO_ACCESS));
+					failed++;
+					continue;
+				}
 				SkillProjects.SkillInfo info = SkillProjects.resolve(skillId);
 				if (info.skillDir == null) {
 					logger.warn("SkillStager: skill '{}' has no skill content folder; skipping", skillId);
+					notLoaded.add(new SkillNotLoaded(skillId, NO_CONTENT));
 					failed++;
 					continue;
 				}
@@ -147,15 +192,31 @@ public final class SkillStager {
 				} else if (outcome == StageOutcome.CACHED) {
 					skipped++;
 				} else {
+					notLoaded.add(new SkillNotLoaded(skillId, NOT_COPIED));
 					failed++;
 				}
 			} catch (Exception e) {
 				logger.warn("SkillStager: failed to stage skill '{}': {}", skillId, e.getMessage(), e);
+				notLoaded.add(new SkillNotLoaded(skillId, NOT_COPIED));
 				failed++;
 			}
 		}
 		logger.info("SkillStager: workingDir='{}' total={} staged={} cached={} duplicates={} failed={}", workingDir,
 				skillRefs.size(), staged, skipped, duplicates, failed);
+		return notLoaded;
+	}
+
+	/**
+	 * Whether the run may load a skill: the person can view it, or the agent whose
+	 * run this is was given it.
+	 *
+	 * @param user    the person the run is for, or null
+	 * @param skillId the skill
+	 * @return whether the skill may be staged
+	 */
+	private static boolean canOpen(User user, String skillId) {
+		return (user != null && SecurityProjectUtils.userCanViewProject(user, skillId))
+				|| AgentRunOperation.runningAgentCanUse(skillId, true);
 	}
 
 	private enum StageOutcome {
@@ -205,7 +266,7 @@ public final class SkillStager {
 	 */
 	private static StageOutcome stageFromSource(Path skillsRoot, String slug, Path sourceDir, String identity)
 			throws IOException {
-		long sourceFingerprint = computeFingerprint(sourceDir);
+		String sourceFingerprint = computeFingerprint(sourceDir);
 		Path targetDir = skillsRoot.resolve(slug);
 		if (cacheHit(targetDir, identity, sourceFingerprint)) {
 			return StageOutcome.CACHED;
@@ -224,28 +285,62 @@ public final class SkillStager {
 	}
 
 	/**
-	 * Cheap fingerprint of the source folder: the maximum file last-modified time
-	 * (in milliseconds) across all regular files. Any add/edit/delete shifts this
-	 * value, which is enough to invalidate the cache without hashing content.
+	 * Fingerprint of the source folder: a SHA-256 over every entry
+	 * {@link #copyTree} copies, in path order, each recorded as its kind, its path
+	 * relative to the folder and, for a file, the SHA-256 of its content. Adding,
+	 * removing, renaming or editing any file or folder changes it, whatever the
+	 * files' timestamps, so the cache hits only when a fresh copy would come out
+	 * the same.
+	 *
+	 * @param sourceDir the skill's content folder
+	 * @return the fingerprint, as lowercase hex
+	 * @throws IOException when the folder or one of its files cannot be read
 	 */
-	private static long computeFingerprint(Path sourceDir) throws IOException {
-		final long[] max = { 0L };
+	private static String computeFingerprint(Path sourceDir) throws IOException {
+		List<Path> entries;
 		try (Stream<Path> walk = Files.walk(sourceDir)) {
-			walk.filter(Files::isRegularFile).forEach(p -> {
-				try {
-					long mtime = Files.getLastModifiedTime(p).toMillis();
-					if (mtime > max[0]) {
-						max[0] = mtime;
-					}
-				} catch (IOException ignored) {
-					// best-effort; missed files just mean cache may re-stage
-				}
-			});
+			entries = walk.sorted().toList();
 		}
-		return max[0];
+		MessageDigest fingerprint = newDigest();
+		for (Path entry : entries) {
+			boolean directory = Files.isDirectory(entry);
+			String line = (directory ? "d" : "f") + '\0' + sourceDir.relativize(entry) + '\0'
+					+ (directory ? "" : contentHash(entry)) + '\0';
+			fingerprint.update(line.getBytes(StandardCharsets.UTF_8));
+		}
+		return HexFormat.of().formatHex(fingerprint.digest());
 	}
 
-	private static boolean cacheHit(Path targetDir, String skillId, long expectedFingerprint) {
+	/**
+	 * The SHA-256 of a file's content, read the way {@link #copyTree} reads it.
+	 *
+	 * @param file the file
+	 * @return the hash, as lowercase hex
+	 * @throws IOException when the file cannot be read
+	 */
+	private static String contentHash(Path file) throws IOException {
+		MessageDigest digest = newDigest();
+		try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+			in.transferTo(OutputStream.nullOutputStream());
+		}
+		return HexFormat.of().formatHex(digest.digest());
+	}
+
+	/**
+	 * A fresh digest for {@link #FINGERPRINT_ALGORITHM}, which every Java platform
+	 * provides.
+	 *
+	 * @return the digest
+	 */
+	private static MessageDigest newDigest() {
+		try {
+			return MessageDigest.getInstance(FINGERPRINT_ALGORITHM);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("The " + FINGERPRINT_ALGORITHM + " digest is not available", e);
+		}
+	}
+
+	private static boolean cacheHit(Path targetDir, String skillId, String expectedFingerprint) {
 		Path meta = targetDir.resolve(SKILL_META_FILE);
 		if (!Files.exists(meta)) {
 			return false;
@@ -254,15 +349,15 @@ public final class SkillStager {
 			String text = new String(Files.readAllBytes(meta), StandardCharsets.UTF_8);
 			JSONObject obj = new JSONObject(text);
 			String metaSkillId = obj.optString("skill_id", null);
-			long metaFingerprint = obj.optLong("source_fingerprint", -1L);
-			return skillId.equals(metaSkillId) && metaFingerprint == expectedFingerprint;
+			String metaFingerprint = obj.optString("source_fingerprint", null);
+			return skillId.equals(metaSkillId) && expectedFingerprint.equals(metaFingerprint);
 		} catch (Exception e) {
 			logger.debug("SkillStager: cache miss for skill '{}' - unreadable sidecar: {}", skillId, e.getMessage());
 			return false;
 		}
 	}
 
-	private static void writeMetaSidecar(Path targetDir, String skillId, long sourceFingerprint) throws IOException {
+	private static void writeMetaSidecar(Path targetDir, String skillId, String sourceFingerprint) throws IOException {
 		JSONObject obj = new JSONObject();
 		obj.put("skill_id", skillId);
 		obj.put("source_fingerprint", sourceFingerprint);

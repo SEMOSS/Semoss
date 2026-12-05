@@ -100,8 +100,10 @@ public final class BrainMemoryRecall {
 			if (!BrainProfileUtils.usesMemory(owner.getValue0(), owner.getValue1())) {
 				return null;
 			}
-			return render(recall(owner.getValue0(), owner.getValue1(), threadId,
-					BrainTopicBrief.chatTopics(user, room), promptChars()), CollaborationRunMode.isRoutine(room));
+			List<String> chatTopics = CollaborationUtils.brainEnabled() ? BrainTopicBrief.chatTopics(user, room)
+					: List.of();
+			return render(recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, promptChars()),
+					CollaborationRunMode.isRoutine(room));
 		} catch (RuntimeException e) {
 			classLogger.warn("Could not recall memories for room {}; the run goes on without them", room.getId(), e);
 			return null;
@@ -124,10 +126,12 @@ public final class BrainMemoryRecall {
 			result.put("prompt", null);
 			return result;
 		}
-		List<String> chatTopics = null;
+		List<String> chatTopics = CollaborationUtils.brainEnabled() ? null : List.of();
 		if (roomId != null) {
 			threadId = threadId != null ? threadId : BrainTopicRoomUtils.requireChat(user, roomId).threadId();
-			chatTopics = BrainTopicBrief.chatTopics(user, roomId);
+			if (CollaborationUtils.brainEnabled()) {
+				chatTopics = BrainTopicBrief.chatTopics(user, roomId);
+			}
 		}
 		Recall recall = recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, promptChars());
 		for (Line line : recall.lines()) {
@@ -193,9 +197,10 @@ public final class BrainMemoryRecall {
 						rs.getString("EMAIL_NORM"), rs.getString("ACCOUNT_ID") },
 				ownerId, ownerType, threadId)) {
 			String personId = row[0];
+			// kept out as the gate keeps them out; a VIP standing changes nothing here
 			boolean keep = !keptOut && Boolean.parseBoolean(row[1]) && !neverIngest.contains(personId)
-					&& BrainRulesGate.neverRule(rules, row[2] == null ? "" : row[2], personId, null) == null
-					&& BrainRulesGate.exclusionRule(rules, allTopics, source, personId) == null;
+					&& !BrainRulesGate.standing(rules, row[2] == null ? "" : row[2], personId, null, source, allTopics,
+							Set.of(), false).keptOut();
 			if (keep) {
 				people.add(personId);
 				if (row[3] != null) {

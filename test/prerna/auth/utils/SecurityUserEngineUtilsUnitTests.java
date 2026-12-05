@@ -36,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -76,148 +75,6 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	void cleanup() throws Exception {
 		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		tables = UnitTestSecurityAuthUtils.clearSecurityDB(securityDb, tables);
-	}
-
-	///
-	/// getActualUserEnginePermission
-	///
-
-	@Test
-	void testGetActualUserEnginePermission_Owner() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		String permission = SecurityUserEngineUtils.getActualUserEnginePermission(user, "eid1");
-		assertEquals("OWNER", permission);
-	}
-
-	@Test
-	void testGetActualUserEnginePermission_NoPermission() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		String permission = SecurityUserEngineUtils.getActualUserEnginePermission(user2, "eid1");
-		assertNull(permission);
-	}
-
-	@Test
-	void testGetActualUserEnginePermission_GlobalEngine() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngineGlobal("eid1", "ename1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-
-		String permission = SecurityUserEngineUtils.getActualUserEnginePermission(user2, "eid1");
-		assertEquals("READ_ONLY", permission);
-	}
-
-	@Test
-	void testGetActualUserEnginePermission_Edit() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, user2Id, "eid1", "EDIT");
-
-		String permission = SecurityUserEngineUtils.getActualUserEnginePermission(user2, "eid1");
-		assertEquals("EDIT", permission);
-	}
-
-	@Test
-	void testGetActualUserEnginePermission_ReadOnly() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
-		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
-		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, user2Id, "eid1", "READ_ONLY");
-
-		String permission = SecurityUserEngineUtils.getActualUserEnginePermission(user2, "eid1");
-		assertEquals("READ_ONLY", permission);
-	}
-
-	///
-	/// getActualGroupUserEnginePermission
-	///
-
-	@Test
-	void testGetActualGroupUserEnginePermission_NoGroups() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		List<String> permissions = SecurityUserEngineUtils.getActualGroupUserEnginePermission(user, "eid1");
-		assertTrue(permissions.isEmpty());
-	}
-
-	@Test
-	void testGetActualGroupUserEnginePermission_WithGroupPermission() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		SecurityGroupEngineUtils.addEngineGroupPermission(user, "groupId1", "CUSTOM", "eid1", "EDIT", endDate);
-
-		List<String> permissions = SecurityUserEngineUtils.getActualGroupUserEnginePermission(user, "eid1");
-		assertEquals(1, permissions.size());
-		assertEquals("EDIT", permissions.get(0));
-	}
-
-	@Test
-	void testGetActualGroupUserEnginePermission_GlobalEngine() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.addUserTokenToGroup(user, "groupId1", "CUSTOM");
-		UnitTestSecurityAuthUtils.createEngineGlobal("eid1", "ename1", user);
-
-		List<String> permissions = SecurityUserEngineUtils.getActualGroupUserEnginePermission(user, "eid1");
-		assertEquals(1, permissions.size());
-		assertEquals("READ_ONLY", permissions.get(0));
-	}
-
-	///
-	/// getHighestEnginePermission
-	///
-
-	@Test
-	void testGetHighestEnginePermission_UserOnly() {
-		String highest = SecurityUserEngineUtils.getHighestEnginePermission("EDIT", null);
-		assertEquals("EDIT", highest);
-	}
-
-	@Test
-	void testGetHighestEnginePermission_GroupOnly() {
-		String highest = SecurityUserEngineUtils.getHighestEnginePermission(null, Arrays.asList("READ_ONLY", "EDIT"));
-		assertEquals("EDIT", highest);
-	}
-
-	@Test
-	void testGetHighestEnginePermission_UserHigher() {
-		String highest = SecurityUserEngineUtils.getHighestEnginePermission("OWNER",
-				Arrays.asList("READ_ONLY", "EDIT"));
-		assertEquals("OWNER", highest);
-	}
-
-	@Test
-	void testGetHighestEnginePermission_GroupHigher() {
-		String highest = SecurityUserEngineUtils.getHighestEnginePermission("READ_ONLY", Arrays.asList("OWNER"));
-		assertEquals("OWNER", highest);
-	}
-
-	@Test
-	void testGetHighestEnginePermission_BothNull() {
-		String highest = SecurityUserEngineUtils.getHighestEnginePermission(null, null);
-		assertNull(highest);
-	}
-
-	@Test
-	void testGetHighestEnginePermission_EmptyGroup() {
-		String highest = SecurityUserEngineUtils.getHighestEnginePermission("EDIT", new ArrayList<>());
-		assertEquals("EDIT", highest);
 	}
 
 	///
@@ -400,28 +257,6 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	///
-	/// enginePermissionIsExpired
-	///
-
-	@Test
-	void testEnginePermissionIsExpired_NotExpired() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		// Owner permission typically has no end date
-		assertFalse(SecurityUserEngineUtils.enginePermissionIsExpired(userId, "eid1"));
-	}
-
-	@Test
-	void testEnginePermissionIsExpired_NoPermission() throws Exception {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
-
-		assertFalse(SecurityUserEngineUtils.enginePermissionIsExpired("nonexistent", "eid1"));
-	}
-
-	///
 	/// checkUserHasAccessToEngine
 	///
 
@@ -446,7 +281,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testCheckUserHasAccessToEngine_RemovesAnExpiredGrantAndItsLimit() throws Exception {
+	void testCheckUserHasAccessToEngine_FalseOnceAnEndedGrantIsRemoved() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
@@ -464,11 +299,9 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 					});
 			return null;
 		});
-		assertTrue(SecurityUserEngineUtils.enginePermissionIsExpired(user2Id, "eid1"));
+		ExpiredAccessRemoval.removeAllEndedAccess();
 
 		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id));
-		// the expired grant is taken off the engine, and its usage limit with it
-		assertFalse(SecurityUserEngineUtils.enginePermissionIsExpired(user2Id, "eid1"));
 		assertNull(SecurityModelUsageLimitUtils.getLimit(direct));
 	}
 

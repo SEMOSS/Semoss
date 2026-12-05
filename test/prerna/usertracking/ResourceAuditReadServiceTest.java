@@ -157,6 +157,27 @@ class ResourceAuditReadServiceTest {
 	}
 
 	@Test
+	void anEnginesPermissionChangeShowsTheAppOrEngineGivenIt() throws Exception {
+		event("1", "PERMISSION_ADD", "ENGINE", "a", "a", null);
+		db.execute("UPDATE USER_AUDIT_EVENTS SET DETAILS='{\"granteeEngineId\":\"vector-db\","
+				+ "\"granteeEngineType\":\"VECTOR\",\"token\":\"secret\"}'");
+		var row = (Map<?, ?>) ((List<?>) ResourceAuditReadService.read(user, "ENGINE", "a", Map.of()).get("events"))
+				.get(0);
+		assertEquals("{\"granteeEngineId\":\"vector-db\",\"granteeEngineType\":\"VECTOR\"}",
+				row.get("DETAILS"));
+	}
+
+	@Test
+	void anAppsPermissionChangeShowsTheApp() throws Exception {
+		event("1", "PERMISSION_ADD", "ENGINE", "a", "a", null);
+		db.execute(
+				"UPDATE USER_AUDIT_EVENTS SET DETAILS='{\"granteeProjectId\":\"orders-app\",\"token\":\"secret\"}'");
+		var row = (Map<?, ?>) ((List<?>) ResourceAuditReadService.read(user, "ENGINE", "a", Map.of()).get("events"))
+				.get(0);
+		assertEquals("{\"granteeProjectId\":\"orders-app\"}", row.get("DETAILS"));
+	}
+
+	@Test
 	void appSettingChangesShowWhatChangedButNoMetadataValues() throws Exception {
 		projectOwners.when(() -> SecurityProjectUtils.userIsOwner(user, "p")).thenReturn(true);
 		event("public", "PROJECT_GLOBAL_UPDATE", "PROJECT", "p", null, "p");
@@ -186,6 +207,39 @@ class ResourceAuditReadServiceTest {
 		assertEquals("{\"usageLimit\":{\"unlimited\":false,\"rules\":[{\"metric\":\"TOKENS\",\"amount\":5000000,"
 				+ "\"window\":\"DAY\",\"counts\":\"SHARED\"}]}}", row.get("NEW_VALUE"));
 		assertEquals("{\"limitType\":\"MODEL_TOTAL\"}", row.get("DETAILS"));
+	}
+
+	@Test
+	void guardrailHitsShowWhichCheckActedButNotWhatItScreened() throws Exception {
+		event("hit", "GUARDRAIL_MASK", "MODEL", "a", "a", null);
+		db.execute(
+				"UPDATE USER_AUDIT_EVENTS SET DETAILS='{\"checkId\":\"check-1\",\"guardrailEngineName\":\"PII\",\"methodName\":\"askRoom\",\"phase\":\"INPUT\",\"action\":\"MASK\",\"screened\":{\"prompt\":\"my ssn\"}}' WHERE EVENT_ID='hit'");
+
+		var hit = (Map<?, ?>) ((List<?>) ResourceAuditReadService.read(user, "ENGINE", "a", Map.of()).get("events"))
+				.get(0);
+		assertEquals("GUARDRAIL_MASK", hit.get("EVENT_TYPE"));
+		assertEquals(
+				"{\"checkId\":\"check-1\",\"guardrailEngineName\":\"PII\",\"methodName\":\"askRoom\",\"phase\":\"INPUT\",\"action\":\"MASK\"}",
+				hit.get("DETAILS"));
+	}
+
+	@Test
+	void exportsShowHowTheyRanAndNothingElse() throws Exception {
+		projectOwners.when(() -> SecurityProjectUtils.userIsOwner(user, "p")).thenReturn(true);
+		event("app", "PROJECT_EXPORT", "PROJECT", "p", null, "p");
+		event("engine", "ENGINE_EXPORT", "MODEL", "a", "a", null);
+		db.execute(
+				"UPDATE USER_AUDIT_EVENTS SET DETAILS='{\"reactor\":\"ExportProject\",\"projectType\":\"CODE\",\"keepGit\":false,\"zipPath\":\"/private/path\"}' WHERE EVENT_ID='app'",
+				"UPDATE USER_AUDIT_EVENTS SET DETAILS='{\"reactor\":\"ExportEngine\",\"keepGit\":true,\"token\":\"secret\"}' WHERE EVENT_ID='engine'");
+
+		var app = (Map<?, ?>) ((List<?>) ResourceAuditReadService.read(user, "PROJECT", "p", Map.of()).get("events"))
+				.get(0);
+		assertEquals("PROJECT_EXPORT", app.get("EVENT_TYPE"));
+		assertEquals("{\"reactor\":\"ExportProject\",\"projectType\":\"CODE\",\"keepGit\":false}", app.get("DETAILS"));
+		var engine = (Map<?, ?>) ((List<?>) ResourceAuditReadService.read(user, "ENGINE", "a", Map.of()).get("events"))
+				.get(0);
+		assertEquals("ENGINE_EXPORT", engine.get("EVENT_TYPE"));
+		assertEquals("{\"reactor\":\"ExportEngine\",\"keepGit\":true}", engine.get("DETAILS"));
 	}
 
 	@Test
@@ -235,11 +289,10 @@ class ResourceAuditReadServiceTest {
 	}
 
 	@Test
-	void adminsAndAnonymousUsersNeedNoOwnerCheck() throws Exception {
+	void adminsAndMissingUsersNeedNoOwnerCheck() throws Exception {
 		admins.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 		assertTrue(ResourceAuditReadService.isOwner(user, "ENGINE", "b"));
-		when(user.isAnonymous()).thenReturn(true);
-		assertFalse(ResourceAuditReadService.isOwner(user, "ENGINE", "a"));
+		assertFalse(ResourceAuditReadService.isOwner(null, "ENGINE", "a"));
 		engineOwners.verify(() -> SecurityEngineUtils.userIsOwner(any(), any()), never());
 	}
 
@@ -279,11 +332,10 @@ class ResourceAuditReadServiceTest {
 	}
 
 	@Test
-	void disabledTrackingAndAnonymousFailClosed() throws Exception {
+	void disabledTrackingAndMissingUserFailClosed() throws Exception {
 		utility.when(Utility::isUserTrackingDisabled).thenReturn(true);
 		assertThrows(IllegalStateException.class, () -> ResourceAuditReadService.read(user, "ENGINE", "a", Map.of()));
-		when(user.isAnonymous()).thenReturn(true);
-		assertFalse(ResourceAuditReadService.isOwner(user, "ENGINE", "a"));
+		assertFalse(ResourceAuditReadService.isOwner(null, "ENGINE", "a"));
 	}
 
 	@Test
