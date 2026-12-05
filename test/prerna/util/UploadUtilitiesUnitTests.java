@@ -28,11 +28,16 @@
 package prerna.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.HashMap;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import prerna.engine.api.IEngine;
 
 class UploadUtilitiesUnitTests {
 
@@ -58,6 +63,16 @@ class UploadUtilitiesUnitTests {
 		UploadUtilities.removeCatalogName(details);
 
 		assertEquals(Map.of("NAME", "My Bucket", "S3_BUCKET", "bucket"), details);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "Sales.v2", "2024 Sales", "Sales (copy)", "_Sales", "Sales/Data" })
+	void aNewDatabaseNameFollowsTheRuleEveryNewEngineNameFollows(String name) {
+		IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
+				() -> UploadUtilities.validateEngine(IEngine.CATALOG_TYPE.DATABASE, null, name, "engine-1"));
+
+		assertEquals("Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.",
+				refusal.getMessage());
 	}
 
 }

@@ -1125,4 +1125,8 @@ public class Constants {
 	public static final String AGENT_PPTX = "pptx-agent";
 	public static final String AGENT_PPTX_REVIEWER = "pptx-reviewer";
 	public static final String AGENT_WORKFLOW_AUTOMATION_BUILDER = "workflow-automation-builder";
+
+	// follows the source's name in the name a clone gets when none is given
+	// (Utility.defaultCloneName)
+	public static final String CLONE_NAME_SUFFIX = "Copy";
 }

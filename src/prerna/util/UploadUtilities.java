@@ -267,16 +267,26 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Validate the engine name Does validation that: 1) The input is not null/empty
-	 * 2) That the database folder doesn't exist in the file directory
-	 * 
-	 * @param engineName
-	 * @throws IOException
+	 * Checks the name and id of an engine about to be made, before anything is
+	 * written: the name follows {@link Utility#validateName(String)}, the rule
+	 * every new engine's name follows whatever its type, the id is a single safe
+	 * folder name, and no engine folder has the same name.
+	 *
+	 * @param engineType the engine's type, which picks its base folder
+	 * @param user       the user making the engine
+	 * @param engineName the engine's name
+	 * @param engineId   the engine's id
+	 * @throws IllegalArgumentException when the name or the id is not valid
+	 * @throws IOException              when the engine's folder already exists
 	 */
 	public static void validateEngine(IEngine.CATALOG_TYPE engineType, User user, String engineName, String engineId)
 			throws IOException {
 		if (engineName == null || engineName.isEmpty()) {
 			throw new IllegalArgumentException("Need to provide a name for the database");
+		}
+		if (!Utility.validateName(engineName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 		// both become the engine folder and file names,
 		// so check them before anything is written
