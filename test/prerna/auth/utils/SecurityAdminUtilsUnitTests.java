@@ -1711,6 +1711,21 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertTrue(access.stream().anyMatch(m -> "insight1".equals(m.get("insight_id"))));
 	}
 
+	@Test
+	void testGetAllUserInsightAccess_quotesInTheIdAreReadAsText() {
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		instance.addInsightUser("user2id", "project1", "insight1", "READ_ONLY", adminUser, null);
+
+		List<Map<String, Object>> access = instance.getAllUserInsightAccess("project1", "nobody' OR '1'='1");
+
+		Map<String, Object> insight = access.stream().filter(m -> "insight1".equals(m.get("insight_id"))).findFirst()
+				.orElseThrow();
+		assertNull(insight.get("user_id"));
+		assertNull(insight.get("insight_permission"));
+	}
+
 	///
 	/// updateUserMetadata
 	///

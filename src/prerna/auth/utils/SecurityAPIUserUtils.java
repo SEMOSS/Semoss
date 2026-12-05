@@ -74,6 +74,8 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(PASSWORD_COL));
 		qs.addSelector(new QueryColumnSelector(SALT_COL));
+		// An API user is an SMSS_USER row with TYPE API_USER, whose PASSWORD and
+		// SALT hold the secret key's hash
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", clientId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.API_USER.toString()));
 
@@ -150,6 +152,8 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 	public static Map<String, String> createAPIUser(String name) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		Map<String, String> details = new HashMap<>();
+		// The client id and secret key are random UUIDs. Only the secret key's
+		// hash is stored, and the secret key itself is returned to the caller once
 		String salt = AbstractSecurityUtils.generateSalt();
 		String clientId = UUID.randomUUID().toString();
 		String secretKey = UUID.randomUUID().toString();

@@ -38,6 +38,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -84,7 +87,9 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyVectorAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding vector databases is kept for admins, a user who is not an
+		// admin is refused
+		if (CatalogAdminSettings.adminOnly(Resource.VECTOR, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -103,8 +108,10 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
 		NounMetadata warning = null;
+		// When making vector databases public is kept for admins, a public request
+		// from a user who is not an admin creates a private engine with a warning
 		if (global) {
-			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.VECTOR)
+			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.VECTOR, Operation.SET_PUBLIC)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -125,6 +132,8 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 		}
 		// TODO
 		// IF IT IS TYPE PROXY THEN I DONT NEED THE EMBEDDER ENGINE NAME
+		// Every other type needs an embedding model; when only its id is given,
+		// the model is loaded so its name is saved as well
 		if (vectorDbType != VectorDatabaseTypeEnum.PROXY
 				&& !vectorDbDetails.containsKey(Constants.EMBEDDER_ENGINE_NAME)) {
 			String embedderEngineId = (String) vectorDbDetails.getOrDefault(Constants.EMBEDDER_ENGINE_ID, null);
@@ -140,6 +149,8 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 			vectorDbDetails.put(Constants.EMBEDDER_ENGINE_NAME, embeddingModelAlias);
 		}
 
+		// FAISS has hybrid search on unless the details turn it off, and every
+		// type gets an index class named default when the details name none
 		if (vectorDbType == VectorDatabaseTypeEnum.FAISS
 				&& !vectorDbDetails.containsKey(FaissDatabaseEngine.ENABLE_HYBRID_SEARCH)) {
 			vectorDbDetails.put(FaissDatabaseEngine.ENABLE_HYBRID_SEARCH, true);
@@ -211,6 +222,9 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 					Map.of("global", global, "vectorType", vectorDbType.getVectorDatabaseName()));
 		} catch (Exception e) {
 			classLogger.error("Failed to create vector database engine {} ({})", vectorDbName, vectorDbId, e);
+			// Closes the engine and deletes its smss files, its engine folder, its
+			// DIHelper entries and its stored secrets; the error comes back as the
+			// result instead of being thrown
 			UploadUtilities.cleanUpCreateNewError(vectorDb, vectorDbId, tempSmss, smssFile, specificEngineFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}

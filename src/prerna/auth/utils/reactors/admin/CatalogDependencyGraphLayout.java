@@ -213,6 +213,8 @@ final class CatalogDependencyGraphLayout {
 	 * @return the links in a cycle and how many cycles there are
 	 */
 	private static Cycles findCycles(Collection<String> nodeIds, Collection<LayoutEdge> edges) {
+		// A MultiGraph accepts more than one link between the same two nodes,
+		// which happens when one item depends on another in more than one role
 		Graph graph = new MultiGraph("catalog-dependencies");
 		for (String id : nodeIds) {
 			graph.addNode(id);
