@@ -138,6 +138,24 @@ class ToDatabaseReactorUnitTests {
 		}
 	}
 
+	@Test
+	void appendKeepsAutoCommitAndUsesTheEnginePreparedStatement() throws Exception {
+		IRDBMSEngine engine = mock(IRDBMSEngine.class);
+		when(engine.getQueryUtil()).thenReturn(SqlQueryUtilFactory.initialize(RdbmsTypeEnum.H2_DB));
+		Connection connection = mock(Connection.class);
+		when(connection.getAutoCommit()).thenReturn(true);
+		doThrow(new SQLException("manual transactions not supported")).when(connection).setAutoCommit(false);
+		PreparedStatement inserts = mock(PreparedStatement.class);
+		when(engine.bulkInsertPreparedStatement(any(Object[].class))).thenReturn(inserts);
+		when(inserts.getConnection()).thenReturn(connection);
+
+		export(engine, task("INT"), false);
+
+		verify(inserts).executeBatch();
+		verify(connection, never()).setAutoCommit(false);
+		verify(connection, never()).commit();
+	}
+
 	private static ITask task(String type) {
 		ITask exportTask = mock(ITask.class);
 		when(exportTask.getHeaderInfo()).thenReturn(List.of(Map.of("alias", "ID", "dataType", type)));
@@ -149,6 +167,10 @@ class ToDatabaseReactorUnitTests {
 	}
 
 	private static void export(IRDBMSEngine engine, ITask exportTask) {
+		export(engine, exportTask, true);
+	}
+
+	private static void export(IRDBMSEngine engine, ITask exportTask, boolean overwrite) {
 		ToDatabaseReactor reactor = new ToDatabaseReactor() {
 			@Override
 			protected ITask getTask() {
@@ -160,7 +182,7 @@ class ToDatabaseReactorUnitTests {
 		NounStore inputs = new NounStore("ToDatabase");
 		inputs.makeNoun("targetDatabase").addLiteral("database");
 		inputs.makeNoun("targetTable").addLiteral("DESTINATION");
-		inputs.makeNoun("override").addLiteral("true");
+		inputs.makeNoun("override").addLiteral(Boolean.toString(overwrite));
 		inputs.makeNoun("ignoreOWL").addLiteral("true");
 		reactor.setNounStore(inputs);
 
@@ -174,6 +196,8 @@ class ToDatabaseReactorUnitTests {
 					.thenReturn(true);
 			catalog.when(() -> MasterDatabaseUtility.getConceptsWithinDatabaseRDBMS("database"))
 					.thenReturn(Set.of("DESTINATION"));
+			catalog.when(() -> MasterDatabaseUtility.getSpecificConceptProperties("DESTINATION", "database"))
+					.thenReturn(List.of("ID"));
 			utility.when(() -> Utility.makeAlphaNumeric(anyString())).thenCallRealMethod();
 			utility.when(() -> Utility.isIntegerType(anyString())).thenCallRealMethod();
 			utility.when(() -> Utility.getDatabase("database")).thenReturn(engine);

@@ -238,7 +238,7 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 		}
 
 		if (!this.override) {
-			DatabaseExportRows.insert(targetEngine, this.targetTable, headers, types, this.task, this.genId,
+			DatabaseExportRows.insertDirect(targetEngine, this.targetTable, headers, types, this.task, this.genId,
 					this.batchSize, logger);
 		}
 
@@ -320,7 +320,7 @@ public class ToDatabaseReactor extends TaskBuilderReactor {
 			}
 			engine.insertData(sql.createTable(stagingTable, headers, sqlTypes));
 			removeStaging = true;
-			DatabaseExportRows.insert(engine, stagingTable, headers, types, this.task, this.genId, this.batchSize,
+			DatabaseExportRows.insertStaged(engine, stagingTable, headers, types, this.task, this.genId, this.batchSize,
 					this.getLogger(CLASS_NAME));
 
 			if (transactionalDdl) {

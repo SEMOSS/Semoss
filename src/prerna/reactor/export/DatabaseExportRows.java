@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.export;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.util.Arrays;
 import java.util.Date;
@@ -37,6 +38,7 @@ import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.sablecc2.om.task.ITask;
+import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.Utility;
 
@@ -46,7 +48,30 @@ final class DatabaseExportRows {
 	private DatabaseExportRows() {
 	}
 
-	static void insert(IRDBMSEngine targetEngine, String table, String[] headers, SemossDataType[] types,
+	static void insertDirect(IRDBMSEngine engine, String table, String[] headers, SemossDataType[] types,
+			ITask task, boolean genId, int batchSize, Logger logger) {
+		int firstColumn = genId ? 1 : 0;
+		Object[] args = new Object[headers.length - firstColumn + 1];
+		args[0] = table;
+		System.arraycopy(headers, firstColumn, args, 1, args.length - 1);
+		Connection connection = null;
+		try (PreparedStatement statement = engine.bulkInsertPreparedStatement(args)) {
+			connection = statement.getConnection();
+			insertBatches(statement, types, task, batchSize, logger);
+			if (!connection.getAutoCommit()) {
+				connection.commit();
+			}
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Could not load rows into table " + table, e);
+		} finally {
+			Throwable cleanup = ConnectionUtils.closeConnectionIfPooling(engine, connection);
+			if (cleanup != null) {
+				logger.warn("Could not release the export connection for table {}", table, cleanup);
+			}
+		}
+	}
+
+	static void insertStaged(IRDBMSEngine targetEngine, String table, String[] headers, SemossDataType[] types,
 			ITask task, boolean genId, int batchSize, Logger logger) {
 		String[] columns = genId ? Arrays.copyOfRange(headers, 1, headers.length) : headers;
 		String sql = targetEngine.getQueryUtil().createInsertPreparedStatementString(table, columns);
