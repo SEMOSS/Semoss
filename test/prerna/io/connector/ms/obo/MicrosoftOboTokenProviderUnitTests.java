@@ -38,21 +38,17 @@ import static prerna.io.connector.ms.obo.OboFixtures.obo;
 import static prerna.io.connector.ms.obo.OboFixtures.provider;
 import static prerna.io.connector.ms.obo.OboFixtures.user;
 
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
-import java.security.KeyStore;
 import java.security.MessageDigest;
-import java.security.PrivateKey;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PSSParameterSpec;
 import java.util.Base64;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -253,24 +249,10 @@ class MicrosoftOboTokenProviderUnitTests {
 
 	@Test
 	void aCertificateBesideTheKeySignsWithPss(@TempDir Path dir) throws Exception {
-		Path p12 = dir.resolve("blueprint.p12");
-		Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
-				"-genkeypair", "-alias", "b", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=blueprint",
-				"-validity", "2", "-storetype", "PKCS12", "-keystore", p12.toString(), "-storepass", "changeit")
-				.redirectErrorStream(true).start();
-		assertEquals(0, keytool.waitFor());
-		KeyStore store = KeyStore.getInstance("PKCS12");
-		try (InputStream in = Files.newInputStream(p12)) {
-			store.load(in, "changeit".toCharArray());
-		}
-		PrivateKey key = (PrivateKey) store.getKey("b", "changeit".toCharArray());
-		X509Certificate certificate = (X509Certificate) store.getCertificate("b");
-		Base64.Encoder mime = Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII));
-		Path pem = dir.resolve("blueprint.pem");
-		Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n" + mime.encodeToString(key.getEncoded())
-				+ "\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\n"
-				+ mime.encodeToString(certificate.getEncoded()) + "\n-----END CERTIFICATE-----\n");
-		String sha1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(certificate.getEncoded()));
+		OboFixtures.Certificate made = OboFixtures.selfSignedCertificate(dir, "blueprint");
+		Path pem = made.pem();
+		X509Certificate certificate = made.certificate();
+		String sha1 = made.sha1();
 
 		FakeEntra entra = new FakeEntra();
 		provider(entra).blueprintExchangeToken(obo("ms_agent_blueprint_secret", null,

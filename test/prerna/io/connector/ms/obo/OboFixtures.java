@@ -30,8 +30,18 @@ package prerna.io.connector.ms.obo;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -121,6 +131,50 @@ final class OboFixtures {
 			return new MicrosoftOboTokenProvider.TokenReply(200,
 					"{\"access_token\":\"T" + n + "\",\"expires_in\":3600" + refresh + "}");
 		}
+	}
+
+	/** A blueprint's certificate: its PEM file (key, then certificate) and the certificate itself. */
+	record Certificate(Path pem, X509Certificate certificate, PrivateKey key) {
+		/** @return the certificate's SHA-1 thumbprint, as the Entra portal shows it */
+		String sha1() throws Exception {
+			return HexFormat.of().withUpperCase()
+					.formatHex(MessageDigest.getInstance("SHA-1").digest(this.certificate.getEncoded()));
+		}
+
+		/** @return a PEM file holding only the private key */
+		Path keyOnly() throws Exception {
+			Path keyOnly = this.pem.resolveSibling(this.pem.getFileName() + ".key-only.pem");
+			Files.writeString(keyOnly, pemBlock("PRIVATE KEY", this.key.getEncoded()));
+			return keyOnly;
+		}
+	}
+
+	/** A new self-signed RSA certificate, made with the JDK's keytool, written as PEM into dir. */
+	static Certificate selfSignedCertificate(Path dir, String name) throws Exception {
+		Path p12 = dir.resolve(name + ".p12");
+		Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+				"-genkeypair", "-alias", name, "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=" + name,
+				"-validity", "2", "-storetype", "PKCS12", "-keystore", p12.toString(), "-storepass", "changeit")
+				.redirectErrorStream(true).start();
+		keytool.getInputStream().readAllBytes();
+		if (keytool.waitFor() != 0) {
+			throw new IllegalStateException("keytool could not make a certificate");
+		}
+		KeyStore store = KeyStore.getInstance("PKCS12");
+		try (InputStream in = Files.newInputStream(p12)) {
+			store.load(in, "changeit".toCharArray());
+		}
+		PrivateKey key = (PrivateKey) store.getKey(name, "changeit".toCharArray());
+		X509Certificate certificate = (X509Certificate) store.getCertificate(name);
+		Path pem = dir.resolve(name + ".pem");
+		Files.writeString(pem, pemBlock("PRIVATE KEY", key.getEncoded()) + pemBlock("CERTIFICATE", certificate.getEncoded()));
+		return new Certificate(pem, certificate, key);
+	}
+
+	private static String pemBlock(String type, byte[] der) {
+		return "-----BEGIN " + type + "-----\n"
+				+ Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII)).encodeToString(der)
+				+ "\n-----END " + type + "-----\n";
 	}
 
 	static MicrosoftOboTokenProvider provider(FakeEntra entra, Map<String, String> env,
