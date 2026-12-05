@@ -291,14 +291,7 @@ public final class PixelJobManager {
 			return InterruptResult.NOT_FOUND;
 		}
 
-		PixelJobStatus curStatus = pixelThread.getPixelJobStatus();
-		if (curStatus == PixelJobStatus.COMPLETE || curStatus == PixelJobStatus.PROGRESS_COMPLETE
-				|| curStatus == PixelJobStatus.ERROR || curStatus == PixelJobStatus.CANCELED) {
-			return InterruptResult.ALREADY_DONE;
-		}
-
-		pixelThread.requestCancel();
-		return InterruptResult.CANCEL_REQUESTED;
+		return pixelThread.requestCancel() ? InterruptResult.CANCEL_REQUESTED : InterruptResult.ALREADY_DONE;
 	}
 
 	public PixelRunner getOutput(String jobId) {
