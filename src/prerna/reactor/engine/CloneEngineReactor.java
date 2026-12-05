@@ -117,13 +117,16 @@ public class CloneEngineReactor extends AbstractReactor {
 			if (sourceName == null || sourceName.trim().isEmpty()) {
 				sourceName = source.getEngineName();
 			}
-			// a display name can hold the folder separators a clone name cannot
-			cloneName = sourceName.replace('/', '-').replace('\\', '-') + DEFAULT_NAME_SUFFIX;
+			// a display name can hold characters a name cannot, so the default name
+			// leaves them out and passes the check below
+			cloneName = Utility.toValidName(sourceName) + DEFAULT_NAME_SUFFIX;
 		}
 		cloneName = cloneName.trim();
-		// the name is part of the engine folder name
-		if (cloneName.contains("/") || cloneName.contains("\\")) {
-			throw new IllegalArgumentException("The name of the clone cannot contain / or \\");
+		// the same name rules as creating an engine; the name is also part of the
+		// engine folder name
+		if (!Utility.validateName(cloneName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 
 		logger.info("Cloning engine {} as {}", Utility.cleanLogString(engineId), Utility.cleanLogString(cloneName));
@@ -148,10 +151,10 @@ public class CloneEngineReactor extends AbstractReactor {
 				python files, virtual environment, version history), its smss file and secrets, its metadata, \
 				and its image. Connection settings are copied as they are, so a clone of an engine backed by an \
 				external system uses the same external data. The user must own the engine. An admin clones \
-				any engine with AdminCloneEngine.""")
-				.key(ENGINE_ID_KEY, "The id of the engine to clone")
-				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone. Defaults to the engine name followed by \""
-						+ DEFAULT_NAME_SUFFIX.trim() + "\"");
+				any engine with AdminCloneEngine.""").key(ENGINE_ID_KEY, "The id of the engine to clone")
+				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone, which starts with a letter and holds only "
+						+ "letters, numbers, spaces, _ and -. Defaults to the engine name, without the characters a "
+						+ "name cannot hold, followed by \"" + DEFAULT_NAME_SUFFIX.trim() + "\"");
 	}
 
 }
