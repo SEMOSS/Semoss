@@ -52,7 +52,8 @@ public abstract class AbstractSparqlQueryReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractSparqlQueryReactor.class);
 
-	private static final int DEFAULT_LIMIT = 50;
+	private static final int DEFAULT_LIMIT = 500;
+	private static final int MAX_LIMIT = 1_000_000;
 
 	public AbstractSparqlQueryReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.QUERY_KEY.getKey(), ReactorKeysEnum.DATABASE.getKey(),
@@ -143,7 +144,15 @@ public abstract class AbstractSparqlQueryReactor extends AbstractReactor {
 		return qs;
 	}
 
-	private int parseLimit(String limitStr) {
+	/**
+	 * Reads the most rows the query returns: the default when none is given or it
+	 * is not a number, and at most the maximum. A limit of -1 is kept, which the
+	 * task reads as every row.
+	 *
+	 * @param limitStr the limit as given, or null
+	 * @return the limit to use
+	 */
+	static int parseLimit(String limitStr) {
 		int limit = DEFAULT_LIMIT;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
@@ -152,6 +161,10 @@ public abstract class AbstractSparqlQueryReactor extends AbstractReactor {
 				classLogger.warn("Invalid limit value: {}, using default {}", limitStr, DEFAULT_LIMIT);
 			}
 		}
+		if (limit > MAX_LIMIT) {
+			classLogger.warn("Limit value {} exceeds maximum {}, using maximum", limit, MAX_LIMIT);
+			return MAX_LIMIT;
+		}
 		return limit;
 	}
 
@@ -159,7 +172,7 @@ public abstract class AbstractSparqlQueryReactor extends AbstractReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Execute a SPARQL SELECT query against an RDF database")
 				.key(ReactorKeysEnum.DATABASE, "The database id")
-				.key(ReactorKeysEnum.LIMIT, "Limits the number of rows retrieved").key("raw",
+				.key(ReactorKeysEnum.LIMIT, "Limits the number of rows retrieved: 500 when not given").key("raw",
 						"When true, returns the full URI or literal representation for each binding instead of the processed instance name");
 	}
 
