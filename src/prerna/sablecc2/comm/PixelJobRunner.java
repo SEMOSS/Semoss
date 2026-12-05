@@ -124,8 +124,14 @@ public class PixelJobRunner implements Runnable {
 	}
 
 	public boolean requestCancel() {
-		this.cancelRequested.set(true);
-		setStatus(PixelJobStatus.CANCELED);
+		synchronized (this) {
+			if (this.status == PixelJobStatus.COMPLETE || this.status == PixelJobStatus.PROGRESS_COMPLETE
+					|| this.status == PixelJobStatus.ERROR || this.status == PixelJobStatus.CANCELED) {
+				return false;
+			}
+			this.cancelRequested.set(true);
+			this.status = PixelJobStatus.CANCELED;
+		}
 		Thread t = this.executingThread;
 		if (t != null) {
 			t.interrupt();
