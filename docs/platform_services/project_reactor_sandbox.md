@@ -117,6 +117,7 @@ With `CHROOT_ENABLE` on, every file a project's code opens is inside the user's 
 | A zip or jar file opened as a file system by its address, `FileSystems.newFileSystem(uri, env)` with a `jar:file:` address, is the one inside the user's folder; any other address is refused | `aZipFileSystemOpenedByItsAddressIsTheOneInsideTheUsersFolder` |
 | A project class cannot extend `java.io.File` | `aProjectClassCannotExtendFile` |
 | File work happens on the thread that runs the reactor and in the tasks it submits to a `SignedInTasks` executor, which carry the user's folder. With `CHROOT_ENABLE` on, a thread that does not carry the user's folder, such as one from `Executors` or a parallel stream, cannot open files | `withChrootOnAThreadWithoutTheUsersFolderCannotOpenFiles`, `withChrootOnATaskSubmittedToASignedInExecutorOpensFilesInTheUsersFolder` |
+| A reactor that runs pixel through its insight, such as `this.insight.runPixel(...)`, keeps the user's folder for the rest of its request: each pixel run gives the thread back the folder it found | `aRunLeavesTheThreadWithTheSandboxFolderItFound` in `PixelRunnerUnitTests` |
 | `java.util.logging.FileHandler` cannot be used | `logFilesAreWrittenByThePlatform` in `SandboxBlockedClassesUnitTests` |
 | With `CHROOT_ENABLE` off, as on a developer machine, a reactor opens files exactly as named, and the platform logs a warning that this would typically require `CHROOT_ENABLE` for security | `withChrootOffAReactorStillRunsAndThePlatformWarns`, `withNoUsersFolderAFileOpenedByNameIsTheOneNamed` |
 
