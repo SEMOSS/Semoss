@@ -327,6 +327,8 @@ public enum ReactorKeysEnum {
     TEMPLATE_FILE("template_file",								"File Name of the template to be used for export"),
     TEMPLATE("template",										"Template folder name"),
     THRESHOLD("threshold", 										"Threshold to be used for search"),
+	TIMEOUT("timeout", 										"Seconds the operation may run before it is stopped"),
+	TRANSACTION("transaction", 									"When true, runs every statement in one transaction that commits once"),
     TOKEN_COUNT("tokenCount",                                   "Number of tokens to create in GPT based generators"),	
 	TYPE("type", 											    "Type Project or Engine"),
 	UNIQUE_COLUMN("uniqueColumn", 								"Unique column identifier for csv/excel table uploads"),
