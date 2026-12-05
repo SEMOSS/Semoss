@@ -47,6 +47,7 @@ import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.runtime.PreChatContext;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -104,10 +105,20 @@ public class AskRoomReactor extends AbstractReactor {
 		}
 		String givenSystemPrompt = room.getSystemPromptForModel();
 		List<String> copiedMedia = RoomUtils.copyFilesToRoomFolder(inputMedia, room, insight);
+		// pre-chat note goes in front of the first user message; the UI keeps showing the question
+		String preChatNote = responseParts == null
+				? PreChatContext.noteForFirstMessage(room, this.insight, getPreChatTool())
+				: null;
 
-		InputMessage inputMessage = InputMessage.builder(room).withSystemPrompt(givenSystemPrompt)
-				.withMediaInputs(copiedMedia, room).withMediaUrls(inputMediaURLs).withText(question)
-				.withModelType(modelEngine.getModelType()).withParamMap(paramMap).build();
+		InputMessage.Builder msgBuilder = InputMessage.builder(room).withSystemPrompt(givenSystemPrompt)
+				.withMediaInputs(copiedMedia, room).withMediaUrls(inputMediaURLs)
+				.withModelType(modelEngine.getModelType()).withParamMap(paramMap);
+		if (preChatNote != null) {
+			msgBuilder.withText(preChatNote + "\n\n" + question, question);
+		} else {
+			msgBuilder.withText(question);
+		}
+		InputMessage inputMessage = msgBuilder.build();
 
 		List<AbstractMessage> extraMessages = new ArrayList<>();
 		ResponseMessage responseMessage;
@@ -148,6 +159,11 @@ public class AskRoomReactor extends AbstractReactor {
 	 * creation derive the project from the current insight.
 	 */
 	protected String getProjectIdOverride() {
+		return null;
+	}
+
+	/** Tool to run before a new room's first message, or null for none. Playground only. */
+	protected PreChatContext.Spec getPreChatTool() {
 		return null;
 	}
 
