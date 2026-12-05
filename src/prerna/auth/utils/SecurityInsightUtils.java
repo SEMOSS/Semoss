@@ -136,6 +136,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 				IProject project = Utility.getProject(projectId);
 
+				// With no recipe saved here, or the text null, the insight is read from its
+				// project's insights database
 				if (pixelRecipe == null || pixelRecipe.isEmpty() || pixelRecipe.equals("null")) {
 					Vector<Insight> legacyGetInsightReturn = project.getInsight(insightId);
 					if (legacyGetInsightReturn == null || legacyGetInsightReturn.isEmpty()) {
@@ -154,6 +156,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 						cacheEncrypt = false;
 					}
 
+					// The recipe is a JSON list of pixel strings, each split into its single steps
 					List<String> pixel = securityGson.fromJson(pixelRecipe, List.class);
 					int pixelSize = pixel.size();
 
@@ -261,6 +264,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		// replace all nonalphanumeric
 		schemaName = schemaName.replaceAll("[^a-zA-Z0-9_]", "");
 
+		// Appends _1, _2 and so on until no insight of the project has the name,
+		// compared without case
 		String testSchemaName = schemaName;
 		int counter = 1;
 		String uniqueSchemaName = null;
@@ -363,6 +368,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		String groupProjectPermissionPrefix = "GROUPPROJECTPERMISSION__";
 		String groupInsightPermissionPrefix = "GROUPINSIGHTPERMISSION__";
 
+		// Without existing access, each grant test below turns into a NOT IN test, and
+		// any one of them is enough to list an insight
 		String existingAccessComparator = "==";
 		if (!includeExistingAccess) {
 			existingAccessComparator = "!=";
@@ -449,6 +456,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 						user.getAccessToken(login).getUserGroups()));
 				groupProjectOrFilters.addFilter(andFilter2);
 			}
+			// With no provider groups, the subquery keeps only rows with no team type and
+			// no team id
 			if (!groupInsightOrFilters.isEmpty()) {
 				qs3.addExplicitFilter(groupInsightOrFilters);
 			} else {
@@ -1114,6 +1123,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 				// first do a delete
 				String query = "DELETE FROM INSIGHTMETA WHERE METAKEY=? AND INSIGHTID=? AND PROJECTID=?";
 
+				// Only the keys being set are cleared, so other keys keep their values
 				QueryExecutionUtility.executeBatch(connection, query, metadata.keySet(), (ps, field) -> {
 					int parameterIndex = 1;
 					ps.setString(parameterIndex++, field);
@@ -1309,6 +1319,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 							if (adtName != null) {
 								adtName = adtName.toString().toUpperCase();
 							}
+							// A header kept as TABLE__COLUMN is saved as its column name
 							if (colName.contains("__")) {
 								colName = colName.split("__")[1];
 							}
@@ -1355,6 +1366,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	 * @param insightId
 	 */
 	public static void updateExecutionCountAsync(String projectId, String insightId) {
+		// Runs on a virtual thread, so the caller does not wait for the write
 		Thread.ofVirtual().start(() -> {
 			IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 			String query = "UPDATE INSIGHT SET EXECUTIONCOUNT = EXECUTIONCOUNT + 1 WHERE PROJECTID=? AND INSIGHTID=?";
@@ -1674,6 +1686,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 
 		// add PROJECT relation
 		qs.addRelation("PROJECT", "INSIGHT", "inner.join");
+		// Each permission join below keeps one row per insight or project with the
+		// highest level found, since MIN takes the lowest id
 		// add a join to get the user permission level
 		{
 			SelectQueryStruct qs2 = new SelectQueryStruct();
@@ -1738,6 +1752,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 				groupProjectOrFilters.addFilter(andFilter2);
 			}
 
+			// With no provider groups, the subquery keeps only rows with no team type and
+			// no team id
 			if (!groupInsightOrFilters.isEmpty()) {
 				qs3.addExplicitFilter(groupInsightOrFilters);
 			} else {
@@ -2140,6 +2156,7 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 						SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
 				secondOrFilter.addFilter(
 						SimpleQueryFilter.makeColToValFilter("INSIGHT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
+				// The project's owners, level 1, see every insight in it
 				AndQueryFilter embedAndFilter = new AndQueryFilter();
 				embedAndFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==", 1,
 						PixelDataType.CONST_INT));
@@ -2639,6 +2656,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
 		// Filter for sub-query
 		{
+			// Leaves out every id with a grant on the insight; USERINSIGHTPERMISSION has
+			// no login type, so the id is left out for each of its logins
 			SelectQueryStruct subQs = new SelectQueryStruct();
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
 			// Sub-query itself
@@ -2984,6 +3003,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		try {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				// first do a delete
+				// The person's request that still waits on this insight is marked OLD, so the
+				// new one is the only one waiting
 				String updateQ = "UPDATE INSIGHTACCESSREQUEST SET APPROVER_DECISION = 'OLD' WHERE REQUEST_USERID=? AND REQUEST_TYPE=? AND PROJECTID=? AND INSIGHTID=? AND APPROVER_DECISION='NEW_REQUEST'";
 				AbstractSqlQueryUtil securityQueryUtil = securityDb.getQueryUtil();
 

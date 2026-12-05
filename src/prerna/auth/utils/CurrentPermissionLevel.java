@@ -202,6 +202,8 @@ final class CurrentPermissionLevel {
 		if (user == null) {
 			return null;
 		}
+		// An owner of an insight's project owns the insight, so the project's level
+		// is returned without reading the insight's own rows
 		if (target.getResourceType() == TargetResourceType.INSIGHT) {
 			LevelAndTeam projectLevel = levelAndTeamOf(user, PermissionTargetResource.project(target.getProjectId()));
 			if (projectLevel != null && AccessPermissionEnum.isOwner(projectLevel.levelId())) {
@@ -213,11 +215,15 @@ final class CurrentPermissionLevel {
 			return null;
 		}
 
+		// The user's own grants, on the id of every login they are signed in with,
+		// since the person permission tables keep only the user id
 		SelectQueryStruct ownLevels = currentLevelsQuery(tables.userTable(), target);
 		ownLevels.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==",
 				AbstractSecurityUtils.getUserFiltersQs(user)));
 		Integer own = readHighestLevelId(ownLevels, target);
 
+		// The grants of the teams the user is in now; no team query runs when they
+		// are in none
 		LevelAndTeam team = null;
 		IQueryFilter teams = currentTeamsFilter(user, tables.teamTable());
 		if (teams != null) {
@@ -247,6 +253,8 @@ final class CurrentPermissionLevel {
 	 */
 	static Integer levelIdOf(String userId, String userType, PermissionTargetResource target) {
 		GrantTables tables = requireProjectOrEngineTables(target.getResourceType());
+		// The person permission tables keep only the user id, so the own grants
+		// match the id alone; the login type narrows only the team memberships
 		SelectQueryStruct ownLevels = currentLevelsQuery(tables.userTable(), target);
 		ownLevels
 				.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==", userId));
@@ -327,6 +335,8 @@ final class CurrentPermissionLevel {
 		ownGrants.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userTable + "__USERID", "==", userIds));
 		filterToGrantsInEffect(ownGrants, userTable);
 
+		// Each resource keeps the highest level of the person's own grants and,
+		// apart, the highest of their teams' grants with the team that holds it
 		Map<String, Integer> ownLevels = new HashMap<>();
 		readRows(ownGrants, logged, shown, values -> ownLevels.compute(String.valueOf(values[0]),
 				(id, best) -> keepHigherLevelId(best, values[1])));
@@ -344,6 +354,7 @@ final class CurrentPermissionLevel {
 					(id, best) -> keepHigherLevelAndTeam(best, values[1], values[2], values[3])));
 		}
 
+		// Every resource with a grant of either kind gets the higher of the two
 		Set<String> ids = new HashSet<>(ownLevels.keySet());
 		ids.addAll(teamLevels.keySet());
 		Map<String, LevelAndTeam> levels = new HashMap<>();
@@ -526,6 +537,9 @@ final class CurrentPermissionLevel {
 		for (AuthProvider login : user.getLogins()) {
 			AccessToken token = user.getAccessToken(login);
 			Collection<String> loginGroups = token.getUserGroups();
+			// A login provider group is matched with the group type of the login
+			// that carries it, so a group with the same id of another type does not
+			// count
 			if (loginGroups != null && !loginGroups.isEmpty()) {
 				AndQueryFilter loginGroup = new AndQueryFilter();
 				loginGroup.addFilter(
@@ -534,6 +548,8 @@ final class CurrentPermissionLevel {
 				teams.addFilter(loginGroup);
 				inAny = true;
 			}
+			// The custom teams this login is in now, by its id and login type, with
+			// ended memberships left out
 			List<String> customTeams = AdminSecurityGroupUtils.getUserCustomGroups(token);
 			if (!customTeams.isEmpty()) {
 				AndQueryFilter customTeam = new AndQueryFilter();
@@ -602,6 +618,8 @@ final class CurrentPermissionLevel {
 			return false;
 		}
 		PermissionTargetResource project = PermissionTargetResource.project(projectId);
+		// Checked one source at a time, stopping at the first that gives an
+		// insight: a public insight, then the user's own grants, then their teams'
 		SelectQueryStruct publicInsights = new SelectQueryStruct();
 		publicInsights.addSelector(new QueryColumnSelector("INSIGHT__INSIGHTID"));
 		publicInsights.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__PROJECTID", "==", projectId));

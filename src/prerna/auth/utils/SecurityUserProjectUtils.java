@@ -145,6 +145,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userIds));
+		// Any one of the user's logins holding OWNER makes the user an owner
 		boolean isOwner = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -186,6 +187,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		orFilter.addFilter(directAccess);
 		qs.addExplicitFilter(orFilter);
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTID", "==", projectId));
+		// The left join keeps a public project that has no grant rows
 		qs.addRelation("PROJECT", "PROJECTPERMISSION", "left.outer.join");
 		boolean canView = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -211,6 +213,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		// Any one of the user's logins holding edit or owner is enough
 		boolean canEdit = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -253,6 +256,8 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		// Ascending ids put the highest level first, and a user with no grant counts
+		// as Read-Only
 		qs.addOrderBy(new QueryColumnOrderBySelector("PROJECTPERMISSION__PERMISSION"));
 		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -332,8 +337,11 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
+		// Joined to SMSS_USER by id alone, since PROJECTPERMISSION keeps no login
+		// type, and to PERMISSION for the level's name
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
 		qs.addRelation("PROJECTPERMISSION", "PERMISSION", "inner.join");
+		// Owners first, then editors, then read-only users
 		qs.addOrderBy(new QueryColumnOrderBySelector("PERMISSION__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
 		if (limit > 0) {

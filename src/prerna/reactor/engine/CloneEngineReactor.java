@@ -33,6 +33,8 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -95,9 +97,11 @@ public class CloneEngineReactor extends AbstractReactor {
 		// the clone is a new engine, so the rules for adding one apply
 		Object[] typeAndSubtype = SecurityEngineUtils.getEngineTypeAndSubtype(engineId);
 		IEngine.CATALOG_TYPE engineType = (IEngine.CATALOG_TYPE) typeAndSubtype[0];
-		if (AbstractSecurityUtils.adminOnlyEngineAdd(engineType) && !isAdmin) {
+		if (CatalogAdminSettings.adminOnly(engineType, Operation.ADD) && !isAdmin) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
+		// As in CreateStorageEngineReactor, only an admin can make a local file
+		// system storage engine
 		if (IEngine.CATALOG_TYPE.STORAGE == engineType && !isAdmin
 				&& StorageTypeEnum.LOCAL_FILE_SYSTEM.getStorageName().equalsIgnoreCase((String) typeAndSubtype[1])) {
 			throw new IllegalArgumentException("Only an admin can create a local file system storage engine");

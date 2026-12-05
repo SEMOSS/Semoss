@@ -44,6 +44,9 @@ import com.google.common.io.Files;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -101,7 +104,9 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding databases is kept for admins, a user who is not an admin is
+		// refused
+		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -128,6 +133,7 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			UploadUtilities.addEngineToDIHelper(this.databaseId, this.databaseName, this.database, this.smssFile);
 			// sync metadata
 			this.logger.info("Process database metadata to allow for traversing across databases");
+			// Also adds the database to the security database as private
 			UploadUtilities.updateMetadata(this.databaseId, user);
 			this.logger.info("Complete");
 		} catch (Exception e) {
@@ -150,6 +156,8 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		}
 
+		// Reached only when the create succeeded, since a failure rethrows above
+		// after the cleanup
 		SecurityEngineUtils.addEngineOwner(user, this.databaseId);
 
 		ClusterUtil.pushEngine(this.databaseId);
@@ -162,6 +170,8 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		Map<String, Object> connectionDetails = getConDetails();
 		if (connectionDetails != null) {
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
+			// When the host names a file in the insight folder, the file is moved
+			// into the new database folder and the host points at its new path
 			if (host != null) {
 				String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
 				File f = new File(testUpdatedHost);
@@ -181,6 +191,8 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		}
 
+		// The driver comes from the RDBMS type key, or the driver name key when
+		// the type is missing
 		String driver = (String) connectionDetails.get(Constants.RDBMS_TYPE);
 		if (driver == null) {
 			driver = (String) connectionDetails.get(AbstractSqlQueryUtil.DRIVER_NAME);
@@ -241,6 +253,8 @@ public abstract class CreateNewRdbmsDatabaseReactor extends AbstractReactor {
 		DatabaseUpdateMetadata dbUpdateMeta = AbstractSqlQueryUtil.performDatabaseAdditions((IRDBMSEngine) database,
 				newMetamodel, logger);
 		try (WriteOWLEngine owlEngine = dbUpdateMeta.getOwlEngine()) {
+			// Any table the additions could not create or alter fails the whole
+			// create, which then cleans up the new database
 			String errorMessages = dbUpdateMeta.getCombinedErrors();
 			if (!errorMessages.isEmpty()) {
 				throw new IllegalArgumentException(errorMessages);

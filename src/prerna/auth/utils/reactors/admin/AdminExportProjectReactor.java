@@ -135,12 +135,17 @@ public class AdminExportProjectReactor extends AbstractReactor {
 						projectNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/.git");
 			}
 
+			// The metadata, dependency and agent files in the folder are left out,
+			// since fresh copies are written below
 			List<String> ignoreFiles = new ArrayList<>(
 					Arrays.asList(projectNameAndId + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
 							projectNameAndId + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX,
 							projectNameAndId + "/" + projectName + AgentProjectArchiveUtils.FILE_SUFFIX));
 
 			File insightsFile = null;
+			// In a cluster the insights database is built from the insights the
+			// security database holds, and that file takes the place of the one in
+			// the folder
 			if (ClusterUtil.IS_CLUSTER && project.getProjectType().holdsInsights()) {
 				logger.info("Creating insight database ...");
 				try {
