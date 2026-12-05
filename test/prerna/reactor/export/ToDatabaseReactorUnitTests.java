@@ -28,25 +28,32 @@
 package prerna.reactor.export;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
-import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
@@ -54,12 +61,17 @@ import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.api.SqlTransactionException;
+import prerna.engine.api.SqlTransactionResult.Outcome;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
@@ -78,17 +90,20 @@ class ToDatabaseReactorUnitTests {
 		IRDBMSEngine engine = mock(IRDBMSEngine.class);
 		AbstractSqlQueryUtil sql = mock(AbstractSqlQueryUtil.class);
 		when(engine.getQueryUtil()).thenReturn(sql);
+		when(sql.getDbType()).thenReturn(RdbmsTypeEnum.POSTGRES);
 		when(sql.getTypeConversionMap()).thenReturn(Map.of("INT", "INTEGER"));
 		when(sql.createTable(anyString(), any(String[].class), any(String[].class)))
 				.thenAnswer(call -> "CREATE " + call.getArgument(0));
 		when(sql.dropTable(anyString())).thenAnswer(call -> "DROP " + call.getArgument(0));
 
 		Connection connection = mock(Connection.class);
-		DatabaseMetaData metadata = mock(DatabaseMetaData.class);
 		when(engine.getConnection()).thenReturn(connection);
-		when(connection.getMetaData()).thenReturn(metadata);
-		when(metadata.supportsTransactions()).thenReturn(true);
-		when(metadata.supportsDataDefinitionAndDataManipulationTransactions()).thenReturn(true);
+		PreparedStatement lookup = mock(PreparedStatement.class);
+		ResultSet schema = mock(ResultSet.class);
+		when(connection.prepareStatement(contains("pg_catalog.to_regclass"))).thenReturn(lookup);
+		when(lookup.executeQuery()).thenReturn(schema);
+		when(schema.next()).thenReturn(true);
+		when(schema.getString(1)).thenReturn("public");
 		PreparedStatement inserts = mock(PreparedStatement.class);
 		when(sql.createInsertPreparedStatementString(anyString(), any(String[].class))).thenReturn("BATCH INSERT");
 		when(connection.prepareStatement("BATCH INSERT")).thenReturn(inserts);
@@ -99,41 +114,73 @@ class ToDatabaseReactorUnitTests {
 		verify(inserts).executeBatch();
 		verify(connection, atLeastOnce()).rollback();
 		verify(engine, never()).executeInTransaction(anyList(), anyInt(), anyInt());
-		verify(engine, never()).insertData("DROP DESTINATION");
-		verify(engine).insertData(argThat(statement -> statement.startsWith("DROP SMSSLOAD")));
+		verify(engine, never()).insertData("DROP \"public\".DESTINATION");
+		verify(engine).insertData(argThat(statement -> statement.startsWith("DROP \"public\".SMSSLOAD")));
 	}
 
 	@Test
-	void h2ReplacesRowsWhenTheSchemaMatchesAndKeepsThemWhenItDoesNot() throws Exception {
+	void h2RefusesOverwriteBeforeTouchingTheExistingRows() throws Exception {
 		String url = "jdbc:h2:mem:export_overwrite_" + UUID.randomUUID();
 		try (Connection connection = DriverManager.getConnection(url);
-				var statement = connection.createStatement();
-				var leases = mockStatic(AbstractSqlQueryUtil.class)) {
+				var statement = connection.createStatement()) {
 			statement.execute("CREATE TABLE DESTINATION (ID INT)");
 			statement.execute("INSERT INTO DESTINATION VALUES (7)");
 			RDBMSNativeEngine engine = new RDBMSNativeEngine();
 			engine.setEngineId("database");
 			engine.setQueryUtil(SqlQueryUtilFactory.initialize(RdbmsTypeEnum.H2_DB));
 			engine.setConnection(connection);
-			leases.when(() -> AbstractSqlQueryUtil.cleanTableName(anyString())).thenCallRealMethod();
-			leases.when(() -> AbstractSqlQueryUtil.makeConnection(nullable(AbstractSqlQueryUtil.class),
-					nullable(String.class), nullable(CaseInsensitiveProperties.class)))
-					.thenAnswer(call -> DriverManager.getConnection(url));
 
-			export(engine, task("INT"));
-			assertThrows(IllegalArgumentException.class, () -> export(engine, task("STRING")));
-			statement.execute("ALTER TABLE DESTINATION ADD UNIQUE (ID)");
-			statement.execute("CREATE TABLE CHILD (ID INT REFERENCES DESTINATION(ID) ON DELETE CASCADE)");
-			statement.execute("INSERT INTO CHILD VALUES (12)");
 			assertThrows(IllegalArgumentException.class, () -> export(engine, task("INT")));
-			try (var children = statement.executeQuery("SELECT COUNT(*) FROM CHILD")) {
-				children.next();
-				assertEquals(1, children.getInt(1));
-			}
-
 			try (var rows = statement.executeQuery("SELECT ID FROM DESTINATION")) {
-				rows.next();
-				assertEquals(12, rows.getInt(1));
+				assertTrue(rows.next());
+				assertEquals(7, rows.getInt(1));
+			}
+		}
+	}
+
+	@Test
+	void postgresKeepsTheOriginalTableIfPublicationFails() throws Exception {
+		assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "Disposable PostgreSQL requires Docker");
+		try (var postgres = new GenericContainer<>("postgres:16-alpine").withEnv("POSTGRES_PASSWORD", "test-only")
+				.withExposedPorts(5432).waitingFor(Wait.forListeningPort())) {
+			postgres.start();
+			String url = "jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(5432)
+					+ "/postgres?currentSchema=public,imports";
+			try (Connection connection = DriverManager.getConnection(url, "postgres", "test-only");
+					var statement = connection.createStatement();
+					var leases = mockStatic(AbstractSqlQueryUtil.class)) {
+				statement.execute("CREATE SCHEMA IMPORTS");
+				statement.execute("CREATE TABLE IMPORTS.DESTINATION (ID INT, LABEL TEXT)");
+				statement.execute("INSERT INTO IMPORTS.DESTINATION VALUES (7, 'original')");
+				var sql = spy(SqlQueryUtilFactory.initialize(RdbmsTypeEnum.POSTGRES));
+				RDBMSNativeEngine engine = new RDBMSNativeEngine();
+				engine.setEngineId("database");
+				engine.setQueryUtil(sql);
+				engine.setConnection(connection);
+				leases.when(() -> AbstractSqlQueryUtil.cleanTableName(anyString())).thenCallRealMethod();
+				leases.when(() -> AbstractSqlQueryUtil.makeConnection(nullable(AbstractSqlQueryUtil.class),
+						nullable(String.class), nullable(CaseInsensitiveProperties.class)))
+						.thenAnswer(call -> DriverManager.getConnection(url, "postgres", "test-only"));
+
+				doReturn("ALTER TABLE MISSING_STAGE RENAME TO DESTINATION").when(sql)
+						.alterTableName(anyString(), anyString());
+				var error = assertThrows(IllegalArgumentException.class, () -> export(engine, task("INT")));
+				var result = assertInstanceOf(SqlTransactionException.class, error.getCause()).getResult();
+				assertEquals(2, result.getFailedStatement());
+				assertEquals(Outcome.ROLLED_BACK, result.getOutcome());
+				try (var rows = statement.executeQuery("SELECT ID, LABEL FROM IMPORTS.DESTINATION")) {
+					assertTrue(rows.next());
+					assertEquals(7, rows.getInt(1));
+					assertEquals("original", rows.getString(2));
+				}
+
+				doCallRealMethod().when(sql).alterTableName(anyString(), anyString());
+				export(engine, task("INT"));
+				try (var rows = statement.executeQuery("SELECT * FROM IMPORTS.DESTINATION")) {
+					assertTrue(rows.next());
+					assertEquals(12, rows.getInt(1));
+					assertEquals(1, rows.getMetaData().getColumnCount());
+				}
 			}
 		}
 	}
