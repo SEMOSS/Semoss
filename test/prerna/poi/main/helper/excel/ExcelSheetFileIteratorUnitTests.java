@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.poi.main.helper.excel;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -58,6 +59,7 @@ import prerna.SemossUnitTest;
 import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
 import prerna.query.querystruct.ExcelQueryStruct;
+import prerna.query.querystruct.selectors.QueryColumnSelector;
 
 public class ExcelSheetFileIteratorUnitTests extends SemossUnitTest {
 
@@ -137,6 +139,49 @@ public class ExcelSheetFileIteratorUnitTests extends SemossUnitTest {
 			}
 
 			ExcelUtility.writeToFile(wb, fileLocation);
+		}
+	}
+
+	@Test
+	void infersTypesForTheSelectedSheetColumns() throws IOException {
+		ExcelQueryStruct query = new ExcelQueryStruct();
+		query.setSheetName(sheetName);
+		query.setSheetRange(sheetRange);
+		query.addSelector(new QueryColumnSelector("DND__" + INT_COL_NAME));
+		query.addSelector(new QueryColumnSelector("DND__" + DOUBLE_COL_NAME));
+
+		try (ExcelSheetFileIterator rows = new ExcelSheetFileIterator(sheet, query)) {
+			assertArrayEquals(new SemossDataType[] { SemossDataType.INT, SemossDataType.DOUBLE }, rows.getTypes());
+			assertArrayEquals(new Object[] { 1, 1.25 }, rows.next().getValues());
+		}
+	}
+
+	@Test
+	void preservesLargeWholeNumbersWhenInferringTypes() throws IOException {
+		double number = 5_551_234_567d;
+		sheet.getRow(1).getCell(1).setCellValue(number);
+		ExcelQueryStruct query = new ExcelQueryStruct();
+		query.setSheetName(sheetName);
+		query.setSheetRange("B1:B6");
+
+		try (ExcelSheetFileIterator rows = new ExcelSheetFileIterator(sheet, query)) {
+			assertEquals(SemossDataType.DOUBLE, rows.getTypes()[0]);
+			assertEquals(number, rows.next().getValues()[0]);
+		}
+	}
+
+	@Test
+	void rejectsOverflowWhenImportingAnIntColumn() throws IOException {
+		sheet.getRow(1).getCell(1).setCellValue(5_551_234_567d);
+		ExcelQueryStruct query = new ExcelQueryStruct();
+		query.setSheetName(sheetName);
+		query.setSheetRange("B1:B6");
+		query.setColumnTypes(Map.of(INT_COL_NAME, "INT"));
+
+		try (ExcelSheetFileIterator rows = new ExcelSheetFileIterator(sheet, query)) {
+			IllegalArgumentException error = assertThrows(IllegalArgumentException.class, rows::next);
+			assertEquals("Excel value exceeds INT range in column " + INT_COL_NAME
+					+ ". Set the column type to DOUBLE and retry.", error.getMessage());
 		}
 	}
 
