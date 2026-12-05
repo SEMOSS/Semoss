@@ -375,8 +375,9 @@ public class ExcelParsing {
 	public static SemossDataType getTypeByCast(Object value) {
 		if (value instanceof String) {
 			return SemossDataType.STRING;
-		} else if (value instanceof Number) {
-			if (((Number) value).doubleValue() == Math.rint(((Number) value).doubleValue())) {
+		} else if (value instanceof Number number) {
+			double numeric = number.doubleValue();
+			if (numeric >= Integer.MIN_VALUE && numeric <= Integer.MAX_VALUE && numeric == Math.rint(numeric)) {
 				return SemossDataType.INT;
 			}
 			return SemossDataType.DOUBLE;
