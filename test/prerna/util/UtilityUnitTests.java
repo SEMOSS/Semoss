@@ -170,4 +170,27 @@ class UtilityUnitTests {
 	void aNullPropertyValueIsWrittenEmpty() {
 		assertEquals("", Utility.escapePropertyValue(null));
 	}
+
+	@Test
+	void textBecomesANameWithoutTheCharactersANameCannotHold() {
+		assertEquals("Sales 2024 v2", Utility.toValidName("Sales (2024).v2"));
+		assertEquals("Sales Data", Utility.toValidName("2024 Sales/Data"));
+		assertEquals("my_db-v2", Utility.toValidName("my_db-v2"));
+		assertEquals("Caf", Utility.toValidName("Caf\u00e9"));
+	}
+
+	@Test
+	void everyNameMadeFromTextIsAValidName() {
+		for (String text : new String[] { "Sales (2024).v2", "  ..Sales  ", "-_9 Sales", "a/b\\c", "x\ny" }) {
+			String name = Utility.toValidName(text);
+			assertTrue(Utility.validateName(name), text + " became " + name);
+		}
+	}
+
+	@Test
+	void textWithNoLetterBecomesAnEmptyName() {
+		assertEquals("", Utility.toValidName(null));
+		assertEquals("", Utility.toValidName("2024 (1)"));
+		assertEquals("", Utility.toValidName("\u65e5\u672c"));
+	}
 }

@@ -130,11 +130,10 @@ public final class SmssEditCopy {
 	 *                  name or type), which a save cannot change or remove
 	 * @param removable whether a save can remove the key: not a locked key, and not
 	 *                  a key the smss file holds when a secret store is set up,
-	 *                  since a save then changes the store and leaves the file as it
-	 *                  is
+	 *                  since a save then changes the store and leaves the file as
+	 *                  it is
 	 */
-	public record Entry(String key, String value, boolean secret, String storedIn, boolean locked,
-			boolean removable) {
+	public record Entry(String key, String value, boolean secret, String storedIn, boolean locked, boolean removable) {
 
 		/**
 		 * The entry as a reactor returns it.
@@ -263,9 +262,9 @@ public final class SmssEditCopy {
 	}
 
 	/**
-	 * The smss values one by one, in the order the editor text holds them: the
-	 * smss file's in the file's order, then the secret store's in key order. A key
-	 * in both is listed once, in its first place, with the value the engine reads,
+	 * The smss values one by one, in the order the editor text holds them: the smss
+	 * file's in the file's order, then the secret store's in key order. A key in
+	 * both is listed once, in its first place, with the value the engine reads,
 	 * which is the secret store's.
 	 *
 	 * @return the values, in order
@@ -302,9 +301,8 @@ public final class SmssEditCopy {
 	 * @return the masked editor text with the changes
 	 * @throws IllegalArgumentException when there are no changes, a key is blank,
 	 *                                  changed twice or locked, a removed key is
-	 *                                  missing or cannot be removed, a new value
-	 *                                  is missing, or a new key is not a plain
-	 *                                  name
+	 *                                  missing or cannot be removed, a new value is
+	 *                                  missing, or a new key is not a plain name
 	 */
 	public String withChanges(List<Change> changes) {
 		if (changes == null || changes.isEmpty()) {
@@ -382,8 +380,8 @@ public final class SmssEditCopy {
 
 	/**
 	 * The smss values in the editor's order: the file's in order, then the secret
-	 * store's in key order, a key in both listed once, in its first place, with
-	 * the secret store's value.
+	 * store's in key order, a key in both listed once, in its first place, with the
+	 * secret store's value.
 	 */
 	private static List<Entry> entriesOf(String fileText, Map<String, String> secrets, boolean hasSecretStore,
 			Set<String> lockedKeys) {
@@ -415,8 +413,8 @@ public final class SmssEditCopy {
 	 */
 	private static Set<String> lockedKeysOf(IEngine engine) {
 		Set<String> lockedKeys = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-		lockedKeys.addAll(engine.getCatalogType() == IEngine.CATALOG_TYPE.PROJECT ? PROJECT_LOCKED_KEYS
-				: ENGINE_LOCKED_KEYS);
+		lockedKeys.addAll(
+				engine.getCatalogType() == IEngine.CATALOG_TYPE.PROJECT ? PROJECT_LOCKED_KEYS : ENGINE_LOCKED_KEYS);
 		return lockedKeys;
 	}
 

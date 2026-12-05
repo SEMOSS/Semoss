@@ -46,8 +46,7 @@ class UploadUtilitiesUnitTests {
 
 		UploadUtilities.removeCatalogName(details);
 
-		assertEquals(Map.of("MODEL_NAME", "urchade/gliner_multi-v2.1", "GUARDRAIL_TYPE", "EMBEDDED_GLINER"),
-				details);
+		assertEquals(Map.of("MODEL_NAME", "urchade/gliner_multi-v2.1", "GUARDRAIL_TYPE", "EMBEDDED_GLINER"), details);
 	}
 
 	@Test

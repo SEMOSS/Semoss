@@ -71,8 +71,8 @@ import prerna.util.UploadUtilities;
  * (inference-tracking WORKSPACE row + WORKSPACE_RESOURCE links for workspaces;
  * skill-metadata wiring for skills) that {@code CreateProject} does not
  * perform. Leaving those paths open let callers create half-materialized
- * projects that downstream readers couldn't see — see the AgentPicker bug
- * that motivated this guard.
+ * projects that downstream readers couldn't see — see the AgentPicker bug that
+ * motivated this guard.
  *
  * <p>
  * It also covers the external MCP a project can be created with: the reactor
@@ -124,8 +124,7 @@ class CreateProjectReactorTest {
 	void rejectsSkillType() {
 		setKeys("MyProject", "SKILL");
 		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> reactor.execute());
-		assertTrue(ex.getMessage().contains("SKILL"),
-				"error must name the rejected type — actual: " + ex.getMessage());
+		assertTrue(ex.getMessage().contains("SKILL"), "error must name the rejected type — actual: " + ex.getMessage());
 		assertTrue(ex.getMessage().contains("CreateSkill"),
 				"error must point caller at CreateSkill — actual: " + ex.getMessage());
 	}
