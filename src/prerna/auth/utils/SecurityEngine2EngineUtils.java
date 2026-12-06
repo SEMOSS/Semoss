@@ -70,6 +70,8 @@ final class SecurityEngine2EngineUtils {
 	private static final String PERMISSION = "ENGINE2ENGINEPERMISSION__PERMISSION";
 	private static final String END_DATE = "ENGINE2ENGINEPERMISSION__ENDDATE";
 
+	// An app grantee (type PROJECT) is named from PROJECT and any other grantee
+	// from ENGINE; %s keeps the rows of an engine target or of a project target
 	private static final String ENGINE_GRANTEES = """
 			SELECT P.GRANTEEENGINEID, P.GRANTEEENGINETYPE, P.PERMISSION, P.DATEADDED, P.ENDDATE, \
 			PR.PROJECTNAME, PR.PROJECTDISPLAYNAME, PR.TYPE AS PROJECTTYPE, E.ENGINENAME, E.ENGINEDISPLAYNAME, \
@@ -80,10 +82,14 @@ final class SecurityEngine2EngineUtils {
 			WHERE P.ENGINEID = ? AND %s \
 			ORDER BY P.GRANTEEENGINETYPE, P.GRANTEEENGINEID""";
 
+	// %s keeps the row of an engine target or of a project target
 	private static final String GRANTEE_PERMISSION = """
 			SELECT P.PERMISSION FROM ENGINE2ENGINEPERMISSION P \
 			WHERE P.GRANTEEENGINEID = ? AND P.GRANTEEENGINETYPE = ? AND P.ENGINEID = ? AND %s""";
 
+	// The target and the grantee are each named from PROJECT when their type is
+	// PROJECT and from ENGINE otherwise; a target with no type is an engine.
+	// Every placeholder takes the PROJECT type
 	private static final String ALL_GRANTS = """
 			SELECT P.ENGINEID, P.ENGINETYPE, P.GRANTEEENGINEID, P.GRANTEEENGINETYPE, P.PERMISSION, P.ENDDATE, \
 			TE.ENGINETYPE AS TARGETCATALOGTYPE, TE.ENGINENAME AS TARGETENGINENAME, \
@@ -110,6 +116,7 @@ final class SecurityEngine2EngineUtils {
 	private static final String TARGET_IS_ENGINE = "(P.ENGINETYPE IS NULL OR P.ENGINETYPE <> '"
 			+ PermissionSubject.PROJECT_TYPE + "')";
 
+	// A target with no stored type is an engine, so its type is read from ENGINE
 	private static final String ENGINES_GIVING_ACCESS = """
 			SELECT P.ENGINEID, COALESCE(P.ENGINETYPE, E.ENGINETYPE) AS ENGINETYPE, P.PERMISSION, P.DATEADDED, \
 			P.ENDDATE, E.ENGINENAME, E.ENGINEDISPLAYNAME, E.ENGINESUBTYPE, \
@@ -153,6 +160,8 @@ final class SecurityEngine2EngineUtils {
 						ps.setString(2, grantee.engineType());
 						ps.setString(3, targetId);
 					}, rs -> {
+						// getInt reads a null level as 0, so wasNull tells a missing
+						// level apart
 						int level = rs.getInt(1);
 						return rs.wasNull() ? null : level;
 					});
@@ -193,6 +202,8 @@ final class SecurityEngine2EngineUtils {
 		try {
 			return QueryExecutionUtility.queryList(securityDb, ENGINE_GRANTEES.formatted(targetCondition(project)),
 					ps -> {
+						// The two joins compare the grantee's type to PROJECT, and the
+						// last placeholder is the target
 						ps.setString(1, PermissionSubject.PROJECT_TYPE);
 						ps.setString(2, PermissionSubject.PROJECT_TYPE);
 						ps.setString(3, targetId);
@@ -236,6 +247,8 @@ final class SecurityEngine2EngineUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
 			return QueryExecutionUtility.queryList(securityDb, ENGINES_GIVING_ACCESS, ps -> {
+				// The two joins compare the target's type to PROJECT, and the last
+				// two placeholders are the grantee
 				ps.setString(1, PermissionSubject.PROJECT_TYPE);
 				ps.setString(2, PermissionSubject.PROJECT_TYPE);
 				ps.setString(3, grantee.engineId());
@@ -323,9 +336,13 @@ final class SecurityEngine2EngineUtils {
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				IHeadersDataRow row = wrapper.next();
+				// The values follow the selectors: target id, grantee id, grantee
+				// type, level and target type. A row missing one of the first three,
+				// or with no known level, is skipped
 				Object[] values = row.getValues();
 				AccessPermissionEnum level = levelOfStoredId(values[3]);
 				if (values[0] != null && values[1] != null && values[2] != null && level != null) {
+					// A target with no stored type is an engine
 					boolean project = PermissionSubject.PROJECT_TYPE.equals(values[4]);
 					permissions.computeIfAbsent(targetKey(values[0].toString(), project), key -> new HashMap<>())
 							.put(new EngineGrantee(values[1].toString(), values[2].toString()), level);

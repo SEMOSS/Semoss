@@ -34,6 +34,7 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.PermissionTargetResource;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.pipeline.AdminOperation;
@@ -184,10 +185,10 @@ final class ResourceWriteAccess {
 		}
 		requirePublisher(user);
 		boolean admin = SecurityAdminUtils.userIsAdmin(user);
-		if (AbstractSecurityUtils.adminOnlyEngineAdd(type) && !admin) {
+		if (CatalogAdminSettings.adminOnly(type, Operation.ADD) && !admin) {
 			throw new IllegalArgumentException("This functionality is limited to only admins");
 		}
-		if (global && AbstractSecurityUtils.adminOnlyEngineSetPublic(type) && !admin) {
+		if (global && CatalogAdminSettings.adminOnly(type, Operation.SET_PUBLIC) && !admin) {
 			throw new IllegalArgumentException("Public access can only be enabled by administrators");
 		}
 	}
@@ -210,14 +211,10 @@ final class ResourceWriteAccess {
 		}
 		requirePublisher(user);
 		boolean admin = SecurityAdminUtils.userIsAdmin(user);
-		boolean adminOnlyAdd = type == null ? AbstractSecurityUtils.adminOnlyProjectAdd()
-				: AbstractSecurityUtils.adminOnlyProjectAdd(type);
-		if (adminOnlyAdd && !admin) {
+		if (CatalogAdminSettings.adminOnly(type, Operation.ADD) && !admin) {
 			throw new IllegalArgumentException("This functionality is limited to only admins");
 		}
-		boolean adminOnlyPublic = type == null ? AbstractSecurityUtils.adminOnlyProjectSetPublic()
-				: AbstractSecurityUtils.adminOnlyProjectSetPublic(type);
-		if (global && adminOnlyPublic && !admin) {
+		if (global && CatalogAdminSettings.adminOnly(type, Operation.SET_PUBLIC) && !admin) {
 			throw new IllegalArgumentException("Public access can only be enabled by administrators");
 		}
 	}
@@ -264,6 +261,8 @@ final class ResourceWriteAccess {
 					target == null ? "the platform" : target.describe());
 			return false;
 		}
+		// An admin passes only inside an admin operation; anywhere else they need
+		// the level like any other user
 		return SecurityEngineAccessUtils.isAdmin(user) && AdminOperation.isRunning();
 	}
 
@@ -271,6 +270,7 @@ final class ResourceWriteAccess {
 		return switch (level) {
 		case OWNER -> CurrentPermissionLevel.isOwner(user, target);
 		case EDIT -> CurrentPermissionLevel.canEdit(user, target);
+		// Every level includes read only, so any level in effect passes
 		case READ_ONLY -> CurrentPermissionLevel.levelIdOfOrNullOnError(user, target) != null;
 		};
 	}
@@ -300,6 +300,8 @@ final class ResourceWriteAccess {
 			classLogger.error("Could not read who created {}", target.describe(), e);
 			return false;
 		}
+		// Once anyone holds a grant, such as the creator made its owner, the creator
+		// needs a level like anyone else
 		return isLoginOf(user, creator[0], creator[1]) && !CurrentPermissionLevel.hasAnyGrant(target);
 	}
 

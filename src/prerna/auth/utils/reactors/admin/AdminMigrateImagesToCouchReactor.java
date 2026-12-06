@@ -69,6 +69,8 @@ public class AdminMigrateImagesToCouchReactor extends AbstractReactor {
 
 	private static final Logger LOGGER = LogManager.getLogger(AdminMigrateImagesToCouchReactor.class);
 
+	// A Mango selector for a document whose partition field holds the id and
+	// whose named attachment has the given digest
 	private static final String SELECTOR_TEMPLATE = "{\"selector\": {\"%s\": {\"$eq\": \"%s\"}, \"_attachments\": {\"%s\": {\"digest\": {\"$eq\": \"%s\"}}}}}";
 	private static final String VERIFY_MISSING = "verifyMissing";
 	private static final String REPULL = "repull";
@@ -157,6 +159,8 @@ public class AdminMigrateImagesToCouchReactor extends AbstractReactor {
 			@Override
 			public boolean accept(File pathname) {
 				String filePath = pathname.getAbsolutePath();
+				// An image file is named after the id of its engine or project, so with
+				// filterInvalidIds on only the images of ids that exist are kept
 				if (!filterInvalidIds || ids.contains(FilenameUtils.getBaseName(filePath))) {
 					String ext = FilenameUtils.getExtension(filePath);
 					return (ext.equalsIgnoreCase("png") || ext.equalsIgnoreCase("jpeg") || ext.equalsIgnoreCase("jpg")
@@ -176,7 +180,11 @@ public class AdminMigrateImagesToCouchReactor extends AbstractReactor {
 				if (verifyMissing) {
 					// check if the attachment is already uploaded
 					try {
+						// The dot is escaped so the selector reads image.png as one field name
+						// rather than a nested path
 						String attachmentName = "image\\\\." + FilenameUtils.getExtension(fPath);
+						// CouchDB gives an attachment's digest as md5- and the Base64 of its MD5
+						// hash, so a match means the same image is stored already
 						String digest = "md5-"
 								+ new String(Base64.encodeBase64(md5Instance.digest(Files.readAllBytes(f.toPath()))));
 						String searchSelector = String.format(SELECTOR_TEMPLATE, partition, identifier, attachmentName,

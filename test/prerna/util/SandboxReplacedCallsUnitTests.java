@@ -73,6 +73,8 @@ class SandboxReplacedCallsUnitTests {
 
 	@AfterEach
 	void clearSandboxRoot() {
+		// The sandbox root is kept per thread and heldObject is static, so both
+		// are cleared before the next test
 		SandboxedJavaExecution.clearSandboxRootForCurrentThread();
 		SandboxProbe.heldObject = null;
 	}
@@ -187,6 +189,8 @@ class SandboxReplacedCallsUnitTests {
 		Field field = Class.forName(owner.replace('/', '.')).getField(name);
 		Object before = field.get(null);
 		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("assign", mv -> {
+			// Assigns true to the boolean field and null to the object field, then
+			// returns null
 			mv.visitInsn("Z".equals(descriptor) ? Opcodes.ICONST_1 : Opcodes.ACONST_NULL);
 			mv.visitFieldInsn(Opcodes.PUTSTATIC, owner, name, descriptor);
 			mv.visitInsn(Opcodes.ACONST_NULL);
@@ -280,6 +284,8 @@ class SandboxReplacedCallsUnitTests {
 	@Test
 	void aClassLoaderPassedToForNameIsIgnored() throws Exception {
 		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("run", mv -> {
+			// Class.forName("prerna.util.DIHelper", false, null), naming a blocked
+			// class with a null class loader
 			mv.visitLdcInsn("prerna.util.DIHelper");
 			mv.visitInsn(Opcodes.ICONST_0);
 			mv.visitInsn(Opcodes.ACONST_NULL);
@@ -311,6 +317,8 @@ class SandboxReplacedCallsUnitTests {
 						+ "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)"
 						+ "Ljava/lang/invoke/CallSite;",
 				false);
+		// A System method that returns a value becomes a Function and a void one a
+		// Consumer
 		boolean returnsValue = !descriptor.endsWith(")V");
 		return mv -> {
 			mv.visitInvokeDynamicInsn(returnsValue ? "apply" : "accept",
@@ -424,6 +432,8 @@ class SandboxReplacedCallsUnitTests {
 			"prerna/io/connector/ms/MicrosoftGraphUserLookup, addMissingUser, (Lprerna/auth/User;Ljava/lang/String;)Z" })
 	void aClassThatWorksOnASystemDatabaseCannotBeCalledDirectly(String owner, String name, String descriptor)
 			throws Exception {
+		// The sandbox refuses these calls by class and method name and the call is
+		// never made, so the descriptors need not match the real methods
 		assertRefused(owner, name, descriptor, true);
 	}
 
@@ -435,9 +445,11 @@ class SandboxReplacedCallsUnitTests {
 			"prerna/auth/utils/SecurityQueryUtils, userIsExporter",
 			"prerna/auth/utils/SecurityEngineUtils, userHasExplicitAccess",
 			"prerna/auth/utils/SecurityGroupEngineUtils, userGroupCanViewEngine",
-			"prerna/auth/utils/AbstractSecurityUtils, adminOnlyEngineAdd",
+			"prerna/auth/utils/CatalogAdminSettings, adminOnlyForEngine",
 			"prerna/auth/utils/AbstractSecurityUtils, adminSetExporter" })
 	void theSecurityUtilitiesStillAnswerWhatAUserMayDo(String owner, String name) {
+		// The rewritten class is read, never loaded, so one descriptor serves for
+		// every method
 		byte[] asks = new SandboxProbe()
 				.method("run", SandboxProbe.call(Opcodes.INVOKESTATIC, owner, name, "(Ljava/lang/Object;)Z")).bytes();
 
@@ -556,6 +568,8 @@ class SandboxReplacedCallsUnitTests {
 
 	@Test
 	void aUrlHandedToAnotherClassIsALocalFile() throws Throwable {
+		// The URL is made here, outside the sandbox, and the probe reads it from
+		// heldObject
 		SandboxProbe.heldObject = java.net.URI.create("http://example.com/picture.png").toURL();
 		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("read", mv -> {
 			mv.visitFieldInsn(Opcodes.GETSTATIC, "prerna/util/SandboxProbe", "heldObject", "Ljava/lang/Object;");

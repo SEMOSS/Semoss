@@ -247,6 +247,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					Utility.cleanLogString(SmssUtilities.getUniqueName(prop)));
 			return;
 		}
+		// A reload needs a user who can edit the project; a new project needs an id
+		// no engine has and the creation rules. With no user the platform registers it
 		if (user != null && projectExists) {
 			ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.EDIT);
 		} else if (user != null) {
@@ -278,6 +280,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 				new String[] { "PROJECTID", "INSIGHTID", "METAKEY", "METAVALUE", "METAORDER" });
 		Timestamp timeStamp = Utility.getCurrentSqlTimestampUTC();
 
+		// The insights database's columns, in the order bindInsight reads them
 		SelectQueryStruct insightsQs = new SelectQueryStruct();
 		insightsQs.addSelector(
 				new QueryColumnSelector(InsightAdministrator.TABLE_NAME + "__" + InsightAdministrator.QUESTION_ID_COL));
@@ -329,6 +332,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to save the project row of project {}", Utility.cleanLogString(projectId), e);
 		}
+		// Saving the project row can change its type on every link it is part of, so
+		// the kept links are read again
+		CatalogDependencyLinks.markChanged();
 
 		// the project's insights and their metadata, and on a reload the permissions
 		// of insights that no longer exist, in a second transaction, so a failure
@@ -411,12 +417,14 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	private static String bindInsight(PreparedStatement statement, IHeadersDataRow row, String projectId,
 			Timestamp timeStamp, AbstractSqlQueryUtil queryUtil) throws SQLException, UnsupportedEncodingException {
+		// The values come in the order addProject selects them
 		Object[] values = row.getValues();
 		// grab the insight rdbms values
 		int index = 0;
 		String insightId = values[index++].toString();
 		String insightName = values[index++].toString();
 		String insightLayout = values[index++].toString();
+		// The insights database keeps whether the insight is hidden
 		Boolean isPrivate = (Boolean) values[index++];
 		if (isPrivate == null) {
 			isPrivate = false;
@@ -442,6 +450,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		statement.setString(parameterIndex++, projectId);
 		statement.setString(parameterIndex++, insightId);
 		statement.setString(parameterIndex++, insightName);
+		// GLOBAL is the opposite of hidden, and the insight starts with no
+		// executions, created and last modified now
 		statement.setBoolean(parameterIndex++, !isPrivate);
 		statement.setLong(parameterIndex++, 0);
 		statement.setTimestamp(parameterIndex++, timeStamp);
@@ -564,9 +574,12 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			queryUtil.setNullableString(ps, parameterIndex++, projectType);
 			queryUtil.setNullableString(ps, parameterIndex++, projectCost);
 			ps.setBoolean(parameterIndex++, global);
+			// DISCOVERABLE, IS_TEMPLATE and HAS_CUSTOM_LOGIN
 			ps.setBoolean(parameterIndex++, false);
 			ps.setBoolean(parameterIndex++, isTemplate);
 			ps.setBoolean(parameterIndex++, false);
+			// The creator is the user's primary login, or no one when the platform
+			// registers the project
 			if (user != null) {
 				AuthProvider ap = user.getPrimaryLogin();
 				AccessToken token = user.getAccessToken(ap);
@@ -623,6 +636,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		}
 		ResourceWriteAccess.requireNewOwner(user, PermissionTargetResource.project(projectId));
 		Pair<String, String> userDetails = User.getPrimaryUserIdAndTypePair(user);
+		// PROJECTPERMISSION keeps no login type, so logins that share an id get one
+		// row
 		Set<String> userIds = new LinkedHashSet<>();
 		for (AuthProvider login : user.getLogins()) {
 			userIds.add(user.getAccessToken(login).getId());
@@ -646,6 +661,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to add project owner", e);
 			}
 		}
+		// Every grant write marks the model usage limits changed, so the limits
+		// cached on the server are read again
 		SecurityModelUsageLimitUtils.markChanged();
 	}
 
@@ -662,6 +679,10 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to update project properties in the security database", e);
+		} finally {
+			// A new project type is written on every link the project is part of, so the
+			// kept links are read again
+			CatalogDependencyLinks.markChanged();
 		}
 	}
 
@@ -669,7 +690,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * Updates a project's name, type, cost and global flag on the caller's
 	 * connection, in its transaction. A project type is kept current on the
 	 * project's dependency links too, the links it has and the links to it
-	 * ({@link SecurityCatalogDependencyUtils#updateProjectType}).
+	 * ({@link SecurityCatalogDependencyUtils#updateProjectType}), and the caller
+	 * marks the links changed once its transaction has committed
+	 * ({@link CatalogDependencyLinks#markChanged()}).
 	 *
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction
@@ -761,6 +784,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					String pixelRecipe = insight.recipe();
 					List<String> pixelList = null;
 
+					// The recipe is a JSON list of pixel strings, or empty or the text null
+					// when there is none; each string is split into its single steps
 					if (pixelRecipe != null && !pixelRecipe.isEmpty() && !pixelRecipe.equals("null")) {
 						List<String> pixel = securityGson.fromJson(pixelRecipe, List.class);
 						int pixelSize = pixel.size();
@@ -802,6 +827,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					} catch (Exception e) {
 						classLogger.error("Failed to create or initialize the project insights database", e);
 					}
+					// The new database's file path is the HOSTNAME of its smss, and the
+					// file of a failed build is deleted
 					String databaseFileLocation = newInsightDatabase.getSmssProp()
 							.getProperty(AbstractSqlQueryUtil.HOSTNAME);
 					File databaseFile = new File(databaseFileLocation);
@@ -1101,6 +1128,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("PROJECTMETA__METAVALUE"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTMETA__METAKEY", "==", Constants.MARKDOWN));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTMETA__PROJECTID", "==", projectId));
+		// The markdown is read only for a project that is discoverable or has no
+		// discoverable flag, or that the user holds a grant on
 		{
 			SelectQueryStruct qs1 = new SelectQueryStruct();
 			qs1.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
@@ -1565,6 +1594,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		// Ascending ids put the highest level first, and a user with no grant counts
+		// as Read-Only
 		qs.addOrderBy(new QueryColumnOrderBySelector("PROJECTPERMISSION__PERMISSION"));
 		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -1763,6 +1794,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		deletes.add("DELETE FROM PROJECTACCESSREQUEST WHERE PROJECTID=?");
 		deletes.add("DELETE FROM INSIGHTACCESSREQUEST WHERE PROJECTID=?");
 		deletes.add("DELETE FROM GITHUB_PROJECT_LINK WHERE PROJECT_ID=?");
+		// The permissions given to this project as a grantee, then those it gives
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE='"
 				+ PermissionSubject.PROJECT_TYPE + "'");
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND ENGINETYPE='"
@@ -2222,6 +2254,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 				// first do a delete
 				String deleteQ = "DELETE FROM PROJECTMETA WHERE METAKEY=? AND PROJECTID=?";
 
+				// Only the keys being set are cleared, so other keys keep their values
 				QueryExecutionUtility.executeBatch(connection, deleteQ, writable.keySet(), (deletePs, field) -> {
 					int parameterIndex = 1;
 					deletePs.setString(parameterIndex++, field);
@@ -2557,6 +2590,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
 		// Filter for sub-query
 		{
+			// Leaves out every id with a grant on the project; PROJECTPERMISSION has no
+			// login type, so the id is left out for each of its logins
 			SelectQueryStruct subQs = new SelectQueryStruct();
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
 			// Sub-query itself
@@ -2698,6 +2733,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CREATEDBY", "project_created_by"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CREATEDBYTYPE", "project_created_by_type"));
 		if (projectMetadataFilter != null && projectMetadataFilter.containsKey(DIGITAL_TWIN_METAKEY)) {
+			// The Digital Twin's owner name, given only when exactly one account
+			// matches the creator
 			// A legacy untyped creator id may identify people on more than one provider.
 			qs1.addSelector(new QueryOpaqueSelector(
 					"(SELECT CASE WHEN COUNT(*) = 1 THEN MIN(creator.NAME) END "
@@ -2773,6 +2810,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 		// add a join to get the user permission level
 		{
+			// One row per project with the highest level among the grants of the
+			// user's logins, since MIN takes the lowest id
 			SelectQueryStruct qs2 = new SelectQueryStruct();
 			qs2.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID", "PROJECTID"));
 			qs2.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
@@ -2789,6 +2828,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 		// add a join to get the group permission level
 		{
+			// One row per project with the highest level among the grants of the
+			// user's teams that have not ended
 			SelectQueryStruct qs3 = new SelectQueryStruct();
 			qs3.addSelector(new QueryColumnSelector(groupProjectPermission + "PROJECTID", "PROJECTID"));
 			qs3.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
@@ -2898,6 +2939,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 				if (sortKey == null || sortDirection == null) {
 					throw new SemossPixelException("Sort parameters cannot contain null keys or values");
 				}
+				// Underscores and case are ignored, so project_name matches PROJECTNAME
 				String normalizedKey = sortKey.replace("_", "").toUpperCase();
 				if ("PROJECTNAME".equals(normalizedKey)) {
 					qs1.addOrderBy("low_project_name", sortDirection);
@@ -2914,6 +2956,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		// always add a secondary sort by project_id
 		qs1.addOrderBy(new QueryColumnOrderBySelector("project_id"));
 
+		// -1 adds no limit or offset to the query; the text is parsed as a double so
+		// a value such as 10.0 is read too
 		Long long_limit = -1L;
 		Long long_offset = -1L;
 		if (limit != null && !limit.trim().isEmpty()) {
@@ -2965,6 +3009,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (projectTypes != null && !projectTypes.isEmpty()) {
 			qs1.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "TYPE", "==", projectTypes));
 		}
+		// Without existing access, the grant subqueries below become NOT IN filters
+		// every project must pass, rather than more ways for a project to match
 		String existingAccessComparator = "==";
 		if (!includeExistingAccess) {
 			existingAccessComparator = "!=";
@@ -3244,6 +3290,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		// only care about discoverable engines
 		qs1.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECT__DISCOVERABLE", "==", true, PixelDataType.BOOLEAN));
+		// A public project is one the user can view already
 		qs1.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECT__GLOBAL", "==", false, PixelDataType.BOOLEAN));
 		// remove user permission access
@@ -3258,6 +3305,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			// remove group permission access
 			SelectQueryStruct subQsGroup = new SelectQueryStruct();
 			subQsGroup.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PROJECTID"));
+			// Matches the provider groups of each login that brings any; with none,
+			// no team grant is left out
 			OrQueryFilter orFilter = new OrQueryFilter();
 			List<AuthProvider> logins = user.getLogins();
 			for (AuthProvider login : logins) {
@@ -3925,6 +3974,7 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "userId"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE", "userType"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
+		// 1 is OWNER, which the UI calls Author
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==", 1));
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
 

@@ -47,6 +47,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 	 */
 	private static final List<Pair<String, String>> REMOVED_COLUMNS = List.of(Pair.with("ENGINE", "TOOL_APP"));
 
+	// Joins as from table, to table and relation name; additionalRemakeChecks
+	// remakes an OWL that lacks one of them
 	private static List<String[]> relationshipsRequired = new ArrayList<String[]>();
 	static {
 		relationshipsRequired.add(
@@ -847,11 +849,13 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 
 	@Override
 	protected boolean additionalRemakeChecks(IDatabaseEngine engine) {
+		// Remake an OWL that still describes a removed column
 		for (Pair<String, String> removed : REMOVED_COLUMNS) {
 			if (!columnMissing(engine, removed.getValue0(), removed.getValue1())) {
 				return true;
 			}
 		}
+		// Remake an OWL that lacks one of the required joins
 		for (String[] requiredRel : relationshipsRequired) {
 			if (relationMissing(engine, requiredRel[0], requiredRel[1], requiredRel[2])) {
 				return true;

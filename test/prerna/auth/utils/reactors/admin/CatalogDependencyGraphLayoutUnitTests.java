@@ -25,7 +25,7 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.masterdatabase.util;
+package prerna.auth.utils.reactors.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,7 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,10 +40,10 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutEdge;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.LayoutNode;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Position;
-import prerna.reactor.masterdatabase.util.CatalogDependencyGraphLayout.Result;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutEdge;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.LayoutNode;
+import prerna.auth.utils.reactors.admin.CatalogDependencyGraphLayout.Result;
+import prerna.util.layout.PackedGraphLayout.Position;
 
 /**
  * The admin dependency map's layout and cycle detection, without a database.
@@ -246,52 +245,5 @@ public class CatalogDependencyGraphLayoutUnitTests {
 		Result result = CatalogDependencyGraphLayout.layout(List.of(node("a")), List.of(edge("a", "ghost")));
 		assertEquals(Set.of("a"), result.positions().keySet());
 		assertEquals(1, result.isolatedCount());
-	}
-
-	/**
-	 * Below the threshold the same graph is separated with Rectangles instead.
-	 */
-	@Test
-	void aComponentAboveTheThresholdIsSnappedToAGrid() {
-		List<LayoutNode> nodes = new ArrayList<>();
-		List<LayoutEdge> edges = new ArrayList<>();
-		for (int i = 0; i < 40; i++) {
-			nodes.add(node(String.format("g%02d", i)));
-			if (i > 0) {
-				edges.add(edge(String.format("g%02d", i), String.format("g%02d", (i - 1) / 3)));
-			}
-		}
-		Result grid = CatalogDependencyGraphLayout.layout(nodes, edges, 10);
-		assertNoOverlaps(grid.positions());
-		double cellWidth = W + CatalogDependencyGraphLayout.NODE_GAP;
-		double cellHeight = H + CatalogDependencyGraphLayout.NODE_GAP;
-		for (Position p : grid.positions().values()) {
-			assertEquals(0, Math.IEEEremainder(p.x(), cellWidth), 1e-6);
-			assertEquals(0, Math.IEEEremainder(p.y(), cellHeight), 1e-6);
-		}
-		assertEquals(grid.positions(), CatalogDependencyGraphLayout.layout(nodes, edges, 10).positions());
-
-		Result separated = CatalogDependencyGraphLayout.layout(nodes, edges, 1_000);
-		assertNoOverlaps(separated.positions());
-	}
-
-	@Test
-	void snapToGridMovesCollisionsToTheNearestFreeCell() {
-		Map<String, double[]> scaled = new LinkedHashMap<>();
-		scaled.put("a", new double[] { 0, 0 });
-		scaled.put("b", new double[] { 1, 1 });
-		scaled.put("c", new double[] { 2, 2 });
-		Map<String, Position> placed = CatalogDependencyGraphLayout.snapToGrid(scaled);
-		assertEquals(new Position(0, 0), placed.get("a"));
-		assertEquals(3, new HashSet<>(placed.values()).size());
-		assertNoOverlaps(placed);
-	}
-
-	@Test
-	void seedDependsOnlyOnTheIds() {
-		assertEquals(CatalogDependencyGraphLayout.seedOf(List.of("a", "b")),
-				CatalogDependencyGraphLayout.seedOf(List.of("a", "b")));
-		assertFalse(CatalogDependencyGraphLayout.seedOf(List.of("a", "b")) == CatalogDependencyGraphLayout
-				.seedOf(List.of("ab")));
 	}
 }

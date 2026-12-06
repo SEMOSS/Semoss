@@ -31,6 +31,7 @@ import java.io.Serializable;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -489,14 +490,16 @@ public class SemossDate implements Comparable<SemossDate>, Serializable {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Whether the date has a time of day other than midnight, so 09:30:00 has one
+	 * and 00:00:00 does not.
+	 *
+	 * @return true when any of the hour, minute, second or nanosecond is not zero
 	 */
 	public boolean dateHasTimeNotZero() {
 		if (getZonedDateTime() == null) {
 			return false;
 		}
-		return this.zdt.getHour() != 0 && this.zdt.getMinute() != 0 && this.zdt.getSecond() != 0;
+		return !this.zdt.toLocalTime().equals(LocalTime.MIDNIGHT);
 	}
 
 	@Override

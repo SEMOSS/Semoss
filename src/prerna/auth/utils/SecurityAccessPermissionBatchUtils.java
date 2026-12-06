@@ -419,6 +419,7 @@ public final class SecurityAccessPermissionBatchUtils {
 		List<Map<String, Object>> models = new ArrayList<>();
 		for (Map<String, Object> engine : engines) {
 			String engineId = ValueUtils.trimToNull(engine.get("engine_id"));
+			// Each model is read once, even when the list names it more than once
 			if (engineId == null || !seen.add(engineId)) {
 				continue;
 			}

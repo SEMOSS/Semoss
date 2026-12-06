@@ -102,6 +102,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	@BeforeEach
 	void setup() {
 		securityDb = SystemEngineRegistry.getSecurityDb();
+		// The tables are emptied after each test, so this makes sure the security
+		// database in use is the junit copy
 		assertTrue(securityDb.getOwlFilePath().contains("junit"));
 		assertNotNull(this.securityDb);
 	}
@@ -1879,6 +1881,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		assertFalse(SecurityProjectUtils.projectIsGlobal("testProjectId"));
 
+		// Only the platform's own work can make a project completely public, so the
+		// call is refused until a platform operation is open
 		assertThrows(IllegalArgumentException.class,
 				() -> SecurityProjectUtils.setProjectCompletelyGlobal("testProjectId"));
 		try (PlatformOperation operation = PlatformOperation.begin("test seeding")) {
@@ -2087,13 +2091,15 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		UnitTestSecurityAuthUtils.createEngine("model1", "Model One", IEngine.CATALOG_TYPE.MODEL, requester);
 		SecurityCatalogDependencyUtils.setManualDependencies(requester, "testProjectId", "INSIGHTS",
 				List.of(new SecurityCatalogDependencyUtils.Dependency("model1", IEngine.CATALOG_TYPE.MODEL.name())));
-		boolean adminOnlyBefore = AbstractSecurityUtils.adminOnlyModelAddAccess;
-		AbstractSecurityUtils.adminOnlyModelAddAccess = true;
+		// The admin only settings are static, so the ones in place are put back
+		// after the call
+		CatalogAdminSettings.Loaded adminOnlyBefore = CatalogAdminSettings.loaded;
+		CatalogAdminSettings.load(Map.of("ADMIN_ONLY_MODEL_ADD_ACCESS", "true")::get);
 		try {
 			return SecurityCatalogDependencyUtils.giveAccessToDependencies(requester, "testProjectId", "user2id",
 					"NATIVE", "READ_ONLY", null);
 		} finally {
-			AbstractSecurityUtils.adminOnlyModelAddAccess = adminOnlyBefore;
+			CatalogAdminSettings.loaded = adminOnlyBefore;
 		}
 	}
 
@@ -2289,6 +2295,8 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		stageUnloadedProject("blocksProject", IProject.PROJECT_TYPE.BLOCKS);
 
+		// The mocked ProjectHelper records any attempt to open an insights
+		// database, so the test can check that none is made
 		try (MockedStatic<ProjectHelper> projectHelper = mockStatic(ProjectHelper.class)) {
 			SecurityProjectUtils.addProject("blocksProject", false, user);
 			projectHelper.verify(() -> ProjectHelper.loadInsightsEngine(any(), any()), never());
@@ -2429,6 +2437,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		UnitTestSecurityAuthUtils.createProject("exported", "exportedName", user);
 		SecurityInsightUtils.addInsight(user, "exported", "insightId", "insightName", true, "grid", false, -1, null,
 				null, false, List.of("AddPanel(0);"), null);
+		// A recipe that cannot be read makes the copy fail
 		QueryExecutionUtility.executeUpdate(securityDb, "UPDATE INSIGHT SET RECIPE=? WHERE INSIGHTID=?", ps -> {
 			ps.setString(1, "{not a recipe");
 			ps.setString(2, "insightId");
@@ -2526,6 +2535,9 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		List<Map<String, String>> requests = List.of(Map.of("requestid", pendingRequestId("testProjectId"), "userid",
 				"secondid", "type", "NATIVE", "permission", "EDIT"));
 
+		// Utility runs as usual except that the notification database reads as
+		// enabled; notifications and emails are mocked so the test sees whether and
+		// when they are sent
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
 				MockedStatic<NotificationDbUtils> notifications = mockStatic(NotificationDbUtils.class);
 				MockedStatic<EmailUtility> emails = mockStatic(EmailUtility.class)) {
@@ -2744,6 +2756,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	void testSetProjectVisibility_savesEveryLoginOrNone() throws Exception {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
+		// A second login, so the visibility is saved as one row per login
 		AccessToken github = new AccessToken();
 		github.setId("admingithub");
 		github.setName("adminname");
