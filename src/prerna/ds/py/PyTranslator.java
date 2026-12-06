@@ -47,6 +47,7 @@ import prerna.util.AssetUtility;
 import prerna.util.EngineUtility;
 import prerna.util.SymlinkHelper;
 import prerna.util.sandbox.ISandbox;
+import prerna.util.sandbox.SandboxSettings;
 import prerna.util.sandbox.SandboxTransporter;
 
 public class PyTranslator {
@@ -563,8 +564,9 @@ public class PyTranslator {
 	 */
 	private void refreshSandboxFromHost(Insight executionInsight) {
 		User user = resolveUser(executionInsight);
-		SymlinkHelper helper = user != null ? user.getUserSymlinkHelper() : null;
-		// No user, or no symlink helper, means no sandbox to refresh
+		// A user has a symlink helper only with chroot on; without a user or with
+		// chroot off there is no sandbox to refresh
+		SymlinkHelper helper = user != null && SandboxSettings.chrootEnabled() ? user.getUserSymlinkHelper() : null;
 		if (helper == null) {
 			return;
 		}
@@ -592,8 +594,9 @@ public class PyTranslator {
 			return hostPath;
 		}
 		User user = resolveUser(executionInsight);
-		SymlinkHelper helper = user != null ? user.getUserSymlinkHelper() : null;
-		// No user or symlink helper: the host path is used as it is
+		// A user has a symlink helper only with chroot on; without a user or with
+		// chroot off the host path is used as it is
+		SymlinkHelper helper = user != null && SandboxSettings.chrootEnabled() ? user.getUserSymlinkHelper() : null;
 		if (helper == null) {
 			return hostPath;
 		}
