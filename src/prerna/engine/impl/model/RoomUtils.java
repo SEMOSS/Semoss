@@ -101,6 +101,7 @@ public final class RoomUtils {
 	 */
 	public static Room createRoomIfNotExists(String roomId, Insight insight, IModelEngine modelEngine,
 			String question) {
+		// No workspace, options, context, project or parent room
 		return createRoomIfNotExists(roomId, insight, modelEngine, question, null, null, null, null, null);
 	}
 
@@ -168,11 +169,17 @@ public final class RoomUtils {
 	 */
 	public static Room createRoomIfNotExists(String roomId, Insight insight, IModelEngine modelEngine, String question,
 			String workspaceId, Map<String, Object> options, String context, String projectId, String parentRoomId) {
+		// A blank id becomes the insight's id; either must be a safe folder name,
+		// since it names the room folder
 		roomId = resolveRoomId(roomId, insight);
 
+		// The room mutation lock covers the check, the insert and the load, so two
+		// callers creating the same room insert one row
 		try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(roomId)) {
+			// Inserts the room's row only when no user has a room with this id
 			createRoomRowIfMissing(roomId, insight, modelEngine, question, workspaceId, options, context, projectId,
 					parentRoomId);
+			// The room as this user holds it; a room id another user owns is refused
 			return RoomUtils.getOrLoadRoom(roomId, insight);
 		}
 	}
@@ -272,12 +279,17 @@ public final class RoomUtils {
 				try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(room)) {
 					// Attach the current caller before any room operation uses transient context.
 					room.setInsight(insight);
+					// The latest saved copy replaces the cached messages, then older message
+					// schemas are upgraded
 					refreshCachedRoomMessages(room, insight);
 					ensureRoomMessagesUpToDate(room, insight);
 				}
+				// With chroot on, the room folder is granted to the user's sandbox
 				symlinkRoomFolderIfNeeded(room, insight);
 				return room;
 			} catch (ClassCastException e) {
+				// The cached entry is not a Room: it is dropped, and the room loads from its
+				// row below
 				insight.getUser().getRoomHash().remove(roomId); // Clear corrupted cache entry
 			}
 		}
@@ -286,11 +298,15 @@ public final class RoomUtils {
 		if (!roomExistsInDB) {
 			throw new IllegalArgumentException("Room ID is not valid");
 		}
+		// The row is read for the user's primary login; a room another user owns
+		// reads as null
 		room = ModelInferenceLogsUtils.getRoomById(roomId, insight.getUser().getPrimaryLoginToken().getId());
 		if (room == null) {
 			throw new IllegalArgumentException("Room is not valid for this user");
 		}
 
+		// A room with no message JSON is rebuilt from its message rows, and older
+		// message schemas are upgraded; either change is saved
 		ensureRoomMessagesUpToDate(room, insight);
 
 		// TODO: do we need this?
@@ -309,8 +325,11 @@ public final class RoomUtils {
 			}
 		}
 
+		// The caller's insight is attached, and the room is cached for the user, so
+		// later loads reuse this object
 		room.setInsight(insight);
 		insight.getUser().getRoomHash().put(roomId, room);
+		// With chroot on, the room folder is granted to the user's sandbox
 		symlinkRoomFolderIfNeeded(room, insight);
 		return room;
 	}
@@ -830,6 +849,7 @@ public final class RoomUtils {
 	 */
 	public static List<String> copyFilesToRoomFolder(List<String> relativePathToFiles, Room room, Insight insight) {
 		List<String> copiedFileNames = new ArrayList<>();
+		// Nothing to copy
 		if (relativePathToFiles == null || relativePathToFiles.isEmpty()) {
 			return copiedFileNames;
 		}
@@ -837,6 +857,7 @@ public final class RoomUtils {
 		String insightFolder = insight.getInsightFolder(); // absolute path to insight folder
 		String roomFolder = room.getRoomFolderPath(); // absolute path to room folder
 		Path targetDir = Paths.get(roomFolder);
+		// The room folder is created when missing; without it nothing is copied
 		try {
 			Files.createDirectories(targetDir);
 		} catch (IOException e) {
@@ -844,6 +865,7 @@ public final class RoomUtils {
 			return copiedFileNames;
 		}
 		for (String relPath : relativePathToFiles) {
+			// An image or PDF data URI is decoded into a file named for its content
 			if (isBase64MediaDataUri(relPath)) {
 				String fileName = writeBase64ImageDataUriToDir(relPath, targetDir);
 				if (fileName != null) {
@@ -851,11 +873,14 @@ public final class RoomUtils {
 				}
 				continue;
 			}
+			// Any other entry is a path relative to the insight folder; a missing file is
+			// skipped
 			File srcFile = new File(insightFolder, relPath);
 			if (!srcFile.exists() || !srcFile.isFile()) {
 				classLogger.info("Source file does not exist in insight folder: " + srcFile.getAbsolutePath());
 				continue;
 			}
+			// Copied under its own name, replacing a file of that name in the room folder
 			String fileName = srcFile.getName();
 			Path destination = targetDir.resolve(fileName);
 			try {

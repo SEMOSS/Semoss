@@ -255,6 +255,8 @@ public class PyTranslator {
 	 * @return
 	 */
 	public Object runDirectPyNoCancelTrace(String... script) {
+		// No execution insight, and the root folders go only as runtime variables.
+		// The cancel trace is off, and the socket client's maximum wait applies
 		return this.transportScript(null, convertArrayToString(script), false, true, null, null);
 	}
 
@@ -287,6 +289,8 @@ public class PyTranslator {
 	 * @return
 	 */
 	public Object runDirectPyNoCancelTrace(Insight executionInsight, String... script) {
+		// The root folders go only as runtime variables. The cancel trace is off,
+		// and the socket client's maximum wait applies
 		return this.transportScript(executionInsight, convertArrayToString(script), false, true, null, null);
 	}
 
@@ -305,6 +309,8 @@ public class PyTranslator {
 	 */
 	public Object runDirectPyNoCancelTrace(Insight executionInsight, Duration maxWait, String maxWaitMessage,
 			String... script) {
+		// The root folders go only as runtime variables. The cancel trace is off,
+		// and a reply that takes longer than maxWait fails with maxWaitMessage
 		return this.transportScript(executionInsight, convertArrayToString(script), false, true, maxWait,
 				maxWaitMessage);
 	}
@@ -453,11 +459,24 @@ public class PyTranslator {
 	 * @return the deserialized result from the Python process
 	 */
 	private Object transportScript(Insight executionInsight, String script, boolean supportLegacyVars) {
+		// The cancel trace is on, and the socket client's maximum wait applies
 		return transportScript(executionInsight, script, supportLegacyVars, false, null, null);
 	}
 
+	/**
+	 * Sends a Python script to the socket process and returns the result, with the
+	 * cancel trace setting and the wait limit of the call. The insight, app and
+	 * user folders of the translator's insight go to Python as runtime variables,
+	 * at the paths the user's sandbox sees, and are also written into the script
+	 * when the call asks for that.
+	 *
+	 * @return the deserialized result from the Python process, with the folder
+	 *         paths in a string result replaced by tokens
+	 */
 	private Object transportScript(Insight executionInsight, String script, boolean supportLegacyVars,
 			boolean disableCancelTrace, Duration maxWait, String maxWaitMessage) {
+		// The host folders, all from the translator's insight: its own folder, its
+		// context project's assets folder, and its user's space folder
 		final String ROOT = this.globalStoreInsight.getInsightFolder().replace('\\', '/');
 		final String APP_ROOT = this.globalStoreInsight.getContextProjectId() != null ? EngineUtility
 				.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
@@ -475,7 +494,11 @@ public class PyTranslator {
 		}
 		final String USER_ROOT = userRootTmp;
 
+		// A sandbox with its own file system first takes in the files that are
+		// newer on the host
 		refreshSandboxFromHost(executionInsight);
+		// The same folders as the user's sandbox sees them. The insight folder is
+		// given to the sandbox when it does not hold it yet
 		final String RESOLVED_ROOT = resolveForSandbox(executionInsight, ROOT, true);
 		final String RESOLVED_APP_ROOT = resolveForSandbox(executionInsight, APP_ROOT, false);
 		final String RESOLVED_USER_ROOT = resolveForSandbox(executionInsight, USER_ROOT, false);
@@ -488,6 +511,8 @@ public class PyTranslator {
 			runtimeVars.put("USER_ROOT", RESOLVED_USER_ROOT);
 		}
 
+		// With a context project, its assets folder and its py folder are put at
+		// the top of Python's import path before the script runs
 		String[] asset_paths = null;
 		if (this.globalStoreInsight.getContextProjectId() != null) {
 			String assetsDir = EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
@@ -497,9 +522,12 @@ public class PyTranslator {
 					resolveForSandbox(executionInsight, assetsPyDir.replace('\\', '/'), false) };
 		}
 
+		// Send the script; this thread waits in executeCommand for the reply
 		Object output = transportScriptWithExplicitPaths(executionInsight, script, asset_paths, runtimeVars,
 				supportLegacyVars, disableCancelTrace, maxWait, maxWaitMessage);
 		// try to perform some cleanup
+		// The sandbox and host paths of the folders in a string result become
+		// $IF, $APP_IF and $USER_IF
 		if (output instanceof String) {
 			String strOutput = (String) output;
 			strOutput = replacePathToken(strOutput, RESOLVED_ROOT, ROOT, "$IF");
@@ -510,40 +538,75 @@ public class PyTranslator {
 		return output;
 	}
 
+	/**
+	 * Returns the user a call runs for: the execution insight's user, or else the
+	 * user of the translator's insight.
+	 *
+	 * @param executionInsight the security-context insight; may be null
+	 * @return the user, or null when neither insight has one
+	 */
 	private User resolveUser(Insight executionInsight) {
+		// The execution insight's user, when there is one
 		User user = executionInsight != null ? executionInsight.getUser() : null;
+		// Else the user of the insight whose globals the script runs in
 		if (user == null && this.globalStoreInsight != null) {
 			user = this.globalStoreInsight.getUser();
 		}
 		return user;
 	}
 
+	/**
+	 * Copies the files that are newer on the host into the user's sandbox, for a
+	 * sandbox that keeps its own copies of the host's files.
+	 *
+	 * @param executionInsight the security-context insight; may be null
+	 */
 	private void refreshSandboxFromHost(Insight executionInsight) {
 		User user = resolveUser(executionInsight);
 		SymlinkHelper helper = user != null ? user.getUserSymlinkHelper() : null;
+		// No user, or no symlink helper, means no sandbox to refresh
 		if (helper == null) {
 			return;
 		}
+		// The transporter that copies host files into the sandbox, or null when
+		// none is wired
 		SandboxTransporter transporter = helper.getTransporter();
 		if (transporter != null) {
 			transporter.refreshFromHost();
 		}
 	}
 
+	/**
+	 * Returns the path a host folder has inside the user's sandbox, or the host
+	 * path itself when the sandbox has no file system of its own.
+	 *
+	 * @param executionInsight the security-context insight; may be null
+	 * @param hostPath         the host folder, or null
+	 * @param ensureDeposited  true to give the folder to the sandbox when it does
+	 *                         not hold it yet
+	 * @return the path the sandbox sees, or the host path
+	 */
 	private String resolveForSandbox(Insight executionInsight, String hostPath, boolean ensureDeposited) {
+		// No folder, so nothing to map
 		if (hostPath == null || hostPath.isBlank()) {
 			return hostPath;
 		}
 		User user = resolveUser(executionInsight);
 		SymlinkHelper helper = user != null ? user.getUserSymlinkHelper() : null;
+		// No user or symlink helper: the host path is used as it is
 		if (helper == null) {
 			return hostPath;
 		}
 		ISandbox sandbox = user.getSandbox();
+		// A sandbox without its own file system sees the host path
 		if (sandbox == null || !sandbox.capabilities().needsSync()) {
 			return hostPath;
 		}
+		// The folder's path inside the sandbox, or the host path when the folder
+		// is not mapped there
 		String resolved = sandbox.resolvePath(hostPath).replace('\\', '/');
+		// An unmapped folder that must be there is given to the sandbox, and its
+		// path is resolved again
 		if (ensureDeposited && resolved.equals(hostPath)) {
 			helper.symlinkFolder(hostPath);
 			resolved = sandbox.resolvePath(hostPath).replace('\\', '/');
@@ -551,11 +614,23 @@ public class PyTranslator {
 		return resolved;
 	}
 
+	/**
+	 * Replaces a folder's sandbox path and host path in a string result with the
+	 * folder's token.
+	 *
+	 * @param strOutput    the string result
+	 * @param resolvedPath the folder's path inside the sandbox, or null
+	 * @param hostPath     the folder's host path, or null
+	 * @param token        the token, such as $IF
+	 * @return the result with both paths replaced
+	 */
 	private static String replacePathToken(String strOutput, String resolvedPath, String hostPath, String token) {
 		String out = strOutput;
+		// The path the sandbox sees, when there is one and the result has it
 		if (resolvedPath != null && !resolvedPath.isEmpty() && out.contains(resolvedPath)) {
 			out = out.replace(resolvedPath, token);
 		}
+		// Then the host path
 		if (hostPath != null && !hostPath.isEmpty() && out.contains(hostPath)) {
 			out = out.replace(hostPath, token);
 		}
@@ -570,57 +645,84 @@ public class PyTranslator {
 	 * targeting different engines on the same Insight.
 	 *
 	 * @param executionInsight   the security-context insight; may be null
-	 * @param script             the Python code (already prefixed with path
-	 *                           variable assignments)
+	 * @param script             the Python code; the path variables go separately,
+	 *                           in {@code runtimeVars}
 	 * @param explicitAssetPaths paths forwarded to the Python process as
 	 *                           {@code asset_paths}
 	 * @return the deserialized result from the Python process
 	 */
 	private Object transportScriptWithExplicitPaths(Insight executionInsight, String script,
 			String[] explicitAssetPaths, Map<String, Object> runtimeVars, boolean supportLegacyVars) {
+		// The cancel trace is on, and the socket client's maximum wait applies
 		return transportScriptWithExplicitPaths(executionInsight, script, explicitAssetPaths, runtimeVars,
 				supportLegacyVars, false, null, null);
 	}
 
+	/**
+	 * Sends a Python script with explicit asset paths and returns the result, with
+	 * the cancel trace setting and the wait limit of the call. The calling thread
+	 * waits in the socket client's executeCommand for the reply.
+	 *
+	 * @return the deserialized result from the Python process
+	 */
 	private Object transportScriptWithExplicitPaths(Insight executionInsight, String script,
 			String[] explicitAssetPaths, Map<String, Object> runtimeVars, boolean supportLegacyVars,
 			boolean disableCancelTrace, Duration maxWait, String maxWaitMessage) {
+		// With disableCancelTrace, Python runs the script without its sys.settrace
+		// cancel check; a cancelled job still stops at its next streamed chunk
 		PayloadStruct ps = new PayloadStruct();
 		ps.disableCancelTrace = disableCancelTrace;
+		// The wait limit is transient: executeCommand reads it, and it is never
+		// sent to Python
 		ps.maxWait = maxWait;
 		ps.maxWaitMessage = maxWaitMessage;
+		// A PYTHON operation that runs the script. methodName, the name of this
+		// method, shows in the socket client's logs
 		ps.operation = PayloadStruct.OPERATION.PYTHON;
 		ps.methodName = new Object() {
 		}.getClass().getEnclosingMethod().getName();
 		ps.payload = new Object[] { script };
 		ps.payloadClasses = new Class[] { String.class };
 		ps.longRunning = true;
+		// Python runs the script in the globals of the translator's insight
 		ps.insightId = this.globalStoreInsight.getInsightId();
+		// Python puts the asset paths at the top of its import path, and the script
+		// reads the runtime variables with smss_get_runtime_var
 		if (explicitAssetPaths != null) {
 			ps.asset_paths = explicitAssetPaths;
 		}
 		if (runtimeVars != null) {
 			ps.runtime_vars = runtimeVars;
 		}
+		// Python also puts an assignment for each variable at the top of the script
 		if (supportLegacyVars) {
 			ps.append_vars = runtimeVars;
 		}
+		// The thread's job id (for an agent run, its run id) routes streamed chunks
+		// to the job, and lets a cancel of the job find this call
 		ps.jobId = ThreadStore.getJobId();
 		ps.sessionId = ThreadStore.getSessionId();
 		ps.mdc = ThreadContext.getImmutableContext();
+		// The execution insight names the user for the pixel and engine calls
+		// Python makes back to this server
 		if (executionInsight != null) {
 			ps.executionInsightId = executionInsight.getInsightId();
 		}
+		// executeCommand blocks this thread until the reply, the wait limit, a
+		// cancel, an interrupt, or the end of the Python process
 		if (sc.isConnected()) {
 			ps = (PayloadStruct) sc.executeCommand(ps);
 			if (ps == null) {
 				throw new SemossPixelException("Received a null PayloadStruct response");
 			}
+			// An error the script raised in Python comes back in ex
 			if (ps.ex != null) {
 				throw new SemossPixelException(ps.ex);
 			}
+			// The result, which the reader thread parsed from JSON when it could
 			return ps.payload[0];
 		} else {
+			// The client has no connection to the Python process
 			throw new SemossPixelException(
 					"Analytic engine is no longer available. This happened because you exceeded the memory limits provided or performed an illegal operation. Please relook at your recipe");
 		}
