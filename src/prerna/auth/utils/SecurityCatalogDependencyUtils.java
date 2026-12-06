@@ -278,6 +278,58 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * The types of the engines and projects an editor of a catalog item asks to set
+	 * as its manual dependencies, as the security database has them. The editor
+	 * can set an engine or project they can view, and one the item already has as
+	 * a manual dependency, so they keep the ones another editor set: the item's
+	 * viewers see its dependencies whether or not they can view them. An id that
+	 * does not exist and an id the editor cannot set are both left out, so the
+	 * answer does not say which ids exist.
+	 *
+	 * @param user          the editor
+	 * @param catalogId     the engine id or project id that has the dependencies
+	 * @param dependencyIds the engine ids and project ids asked for
+	 * @return the engine type or project type of each id the editor can set, by id
+	 * @throws IllegalStateException when the item's manual dependencies cannot be
+	 *                               read
+	 */
+	public static Map<String, String> resolveDependencyTypesForEditor(User user, String catalogId,
+			Collection<String> dependencyIds) {
+		Map<String, String> storedTypeById = CatalogTypes.readTypesOf(dependencyIds);
+		Set<String> manualDependencyIds = readManualDependencyIds(catalogId);
+		Map<String, String> settableTypeById = new HashMap<>();
+		for (Map.Entry<String, String> stored : storedTypeById.entrySet()) {
+			String dependencyId = stored.getKey();
+			String dependencyType = stored.getValue();
+			if (manualDependencyIds.contains(dependencyId) || userCanView(user, dependencyId, dependencyType)) {
+				settableTypeById.put(dependencyId, dependencyType);
+			}
+		}
+		return settableTypeById;
+	}
+
+	/**
+	 * The ids of the manual dependencies a catalog item has, rows from before
+	 * IS_AUTOMATIC included, read from the security database so every server of a
+	 * cluster gives the same answer
+	 *
+	 * @param catalogId the engine id or project id
+	 * @return the ids
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	private static Set<String> readManualDependencyIds(String catalogId) {
+		try {
+			return new HashSet<>(QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
+					"SELECT DEPENDENCYID FROM " + TABLE + " WHERE CATALOGID=? AND " + MANUAL_ROWS, ps -> {
+						ps.setString(1, catalogId);
+						ps.setBoolean(2, false);
+					}, rs -> rs.getString(1)));
+		} catch (Exception e) {
+			throw new IllegalStateException("Unable to read the manual dependencies of " + catalogId, e);
+		}
+	}
+
+	/**
 	 * Whether a user can view a catalog item
 	 *
 	 * @param user        the user
