@@ -279,11 +279,35 @@ class AppCreationAuditTest {
 			security.when(() -> SecurityProjectUtils.userCanCloneProject(user, "twin")).thenReturn(true);
 			security.when(() -> SecurityProjectUtils.isDigitalTwin("twin")).thenReturn(true);
 			utility.when(() -> Utility.getProject("twin")).thenReturn(twin);
+			utility.when(() -> Utility.validateName(anyString())).thenCallRealMethod();
 
 			IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, reactor::execute);
 
 			assertEquals("A persona cannot be cloned.", refused.getMessage());
 			helper.verifyNoInteractions();
+		}
+	}
+
+	@Test
+	void aTemplateCloneWithANameThatIsNotValidCreatesNothing() {
+		User user = mock(User.class);
+		Insight insight = mock(Insight.class);
+		when(insight.getUser()).thenReturn(user);
+		var reactor = new CreateAppFromTemplateReactor() {
+			@Override
+			protected void organizeKeys() {
+				keyValue.put("catalogName", "Sales.v2");
+				keyValue.put("projectTemplate", "template");
+			}
+		};
+		reactor.setInsight(insight);
+		try (var helper = mockStatic(ProjectHelper.class); var security = mockStatic(SecurityProjectUtils.class)) {
+			IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, reactor::execute);
+
+			assertEquals("Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.",
+					refused.getMessage());
+			helper.verifyNoInteractions();
+			security.verifyNoInteractions();
 		}
 	}
 
@@ -314,6 +338,7 @@ class AppCreationAuditTest {
 			security.when(() -> SecurityProjectUtils.userCanViewProject(user, "template")).thenReturn(true);
 			security.when(() -> SecurityProjectUtils.userCanCloneProject(user, "template")).thenReturn(true);
 			utility.when(() -> Utility.getProject("template")).thenReturn(template);
+			utility.when(() -> Utility.validateName(anyString())).thenCallRealMethod();
 			helper.when(() -> ProjectHelper.generateNewProject(eq("Cloned app"), eq(IProject.PROJECT_TYPE.BLOCKS),
 					eq(false), isNull(), isNull(), eq(user), any(Logger.class))).thenReturn(project);
 			assets.when(() -> AssetUtility.getProjectAssetsFolder(anyString())).thenReturn(directory.toString());

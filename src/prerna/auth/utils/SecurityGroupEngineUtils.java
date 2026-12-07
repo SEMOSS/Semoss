@@ -100,6 +100,9 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ENGINEID", "==", engineId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.CONST_INT));
+		// One branch for each kind of team on each login: the custom teams it is
+		// assigned to (TYPE CUSTOM) and its login provider's groups (TYPE is the
+		// provider's group type)
 		OrQueryFilter orFilter = new OrQueryFilter();
 		List<AuthProvider> logins = user.getLogins();
 		boolean anyUserGroups = false;
@@ -132,6 +135,7 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// No login is in a team, so no team grant can apply and nothing is read
 		if (!anyUserGroups) {
 			return false;
 		}
@@ -278,6 +282,8 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(orFilter);
 		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPENGINEPERMISSION__PERMISSION"));
 		Integer bestGroupDatabasePermission = null;
+		// Sorted by level id, lowest first, so the first row holds the highest
+		// level among the user's teams
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
 				Object val = wrapper.next().getValues()[0];
@@ -614,6 +620,8 @@ public class SecurityGroupEngineUtils extends AbstractSecurityUtils {
 		{
 			// leave out the groups that already have access
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
+			// A team is its id and type together, so on both sides the two columns
+			// are joined into one value to compare
 			attachedQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction("GROUPENGINEPERMISSION__ID",
 					"GROUPENGINEPERMISSION__TYPE", "GROUPKEY"));
 			attachedQs.addExplicitFilter(

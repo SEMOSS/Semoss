@@ -63,6 +63,8 @@ final class PermissionBatchAudit {
 	}
 
 	static void recordChanges(User user, List<PermissionBatchValidation> batches, PermissionBatchOptions options) {
+		// The batches are committed already, so a failure to record them is logged
+		// and leaves the save as it is
 		try {
 			if (!Utility.isUserTrackingEnabled()) {
 				return;
@@ -219,11 +221,15 @@ final class PermissionBatchAudit {
 		case INSIGHT -> resource.getProjectId();
 		default -> null;
 		};
+		// Admin mode marks the actor as an admin; otherwise the flag is left null,
+		// and the event reads whether the user is an admin when it is recorded
 		var event = new AuditEvent().eventType(type).status(AuditStatus.SUCCESS).actorUser(user)
 				.actorIsAdmin(options.isAdminMode() ? true : null)
 				.target(target.type(), resource.getId(), target.name()).context(projectId,
 						resource.getResourceType() == TargetResourceType.ENGINE ? resource.getId() : null,
 						resource.getResourceType() == TargetResourceType.INSIGHT ? resource.getId() : null, null);
+		// A grantor the options name, such as the admin approving a request, is
+		// recorded as the actor in place of the user
 		if (options.getGrantor() != null) {
 			event.actor(options.getGrantor().getValue0(), options.getGrantor().getValue1(), null);
 		}

@@ -201,6 +201,8 @@ public final class ExpiredAccessRemoval {
 	 * @throws Exception when the security database cannot be read
 	 */
 	static List<EndedRow> readEndedRows(AccessTable table) throws Exception {
+		// The key columns, then the level on a table that keeps one, then the end
+		// date, in the order toEndedRow reads them
 		String columns = String.join(", ", table.keyColumns) + (table.hasLevel ? ", PERMISSION" : "") + ", ENDDATE";
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
 		List<EndedRow> rows = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
@@ -239,7 +241,10 @@ public final class ExpiredAccessRemoval {
 	 */
 	static boolean removeEndedRow(EndedRow row) {
 		AccessTable table = row.table();
+		// Read before the delete takes them away, so the audit trail can name them
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = readUsageLimits(table, row.key());
+		// The row's key, and its end date checked again, so access given again
+		// since the row was read is left in place
 		StringBuilder where = new StringBuilder();
 		for (String column : table.keyColumns) {
 			where.append(column).append(" = ? AND ");
@@ -257,6 +262,8 @@ public final class ExpiredAccessRemoval {
 							}
 							ps.setTimestamp(index, now);
 						});
+				// Only the delete that removed the row removes its limit, in the same
+				// transaction
 				if (count > 0) {
 					deleteUsageLimit(connection, table, row.key());
 				}
@@ -266,9 +273,12 @@ public final class ExpiredAccessRemoval {
 			classLogger.error("Failed to remove the ended access {}", row.describe(), e);
 			return false;
 		}
+		// Another server removed the row first, or it was given again; either way
+		// this call records nothing
 		if (deleted == 0) {
 			return false;
 		}
+		// After the commit, so the limits cached on this server are read again
 		SecurityModelUsageLimitUtils.markChanged();
 		recordRemoval(table, row.key(), row.level(), row.endDate());
 		if (!limits.isEmpty()) {
@@ -278,6 +288,9 @@ public final class ExpiredAccessRemoval {
 	}
 
 	private static void deleteUsageLimit(Connection connection, AccessTable table, List<String> key) throws Exception {
+		// ENGINEPERMISSION keeps only the user id, so a person's limit goes on every
+		// login type. A person's or a team's grant on a project or an insight, and
+		// a team membership, have no limit
 		switch (table) {
 		case USER_ON_ENGINE -> SecurityModelUsageLimitUtils.deleteDirectLimits(connection, key.get(0), key.get(1));
 		case TEAM_ON_ENGINE -> SecurityModelUsageLimitUtils.setLimit(connection,
@@ -312,6 +325,8 @@ public final class ExpiredAccessRemoval {
 		}
 		String engineId = key.get(0);
 		String subjectId = key.get(1);
+		// A person's grant has no login type, so their limits on every login type
+		// are read; a team or a grantee is matched on its type too
 		String subjectType = table == AccessTable.TEAM_ON_ENGINE || table == AccessTable.ENGINE_ON_ENGINE ? key.get(2)
 				: null;
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = new LinkedHashMap<>();
@@ -355,6 +370,8 @@ public final class ExpiredAccessRemoval {
 				event.target(SecurityEngineUtils.getAuditTargetType(key.get(0)), key.get(0), null).context(null,
 						key.get(0), null, null);
 			case ENGINE_ON_ENGINE -> {
+				// ENGINE2ENGINEPERMISSION also holds the grants a project gives, so an id
+				// that is no engine but is a project is recorded on the project
 				if (!SecurityEngineUtils.engineExists(key.get(0)) && SecurityProjectUtils.projectExists(key.get(0))) {
 					event.target(AuditTargetType.PROJECT, key.get(0), null).context(key.get(0), null, null, null);
 				} else {
@@ -368,6 +385,8 @@ public final class ExpiredAccessRemoval {
 				event.target(AuditTargetType.INSIGHT, key.get(1), null).context(key.get(0), null, key.get(1), null);
 			case MEMBER_OF_TEAM -> event.target(AuditTargetType.GROUP, key.get(0), key.get(0));
 			}
+			// The person permission tables keep only the user id, so a person is
+			// named with no login type
 			switch (table) {
 			case USER_ON_ENGINE, USER_ON_PROJECT -> {
 				event.subject(key.get(1), null, null);

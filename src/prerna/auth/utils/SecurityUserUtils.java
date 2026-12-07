@@ -181,6 +181,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// Both columns are written, so a name or email left out of userInfo is
+		// saved as an empty string
 		String[] whereCol = { "ID", "TYPE" };
 		String[] columnsToUpdate = new String[] { "EMAIL", "NAME" };
 		String editUserQuery = securityDb.getQueryUtil().createUpdatePreparedStatementString("SMSS_USER",
@@ -288,6 +290,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				String userId = token.getId();
 				String userType = token.getProvider().getLabel();
+				// Replace the key's values in one transaction: delete the login's rows
+				// for the key, then insert each value with its position as METAORDER
 				String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
 
 				QueryExecutionUtility.executeUpdate(connection, deleteQ, ps -> {
@@ -301,6 +305,7 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 						new String[] { "USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER" });
 
 				QueryExecutionUtility.executeBatch(connection, query, ps -> {
+					// A collection saves one row per value, and any other value one row
 					List<Object> values = new ArrayList<>();
 					if (val instanceof Collection) {
 						values.addAll((Collection<Object>) val);
@@ -395,6 +400,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				String userId = token.getId();
 				String userType = token.getProvider().getLabel();
+				// Replace the values of every key given, in one transaction; keys not
+				// in the map keep their values
 				String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
 
 				QueryExecutionUtility.executeBatch(connection, deleteQ, metadata.keySet(), (ps, metaKey) -> {
@@ -466,6 +473,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			ids.add(user.getValue0());
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// Look the ids up 500 at a time, then keep only the rows whose id and type
+		// pair was asked for, since one id can have rows for several login types
 		for (List<String> batch : Lists.partition(new ArrayList<>(ids), 500)) {
 			SelectQueryStruct qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));

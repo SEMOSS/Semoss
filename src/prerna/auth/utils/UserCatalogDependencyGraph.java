@@ -137,6 +137,8 @@ public final class UserCatalogDependencyGraph {
 		Set<String> idsUsedByHiddenDependents = new LinkedHashSet<>();
 		int nearestHiddenDepth = 0;
 
+		// Down from the root: each dependency is placed at the depth it is first
+		// reached, and what it uses is read only when the user can use it
 		if (direction != CatalogDependencyDirection.DEPENDENTS) {
 			CatalogDependencyReader.walkDependenciesOf(catalogId, depth, (link, linkDepth) -> {
 				placedNodeById.putIfAbsent(link.dependencyId(),
@@ -146,6 +148,7 @@ public final class UserCatalogDependencyGraph {
 			});
 		}
 
+		// Up from the root, a level at a time, as far as depth allows
 		if (direction != CatalogDependencyDirection.DEPENDENCIES) {
 			Set<String> reachedIds = new HashSet<>(Set.of(catalogId));
 			Set<String> shownIds = new HashSet<>(Set.of(catalogId));
@@ -155,6 +158,9 @@ public final class UserCatalogDependencyGraph {
 				for (DependencyLink link : CatalogDependencyReader.readDependentsOf(currentLevelIds)) {
 					String dependentId = link.catalogId();
 					boolean isDependencyShown = shownIds.contains(link.dependencyId());
+					// The root, met again through a cycle, or a dependent the user can use, is
+					// shown. Its edge ends at the item it uses, or at the node for the hidden
+					// dependents when that item is one of them
 					if (dependentId.equals(catalogId) || permissions.canUse(dependentId, link.catalogType())) {
 						placedNodeById.putIfAbsent(dependentId,
 								new PlacedNode(Side.DEPENDENTS, level + 1, link.catalogType()));
@@ -164,6 +170,8 @@ public final class UserCatalogDependencyGraph {
 						linkByEdgeId.putIfAbsent(edgeId, link);
 						edgeTargetByEdgeId.put(edgeId, edgeTargetId);
 					} else {
+						// A dependent the user cannot use is counted, not shown. The node for the
+						// hidden dependents gets an edge to the item it uses, when that one is shown
 						if (hiddenDependentIds.isEmpty()) {
 							nearestHiddenDepth = level + 1;
 						}
@@ -172,6 +180,7 @@ public final class UserCatalogDependencyGraph {
 							idsUsedByHiddenDependents.add(link.dependencyId());
 						}
 					}
+					// What uses a dependent is read next, hidden or not, once for each dependent
 					if (reachedIds.add(dependentId)) {
 						nextLevelIds.add(dependentId);
 					}
@@ -218,6 +227,7 @@ public final class UserCatalogDependencyGraph {
 		Map<String, String> typeByVisibleId = new LinkedHashMap<>();
 		placedNodeById.forEach((id, placed) -> {
 			accessById.put(id, permissions.accessTo(id, placed.catalogType()));
+			// The root is never private: the user can view it, or the graph is not read
 			if (placed.side() == Side.ROOT
 					|| !permissions.isPrivate(id, placed.catalogType(), catalogItemById.get(id))) {
 				typeByVisibleId.put(id, placed.catalogType());
@@ -313,6 +323,7 @@ public final class UserCatalogDependencyGraph {
 			Map<String, LinkAccess> accessByEdgeId) {
 		List<Map<String, Object>> edges = new ArrayList<>();
 		linkByEdgeId.forEach((edgeId, link) -> {
+			// An edge from the walk down ends at its dependency
 			String edgeTargetId = edgeTargetByEdgeId.getOrDefault(edgeId, link.dependencyId());
 			AccessPermissionEnum delegatedPermission = HIDDEN_DEPENDENTS_ID.equals(edgeTargetId) ? null
 					: SecurityCatalogDependencyUtils.getDelegatedPermission(link.catalogId(), link.catalogType(),
