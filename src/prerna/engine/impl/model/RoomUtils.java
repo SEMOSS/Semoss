@@ -45,6 +45,7 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONObject;
 
 import com.github.f4b6a3.uuid.alt.GUID;
@@ -72,6 +73,7 @@ import prerna.project.api.IProject;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Utility methods for creating, loading, migrating, and querying {@link Room}
@@ -215,7 +217,8 @@ public final class RoomUtils {
 			projectId = insight.getProjectId();
 		}
 		String projectName = null;
-		// ignore playground project id; collaboration rooms have no backing project either
+		// ignore playground project id; collaboration
+		// rooms have no backing project either
 		if (projectId != null && !projectId.equals(PlaygroundUtils.PLAYGROUND_PROJECT_ID)
 				&& !projectId.equals(CollaborationUtils.COLLABORATION_PROJECT_ID)) {
 			IProject project = Utility.getProject(projectId);
@@ -228,7 +231,7 @@ public final class RoomUtils {
 				roomId,
 				roomName,
 				context,
-				userToken.getId(),
+				User.getPrimaryUserIdAndTypePair(user),
 				userName,
 				userEmail,
 				agentType,
@@ -244,8 +247,9 @@ public final class RoomUtils {
 	}
 
 	/**
-	 * The room as this user already holds it, with no refresh, or null when it is not cached. For a caller that only
-	 * needs the room's id and folder: it never waits on the lock a running agent holds for a whole model call.
+	 * The room as this user already holds it, with no refresh, or null when it is
+	 * not cached. For a caller that only needs the room's id and folder: it never
+	 * waits on the lock a running agent holds for a whole model call.
 	 */
 	public static Room getCachedRoomWithoutRefresh(String roomId, Insight insight) {
 		Object cached = insight.getUser().getRoomHash().get(roomId);
@@ -300,7 +304,7 @@ public final class RoomUtils {
 		}
 		// The row is read for the user's primary login; a room another user owns
 		// reads as null
-		room = ModelInferenceLogsUtils.getRoomById(roomId, insight.getUser().getPrimaryLoginToken().getId());
+		room = ModelInferenceLogsUtils.getRoomById(roomId, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 		if (room == null) {
 			throw new IllegalArgumentException("Room is not valid for this user");
 		}
@@ -351,7 +355,7 @@ public final class RoomUtils {
 		if (!roomExistsInDB) {
 			throw new IllegalArgumentException("Room ID is not valid");
 		}
-		room = ModelInferenceLogsUtils.getRoomById(roomId, insight.getUser().getPrimaryLoginToken().getId());
+		room = ModelInferenceLogsUtils.getRoomById(roomId, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 		if (room == null) {
 			throw new IllegalArgumentException("Room is not valid for this user");
 		}
@@ -366,7 +370,7 @@ public final class RoomUtils {
 		if (room == null || insight == null || insight.getUser() == null) {
 			return;
 		}
-		RoomMessageStore.refreshFromLatestProjection(room, insight.getUser().getPrimaryLoginToken().getId());
+		RoomMessageStore.refreshFromLatestProjection(room, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 	}
 
 	/**
@@ -450,7 +454,7 @@ public final class RoomUtils {
 		if (!changed && upgraded.equals(json)) {
 			return;
 		}
-		RoomMessageStore.persist(room, insight.getUser().getPrimaryLoginToken().getId());
+		RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 	}
 
 	/**
@@ -461,8 +465,8 @@ public final class RoomUtils {
 	 * @param insight insight context used for user-scoped retrieval/persistence
 	 */
 	private static void updateRoom(Room room, Insight insight) {
-		List<Map<String, Object>> output = ModelInferenceLogsUtils
-				.doRetrieveConversation(insight.getUser().getPrimaryLoginToken().getId(), room.getId(), "ASC", -1, -1);
+		List<Map<String, Object>> output = ModelInferenceLogsUtils.doRetrieveConversation(
+				User.getPrimaryUserIdAndTypePair(insight.getUser()), room.getId(), "ASC", -1, -1);
 
 		// for each message, build an AbstractMessage
 		List<AbstractMessage> messages = new ArrayList<>();
@@ -475,18 +479,18 @@ public final class RoomUtils {
 
 		// set and persist the normalized messages in one pass
 		room.setMessages(messages);
-		RoomMessageStore.persist(room, insight.getUser().getPrimaryLoginToken().getId());
+		RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 	}
 
 	/**
 	 * Retrieves parsed room options for a user-scoped room.
 	 *
-	 * @param roomId room identifier
-	 * @param userId user identifier
+	 * @param roomId        room identifier
+	 * @param userIdAndType the user's id and login type
 	 * @return room options map, or empty map when no options are stored
 	 */
-	public static Map<String, Object> getRoomOptions(String roomId, String userId) {
-		List<Map<String, Object>> roomOptions = ModelInferenceLogsUtils.getRoomOptions(roomId, userId);
+	public static Map<String, Object> getRoomOptions(String roomId, Pair<String, String> userIdAndType) {
+		List<Map<String, Object>> roomOptions = ModelInferenceLogsUtils.getRoomOptions(roomId, userIdAndType);
 		Map<String, Object> row = (roomOptions == null || roomOptions.isEmpty()) ? new HashMap<String, Object>()
 				: new HashMap<String, Object>(roomOptions.get(0));
 		reportRoomToolbox(roomId, row);
@@ -506,23 +510,22 @@ public final class RoomUtils {
 	 * @param roomId the room being read
 	 * @param row    the options row, updated in place
 	 */
-	@SuppressWarnings("unchecked")
 	private static void reportRoomToolbox(String roomId, Map<String, Object> row) {
 		if (!InternalMCP.hasDefinitions(Room.roomFolderPath(roomId))) {
 			return;
 		}
 
-		Object existingOptions = row.get("OPTIONS");
-		Map<String, Object> options = (existingOptions instanceof Map)
-				? new HashMap<String, Object>((Map<String, Object>) existingOptions)
-				: new HashMap<String, Object>();
+		Map<String, Object> options = ValueUtils.toStringKeyMap(row.get("OPTIONS"));
+		if (options == null) {
+			options = new HashMap<>();
+		}
 
 		List<Map<String, Object>> mcpList = new ArrayList<>();
 		Object existingMcp = options.get("mcp");
 		if (existingMcp instanceof List) {
 			for (Object item : (List<?>) existingMcp) {
-				if (item instanceof Map) {
-					Map<String, Object> entry = (Map<String, Object>) item;
+				Map<String, Object> entry = ValueUtils.toStringKeyMap(item);
+				if (entry != null) {
 					// an older room may still list it explicitly
 					if (MCPUtility.ROOM_MCP_ID.equals(entry.get("id"))) {
 						return;

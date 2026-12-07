@@ -39,10 +39,12 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.om.Insight;
 import prerna.redis.RedisConnectionConfig;
@@ -55,13 +57,15 @@ class RoomUtilsTest {
 	void cachedRoomRefreshHoldsMutationLock() {
 		String roomId = "room-with-in-flight-stream";
 		Timestamp now = Timestamp.from(Instant.now());
-		Room room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false, null, null,
-				null);
+		Room room = new Room(roomId, "user", "NATIVE", "Room", null, null, null, true, now, now, "[]", false, null,
+				null, null);
 
 		AccessToken token = mock(AccessToken.class);
 		when(token.getId()).thenReturn("user");
 		User user = mock(User.class);
 		when(user.getPrimaryLoginToken()).thenReturn(token);
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 		when(user.getRoomHash()).thenReturn(Map.of(roomId, room));
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
@@ -78,12 +82,16 @@ class RoomUtilsTest {
 				lockAcquired.set(true);
 				return mutationLock;
 			});
-			messageStore.when(() -> RoomMessageStore.refreshFromLatestProjection(room, "user")).thenAnswer(invocation -> {
-				assertTrue(lockAcquired.get(), "cached projection was refreshed before acquiring the mutation lock");
-				assertFalse(lockClosed.get(), "cached projection was refreshed after releasing the mutation lock");
-				assertSame(insight, room.getInsight(), "request context was not attached under the mutation lock");
-				return null;
-			});
+			messageStore.when(() -> RoomMessageStore.refreshFromLatestProjection(room, Pair.with("user", "NATIVE")))
+					.thenAnswer(invocation -> {
+						assertTrue(lockAcquired.get(),
+								"cached projection was refreshed before acquiring the mutation lock");
+						assertFalse(lockClosed.get(),
+								"cached projection was refreshed after releasing the mutation lock");
+						assertSame(insight, room.getInsight(),
+								"request context was not attached under the mutation lock");
+						return null;
+					});
 			org.mockito.Mockito.doAnswer(invocation -> {
 				lockClosed.set(true);
 				return null;

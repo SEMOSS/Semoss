@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.model;
 
+import org.javatuples.Pair;
+
 import prerna.auth.User;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -59,9 +61,9 @@ public class GetPlatformMessageStructureReactor extends AbstractReactor {
 		organizeKeys();
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		User user = this.insight.getUser();
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
-		if (!ModelInferenceLogsUtils.validUserRoom(roomId, userId)) {
+		if (!ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType)) {
 			throw new IllegalArgumentException("User does not have access to room " + roomId);
 		}
 

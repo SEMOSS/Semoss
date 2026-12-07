@@ -337,6 +337,8 @@ public enum ReactorKeysEnum {
 	UNIQUE_COLUMN("uniqueColumn", 								"Unique column identifier for csv/excel table uploads"),
 	USE_FRAME_FILTERS("useFrameFilters", 						"A boolean indication (true or false) to use frame filters"), 	
 	USERNAME("username", 										"Unique identifier for the user to access a service"),
+	USER_ID("userId", 											"The id of a user"),
+	USER_TYPE("userType", 										"The login type of the user named by userId, such as NATIVE or MICROSOFT"),
 	QUERY_KEY("query", 											"Query string to be executed on the database"),
 	QUERY_STRUCT("qs", 											"QueryStruct object that contains selectors, filters, and joins"),
 	URL("url",													"The url"),

@@ -32,6 +32,7 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -59,7 +60,7 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 		organizeKeys();
 
 		User user = requireUser();
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		if (projectId == null || projectId.trim().isEmpty()) {
@@ -101,7 +102,7 @@ public class SearchRoomMessagesReactor extends AbstractReactor {
 
 		List<Map<String, Object>> results;
 		try {
-			results = ModelInferenceLogsUtils.searchMessages(userId, projectId, keyword, limit, offset,
+			results = ModelInferenceLogsUtils.searchMessages(userIdAndType, projectId, keyword, limit, offset,
 					includeUnnamedRooms, includeChildRooms);
 		} catch (Exception e) {
 			classLogger.error("Error searching room messages", e);

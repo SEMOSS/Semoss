@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.logging;
 
+import org.javatuples.Pair;
+
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -104,14 +106,14 @@ public class AuditLogReportSecurityUtils {
 			throw new IllegalArgumentException("Must provide engine, project, or a room id");
 		}
 
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
 		if (!isBlank(roomId)) {
 			if (isBlank(projectId) && isBlank(engineId)) {
 				// no project or engine but a room, so the room itself is what grants access
 				// this is a metadata only lookup - we never load the room object or its
 				// messages, which would take the room mutation lock and cache the room
-				if (!ModelInferenceLogsUtils.doCheckRoomExistsForUser(roomId, userId)) {
+				if (!ModelInferenceLogsUtils.doCheckRoomExistsForUser(roomId, userIdAndType)) {
 					if (!ModelInferenceLogsUtils.doCheckRoomExists(roomId)) {
 						throw new IllegalArgumentException("Room ID is not valid");
 					}
@@ -145,7 +147,7 @@ public class AuditLogReportSecurityUtils {
 		}
 
 		// owners may filter on any user; everyone else is restricted to their own logs
-		String filterUserId = userIsOwner ? selectedFilterUserId : userId;
+		String filterUserId = userIsOwner ? selectedFilterUserId : userIdAndType.getValue0();
 		return new AuditLogAccess(userIsOwner, filterUserId);
 	}
 

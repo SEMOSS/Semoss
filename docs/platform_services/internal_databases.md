@@ -95,16 +95,18 @@ The model-inference database supports the persistent AI application, not only us
 
 | Table | Role |
 | --- | --- |
-| `AGENT` | Model/inference metadata retained by the logging schema; distinct from a reusable WORKSPACE agent |
-| `MESSAGE` | Inference records, model/room associations, timing, and token usage |
+| `AGENT` | Model/inference metadata retained by the logging schema, with the author's id and login type (`AUTHOR`, `AUTHOR_TYPE`); distinct from a reusable WORKSPACE agent |
+| `MESSAGE` | Inference records, model/room associations, timing, token usage, and the user's id and login type (`USER_ID`, `USER_TYPE`) |
 | `FEEDBACK` | Feedback associated with model messages |
-| `ROOM` | Conversation identity, user/project/model associations, options, and serialized `MESSAGES` |
-| `WORKSPACE` | Agent identity, authored prompt, active state, and `CONFIG_JSON` |
+| `ROOM` | Conversation identity, the owner's id and login type (`USER_ID`, `USER_TYPE`), project/model associations, options, and serialized `MESSAGES` |
+| `WORKSPACE` | Agent identity, the owner's id and login type (`OWNER`, `OWNER_TYPE`), authored prompt, active state, and `CONFIG_JSON`; built-in agents have no owner |
 | `WORKSPACE_RESOURCE` | Attached resources such as MCP projects, skills, and prompts |
 | `AGENT_RUN` | Run ID, parent run, room/workspace/model/harness, request, progress, status, final output, errors, and the owner's id and login type (`USER_ID`, `USER_TYPE`) |
-| `AGENT_RUN_ACTION` | Pending tool action, arguments, decision/execution state, and result |
+| `AGENT_RUN_ACTION` | Pending tool action, arguments, decision/execution state, result, and the id and login type of the user who decides it (`USER_ID`, `USER_TYPE`) |
 | `GUARDRAIL_HIT` | Guardrail check hits that an engine's hit limits count: the engine, check, action, room, and the user's id and login type |
 | `GUARDRAIL_LOCK` | Users locked out of an engine after their hits reached one of its limits: when the lock started and ends, and who cleared it early |
+
+A user is an id and a login type, so every table that records a user keeps both, and every read for a user matches both. A row with no login type matches its id under any login type. At startup, [ModelInferenceLogsUtils](../../src/prerna/engine/impl/model/inferencetracking/ModelInferenceLogsUtils.java) gives such rows their type: a room takes the type its own model calls or agent runs were logged with, an action takes its run's type, and the remaining rows take the type of their id's sole login in `SMSS_USER` ([LoginTypeFill](../../src/prerna/auth/utils/LoginTypeFill.java)). The startup log counts the rows filled and the rows whose ids have logins of several types.
 
 ### Conversation versus inference records
 

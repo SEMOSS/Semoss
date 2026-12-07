@@ -30,6 +30,7 @@ package prerna.auth.utils;
 import java.sql.PreparedStatement;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -56,10 +57,14 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 public class SecurityUserUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserUtils.class);
+
+	// ids looked up per query when reading login types
+	private static final int LOGIN_TYPE_BATCH_SIZE = 500;
 
 	/**
 	 * Get the metadata for a specific user
@@ -524,6 +529,60 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			}
 		}
 		return userMap;
+	}
+
+	/**
+	 * The login types each id has in SMSS_USER, such as NATIVE and MICROSOFT for an
+	 * id two providers issued.
+	 *
+	 * @param userIds the ids to look up
+	 * @return each id that has a login, with its login types; an id with no login
+	 *         is left out
+	 */
+	public static Map<String, Set<String>> getLoginTypes(Collection<String> userIds) {
+		Map<String, Set<String>> typesById = new HashMap<>();
+		if (userIds == null || userIds.isEmpty()) {
+			return typesById;
+		}
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		for (List<String> batch : Lists.partition(new ArrayList<>(new LinkedHashSet<>(userIds)),
+				LOGIN_TYPE_BATCH_SIZE)) {
+			String placeholders = String.join(", ", Collections.nCopies(batch.size(), "?"));
+			try {
+				for (Pair<String, String> login : QueryExecutionUtility.queryList(securityDb,
+						"SELECT ID, TYPE FROM SMSS_USER WHERE ID IN (" + placeholders + ")", ps -> {
+							int index = 1;
+							for (String id : batch) {
+								ps.setString(index++, id);
+							}
+						}, rs -> Pair.with(rs.getString(1), rs.getString(2)))) {
+					if (login.getValue0() != null && !ValueUtils.isBlank(login.getValue1())) {
+						typesById.computeIfAbsent(login.getValue0(), id -> new HashSet<>()).add(login.getValue1());
+					}
+				}
+			} catch (Exception e) {
+				throw new IllegalStateException("Failed to read the login types of the users", e);
+			}
+		}
+		return typesById;
+	}
+
+	/**
+	 * The login type of each id that has exactly one login. An id with no login, or
+	 * with logins of several types, is left out, since the id alone does not say
+	 * which login it is.
+	 *
+	 * @param userIds the ids to look up
+	 * @return each id with one login, with that login's type, such as NATIVE
+	 */
+	public static Map<String, String> getSoleLoginTypes(Collection<String> userIds) {
+		Map<String, String> soleTypes = new HashMap<>();
+		getLoginTypes(userIds).forEach((id, types) -> {
+			if (types.size() == 1) {
+				soleTypes.put(id, types.iterator().next());
+			}
+		});
+		return soleTypes;
 	}
 
 }

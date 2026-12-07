@@ -35,9 +35,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import com.google.gson.Gson;
 
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
@@ -69,15 +72,16 @@ public final class AgentRunActionStore {
 	 * Insert a batch of pending actions for a single run. Called by the harness
 	 * when it pauses on {@code ask} tools.
 	 *
-	 * @param runId   the agent run id
-	 * @param roomId  the room id
-	 * @param userId  the user id
-	 * @param actions one map per pending tool call, each carrying at minimum:
-	 *                {@code toolCallId}, {@code toolName}, {@code toolArgs},
-	 *                {@code toolMeta}, {@code parentMessageId}, {@code hasUi},
-	 *                {@code uiUrl}
+	 * @param runId         the agent run id
+	 * @param roomId        the room id
+	 * @param userIdAndType the id and login type of the user who decides the
+	 *                      actions
+	 * @param actions       one map per pending tool call, each carrying at minimum:
+	 *                      {@code toolCallId}, {@code toolName}, {@code toolArgs},
+	 *                      {@code toolMeta}, {@code parentMessageId},
+	 *                      {@code hasUi}, {@code uiUrl}
 	 */
-	public static void insertPendingActions(String runId, String roomId, String userId,
+	public static void insertPendingActions(String runId, String roomId, Pair<String, String> userIdAndType,
 			List<Map<String, Object>> actions) {
 		if (actions == null || actions.isEmpty()) {
 			return;
@@ -87,7 +91,7 @@ public final class AgentRunActionStore {
 		try {
 			String query = "INSERT INTO AGENT_RUN_ACTION (ACTION_ID, RUN_ID, ROOM_ID, PARENT_MESSAGE_ID, "
 					+ "TOOL_CALL_ID, TOOL_NAME, TOOL_ARGS, TOOL_META, HAS_UI, UI_URL, STATUS, "
-					+ "DATE_CREATED, USER_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+					+ "DATE_CREATED, USER_ID, USER_TYPE) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 			ps = db.getPreparedStatement(query);
 			for (Map<String, Object> action : actions) {
 				int idx = 1;
@@ -107,7 +111,8 @@ public final class AgentRunActionStore {
 				setClob(db, ps, idx++, ValueUtils.trimToNull(action.get("uiUrl")));
 				ps.setString(idx++, "PENDING");
 				ps.setTimestamp(idx++, Utility.getCurrentSqlTimestampUTC());
-				setNullableString(ps, idx++, userId);
+				setNullableString(ps, idx++, userIdAndType == null ? null : userIdAndType.getValue0());
+				setNullableString(ps, idx++, userIdAndType == null ? null : userIdAndType.getValue1());
 				ps.addBatch();
 			}
 			ps.executeBatch();
@@ -130,21 +135,27 @@ public final class AgentRunActionStore {
 	/**
 	 * Return all action rows for a run id and, when supplied, the owning user.
 	 * Owner-scoped read surfaces should always use this overload.
+	 *
+	 * @param runId         the run
+	 * @param userIdAndType the owner's id and login type, or null for every owner;
+	 *                      a null type matches the id under any type
+	 * @return the run's actions, oldest first
 	 */
-	public static List<Map<String, Object>> getActionsForRun(String runId, String userId) {
+	public static List<Map<String, Object>> getActionsForRun(String runId, Pair<String, String> userIdAndType) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			String query = "SELECT ACTION_ID, RUN_ID, ROOM_ID, PARENT_MESSAGE_ID, TOOL_CALL_ID, TOOL_NAME, "
 					+ "TOOL_ARGS, EDITED_ARGS, TOOL_META, HAS_UI, UI_URL, STATUS, "
-					+ "RESULT, TOOL_STATUS, DATE_CREATED, DECIDED_AT, USER_ID "
-					+ "FROM AGENT_RUN_ACTION WHERE RUN_ID = ?" + (userId != null ? " AND USER_ID = ?" : "")
+					+ "RESULT, TOOL_STATUS, DATE_CREATED, DECIDED_AT, USER_ID, USER_TYPE "
+					+ "FROM AGENT_RUN_ACTION WHERE RUN_ID = ?"
+					+ (userIdAndType != null ? " AND " + ModelInferenceLogsUtils.ownerCondition(userIdAndType) : "")
 					+ " ORDER BY DATE_CREATED ASC";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, runId);
-			if (userId != null) {
-				ps.setString(2, userId);
+			if (userIdAndType != null) {
+				ModelInferenceLogsUtils.bindOwner(ps, 2, userIdAndType);
 			}
 			rs = ps.executeQuery();
 			List<Map<String, Object>> results = new ArrayList<>();
@@ -176,11 +187,11 @@ public final class AgentRunActionStore {
 
 	/**
 	 * Return one pending action row by action id and owner. ACTION_ID is a globally
-	 * unique v7 UUID (the table PK), so scoping by actionId + userId is sufficient;
-	 * runId is derivable from the row.
+	 * unique v7 UUID (the table PK), so scoping by actionId and the owner is
+	 * sufficient; runId is derivable from the row.
 	 */
-	public static Map<String, Object> getPendingActionById(String actionId, String userId) {
-		Map<String, Object> action = getActionById(actionId, userId);
+	public static Map<String, Object> getPendingActionById(String actionId, Pair<String, String> userIdAndType) {
+		Map<String, Object> action = getActionById(actionId, userIdAndType);
 		if (action != null && "PENDING".equals(action.get("status"))) {
 			return action;
 		}
@@ -189,19 +200,25 @@ public final class AgentRunActionStore {
 
 	/**
 	 * Return one action row by action id and owner, regardless of status.
+	 *
+	 * @param actionId      the action
+	 * @param userIdAndType the owner's id and login type; a null type matches the
+	 *                      id under any type
+	 * @return the action, or null when the owner has none with this id
 	 */
-	public static Map<String, Object> getActionById(String actionId, String userId) {
+	public static Map<String, Object> getActionById(String actionId, Pair<String, String> userIdAndType) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			String query = "SELECT ACTION_ID, RUN_ID, ROOM_ID, PARENT_MESSAGE_ID, TOOL_CALL_ID, TOOL_NAME, "
 					+ "TOOL_ARGS, EDITED_ARGS, TOOL_META, HAS_UI, UI_URL, STATUS, "
-					+ "RESULT, TOOL_STATUS, DATE_CREATED, DECIDED_AT, USER_ID "
-					+ "FROM AGENT_RUN_ACTION WHERE ACTION_ID = ? AND USER_ID = ?";
+					+ "RESULT, TOOL_STATUS, DATE_CREATED, DECIDED_AT, USER_ID, USER_TYPE "
+					+ "FROM AGENT_RUN_ACTION WHERE ACTION_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition(userIdAndType);
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, actionId);
-			ps.setString(2, userId);
+			ModelInferenceLogsUtils.bindOwner(ps, 2, userIdAndType);
 			rs = ps.executeQuery();
 			if (rs.next()) {
 				return rowToMap(rs);
@@ -220,7 +237,7 @@ public final class AgentRunActionStore {
 	 * <p>
 	 * This method is reserved for Automation APIs that have already verified
 	 * project edit access and the exact persisted Automation trace. Generic agent
-	 * APIs must use {@link #getActionById(String, String)}.
+	 * APIs must use {@link #getActionById(String, Pair)}.
 	 *
 	 * @param actionId agent action identifier
 	 * @return matching action, or {@code null} when it does not exist
@@ -246,6 +263,7 @@ public final class AgentRunActionStore {
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN_ACTION__DATE_CREATED", "dateCreated"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN_ACTION__DECIDED_AT", "decidedAt"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN_ACTION__USER_ID", "userId"));
+			qs.addSelector(new QueryColumnSelector("AGENT_RUN_ACTION__USER_TYPE", "userType"));
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("AGENT_RUN_ACTION__ACTION_ID", "==", actionId));
 
 			List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(db, qs);
@@ -271,16 +289,16 @@ public final class AgentRunActionStore {
 	 * Claim a pending action before executing a side-effecting tool. Only one
 	 * request can move the action from PENDING to EXECUTING.
 	 */
-	public static boolean claimForExecution(String actionId, String runId, String userId) {
-		return updateStatus(actionId, runId, userId, "PENDING", "EXECUTING", false);
+	public static boolean claimForExecution(String actionId, String runId, Pair<String, String> userIdAndType) {
+		return updateStatus(actionId, runId, userIdAndType, "PENDING", "EXECUTING", false);
 	}
 
 	/**
 	 * Return an EXECUTING action to PENDING when the tool was not executed to a
 	 * durable result.
 	 */
-	public static boolean releaseExecutionClaim(String actionId, String runId, String userId) {
-		return updateStatus(actionId, runId, userId, "EXECUTING", "PENDING", false);
+	public static boolean releaseExecutionClaim(String actionId, String runId, Pair<String, String> userIdAndType) {
+		return updateStatus(actionId, runId, userIdAndType, "EXECUTING", "PENDING", false);
 	}
 
 	/**
@@ -288,16 +306,20 @@ public final class AgentRunActionStore {
 	 * from PENDING to one of APPROVED / EDITED / REJECTED / RESPONDED, which also
 	 * encodes what the user chose (there is no separate DECISION column).
 	 *
-	 * @param actionId   the action id
-	 * @param editedArgs final args when they differ from what the model proposed,
-	 *                   else null
-	 * @param result     the tool result (approve/edit), the user's response
-	 *                   (respond), or the rejection message (reject)
-	 * @param status     the decided status: APPROVED, EDITED, REJECTED, RESPONDED
-	 * @param toolStatus execution status persisted for exact replay
+	 * @param actionId      the action id
+	 * @param runId         the run the action belongs to
+	 * @param userIdAndType the deciding user's id and login type; a null type
+	 *                      matches the id under any type
+	 * @param editedArgs    final args when they differ from what the model
+	 *                      proposed, else null
+	 * @param result        the tool result (approve/edit), the user's response
+	 *                      (respond), or the rejection message (reject)
+	 * @param status        the decided status: APPROVED, EDITED, REJECTED,
+	 *                      RESPONDED
+	 * @param toolStatus    execution status persisted for exact replay
 	 */
-	public static boolean markDecided(String actionId, String runId, String userId, Object editedArgs, String result,
-			String status, String toolStatus) {
+	public static boolean markDecided(String actionId, String runId, Pair<String, String> userIdAndType,
+			Object editedArgs, String result, String status, String toolStatus) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
@@ -311,7 +333,9 @@ public final class AgentRunActionStore {
 			if (toolStatus != null) {
 				query.append(", TOOL_STATUS = ?");
 			}
-			query.append(" WHERE ACTION_ID = ? AND RUN_ID = ? AND USER_ID = ? AND STATUS IN ('PENDING', 'EXECUTING')");
+			query.append(
+					" WHERE ACTION_ID = ? AND RUN_ID = ? AND " + ModelInferenceLogsUtils.ownerCondition(userIdAndType)
+							+ " AND STATUS IN ('PENDING', 'EXECUTING')");
 
 			ps = db.getPreparedStatement(query.toString());
 			int idx = 1;
@@ -328,7 +352,7 @@ public final class AgentRunActionStore {
 			}
 			ps.setString(idx++, actionId);
 			ps.setString(idx++, runId);
-			ps.setString(idx++, userId);
+			idx = ModelInferenceLogsUtils.bindOwner(ps, idx, userIdAndType);
 			int updated = ps.executeUpdate();
 			commitIfNeeded(ps);
 			return updated > 0;
@@ -343,23 +367,24 @@ public final class AgentRunActionStore {
 	 * Actions of one tool type assigned to a user, newest first; status is
 	 * optional.
 	 */
-	static List<Map<String, Object>> getAssignedActions(String userId, String toolName, String status, int limit) {
+	static List<Map<String, Object>> getAssignedActions(Pair<String, String> userIdAndType, String toolName,
+			String status, int limit) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			StringBuilder query = new StringBuilder("SELECT ACTION_ID, RUN_ID, ROOM_ID, PARENT_MESSAGE_ID, "
 					+ "TOOL_CALL_ID, TOOL_NAME, TOOL_ARGS, EDITED_ARGS, TOOL_META, HAS_UI, UI_URL, STATUS, "
-					+ "RESULT, TOOL_STATUS, DATE_CREATED, DECIDED_AT, USER_ID "
-					+ "FROM AGENT_RUN_ACTION WHERE USER_ID = ? AND TOOL_NAME = ?");
+					+ "RESULT, TOOL_STATUS, DATE_CREATED, DECIDED_AT, USER_ID, USER_TYPE "
+					+ "FROM AGENT_RUN_ACTION WHERE " + ModelInferenceLogsUtils.ownerCondition(userIdAndType)
+					+ " AND TOOL_NAME = ?");
 			if (status != null) {
 				query.append(" AND STATUS = ?");
 			}
 			query.append(" ORDER BY DATE_CREATED DESC");
 			db.getQueryUtil().addLimitOffsetToQuery(query, limit, 0);
 			ps = db.getPreparedStatement(query.toString());
-			int idx = 1;
-			ps.setString(idx++, userId);
+			int idx = ModelInferenceLogsUtils.bindOwner(ps, 1, userIdAndType);
 			ps.setString(idx++, toolName);
 			if (status != null) {
 				ps.setString(idx++, status);
@@ -444,8 +469,8 @@ public final class AgentRunActionStore {
 
 	// --- helpers ---
 
-	private static boolean updateStatus(String actionId, String runId, String userId, String currentStatus,
-			String nextStatus, boolean setDecidedAt) {
+	private static boolean updateStatus(String actionId, String runId, Pair<String, String> userIdAndType,
+			String currentStatus, String nextStatus, boolean setDecidedAt) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
@@ -453,7 +478,8 @@ public final class AgentRunActionStore {
 			if (setDecidedAt) {
 				query.append(", DECIDED_AT = ?");
 			}
-			query.append(" WHERE ACTION_ID = ? AND RUN_ID = ? AND USER_ID = ? AND STATUS = ?");
+			query.append(" WHERE ACTION_ID = ? AND RUN_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition(userIdAndType) + " AND STATUS = ?");
 			ps = db.getPreparedStatement(query.toString());
 			int idx = 1;
 			ps.setString(idx++, nextStatus);
@@ -462,7 +488,7 @@ public final class AgentRunActionStore {
 			}
 			ps.setString(idx++, actionId);
 			ps.setString(idx++, runId);
-			ps.setString(idx++, userId);
+			idx = ModelInferenceLogsUtils.bindOwner(ps, idx, userIdAndType);
 			ps.setString(idx++, currentStatus);
 			int updated = ps.executeUpdate();
 			commitIfNeeded(ps);
@@ -493,6 +519,7 @@ public final class AgentRunActionStore {
 		map.put("dateCreated", ValueUtils.trimToNull(rs.getTimestamp("DATE_CREATED")));
 		map.put("decidedAt", ValueUtils.trimToNull(rs.getTimestamp("DECIDED_AT")));
 		map.put("userId", rs.getString("USER_ID"));
+		map.put("userType", rs.getString("USER_TYPE"));
 		return map;
 	}
 

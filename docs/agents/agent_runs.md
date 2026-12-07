@@ -35,7 +35,7 @@ GetAgentRun(runId=["<run-id>"], includeMessages=[true]);
 GetAgentRunsForRoom(roomId=["<room-id>"]);
 ```
 
-`GetAgentRun` returns durable status, output, message IDs, errors, and pending actions. `includeMessages` adds the run's room-message projection. The owning user is checked when accessing run records.
+`GetAgentRun` returns durable status, output, message IDs, errors, and pending actions. `includeMessages` adds the run's room-message projection. The owning user is checked when accessing run records, by the id and login type of the caller's primary login.
 
 An agent's Activity tab lists the user's own rooms with it:
 
@@ -94,7 +94,7 @@ stateDiagram-v2
 
 ## Approval and input pauses
 
-A tool marked `SMSS_MCP_EXECUTION=ask` creates an approval boundary. The harness records pending actions in `AGENT_RUN_ACTION`; each action carries its run, room, tool call, arguments, metadata, decision state, and result.
+A tool marked `SMSS_MCP_EXECUTION=ask` creates an approval boundary. The harness records pending actions in `AGENT_RUN_ACTION`; each action carries its run, room, tool call, arguments, metadata, decision state, result, and the id and login type of the user who decides it (`USER_ID`, `USER_TYPE`): the run's owner, or for a request to a person, that person. Reads and decisions match both, so the same id under another login neither sees nor decides the action.
 
 1. The run becomes `INPUT_REQUIRED` and returns pending action information.
 2. The client can read a specific action with `GetAgentRunAction(actionId=["<action-id>"])`.

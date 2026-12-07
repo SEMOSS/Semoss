@@ -327,7 +327,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			Map<String, Object> parameters) {
 		// A room its user removed, or that a guardrail or an admin closed, takes
 		// no more asks
-		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserId(), roomId)) {
+		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserIdAndType(), roomId)) {
 			throw new IllegalArgumentException(
 					"The room being referenced has been permanently closed. Please open a new room");
 		}
