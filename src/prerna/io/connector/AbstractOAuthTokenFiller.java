@@ -297,7 +297,7 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 		String output;
 		if (usesIdToken()) {
 			// OIDC: the claims live in the id_token JWT itself, no userinfo call
-			output = verifyIdTokenAndGetClaimsJson(accessToken.getAccess_token(), prefix);
+			output = verifyIdTokenAndGetClaimsJson(accessToken.getAccess_token(), providerKey);
 		} else {
 			String userInfoUrl = resolve(socialData.getProviderProperty(providerKey, "userinfo_url"),
 					getDefaultUserInfoUrl(providerKey));
@@ -437,20 +437,21 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	/**
 	 * Verifies an id_token's signature against the provider's published JWKS
 	 * (see {@link OidcIdTokenVerifier}) and returns its claims as a JSON string.
-	 * Requires {@code {prefix}jwks_url} and {@code {prefix}issuer} to be
+	 * Requires the provider's {@code jwks_url} and {@code issuer} settings to be
 	 * configured; fails closed (throws) rather than trusting an unverified
 	 * token when they are not, or when verification itself fails for any
 	 * reason - a wrong signature, an unexpected algorithm, an issuer/audience
 	 * mismatch, or an expired token.
 	 *
-	 * @param idToken a compact JWS id_token ({@code header.payload.signature})
-	 * @param prefix  social.properties prefix for the provider
+	 * @param idToken     a compact JWS id_token ({@code header.payload.signature})
+	 * @param providerKey the provider's name, alias or configured key, read the
+	 *                    same way as its other settings
 	 * @return the verified claims, serialized as a JSON string
 	 */
-	private static String verifyIdTokenAndGetClaimsJson(String idToken, String prefix) {
-		String jwksUrl = socialData.getProperty(prefix + "jwks_url");
-		String issuer = socialData.getProperty(prefix + "issuer");
-		String clientId = socialData.getProperty(prefix + "client_id");
+	private static String verifyIdTokenAndGetClaimsJson(String idToken, String providerKey) {
+		String jwksUrl = socialData.getProviderProperty(providerKey, "jwks_url");
+		String issuer = socialData.getProviderProperty(providerKey, "issuer");
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
 		try {
 			JWTClaimsSet claims = OidcIdTokenVerifier.verify(idToken, jwksUrl, issuer, clientId);
 			return JSON.writeValueAsString(claims.toJSONObject());
