@@ -106,7 +106,7 @@ class WorkRoutineRoomUnitTests {
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		try (Statement statement = connection.createStatement()) {
 			for (String table : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
-					"WORK_CUSTOM_ROUTINE", "WORK_EVENT_PLANNING_ROUTINE")) {
+					"WORK_CUSTOM_ROUTINE", "WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE")) {
 				statement.execute("CREATE TABLE " + table + " (OWNER_ID VARCHAR, OWNER_TYPE VARCHAR, ROUTINE_ID VARCHAR, "
 						+ "SETTINGS_JSON CLOB, ENABLED BOOLEAN, RUN_STATUS VARCHAR, STARTED_AT TIMESTAMP, "
 						+ "FINISHED_AT TIMESTAMP, LAST_SUCCESS_AT TIMESTAMP, ROOM_ID VARCHAR, RUN_ID VARCHAR, "
@@ -380,13 +380,13 @@ class WorkRoutineRoomUnitTests {
 					.thenReturn(List.of(Map.of(AutomationConstants.ROOM_ID, "custom-agent-room")));
 			history.when(() -> AutomationRunStore.deleteRuns(eq(scope), anyString())).thenReturn(1);
 
-			// four system routines and the owner's own
-			assertEquals(5, WorkRoutineRoom.deleteAll(user));
+			// five system routines and the owner's own
+			assertEquals(6, WorkRoutineRoom.deleteAll(user));
 
 			assertTrue(closed.containsAll(List.of("agent-room", "loop-room", "custom-agent-room")));
 			history.verify(() -> AutomationRunStore.deleteRuns(scope, custom));
-			verify(scheduler, times(5)).deleteJob(any());
-			recipes.verify(() -> SchedulerDatabaseUtility.removeFromJobRecipesTable(anyString(), anyString()), times(5));
+			verify(scheduler, times(6)).deleteJob(any());
+			recipes.verify(() -> SchedulerDatabaseUtility.removeFromJobRecipesTable(anyString(), anyString()), times(6));
 		}
 	}
 
