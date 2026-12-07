@@ -269,7 +269,7 @@ class MicrosoftGraphUserLookupUnitTests {
 			assertFalse(MicrosoftGraphUserLookup.addMissingUser(mock(User.class), USER_ID));
 			assertTrue(clients.constructed().isEmpty());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
 	}
 
 	@Test
@@ -284,7 +284,8 @@ class MicrosoftGraphUserLookupUnitTests {
 		}
 
 		ArgumentCaptor<AccessToken> added = ArgumentCaptor.forClass(AccessToken.class);
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(added.capture()));
+		// the signed in user is recorded as the account's creator
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(added.capture(), same(user)));
 		assertEquals(USER_ID, added.getValue().getId());
 		assertEquals(DISPLAY_NAME, added.getValue().getName());
 		assertEquals(MAIL, added.getValue().getEmail());
@@ -302,7 +303,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 			assertEquals("User " + USER_ID + " is not in your organization's directory", e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
 	}
 
 	@Test
@@ -319,7 +320,7 @@ class MicrosoftGraphUserLookupUnitTests {
 			assertEquals("Could not look up user " + USER_ID + " in your organization's directory. Try again.",
 					e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
 	}
 
 	@Test
@@ -331,7 +332,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 			assertEquals(SIGN_IN_REQUIRED, e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
 	}
 
 	@Test
@@ -344,7 +345,7 @@ class MicrosoftGraphUserLookupUnitTests {
 
 			assertEquals("Could not add user " + USER_ID + " from your organization's directory", e.getMessage());
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()));
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()));
 	}
 
 	///
@@ -386,7 +387,7 @@ class MicrosoftGraphUserLookupUnitTests {
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = graphReturns("{\"value\":[]}", null)) {
 			assertThrows(IllegalArgumentException.class, () -> MicrosoftGraphUserLookup.addMissingUsers(user, request));
 		}
-		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any()), never());
+		updates.verify(() -> SecurityUpdateUtils.addOAuthUser(any(), any()), never());
 	}
 
 	private static MockedConstruction<MicrosoftGraphUserSearchClient> graphReturns(String body, AccessToken usedToken) {

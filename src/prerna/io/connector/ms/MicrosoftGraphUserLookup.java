@@ -411,13 +411,14 @@ public class MicrosoftGraphUserLookup {
 	/**
 	 * Adds a directory user to the security database as a Microsoft user when they
 	 * have no Microsoft account in it yet, with the name, email and username the
-	 * directory holds for them.
+	 * directory holds for them. The account awaits their first sign in, and names
+	 * the signed in user as its creator.
 	 *
 	 * @param user   the signed in user adding them
 	 * @param userId the directory user's id
-	 * @return true when the user was added, including a user who was waiting under
-	 *         an admin added row keyed by their email; false when they already had
-	 *         a Microsoft account
+	 * @return true when the user was added, including a user whose account awaited
+	 *         their first sign in under their email; false when they already had a
+	 *         Microsoft account
 	 * @throws IllegalArgumentException when the directory has no user with that id,
 	 *                                  the lookup fails, or the user could not be
 	 *                                  added
@@ -450,9 +451,10 @@ public class MicrosoftGraphUserLookup {
 		token.setEmail(ValueUtils.trimToNull(directoryUser.get(Constants.USER_MAP_EMAIL)));
 		token.setUsername(ValueUtils.trimToNull(directoryUser.get(Constants.USER_MAP_USERNAME)));
 		token.setProvider(AuthProvider.MICROSOFT);
-		// addOAuthUser returns false when it adopts a row an admin added under
-		// the user's email, so check the outcome rather than the return value
-		SecurityUpdateUtils.addOAuthUser(token);
+		// addOAuthUser returns false when it claims an account made under the
+		// user's email, so check the outcome rather than the return value. The
+		// signed in user is recorded as the creator of an account added
+		SecurityUpdateUtils.addOAuthUser(token, user);
 		if (SecurityQueryUtils.loginExists(id, AuthProvider.MICROSOFT.getLabel())) {
 			return true;
 		}

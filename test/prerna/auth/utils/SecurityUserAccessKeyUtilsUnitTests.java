@@ -94,7 +94,6 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 		accessToken.setProvider(prerna.auth.AuthProvider.GOOGLE);
 		accessToken.setId(id);
 		accessToken.setName(name);
-		accessToken.setUsername("ADMIN_ADDED_USER");
 		accessToken.setEmail(email);
 		user.setGlobalAccessToken(accessToken);
 
@@ -116,7 +115,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, s, null);
 		}
-		boolean success = SecurityUpdateUtils.registerUser(id, name, email, password, type, phone, phoneextension,
+		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
 				countrycode, admin, publisher, exporter, null);
 		assertTrue(success, "Insertion of new user was not successful");
 	}
@@ -211,7 +210,7 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 		String otherType = prerna.auth.AuthProvider.MICROSOFT.getLabel();
 		String otherName = "Other Login";
 		String otherEmail = "other@test.com";
-		assertTrue(SecurityUpdateUtils.registerUser(id, otherName, otherEmail, password, otherType, phone,
+		assertTrue(SecurityUpdateUtils.registerUser(null, id, otherName, otherEmail, password, otherType, phone,
 				phoneextension, countrycode, admin, publisher, exporter, null));
 		AccessToken otherLogin = new AccessToken();
 		otherLogin.setProvider(prerna.auth.AuthProvider.MICROSOFT);

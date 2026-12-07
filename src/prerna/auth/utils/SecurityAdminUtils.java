@@ -251,7 +251,11 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get all users. Each row has the person's all-models default as
-	 * {@code model_usage_limit}, or null for no limit defined.
+	 * {@code model_usage_limit}, or null for no limit defined, who made the account
+	 * for them as {@code created_by} and {@code created_by_type}, or null when they
+	 * made it themselves, whether it awaits their first sign in as
+	 * {@code awaiting_first_login}, and when they first signed in as
+	 * {@code first_login}.
 	 * 
 	 * @param offset
 	 * @param limit
@@ -276,6 +280,10 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "PHONEEXTENSION", "phoneextension"));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "COUNTRYCODE", "countrycode"));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "LOCKED", "locked"));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBY", "created_by"));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBYTYPE", "created_by_type"));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "AWAITINGFIRSTLOGIN", "awaiting_first_login"));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "FIRSTLOGIN", "first_login"));
 		qs.addOrderBy(new QueryColumnOrderBySelector(SMSS_USER_PREFIX + "NAME"));
 		qs.addOrderBy(new QueryColumnOrderBySelector(SMSS_USER_PREFIX + "TYPE"));
 		if (hasSearchTerm) {

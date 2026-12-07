@@ -96,7 +96,6 @@ public abstract class AbstractSecurityUtils {
 	@Deprecated
 	static boolean adminSetPublisher = false;
 	static boolean adminSetExporter = false;
-	static String ADMIN_ADDED_USER = "ADMIN_ADDED_USER";
 
 	static boolean adminOnlyInsightSetPublic = false;
 	static boolean adminOnlyInsightAddAccess = false;
@@ -1586,11 +1585,12 @@ public abstract class AbstractSecurityUtils {
 			// SMSS_USER
 			colNames = new String[] { "NAME", "EMAIL", "TYPE", "ID", "PASSWORD", "SALT", "USERNAME", "ADMIN",
 					"PUBLISHER", "EXPORTER", "DATECREATED", "LASTLOGIN", "LASTPASSWORDRESET", "LOCKED", "PHONE",
-					"PHONEEXTENSION", "COUNTRYCODE" };
+					"PHONEEXTENSION", "COUNTRYCODE", "CREATEDBY", "CREATEDBYTYPE", "AWAITINGFIRSTLOGIN", "FIRSTLOGIN" };
 			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
 					VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
 					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, VARCHAR_255 };
+					VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME,
+					TIMESTAMP_DATATYPE_NAME };
 			// TEMPORARY CHECK! - 2021-01-17 this table used to be USER
 			// but some rdbms types (postgres) does not allow it
 			// so i am going ahead and moving over user to smss_user
@@ -1631,6 +1631,8 @@ public abstract class AbstractSecurityUtils {
 				moveModelUsageLimitColumns(securityDb, conn, "SMSS_USER", smssUserCols, allowIfExistsIndexs, database,
 						schema);
 			}
+			// every account says whether it awaits its first sign in
+			SecurityUpdateUtils.fillAwaitingFirstLogin(securityDb);
 			// a person's limit on a model is kept with their login type; the limits kept
 			// with none get it from SMSS_USER where the user id has one login
 			SecurityModelUsageLimitUtils.fillDirectLimitLoginTypes(securityDb);

@@ -61,6 +61,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -68,6 +69,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
@@ -112,6 +115,12 @@ public class AdminUploadUsersReactorUnitTests {
 		reactor.setInsight(insight);
 		reactor.setNounStore(ns);
 		when(insight.getUser()).thenReturn(user);
+		// the admin uploading the file
+		AccessToken admin = new AccessToken();
+		admin.setId("admin-id");
+		admin.setProvider(AuthProvider.MICROSOFT);
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.MICROSOFT);
+		when(user.getAccessToken(AuthProvider.MICROSOFT)).thenReturn(admin);
 
 		// a security database of its own, where an id of "refused" cannot be saved
 		connection = mock(Connection.class,
@@ -119,7 +128,8 @@ public class AdminUploadUsersReactorUnitTests {
 		try (Statement statement = connection.createStatement()) {
 			statement.execute("CREATE TABLE SMSS_USER (NAME VARCHAR(255), EMAIL VARCHAR(255), TYPE VARCHAR(255), "
 					+ "ID VARCHAR(255) CHECK (ID <> 'refused'), PASSWORD VARCHAR(255), SALT VARCHAR(255), "
-					+ "USERNAME VARCHAR(255), ADMIN BOOLEAN, PUBLISHER BOOLEAN)");
+					+ "USERNAME VARCHAR(255), ADMIN BOOLEAN, PUBLISHER BOOLEAN, DATECREATED TIMESTAMP, "
+					+ "CREATEDBY VARCHAR(255), CREATEDBYTYPE VARCHAR(255), AWAITINGFIRSTLOGIN BOOLEAN)");
 		}
 		clearInvocations(connection);
 		database = mock(IRDBMSEngine.class);
@@ -177,9 +187,13 @@ public class AdminUploadUsersReactorUnitTests {
 		assertTrue(query.contains("USERNAME"));
 		assertTrue(query.contains("ADMIN"));
 		assertTrue(query.contains("PUBLISHER"));
+		assertTrue(query.contains("DATECREATED"));
+		assertTrue(query.contains("CREATEDBY"));
+		assertTrue(query.contains("CREATEDBYTYPE"));
+		assertTrue(query.contains("AWAITINGFIRSTLOGIN"));
 		assertTrue(query.contains("VALUES ("));
-		// 9 placeholders
-		assertEquals(9, query.chars().filter(c -> c == '?').count());
+		// 9 placeholders for the file's columns and 4 the upload sets
+		assertEquals(13, query.chars().filter(c -> c == '?').count());
 	}
 
 	// --- Admin check ---
@@ -260,6 +274,13 @@ public class AdminUploadUsersReactorUnitTests {
 		assertEquals(List.of("user-1", "user-2"), userIds());
 		assertEquals("jdoe", user("user-1").get("USERNAME"));
 		assertEquals("jane@test.com", user("user-2").get("EMAIL"));
+		// each account names the admin as its creator and awaits its first sign in
+		for (String id : List.of("user-1", "user-2")) {
+			Map<String, Object> saved = user(id);
+			assertEquals("admin-id", saved.get("CREATEDBY"));
+			assertEquals(AuthProvider.MICROSOFT.getLabel(), saved.get("CREATEDBYTYPE"));
+			assertEquals(true, saved.get("AWAITINGFIRSTLOGIN"));
+		}
 	}
 
 	@Test
@@ -729,10 +750,10 @@ public class AdminUploadUsersReactorUnitTests {
 
 	private void invokeLoadExcelFile(ExcelSheetFileIterator it) throws Exception {
 		Method m = AdminUploadUsersReactor.class.getDeclaredMethod("loadExcelFile", IRDBMSEngine.class,
-				ExcelSheetFileIterator.class);
+				ExcelSheetFileIterator.class, Pair.class);
 		m.setAccessible(true);
 		try {
-			m.invoke(reactor, database, it);
+			m.invoke(reactor, database, it, Pair.with("admin-id", AuthProvider.MICROSOFT.getLabel()));
 		} catch (InvocationTargetException e) {
 			if (e.getCause() instanceof Exception) {
 				throw (Exception) e.getCause();

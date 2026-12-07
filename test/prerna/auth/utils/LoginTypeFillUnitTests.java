@@ -120,8 +120,8 @@ class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	private void addAccount(String id, String type, String created) throws Exception {
-		assertTrue(SecurityUpdateUtils.registerUser(id, id, id + "@test.com", "Test123!", type, null, null, null, false,
-				false, false, null));
+		assertTrue(SecurityUpdateUtils.registerUser(null, id, id, id + "@test.com", "Test123!", type, null, null, null,
+				false, false, false, null));
 		QueryExecutionUtility.executeUpdate(this.securityDb, "UPDATE SMSS_USER SET DATECREATED=? WHERE ID=? AND TYPE=?",
 				ps -> {
 					ps.setTimestamp(1, Timestamp.valueOf(created));

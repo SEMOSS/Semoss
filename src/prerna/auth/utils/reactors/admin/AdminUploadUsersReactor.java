@@ -38,6 +38,7 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -78,6 +79,14 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 	static final String USERNAME_KEY = "USERNAME";
 	static final String ADMIN_KEY = "ADMIN";
 	static final String PUBLISHER_KEY = "PUBLISHER";
+	/** When the upload made the account */
+	private static final String DATECREATED_COLUMN = "DATECREATED";
+	/** The id of the admin who uploaded the account */
+	private static final String CREATEDBY_COLUMN = "CREATEDBY";
+	/** The login type of the admin who uploaded the account */
+	private static final String CREATEDBYTYPE_COLUMN = "CREATEDBYTYPE";
+	/** Whether the account awaits its first sign in, which it does */
+	private static final String AWAITINGFIRSTLOGIN_COLUMN = "AWAITINGFIRSTLOGIN";
 	/**
 	 * Finds the account of a user id and login type, or of the id with no login
 	 * type
@@ -87,10 +96,12 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 	private static String insertQuery = null;
 	private static Map<String, Integer> psIndex = new HashMap<>();
 	static {
-		// The INSERT names these columns in this order, and psIndex maps each to
-		// its placeholder number
+		// The INSERT names the file's columns, then the ones the upload sets for
+		// every account, in this order, and psIndex maps each to its placeholder
+		// number
 		String[] headers = new String[] { NAME_KEY, EMAIL_KEY, TYPE_KEY, ID_KEY, PASSWORD_KEY, SALT_KEY, USERNAME_KEY,
-				ADMIN_KEY, PUBLISHER_KEY };
+				ADMIN_KEY, PUBLISHER_KEY, DATECREATED_COLUMN, CREATEDBY_COLUMN, CREATEDBYTYPE_COLUMN,
+				AWAITINGFIRSTLOGIN_COLUMN };
 		StringBuilder builder = new StringBuilder("INSERT INTO SMSS_USER (");
 		for (int i = 0; i < headers.length; i++) {
 			if (i > 0) {
@@ -133,10 +144,12 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 
 		this.logger = getLogger(CLASS_NAME);
 
+		// the admin is recorded as the creator of every account the file adds
+		Pair<String, String> creator = User.getPrimaryUserIdAndTypePair(user);
 		IRDBMSEngine database = SystemEngineRegistry.getSecurityDb();
 		long start = System.currentTimeMillis();
 		try (ExcelSheetFileIterator it = getExcelIterator(filePath);) {
-			loadExcelFile(database, it);
+			loadExcelFile(database, it, creator);
 		} catch (Exception e) {
 			classLogger.error("Unable to upload users from the provided file.", e);
 			throw new IllegalArgumentException("Error loading admin users : " + e.getMessage());
@@ -187,9 +200,11 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 	 *
 	 * @param database the security database
 	 * @param helper   the rows of the file
+	 * @param creator  the id and login type of the admin uploading the file
 	 * @throws Exception when the import stops, after rolling it back
 	 */
-	private void loadExcelFile(IRDBMSEngine database, ExcelSheetFileIterator helper) throws Exception {
+	private void loadExcelFile(IRDBMSEngine database, ExcelSheetFileIterator helper, Pair<String, String> creator)
+			throws Exception {
 		// see if there is a user limit applied
 		int currentUserCount = -1;
 
@@ -208,20 +223,22 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 		int boundUserLimit = userLimit;
 		int boundCurrentUserCount = currentUserCount;
 		AbstractSqlQueryUtil queryUtil = database.getQueryUtil();
-		int counter = QueryExecutionUtility.write(database,
-				connection -> loadExcelFile(connection, queryUtil, helper, boundUserLimit, boundCurrentUserCount));
+		int counter = QueryExecutionUtility.write(database, connection -> loadExcelFile(connection, queryUtil, helper,
+				boundUserLimit, boundCurrentUserCount, creator));
 		logger.info("Done with updates, total rows = {}", counter);
 	}
 
 	/**
 	 * Reads the rows of the file and adds the people who have no account yet, in
 	 * the caller's transaction. A row whose id an account has already is skipped.
+	 * Each account names the admin as its creator and awaits its first sign in.
 	 *
 	 * @param connection       the connection of the caller's transaction
 	 * @param queryUtil        the security database's query utility
 	 * @param helper           the rows of the file
 	 * @param userLimit        the most users allowed, or not positive for no limit
 	 * @param currentUserCount how many users there were before the upload
+	 * @param creator          the id and login type of the admin uploading the file
 	 * @return how many people were added
 	 * @throws IllegalArgumentException when the headers are missing, or a row has
 	 *                                  no id or login type, naming the row
@@ -229,7 +246,8 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 	 * @throws Exception                when a statement fails
 	 */
 	private int loadExcelFile(Connection connection, AbstractSqlQueryUtil queryUtil, ExcelSheetFileIterator helper,
-			int userLimit, int currentUserCount) throws Exception {
+			int userLimit, int currentUserCount, Pair<String, String> creator) throws Exception {
+		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
 		try (PreparedStatement ps = connection.prepareStatement(insertQuery)) {
 			String[] excelHeaders = helper.getHeaders();
 			List<String> excelHeadersList = Arrays.asList(excelHeaders);
@@ -325,6 +343,11 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 					ps.setNull(psIndex.get(PASSWORD_KEY), java.sql.Types.VARCHAR);
 					ps.setNull(psIndex.get(SALT_KEY), java.sql.Types.VARCHAR);
 				}
+
+				ps.setTimestamp(psIndex.get(DATECREATED_COLUMN), timestamp);
+				ps.setString(psIndex.get(CREATEDBY_COLUMN), creator.getValue0());
+				ps.setString(psIndex.get(CREATEDBYTYPE_COLUMN), creator.getValue1());
+				ps.setBoolean(psIndex.get(AWAITINGFIRSTLOGIN_COLUMN), true);
 
 				ps.addBatch();
 				counter++;

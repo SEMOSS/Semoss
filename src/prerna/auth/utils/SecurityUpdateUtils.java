@@ -40,10 +40,12 @@ import java.util.Objects;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.PasswordRequirements;
+import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
 import prerna.date.SemossDate;
@@ -86,21 +88,73 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	private static final String MOVE_ALL_MODELS_DEFAULT = "UPDATE MODELUSAGELIMIT SET SUBJECTID=?, SUBJECTTYPE=? "
 			+ "WHERE LIMITTYPE=? AND ENGINEID IS NULL AND SUBJECTID=? AND SUBJECTTYPE";
 	/**
-	 * Finds the row an admin added for a person: ADMIN_ADDED_USER as its name or
-	 * username, then the person's id and their email, or their id again when they
-	 * have no email
+	 * Finds whether the account of a login awaits its first sign in: the id, then
+	 * the login type
 	 */
-	private static final String FIND_ADMIN_ADDED_USER = "SELECT ID, TYPE FROM SMSS_USER WHERE (NAME=? OR USERNAME=?) "
-			+ "AND (ID=? OR ID=?)";
+	private static final String FIND_LOGIN_AWAITING_FIRST_LOGIN = "SELECT AWAITINGFIRSTLOGIN FROM SMSS_USER "
+			+ "WHERE ID=? AND TYPE=?";
 	/**
-	 * Gives the row an admin added the id, login type, name, username, email and
-	 * last login a person signs in with: the row's id last
+	 * Finds an account that awaits its first sign in, made for a login under its
+	 * login type or with no login type: true, the login type, the login's id, then
+	 * its email, or its id again when it has no email
 	 */
-	private static final String ADOPT_ADMIN_ADDED_USER = "UPDATE SMSS_USER SET ID=?, TYPE=?, NAME=?, USERNAME=?, "
-			+ "EMAIL=?, LASTLOGIN=? WHERE ID=?";
-	/** Adds a person who signs in with a login provider */
+	private static final String FIND_ACCOUNT_AWAITING_LOGIN = "SELECT ID, TYPE FROM SMSS_USER WHERE AWAITINGFIRSTLOGIN=? "
+			+ "AND (TYPE=? OR TYPE IS NULL OR TYPE='') AND (ID=? OR ID=?)";
+	/**
+	 * Gives an account that awaits its first sign in the id, login type, name,
+	 * username and email of the login it was made for, keeping its own name,
+	 * username and email where the login has none: the new id and type, the name,
+	 * username and email, then the account's id; the account's login type condition
+	 * follows
+	 */
+	private static final String CLAIM_ACCOUNT = "UPDATE SMSS_USER SET ID=?, TYPE=?, NAME=COALESCE(?, NAME), "
+			+ "USERNAME=COALESCE(?, USERNAME), EMAIL=COALESCE(?, EMAIL) WHERE ID=?";
+	/**
+	 * Adds a person who signs in with a login provider: the person, when they made
+	 * the account and last signed in, who made it for them, then true, since the
+	 * account awaits its first sign in
+	 */
 	private static final String INSERT_OAUTH_USER = "INSERT INTO SMSS_USER (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, "
-			+ "PUBLISHER, EXPORTER, DATECREATED, LASTLOGIN) VALUES (?,?,?,?,?,?,?,?,?,?)";
+			+ "PUBLISHER, EXPORTER, DATECREATED, LASTLOGIN, CREATEDBY, CREATEDBYTYPE, AWAITINGFIRSTLOGIN) "
+			+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
+	/**
+	 * Adds an account someone makes for a person, which awaits its first sign in
+	 */
+	private static final String INSERT_ACCOUNT = "INSERT INTO SMSS_USER (ID, USERNAME, NAME, EMAIL, PASSWORD, SALT, "
+			+ "TYPE, PHONE, PHONEEXTENSION, COUNTRYCODE, ADMIN, PUBLISHER, EXPORTER, DATECREATED, CREATEDBY, "
+			+ "CREATEDBYTYPE, AWAITINGFIRSTLOGIN) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+	/**
+	 * Records the first sign in of a login whose account awaits it: false, the
+	 * time, the id, the login type, then true
+	 */
+	private static final String RECORD_FIRST_LOGIN = "UPDATE SMSS_USER SET AWAITINGFIRSTLOGIN=?, FIRSTLOGIN=? "
+			+ "WHERE ID=? AND TYPE=? AND AWAITINGFIRSTLOGIN=?";
+	/** Finds who made the account of a login: the id, then the login type */
+	private static final String FIND_CREATED_BY = "SELECT CREATEDBY, CREATEDBYTYPE FROM SMSS_USER WHERE ID=? AND TYPE=?";
+	/**
+	 * The name and username an account an admin added kept in place of its owner's
+	 * until their first sign in. The startup fill marks the accounts that have it
+	 * awaiting their first sign in, then clears it
+	 */
+	private static final String ADMIN_ADDED_USER = "ADMIN_ADDED_USER";
+	/**
+	 * Marks the accounts with no first sign in state that await it: true, the
+	 * placeholder name and username, then the native login type. An account awaits
+	 * its first sign in when it was never signed in to, when its last sign in is
+	 * the time it was made, which a directory add sets, or when it still has the
+	 * placeholder name or username and is not a native login, since only the first
+	 * sign in of a provider login replaces them
+	 */
+	private static final String MARK_AWAITING_FIRST_LOGIN = "UPDATE SMSS_USER SET AWAITINGFIRSTLOGIN=? "
+			+ "WHERE AWAITINGFIRSTLOGIN IS NULL AND (LASTLOGIN IS NULL OR LASTLOGIN=DATECREATED "
+			+ "OR ((NAME=? OR USERNAME=?) AND (TYPE IS NULL OR TYPE<>?)))";
+	/** Marks the other accounts with no first sign in state signed in: false */
+	private static final String MARK_SIGNED_IN = "UPDATE SMSS_USER SET AWAITINGFIRSTLOGIN=? "
+			+ "WHERE AWAITINGFIRSTLOGIN IS NULL";
+	/** Clears the placeholder name: the placeholder */
+	private static final String CLEAR_PLACEHOLDER_NAME = "UPDATE SMSS_USER SET NAME=NULL WHERE NAME=?";
+	/** Clears the placeholder username: the placeholder */
+	private static final String CLEAR_PLACEHOLDER_USERNAME = "UPDATE SMSS_USER SET USERNAME=NULL WHERE USERNAME=?";
 	/** Finds a user id, whatever its login type */
 	private static final String FIND_LOGIN = "SELECT ID FROM SMSS_USER WHERE ID=? AND (TYPE=? OR TYPE IS NULL OR TYPE='')";
 	/** Finds the account of an id under one login type */
@@ -113,6 +167,18 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			+ "AND (TYPE IS NULL OR TYPE='')";
 
 	/**
+	 * An account that awaited its first sign in and was claimed for a login
+	 *
+	 * @param id          the id the account had
+	 * @param type        the login type the account had, null or empty when it had
+	 *                    none
+	 * @param limitsMoved whether model usage limits moved with it, so the caller
+	 *                    marks them changed after the commit
+	 */
+	private record ClaimedAccount(String id, String type, boolean limitsMoved) {
+	}
+
+	/**
 	 * Only used for static references
 	 */
 	private SecurityUpdateUtils() {
@@ -120,24 +186,42 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Adds a person who signs in with a login provider. Does not create any
-	 * relations, simply the node.
-	 * <p>
-	 * A person an admin added, under their id or their email, takes over that row
-	 * the first time they sign in: the row gets the id, login type, name, username,
-	 * email and last login they sign in with, and the permissions and model usage
-	 * limits the admin set move to their id and login type, all in one transaction.
-	 * Anyone else is added in one transaction, unless their id already has an
-	 * account under the same login type or the user limit is reached. The same id
-	 * under another login type is another person and gets its own account.
+	 * Adds a person who signs in with a login provider, as they sign in. See
+	 * {@link #addOAuthUser(AccessToken, User)}.
 	 *
 	 * @param newUser the person's access token; the email is lower cased
-	 * @return true when the person is added, false when they took over a row an
-	 *         admin added, their login exists already, or cannot be saved, in which
-	 *         case nothing is saved
+	 * @return true when the person is added, false when they claimed an account
+	 *         made for them, their login exists already, or cannot be saved, in
+	 *         which case nothing is saved
 	 * @throws IllegalArgumentException when the token has no id
 	 */
 	public static boolean addOAuthUser(AccessToken newUser) throws IllegalArgumentException {
+		return addOAuthUser(newUser, null);
+	}
+
+	/**
+	 * Adds a person who signs in with a login provider. Does not create any
+	 * relations, simply the node. The account awaits its first sign in, which
+	 * {@link #validateUserLogin} records.
+	 * <p>
+	 * An account that awaits its first sign in, made for this login under its id or
+	 * email, is claimed instead: it gets the login's id, login type, name, username
+	 * and email, and the permissions and model usage limits set on it move to the
+	 * login's id and login type, all in one transaction. The account must have the
+	 * login's type, or none, as the first admin's has. Anyone else is added in one
+	 * transaction, unless their id already has an account under the same login type
+	 * or the user limit is reached. The same id under another login type is another
+	 * person and gets its own account.
+	 *
+	 * @param newUser the person's access token; the email is lower cased
+	 * @param addedBy the person adding them from a directory, who is recorded as
+	 *                the account's creator, or null when they are signing in
+	 * @return true when the person is added, false when they claimed an account
+	 *         made for them, their login exists already, or cannot be saved, in
+	 *         which case nothing is saved
+	 * @throws IllegalArgumentException when the token has no id
+	 */
+	public static boolean addOAuthUser(AccessToken newUser, User addedBy) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (newUser.getId() == null || newUser.getId().isEmpty()) {
 			throw new IllegalArgumentException("User id for the token is null or empty. Must provide a valid id.");
@@ -146,22 +230,23 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		if (newUser.getEmail() != null) {
 			newUser.setEmail(newUser.getEmail().toLowerCase());
 		}
+		Pair<String, String> creator = addedBy == null ? null : User.getPrimaryUserIdAndTypePair(addedBy);
 
 		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
 		try {
-			// see if the user was added by an admin, and if so take over that row
-			Boolean limitsMoved = QueryExecutionUtility.write(securityDb,
-					connection -> adoptAdminAddedUser(connection, queryUtil, newUser));
-			// Null means no admin added this person. Otherwise their row was taken
-			// over, and limits that moved are marked changed after the commit
-			if (limitsMoved != null) {
-				if (limitsMoved) {
+			// an account made for this login that awaits its first sign in is claimed
+			ClaimedAccount claimed = QueryExecutionUtility.write(securityDb,
+					connection -> claimAccountAwaitingLogin(connection, queryUtil, newUser));
+			// Null means no account was claimed. Otherwise limits that moved are marked
+			// changed, and the account's new id is recorded, after the commit
+			if (claimed != null) {
+				if (claimed.limitsMoved()) {
 					SecurityModelUsageLimitUtils.markChanged();
 				}
+				auditAccountClaimed(claimed.id(), claimed.type(), newUser, addedBy);
 				return false;
 			}
 
-			// not added by admin
 			// see if this login already has an account
 			String loginType = newUser.getProvider().toString();
 			boolean userExists = SecurityQueryUtils.loginExists(newUser.getId(), loginType);
@@ -213,7 +298,15 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 						ps.setBoolean(parameterIndex++, !adminSetPublisher());
 						ps.setBoolean(parameterIndex++, !adminSetExporter());
 						ps.setTimestamp(parameterIndex++, timestamp);
-						ps.setTimestamp(parameterIndex++, timestamp);
+						// a person added from a directory has not signed in yet
+						if (creator == null) {
+							ps.setTimestamp(parameterIndex++, timestamp);
+						} else {
+							ps.setNull(parameterIndex++, java.sql.Types.TIMESTAMP);
+						}
+						queryUtil.setNullableString(ps, parameterIndex++, creator == null ? null : creator.getValue0());
+						queryUtil.setNullableString(ps, parameterIndex++, creator == null ? null : creator.getValue1());
+						ps.setBoolean(parameterIndex++, true);
 					});
 					return true;
 				});
@@ -226,57 +319,107 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Takes over the row an admin added for a person signing in for the first time,
-	 * in the caller's transaction. The admin added the row under the person's id or
-	 * email, with {@code ADMIN_ADDED_USER} as its name or username. The row gets
-	 * the id, login type, name, username, email and last login they sign in with,
-	 * and what the admin set up moves with it (see {@link #moveAdminAddedUser}).
+	 * Claims the account made for a login that awaits its first sign in, in the
+	 * caller's transaction. The login's own account, under its id and login type,
+	 * is the one claimed when it has one, and only while it awaits its first sign
+	 * in. Otherwise an account under the login's email as its id, with the login's
+	 * type, or one with no login type under the login's id or email, is claimed.
+	 * The account gets the login's id, login type, name, username and email,
+	 * keeping its own name, username and email where the login has none, and what
+	 * was set up for it moves with it (see {@link #moveAdminAddedUser}).
 	 *
 	 * @param connection the connection of the caller's transaction
 	 * @param queryUtil  the security database's query utility
-	 * @param newUser    the person's access token
-	 * @return null when no admin added the person, otherwise whether model usage
-	 *         limits moved, so the caller marks them changed after the commit
+	 * @param login      the person's access token
+	 * @return the account claimed, with whether model usage limits moved, or null
+	 *         when no account awaits this login
 	 * @throws Exception when a statement fails
 	 */
-	private static Boolean adoptAdminAddedUser(Connection connection, AbstractSqlQueryUtil queryUtil,
-			AccessToken newUser) throws Exception {
-		// need to account for a null check on email
-		// since that is not necessarily required
-		// id is always required
-		// this matching the ID field to the email because admin added user only sets
-		// the id field
-		String email = newUser.getEmail();
-		String idOrEmail = email == null || email.trim().isEmpty() ? newUser.getId() : email;
-		String[] adminAdded = QueryExecutionUtility.queryOne(connection, FIND_ADMIN_ADDED_USER, ps -> {
-			int parameterIndex = 1;
-			ps.setString(parameterIndex++, ADMIN_ADDED_USER);
-			ps.setString(parameterIndex++, ADMIN_ADDED_USER);
-			ps.setString(parameterIndex++, newUser.getId());
-			ps.setString(parameterIndex++, idOrEmail);
-		}, rs -> new String[] { rs.getString(1), rs.getString(2) });
-		if (adminAdded == null) {
-			return null;
+	private static ClaimedAccount claimAccountAwaitingLogin(Connection connection, AbstractSqlQueryUtil queryUtil,
+			AccessToken login) throws Exception {
+		String newId = login.getId();
+		String newType = login.getProvider().toString();
+		Boolean ownAccountAwaits = QueryExecutionUtility.queryOne(connection, FIND_LOGIN_AWAITING_FIRST_LOGIN, ps -> {
+			ps.setString(1, newId);
+			ps.setString(2, newType);
+		}, rs -> rs.getBoolean(1));
+		String oldId;
+		String oldType;
+		if (ownAccountAwaits != null) {
+			// a login with its own account claims no other one, and its own only until
+			// its first sign in
+			if (!ownAccountAwaits) {
+				return null;
+			}
+			oldId = newId;
+			oldType = newType;
+		} else {
+			// the account may have been made under the login's email as its id
+			String email = ValueUtils.trimToNull(login.getEmail());
+			String idOrEmail = email == null ? newId : email;
+			String[] awaiting = QueryExecutionUtility.queryOne(connection, FIND_ACCOUNT_AWAITING_LOGIN, ps -> {
+				int parameterIndex = 1;
+				ps.setBoolean(parameterIndex++, true);
+				ps.setString(parameterIndex++, newType);
+				ps.setString(parameterIndex++, newId);
+				ps.setString(parameterIndex++, idOrEmail);
+			}, rs -> new String[] { rs.getString(1), rs.getString(2) });
+			if (awaiting == null) {
+				return null;
+			}
+			oldId = awaiting[0];
+			oldType = awaiting[1];
 		}
-		// this was the old id and type that was added when the admin
-		String oldId = adminAdded[0];
-		String oldType = adminAdded[1];
-		String newId = newUser.getId();
-		String newType = newUser.getProvider().toString();
-		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-		QueryExecutionUtility.executeUpdate(connection, ADOPT_ADMIN_ADDED_USER, ps -> {
+		boolean hasOldType = !ValueUtils.isBlank(oldType);
+		String claim = CLAIM_ACCOUNT + (hasOldType ? " AND TYPE=?" : " AND (TYPE IS NULL OR TYPE='')");
+		QueryExecutionUtility.executeUpdate(connection, claim, ps -> {
 			int parameterIndex = 1;
 			ps.setString(parameterIndex++, newId);
 			ps.setString(parameterIndex++, newType);
-			queryUtil.setNullableString(ps, parameterIndex++, newUser.getName());
-			queryUtil.setNullableString(ps, parameterIndex++, newUser.getUsername());
-			queryUtil.setNullableString(ps, parameterIndex++, newUser.getEmail());
-			ps.setTimestamp(parameterIndex++, timestamp);
+			queryUtil.setNullableString(ps, parameterIndex++, ValueUtils.trimToNull(login.getName()));
+			queryUtil.setNullableString(ps, parameterIndex++, ValueUtils.trimToNull(login.getUsername()));
+			queryUtil.setNullableString(ps, parameterIndex++, ValueUtils.trimToNull(login.getEmail()));
 			ps.setString(parameterIndex++, oldId);
+			if (hasOldType) {
+				ps.setString(parameterIndex++, oldType);
+			}
 		});
-		// need to update any other permissions that were set for this user, and the
-		// model usage limits the admin set, which are kept
-		return moveAdminAddedUser(connection, oldId, oldType, newId, newType);
+		// the permissions and model usage limits set on the account move with it
+		boolean limitsMoved = moveAdminAddedUser(connection, oldId, oldType, newId, newType);
+		return new ClaimedAccount(oldId, oldType, limitsMoved);
+	}
+
+	/**
+	 * Records that an account made for a person took the id and login type of their
+	 * login, as a {@link AuditEventType#USER_UPDATE} event. Nothing is recorded
+	 * when the account had them already.
+	 *
+	 * @param oldId   the id the account had
+	 * @param oldType the login type the account had, null or empty when it had none
+	 * @param login   the person's access token
+	 * @param addedBy the person adding them from a directory, or null when the
+	 *                person signs in or signs up, who is then the actor
+	 */
+	static void auditAccountClaimed(String oldId, String oldType, AccessToken login, User addedBy) {
+		String newId = login.getId();
+		String newType = login.getProvider().toString();
+		if (newId.equals(oldId) && newType.equals(oldType)) {
+			return;
+		}
+		String name = ValueUtils.trimToNull(login.getName());
+		Map<String, Object> oldValue = new HashMap<>();
+		oldValue.put("id", oldId);
+		oldValue.put("type", ValueUtils.trimToNull(oldType));
+		UserAuditTrailUtils.AuditEvent event = new UserAuditTrailUtils.AuditEvent()
+				.eventType(AuditEventType.USER_UPDATE).subject(newId, newType, name)
+				.target(AuditTargetType.USER, newId, name).oldValue(oldValue)
+				.newValue(Map.of("id", newId, "type", newType)).details(Map.of("changedFields", List.of("id", "type")));
+		if (addedBy == null) {
+			event.actor(newId, newType, name);
+		} else {
+			event.actorUser(addedBy);
+		}
+		UserAuditTrailUtils.recordEvent(event);
 	}
 
 	/**
@@ -367,8 +510,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * Checks a login against its stored account. It sets the token's locked flag,
 	 * last login and last password reset, and locks the account when its last login
 	 * is older than the configured days to lock. When the login is not locked, it
-	 * records the login time and saves or loads the token's user metadata. Only the
-	 * token's values for keys in USERMETAKEYS are saved.
+	 * records the login time, ends the account's wait for its first sign in, and
+	 * saves or loads the token's user metadata. Only the token's values for keys in
+	 * USERMETAKEYS are saved.
 	 * 
 	 * @param newUser
 	 * @return
@@ -451,6 +595,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		// update the last success login
 		if (!newUser.isLocked()) {
 			SecurityUpdateUtils.updateUserLastLogin(newUser.getId(), newUser.getProvider());
+			recordFirstLogin(newUser);
 
 			// if metadata is set on the token, persist its metakeys. otherwise load it
 			if (newUser.getMeta() != null) {
@@ -511,6 +656,90 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to give the account {} kept with no login type the login type {}", id, type, e);
+		}
+	}
+
+	/**
+	 * Records the first sign in of a login whose account awaits it: the account no
+	 * longer awaits it, its FIRSTLOGIN is now, and a
+	 * {@link AuditEventType#USER_FIRST_LOGIN} event names who made the account,
+	 * when someone made it for the person. Nothing changes for an account that was
+	 * signed in to before. A failure is logged and the sign in goes on.
+	 *
+	 * @param login the person's access token
+	 */
+	private static void recordFirstLogin(AccessToken login) {
+		String id = login.getId();
+		String type = login.getProvider().toString();
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
+		try {
+			int recorded = QueryExecutionUtility.executeUpdate(securityDb, RECORD_FIRST_LOGIN, ps -> {
+				int parameterIndex = 1;
+				ps.setBoolean(parameterIndex++, false);
+				ps.setTimestamp(parameterIndex++, timestamp);
+				ps.setString(parameterIndex++, id);
+				ps.setString(parameterIndex++, type);
+				ps.setBoolean(parameterIndex++, true);
+			});
+			if (recorded == 0) {
+				return;
+			}
+			String[] createdBy = QueryExecutionUtility.queryOne(securityDb, FIND_CREATED_BY, ps -> {
+				ps.setString(1, id);
+				ps.setString(2, type);
+			}, rs -> new String[] { rs.getString(1), rs.getString(2) });
+			Map<String, Object> details = new HashMap<>();
+			details.put("provider", type);
+			if (createdBy != null && !ValueUtils.isBlank(createdBy[0])) {
+				details.put("createdBy", createdBy[0]);
+				details.put("createdByType", createdBy[1]);
+			}
+			String name = ValueUtils.trimToNull(login.getName());
+			UserAuditTrailUtils.recordEvent(new UserAuditTrailUtils.AuditEvent()
+					.eventType(AuditEventType.USER_FIRST_LOGIN).actor(id, type, name).subject(id, type, name)
+					.target(AuditTargetType.USER, id, name).details(details));
+		} catch (Exception e) {
+			classLogger.error("Unable to record the first sign in of user {} with login type {}", id, type, e);
+		}
+	}
+
+	/**
+	 * Marks every account whether it awaits its first sign in, at startup, in one
+	 * transaction. An account with no value awaits it when it was never signed in
+	 * to, when its last sign in is the time it was made, which a directory add
+	 * sets, or when it still has the {@code ADMIN_ADDED_USER} placeholder as its
+	 * name or username and is not a native login; every other account was signed in
+	 * to. The placeholder is then cleared, so those accounts show no name or
+	 * username until their first sign in fills them. Accounts that have a value are
+	 * left as they are, so later startups change nothing.
+	 *
+	 * @param securityDb the security database
+	 */
+	static void fillAwaitingFirstLogin(IRDBMSEngine securityDb) {
+		try {
+			int[] counts = QueryExecutionUtility.write(securityDb, connection -> {
+				int awaiting = QueryExecutionUtility.executeUpdate(connection, MARK_AWAITING_FIRST_LOGIN, ps -> {
+					int parameterIndex = 1;
+					ps.setBoolean(parameterIndex++, true);
+					ps.setString(parameterIndex++, ADMIN_ADDED_USER);
+					ps.setString(parameterIndex++, ADMIN_ADDED_USER);
+					ps.setString(parameterIndex++, AuthProvider.NATIVE.getLabel());
+				});
+				int signedIn = QueryExecutionUtility.executeUpdate(connection, MARK_SIGNED_IN,
+						ps -> ps.setBoolean(1, false));
+				QueryExecutionUtility.executeUpdate(connection, CLEAR_PLACEHOLDER_NAME,
+						ps -> ps.setString(1, ADMIN_ADDED_USER));
+				QueryExecutionUtility.executeUpdate(connection, CLEAR_PLACEHOLDER_USERNAME,
+						ps -> ps.setString(1, ADMIN_ADDED_USER));
+				return new int[] { awaiting, signedIn };
+			});
+			if (counts[0] > 0 || counts[1] > 0) {
+				classLogger.info("Marked {} accounts awaiting their first sign in and {} accounts signed in to",
+						counts[0], counts[1]);
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to mark which accounts await their first sign in", e);
 		}
 	}
 
@@ -619,9 +848,12 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Adds a new user to the database, with their all-models default, in one
-	 * transaction. Does not create any relations, simply the node. The default is
-	 * kept when the person signs in for the first time.
+	 * transaction. Does not create any relations, simply the node. The account
+	 * awaits the person's first sign in, which may claim it under another id (see
+	 * {@link #addOAuthUser(AccessToken, User)}), and the default is kept then.
 	 * 
+	 * @param addedBy         the admin adding the person, recorded as the account's
+	 *                        creator
 	 * @param id
 	 * @param name
 	 * @param email
@@ -640,8 +872,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 *                                  user has no password, or the limit is not
 	 *                                  valid
 	 */
-	public static boolean registerUser(String id, String name, String email, String password, String type, String phone,
-			String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
+	public static boolean registerUser(User addedBy, String id, String name, String email, String password, String type,
+			String phone, String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
 			ModelUsageLimit modelUsageLimit) throws IllegalArgumentException {
 		if (ValueUtils.isBlank(type)) {
 			throw new IllegalArgumentException("A new user needs the login type they sign in with");
@@ -649,8 +881,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		if (AuthProvider.NATIVE.getLabel().equalsIgnoreCase(type) && ValueUtils.isBlank(password)) {
 			throw new IllegalArgumentException("A new native user needs an initial password");
 		}
-		return addAccount(id, name, email, password, type, phone, phoneextension, countrycode, admin, publisher,
-				exporter, modelUsageLimit);
+		Pair<String, String> creator = addedBy == null ? null : User.getPrimaryUserIdAndTypePair(addedBy);
+		return addAccount(creator, id, name, email, password, type, phone, phoneextension, countrycode, admin,
+				publisher, exporter, modelUsageLimit);
 	}
 
 	/**
@@ -664,13 +897,16 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 *         already
 	 */
 	public static boolean registerInitialAdmin(String id) {
-		return addAccount(id, null, null, null, null, null, null, null, true, true, true, null);
+		return addAccount(null, id, null, null, null, null, null, null, null, true, true, true, null);
 	}
 
 	/**
-	 * Adds an account, with its all-models default, in one transaction. The default
-	 * is kept when the person signs in for the first time.
+	 * Adds an account that awaits its first sign in, with its all-models default,
+	 * in one transaction. The default is kept when the person signs in for the
+	 * first time.
 	 *
+	 * @param creator         the id and login type of the person making the
+	 *                        account, or null for the first admin's
 	 * @param type            the login type, such as {@code NATIVE}; null keeps the
 	 *                        account with no login type, as this person under any
 	 *                        login type
@@ -680,9 +916,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 *         login type already
 	 * @throws IllegalArgumentException when the limit is not valid
 	 */
-	private static boolean addAccount(String id, String name, String email, String password, String type, String phone,
-			String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
-			ModelUsageLimit modelUsageLimit) throws IllegalArgumentException {
+	private static boolean addAccount(Pair<String, String> creator, String id, String name, String email,
+			String password, String type, String phone, String phoneextension, String countrycode, boolean admin,
+			boolean publisher, boolean exporter, ModelUsageLimit modelUsageLimit) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		boolean isExistingUser = SecurityQueryUtils.loginExists(id, type);
 		if (isExistingUser) {
@@ -706,32 +942,18 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			}
 		}
 
-		String userName = ADMIN_ADDED_USER;
-		boolean isNative = false;
+		String userName = null;
 		String salt = null;
 		String hashedPassword = null;
 		// A native user's username is their id, and a password given is hashed
-		// with a new salt. Other users keep ADMIN_ADDED_USER as their username,
-		// which lets addOAuthUser find the row when they first sign in
-		if (type != null) {
-			isNative = type.toLowerCase().equals("native");
-			if (isNative) {
-				userName = id;
-				if (password != null && !password.isEmpty()) {
-					salt = AbstractSecurityUtils.generateSalt();
-					hashedPassword = (AbstractSecurityUtils.hash(password, salt));
-				}
+		// with a new salt. Other users get their username, and a name when none is
+		// given, from their provider when they first sign in
+		if (AuthProvider.NATIVE.getLabel().equalsIgnoreCase(type)) {
+			userName = id;
+			if (password != null && !password.isEmpty()) {
+				salt = AbstractSecurityUtils.generateSalt();
+				hashedPassword = (AbstractSecurityUtils.hash(password, salt));
 			}
-		}
-		// if username or name is null
-		// switch to admin_added_user
-		// the {@link #addOAuthUser} will fill these in when the user
-		// logins from their provider
-		if (userName == null) {
-			userName = ADMIN_ADDED_USER;
-		}
-		if (name == null) {
-			name = ADMIN_ADDED_USER;
 		}
 		if (email == null) {
 			email = "";
@@ -759,10 +981,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				true);
 
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
+		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
 
-		String query = "INSERT INTO SMSS_USER (ID, USERNAME, NAME, EMAIL, PASSWORD, SALT, TYPE, "
-				+ "PHONE, PHONEEXTENSION, COUNTRYCODE, ADMIN, PUBLISHER, EXPORTER, DATECREATED) "
-				+ "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 		try {
 			String boundUserName = userName;
 			String boundName = name;
@@ -774,11 +994,11 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			String boundPhoneextension = phoneextension;
 			String boundCountrycode = countrycode;
 			QueryExecutionUtility.write(securityDb, connection -> {
-				QueryExecutionUtility.executeUpdate(connection, query, ps -> {
+				QueryExecutionUtility.executeUpdate(connection, INSERT_ACCOUNT, ps -> {
 					int parameterIndex = 1;
 					ps.setString(parameterIndex++, id);
-					ps.setString(parameterIndex++, boundUserName);
-					ps.setString(parameterIndex++, boundName);
+					queryUtil.setNullableString(ps, parameterIndex++, boundUserName);
+					queryUtil.setNullableString(ps, parameterIndex++, boundName);
 					ps.setString(parameterIndex++, boundEmail.toLowerCase());
 					ps.setString(parameterIndex++, boundHashedPassword);
 					ps.setString(parameterIndex++, boundSalt);
@@ -790,6 +1010,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 					ps.setBoolean(parameterIndex++, publisher);
 					ps.setBoolean(parameterIndex++, exporter);
 					ps.setTimestamp(parameterIndex++, timestamp);
+					queryUtil.setNullableString(ps, parameterIndex++, creator == null ? null : creator.getValue0());
+					queryUtil.setNullableString(ps, parameterIndex++, creator == null ? null : creator.getValue1());
+					ps.setBoolean(parameterIndex++, true);
 				});
 				if (allModelsDefault != null) {
 					SecurityModelUsageLimitUtils.setLimit(connection, allModelsKey, allModelsDefault, null);

@@ -392,7 +392,13 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// only publishers can) and an exporter (who can export where only exporters can), when the
 		// account was made and last signed in, when its password was last reset, whether it is
 		// locked, and their phone. Each sign in checks the lock and records LASTLOGIN, and an
-		// account whose last sign in is older than PASSWORD_RULES.DAYS_TO_LOCK is locked
+		// account whose last sign in is older than PASSWORD_RULES.DAYS_TO_LOCK is locked.
+		// CREATEDBY and CREATEDBYTYPE name the person who made the account for someone else, such
+		// as an admin adding a member; they are empty for an account its owner made by signing up
+		// or signing in, and for the first admin. An account awaits its first sign in
+		// (AWAITINGFIRSTLOGIN) until its owner signs in, which records FIRSTLOGIN. While it awaits,
+		// the first sign in of the login it was made for, under that login's id or email, gives it
+		// the login's id, type, name and email, and moves its grants and limits with it
 		addTable("SMSS_USER", Arrays.asList(
 				Pair.with("ID", VARCHAR_255),
 				Pair.with("NAME", VARCHAR_255),
@@ -410,7 +416,11 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("LOCKED", BOOLEAN_DATATYPE_NAME),
 				Pair.with("PHONE", VARCHAR_255),
 				Pair.with("PHONEEXTENSION", VARCHAR_255),
-				Pair.with("COUNTRYCODE", VARCHAR_255)));
+				Pair.with("COUNTRYCODE", VARCHAR_255),
+				Pair.with("CREATEDBY", VARCHAR_255),
+				Pair.with("CREATEDBYTYPE", VARCHAR_255),
+				Pair.with("AWAITINGFIRSTLOGIN", BOOLEAN_DATATYPE_NAME),
+				Pair.with("FIRSTLOGIN", TIMESTAMP_DATATYPE_NAME)));
 
 		// one row per access key a person creates so programs can sign in as them: the owner's id
 		// and login type (USERID and TYPE), the access key, the secret key's hash and salt, the

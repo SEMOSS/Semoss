@@ -159,8 +159,8 @@ class GrantLoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	private void addAccount(String id, String type) {
-		assertTrue(SecurityUpdateUtils.registerUser(id, id, id + "@test.com", "Test123!", type, null, null, null, false,
-				false, false, null));
+		assertTrue(SecurityUpdateUtils.registerUser(null, id, id, id + "@test.com", "Test123!", type, null, null, null,
+				false, false, false, null));
 	}
 
 	/**
