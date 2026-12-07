@@ -158,7 +158,7 @@ class HumanDelegationNotificationTest {
 	void aNotificationFailureNeverReachesDelivery() {
 		givenDelegation("RESPONDED", META);
 		service.when(() -> NotificationService.createCollaborationNotification(any(), any(), any(), any(), any(), any(),
-				any(), any(), any())).thenThrow(new IllegalStateException("Unable to create notification"));
+				any(), any(), any(), any())).thenThrow(new IllegalStateException("Unable to create notification"));
 		actions.when(() -> AgentRunActionStore.getActionsForRun("child-2"))
 				.thenThrow(new IllegalStateException("database down"));
 
@@ -175,7 +175,7 @@ class HumanDelegationNotificationTest {
 
 		ArgumentCaptor<String> ids = ArgumentCaptor.forClass(String.class);
 		service.verify(() -> NotificationService.createCollaborationNotification(ids.capture(), any(), any(), any(),
-				any(), any(), any(), any(), any()), org.mockito.Mockito.times(2));
+				any(), any(), any(), any(), any(), any()), org.mockito.Mockito.times(2));
 		assertEquals(ids.getAllValues().get(0), ids.getAllValues().get(1));
 	}
 
