@@ -117,16 +117,16 @@ class SchedulerDatabaseUtilityUnitTests {
 		try (var db = new JdbcTestDatabase()) {
 			SchedulerDatabaseUtility.queryUtil = db.engine.getQueryUtil();
 			db.execute(
-					"CREATE TABLE SMSS_JOB_RECIPES (USER_ID VARCHAR, JOB_ID VARCHAR, JOB_NAME VARCHAR, JOB_GROUP VARCHAR, CRON_EXPRESSION VARCHAR, CRON_TIMEZONE VARCHAR, PIXEL_RECIPE BLOB, PIXEL_RECIPE_PARAMETERS BLOB, JOB_CATEGORY VARCHAR, TRIGGER_ON_LOAD BOOLEAN, UI_STATE BLOB)",
+					"CREATE TABLE SMSS_JOB_RECIPES (USER_ID VARCHAR, USER_TYPE VARCHAR, JOB_ID VARCHAR, JOB_NAME VARCHAR, JOB_GROUP VARCHAR, CRON_EXPRESSION VARCHAR, CRON_TIMEZONE VARCHAR, PIXEL_RECIPE BLOB, PIXEL_RECIPE_PARAMETERS BLOB, JOB_CATEGORY VARCHAR, TRIGGER_ON_LOAD BOOLEAN, UI_STATE BLOB)",
 					"CREATE TABLE SMSS_JOB_TAGS (JOB_ID VARCHAR, JOB_TAG VARCHAR CHECK (JOB_TAG <> 'reject'))");
 			var tz = java.util.TimeZone.getTimeZone("UTC");
-			assertFalse(SchedulerDatabaseUtility.insertIntoJobRecipesTable("u", "job", "n", "g", "cron", tz, "recipe",
-					"params", "category", false, null, List.of("reject")));
+			assertFalse(SchedulerDatabaseUtility.insertIntoJobRecipesTable("u", "NATIVE", "job", "n", "g", "cron", tz,
+					"recipe", "params", "category", false, null, List.of("reject")));
 			assertEquals(0, db.count("SMSS_JOB_RECIPES"));
-			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("u", "job", "original", "g", "cron", tz,
-					"recipe", "params", "category", false, null, List.of("old")));
-			assertFalse(SchedulerDatabaseUtility.updateJobRecipesTable("u", "job", "changed", "g", "cron", tz, "recipe",
-					"params", "category", false, null, "original", "g", List.of("reject")));
+			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("u", "NATIVE", "job", "original", "g", "cron",
+					tz, "recipe", "params", "category", false, null, List.of("old")));
+			assertFalse(SchedulerDatabaseUtility.updateJobRecipesTable("u", "NATIVE", "job", "changed", "g", "cron", tz,
+					"recipe", "params", "category", false, null, "original", "g", List.of("reject")));
 			assertEquals("original", db.value("SELECT JOB_NAME FROM SMSS_JOB_RECIPES"));
 			assertEquals("old", db.value("SELECT JOB_TAG FROM SMSS_JOB_TAGS"));
 			assertTrue(SchedulerDatabaseUtility.existsInJobRecipesTable("job", "g"));
@@ -157,8 +157,8 @@ class SchedulerDatabaseUtilityUnitTests {
 		try (var db = new JdbcTestDatabase()) {
 			SchedulerDatabaseUtility.queryUtil = db.engine.getQueryUtil();
 			assertTrue(SchedulerDatabaseUtility.retrieveJobsForProject("p", null).isEmpty());
-			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobsForProject("u", "p", null).isEmpty());
-			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobs("u", null).isEmpty());
+			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobsForProject("u", "p", null, null).isEmpty());
+			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobs("u", null, null).isEmpty());
 			assertTrue(SchedulerDatabaseUtility.retrieveAllJobs(null).isEmpty());
 			assertFalse(db.connection.isClosed());
 		} finally {
@@ -171,21 +171,30 @@ class SchedulerDatabaseUtilityUnitTests {
 		try (var db = new JdbcTestDatabase()) {
 			SchedulerDatabaseUtility.queryUtil = db.engine.getQueryUtil();
 			db.execute(
-					"CREATE TABLE SMSS_JOB_RECIPES (USER_ID VARCHAR, JOB_ID VARCHAR PRIMARY KEY, JOB_NAME VARCHAR, JOB_GROUP VARCHAR, CRON_EXPRESSION VARCHAR, CRON_TIMEZONE VARCHAR, PIXEL_RECIPE BLOB, PIXEL_RECIPE_PARAMETERS BLOB, JOB_CATEGORY VARCHAR, TRIGGER_ON_LOAD BOOLEAN, UI_STATE BLOB)",
+					"CREATE TABLE SMSS_JOB_RECIPES (USER_ID VARCHAR, USER_TYPE VARCHAR, JOB_ID VARCHAR PRIMARY KEY, JOB_NAME VARCHAR, JOB_GROUP VARCHAR, CRON_EXPRESSION VARCHAR, CRON_TIMEZONE VARCHAR, PIXEL_RECIPE BLOB, PIXEL_RECIPE_PARAMETERS BLOB, JOB_CATEGORY VARCHAR, TRIGGER_ON_LOAD BOOLEAN, UI_STATE BLOB)",
 					"CREATE TABLE SMSS_JOB_TAGS (JOB_ID VARCHAR, JOB_TAG VARCHAR)",
 					"CREATE TABLE QRTZ_TRIGGERS (JOB_NAME VARCHAR, JOB_GROUP VARCHAR, NEXT_FIRE_TIME BIGINT, TRIGGER_STATE VARCHAR)",
 					"CREATE TABLE SMSS_AUDIT_TRAIL (JOB_ID VARCHAR, IS_LATEST BOOLEAN, EXECUTION_START TIMESTAMP)");
 			var tz = java.util.TimeZone.getTimeZone("UTC");
-			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("alice", "job", "Name", "project", "cron", tz,
-					"recipe text", "parameter text", "category", false, "{ui}", List.of("tag")));
-			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("bob", "other", "Other", "elsewhere", "cron",
-					tz, "other recipe", "", "category", false, null, null));
+			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("alice", "NATIVE", "job", "Name", "project",
+					"cron", tz, "recipe text", "parameter text", "category", false, "{ui}", List.of("tag")));
+			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("bob", "NATIVE", "other", "Other",
+					"elsewhere", "cron", tz, "other recipe", "", "category", false, null, null));
 			var projectJobs = SchedulerDatabaseUtility.retrieveJobsForProject("project", null);
 			assertEquals(java.util.Set.of("project.job"), projectJobs.keySet());
 			assertEquals("recipe text", projectJobs.get("project.job").get("recipe"));
 			assertEquals("tag", projectJobs.get("project.job").get("jobTags"));
-			assertEquals(projectJobs, SchedulerDatabaseUtility.retrieveUsersJobsForProject("project", "alice", null));
-			assertEquals(projectJobs, SchedulerDatabaseUtility.retrieveUsersJobs("alice", null));
+			assertEquals(projectJobs,
+					SchedulerDatabaseUtility.retrieveUsersJobsForProject("project", "alice", null, null));
+			assertEquals(projectJobs, SchedulerDatabaseUtility.retrieveUsersJobs("alice", null, null));
+			// the owner's login type: theirs and a job
+			// kept with none match, another type does not
+			assertEquals("NATIVE", projectJobs.get("project.job").get(SchedulerConstants.USER_TYPE));
+			assertEquals(projectJobs, SchedulerDatabaseUtility.retrieveUsersJobs("alice", "NATIVE", null));
+			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobs("alice", "MICROSOFT", null).isEmpty());
+			db.execute("UPDATE SMSS_JOB_RECIPES SET USER_TYPE = NULL WHERE JOB_ID = 'job'");
+			assertEquals(java.util.Set.of("project.job"), SchedulerDatabaseUtility
+					.retrieveUsersJobsForProject("project", "alice", "MICROSOFT", null).keySet());
 			assertEquals(2, SchedulerDatabaseUtility.retrieveAllJobs(null).size());
 		} finally {
 			SchedulerDatabaseUtility.queryUtil = null;
@@ -204,7 +213,7 @@ class SchedulerDatabaseUtilityUnitTests {
 			when(result.getString(SchedulerConstants.JOB_ID)).thenReturn("job");
 			when(result.getString(SchedulerConstants.JOB_GROUP)).thenReturn("project");
 			db.manual();
-			var jobs = SchedulerDatabaseUtility.retrieveUsersJobsForProject("project", "alice", null);
+			var jobs = SchedulerDatabaseUtility.retrieveUsersJobsForProject("project", "alice", null, null);
 			assertEquals(java.util.Set.of("project.job"), jobs.keySet());
 			assertEquals("INACTIVE", jobs.get("project.job").get(SchedulerConstants.NEXT_FIRE_TIME));
 			verify(statement).setBoolean(1, true);
@@ -226,8 +235,8 @@ class SchedulerDatabaseUtilityUnitTests {
 			SchedulerDatabaseUtility.queryUtil = util;
 			createJobListTables(db);
 			var tz = java.util.TimeZone.getTimeZone("UTC");
-			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("alice", "job", "Name", "project", "cron", tz,
-					"recipe text", "parameter text", "category", false, "{ui}", null));
+			assertTrue(SchedulerDatabaseUtility.insertIntoJobRecipesTable("alice", "NATIVE", "job", "Name", "project",
+					"cron", tz, "recipe text", "parameter text", "category", false, "{ui}", null));
 			doThrow(new java.io.IOException("unreadable")).when(util).handleBlobRetrieval(any(java.sql.ResultSet.class),
 					eq(SchedulerConstants.UI_STATE));
 			var job = SchedulerDatabaseUtility.retrieveAllJobs(null).get("project.job");
@@ -250,7 +259,7 @@ class SchedulerDatabaseUtilityUnitTests {
 			SchedulerDatabaseUtility.queryUtil = db.engine.getQueryUtil();
 			doThrow(new java.sql.SQLException("down")).when(db.engine).getConnection();
 			assertTrue(SchedulerDatabaseUtility.retrieveJobsForProject("p", null).isEmpty());
-			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobs("u", null).isEmpty());
+			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobs("u", null, null).isEmpty());
 			assertTrue(SchedulerDatabaseUtility.retrieveAllJobs(null).isEmpty());
 			assertEquals(0, SchedulerDatabaseUtility.computeSchedulerAuditStats(java.time.Instant.EPOCH).totalRuns());
 		} finally {
@@ -331,7 +340,7 @@ class SchedulerDatabaseUtilityUnitTests {
 
 	private static void createJobListTables(JdbcTestDatabase db) throws Exception {
 		db.execute(
-				"CREATE TABLE SMSS_JOB_RECIPES (USER_ID VARCHAR, JOB_ID VARCHAR PRIMARY KEY, JOB_NAME VARCHAR, JOB_GROUP VARCHAR, CRON_EXPRESSION VARCHAR, CRON_TIMEZONE VARCHAR, PIXEL_RECIPE BLOB, PIXEL_RECIPE_PARAMETERS BLOB, JOB_CATEGORY VARCHAR, TRIGGER_ON_LOAD BOOLEAN, UI_STATE BLOB)",
+				"CREATE TABLE SMSS_JOB_RECIPES (USER_ID VARCHAR, USER_TYPE VARCHAR, JOB_ID VARCHAR PRIMARY KEY, JOB_NAME VARCHAR, JOB_GROUP VARCHAR, CRON_EXPRESSION VARCHAR, CRON_TIMEZONE VARCHAR, PIXEL_RECIPE BLOB, PIXEL_RECIPE_PARAMETERS BLOB, JOB_CATEGORY VARCHAR, TRIGGER_ON_LOAD BOOLEAN, UI_STATE BLOB)",
 				"CREATE TABLE SMSS_JOB_TAGS (JOB_ID VARCHAR, JOB_TAG VARCHAR)",
 				"CREATE TABLE QRTZ_TRIGGERS (JOB_NAME VARCHAR, JOB_GROUP VARCHAR, NEXT_FIRE_TIME BIGINT, TRIGGER_STATE VARCHAR)",
 				"CREATE TABLE SMSS_AUDIT_TRAIL (JOB_ID VARCHAR, IS_LATEST BOOLEAN, EXECUTION_START TIMESTAMP)");
@@ -356,7 +365,8 @@ class SchedulerDatabaseUtilityUnitTests {
 			SchedulerDatabaseUtility.repairQuartzIntegerColumns(postgres, null, null);
 			SchedulerDatabaseUtility.repairQuartzIntegerColumns(postgres, null, null);
 
-			// three were BOOLEAN, INT_PROP_2 already was INTEGER, and the second pass changes nothing
+			// three were BOOLEAN, INT_PROP_2 already was
+			// INTEGER, and the second pass changes nothing
 			verify(db.engine, times(3)).insertData(anyString());
 			for (String[] column : new String[][] { { "qrtz_triggers", "priority" },
 					{ "qrtz_fired_triggers", "priority" }, { "qrtz_simprop_triggers", "int_prop_1" } }) {

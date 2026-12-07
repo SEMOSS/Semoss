@@ -33,6 +33,7 @@ import static prerna.reactor.automation.AutomationConstants.CANCEL_REQUESTED;
 import static prerna.reactor.automation.AutomationConstants.COMPLETED_AT;
 import static prerna.reactor.automation.AutomationConstants.COMPLETED_NODES;
 import static prerna.reactor.automation.AutomationConstants.CREATED_BY;
+import static prerna.reactor.automation.AutomationConstants.CREATED_BY_TYPE;
 import static prerna.reactor.automation.AutomationConstants.DEFINITION_HASH;
 import static prerna.reactor.automation.AutomationConstants.DEFINITION_SNAPSHOT;
 import static prerna.reactor.automation.AutomationConstants.DEFINITION_VERSION;
@@ -114,6 +115,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
+import prerna.auth.utils.LoginTypeFill;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -151,7 +153,9 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 public final class AutomationRunStore {
 
 	private static final Logger classLogger = LogManager.getLogger(AutomationRunStore.class);
-	/** Keeps dynamically materialized body rows after the stable parent graph rows. */
+	/**
+	 * Keeps dynamically materialized body rows after the stable parent graph rows.
+	 */
 	private static final int LOOP_EXECUTION_ORDER_OFFSET = 1_000_000;
 
 	/** Prefix identifying the automation tables inside the scheduler OWL schema. */
@@ -183,13 +187,12 @@ public final class AutomationRunStore {
 		required.put(TABLE_AUTOMATION_SAVED_RESULTS,
 				Set.of(AutomationConstants.RESULT_ID, PROJECT_ID, RUN_ID, NODE_ID, AutomationConstants.RESULT_KIND,
 						AutomationConstants.FORMAT_VERSION, AutomationConstants.BYTE_COUNT,
-						AutomationConstants.CHECKSUM, AutomationConstants.CREATED_AT,
-						AutomationConstants.CAPTURE_STATE, AutomationConstants.RESULT_ROLE));
+						AutomationConstants.CHECKSUM, AutomationConstants.CREATED_AT, AutomationConstants.CAPTURE_STATE,
+						AutomationConstants.RESULT_ROLE));
 		required.put(TABLE_AUTOMATION_RESULT_CHUNKS,
 				Set.of(AutomationConstants.RESULT_ID, AutomationConstants.CHUNK_INDEX,
 						AutomationConstants.FIRST_ROW_INDEX, AutomationConstants.CHUNK_ROW_COUNT,
-						AutomationConstants.BYTE_COUNT, AutomationConstants.CHECKSUM,
-						AutomationConstants.CHUNK_VALUE));
+						AutomationConstants.BYTE_COUNT, AutomationConstants.CHECKSUM, AutomationConstants.CHUNK_VALUE));
 		return Map.copyOf(required);
 	}
 
@@ -202,8 +205,8 @@ public final class AutomationRunStore {
 			(RUN_ID, PROJECT_ID, AUTOMATION_ID, DEFINITION_VERSION, DEFINITION_HASH, DEFINITION_SNAPSHOT, \
 			INPUT_SNAPSHOT, \
 			STATUS, TRIGGER_TYPE, \
-			STARTED_AT, LAST_HEARTBEAT, TOTAL_NODES, COMPLETED_NODES, CREATED_BY) \
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""";
+			STARTED_AT, LAST_HEARTBEAT, TOTAL_NODES, COMPLETED_NODES, CREATED_BY, CREATED_BY_TYPE) \
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)""";
 
 	private static final String UPDATE_RUN_STATUS = """
 			UPDATE AUTOMATION_RUNS SET STATUS = ?, COMPLETED_AT = ?, \
@@ -231,8 +234,8 @@ public final class AutomationRunStore {
 	private static final String INSERT_RUN_WAIT = """
 			INSERT INTO AUTOMATION_RUN_WAITS \
 			(WAIT_ID, RUN_ID, NODE_ID, WAIT_TYPE, AGENT_RUN_ID, ROOM_ID, RESUME_NODE_ID, \
-			STATUS, CREATED_BY, STARTED_AT, EXPIRES_AT) \
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
+			STATUS, CREATED_BY, CREATED_BY_TYPE, STARTED_AT, EXPIRES_AT) \
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
 
 	private static final String MARK_RUN_WAITING = """
 			UPDATE AUTOMATION_RUNS SET STATUS = ?, LAST_HEARTBEAT = ? \
@@ -252,7 +255,7 @@ public final class AutomationRunStore {
 			WHERE WAIT_ID = ? AND RUN_ID = ? AND STATUS = ?""";
 
 	private static final String RESOLVE_RUN_WAIT = """
-			UPDATE AUTOMATION_RUN_WAITS SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ? \
+			UPDATE AUTOMATION_RUN_WAITS SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ?, RESOLVED_BY_TYPE = ? \
 			WHERE WAIT_ID = ? AND RUN_ID = ? AND STATUS = ?""";
 
 	// AUTOMATION_RUN_NODE_SOURCES
@@ -272,7 +275,8 @@ public final class AutomationRunStore {
 			PARENT_NODE_ID, ITERATION_INDEX, SOURCE_NODE_ID) \
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""";
 
-	// Child rows first, then the runs, all selected by run scope and automation, and for one run its id too.
+	// Child rows first, then the runs, all selected by run scope and automation,
+	// and for one run its id too.
 	private static final String RUNS_IN_SCOPE = "SELECT RUN_ID FROM AUTOMATION_RUNS WHERE PROJECT_ID = ? AND AUTOMATION_ID = ?";
 	private static final List<String> DELETE_RUNS = deleteStatements("");
 	private static final List<String> DELETE_RUN = deleteStatements(" AND RUN_ID = ?");
@@ -289,8 +293,7 @@ public final class AutomationRunStore {
 				"DELETE FROM AUTOMATION_RUNS WHERE PROJECT_ID = ? AND AUTOMATION_ID = ?" + andRun);
 	}
 
-	private static final String INCREMENT_RUN_TOTAL_NODES =
-			"UPDATE AUTOMATION_RUNS SET TOTAL_NODES = TOTAL_NODES + ? WHERE RUN_ID = ?";
+	private static final String INCREMENT_RUN_TOTAL_NODES = "UPDATE AUTOMATION_RUNS SET TOTAL_NODES = TOTAL_NODES + ? WHERE RUN_ID = ?";
 
 	private static final String SKIP_PENDING_NODE_OUTPUT = """
 			UPDATE AUTOMATION_NODE_OUTPUTS SET STATUS = ?, ERROR_MESSAGE = ? \
@@ -345,7 +348,9 @@ public final class AutomationRunStore {
 	 * authoritative OWL schema is owned by
 	 * {@link prerna.reactor.scheduler.SchedulerOwlCreator}. Called at platform
 	 * startup after the scheduler DB and its OWL are initialized. Safe to call on
-	 * every startup (uses IF NOT EXISTS / metadata checks).
+	 * every startup (uses IF NOT EXISTS / metadata checks). Runs and waits kept
+	 * with no creator or resolver login type take the type of that id's sole login
+	 * ({@link LoginTypeFill}).
 	 */
 	public static void initialize() {
 		IRDBMSEngine schedulerDb = getSchedulerDb();
@@ -373,6 +378,13 @@ public final class AutomationRunStore {
 			if (!conn.getAutoCommit()) {
 				conn.commit();
 			}
+
+			// the runs and waits kept with no login type
+			// take the type of their id's sole login
+			LoginTypeFill.fillFromSoleLogin(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY, CREATED_BY_TYPE);
+			LoginTypeFill.fillFromSoleLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY, CREATED_BY_TYPE);
+			LoginTypeFill.fillFromSoleLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, AutomationConstants.RESOLVED_BY,
+					AutomationConstants.RESOLVED_BY_TYPE);
 
 			classLogger.info("Automation engine tables initialized successfully");
 		} catch (Exception e) {
@@ -516,12 +528,15 @@ public final class AutomationRunStore {
 	 * rows in one transaction. Runs are independent; another active run for the
 	 * same project does not block initialization.
 	 *
+	 * @param createdBy the login that starts the run, as its user id and login
+	 *                  type; the system user has no login type
+	 *
 	 * @throws IllegalStateException when the scheduler database is unavailable or
 	 *                               history cannot be initialized
 	 */
 	public static void initializeRun(String runId, String projectId, String automationId, int definitionVersion,
 			String definitionHash, String definitionSnapshot, Map<String, Object> inputs, String triggerType,
-			String createdBy, List<Map<String, Object>> orderedNodes, Map<String, String> traceRoomIds,
+			Pair<String, String> createdBy, List<Map<String, Object>> orderedNodes, Map<String, String> traceRoomIds,
 			Map<String, String> nodeSources) {
 		IRDBMSEngine schedulerDb = requireSchedulerDb("initializing automation run history");
 
@@ -576,8 +591,8 @@ public final class AutomationRunStore {
 
 	/**
 	 * Persists an agent input boundary and releases the Automation run from active
-	 * execution. Agent action arguments remain authoritative in the
-	 * model-inference agent tables.
+	 * execution. Agent action arguments remain authoritative in the model-inference
+	 * agent tables.
 	 *
 	 * @param runId         Automation run identifier
 	 * @param projectId     owning Automation project
@@ -589,7 +604,8 @@ public final class AutomationRunStore {
 	 * @param roomId        durable agent room identifier
 	 * @param resumeNodeId  next control node, or {@code null} when this is the
 	 *                      final graph node
-	 * @param createdBy     principal that initiated the Automation run
+	 * @param createdBy     the login that started the Automation run, as its user
+	 *                      id and login type
 	 * @param expiresAt     approval deadline retained for policy and cleanup
 	 *                      processing
 	 * @param durationMs    elapsed execution time before the input boundary
@@ -597,7 +613,7 @@ public final class AutomationRunStore {
 	 */
 	public static String persistAgentWait(String runId, String projectId, String nodeId, String outputVar,
 			String outputValue, String outputPreview, String agentRunId, String roomId, String resumeNodeId,
-			String createdBy, Instant expiresAt, long durationMs) {
+			Pair<String, String> createdBy, Instant expiresAt, long durationMs) {
 		IRDBMSEngine schedulerDb = requireSchedulerDb("persisting the automation agent wait");
 		String waitId = UUID.randomUUID().toString();
 		Timestamp now = toTimestamp(Instant.now());
@@ -634,7 +650,8 @@ public final class AutomationRunStore {
 					ps.setString(index++, roomId);
 					schedulerDb.getQueryUtil().setNullableString(ps, index++, resumeNodeId);
 					ps.setString(index++, AutomationConstants.WAIT_STATUS_PENDING);
-					schedulerDb.getQueryUtil().setNullableString(ps, index++, createdBy);
+					schedulerDb.getQueryUtil().setNullableString(ps, index++, createdBy.getValue0());
+					schedulerDb.getQueryUtil().setNullableString(ps, index++, createdBy.getValue1());
 					ps.setTimestamp(index++, now);
 					ps.setTimestamp(index, toTimestamp(expiresAt));
 				});
@@ -660,8 +677,8 @@ public final class AutomationRunStore {
 		}
 		SelectQueryStruct qs = new SelectQueryStruct();
 		for (String column : new String[] { AutomationConstants.WAIT_ID, RUN_ID, NODE_ID, AutomationConstants.WAIT_TYPE,
-				AGENT_RUN_ID, ROOM_ID, AutomationConstants.RESUME_NODE_ID, STATUS, CREATED_BY, STARTED_AT,
-				AutomationConstants.EXPIRES_AT }) {
+				AGENT_RUN_ID, ROOM_ID, AutomationConstants.RESUME_NODE_ID, STATUS, CREATED_BY, CREATED_BY_TYPE,
+				STARTED_AT, AutomationConstants.EXPIRES_AT }) {
 			qs.addSelector(new QueryColumnSelector(TABLE_RUN_WAITS + "__" + column, column));
 		}
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_RUN_WAITS + "__" + RUN_ID, "==", runId,
@@ -729,19 +746,21 @@ public final class AutomationRunStore {
 	 *
 	 * @param runId      Automation run identifier
 	 * @param waitId     wait identifier
-	 * @param resolvedBy project editor who reconciled the completed agent run
+	 * @param resolvedBy the login of the project editor who reconciled the
+	 *                   completed agent run, as its user id and login type
 	 */
-	public static void resolveWait(String runId, String waitId, String resolvedBy) {
+	public static void resolveWait(String runId, String waitId, Pair<String, String> resolvedBy) {
 		IRDBMSEngine schedulerDb = requireSchedulerDb("resolving the automation wait");
 		try {
 			QueryExecutionUtility.write(schedulerDb, conn -> {
 				try (PreparedStatement ps = conn.prepareStatement(RESOLVE_RUN_WAIT)) {
 					ps.setString(1, AutomationConstants.WAIT_STATUS_RESOLVED);
 					ps.setTimestamp(2, toTimestamp(Instant.now()));
-					schedulerDb.getQueryUtil().setNullableString(ps, 3, resolvedBy);
-					ps.setString(4, waitId);
-					ps.setString(5, runId);
-					ps.setString(6, AutomationConstants.WAIT_STATUS_RESUMING);
+					schedulerDb.getQueryUtil().setNullableString(ps, 3, resolvedBy.getValue0());
+					schedulerDb.getQueryUtil().setNullableString(ps, 4, resolvedBy.getValue1());
+					ps.setString(5, waitId);
+					ps.setString(6, runId);
+					ps.setString(7, AutomationConstants.WAIT_STATUS_RESUMING);
 					requireSingleRow(ps.executeUpdate(), "resolve the automation wait", runId, null);
 				}
 				return null;
@@ -772,7 +791,7 @@ public final class AutomationRunStore {
 
 	private static void insertRun(Connection conn, AbstractSqlQueryUtil queryUtil, String runId, String projectId,
 			String automationId, int definitionVersion, String definitionHash, String definitionSnapshot,
-			String inputSnapshot, String triggerType, int totalNodes, String createdBy, Timestamp now)
+			String inputSnapshot, String triggerType, int totalNodes, Pair<String, String> createdBy, Timestamp now)
 			throws SQLException, UnsupportedEncodingException {
 		try (PreparedStatement ps = conn.prepareStatement(INSERT_RUN)) {
 			int index = 1;
@@ -788,7 +807,8 @@ public final class AutomationRunStore {
 			ps.setTimestamp(index++, now);
 			ps.setTimestamp(index++, now);
 			ps.setInt(index++, totalNodes);
-			ps.setString(index++, createdBy);
+			ps.setString(index++, createdBy.getValue0());
+			queryUtil.setNullableString(ps, index++, createdBy.getValue1());
 			ps.executeUpdate();
 		}
 	}
@@ -819,11 +839,11 @@ public final class AutomationRunStore {
 	 * identity, so repeated executions never overwrite each other and clients do
 	 * not have to parse synthetic identifiers.
 	 *
-	 * @param runId         owning run
-	 * @param loopNodeId    canonical parent loop node
+	 * @param runId          owning run
+	 * @param loopNodeId     canonical parent loop node
 	 * @param iterationIndex zero-based iteration
-	 * @param orderedNodes  body nodes in deterministic execution-history order
-	 * @param traceRoomIds  optional conversational room IDs keyed by source node
+	 * @param orderedNodes   body nodes in deterministic execution-history order
+	 * @param traceRoomIds   optional conversational room IDs keyed by source node
 	 * @return runtime node IDs keyed by canonical body node ID
 	 */
 	public static Map<String, String> insertLoopIterationNodes(String runId, String loopNodeId, int iterationIndex,
@@ -1076,6 +1096,7 @@ public final class AutomationRunStore {
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + TOTAL_NODES, TOTAL_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + COMPLETED_NODES, COMPLETED_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY, CREATED_BY));
+		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY_TYPE, CREATED_BY_TYPE));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + RESULT_SUMMARY_COL, RESULT_SUMMARY_COL));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_RUNS + "__" + PROJECT_ID, "==", projectId,
@@ -1086,14 +1107,16 @@ public final class AutomationRunStore {
 		List<Map<String, Object>> results = new ArrayList<>();
 		List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(schedulerDb, qs);
 		if (rows != null) {
-			// A database that compares ignoring case or accents must not hand another scope's runs to a look-alike id.
+			// A database that compares ignoring case or accents must not hand another
+			// scope's runs to a look-alike id.
 			rows.stream().filter(row -> projectId.equals(row.get(PROJECT_ID))).forEach(results::add);
 		}
 		return results;
 	}
 
 	/**
-	 * The newest runs of one automation in one run scope, newest first, with started and completed as timestamps.
+	 * The newest runs of one automation in one run scope, newest first, with
+	 * started and completed as timestamps.
 	 *
 	 * @param runScope     automation project ID or inline run scope
 	 * @param automationId logical automation stored in {@code AUTOMATION_ID}
@@ -1119,7 +1142,8 @@ public final class AutomationRunStore {
 		List<Map<String, Object>> results = new ArrayList<>();
 		List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(schedulerDb, qs);
 		if (rows != null) {
-			// exact match again: a case- or accent-insensitive database must not return a look-alike scope's runs
+			// exact match again: a case- or accent-insensitive database must not return a
+			// look-alike scope's runs
 			for (Map<String, Object> row : rows) {
 				if (runScope.equals(row.get(PROJECT_ID)) && automationId.equals(row.get(AUTOMATION_ID))) {
 					row.put(STARTED_AT, toTimestampSafe(row.get(STARTED_AT)));
@@ -1145,13 +1169,15 @@ public final class AutomationRunStore {
 	}
 
 	/**
-	 * Deletes one run of one automation in one run scope, with its source snapshot, node outputs, and waits, in one
-	 * transaction. A run id from another scope or automation deletes nothing.
+	 * Deletes one run of one automation in one run scope, with its source snapshot,
+	 * node outputs, and waits, in one transaction. A run id from another scope or
+	 * automation deletes nothing.
 	 *
 	 * @param runScope     Automation project ID or inline run scope
 	 * @param automationId logical automation stored in {@code AUTOMATION_ID}
 	 * @param runId        the run
-	 * @return 1 when the run was deleted, else 0; 0 when the scheduler DB is unavailable
+	 * @return 1 when the run was deleted, else 0; 0 when the scheduler DB is
+	 *         unavailable
 	 * @throws IllegalStateException when the rows cannot be deleted
 	 */
 	public static int deleteRun(String runScope, String automationId, String runId) {
@@ -1209,6 +1235,7 @@ public final class AutomationRunStore {
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + TOTAL_NODES, TOTAL_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + COMPLETED_NODES, COMPLETED_NODES));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY, CREATED_BY));
+		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + CREATED_BY_TYPE, CREATED_BY_TYPE));
 		qs.addSelector(new QueryColumnSelector(TABLE_RUNS + "__" + RESULT_SUMMARY_COL, RESULT_SUMMARY_COL));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_RUNS + "__" + RUN_ID, "==", runId,
@@ -1295,28 +1322,28 @@ public final class AutomationRunStore {
 		SelectQueryStruct qs = savedResultMetadataQuery(false);
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + RUN_ID, "==", runId,
 				PixelDataType.CONST_STRING));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
-				TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE, "==",
-				AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE,
+						"==", AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
 		qs.addOrderBy(TABLE_SAVED_RESULTS + "__" + AutomationConstants.CREATED_AT,
 				QueryColumnOrderBySelector.ORDER_BY_DIRECTION.ASC.toString());
-		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
-				requireSchedulerDb("loading automation saved-result references"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility
+				.flushRsToMap(requireSchedulerDb("loading automation saved-result references"), qs);
 		return results != null ? results : new ArrayList<>();
 	}
 
 	/** Returns one retained result, including its table schema or bounded value. */
 	public static Map<String, Object> getSavedResult(String resultId) {
 		SelectQueryStruct qs = savedResultMetadataQuery(true);
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
-				TABLE_SAVED_RESULTS + "__" + AutomationConstants.RESULT_ID, "==", resultId,
-				PixelDataType.CONST_STRING));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
-				TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE, "==",
-				AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + AutomationConstants.RESULT_ID, "==",
+						resultId, PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(TABLE_SAVED_RESULTS + "__" + AutomationConstants.CAPTURE_STATE,
+						"==", AutomationConstants.CAPTURE_STATE_RETAINED, PixelDataType.CONST_STRING));
 		qs.setLimit(1);
-		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
-				requireSchedulerDb("loading an automation saved result"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility
+				.flushRsToMap(requireSchedulerDb("loading an automation saved result"), qs);
 		return results == null || results.isEmpty() ? null : results.get(0);
 	}
 
@@ -1324,13 +1351,13 @@ public final class AutomationRunStore {
 	public static List<Map<String, Object>> getSavedResultChunkMetadata(String resultId) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		addChunkSelectors(qs, false);
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
-				TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==", resultId,
-				PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==",
+						resultId, PixelDataType.CONST_STRING));
 		qs.addOrderBy(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_INDEX,
 				QueryColumnOrderBySelector.ORDER_BY_DIRECTION.ASC.toString());
-		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
-				requireSchedulerDb("loading saved-result chunk metadata"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility
+				.flushRsToMap(requireSchedulerDb("loading saved-result chunk metadata"), qs);
 		return results != null ? results : new ArrayList<>();
 	}
 
@@ -1338,15 +1365,15 @@ public final class AutomationRunStore {
 	public static Map<String, Object> getSavedResultChunk(String resultId, int chunkIndex) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		addChunkSelectors(qs, true);
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
-				TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==", resultId,
-				PixelDataType.CONST_STRING));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(
-				TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_INDEX, "==", chunkIndex,
-				PixelDataType.CONST_INT));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.RESULT_ID, "==",
+						resultId, PixelDataType.CONST_STRING));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_INDEX, "==",
+						chunkIndex, PixelDataType.CONST_INT));
 		qs.setLimit(1);
-		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(
-				requireSchedulerDb("loading a saved-result chunk"), qs);
+		List<Map<String, Object>> results = QueryExecutionUtility
+				.flushRsToMap(requireSchedulerDb("loading a saved-result chunk"), qs);
 		return results == null || results.isEmpty() ? null : results.get(0);
 	}
 
@@ -1356,13 +1383,12 @@ public final class AutomationRunStore {
 				AutomationConstants.PARENT_NODE_ID, AutomationConstants.ITERATION_INDEX,
 				AutomationConstants.RESULT_KIND, AutomationConstants.FORMAT_VERSION, AutomationConstants.ROW_COUNT,
 				AutomationConstants.BYTE_COUNT, AutomationConstants.CHECKSUM, AutomationConstants.CREATED_AT,
-				AutomationConstants.RETAIN_UNTIL, AutomationConstants.CAPTURE_STATE,
-				AutomationConstants.RESULT_ROLE, AutomationConstants.LOGICAL_NAME }) {
+				AutomationConstants.RETAIN_UNTIL, AutomationConstants.CAPTURE_STATE, AutomationConstants.RESULT_ROLE,
+				AutomationConstants.LOGICAL_NAME }) {
 			qs.addSelector(new QueryColumnSelector(TABLE_SAVED_RESULTS + "__" + column, column));
 		}
 		if (includePayload) {
-			qs.addSelector(new QueryColumnSelector(
-					TABLE_SAVED_RESULTS + "__" + AutomationConstants.PAYLOAD_VALUE,
+			qs.addSelector(new QueryColumnSelector(TABLE_SAVED_RESULTS + "__" + AutomationConstants.PAYLOAD_VALUE,
 					AutomationConstants.PAYLOAD_VALUE));
 		}
 		return qs;
@@ -1375,8 +1401,7 @@ public final class AutomationRunStore {
 			qs.addSelector(new QueryColumnSelector(TABLE_RESULT_CHUNKS + "__" + column, column));
 		}
 		if (includePayload) {
-			qs.addSelector(new QueryColumnSelector(
-					TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_VALUE,
+			qs.addSelector(new QueryColumnSelector(TABLE_RESULT_CHUNKS + "__" + AutomationConstants.CHUNK_VALUE,
 					AutomationConstants.CHUNK_VALUE));
 		}
 	}
@@ -1433,9 +1458,9 @@ public final class AutomationRunStore {
 	/**
 	 * Marks only the unselected nodes in one materialized loop iteration skipped.
 	 *
-	 * @param runId  owning run
+	 * @param runId   owning run
 	 * @param nodeIds runtime node IDs that remain pending
-	 * @param reason persisted skip explanation
+	 * @param reason  persisted skip explanation
 	 */
 	public static void skipPendingNodes(String runId, List<String> nodeIds, String reason) {
 		if (nodeIds == null || nodeIds.isEmpty()) {
@@ -1471,7 +1496,10 @@ public final class AutomationRunStore {
 				modelMessageId, agentRunId);
 	}
 
-	/** Updates a node output and its internal storage kind after successful execution. */
+	/**
+	 * Updates a node output and its internal storage kind after successful
+	 * execution.
+	 */
 	public static void updateNodeSuccess(String runId, String nodeId, Timestamp startedAt, long durationMs,
 			String outputVar, String outputKind, String outputValue, String outputPreview, String modelMessageId,
 			String agentRunId) {
@@ -1561,8 +1589,8 @@ public final class AutomationRunStore {
 			ps.setLong(index++, byteCount);
 			ps.setString(index++, checksum);
 			ps.setTimestamp(index++, created);
-			ps.setTimestamp(index++, toTimestamp(created.toInstant()
-					.plusSeconds(AutomationConstants.SAVED_RESULT_RETENTION_DAYS * 24L * 60 * 60)));
+			ps.setTimestamp(index++, toTimestamp(
+					created.toInstant().plusSeconds(AutomationConstants.SAVED_RESULT_RETENTION_DAYS * 24L * 60 * 60)));
 			ps.setString(index++, AutomationConstants.CAPTURE_STATE_RETAINED);
 			ps.setString(index++, AutomationConstants.RESULT_ROLE_OUTPUT);
 			queryUtil.setNullableString(ps, index++, outputVar);
@@ -1572,7 +1600,6 @@ public final class AutomationRunStore {
 			requireSingleRow(ps.executeUpdate(), "persist the saved automation value", runId, nodeId);
 		}
 	}
-
 
 	/**
 	 * Persists the durable agent-run ID as soon as an asynchronous child is
@@ -1746,7 +1773,8 @@ public final class AutomationRunStore {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TABLE_NODE_OUTPUTS + "__" + AGENT_RUN_ID, "==",
 					agentRunId, PixelDataType.CONST_STRING));
 			qs.setLimit(1L);
-			// The SQL match may ignore case or accents; the scope must be exact, as in getRunsForProject.
+			// The SQL match may ignore case or accents; the
+			// scope must be exact, as in getRunsForProject.
 			return QueryExecutionUtility.flushRsToMap(schedulerDb, qs).stream()
 					.anyMatch(row -> projectId.equals(row.get(PROJECT_ID)));
 		} catch (Exception e) {

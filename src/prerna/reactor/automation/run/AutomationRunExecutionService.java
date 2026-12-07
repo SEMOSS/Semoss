@@ -51,8 +51,10 @@ import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.algorithm.api.ITableDataFrame;
+import prerna.auth.AccessToken;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.WorkRoutineDocuments;
@@ -175,8 +177,8 @@ final class AutomationRunExecutionService {
 
 		String normalizedTriggerType = triggerType(triggerType);
 		AutomationRunStore.initializeRun(runId, runScope, automationId, AutomationConstants.PYTHON_DOC_CURRENT_VERSION,
-				definition.hash(), definition.snapshot(), effectiveInputs, normalizedTriggerType,
-				service.currentUserId(), runNodes, traceRoomIds, files.nodeSources());
+				definition.hash(), definition.snapshot(), effectiveInputs, normalizedTriggerType, service.currentUser(),
+				runNodes, traceRoomIds, files.nodeSources());
 		UserAuditTrailUtils.recordAutomationEvent(insight.getUser(), AuditEventType.AUTOMATION_RUN_START, runScope,
 				runId, null, Map.of("triggerType", normalizedTriggerType, "nodeCount", runNodes.size(), "inputKeys",
 						new ArrayList<>(effectiveInputs.keySet())));
@@ -1660,7 +1662,8 @@ final class AutomationRunExecutionService {
 		String workspaceId = stringValue(config.get(AutomationConstants.CONFIG_WORKSPACE_ID));
 		RoomUtils.createRoomIfNotExists(roomId, executionInsight, null, null,
 				workspaceId == null ? null : workspaceId.trim(), generatedAgentRoomOptions(config), null, null, null);
-		// a Collaboration routine's reference documents go into the room before its agent starts
+		// a Collaboration routine's reference documents
+		// go into the room before its agent starts
 		String routineId = stringValue(config.get(AutomationConstants.CONFIG_ROUTINE_ID));
 		if (routineId != null && Boolean.TRUE.equals(config.get(AutomationConstants.CONFIG_COLLABORATION_ROUTINE))) {
 			try {
@@ -1672,8 +1675,9 @@ final class AutomationRunExecutionService {
 	}
 
 	/**
-	 * Room options a generated agent node asks for: extra skills and MCP tools (access is checked when the run loads
-	 * them) and the Collaboration routine flag, which only narrows what the run may do.
+	 * Room options a generated agent node asks for: extra skills and MCP tools
+	 * (access is checked when the run loads them) and the Collaboration routine
+	 * flag, which only narrows what the run may do.
 	 */
 	static Map<String, Object> generatedAgentRoomOptions(Map<String, Object> config) {
 		Map<String, Object> options = new LinkedHashMap<>();
@@ -1692,7 +1696,8 @@ final class AutomationRunExecutionService {
 			for (Object mcp : mcps) {
 				String mcpId = mcp instanceof Map<?, ?> ref ? stringValue(ref.get("id")) : null;
 				if (mcpId != null && !mcpId.isBlank()) {
-					// the room's own mcp shape: a run reads the id, the room's settings show the name and type
+					// the room's own mcp shape: a run reads the id,
+					// the room's settings show the name and type
 					Map<?, ?> ref = (Map<?, ?>) mcp;
 					refs.add(Map.of("id", mcpId.trim(), "name", String.valueOf(ref.get("name")), "type",
 							String.valueOf(ref.get("type"))));
@@ -2206,7 +2211,7 @@ final class AutomationRunExecutionService {
 				String preview = AutomationRuntimeUtils.generatePreview(output);
 				AutomationRunStore.persistAgentWait(runId, projectId, nodeId,
 						(String) node.get(AutomationConstants.NODE_FIELD_OUTPUT_VAR), output, preview, agentRunId,
-						traceRoomId, resumeNodeId, currentUserId(),
+						traceRoomId, resumeNodeId, currentUser(),
 						Instant.now().plus(DEFAULT_AGENT_APPROVAL_TIMEOUT_HOURS, ChronoUnit.HOURS), duration);
 				streamNodeProgress(runId, node, AutomationConstants.NODE_STATUS_WAITING_FOR_INPUT, duration, preview,
 						null, traceForNode(node, traceRoomId, null, agentRunId, "INPUT_REQUIRED"));
@@ -2273,7 +2278,7 @@ final class AutomationRunExecutionService {
 		String waitingNodeId = stringValue(wait.get(AutomationConstants.NODE_ID));
 		String message = "Run cancelled by user";
 		AutomationRunStore.updateNodeFailed(runId, waitingNodeId, utcNow(), 0, message);
-		AutomationRunStore.resolveWait(runId, stringValue(wait.get(AutomationConstants.WAIT_ID)), currentUserId());
+		AutomationRunStore.resolveWait(runId, stringValue(wait.get(AutomationConstants.WAIT_ID)), currentUser());
 		AutomationRunStore.skipPendingNodes(runId, message);
 		AutomationRunStore.completeRun(runId, projectId, AutomationConstants.STATUS_CANCELLED, waitingNodeId, message);
 		return buildResult(runId, projectId, Map.of("error", message));
@@ -2343,7 +2348,7 @@ final class AutomationRunExecutionService {
 			AutomationRunStore.updateNodeSuccess(runId, waitingNodeId, utcNow(), 0,
 					(String) waitingNode.get(AutomationConstants.NODE_FIELD_OUTPUT_VAR), output,
 					AutomationRuntimeUtils.generatePreview(output), null, agentRunId);
-			AutomationRunStore.resolveWait(runId, waitId, currentUserId());
+			AutomationRunStore.resolveWait(runId, waitId, currentUser());
 
 			executionInsightLease = openExecutionInsight(projectId, runId);
 			executionInsight = executionInsightLease.insight();
@@ -2396,7 +2401,7 @@ final class AutomationRunExecutionService {
 				AutomationConstants.NODE_OUTPUT_MAX_BYTES, "Automation agent terminal result");
 		AutomationRunStore.updateNodeFailedWithResult(runId, waitingNodeId, utcNow(), 0, null, output,
 				AutomationRuntimeUtils.generatePreview(output), agentRunId, message);
-		AutomationRunStore.resolveWait(runId, waitId, currentUserId());
+		AutomationRunStore.resolveWait(runId, waitId, currentUser());
 		AutomationRunStore.skipPendingNodes(runId, "Skipped because the agent run did not complete");
 		AutomationRunStore.completeRun(runId, projectId,
 				"CANCELLED".equalsIgnoreCase(agentStatus) ? AutomationConstants.STATUS_CANCELLED
@@ -2487,12 +2492,13 @@ final class AutomationRunExecutionService {
 	}
 
 	/**
-	 * Returns the acting user's ID, or the system user when the request carries no
-	 * login token.
+	 * Returns the acting user's primary login, as its user id and login type, or
+	 * the system user, with no login type, when the request carries no login token.
 	 */
-	private String currentUserId() {
-		return requestInsight.getUser().getPrimaryLoginToken() == null ? AutomationConstants.SYSTEM_USER_ID
-				: requestInsight.getUser().getPrimaryLoginToken().getId();
+	private Pair<String, String> currentUser() {
+		AccessToken token = requestInsight.getUser().getPrimaryLoginToken();
+		return token == null ? Pair.with(AutomationConstants.SYSTEM_USER_ID, (String) null)
+				: Pair.with(token.getId(), token.getProvider().getLabel());
 	}
 
 	/**

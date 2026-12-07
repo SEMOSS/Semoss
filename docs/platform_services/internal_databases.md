@@ -26,6 +26,18 @@ SEMOSS separates platform metadata into system databases. They can use embedded 
 
 External connector state also lives in the security database: `GITHUB_APP` holds the configured app, `GITHUB_PROJECT_LINK` maps projects to repositories, and `MS_GRAPH_SUBSCRIPTION` holds Microsoft change-notification subscriptions and subscriber credentials. [SecurityExternalConnectorsUtils](../../src/prerna/auth/utils/SecurityExternalConnectorsUtils.java) manages these records. See [Monolith webhooks](../integrations/monolith_webhooks.md) for setup, delivery, and renewal behavior.
 
+## Scheduler database
+
+The scheduler database holds the Quartz job store and the platform's own tables beside it, defined in [SchedulerOwlCreator](../../src/prerna/reactor/scheduler/SchedulerOwlCreator.java).
+
+| Table | Role |
+| --- | --- |
+| `SMSS_JOB_RECIPES` | One row per scheduled job: the pixel it runs, its schedule, and the id and login type of the login that owns it (`USER_ID`, `USER_TYPE`) |
+| `AUTOMATION_RUNS` | One row per Automation run, with the id and login type of the login that started it (`CREATED_BY`, `CREATED_BY_TYPE`); a run no signed in user started is the `system` user with no type |
+| `AUTOMATION_RUN_WAITS` | Points where a run waits for input, with the login whose run made the wait (`CREATED_BY`, `CREATED_BY_TYPE`) and the login that resolved it (`RESOLVED_BY`, `RESOLVED_BY_TYPE`) |
+
+`ListAllJobs` lists the jobs one login owns from a user id and an optional `userType`; a job with no `USER_TYPE` matches its id under any login type. At startup, [SchedulerDatabaseUtility](../../src/prerna/reactor/scheduler/SchedulerDatabaseUtility.java) and [AutomationRunStore](../../src/prerna/reactor/automation/run/AutomationRunStore.java) give rows with no login type the type of their id's sole login in `SMSS_USER` ([LoginTypeFill](../../src/prerna/auth/utils/LoginTypeFill.java)).
+
 ## Prompt database
 
 With the integration of GenAI capabilities, managing prompts effectively is crucial.
