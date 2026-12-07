@@ -164,12 +164,12 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	/**
-	 * Adds a person the way an admin does, under their email with the native login
-	 * type, with access to an engine.
+	 * Adds a person the way an admin does, with their email as the id, the native
+	 * login type and no other details, with access to an engine.
 	 */
 	private void addAdminAddedUserWithEngineAccess(String email, String engineId) throws Exception {
-		assertTrue(SecurityUpdateUtils.registerUser(email, null, email, null, AuthProvider.NATIVE.getLabel(), null,
-				null, null, false, false, false, null));
+		assertTrue(SecurityUpdateUtils.registerUser(email, null, null, null, AuthProvider.NATIVE.getLabel(), null, null,
+				null, false, false, false, null));
 		QueryExecutionUtility.executeUpdate(securityDb,
 				"INSERT INTO ENGINEPERMISSION (USERID, TYPE, PERMISSION, ENGINEID) VALUES (?,?,?,?)", ps -> {
 					ps.setString(1, email);

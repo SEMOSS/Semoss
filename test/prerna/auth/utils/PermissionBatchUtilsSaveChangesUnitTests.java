@@ -45,6 +45,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
@@ -317,9 +318,10 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	private void insertRowWithNoLevel(String table, String idColumn, String id, String userId) throws Exception {
 		try (Connection conn = securityDb.getConnection();
 				PreparedStatement ps = conn.prepareStatement(
-						"INSERT INTO " + table + " (USERID, " + idColumn + ", PERMISSION) VALUES (?,?,NULL)")) {
+						"INSERT INTO " + table + " (USERID, TYPE, " + idColumn + ", PERMISSION) VALUES (?,?,?,NULL)")) {
 			ps.setString(1, userId);
-			ps.setString(2, id);
+			ps.setString(2, AuthProvider.NATIVE.getLabel());
+			ps.setString(3, id);
 			ps.execute();
 			if (!conn.getAutoCommit()) {
 				conn.commit();

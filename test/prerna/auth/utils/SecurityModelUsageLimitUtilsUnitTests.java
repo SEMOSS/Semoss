@@ -351,8 +351,25 @@ class SecurityModelUsageLimitUtilsUnitTests {
 	@Test
 	void deleteDirectLimitsWithoutGrant_keepsTheLimitsOfGrantsThatRemain() throws Exception {
 		addGrant("jdoe");
+		save(ModelUsageLimitKey.direct(MODEL, "jdoe", "NATIVE"), tokensADay(100));
+		save(ModelUsageLimitKey.direct("model-2", "jdoe", "NATIVE"), tokensADay(200));
+
+		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), conn -> {
+			SecurityModelUsageLimitUtils.deleteDirectLimitsWithoutGrant(conn, "jdoe");
+			return null;
+		});
+
+		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "jdoe", "NATIVE")));
+		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct("model-2", "jdoe", "NATIVE")));
+	}
+
+	@Test
+	void deleteDirectLimitsWithoutGrant_keepsTheFirstAdminsLimitBesideTheirGrantWithNoLoginType() throws Exception {
+		// The first admin, before their first sign in, holds a grant and a limit
+		// with no login type
+		execute("INSERT INTO ENGINEPERMISSION (USERID, TYPE, ENGINEID, PERMISSION, ENDDATE) VALUES ('jdoe', NULL, '"
+				+ MODEL + "', 3, NULL)");
 		save(ModelUsageLimitKey.direct(MODEL, "jdoe", null), tokensADay(100));
-		save(ModelUsageLimitKey.direct("model-2", "jdoe", null), tokensADay(200));
 
 		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), conn -> {
 			SecurityModelUsageLimitUtils.deleteDirectLimitsWithoutGrant(conn, "jdoe");
@@ -360,7 +377,6 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		});
 
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "jdoe", null)));
-		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct("model-2", "jdoe", null)));
 	}
 
 	/*
@@ -480,7 +496,7 @@ class SecurityModelUsageLimitUtilsUnitTests {
 	void resolve_aDirectLimitWinsOverTeams() throws Exception {
 		addGrant("jdoe");
 		addTeam("data", "2026-01-01 00:00:00", "2026-02-01 00:00:00");
-		save(ModelUsageLimitKey.direct(MODEL, "jdoe", null), tokensADay(100));
+		save(ModelUsageLimitKey.direct(MODEL, "jdoe", "NATIVE"), tokensADay(100));
 		save(ModelUsageLimitKey.team(MODEL, "data", "CUSTOM"), sharedCostADay(1_000_000));
 
 		ModelUsageLimitPath path = resolveJdoe();
@@ -796,9 +812,13 @@ class SecurityModelUsageLimitUtilsUnitTests {
 				ModelUsageLimitKey.grantee(MODEL, "prompt-guard", "GUARDRAIL"), true));
 	}
 
+	/**
+	 * Gives a person's native login, the login {@link #resolveJdoe()} asks for, a
+	 * grant on the model.
+	 */
 	private void addGrant(String userId) throws Exception {
-		execute("INSERT INTO ENGINEPERMISSION (USERID, ENGINEID, PERMISSION, ENDDATE) VALUES ('" + userId + "', '"
-				+ MODEL + "', 3, NULL)");
+		execute("INSERT INTO ENGINEPERMISSION (USERID, TYPE, ENGINEID, PERMISSION, ENDDATE) VALUES ('" + userId
+				+ "', 'NATIVE', '" + MODEL + "', 3, NULL)");
 	}
 
 	private void addTeam(String teamId, String joined, String granted) throws Exception {

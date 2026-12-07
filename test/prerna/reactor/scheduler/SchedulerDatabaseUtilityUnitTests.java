@@ -187,14 +187,16 @@ class SchedulerDatabaseUtilityUnitTests {
 			assertEquals(projectJobs,
 					SchedulerDatabaseUtility.retrieveUsersJobsForProject("project", "alice", null, null));
 			assertEquals(projectJobs, SchedulerDatabaseUtility.retrieveUsersJobs("alice", null, null));
-			// the owner's login type: theirs and a job
-			// kept with none match, another type does not
+			// A job matches its owner's login type and no other
 			assertEquals("NATIVE", projectJobs.get("project.job").get(SchedulerConstants.USER_TYPE));
 			assertEquals(projectJobs, SchedulerDatabaseUtility.retrieveUsersJobs("alice", "NATIVE", null));
 			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobs("alice", "MICROSOFT", null).isEmpty());
+			// A job with no login type matches only an ask by the id alone
 			db.execute("UPDATE SMSS_JOB_RECIPES SET USER_TYPE = NULL WHERE JOB_ID = 'job'");
-			assertEquals(java.util.Set.of("project.job"), SchedulerDatabaseUtility
-					.retrieveUsersJobsForProject("project", "alice", "MICROSOFT", null).keySet());
+			assertTrue(SchedulerDatabaseUtility.retrieveUsersJobsForProject("project", "alice", "MICROSOFT", null)
+					.isEmpty());
+			assertEquals(java.util.Set.of("project.job"),
+					SchedulerDatabaseUtility.retrieveUsersJobsForProject("project", "alice", null, null).keySet());
 			assertEquals(2, SchedulerDatabaseUtility.retrieveAllJobs(null).size());
 		} finally {
 			SchedulerDatabaseUtility.queryUtil = null;
