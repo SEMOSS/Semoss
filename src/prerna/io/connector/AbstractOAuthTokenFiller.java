@@ -67,8 +67,8 @@ import prerna.util.ValueUtils;
  * token</li>
  * </ol>
  * All three read their configuration from the social properties under the given
- * prefix, falling back to provider-specific defaults exposed as the protected
- * hooks below. A new provider is therefore added by defining an
+ * provider key, falling back to provider-specific defaults exposed as the
+ * protected hooks below. A new provider is therefore added by defining an
  * {@link prerna.auth.AuthProvider} entry plus a subclass that overrides only
  * the hooks it needs - no changes are required in the web (Monolith) layer.
  */
@@ -79,8 +79,8 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	private static final String UTF8 = StandardCharsets.UTF_8.name();
 	private static final ObjectMapper JSON = new ObjectMapper();
 
-	// fallback redirect/callback URL used when {prefix}redirect_uri is not
-	// configured; supplied per request by the unified login endpoint
+	// fallback redirect/callback URL used when the provider's redirect_uri is
+	// not configured; supplied per request by the unified login endpoint
 	private String defaultRedirectUri = null;
 
 	@Override
@@ -89,37 +89,43 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	}
 
 	/**
-	 * Resolve the redirect URI for this provider: the configured
-	 * {@code {prefix}redirect_uri} when present, otherwise the fallback set via
+	 * Resolve the redirect URI for this provider: its configured
+	 * {@code redirect_uri} when present, otherwise the fallback set via
 	 * {@link #setDefaultRedirectUri(String)} (the current callback URL).
 	 *
-	 * @param prefix social.properties prefix for the provider
+	 * @param providerKey the provider's key in social.properties
 	 * @return the redirect URI to send to the provider
 	 */
-	protected String resolveRedirectUri(String prefix) {
-		return resolve(socialData.getProperty(prefix + "redirect_uri"), defaultRedirectUri);
+	protected String resolveRedirectUri(String providerKey) {
+		return resolve(socialData.getProviderProperty(providerKey, "redirect_uri"), defaultRedirectUri);
 	}
 
 	// ------------------------------------------------------------------
 	// provider override hooks - defaults keep everything driven by config
 	// ------------------------------------------------------------------
 
-	/** Default authorize endpoint used when {@code {prefix}auth_url} is not set. */
-	protected String getDefaultAuthorizeUrl(String prefix) {
-		return null;
-	}
-
-	/** Default token endpoint used when {@code {prefix}token_url} is not set. */
-	protected String getDefaultTokenUrl(String prefix) {
+	/**
+	 * Default authorize endpoint used when the provider's {@code auth_url} is not
+	 * set.
+	 */
+	protected String getDefaultAuthorizeUrl(String providerKey) {
 		return null;
 	}
 
 	/**
-	 * Default userinfo endpoint used when {@code {prefix}userinfo_url} is not set.
-	 * Returning {@code null}/empty means this provider does not fetch a profile at
-	 * login time and {@link #fillAccessToken(AccessToken, String)} becomes a no-op.
+	 * Default token endpoint used when the provider's {@code token_url} is not set.
 	 */
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultTokenUrl(String providerKey) {
+		return null;
+	}
+
+	/**
+	 * Default userinfo endpoint used when the provider's {@code userinfo_url} is
+	 * not set. Returning {@code null}/empty means this provider does not fetch a
+	 * profile at login time and {@link #fillAccessToken(AccessToken, String)}
+	 * becomes a no-op.
+	 */
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return null;
 	}
 
@@ -151,24 +157,25 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 		return null;
 	}
 
-	/** Default OAuth scope used when {@code {prefix}scope} is not set. */
-	protected String getDefaultScope(String prefix) {
+	/** Default OAuth scope used when the provider's {@code scope} is not set. */
+	protected String getDefaultScope(String providerKey) {
 		return null;
 	}
 
 	/**
-	 * The scope the sign in asks for: {@code {prefix}scope} from social.properties,
-	 * or the provider's default when that is not set.
+	 * The scope the sign in asks for: the provider's {@code scope} from
+	 * social.properties, or the provider's default when that is not set.
 	 *
-	 * @param prefix social.properties prefix for the provider, such as {@code ms_}
+	 * @param providerKey the provider's key in social.properties, such as
+	 *                    {@code microsoft}
 	 * @return the requested scopes as one string, or null when there are none
 	 */
-	public String getRequestedScope(String prefix) {
-		return resolve(socialData.getProperty(prefix + "scope"), getDefaultScope(prefix));
+	public String getRequestedScope(String providerKey) {
+		return resolve(socialData.getProviderProperty(providerKey, "scope"), getDefaultScope(providerKey));
 	}
 
 	/** Extra provider-specific query params appended to the authorize redirect. */
-	protected Map<String, String> getExtraAuthorizeParams(String prefix) {
+	protected Map<String, String> getExtraAuthorizeParams(String providerKey) {
 		return new LinkedHashMap<>();
 	}
 
@@ -208,11 +215,12 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	// ------------------------------------------------------------------
 
 	@Override
-	public String buildAuthorizeRedirect(String prefix, String state) {
-		String clientId = socialData.getProperty(prefix + "client_id");
-		String redirectUri = resolveRedirectUri(prefix);
-		String scope = getRequestedScope(prefix);
-		String authUrl = resolve(socialData.getProperty(prefix + "auth_url"), getDefaultAuthorizeUrl(prefix));
+	public String buildAuthorizeRedirect(String providerKey, String state) {
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
+		String redirectUri = resolveRedirectUri(providerKey);
+		String scope = getRequestedScope(providerKey);
+		String authUrl = resolve(socialData.getProviderProperty(providerKey, "auth_url"),
+				getDefaultAuthorizeUrl(providerKey));
 
 		if (ValueUtils.isBlank(authUrl)) {
 			throw new IllegalArgumentException("Authorize URL can not be null or empty");
@@ -230,12 +238,12 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 			sb.append("&scope=").append(encode(scope));
 		}
 		sb.append("&state=").append(state);
-		for (Map.Entry<String, String> extra : getExtraAuthorizeParams(prefix).entrySet()) {
+		for (Map.Entry<String, String> extra : getExtraAuthorizeParams(providerKey).entrySet()) {
 			sb.append("&").append(extra.getKey()).append("=").append(extra.getValue());
 		}
 
 		String redirectUrl = sb.toString();
-		classLogger.debug("Sending redirect for prefix {}", prefix);
+		classLogger.debug("Sending redirect for provider {}", providerKey);
 		return redirectUrl;
 	}
 
@@ -244,12 +252,13 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	// ------------------------------------------------------------------
 
 	@Override
-	public AccessToken exchangeCodeForToken(String prefix, String code) {
-		String clientId = socialData.getProperty(prefix + "client_id");
-		String clientSecret = socialData.getProperty(prefix + "secret_key");
-		String redirectUri = resolveRedirectUri(prefix);
-		String scope = getRequestedScope(prefix);
-		String tokenUrl = resolve(socialData.getProperty(prefix + "token_url"), getDefaultTokenUrl(prefix));
+	public AccessToken exchangeCodeForToken(String providerKey, String code) {
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
+		String clientSecret = socialData.getProviderProperty(providerKey, "secret_key");
+		String redirectUri = resolveRedirectUri(providerKey);
+		String scope = getRequestedScope(providerKey);
+		String tokenUrl = resolve(socialData.getProviderProperty(providerKey, "token_url"),
+				getDefaultTokenUrl(providerKey));
 
 		if (ValueUtils.isBlank(tokenUrl)) {
 			throw new IllegalArgumentException("Token URL can not be null or empty");
@@ -276,21 +285,22 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	// ------------------------------------------------------------------
 
 	@Override
-	public void fillAccessToken(AccessToken accessToken, String prefix) {
-		String jsonPattern = resolve(socialData.getProperty(prefix + "jsonPattern"), getDefaultJsonPattern());
-		String[] beanProps = parseBeanProps(socialData.getProperty(prefix + "beanProps"));
+	public void fillAccessToken(AccessToken accessToken, String providerKey) {
+		String jsonPattern = resolve(socialData.getProviderProperty(providerKey, "jsonPattern"),
+				getDefaultJsonPattern());
+		String[] beanProps = parseBeanProps(socialData.getProviderProperty(providerKey, "beanProps"));
 		if (beanProps == null || beanProps.length == 0) {
 			beanProps = getDefaultBeanProps();
 		}
-		boolean sanitize = Boolean.parseBoolean(socialData.getProperty(prefix + "sanitizeUserResponse"));
+		boolean sanitize = Boolean.parseBoolean(socialData.getProviderProperty(providerKey, "sanitizeUserResponse"));
 
 		String output;
 		if (usesIdToken()) {
 			// OIDC: the claims live in the id_token JWT itself, no userinfo call
 			output = verifyIdTokenAndGetClaimsJson(accessToken.getAccess_token(), prefix);
 		} else {
-			String userInfoUrl = resolve(socialData.getProperty(prefix + "userinfo_url"),
-					getDefaultUserInfoUrl(prefix));
+			String userInfoUrl = resolve(socialData.getProviderProperty(providerKey, "userinfo_url"),
+					getDefaultUserInfoUrl(providerKey));
 			// no userinfo endpoint => profile is fetched lazily elsewhere; nothing to fill
 			if (ValueUtils.isBlank(userInfoUrl)) {
 				return;
@@ -346,38 +356,40 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	/**
 	 * Generic implementation of the group lookup shared by all OAuth providers.
 	 * <p>
-	 * Gated by {@code {prefix}groups}; when enabled, fetches
-	 * {@code {prefix}group_url} with the access token and parses the response
-	 * either as a delimited string ({@code {prefix}group_string_return} +
-	 * {@code {prefix}group_string_regex}) or as a flat JSON array
-	 * ({@code {prefix}groupJsonPattern}). The resulting groups are stored on the
-	 * token, with the group type set to the token's provider. Providers that expose
-	 * groups differently (e.g. the Microsoft Graph API) can override this hook.
+	 * Gated by the provider's {@code groups} setting; when enabled, fetches its
+	 * {@code group_url} with the access token and parses the response either as a
+	 * delimited string ({@code group_string_return} + {@code group_string_regex})
+	 * or as a flat JSON array ({@code groupJsonPattern}). The resulting groups are
+	 * stored on the token, with the group type set to the token's provider.
+	 * Providers that expose groups differently (e.g. the Microsoft Graph API) can
+	 * override this hook.
 	 */
 	@Override
-	public void fillUserGroups(AccessToken accessToken, String prefix) {
-		if (!Boolean.parseBoolean(socialData.getProperty(prefix + "groups"))) {
+	public void fillUserGroups(AccessToken accessToken, String providerKey) {
+		if (!Boolean.parseBoolean(socialData.getProviderProperty(providerKey, "groups"))) {
 			return;
 		}
-		String group_url = socialData.getProperty(prefix + "group_url");
+		String group_url = socialData.getProviderProperty(providerKey, "group_url");
 		String groupsJson = HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(), group_url,
 				HttpHelperUtility.bearerJsonHeaders(accessToken.getAccess_token()));
-		boolean sanitizeGroupResponse = Boolean.parseBoolean(socialData.getProperty(prefix + "sanitizeGroupResponse"));
+		boolean sanitizeGroupResponse = Boolean
+				.parseBoolean(socialData.getProviderProperty(providerKey, "sanitizeGroupResponse"));
 		if (sanitizeGroupResponse) {
 			groupsJson = groupsJson.replace("\\", "\\\\");
 		}
 		Set<String> userGroups = new HashSet<String>();
-		boolean groupStringResponse = Boolean.parseBoolean(socialData.getProperty(prefix + "group_string_return"));
+		boolean groupStringResponse = Boolean
+				.parseBoolean(socialData.getProviderProperty(providerKey, "group_string_return"));
 		if (groupStringResponse) {
-			String groupJsonPattern = socialData.getProperty(prefix + "groupJsonPattern");
+			String groupJsonPattern = socialData.getProviderProperty(providerKey, "groupJsonPattern");
 			JsonNode result = BeanFiller.getJmesResult(groupsJson, groupJsonPattern);
 			try {
 				String groupText = result.asText();
-				String regexPattern = socialData.getProperty(prefix + "group_string_regex");
+				String regexPattern = socialData.getProviderProperty(providerKey, "group_string_regex");
 				try {
 					Pattern.compile(regexPattern);
 				} catch (PatternSyntaxException e) {
-					classLogger.error("Invalid group_string_regex for prefix {}", prefix, e);
+					classLogger.error("Invalid group_string_regex for provider {}", providerKey, e);
 					throw new SemossPixelException("Pattern input is not a valid regex");
 				}
 				String[] groups = groupText.split(regexPattern);
@@ -387,11 +399,11 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 			} catch (SemossPixelException e) {
 				throw e;
 			} catch (Exception e) {
-				classLogger.error("Could not parse group string response for prefix {}", prefix, e);
+				classLogger.error("Could not parse group string response for provider {}", providerKey, e);
 				throw new SemossPixelException("Could not parse response as string");
 			}
 		} else {
-			String groupJsonPattern = socialData.getProperty(prefix + "groupJsonPattern");
+			String groupJsonPattern = socialData.getProviderProperty(providerKey, "groupJsonPattern");
 			JsonNode result = BeanFiller.getJmesResult(groupsJson, groupJsonPattern);
 			if ((result instanceof ArrayNode) && result.get(0) instanceof ObjectNode) {
 				throw new SemossPixelException("Group result must return flat array. Please check groupJsonPattern");

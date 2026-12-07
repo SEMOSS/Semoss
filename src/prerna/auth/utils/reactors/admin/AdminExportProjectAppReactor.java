@@ -39,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
@@ -132,14 +133,16 @@ public class AdminExportProjectAppReactor extends AbstractReactor {
 
 			logger.info("Grabbing project metadata to write to temporary file to zip...");
 			Map<String, Object> projectMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectId, null, false);
+			// With no folder prefix the metadata, dependency and agent files sit at
+			// the top level of the archive, next to the asset folder
 			ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IEngine.METADATA_FILE_SUFFIX,
 					projectMeta);
 			logger.info("Done zipping project metadata...");
 
 			logger.info("Grabbing project dependencies to write to temporary file to zip...");
-			List<Map<String, Object>> projectDependencies = SecurityProjectUtils.getProjectDependencyDetails(projectId,
-					false);
-			ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX,
+			List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
+					.getDependencyDetails(projectId, false);
+			ZipUtils.zipObjectToFile(zos, null, outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX,
 					projectDependencies);
 			logger.info("Done zipping project dependencies...");
 

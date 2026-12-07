@@ -28,8 +28,13 @@
 package prerna.project.impl;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -39,11 +44,20 @@ import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 
+import org.apache.logging.log4j.LogManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import prerna.SemossUnitTest;
+import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.SecurityAdminUtils;
+import prerna.project.api.IProject;
+import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.Constants;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -108,6 +122,29 @@ class ProjectHelperUnitTests extends SemossUnitTest {
 		ProjectHelper.deleteInsightsDatabase(smssProp);
 
 		assertFalse(Files.exists(insightsFile));
+	}
+
+	@Test
+	void anExternalMcpServerTheUserCannotSetCreatesNothing() {
+		String projectId = UUID.randomUUID().toString();
+		User user = mock(User.class);
+		ProjectRemoteMCP.ExternalServer externalMcp = new ProjectRemoteMCP.ExternalServer("https://mcp.example.com/mcp",
+				null, "secret-token");
+		// Only admins can set an external MCP server, the user is not one, and the
+		// other rights checks pass
+		try (MockedStatic<AbstractSecurityUtils> security = Mockito.mockStatic(AbstractSecurityUtils.class);
+				MockedStatic<CatalogAdminSettings> settings = Mockito.mockStatic(CatalogAdminSettings.class);
+				MockedStatic<SecurityAdminUtils> admins = Mockito.mockStatic(SecurityAdminUtils.class)) {
+			settings.when(CatalogAdminSettings::adminOnlyExternalMcp).thenReturn(true);
+
+			SemossPixelException refusal = assertThrows(SemossPixelException.class,
+					() -> ProjectHelper.generateNewProject(projectId, "pname", IProject.PROJECT_TYPE.CODE, false, null,
+							null, externalMcp, user, LogManager.getLogger(ProjectHelperUnitTests.class)));
+
+			assertEquals("Only admins can point a project at an external MCP server", refusal.getMessage());
+			security.verify(() -> AbstractSecurityUtils.requireNoEngineWithId(any()), never());
+			assertFalse(Files.exists(projectDir.resolve("pname__" + projectId)));
+		}
 	}
 
 	/**

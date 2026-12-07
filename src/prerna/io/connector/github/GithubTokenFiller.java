@@ -45,8 +45,9 @@ import prerna.security.HttpHelperUtility;
  * <ul>
  * <li>its token endpoint returns a <em>form-encoded</em> body (not JSON), so
  * the exchange requests a non-JSON response;</li>
- * <li>its TLS certificate is registered for the git domain before the login
- * redirect and after the token exchange.</li>
+ * <li>on IL4 its TLS certificate is not registered at run time, so the login
+ * redirect and the token exchange trust GitHub only through the JVM
+ * truststore.</li>
  * </ul>
  * The profile is read through the {@code org.kohsuke.github} client rather than
  * a JMESPath userinfo mapping, so {@code jsonPattern}/{@code beanProps} do not
@@ -58,12 +59,12 @@ public class GithubTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String TOKEN_URL = "https://github.com/login/oauth/access_token";
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
+	protected String getDefaultAuthorizeUrl(String providerKey) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
+	protected String getDefaultTokenUrl(String providerKey) {
 		return TOKEN_URL;
 	}
 
@@ -73,23 +74,25 @@ public class GithubTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	protected Map<String, String> getExtraAuthorizeParams(String prefix) {
+	protected Map<String, String> getExtraAuthorizeParams(String providerKey) {
 		Map<String, String> extra = new LinkedHashMap<>();
 		extra.put("allow_signup", "true");
 		return extra;
 	}
 
 	@Override
-	public String buildAuthorizeRedirect(String prefix, String state) {
-		return super.buildAuthorizeRedirect(prefix, state);
+	public String buildAuthorizeRedirect(String providerKey, String state) {
+		// IL4: GitHub's certificate is not registered at run time. The chain and host name
+		// are checked against the JVM truststore like every other TLS connection
+		return super.buildAuthorizeRedirect(providerKey, state);
 	}
 
 	@Override
-	public AccessToken exchangeCodeForToken(String prefix, String code) {
-		String clientId = socialData.getProperty(prefix + "client_id");
-		String clientSecret = socialData.getProperty(prefix + "secret_key");
-		String redirectUri = resolveRedirectUri(prefix);
-		String tokenUrl = resolve(socialData.getProperty(prefix + "token_url"), TOKEN_URL);
+	public AccessToken exchangeCodeForToken(String providerKey, String code) {
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
+		String clientSecret = socialData.getProviderProperty(providerKey, "secret_key");
+		String redirectUri = resolveRedirectUri(providerKey);
+		String tokenUrl = resolve(socialData.getProviderProperty(providerKey, "token_url"), TOKEN_URL);
 
 		Map<String, String> params = new HashMap<>();
 		params.put("client_id", clientId);
@@ -102,7 +105,7 @@ public class GithubTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	public void fillAccessToken(AccessToken accessToken, String prefix) {
+	public void fillAccessToken(AccessToken accessToken, String providerKey) {
 		fillFromGitHub(accessToken);
 	}
 

@@ -150,6 +150,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		// Ascending ids put the highest level among the user's logins first
 		qs.addOrderBy(new QueryColumnOrderBySelector("USERINSIGHTPERMISSION__PERMISSION"));
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -164,6 +165,8 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("Failed to retrieve existing insight permissions for user", e);
 		}
 
+		// The user's own owner grant is the highest level, so the team grants are not
+		// read
 		if (bestUserInsightPermission != null && AccessPermissionEnum.isOwner(bestUserInsightPermission)) {
 			return bestUserInsightPermission;
 		}
@@ -197,6 +200,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 	 *         grant on the insight
 	 */
 	private static Integer bestTeamInsightPermission(User user, String projectId, String insightId) {
+		// Matches the provider groups each login brings, each team by its type and id
 		OrQueryFilter teamFilter = new OrQueryFilter();
 		boolean anyUserGroups = false;
 		for (AuthProvider login : user.getLogins()) {
@@ -211,6 +215,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 			loginTeams.addFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__ID", "==", userGroups));
 			teamFilter.addFilter(loginTeams);
 		}
+		// A user in no team has no team grant, so the query is not run
 		if (!anyUserGroups) {
 			return null;
 		}
@@ -221,6 +226,7 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPINSIGHTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.CONST_INT));
 		qs.addExplicitFilter(teamFilter);
+		// Ascending ids put the highest level first
 		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPINSIGHTPERMISSION__PERMISSION"));
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance()
 				.getRawWrapper(SystemEngineRegistry.getSecurityDb(), qs)) {
@@ -421,6 +427,8 @@ public class SecurityGroupInsightsUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
 			// leave out the groups that already have access
+			// A team is its id and type together, so both are joined into one key to
+			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
 			attachedQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction("GROUPINSIGHTPERMISSION__ID",
 					"GROUPINSIGHTPERMISSION__TYPE", "GROUPKEY"));

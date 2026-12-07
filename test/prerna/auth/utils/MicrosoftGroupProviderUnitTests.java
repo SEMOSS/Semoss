@@ -89,7 +89,7 @@ class MicrosoftGroupProviderUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		var config = tempDir.resolve("microsoft-groups-social.properties");
 		Files.writeString(config, "ms_login=true\nms_groups=true\n");
 		var provider = new SocialPropertiesProcessor(config.toString()).getAvailableProviders().get(0);
-		assertEquals("ms", provider.get("provider"));
+		assertEquals("microsoft", provider.get("provider"));
 		String type = AuthProvider.getProviderLabel(provider.get("provider").toString());
 		createPermissions(type);
 		assertStoredType("group", "MICROSOFT");

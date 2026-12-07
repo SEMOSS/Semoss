@@ -513,7 +513,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 		List<Map<String, Object>> changes = changes(validate(owner, batch));
 
 		assertBlocked(changes.get(0), "This model has no known prices, so its limits cannot count cost");
-		assertBlocked(changes.get(1), "Only a team, an app, an engine, public use and a model's total can have shared rules");
+		assertBlocked(changes.get(1),
+				"Only a team, an app, an engine, public use and a model's total can have shared rules");
 		assertBlocked(changes.get(2), "Only minute and hour windows can be more than one minute or hour long");
 	}
 
@@ -668,13 +669,13 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 	///
 
 	@Test
-	void propagateProjectPermission_aChangeKeepsTheLimitUnlessOneIsGiven() throws Exception {
+	void giveAccessToDependencies_aChangeKeepsTheLimitUnlessOneIsGiven() throws Exception {
 		dependOnTheModel();
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(changeWith("readerid", "READ_ONLY", tokensADay(500)))));
 
-		Map<String, Object> noLimit = SecurityProjectUtils.propagateProjectPermission(owner, PROJECT_ID, "readerid",
-				NATIVE, "EDIT", null);
+		Map<String, Object> noLimit = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, PROJECT_ID,
+				"readerid", NATIVE, "EDIT", null);
 
 		assertTrue(strings(noLimit.get("accessGranted")).contains(MODEL_ID));
 		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", MODEL_ID));
@@ -682,7 +683,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void propagateProjectPermission_aGivenLimitReplacesTheCurrentOne() throws Exception {
+	void giveAccessToDependencies_aGivenLimitReplacesTheCurrentOne() throws Exception {
 		dependOnTheModel();
 		ModelUsageLimit twoRules = ModelUsageLimit
 				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, 100_000L, Window.MINUTE, Counts.EACH_PERSON),
@@ -690,7 +691,7 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 		SecurityAccessPermissionBatchUtils.saveBatches(owner,
 				List.of(modelBatch(changeWith("readerid", "READ_ONLY", twoRules))));
 
-		SecurityProjectUtils.propagateProjectPermission(owner, PROJECT_ID, "readerid", NATIVE, "EDIT", null,
+		SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, PROJECT_ID, "readerid", NATIVE, "EDIT", null,
 				tokensADay(500));
 
 		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", MODEL_ID));
@@ -698,14 +699,15 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void propagateProjectPermission_aRefusedEngineDoesNotStopTheOthers() throws Exception {
+	void giveAccessToDependencies_aRefusedEngineDoesNotStopTheOthers() throws Exception {
 		dependOnTheModel();
-		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID, ENGINETYPE) VALUES (?,?,?)", PROJECT_ID,
-				DATABASE_ID, IEngine.CATALOG_TYPE.DATABASE.name());
+		execute("INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) VALUES (?,?,?,?)",
+				PROJECT_ID, "CODE", DATABASE_ID, IEngine.CATALOG_TYPE.DATABASE.name());
+		CatalogDependencyLinks.markChanged();
 
 		// a shared rule cannot be a person's limit, so the model refuses the change
-		Map<String, Object> result = SecurityProjectUtils.propagateProjectPermission(owner, PROJECT_ID, "readerid",
-				NATIVE, "EDIT", null, sharedTokens(10));
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, PROJECT_ID,
+				"readerid", NATIVE, "EDIT", null, sharedTokens(10));
 
 		assertTrue(strings(result.get("couldNotAddRequest")).contains(MODEL_ID));
 		assertTrue(strings(result.get("accessGranted")).contains(DATABASE_ID));
@@ -714,11 +716,11 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void propagateProjectPermission_anEditorWhoGivesALimitIsRefusedOnTheModel() throws Exception {
+	void giveAccessToDependencies_anEditorWhoGivesALimitIsRefusedOnTheModel() throws Exception {
 		dependOnTheModel();
 
-		Map<String, Object> result = SecurityProjectUtils.propagateProjectPermission(editor, PROJECT_ID, "readerid",
-				NATIVE, "EDIT", null, tokensADay(900));
+		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(editor, PROJECT_ID,
+				"readerid", NATIVE, "EDIT", null, tokensADay(900));
 
 		assertTrue(strings(result.get("couldNotAddRequest")).contains(MODEL_ID));
 		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", MODEL_ID));
@@ -896,8 +898,9 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 
 	private void dependOnTheModel() throws Exception {
 		UnitTestSecurityAuthUtils.createProject(PROJECT_ID, "limited project", owner);
-		execute("INSERT INTO PROJECTDEPENDENCIES (PROJECTID, ENGINEID, ENGINETYPE) VALUES (?,?,?)", PROJECT_ID,
-				MODEL_ID, IEngine.CATALOG_TYPE.MODEL.name());
+		execute("INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) VALUES (?,?,?,?)",
+				PROJECT_ID, "CODE", MODEL_ID, IEngine.CATALOG_TYPE.MODEL.name());
+		CatalogDependencyLinks.markChanged();
 	}
 
 	private static ModelUsageLimit direct(String userId) {

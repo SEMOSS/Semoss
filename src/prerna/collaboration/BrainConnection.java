@@ -104,6 +104,8 @@ public final class BrainConnection {
 		BrainProfileUtils.getSettings(owner.getValue0(), owner.getValue1());
 		CollaborationDbUtils.update("UPDATE BRAIN_SETTINGS SET SETUP_DONE_AT = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
 				CollaborationDbUtils.now(), owner.getValue0(), owner.getValue1());
+		// the notes the assistant saves to for the owner start empty, with their structure in place
+		CollaborationWikiUtils.startNotes(user);
 		return status(user);
 	}
 

@@ -35,6 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -504,8 +507,8 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		List<Map<String, Object>> remaining = instance.getAllUsers("shared", 10, 0);
 		assertEquals(1, remaining.size());
 		assertEquals("MICROSOFT", remaining.get(0).get("type"));
-		assertEquals(AccessPermissionEnum.EDIT.getId(), SecurityEngineUtils.getUserEnginePermission("sharedid",
-				"engine1"));
+		assertEquals(AccessPermissionEnum.EDIT.getId(),
+				SecurityEngineUtils.getUserEnginePermission("sharedid", "engine1"));
 
 		instance.deleteUser("sharedid", "MICROSOFT");
 
@@ -1214,6 +1217,33 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertEquals(List.of("engine2", "engine1"), settings.stream().map(s -> s.get("engine_id")).toList());
 	}
 
+	@Test
+	void testGetAllEngineSettings_permissionUserCountsGrantsInEffectForTheLogin() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("member", false);
+		AdminSecurityGroupUtils groups = joinTeam();
+		UnitTestSecurityAuthUtils.createEngine("teamengine", "Team Engine", adminUser);
+		groups.addGroupEnginePermission(adminUser, "team", "CUSTOM", "teamengine", 2, null);
+		UnitTestSecurityAuthUtils.createEngine("ended", "Ended", adminUser);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(adminUser, "memberid", "ended", "EDIT");
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"UPDATE ENGINEPERMISSION SET ENDDATE=? WHERE USERID=? AND ENGINEID=?", ps -> {
+					ps.setTimestamp(1, Timestamp.from(Instant.now().minus(1, ChronoUnit.DAYS)));
+					ps.setString(2, "memberid");
+					ps.setString(3, "ended");
+				});
+
+		List<Integer> anyLevel = List.of(1, 2, 3);
+		List<Map<String, Object>> asNative = instance.getAllEngineSettings(null, null, null, null, null, null, null,
+				"memberid", AuthProvider.NATIVE.getLabel(), anyLevel, null);
+		assertEquals(List.of("teamengine"), asNative.stream().map(s -> s.get("engine_id")).toList());
+		assertEquals(2, ((Number) asNative.get(0).get("permission_user_group_permission")).intValue());
+		assertNull(asNative.get(0).get("permission_user_permission"));
+
+		List<Map<String, Object>> asMicrosoft = instance.getAllEngineSettings(null, null, null, null, null, null, null,
+				"memberid", AuthProvider.MICROSOFT.getLabel(), anyLevel, null);
+		assertTrue(asMicrosoft.isEmpty());
+	}
+
 	///
 	/// getAllProjectSettings
 	///
@@ -1247,6 +1277,38 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		List<Map<String, Object>> settings = instance.getAllProjectSettings(null, null, null, null, null, null,
 				Map.of("PROJECTNAME", "ASC"));
 		assertEquals(List.of("project2", "project1"), settings.stream().map(s -> s.get("project_id")).toList());
+	}
+
+	@Test
+	void testGetAllProjectSettings_permissionUserCountsTheTeamsOfTheLogin() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("member", false);
+		AdminSecurityGroupUtils groups = joinTeam();
+		UnitTestSecurityAuthUtils.createProject("teamproject", "Team Project", adminUser);
+		groups.addGroupProjectPermission(adminUser, "team", "CUSTOM", "teamproject", 3, null);
+
+		List<Integer> readOnly = List.of(3);
+		assertEquals(List.of("teamproject"),
+				instance.getAllProjectSettings(null, null, null, null, null, null, null, "memberid",
+						AuthProvider.NATIVE.getLabel(), readOnly, null).stream().map(s -> s.get("project_id"))
+						.toList());
+		assertEquals(List.of("teamproject"), instance
+				.getAllProjectSettings(null, null, null, null, null, null, null, "memberid", null, readOnly, null)
+				.stream().map(s -> s.get("project_id")).toList());
+		assertTrue(instance.getAllProjectSettings(null, null, null, null, null, null, null, "memberid",
+				AuthProvider.MICROSOFT.getLabel(), readOnly, null).isEmpty());
+	}
+
+	/**
+	 * Makes the custom team {@code team} and adds the native login {@code memberid}
+	 * to it.
+	 *
+	 * @return the admin's group utilities, to give the team access
+	 */
+	private AdminSecurityGroupUtils joinTeam() throws Exception {
+		AdminSecurityGroupUtils groups = AdminSecurityGroupUtils.getInstance(adminUser);
+		groups.addGroup(adminUser, "team", "CUSTOM", "admin list team");
+		groups.addUserToGroup(adminUser, "team", "memberid", AuthProvider.NATIVE.getLabel(), null);
+		return groups;
 	}
 
 	///
@@ -1647,6 +1709,21 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		List<Map<String, Object>> access = instance.getAllUserInsightAccess("project1", "user2id");
 		assertNotNull(access);
 		assertTrue(access.stream().anyMatch(m -> "insight1".equals(m.get("insight_id"))));
+	}
+
+	@Test
+	void testGetAllUserInsightAccess_quotesInTheIdAreReadAsText() {
+		UnitTestSecurityAuthUtils.createProject("project1", "Project One", adminUser);
+		UnitTestSecurityAuthUtils.createInsight("project1", "insight1", "Insight One", "grid");
+		UnitTestSecurityAuthUtils.createUser("user2", false);
+		instance.addInsightUser("user2id", "project1", "insight1", "READ_ONLY", adminUser, null);
+
+		List<Map<String, Object>> access = instance.getAllUserInsightAccess("project1", "nobody' OR '1'='1");
+
+		Map<String, Object> insight = access.stream().filter(m -> "insight1".equals(m.get("insight_id"))).findFirst()
+				.orElseThrow();
+		assertNull(insight.get("user_id"));
+		assertNull(insight.get("insight_permission"));
 	}
 
 	///

@@ -38,7 +38,7 @@ import com.datastax.driver.dse.graph.GraphOptions;
 import com.datastax.dse.graph.api.DseGraph;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.masterdatabase.util.GenerateMetamodelLayout;
+import prerna.reactor.masterdatabase.GenerateMetamodelLayout;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;

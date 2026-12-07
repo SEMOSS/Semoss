@@ -44,7 +44,10 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -55,6 +58,7 @@ import prerna.engine.impl.SmssUtilities;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -129,6 +133,8 @@ public class UploadEngineReactor extends AbstractReactor {
 			fileList = filesAdded.get("FILE");
 			logger.info(step + ") Searching for smss");
 			for (String filePath : fileList) {
+				// The first smss outside the __MACOSX/ folder that macOS archives add
+				// is taken as the engine's
 				if (!filePath.startsWith("__MACOSX/") && filePath.endsWith(Constants.SEMOSS_EXTENSION)) {
 					smssFileLoc = randomTempUnzipFolderPath + DIR_SEPARATOR + filePath;
 					smssFile = new File(Utility.normalizePath(smssFileLoc));
@@ -180,11 +186,13 @@ public class UploadEngineReactor extends AbstractReactor {
 		}
 
 		// check if admin only
-		if (AbstractSecurityUtils.adminOnlyEngineAdd(engineType) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(engineType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
-		if (global && (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineType)
+		// A public upload is refused, not made private, when making engines of this
+		// type public is kept for admins and the user is not one
+		if (global && (CatalogAdminSettings.adminOnly(engineType, Operation.SET_PUBLIC)
 				&& !SecurityAdminUtils.userIsAdmin(user))) {
 			SemossPixelException exception = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("User can upload an engine but cannot make the engine global"));
@@ -192,6 +200,8 @@ public class UploadEngineReactor extends AbstractReactor {
 			throw exception;
 		}
 
+		// The upload keeps the engine id from its smss, so the id cannot belong to
+		// an engine or a project already on the server
 		// check if engine id already exists in security db
 		if (SecurityEngineUtils.engineExists(engineId)) {
 			cleanUpFolders(randomTempUnzipF);
@@ -373,12 +383,54 @@ public class UploadEngineReactor extends AbstractReactor {
 		// add user as engine owner
 		SecurityEngineUtils.addEngineOwner(user, engineId);
 
+		recordExportedDependencies(user, engineId, engineType, new File(Utility.normalizePath(
+				finalEngineFolder.getAbsolutePath() + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX)));
+
+		try {
+			CatalogDependencySync.syncEngineFromFiles(user, engineId, engineName, engineType, prop);
+		} catch (Exception e) {
+			classLogger.warn(
+					"Uploaded engine {} but could not record its dependencies. "
+							+ "Run SyncCatalogDependencies or AdminSyncCatalogDependencies to record them.",
+					Utility.cleanLogString(engineId), e);
+		}
+
 		ClusterUtil.pushEngine(engineId);
 		UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.ENGINE_CREATE,
 				AuditTargetType.ofEngine(engineType), engineId, engineName, Map.of("global", global));
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), engineId);
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
+	}
+
+	/**
+	 * Records the dependencies an uploaded engine's export listed, then deletes the
+	 * file, since an export writes it fresh. It runs before the engine's automatic
+	 * dependencies are worked out from its files, so those replace the exported
+	 * ones of their roles and the manual ones are kept. The upload has already
+	 * happened, so a file that cannot be read or a write that fails is logged and
+	 * does not fail it.
+	 *
+	 * @param user           who uploaded the engine
+	 * @param engineId       the engine
+	 * @param engineType     its catalog type
+	 * @param dependencyFile the export's {@code <name>_dependencies.json}, or a
+	 *                       file that does not exist when the archive has none
+	 */
+	static void recordExportedDependencies(User user, String engineId, IEngine.CATALOG_TYPE engineType,
+			File dependencyFile) {
+		List<Map<String, Object>> exportedDependencies = SecurityCatalogDependencyUtils
+				.readDependencyFile(dependencyFile);
+		if (dependencyFile.isFile() && !dependencyFile.delete()) {
+			classLogger.warn("Unable to delete the dependency file of uploaded engine {}",
+					Utility.cleanLogString(engineId));
+		}
+		if (exportedDependencies.isEmpty()) {
+			return;
+		}
+		SecurityCatalogDependencyUtils.recordAfterSave(engineId,
+				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, engineId, engineType.name(),
+						SecurityCatalogDependencyUtils.fromExported(exportedDependencies)));
 	}
 
 	/**

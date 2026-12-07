@@ -38,6 +38,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.util.Utility;
+import prerna.util.sandbox.SandboxSettings;
 
 /**
  * DIHelper-backed defaults for {@link SandboxPolicy} and convenience
@@ -89,19 +90,11 @@ public final class AgentSandboxConfig {
 	}
 
 	public static EnforcementMode resolveEnforcement() {
-		String raw = Utility.getDIHelperProperty(CFG_ENABLE);
-		if (raw != null && raw.trim().equalsIgnoreCase("true")) {
-			return EnforcementMode.ENFORCE;
-		}
-		return EnforcementMode.DISABLED;
+		return SandboxSettings.AGENT_SANDBOX_ENABLE.asBoolean() ? EnforcementMode.ENFORCE : EnforcementMode.DISABLED;
 	}
 
 	public static boolean resolveLoopbackNetwork() {
-		String raw = Utility.getDIHelperProperty(CFG_LOOPBACK_NETWORK);
-		if (raw == null || raw.trim().isEmpty()) {
-			return true;
-		}
-		return Boolean.parseBoolean(raw.trim());
+		return SandboxSettings.AGENT_SANDBOX_LOOPBACK_NETWORK.asBoolean();
 	}
 
 	/**

@@ -916,6 +916,12 @@
 				<artifactId>amqp-client</artifactId>
 				<version>5.37.0</version>
 			</dependency>
+			<!-- conscrypt 2.5.2 (via google-cloud-document-ai) has an improper certificate validation CVE, fixed in 2.10.0 -->
+			<dependency>
+				<groupId>org.conscrypt</groupId>
+				<artifactId>conscrypt-openjdk-uber</artifactId>
+				<version>2.10.0</version>
+			</dependency>
 		</dependencies>
 	</dependencyManagement>
 	<dependencies>

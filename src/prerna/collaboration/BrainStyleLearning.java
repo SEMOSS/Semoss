@@ -176,7 +176,7 @@ public final class BrainStyleLearning {
 		IModelEngine model = Utility.getModel(engine);
 		if (model == null) {
 			throw new IllegalStateException(
-					(CollaborationUtils.brainEnabled() ? "Brain's text model (" : "Collaboration's text model (")
+					(CollaborationUtils.brainEnabled() ? "Brain's text model (" : "Teamwork's text model (")
 							+ engine + ") could not be loaded");
 		}
 		Map<String, Object> proposal = check(ask(model, user, samples), samples);

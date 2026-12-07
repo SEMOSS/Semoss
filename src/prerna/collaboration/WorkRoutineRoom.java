@@ -295,7 +295,7 @@ public final class WorkRoutineRoom {
 		return AutomationRunStore.deleteRuns(scope, slot.automationId());
 	}
 
-	// the four system routines and each of the owner's own
+	// the five system routines and each of the owner's own
 	private static List<WorkRoutine.Slot> slots(Pair<String, String> owner) {
 		List<WorkRoutine.Slot> slots = new ArrayList<>();
 		for (WorkRoutine.Kind kind : List.of(WorkInboxRoutine.KIND, WorkAgendaRoutine.KIND, WorkEventPlanningRoutine.KIND,

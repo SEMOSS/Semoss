@@ -139,6 +139,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			// see if the user was added by an admin, and if so take over that row
 			Boolean limitsMoved = QueryExecutionUtility.write(securityDb,
 					connection -> adoptAdminAddedUser(connection, queryUtil, newUser));
+			// Null means no admin added this person. Otherwise their row was taken
+			// over, and limits that moved are marked changed after the commit
 			if (limitsMoved != null) {
 				if (limitsMoved) {
 					SecurityModelUsageLimitUtils.markChanged();
@@ -166,6 +168,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 						int userLimit = Integer.parseInt(userLimitStr);
 						int currentUserCount = SecurityQueryUtils.getApplicationUserCount();
 
+						// A limit of 0 or less sets no limit
 						if (userLimit > 0 && currentUserCount + 1 > userLimit) {
 							throw new SemossPixelException("User limit exceeded the max value of " + userLimit);
 						}
@@ -191,6 +194,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 						ps.setString(parameterIndex++, newUser.getProvider().toString());
 						// we never add ADMIN this way
 						ps.setBoolean(parameterIndex++, false);
+						// When admins grant publisher or exporter rights, a new user starts
+						// without them; otherwise every new user has them
 						ps.setBoolean(parameterIndex++, !adminSetPublisher());
 						ps.setBoolean(parameterIndex++, !adminSetExporter());
 						ps.setTimestamp(parameterIndex++, timestamp);
@@ -297,8 +302,13 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			return false;
 		}
 		String userKeyType = ModelUsageLimitKey.Type.USER.name();
+		// Finish each query's login type condition: the all-models default must
+		// match the old type, or be null when there is none, and the limits on
+		// grants also move when they are kept with no type
 		String moveAllModelsDefault = MOVE_ALL_MODELS_DEFAULT + (oldType == null ? " IS NULL" : "=?");
 		String moveDirectLimits = MOVE_DIRECT_LIMITS + (oldType == null ? ")" : " OR SUBJECTTYPE=?)");
+		// Permission rows keep only the user id, so they move only when the id
+		// changes
 		if (idChanges) {
 			for (String updateQuery : MOVE_PERMISSIONS) {
 				QueryExecutionUtility.executeUpdate(connection, updateQuery, ps -> {
@@ -383,6 +393,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				return;
 			}
 
+			// A days to lock of 0 or less locks no account for not signing in
 			if (daysToLock > 0 && lastLogin != null) {
 				// check to make sure user is not locked
 				ZonedDateTime currentTime = ZonedDateTime.now(ZoneId.of("UTC"));
@@ -466,6 +477,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		String name = existingToken.getName();
 		String username = existingToken.getUsername();
 		String email = existingToken.getEmail();
+		// Each value is trimmed as it is checked, the email also lower cased, and
+		// only values that are not blank are updated
 		boolean updateName = name != null && !(name = name.trim()).isEmpty();
 		boolean updateUsername = username != null && !(username = username.trim()).isEmpty();
 		boolean updateEmail = email != null && !(email = email.trim().toLowerCase()).isEmpty();
@@ -473,6 +486,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		List<Boolean> hasVal = new ArrayList<>(Arrays.asList(updateName, updateUsername, updateEmail));
 		List<String> values = new ArrayList<>(Arrays.asList(name, username, email));
 
+		// One SET clause for each value present, in the order the values are bound
+		// below
 		String updateQuery = buildUpdateOAuthUserQuery(updateName, updateUsername, updateEmail);
 		// nothing here to update...
 		if (updateQuery == null) {
@@ -573,6 +588,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				int userLimit = Integer.parseInt(userLimitStr);
 				int currentUserCount = SecurityQueryUtils.getApplicationUserCount();
 
+				// A limit of 0 or less sets no limit
 				if (userLimit > 0 && currentUserCount + 1 > userLimit) {
 					throw new SemossPixelException("User limit exceeded the max value of " + userLimit);
 				}
@@ -586,6 +602,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		boolean isNative = false;
 		String salt = null;
 		String hashedPassword = null;
+		// A native user's username is their id, and a password given is hashed
+		// with a new salt. Other users keep ADMIN_ADDED_USER as their username,
+		// which lets addOAuthUser find the row when they first sign in
 		if (type != null) {
 			isNative = type.toLowerCase().equals("native");
 			if (isNative) {
@@ -669,6 +688,8 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				}
 				return null;
 			});
+			// Once the insert has committed, mark the limits changed and record the
+			// admin's change
 			if (allModelsDefault != null) {
 				SecurityModelUsageLimitUtils.markChanged();
 				ModelUsageLimitAudit.recordAdminChange(null, allModelsKey, null, allModelsDefault);
