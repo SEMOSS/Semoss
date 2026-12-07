@@ -625,7 +625,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * @param id
 	 * @param name
 	 * @param email
-	 * @param password
+	 * @param password        the initial password, which a native user signs in
+	 *                        with; other login types sign in with their provider
+	 *                        and keep no password
 	 * @param type            the login type, such as {@code NATIVE}
 	 * @param admin
 	 * @param publisher
@@ -634,14 +636,18 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 *                        null for no limit defined
 	 * @return true when the person is added, false when an account has their id and
 	 *         login type already
-	 * @throws IllegalArgumentException when the login type is missing or the limit
-	 *                                  is not valid
+	 * @throws IllegalArgumentException when the login type is missing, a native
+	 *                                  user has no password, or the limit is not
+	 *                                  valid
 	 */
 	public static boolean registerUser(String id, String name, String email, String password, String type, String phone,
 			String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
 			ModelUsageLimit modelUsageLimit) throws IllegalArgumentException {
 		if (ValueUtils.isBlank(type)) {
 			throw new IllegalArgumentException("A new user needs the login type they sign in with");
+		}
+		if (AuthProvider.NATIVE.getLabel().equalsIgnoreCase(type) && ValueUtils.isBlank(password)) {
+			throw new IllegalArgumentException("A new native user needs an initial password");
 		}
 		return addAccount(id, name, email, password, type, phone, phoneextension, countrycode, admin, publisher,
 				exporter, modelUsageLimit);

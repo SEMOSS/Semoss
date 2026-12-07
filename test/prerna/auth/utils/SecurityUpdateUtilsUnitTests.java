@@ -306,6 +306,22 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	@Test
+	void registerUser_needsAnInitialPasswordForANativeUser() {
+		for (String password : new String[] { null, "", " " }) {
+			assertThrows(IllegalArgumentException.class,
+					() -> SecurityUpdateUtils.registerUser("nativeid", "nativename", "native@test.com", password,
+							AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, null));
+		}
+		assertThrows(IllegalArgumentException.class, () -> SecurityUpdateUtils.registerUser("nativeid", "nativename",
+				"native@test.com", null, "native", null, null, null, false, false, false, null));
+		assertFalse(SecurityQueryUtils.loginExists("nativeid", null));
+
+		// another login type signs in with its provider and keeps no password
+		assertTrue(SecurityUpdateUtils.registerUser("googleid", "googlename", "google@test.com", null,
+				AuthProvider.GOOGLE.getLabel(), null, null, null, false, false, false, null));
+	}
+
+	@Test
 	void registerInitialAdmin_keepsTheAccountWithNoLoginType() throws Exception {
 		assertTrue(SecurityUpdateUtils.registerInitialAdmin("first-admin"));
 		assertFalse(SecurityUpdateUtils.registerInitialAdmin("first-admin"));
