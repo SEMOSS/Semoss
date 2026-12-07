@@ -93,6 +93,8 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "DATABASE_ID"));
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME", "DATABASE_NAME"));
 
+		// A grant names only the user id and holds on each of the user's logins,
+		// so the join on SMSS_USER gives one row per login of the user
 		qs.addRelation("ENGINEPERMISSION__USERID", "SMSS_USER__ID", "left.join");
 		qs.addRelation("ENGINEPERMISSION__PERMISSION", "PERMISSION__ID", "left.join");
 		qs.addRelation("ENGINE__ENGINEID", "ENGINEPERMISSION__ENGINEID", "left.join");

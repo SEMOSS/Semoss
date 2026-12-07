@@ -174,6 +174,7 @@ public final class ModelUsageLimitResolver {
 		}
 		List<TeamMembership> teams = new ArrayList<>();
 		Set<String> seen = new HashSet<>();
+		// The primary login's teams come first, then the other logins' in turn
 		AuthProvider primaryLogin = user.getPrimaryLogin();
 		List<AuthProvider> ordered = new ArrayList<>();
 		ordered.add(primaryLogin);
@@ -187,6 +188,8 @@ public final class ModelUsageLimitResolver {
 			if (token == null) {
 				continue;
 			}
+			// A login's custom teams come from the security database and its login
+			// provider teams from its sign-in; a team two logins share counts once
 			for (TeamMembership membership : readCustomMemberships(token.getId(), login.getLabel())) {
 				if (seen.add(membership.teamType() + ":" + membership.teamId())) {
 					teams.add(membership);
@@ -312,6 +315,8 @@ public final class ModelUsageLimitResolver {
 		// or else the first login with a grant
 		Step direct = null;
 		for (Pair<String, String> login : person.logins()) {
+			// ENGINEPERMISSION keeps only the user id, so a login has a grant when its
+			// user id does
 			if (!context.directGrantUserIds.contains(login.getValue0())) {
 				continue;
 			}
@@ -322,6 +327,7 @@ public final class ModelUsageLimitResolver {
 				direct = step;
 			}
 		}
+		// No login has a grant: the step is skipped, under the primary login
 		if (direct == null) {
 			direct = new Step(Layer.BILLED, StepLimitType.DIRECT,
 					ModelUsageLimitKey.direct(engineId, person.userId(), person.type()), null).skipped(Reason.NO_GRANT);
@@ -358,6 +364,8 @@ public final class ModelUsageLimitResolver {
 			ModelUsageLimitKey granteeKey = grantee.limitKeyOn(engineId);
 			granted = new Step(Layer.BILLED, StepLimitType.ofGrantee(granteeKey), granteeKey,
 					context.engineLimits.get(granteeKey));
+			// The app's or engine's limit applies only to a person whose one way to the
+			// model is that app or engine: no grant of their own and no team's grant
 			grantApplies = direct.getReason() == Reason.NO_GRANT && teamsWithGrant.isEmpty();
 			if (!grantApplies) {
 				granted.skipped(Reason.HAS_GRANT);
@@ -405,6 +413,8 @@ public final class ModelUsageLimitResolver {
 			order.add(direct);
 		} else if (!definedTeams.isEmpty()) {
 			billed = StepLimitType.TEAM;
+			// Every team with a limit defined, in billing order, since the guard moves
+			// on to the next team when one has no usage left
 			order.addAll(definedTeams);
 		} else if (grantApplies && granted.isDefined()) {
 			billed = granted.getLimitType();
@@ -420,6 +430,8 @@ public final class ModelUsageLimitResolver {
 			order.add(platform);
 		}
 		path.setBilled(billed, order);
+		// A source after the billed ones that has a limit defined, and was not
+		// skipped, is marked as not reached
 		boolean passed = false;
 		for (Step step : path.getSteps()) {
 			if (order.contains(step)) {
@@ -459,6 +471,7 @@ public final class ModelUsageLimitResolver {
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
+		// A team assignment whose end date has passed does not count
 		try {
 			List<TeamMembership> memberships = QueryExecutionUtility.queryList(securityDb,
 					"SELECT GROUPID, DATEADDED, ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE USERID = ? AND TYPE = ?",
@@ -499,6 +512,8 @@ public final class ModelUsageLimitResolver {
 						"SELECT GLOBAL FROM ENGINE WHERE ENGINEID = ?", ps -> ps.setString(1, engineId),
 						rs -> rs.getBoolean(1));
 				context.isPublic = Boolean.TRUE.equals(global);
+				// The grants in effect: a person's and a team's rows with a permission,
+				// whose end date has not passed
 				QueryExecutionUtility.queryList(securityDb,
 						"SELECT USERID, ENDDATE FROM ENGINEPERMISSION WHERE ENGINEID = ? AND PERMISSION IS NOT NULL",
 						ps -> ps.setString(1, engineId), rs -> {

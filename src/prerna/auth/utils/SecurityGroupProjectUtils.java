@@ -100,6 +100,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 				SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.CONST_INT));
+		// Matches each login's custom teams and its provider groups, each team by its
+		// id and type together
 		OrQueryFilter orFilter = new OrQueryFilter();
 		List<AuthProvider> logins = user.getLogins();
 		boolean anyUserGroups = false;
@@ -132,6 +134,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// A user in no team has no team grant, so the query is not run with an empty
+		// filter
 		if (!anyUserGroups) {
 			return false;
 		}
@@ -278,6 +282,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		}
 
 		qs.addExplicitFilter(orFilter);
+		// Ascending ids put the highest level of the user's teams first
 		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPPROJECTPERMISSION__PERMISSION"));
 		Integer bestGroupDatabasePermission = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -316,6 +321,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		// Ascending ids put the highest level among the user's logins first
 		qs.addOrderBy(new QueryColumnOrderBySelector("PROJECTPERMISSION__PERMISSION"));
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -341,6 +347,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
+		// Matches the provider groups of each of the user's logins
 		OrQueryFilter orFilter = new OrQueryFilter();
 		List<AuthProvider> logins = user.getLogins();
 		for (AuthProvider login : logins) {
@@ -365,6 +372,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("Failed to retrieve existing project permissions for user", e);
 		}
 
+		// With no grant at all a public project gives Read-Only; otherwise the grant
+		// with the lower id, the higher level, is returned
 		if (bestGroupProjectPermission == null && bestUserProjectPermission == null) {
 			if (SecurityProjectUtils.projectIsGlobal(projectId)) {
 				return AccessPermissionEnum.READ_ONLY.getId();
@@ -594,6 +603,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
 			// leave out the groups that already have access
+			// A team is its id and type together, so both are joined into one key to
+			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
 			attachedQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction("GROUPPROJECTPERMISSION__ID",
 					"GROUPPROJECTPERMISSION__TYPE", "GROUPKEY"));
