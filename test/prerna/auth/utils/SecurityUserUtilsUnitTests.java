@@ -151,8 +151,12 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 			SecurityUpdateUtils.addOAuthUser(signIn("names-ada", "Ada Google", "ada@gmail.test", AuthProvider.GOOGLE));
 			SecurityUpdateUtils
 					.addOAuthUser(signIn("names-ada", "Ada Microsoft", "ada@outlook.test", AuthProvider.MICROSOFT));
-			SecurityUpdateUtils.registerUser("names-first-admin", "First Admin", "first@admin.test", null, null, null,
-					null, null, true, true, true, null);
+			SecurityUpdateUtils.registerInitialAdmin("names-first-admin");
+			QueryExecutionUtility.executeUpdate(securityDb, "UPDATE SMSS_USER SET NAME=?, EMAIL=? WHERE ID=?", ps -> {
+				ps.setString(1, "First Admin");
+				ps.setString(2, "first@admin.test");
+				ps.setString(3, "names-first-admin");
+			});
 
 			Pair<String, String> adaGoogle = Pair.with("names-ada", AuthProvider.GOOGLE.getLabel());
 			Pair<String, String> adaMicrosoft = Pair.with("names-ada", AuthProvider.MICROSOFT.getLabel());
@@ -166,7 +170,8 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 			assertArrayEquals(new String[] { "Ada Microsoft", "ada@outlook.test" }, found.get(adaMicrosoft));
 			// with no login type, one of the id's accounts
 			assertTrue(List.of("Ada Google", "Ada Microsoft").contains(found.get(adaWithNoType)[0]));
-			// an account registered with no login type stands for its id under any type
+			// the first admin's account, kept with no login type, stands for its id under
+			// any type
 			assertArrayEquals(new String[] { "First Admin", "first@admin.test" }, found.get(firstAdminAsSaml));
 			assertFalse(found.containsKey(nobody));
 		} finally {

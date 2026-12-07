@@ -131,6 +131,14 @@ public final class ExpiredAccessRemoval {
 		String tableName() {
 			return this.tableName;
 		}
+
+		/**
+		 * The columns that name one of the table's rows, the resource the access is on
+		 * first.
+		 */
+		List<String> keyColumns() {
+			return this.keyColumns;
+		}
 	}
 
 	/**
@@ -294,14 +302,28 @@ public final class ExpiredAccessRemoval {
 		}
 		// After the commit, so the limits cached on this server are read again
 		SecurityModelUsageLimitUtils.markChanged();
-		recordRemoval(table, row.key(), row.level(), row.endDate());
+		recordRemoval(table, row.key(), row.level(), row.endDate(), UserAuditTrailUtils.PERMISSION_EXPIRED_ACTION,
+				EXPIRED);
 		if (!limits.isEmpty()) {
-			ModelUsageLimitAudit.recordRemovedWithExpiredGrant(row.key().get(0), limits);
+			ModelUsageLimitAudit.recordRemovedBySemoss(row.key().get(0), limits, EXPIRED, true);
 		}
 		return true;
 	}
 
-	private static void deleteUsageLimit(Connection connection, AccessTable table, List<String> key) throws Exception {
+	/**
+	 * Removes the usage limit on a grant to a model that is being removed, in the
+	 * caller's transaction: a person's Direct Limits of the grant's login type, or
+	 * of none for a grant kept with none, a team's Team Limit, or an app's or an
+	 * engine's limit. A grant on a project or an insight, or a team membership, has
+	 * none.
+	 *
+	 * @param connection the security database connection, in the caller's
+	 *                   transaction
+	 * @param table      the table the grant is in
+	 * @param key        the grant's key, the engine id first
+	 * @throws Exception when the limit cannot be removed
+	 */
+	static void deleteUsageLimit(Connection connection, AccessTable table, List<String> key) throws Exception {
 		// A person's limit goes with the grant of its login. A person's or a team's
 		// grant on a project or an insight, and a team membership, have no limit
 		switch (table) {
@@ -327,7 +349,7 @@ public final class ExpiredAccessRemoval {
 	 * @param key   the grant's key, the engine id first
 	 * @return the limits on the grant, by key
 	 */
-	private static Map<ModelUsageLimitKey, ModelUsageLimit> readUsageLimits(AccessTable table, List<String> key) {
+	static Map<ModelUsageLimitKey, ModelUsageLimit> readUsageLimits(AccessTable table, List<String> key) {
 		ModelUsageLimitKey.Type type = switch (table) {
 		case USER_ON_ENGINE -> ModelUsageLimitKey.Type.USER;
 		case TEAM_ON_ENGINE -> ModelUsageLimitKey.Type.TEAM;
@@ -352,31 +374,36 @@ public final class ExpiredAccessRemoval {
 				}
 			});
 		} catch (RuntimeException e) {
-			classLogger.warn("Unable to read the usage limits on the ended access {} {}", table.tableName, key, e);
+			classLogger.warn("Unable to read the usage limits on the access {} {}", table.tableName, key, e);
 			return Map.of();
 		}
 		return limits;
 	}
 
 	/**
-	 * Records access SEMOSS removed because its end date passed, with SEMOSS as the
-	 * actor: Access Ended on the engine, project or insight, naming the person,
-	 * team, app or engine that had it and the level it gave, or a team member
-	 * removed for a place in a custom team. A failure to record is logged, since
-	 * the access is already removed.
+	 * Records access SEMOSS removed itself, with SEMOSS as the actor, on the
+	 * engine, project or insight, naming the person, team, app or engine that had
+	 * it and the level it gave, or a team member removed for a place in a custom
+	 * team. Access whose end date passed is recorded as Access Ended. A failure to
+	 * record is logged, since the access is already removed.
 	 *
 	 * @param table   the table the access was in
 	 * @param key     the values of the table's key columns, in their order
 	 * @param level   the access level it gave, or null when it is not known or is a
 	 *                team membership
-	 * @param endDate when it ended, or null when it is not known
+	 * @param endDate when it ended, or null when it had no end date
+	 * @param action  the action to record, such as
+	 *                {@link UserAuditTrailUtils#PERMISSION_EXPIRED_ACTION}, or null
+	 *                for the event type's name
+	 * @param reason  why SEMOSS removed it, such as EXPIRED
 	 */
-	private static void recordRemoval(AccessTable table, List<String> key, Integer level, Timestamp endDate) {
+	static void recordRemoval(AccessTable table, List<String> key, Integer level, Timestamp endDate, String action,
+			String reason) {
 		try {
 			AuditEvent event = new AuditEvent()
 					.eventType(table == AccessTable.MEMBER_OF_TEAM ? AuditEventType.GROUP_MEMBER_REMOVE
 							: AuditEventType.PERMISSION_DELETE)
-					.action(UserAuditTrailUtils.PERMISSION_EXPIRED_ACTION).status(AuditStatus.SUCCESS).systemActor();
+					.action(action).status(AuditStatus.SUCCESS).systemActor();
 			Map<String, Object> details = new LinkedHashMap<>();
 			switch (table) {
 			case USER_ON_ENGINE, TEAM_ON_ENGINE ->
@@ -426,7 +453,7 @@ public final class ExpiredAccessRemoval {
 				details.put("groupType", SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE);
 			}
 			}
-			details.put("reason", EXPIRED);
+			details.put("reason", reason);
 			if (endDate != null) {
 				details.put("endDate", endDate.toLocalDateTime().toString());
 			}
@@ -435,7 +462,7 @@ public final class ExpiredAccessRemoval {
 			}
 			UserAuditTrailUtils.recordEvent(event.details(details));
 		} catch (RuntimeException e) {
-			classLogger.warn("Unable to audit the ended access {} {}", table.tableName, key, e);
+			classLogger.warn("Unable to audit the removed access {} {}", table.tableName, key, e);
 		}
 	}
 }

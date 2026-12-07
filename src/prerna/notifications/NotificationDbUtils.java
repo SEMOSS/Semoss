@@ -162,8 +162,8 @@ public class NotificationDbUtils {
 				conn.commit();
 			}
 			// the notifications kept with no creator login type take the type of their id's
-			// sole login
-			LoginTypeFill.fillFromSoleLogin(notificationDb, "NOTIFICATION_EVENT", "CREATED_BY", "CREATED_BY_TYPE");
+			// oldest login
+			LoginTypeFill.fillFromOldestLogin(notificationDb, "NOTIFICATION_EVENT", "CREATED_BY", "CREATED_BY_TYPE");
 		} finally {
 			if (conn != null && notificationDb.isConnectionPooling()) {
 				conn.close();

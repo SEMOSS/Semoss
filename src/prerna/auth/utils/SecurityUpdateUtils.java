@@ -57,6 +57,7 @@ import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class SecurityUpdateUtils extends AbstractSecurityUtils {
@@ -103,6 +104,14 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			+ "PUBLISHER, EXPORTER, DATECREATED, LASTLOGIN) VALUES (?,?,?,?,?,?,?,?,?,?)";
 	/** Finds a user id, whatever its login type */
 	private static final String FIND_LOGIN = "SELECT ID FROM SMSS_USER WHERE ID=? AND (TYPE=? OR TYPE IS NULL OR TYPE='')";
+	/** Finds the account of an id under one login type */
+	private static final String FIND_EXACT_LOGIN = "SELECT ID FROM SMSS_USER WHERE ID=? AND TYPE=?";
+	/**
+	 * Gives the accounts of an id kept with no login type a login type: the type,
+	 * then the id
+	 */
+	private static final String TYPE_ACCOUNT_WITH_NO_LOGIN_TYPE = "UPDATE SMSS_USER SET TYPE=? WHERE ID=? "
+			+ "AND (TYPE IS NULL OR TYPE='')";
 
 	/**
 	 * Only used for static references
@@ -365,6 +374,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 */
 	public static void validateUserLogin(AccessToken newUser) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// the first admin's account, kept with no login type, takes the type of its
+		// first sign in, before the account is read by its login type
+		adoptAccountWithNoLoginType(newUser);
 		// make sure user is not locked out
 		Object[] lastLoginDetails = SecurityQueryUtils.getUserLockAndLastLoginAndLastPassReset(newUser.getId(),
 				newUser.getProvider());
@@ -449,6 +461,55 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				newUser.setMeta(
 						SecurityUserUtils.getAggregateUserMetadata(newUser.getId(), newUser.getProvider(), null, true));
 			}
+		}
+	}
+
+	/**
+	 * Gives the account of an id kept with no login type, as the first admin's is,
+	 * the login type a person signs in with the first time, in one transaction: the
+	 * account, and the grants and model usage limits kept with it (see
+	 * {@link #moveAdminAddedUser}). Nothing changes when the id has an account
+	 * under this login type already, or none kept with no login type. A failure is
+	 * logged and the sign in goes on.
+	 *
+	 * @param login the person's access token
+	 */
+	private static void adoptAccountWithNoLoginType(AccessToken login) {
+		String id = login.getId();
+		if (id == null || login.getProvider() == null) {
+			return;
+		}
+		String type = login.getProvider().toString();
+		try {
+			Boolean limitsMoved = QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
+				boolean hasLogin = QueryExecutionUtility.queryOne(connection, FIND_EXACT_LOGIN, ps -> {
+					ps.setString(1, id);
+					ps.setString(2, type);
+				}, rs -> rs.getString(1)) != null;
+				if (hasLogin) {
+					return null;
+				}
+				int typed = QueryExecutionUtility.executeUpdate(connection, TYPE_ACCOUNT_WITH_NO_LOGIN_TYPE, ps -> {
+					ps.setString(1, type);
+					ps.setString(2, id);
+				});
+				if (typed == 0) {
+					return null;
+				}
+				// the grants and limits kept with no login type, or the empty one, move
+				// to the type
+				return moveAdminAddedUser(connection, id, "", id, type);
+			});
+			// Null means no account was kept with no login type. Limits that moved are
+			// marked changed after the commit
+			if (limitsMoved != null) {
+				classLogger.info("Gave the account {} kept with no login type the login type {}", id, type);
+				if (limitsMoved) {
+					SecurityModelUsageLimitUtils.markChanged();
+				}
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to give the account {} kept with no login type the login type {}", id, type, e);
 		}
 	}
 
@@ -564,9 +625,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * @param name
 	 * @param email
 	 * @param password
-	 * @param type            the login type, such as {@code NATIVE}; null treats an
-	 *                        account under any login type with the id as this
-	 *                        person
+	 * @param type            the login type, such as {@code NATIVE}
 	 * @param admin
 	 * @param publisher
 	 * @param exporter
@@ -574,9 +633,47 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 *                        null for no limit defined
 	 * @return true when the person is added, false when an account has their id and
 	 *         login type already
-	 * @throws IllegalArgumentException when the limit is not valid
+	 * @throws IllegalArgumentException when the login type is missing or the limit
+	 *                                  is not valid
 	 */
 	public static boolean registerUser(String id, String name, String email, String password, String type, String phone,
+			String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
+			ModelUsageLimit modelUsageLimit) throws IllegalArgumentException {
+		if (ValueUtils.isBlank(type)) {
+			throw new IllegalArgumentException("A new user needs the login type they sign in with");
+		}
+		return addAccount(id, name, email, password, type, phone, phoneextension, countrycode, admin, publisher,
+				exporter, modelUsageLimit);
+	}
+
+	/**
+	 * Adds the first admin of a new instance under the id alone, as an admin,
+	 * publisher and exporter. This is the only account kept with no login type: it
+	 * is this person under any login type, and their first sign in gives it the
+	 * type of that login.
+	 *
+	 * @param id the first admin's user id
+	 * @return true when the account is added, false when an account has the id
+	 *         already
+	 */
+	public static boolean registerInitialAdmin(String id) {
+		return addAccount(id, null, null, null, null, null, null, null, true, true, true, null);
+	}
+
+	/**
+	 * Adds an account, with its all-models default, in one transaction. The default
+	 * is kept when the person signs in for the first time.
+	 *
+	 * @param type            the login type, such as {@code NATIVE}; null keeps the
+	 *                        account with no login type, as this person under any
+	 *                        login type
+	 * @param modelUsageLimit the person's model usage limit across all models, or
+	 *                        null for no limit defined
+	 * @return true when the person is added, false when an account has their id and
+	 *         login type already
+	 * @throws IllegalArgumentException when the limit is not valid
+	 */
+	private static boolean addAccount(String id, String name, String email, String password, String type, String phone,
 			String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
 			ModelUsageLimit modelUsageLimit) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();

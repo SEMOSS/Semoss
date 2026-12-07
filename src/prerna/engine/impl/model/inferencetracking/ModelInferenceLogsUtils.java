@@ -126,8 +126,8 @@ public class ModelInferenceLogsUtils {
 			"s.RUN_ID = AGENT_RUN_ACTION.RUN_ID AND s.USER_ID = AGENT_RUN_ACTION.USER_ID");
 
 	// The tables that store a user id beside its login type, given the type of the
-	// id's sole login when they have none. MESSAGE is left out: its rows with no
-	// type match their id under any login, and it is too large to fill at startup
+	// id's oldest login when they have none. MESSAGE is too large to fill before
+	// startup goes on, and fillMessageLoginTypesInBackground types it on a thread
 	private static final List<UserColumns> USER_COLUMNS = List.of(new UserColumns("ROOM", "USER_ID", "USER_TYPE"),
 			new UserColumns("AGENT_RUN", "USER_ID", "USER_TYPE"),
 			new UserColumns("AGENT_RUN_ACTION", "USER_ID", "USER_TYPE"),
@@ -256,10 +256,9 @@ public class ModelInferenceLogsUtils {
 	 * Gives the rows that store a user id with no login type their type. A room
 	 * takes the type its own model calls, or else its own agent runs, were logged
 	 * with when they agree on one, and an action its run's type when the run's
-	 * owner decides it. The rest take the type of their id's sole login, as
-	 * {@link LoginTypeFill} gives it. Rows whose type cannot be known keep none and
-	 * match their id under any login type. A failure is logged and startup
-	 * continues.
+	 * owner decides it. The rest take the type of their id's oldest login, as
+	 * {@link LoginTypeFill} gives it; rows of an id with no login keep none. A
+	 * failure is logged and startup continues.
 	 *
 	 * @param engine model-inference logs engine
 	 */
@@ -277,8 +276,20 @@ public class ModelInferenceLogsUtils {
 			classLogger.warn("Unable to give rooms and agent run actions the login type of their own rows", e);
 		}
 		for (UserColumns columns : USER_COLUMNS) {
-			LoginTypeFill.fillFromSoleLogin(engine, columns.table(), columns.idColumn(), columns.typeColumn());
+			LoginTypeFill.fillFromOldestLogin(engine, columns.table(), columns.idColumn(), columns.typeColumn());
 		}
+	}
+
+	/**
+	 * Gives the MESSAGE rows stored with no login type the type of their user id's
+	 * oldest login, on a thread of its own so startup does not wait for it. Each
+	 * server types the users in its own random order, a few hundred messages per
+	 * commit ({@link LoginTypeFill#fillInBackground}). Call it after
+	 * {@link #initModelInferenceLogsDatabase()}.
+	 */
+	public static void fillMessageLoginTypesInBackground() {
+		LoginTypeFill.fillInBackground(SystemEngineRegistry.getModelInferenceLogsDb(), "MESSAGE", "USER_ID",
+				"USER_TYPE", "MESSAGE_ID");
 	}
 
 	/**

@@ -65,8 +65,8 @@ public abstract class AbstractThemeUtils {
 	/**
 	 * Creates the theme tables when they do not exist, adds the blocks table's
 	 * missing columns, and gives the blocks saved with no creator login type the
-	 * type of their creator id's sole login. Each DDL statement runs and commits on
-	 * its own through the engine, with no transaction across statements, since
+	 * type of their creator id's oldest login. Each DDL statement runs and commits
+	 * on its own through the engine, with no transaction across statements, since
 	 * several dialects commit DDL implicitly. Table and column lookups run in their
 	 * own reads on the shared executor. The login type fill logs its own failure
 	 * and never stops startup.
@@ -109,9 +109,9 @@ public abstract class AbstractThemeUtils {
 		}
 		addMissingColumns(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(), BlocksThemeUtils.BLOCK_COLUMN_NAMES,
 				blocksTableTypes);
-		// the blocks kept with no creator login type take the type of their id's sole
-		// login
-		LoginTypeFill.fillFromSoleLogin(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(), "CREATED_BY",
+		// the blocks kept with no creator login type take the type of their id's
+		// oldest login
+		LoginTypeFill.fillFromOldestLogin(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(), "CREATED_BY",
 				"CREATED_BY_TYPE");
 	}
 

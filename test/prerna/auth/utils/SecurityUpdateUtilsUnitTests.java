@@ -191,6 +191,42 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertFalse(saved.containsKey("unlisted"));
 	}
 
+	@Test
+	void validateUserLogin_firstSignInGivesTheInitialAdminItsLoginType() throws Exception {
+		assertTrue(SecurityUpdateUtils.registerInitialAdmin("first-admin"));
+		// a grant kept with no login type, waiting for the first sign in
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID) VALUES (?,?,?)", ps -> {
+					ps.setString(1, "first-admin");
+					ps.setInt(2, 1);
+					ps.setString(3, "engine1");
+				});
+
+		SecurityUpdateUtils.validateUserLogin(login("first-admin", AuthProvider.MICROSOFT));
+
+		assertEquals(List.of(AuthProvider.MICROSOFT.getLabel()), loginTypes("first-admin"));
+		assertEquals(List.of(AuthProvider.MICROSOFT.getLabel()),
+				QueryExecutionUtility.queryList(securityDb, "SELECT TYPE FROM ENGINEPERMISSION WHERE USERID=?",
+						ps -> ps.setString(1, "first-admin"), rs -> rs.getString(1)));
+		assertNotNull(
+				SecurityQueryUtils.getUserLockAndLastLoginAndLastPassReset("first-admin", AuthProvider.MICROSOFT)[1]);
+
+		// a later sign in with another login type is another person, and leaves the
+		// account as it is
+		SecurityUpdateUtils.validateUserLogin(login("first-admin", AuthProvider.GOOGLE));
+		assertEquals(List.of(AuthProvider.MICROSOFT.getLabel()), loginTypes("first-admin"));
+		assertFalse(SecurityQueryUtils.loginExists("first-admin", AuthProvider.GOOGLE.getLabel()));
+	}
+
+	@Test
+	void validateUserLogin_leavesAnAccountWithALoginTypeAsItIs() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin1", true);
+
+		SecurityUpdateUtils.validateUserLogin(AccessToken.copyToken(user.getAccessToken(AuthProvider.NATIVE)));
+
+		assertEquals(List.of(AuthProvider.NATIVE.getLabel()), loginTypes("admin1id"));
+	}
+
 	///
 	/// UpdateOAuthUser
 	///
@@ -261,6 +297,25 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	@Test
+	void registerUser_needsALoginType() {
+		for (String type : new String[] { null, "", " " }) {
+			assertThrows(IllegalArgumentException.class, () -> SecurityUpdateUtils.registerUser("typelessid",
+					"typelessname", "typeless@test.com", null, type, null, null, null, false, false, false, null));
+		}
+		assertFalse(SecurityQueryUtils.loginExists("typelessid", null));
+	}
+
+	@Test
+	void registerInitialAdmin_keepsTheAccountWithNoLoginType() throws Exception {
+		assertTrue(SecurityUpdateUtils.registerInitialAdmin("first-admin"));
+		assertFalse(SecurityUpdateUtils.registerInitialAdmin("first-admin"));
+
+		assertEquals("", QueryExecutionUtility.queryOne(securityDb, "SELECT TYPE FROM SMSS_USER WHERE ID=?",
+				ps -> ps.setString(1, "first-admin"), rs -> rs.getString(1)));
+		assertNotNull(SecurityAdminUtils.getInstance(signedIn("first-admin", AuthProvider.NATIVE)));
+	}
+
+	@Test
 	void registerUser_limitNotValid() {
 		// a person's own limit has no shared rules
 		ModelUsageLimit shared = ModelUsageLimit
@@ -274,8 +329,8 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	@Test
 	void addOAuthUser_firstSignInKeepsTheLimitsAnAdminSet() throws Exception {
 		// an admin adds the person by email, before they sign in
-		assertTrue(SecurityUpdateUtils.registerUser("jdoe@test.com", null, "jdoe@test.com", null, null, null, null,
-				null, false, false, false, tokensADay(100)));
+		assertTrue(SecurityUpdateUtils.registerUser("jdoe@test.com", null, "jdoe@test.com", null,
+				AuthProvider.GOOGLE.getLabel(), null, null, null, false, false, false, tokensADay(100)));
 		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
 			SecurityModelUsageLimitUtils.setLimit(connection, ModelUsageLimitKey.direct("model", "jdoe@test.com", null),
 					tokensADay(50), null);
@@ -293,7 +348,8 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 				.getLimit(ModelUsageLimitKey.allModels("jdoe-google-id", AuthProvider.GOOGLE.toString()));
 		assertNotNull(allModels);
 		assertEquals(100L, allModels.getRules().get(0).getAmount());
-		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.allModels("jdoe@test.com", "")));
+		assertNull(SecurityModelUsageLimitUtils
+				.getLimit(ModelUsageLimitKey.allModels("jdoe@test.com", AuthProvider.GOOGLE.getLabel())));
 		ModelUsageLimit direct = SecurityModelUsageLimitUtils
 				.getLimit(ModelUsageLimitKey.direct("model", "jdoe-google-id", null));
 		assertNotNull(direct);
@@ -307,13 +363,14 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	@Test
 	void addOAuthUser_adminAddedUserKeepsTheRowWhenThePermissionMoveFails() throws Exception {
 		// an admin adds the person by email, with access to an engine
-		assertTrue(SecurityUpdateUtils.registerUser("jdoe@test.com", null, "jdoe@test.com", null, null, null, null,
-				null, false, false, false, null));
+		assertTrue(SecurityUpdateUtils.registerUser("jdoe@test.com", null, "jdoe@test.com", null,
+				AuthProvider.GOOGLE.getLabel(), null, null, null, false, false, false, null));
 		QueryExecutionUtility.executeUpdate(securityDb,
-				"INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID) VALUES (?,?,?)", ps -> {
+				"INSERT INTO ENGINEPERMISSION (USERID, TYPE, PERMISSION, ENGINEID) VALUES (?,?,?,?)", ps -> {
 					ps.setString(1, "jdoe@test.com");
-					ps.setInt(2, 3);
-					ps.setString(3, "engine1");
+					ps.setString(2, AuthProvider.GOOGLE.getLabel());
+					ps.setInt(3, 3);
+					ps.setString(4, "engine1");
 				});
 		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_PERMISSION_MOVE", "UPDATE", "ENGINEPERMISSION");
 		try {
@@ -376,11 +433,38 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 	@Test
 	void loginExists_accountWithNoLoginTypeHoldsForAnyLoginType() {
-		assertTrue(SecurityUpdateUtils.registerUser("first-admin", null, null, null, null, null, null, null, true, true,
-				true, null));
+		assertTrue(SecurityUpdateUtils.registerInitialAdmin("first-admin"));
 		assertTrue(SecurityQueryUtils.loginExists("first-admin", AuthProvider.MICROSOFT.getLabel()));
 		assertTrue(SecurityQueryUtils.loginExists("first-admin", null));
 		assertFalse(SecurityQueryUtils.loginExists("someone-else", AuthProvider.MICROSOFT.getLabel()));
+	}
+
+	/**
+	 * A sign in with one login, with only an id.
+	 */
+	private static AccessToken login(String id, AuthProvider provider) {
+		AccessToken token = new AccessToken();
+		token.setProvider(provider);
+		token.setId(id);
+		return token;
+	}
+
+	/**
+	 * A person signed in with one login, with only an id.
+	 */
+	private static User signedIn(String id, AuthProvider provider) {
+		User user = new User();
+		user.setAccessToken(login(id, provider));
+		return user;
+	}
+
+	/**
+	 * The login types of the accounts an id has, an account kept with no login type
+	 * as empty text.
+	 */
+	private List<String> loginTypes(String id) throws Exception {
+		return QueryExecutionUtility.queryList(securityDb, "SELECT TYPE FROM SMSS_USER WHERE ID=? ORDER BY TYPE",
+				ps -> ps.setString(1, id), rs -> rs.getString(1));
 	}
 
 	private static AccessToken googleSignIn(String id, String email) {

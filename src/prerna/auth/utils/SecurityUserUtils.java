@@ -28,9 +28,11 @@
 package prerna.auth.utils;
 
 import java.sql.PreparedStatement;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -65,6 +67,33 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 
 	// ids looked up per query when reading login types
 	private static final int LOGIN_TYPE_BATCH_SIZE = 500;
+
+	// the oldest account first, by when it was made, then by login type, so every
+	// server picks the same one; an account with no record of when it was made
+	// comes last
+	private static final Comparator<Account> OLDEST_FIRST = Comparator
+			.comparing(Account::created, Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Account::type);
+
+	/**
+	 * One account in SMSS_USER.
+	 *
+	 * @param id      the user id
+	 * @param type    the login type, such as NATIVE; empty or null for an account
+	 *                kept with none, such as the initial admin's before they first
+	 *                sign in
+	 * @param created when the account was made, or null when it is not recorded
+	 */
+	record Account(String id, String type, Timestamp created) {
+
+		/**
+		 * Whether the account has a login type.
+		 *
+		 * @return true when its type is not empty
+		 */
+		boolean hasLoginType() {
+			return !ValueUtils.isBlank(this.type);
+		}
+	}
 
 	/**
 	 * Get the metadata for a specific user
@@ -520,30 +549,67 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 	 */
 	public static Map<String, Set<String>> getLoginTypes(Collection<String> userIds) {
 		Map<String, Set<String>> typesById = new HashMap<>();
+		for (Account account : readAccounts(userIds)) {
+			if (account.hasLoginType()) {
+				typesById.computeIfAbsent(account.id(), id -> new HashSet<>()).add(account.type());
+			}
+		}
+		return typesById;
+	}
+
+	/**
+	 * The login type of each id's oldest account, by when the account was made: the
+	 * type of its only login when it has one. Accounts kept with no login type are
+	 * passed over. Rows that store a user id with no login type take this type, so
+	 * a row of an id two providers issued goes to the login the id had first.
+	 *
+	 * @param userIds the ids to look up
+	 * @return each id that has a login, with the type of its oldest; an id with no
+	 *         login is left out
+	 */
+	public static Map<String, String> getOldestLoginTypes(Collection<String> userIds) {
+		Map<String, Account> oldest = new HashMap<>();
+		for (Account account : readAccounts(userIds)) {
+			if (account.hasLoginType()) {
+				oldest.merge(account.id(), account,
+						(kept, other) -> OLDEST_FIRST.compare(kept, other) <= 0 ? kept : other);
+			}
+		}
+		Map<String, String> types = new HashMap<>();
+		oldest.forEach((id, account) -> types.put(id, account.type()));
+		return types;
+	}
+
+	/**
+	 * Reads the accounts of each id in SMSS_USER, those kept with no login type
+	 * included.
+	 *
+	 * @param userIds the ids to look up
+	 * @return their accounts, in no set order; an id with no account has none
+	 * @throws IllegalStateException when the security database cannot be read
+	 */
+	static List<Account> readAccounts(Collection<String> userIds) {
+		List<Account> accounts = new ArrayList<>();
 		if (userIds == null || userIds.isEmpty()) {
-			return typesById;
+			return accounts;
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		for (List<String> batch : Lists.partition(new ArrayList<>(new LinkedHashSet<>(userIds)),
 				LOGIN_TYPE_BATCH_SIZE)) {
 			String placeholders = String.join(", ", Collections.nCopies(batch.size(), "?"));
 			try {
-				for (Pair<String, String> login : QueryExecutionUtility.queryList(securityDb,
-						"SELECT ID, TYPE FROM SMSS_USER WHERE ID IN (" + placeholders + ")", ps -> {
+				QueryExecutionUtility.queryList(securityDb,
+						"SELECT ID, TYPE, DATECREATED FROM SMSS_USER WHERE ID IN (" + placeholders + ")", ps -> {
 							int index = 1;
 							for (String id : batch) {
 								ps.setString(index++, id);
 							}
-						}, rs -> Pair.with(rs.getString(1), rs.getString(2)))) {
-					if (login.getValue0() != null && !ValueUtils.isBlank(login.getValue1())) {
-						typesById.computeIfAbsent(login.getValue0(), id -> new HashSet<>()).add(login.getValue1());
-					}
-				}
+						}, rs -> new Account(rs.getString(1), rs.getString(2), rs.getTimestamp(3)), accounts);
 			} catch (Exception e) {
 				throw new IllegalStateException("Failed to read the login types of the users", e);
 			}
 		}
-		return typesById;
+		return accounts;
 	}
 
 	/**

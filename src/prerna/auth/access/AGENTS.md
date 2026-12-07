@@ -134,9 +134,13 @@ What validating a batch finds (built while saving; saving works from these)
 - A row with no login type, such as one for an id with no login, holds on
   every login of its id: reads match it for any type
   (`USERID = ? AND (TYPE = ? OR TYPE IS NULL)`). Start up gives each such row
-  the type of its id's sole login in `SMSS_USER`
-  (`LoginTypeFill.fillFromSoleLogin`); a row whose id has logins of several
-  types keeps none. Changing or removing the access of one
+  the type of its id's login in `SMSS_USER` (`GrantLoginTypeFill`). A row
+  whose id has logins of several types, or no account, is removed with its
+  usage limit, a log line and a `PERMISSION_DELETE` audit event with SEMOSS as
+  the actor and `SEVERAL_LOGIN_TYPES` or `NO_ACCOUNT` as its reason; a Direct
+  Limit with no login type of such an id goes the same way. The first admin's
+  rows wait for that person's first sign in, which gives the account and its
+  rows the type of that login. Changing or removing the access of one
   login first splits the id's rows with no type into one row for each of its
   logins, so the other logins keep the access they had.
 - A team subject always needs its type.

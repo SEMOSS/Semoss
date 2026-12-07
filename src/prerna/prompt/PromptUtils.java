@@ -93,7 +93,7 @@ public final class PromptUtils {
 	/**
 	 * Creates the prompt tables and columns from the OWL schema, the PROMPTMETA
 	 * index, and the default PROMPTMETAKEYS rows, and gives the prompts saved with
-	 * no creator login type the type of their creator id's sole login.
+	 * no creator login type the type of their creator id's oldest login.
 	 *
 	 * <p>
 	 * Each DDL statement runs and commits on its own through the engine, with no
@@ -180,9 +180,9 @@ public final class PromptUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to initialize default records in {}.", Constants.PROMPT_METAKEYS, e);
 		}
-		// the prompts kept with no creator login type take the type of their id's sole
-		// login
-		LoginTypeFill.fillFromSoleLogin(promptDb, PROMPT, "CREATED_BY", "CREATED_BY_TYPE");
+		// the prompts kept with no creator login type take the type of their id's
+		// oldest login
+		LoginTypeFill.fillFromOldestLogin(promptDb, PROMPT, "CREATED_BY", "CREATED_BY_TYPE");
 	}
 
 	/**

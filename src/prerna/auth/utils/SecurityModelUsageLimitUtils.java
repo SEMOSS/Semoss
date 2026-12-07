@@ -720,6 +720,23 @@ public final class SecurityModelUsageLimitUtils {
 	}
 
 	/**
+	 * Removes the Direct Limit of a person on a model that is kept with no login
+	 * type, for when its user id has logins of several types or no account, so the
+	 * limit cannot say whose it is.
+	 *
+	 * @param connection the security database connection, in the caller's
+	 *                   transaction
+	 * @param engineId   the model
+	 * @param userId     the person's user id
+	 * @return how many limits it removed; 0 when another server removed it first
+	 * @throws Exception when the limit cannot be removed
+	 */
+	static int deleteUntypedDirectLimit(Connection connection, String engineId, String userId) throws Exception {
+		return deleteWhere(connection, "ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE IS NULL",
+				List.of(engineId, Type.USER.name(), userId));
+	}
+
+	/**
 	 * Removes the limits on a person's grants that no longer exist, for when their
 	 * grants are removed or replaced, such as by the login sync. A limit kept with
 	 * a login type stays while that login, or the id with no login type, holds a
@@ -733,13 +750,15 @@ public final class SecurityModelUsageLimitUtils {
 	/**
 	 * Deletes the limit rows that match, their rules first. The caller calls
 	 * {@link #markChanged()} once its transaction has committed.
+	 *
+	 * @return how many limit rows it deleted
 	 */
-	private static void deleteWhere(Connection connection, String where, List<String> values) throws Exception {
+	private static int deleteWhere(Connection connection, String where, List<String> values) throws Exception {
 		// The rules go first, while the limit rows that select them are still there
 		QueryExecutionUtility.executeUpdate(connection,
 				"DELETE FROM MODELUSAGELIMITRULE WHERE LIMITID IN (SELECT ID FROM MODELUSAGELIMIT WHERE " + where + ")",
 				ps -> bindAll(ps, values));
-		QueryExecutionUtility.executeUpdate(connection, "DELETE FROM MODELUSAGELIMIT WHERE " + where,
+		return QueryExecutionUtility.executeUpdate(connection, "DELETE FROM MODELUSAGELIMIT WHERE " + where,
 				ps -> bindAll(ps, values));
 	}
 

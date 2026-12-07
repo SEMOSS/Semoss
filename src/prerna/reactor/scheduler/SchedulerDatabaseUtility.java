@@ -330,7 +330,7 @@ public class SchedulerDatabaseUtility {
 	 * Creates the Quartz and SMSS scheduler tables (idempotent) and adds primary
 	 * and foreign key constraints. Safe to call on every startup; statements are
 	 * gated by IF NOT EXISTS or by metadata lookups depending on the rdbms. Jobs
-	 * kept with no owner login type take the type of their owner id's sole login
+	 * kept with no owner login type take the type of their owner id's oldest login
 	 * ({@link LoginTypeFill}).
 	 *
 	 * <p>
@@ -350,8 +350,9 @@ public class SchedulerDatabaseUtility {
 			createQuartzTables(conn, database, schema);
 			repairQuartzIntegerColumns(conn, database, schema);
 			createSemossTables(conn, database, schema);
-			// the jobs kept with no owner login type take the type of their id's sole login
-			LoginTypeFill.fillFromSoleLogin(schedulerDb, SMSS_JOB_RECIPES, USER_ID, USER_TYPE);
+			// the jobs kept with no owner login type take the type of their id's oldest
+			// login
+			LoginTypeFill.fillFromOldestLogin(schedulerDb, SMSS_JOB_RECIPES, USER_ID, USER_TYPE);
 			addConstraints(QUARTZ_PRIMARY_KEYS, conn, database, schema);
 			addConstraints(QUARTZ_FOREIGN_KEYS, conn, database, schema);
 

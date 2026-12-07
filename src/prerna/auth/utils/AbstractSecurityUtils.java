@@ -135,8 +135,6 @@ public abstract class AbstractSecurityUtils {
 		initialize();
 		// this is to update the bad naming in the security db for type values
 		updateUserTypeEnum();
-		// a person's grants saved with no login type take their id's sole login type
-		fillPermissionLoginTypes();
 		// the Microsoft background credentials saved with no login type take MICROSOFT
 		SecurityExternalConnectorsUtils.fillMicrosoftGraphCredentialLoginTypes();
 
@@ -2740,21 +2738,6 @@ public abstract class AbstractSecurityUtils {
 		for (Object[] row : rows) {
 			QueryExecutionUtility.executeUpdate(connection, queryUtil.insertIntoTable(table, colNames, types, row),
 					QueryExecutionUtility.NO_PARAMETERS);
-		}
-	}
-
-	/**
-	 * Gives each person's grant on an engine, a project or an insight that has no
-	 * login type the type of its user id's sole login in SMSS_USER. A grant whose
-	 * id has logins of several types keeps none and holds on each of them; the log
-	 * counts those grants. Runs after the login types are stored as their labels,
-	 * so the grants take the labels.
-	 */
-	private static void fillPermissionLoginTypes() {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		for (String permissionTable : new String[] { "ENGINEPERMISSION", "PROJECTPERMISSION",
-				"USERINSIGHTPERMISSION" }) {
-			LoginTypeFill.fillFromSoleLogin(securityDb, permissionTable, "USERID", "TYPE");
 		}
 	}
 

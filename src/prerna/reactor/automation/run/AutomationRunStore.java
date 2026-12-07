@@ -349,8 +349,8 @@ public final class AutomationRunStore {
 	 * {@link prerna.reactor.scheduler.SchedulerOwlCreator}. Called at platform
 	 * startup after the scheduler DB and its OWL are initialized. Safe to call on
 	 * every startup (uses IF NOT EXISTS / metadata checks). Runs and waits kept
-	 * with no creator or resolver login type take the type of that id's sole login
-	 * ({@link LoginTypeFill}).
+	 * with no creator or resolver login type take the type of that id's oldest
+	 * login ({@link LoginTypeFill}).
 	 */
 	public static void initialize() {
 		IRDBMSEngine schedulerDb = getSchedulerDb();
@@ -380,10 +380,10 @@ public final class AutomationRunStore {
 			}
 
 			// the runs and waits kept with no login type
-			// take the type of their id's sole login
-			LoginTypeFill.fillFromSoleLogin(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY, CREATED_BY_TYPE);
-			LoginTypeFill.fillFromSoleLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY, CREATED_BY_TYPE);
-			LoginTypeFill.fillFromSoleLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, AutomationConstants.RESOLVED_BY,
+			// take the type of their id's oldest login
+			LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY, CREATED_BY_TYPE);
+			LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY, CREATED_BY_TYPE);
+			LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, AutomationConstants.RESOLVED_BY,
 					AutomationConstants.RESOLVED_BY_TYPE);
 
 			classLogger.info("Automation engine tables initialized successfully");

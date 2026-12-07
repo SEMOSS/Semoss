@@ -1,7 +1,9 @@
 package prerna.auth.utils;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -12,20 +14,31 @@ import prerna.util.QueryExecutionUtility;
 /**
  * Fills the login type on rows that store a user id without one. A user is an
  * id and a login type, and rows written before a table stored the type keep
- * only the id. Each id with exactly one login in SMSS_USER takes that login's
- * type. An id with logins of several types, or with none, keeps no type, and
- * its rows go on matching the id under any login type.
+ * only the id. Each id takes the type of its oldest login in SMSS_USER
+ * ({@link SecurityUserUtils#getOldestLoginTypes}), which is its only login when
+ * it has one. An id with no login keeps no type.
+ *
+ * <p>
+ * Only rows with no type change, and every server gives a row the same type, so
+ * a fill can run on every startup and on several servers at once: a row two
+ * servers reach together is typed once, the same way.
+ * </p>
  */
 public final class LoginTypeFill {
 
 	private static final Logger classLogger = LogManager.getLogger(LoginTypeFill.class);
 
 	/**
+	 * The most rows a background fill types in one commit; also within the 1000
+	 * values some databases allow in an IN list
+	 */
+	private static final int ROWS_PER_COMMIT = 500;
+
+	/**
 	 * What a fill did.
 	 *
 	 * @param filled  the rows given a login type
-	 * @param untyped the rows that still have none, since their ids have logins of
-	 *                several types or none
+	 * @param untyped the rows that still have none, since their ids have no login
 	 */
 	public record Result(int filled, int untyped) {
 	}
@@ -35,10 +48,9 @@ public final class LoginTypeFill {
 	}
 
 	/**
-	 * Gives each row of a table whose login type is empty the type of its id's sole
-	 * login. Only rows with no type change, so the fill can run on every startup,
-	 * and on several servers at once. A failure is logged and the rows keep no
-	 * type.
+	 * Gives each row of a table whose login type is empty the type of its id's
+	 * oldest login, in one pass. For the tables startup fills before it serves
+	 * requests. A failure is logged and the rows keep no type.
 	 *
 	 * @param engine     the database that holds the table
 	 * @param table      the table, such as ROOM
@@ -47,8 +59,8 @@ public final class LoginTypeFill {
 	 * @return the rows filled and the rows still without a type; both are 0 when
 	 *         the fill failed
 	 */
-	public static Result fillFromSoleLogin(IRDBMSEngine engine, String table, String idColumn, String typeColumn) {
-		String untypedRows = " FROM " + table + " WHERE " + typeColumn + " IS NULL AND " + idColumn + " IS NOT NULL";
+	public static Result fillFromOldestLogin(IRDBMSEngine engine, String table, String idColumn, String typeColumn) {
+		String untypedRows = untypedRows(table, idColumn, typeColumn);
 		try {
 			List<String> ids = QueryExecutionUtility.queryList(engine, "SELECT DISTINCT " + idColumn + untypedRows,
 					ps -> {
@@ -58,14 +70,16 @@ public final class LoginTypeFill {
 			}
 
 			int filled = 0;
-			Map<String, String> soleTypes = SecurityUserUtils.getSoleLoginTypes(ids);
-			if (!soleTypes.isEmpty()) {
-				int[] counts = QueryExecutionUtility.executeBatch(engine, "UPDATE " + table + " SET " + typeColumn
-						+ " = ? WHERE " + idColumn + " = ? AND " + typeColumn + " IS NULL", soleTypes.entrySet(),
-						(ps, login) -> {
-							ps.setString(1, login.getValue());
-							ps.setString(2, login.getKey());
-						});
+			Map<String, String> oldestTypes = SecurityUserUtils.getOldestLoginTypes(ids);
+			if (!oldestTypes.isEmpty()) {
+				int[] counts = QueryExecutionUtility
+						.executeBatch(
+								engine, "UPDATE " + table + " SET " + typeColumn + " = ? WHERE " + idColumn
+										+ " = ? AND " + typeColumn + " IS NULL",
+								oldestTypes.entrySet(), (ps, login) -> {
+									ps.setString(1, login.getValue());
+									ps.setString(2, login.getKey());
+								});
 				for (int count : counts) {
 					filled += Math.max(count, 0);
 				}
@@ -75,13 +89,135 @@ public final class LoginTypeFill {
 			}, rs -> rs.getInt(1));
 			Result result = new Result(filled, untyped == null ? 0 : untyped);
 			if (result.filled() > 0 || result.untyped() > 0) {
-				classLogger.info("Gave {} {} rows their login type; {} rows keep none, since their ids have logins "
-						+ "of several types or none", result.filled(), table, result.untyped());
+				classLogger.info("Gave {} {} rows their login type; {} rows keep none, since their ids have no login",
+						result.filled(), table, result.untyped());
 			}
 			return result;
 		} catch (Exception e) {
 			classLogger.warn("Unable to fill the login type on {} rows", table, e);
 			return new Result(0, 0);
 		}
+	}
+
+	/**
+	 * Gives the rows of a large table whose login type is empty the type of their
+	 * id's oldest login, on a thread of its own, so startup does not wait for it.
+	 * Rows wait for their type until the thread reaches their user.
+	 *
+	 * @param engine     the database that holds the table
+	 * @param table      the table, such as MESSAGE
+	 * @param idColumn   the user id column, such as USER_ID
+	 * @param typeColumn the login type column, such as USER_TYPE
+	 * @param keyColumn  a column that names one row, such as MESSAGE_ID, so a
+	 *                   user's rows are typed a part at a time; null when the table
+	 *                   has none, and each user's rows are typed at once
+	 */
+	public static void fillInBackground(IRDBMSEngine engine, String table, String idColumn, String typeColumn,
+			String keyColumn) {
+		Thread thread = new Thread(() -> fillEachUser(engine, table, idColumn, typeColumn, keyColumn),
+				"login-type-fill-" + table.toLowerCase());
+		thread.setDaemon(true);
+		thread.start();
+	}
+
+	/**
+	 * Types a table's rows one user at a time. The ids with rows to type are read
+	 * once and shuffled, so servers that start together mostly work on different
+	 * users; a user two servers reach together is typed once, since only rows with
+	 * no type change. A user's rows are typed in commits of at most
+	 * {@value #ROWS_PER_COMMIT} rows when the table has a key column. A user whose
+	 * rows cannot be typed is logged and skipped, and the next startup tries again.
+	 *
+	 * @param engine     the database that holds the table
+	 * @param table      the table, such as MESSAGE
+	 * @param idColumn   the user id column, such as USER_ID
+	 * @param typeColumn the login type column, such as USER_TYPE
+	 * @param keyColumn  a column that names one row, or null
+	 * @return the rows typed
+	 */
+	static int fillEachUser(IRDBMSEngine engine, String table, String idColumn, String typeColumn, String keyColumn) {
+		List<String> ids;
+		Map<String, String> oldestTypes;
+		try {
+			ids = QueryExecutionUtility.queryList(engine,
+					"SELECT DISTINCT " + idColumn + untypedRows(table, idColumn, typeColumn), ps -> {
+					}, rs -> rs.getString(1));
+			oldestTypes = SecurityUserUtils.getOldestLoginTypes(ids);
+		} catch (Exception e) {
+			classLogger.warn("Unable to read the users of the {} rows with no login type", table, e);
+			return 0;
+		}
+		Collections.shuffle(ids);
+		int filled = 0;
+		int usersWithoutLogin = 0;
+		for (String id : ids) {
+			String type = oldestTypes.get(id);
+			if (type == null) {
+				usersWithoutLogin++;
+				continue;
+			}
+			try {
+				filled += fillUser(engine, table, idColumn, typeColumn, keyColumn, id, type);
+			} catch (Exception e) {
+				classLogger.warn("Unable to give the {} rows of user {} their login type", table, id, e);
+			}
+		}
+		if (filled > 0 || usersWithoutLogin > 0) {
+			classLogger.info("Gave {} {} rows their login type; the rows of {} users keep none, since their ids "
+					+ "have no login", filled, table, usersWithoutLogin);
+		}
+		return filled;
+	}
+
+	/**
+	 * Types one user's rows that have no login type: a part at a time when the
+	 * table has a key column, else all at once.
+	 *
+	 * @return the rows typed
+	 * @throws Exception when a query fails
+	 */
+	private static int fillUser(IRDBMSEngine engine, String table, String idColumn, String typeColumn, String keyColumn,
+			String id, String type) throws Exception {
+		String typeUntypedRows = "UPDATE " + table + " SET " + typeColumn + " = ? WHERE " + idColumn + " = ? AND "
+				+ typeColumn + " IS NULL";
+		if (keyColumn == null) {
+			return QueryExecutionUtility.executeUpdate(engine, typeUntypedRows, ps -> {
+				ps.setString(1, type);
+				ps.setString(2, id);
+			});
+		}
+		int filled = 0;
+		while (true) {
+			List<String> keys = QueryExecutionUtility.queryList(engine, "SELECT " + keyColumn + " FROM " + table
+					+ " WHERE " + idColumn + " = ? AND " + typeColumn + " IS NULL", ps -> {
+						ps.setString(1, id);
+						ps.setMaxRows(ROWS_PER_COMMIT);
+					}, rs -> rs.getString(1));
+			// a row with no key cannot be named, and keeps no type
+			keys.removeIf(Objects::isNull);
+			if (keys.isEmpty()) {
+				return filled;
+			}
+			String placeholders = String.join(", ", Collections.nCopies(keys.size(), "?"));
+			int count = QueryExecutionUtility.executeUpdate(engine,
+					typeUntypedRows + " AND " + keyColumn + " IN (" + placeholders + ")", ps -> {
+						int index = 1;
+						ps.setString(index++, type);
+						ps.setString(index++, id);
+						for (String key : keys) {
+							ps.setString(index++, key);
+						}
+					});
+			filled += count;
+			// Fewer rows than a part are the user's last. None typed means another
+			// server is typing this user's rows, and it finishes them
+			if (keys.size() < ROWS_PER_COMMIT || count == 0) {
+				return filled;
+			}
+		}
+	}
+
+	private static String untypedRows(String table, String idColumn, String typeColumn) {
+		return " FROM " + table + " WHERE " + typeColumn + " IS NULL AND " + idColumn + " IS NOT NULL";
 	}
 }
