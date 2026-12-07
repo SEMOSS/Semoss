@@ -81,8 +81,8 @@ import prerna.util.ValueUtils;
  * A call an app's custom reactors or another engine's own code make, when the
  * model gives that app or engine a permission, has one more source, the App
  * Limit or the Engine Limit, after the person's teams and before public use. It
- * applies to a person whose only way to the model is the app or engine, one with
- * no grant of their own and no team's grant; for anyone else the step is
+ * applies to a person whose only way to the model is the app or engine, one
+ * with no grant of their own and no team's grant; for anyone else the step is
  * skipped.
  * </p>
  *
@@ -315,9 +315,9 @@ public final class ModelUsageLimitResolver {
 		// or else the first login with a grant
 		Step direct = null;
 		for (Pair<String, String> login : person.logins()) {
-			// ENGINEPERMISSION keeps only the user id, so a login has a grant when its
-			// user id does
-			if (!context.directGrantUserIds.contains(login.getValue0())) {
+			// A login has a grant of its own, or one kept with its id and no login type
+			if (!context.directGrants.contains(login)
+					&& !context.directGrants.contains(Pair.with(login.getValue0(), (String) null))) {
 				continue;
 			}
 			ModelUsageLimitKey key = ModelUsageLimitKey.direct(engineId, login.getValue0(), login.getValue1());
@@ -494,7 +494,8 @@ public final class ModelUsageLimitResolver {
 	private static final class EngineContext {
 		private final String engineId;
 		private boolean isPublic;
-		private final Set<String> directGrantUserIds = new HashSet<>();
+		/** The logins with a grant in effect, each an id and a login type or null */
+		private final Set<Pair<String, String>> directGrants = new HashSet<>();
 		private final Map<String, Timestamp> teamGrants = new HashMap<>();
 		private Map<ModelUsageLimitKey, ModelUsageLimit> engineLimits;
 
@@ -515,10 +516,11 @@ public final class ModelUsageLimitResolver {
 				// The grants in effect: a person's and a team's rows with a permission,
 				// whose end date has not passed
 				QueryExecutionUtility.queryList(securityDb,
-						"SELECT USERID, ENDDATE FROM ENGINEPERMISSION WHERE ENGINEID = ? AND PERMISSION IS NOT NULL",
+						"SELECT USERID, TYPE, ENDDATE FROM ENGINEPERMISSION WHERE ENGINEID = ? "
+								+ "AND PERMISSION IS NOT NULL",
 						ps -> ps.setString(1, engineId), rs -> {
 							if (!hasEnded(rs.getTimestamp("ENDDATE"), now)) {
-								context.directGrantUserIds.add(rs.getString("USERID"));
+								context.directGrants.add(Pair.with(rs.getString("USERID"), rs.getString("TYPE")));
 							}
 							return null;
 						});

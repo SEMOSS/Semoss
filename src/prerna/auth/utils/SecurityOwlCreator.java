@@ -139,15 +139,16 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("BENCHMARKS", CLOB_DATATYPE_NAME),
 				Pair.with("PRICING", CLOB_DATATYPE_NAME)));
 
-		// a person's grant on an engine: the user id, whose grant holds on each of its logins, the
-		// level (PERMISSION, an id in the PERMISSION table), who gave it and when, and when it ends
-		// (ENDDATE, null for never; ExpiredAccessRemoval removes the row once that passes). On a
-		// model, the grant's usage limit is in MODELUSAGELIMIT (LIMITTYPE USER). Permission checks
-		// read it with the team grants, and every change to it is saved as a permission batch
-		// (PermissionBatchUtils)
+		// a person's grant on an engine: the login (USERID and TYPE; a grant with no TYPE holds on
+		// each login of its id), the level (PERMISSION, an id in the PERMISSION table), who gave it
+		// and when, and when it ends (ENDDATE, null for never; ExpiredAccessRemoval removes the row
+		// once that passes). On a model, the grant's usage limit is in MODELUSAGELIMIT (LIMITTYPE
+		// USER). Permission checks read it with the team grants, and every change to it is saved as
+		// a permission batch (PermissionBatchUtils)
 		addTable("ENGINEPERMISSION", Arrays.asList(
 				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255),
@@ -237,11 +238,12 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("DATECREATED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("DATELASTEDITED", TIMESTAMP_DATATYPE_NAME)));
 
-		// a person's grant on a project, as ENGINEPERMISSION is on an engine: the user id, the
-		// level, who gave it and when, and when it ends
+		// a person's grant on a project, as ENGINEPERMISSION is on an engine: the login (USERID
+		// and TYPE), the level, who gave it and when, and when it ends
 		addTable("PROJECTPERMISSION", Arrays.asList(
 				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255),
@@ -324,10 +326,11 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("SCHEMANAME", VARCHAR_255)));
 
 		// a person's grant on an insight (PROJECTID and INSIGHTID), as ENGINEPERMISSION is on an
-		// engine: the user id, the level, who gave it and when, and when it ends
+		// engine: the login (USERID and TYPE), the level, who gave it and when, and when it ends
 		addTable("USERINSIGHTPERMISSION", Arrays.asList(
 				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
@@ -800,6 +803,10 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.INSIGHTID.USERINSIGHTPREFERENCE.INSIGHTID");
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.PROJECTID.USERINSIGHTPREFERENCE.PROJECTID");
 
+		// a person's grants join their logins on the id alone, since
+		// a grant with no login type holds on each login of its id;
+		// queries that join them keep the grants of the joined login
+		// with AbstractSecurityUtils.getGrantOfJoinedLoginFilter
 		owler.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.ID.USERINSIGHTPERMISSION.USERID");
 		owler.addRelation("SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.ID.ENGINEPERMISSION.USERID");
 		owler.addRelation("SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.ID.PROJECTPERMISSION.USERID");

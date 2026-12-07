@@ -58,8 +58,8 @@ What validating a batch finds (built while saving; saving works from these)
 - `PermissionSubject` says whose access changes:
   `PermissionSubject.ofUser(id, type)` or `PermissionSubject.ofTeam(id, type)`.
   `type` is the person's login type (such as
-  `NATIVE` or `MICROSOFT`, or null on a project, engine or insight, which keep
-  only the id) or the team's type. On a model, a subject of category `PUBLIC`
+  `NATIVE` or `MICROSOFT`; null on a project, engine or insight takes the type
+  of the id's sole login) or the team's type. On a model, a subject of category `PUBLIC`
   or `MODEL`, with no id or type, is its public use or its total, which have
   only a usage limit. On an engine, `PermissionSubject.ofEngine(id, type)` is an
   app, with the type `PROJECT`, whose custom reactors use the engine, or another
@@ -71,8 +71,8 @@ What validating a batch finds (built while saving; saving works from these)
   limit.
 - `PermissionChange` ties an action, a subject and a grant together:
   `PermissionChange.add(subject, grant)`, `change(subject, grant)`,
-  `remove(subject)`, or `forPeople(action, userIds, grant)` for the same change
-  to many people. On a model, `new PermissionGrant(level, endDate)
+  `remove(subject)`, or `forPeople(action, logins, grant)` for the same change
+  to many people, each a user id and a login type. On a model, `new PermissionGrant(level, endDate)
   .withUsageLimit(limit)` gives the usage limit.
 - `PermissionBatch` groups the changes to one target. A save can take many
   batches, and saves all of them in one transaction or none of them.
@@ -124,8 +124,21 @@ What validating a batch finds (built while saving; saving works from these)
   removal with SEMOSS as the actor and the action `PERMISSION_EXPIRED`: a
   `PERMISSION_DELETE` for a grant, naming the person, team or app and the level,
   and a `GROUP_MEMBER_REMOVE` for a place in a team.
-- A person needs a login type only on `TEAM` and `TEAM_MANAGERS`, since the
-  other tables keep only the id. A type that is given must match an account.
+- A person's grant is kept for one login: its user id and its login type
+  (`USERID` and `TYPE`). On `TEAM` and `TEAM_MANAGERS` a person needs a login
+  type, which must match an account. On `PROJECT`, `ENGINE` and `INSIGHT` a
+  change that gives no type takes the type of the id's sole login; when the id
+  has logins of several types the change is blocked as `LOGIN_TYPE_NEEDED`
+  ("This user id belongs to more than one login type. Send the type."), which
+  the endpoints answer with 400. An id with no login yet is kept with no type.
+- A row with no login type, such as one for an id with no login, holds on
+  every login of its id: reads match it for any type
+  (`USERID = ? AND (TYPE = ? OR TYPE IS NULL)`). Start up gives each such row
+  the type of its id's sole login in `SMSS_USER`
+  (`LoginTypeFill.fillFromSoleLogin`); a row whose id has logins of several
+  types keeps none. Changing or removing the access of one
+  login first splits the id's rows with no type into one row for each of its
+  logins, so the other logins keep the access they had.
 - A team subject always needs its type.
 - `TEAM` and `TEAM_MANAGERS` take only `ADD` and `REMOVE`; they have no level
   to change.
@@ -178,7 +191,8 @@ Where those permissions come from, as
   gives them is not given again.
 - `SecurityEngineUtils.getUserEnginePermission` and
   `SecurityProjectUtils.getUserProjectPermission` read the person's own stored
-  row alone, for the code that decides between adding a row and changing one.
+  row alone, by id and login type, for the code that decides between adding a
+  row and changing one.
 - A user who is not an owner cannot give themselves access or change their
   own, such as to move or drop its end date; they can only leave.
 - On a model, only owners set usage limits: anyone's, their own included, team
@@ -476,14 +490,14 @@ or a flag that turns on admin mode, from its callers.
 ## How a save works
 
 Take
-`SecurityProjectUtils.removeProjectUsers(dana, ["alice", "bob"], "sales-app")`,
+`SecurityProjectUtils.removeProjectUsers(dana, [("alice", "NATIVE"), ("bob", "NATIVE")], "sales-app")`,
 where Dana edits the project, Alice has Read-Only access and Bob has none.
 
 1. **The method describes the save.** It calls
    `PermissionBatchUtils.saveChanges(user, target, changes, options, errors)`
    with `PermissionTargetResource.project("sales-app")`,
-   `PermissionChange.forPeople(REMOVE, ["alice", "bob"], null)` (one REMOVE for
-   each person), `PermissionBatchOptions.userMode()`, and
+   `PermissionChange.forPeople(REMOVE, [("alice", "NATIVE"), ("bob", "NATIVE")], null)`
+   (one REMOVE for each login), `PermissionBatchOptions.userMode()`, and
    `new PermissionErrorRules().illegalArgumentWithIds(NO_ACCESS, "...")` and its
    other rules.
 2. **`saveChanges` wraps the changes in a `PermissionBatch`** and calls
@@ -494,7 +508,7 @@ where Dana edits the project, Alice has Read-Only access and Bob has none.
    `PermissionBatchValidation`, reads Dana's `PermissionAllowedChanges` on the
    project (`readPermissionAllowedChanges`), reads each change
    (`readChangeFields`), reads the rows Alice and Bob have now
-   (`readHighestLevelIdByUserId`: each person's highest level among their rows), and
+   (`readHighestLevelIdByLogin`: each login's highest level among its rows), and
    validates each `PermissionChangeValidation` (`validatePersonChange`).
    Removing Alice is fine. Removing Bob is blocked with `NO_ACCESS`, since he
    has no access to remove.
@@ -576,16 +590,16 @@ the batch's own transaction through `SecurityModelUsageLimitUtils.setLimit`.
   granteeEngineId, granteeEngineType)`, and
   the subjects `PUBLIC` and `MODEL` are
   `ModelUsageLimitKey.publicUse(engineId)` and `modelTotal(engineId)`.
-- A person's grant keeps its limit with their login type, though
-  `ENGINEPERMISSION` keeps only the user id: the change's subject type, or else
-  the one login type `SMSS_USER` has for the user id. A limit whose login type
-  is not known is kept with none and applies to the user id on any login;
-  writing the limit with a login type replaces it, and start up gives it one
-  where the user id has one login (`fillDirectLimitLoginTypes`). Read a grant's
+- A person's grant keeps its limit with the grant's login type: the change's
+  subject type, or else the one login type `SMSS_USER` has for the user id. A
+  limit whose login type is not known is kept with none and applies to the user
+  id on any login, as a grant kept with none does; writing the limit with a
+  login type replaces it, splitting a grant with no type splits its limit too,
+  and start up gives it one where the user id has one login
+  (`fillDirectLimitLoginTypes`). Read a grant's
   limit with `SecurityModelUsageLimitUtils.findDirectLimit`, which falls back
   to the one kept with none.
-- Removing a grant removes its limit on every login type, since the grant was
-  the same for each. A change that leaves the limit as it is writes nothing.
+- Removing a login's grant removes the limit kept with its login type. A change that leaves the limit as it is writes nothing.
 - A key has one `MODELUSAGELIMIT` row: `setLimit` deletes every row the
   key has, its rules first, and writes one new row. Should two writes at the
   same time leave two, reads use the one changed last.

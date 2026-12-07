@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
@@ -89,33 +90,41 @@ public final class ExpiredAccessRemoval {
 	 * name one of its rows. The resource the access is on comes first.
 	 */
 	enum AccessTable {
-		/** A person's access to an engine: engine id, user id */
-		USER_ON_ENGINE("ENGINEPERMISSION", true, "ENGINEID", "USERID"),
+		/** A person's access to an engine: engine id, user id, login type */
+		USER_ON_ENGINE("ENGINEPERMISSION", true, true, "ENGINEID", "USERID", "TYPE"),
 		/** A team's access to an engine: engine id, team id, team type */
-		TEAM_ON_ENGINE("GROUPENGINEPERMISSION", true, "ENGINEID", "ID", "TYPE"),
+		TEAM_ON_ENGINE("GROUPENGINEPERMISSION", true, false, "ENGINEID", "ID", "TYPE"),
 		/**
 		 * An app's or an engine's access to an engine or a project: the target's id,
 		 * the grantee's id, its catalog type
 		 */
-		ENGINE_ON_ENGINE("ENGINE2ENGINEPERMISSION", true, "ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE"),
-		/** A person's access to a project: project id, user id */
-		USER_ON_PROJECT("PROJECTPERMISSION", true, "PROJECTID", "USERID"),
+		ENGINE_ON_ENGINE("ENGINE2ENGINEPERMISSION", true, false, "ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE"),
+		/** A person's access to a project: project id, user id, login type */
+		USER_ON_PROJECT("PROJECTPERMISSION", true, true, "PROJECTID", "USERID", "TYPE"),
 		/** A team's access to a project: project id, team id, team type */
-		TEAM_ON_PROJECT("GROUPPROJECTPERMISSION", true, "PROJECTID", "ID", "TYPE"),
-		/** A person's access to an insight: project id, insight id, user id */
-		USER_ON_INSIGHT("USERINSIGHTPERMISSION", true, "PROJECTID", "INSIGHTID", "USERID"),
+		TEAM_ON_PROJECT("GROUPPROJECTPERMISSION", true, false, "PROJECTID", "ID", "TYPE"),
+		/**
+		 * A person's access to an insight: project id, insight id, user id, login type
+		 */
+		USER_ON_INSIGHT("USERINSIGHTPERMISSION", true, true, "PROJECTID", "INSIGHTID", "USERID", "TYPE"),
 		/** A team's access to an insight: project id, insight id, team id, team type */
-		TEAM_ON_INSIGHT("GROUPINSIGHTPERMISSION", true, "PROJECTID", "INSIGHTID", "ID", "TYPE"),
+		TEAM_ON_INSIGHT("GROUPINSIGHTPERMISSION", true, false, "PROJECTID", "INSIGHTID", "ID", "TYPE"),
 		/** A person's place in a custom team: team id, user id, login type */
-		MEMBER_OF_TEAM("CUSTOMGROUPASSIGNMENT", false, "GROUPID", "USERID", "TYPE");
+		MEMBER_OF_TEAM("CUSTOMGROUPASSIGNMENT", false, false, "GROUPID", "USERID", "TYPE");
 
 		private final String tableName;
 		private final boolean hasLevel;
+		/**
+		 * Whether the last key column is a person's login type, which is empty on a
+		 * grant kept with none
+		 */
+		private final boolean hasLoginType;
 		private final List<String> keyColumns;
 
-		AccessTable(String tableName, boolean hasLevel, String... keyColumns) {
+		AccessTable(String tableName, boolean hasLevel, boolean hasLoginType, String... keyColumns) {
 			this.tableName = tableName;
 			this.hasLevel = hasLevel;
+			this.hasLoginType = hasLoginType;
 			this.keyColumns = List.of(keyColumns);
 		}
 
@@ -194,7 +203,8 @@ public final class ExpiredAccessRemoval {
 
 	/**
 	 * Reads the rows of one table whose end date has passed. A row with a key
-	 * column left empty cannot be named for its removal and is left out.
+	 * column left empty cannot be named for its removal and is left out, apart from
+	 * a person's login type, which a grant kept with none leaves empty.
 	 *
 	 * @param table the table
 	 * @return its ended rows
@@ -210,7 +220,8 @@ public final class ExpiredAccessRemoval {
 				ps -> ps.setTimestamp(1, now), result -> toEndedRow(table, result));
 		List<EndedRow> named = new ArrayList<>();
 		for (EndedRow row : rows) {
-			if (!row.key().contains(null)) {
+			List<String> required = table.hasLoginType ? row.key().subList(0, row.key().size() - 1) : row.key();
+			if (!required.contains(null)) {
 				named.add(row);
 			}
 		}
@@ -244,10 +255,11 @@ public final class ExpiredAccessRemoval {
 		// Read before the delete takes them away, so the audit trail can name them
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = readUsageLimits(table, row.key());
 		// The row's key, and its end date checked again, so access given again
-		// since the row was read is left in place
+		// since the row was read is left in place. An empty key value, only ever a
+		// person's login type, matches an empty column.
 		StringBuilder where = new StringBuilder();
-		for (String column : table.keyColumns) {
-			where.append(column).append(" = ? AND ");
+		for (int i = 0; i < table.keyColumns.size(); i++) {
+			where.append(table.keyColumns.get(i)).append(row.key().get(i) == null ? " IS NULL AND " : " = ? AND ");
 		}
 		where.append("ENDDATE IS NOT NULL AND ENDDATE <= ?");
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
@@ -258,7 +270,9 @@ public final class ExpiredAccessRemoval {
 						"DELETE FROM " + table.tableName + " WHERE " + where, ps -> {
 							int index = 1;
 							for (String value : row.key()) {
-								ps.setString(index++, value);
+								if (value != null) {
+									ps.setString(index++, value);
+								}
 							}
 							ps.setTimestamp(index, now);
 						});
@@ -288,11 +302,11 @@ public final class ExpiredAccessRemoval {
 	}
 
 	private static void deleteUsageLimit(Connection connection, AccessTable table, List<String> key) throws Exception {
-		// ENGINEPERMISSION keeps only the user id, so a person's limit goes on every
-		// login type. A person's or a team's grant on a project or an insight, and
-		// a team membership, have no limit
+		// A person's limit goes with the grant of its login. A person's or a team's
+		// grant on a project or an insight, and a team membership, have no limit
 		switch (table) {
-		case USER_ON_ENGINE -> SecurityModelUsageLimitUtils.deleteDirectLimits(connection, key.get(0), key.get(1));
+		case USER_ON_ENGINE ->
+			SecurityModelUsageLimitUtils.deleteDirectLimits(connection, key.get(0), key.get(1), key.get(2));
 		case TEAM_ON_ENGINE -> SecurityModelUsageLimitUtils.setLimit(connection,
 				ModelUsageLimitKey.team(key.get(0), key.get(1), key.get(2)), null, null);
 		case ENGINE_ON_ENGINE -> SecurityModelUsageLimitUtils.setLimit(connection,
@@ -325,16 +339,15 @@ public final class ExpiredAccessRemoval {
 		}
 		String engineId = key.get(0);
 		String subjectId = key.get(1);
-		// A person's grant has no login type, so their limits on every login type
-		// are read; a team or a grantee is matched on its type too
-		String subjectType = table == AccessTable.TEAM_ON_ENGINE || table == AccessTable.ENGINE_ON_ENGINE ? key.get(2)
-				: null;
+		// A person, a team or a grantee is matched on its type too: a person's grant
+		// kept with no login type has the limit kept with none
+		String subjectType = key.get(2);
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = new LinkedHashMap<>();
 		try {
 			SecurityModelUsageLimitUtils.getEngineLimits(engineId).forEach((limitKey, limit) -> {
 				if (limitKey.type() == type && engineId.equals(limitKey.engineId())
 						&& subjectId.equals(limitKey.subjectId())
-						&& (subjectType == null || subjectType.equals(limitKey.subjectType()))) {
+						&& Objects.equals(subjectType, limitKey.subjectType())) {
 					limits.put(limitKey, limit);
 				}
 			});
@@ -385,15 +398,15 @@ public final class ExpiredAccessRemoval {
 				event.target(AuditTargetType.INSIGHT, key.get(1), null).context(key.get(0), null, key.get(1), null);
 			case MEMBER_OF_TEAM -> event.target(AuditTargetType.GROUP, key.get(0), key.get(0));
 			}
-			// The person permission tables keep only the user id, so a person is
-			// named with no login type
+			// A person is named by their id and login type, which a grant kept with
+			// none leaves empty
 			switch (table) {
 			case USER_ON_ENGINE, USER_ON_PROJECT -> {
-				event.subject(key.get(1), null, null);
+				event.subject(key.get(1), key.get(2), null);
 				details.put("granteeId", key.get(1));
 			}
 			case USER_ON_INSIGHT -> {
-				event.subject(key.get(2), null, null);
+				event.subject(key.get(2), key.get(3), null);
 				details.put("granteeId", key.get(2));
 			}
 			case TEAM_ON_ENGINE, TEAM_ON_PROJECT -> {

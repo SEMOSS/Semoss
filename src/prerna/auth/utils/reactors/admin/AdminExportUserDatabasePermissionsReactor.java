@@ -42,6 +42,7 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.InsightFile;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
@@ -93,11 +94,19 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "DATABASE_ID"));
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME", "DATABASE_NAME"));
 
-		// A grant names only the user id and holds on each of the user's logins,
-		// so the join on SMSS_USER gives one row per login of the user
+		// The join on SMSS_USER is by id, so it keeps the logins each grant is for:
+		// the login of the grant's login type, every login of the id for a grant
+		// with no login type, and no login when the id has none
 		qs.addRelation("ENGINEPERMISSION__USERID", "SMSS_USER__ID", "left.join");
 		qs.addRelation("ENGINEPERMISSION__PERMISSION", "PERMISSION__ID", "left.join");
 		qs.addRelation("ENGINE__ENGINEID", "ENGINEPERMISSION__ENGINEID", "left.join");
+		OrQueryFilter grantOfLogin = new OrQueryFilter();
+		grantOfLogin.addFilter(SimpleQueryFilter.makeColToColFilter("ENGINEPERMISSION__TYPE", "==", "SMSS_USER__TYPE"));
+		grantOfLogin.addFilter(
+				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__TYPE", "==", null, PixelDataType.NULL_VALUE));
+		grantOfLogin.addFilter(
+				SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", null, PixelDataType.NULL_VALUE));
+		qs.addExplicitFilter(grantOfLogin);
 
 		if (engineid != null && !engineid.isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineid));

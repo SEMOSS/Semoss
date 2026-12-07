@@ -80,8 +80,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		nameOrDisplayFilter1
 				.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINEDISPLAYNAME", "==", potentialId));
 		qs.addExplicitFilter(nameOrDisplayFilter1);
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		qs.addRelation("ENGINE", "ENGINEPERMISSION", "inner.join");
 
 		ids = QueryExecutionUtility.flushToListString(securityDb, qs);
@@ -554,16 +553,20 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * 
-	 * @param userId
-	 * @param engineId
-	 * @return
+	 * Reads a login's grant on an engine: its own, or one for its id with no login
+	 * type.
+	 *
+	 * @param userId   the login's id
+	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
+	 *                 under any type
+	 * @param engineId the engine
+	 * @return a row with the grant's {@code PERMISSION}, or null for none
 	 */
-	public static Map<String, Object> getEnginePermission(String userId, String engineId) {
+	public static Map<String, Object> getEnginePermission(String userId, String userType, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
 
 		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(securityDb, qs);

@@ -208,7 +208,7 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	@Test
 	void testGetEnginePermissionReturnsPermissionDetails() throws Exception {
-		Map<String, Object> permission = SecurityQueryUtils.getEnginePermission(testUserId, testEngineId);
+		Map<String, Object> permission = SecurityQueryUtils.getEnginePermission(testUserId, null, testEngineId);
 
 		assertNotNull(permission);
 		assertEquals(Integer.toString(testPermissionLevel), Objects

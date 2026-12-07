@@ -59,12 +59,12 @@ its factories:
 `isDirect()` is a `USER` key with a model. `isCeiling()` is the Model Total and
 the Team Total.
 
-**Direct Limits and login types.** A grant in `ENGINEPERMISSION` keeps only the
-user id, but its Direct Limit keeps the login type: the change's subject type,
-or else the one login type `SMSS_USER` has for that user id. When the login type
-is not known, the limit is stored with a null type and applies to that user id
-on any login. At startup, untyped Direct Limits get a type wherever the user id
-has a single login.
+**Direct Limits and login types.** A grant in `ENGINEPERMISSION` keeps the user
+id and login type, and its Direct Limit keeps the same login type: the change's
+subject type, or else the one login type `SMSS_USER` has for that user id. When
+the login type is not known, the grant and the limit are stored with a null
+type and apply to that user id on any login. At startup, untyped grants and
+Direct Limits get a type wherever the user id has a single login.
 
 ## Tables
 

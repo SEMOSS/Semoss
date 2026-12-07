@@ -63,11 +63,15 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityUpdateUtils.class);
 
-	/** Moves a person's permissions to a new id: new id, then old id */
+	/**
+	 * Moves a person's permissions to a new id and login type: new id, new type,
+	 * old id, then the old type when there is one; the permissions kept with no
+	 * login type move too
+	 */
 	private static final String[] MOVE_PERMISSIONS = new String[] {
-			"UPDATE ENGINEPERMISSION SET USERID=? WHERE USERID=?",
-			"UPDATE PROJECTPERMISSION SET USERID=? WHERE USERID=?",
-			"UPDATE USERINSIGHTPERMISSION SET USERID=? WHERE USERID=?" };
+			"UPDATE ENGINEPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND (TYPE IS NULL",
+			"UPDATE PROJECTPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND (TYPE IS NULL",
+			"UPDATE USERINSIGHTPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND (TYPE IS NULL" };
 	/**
 	 * Moves the model usage limits on a person's grants to a new id and login type:
 	 * new id, new type, the key type of a person's limit, old id, then the old type
@@ -303,19 +307,21 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		}
 		String userKeyType = ModelUsageLimitKey.Type.USER.name();
 		// Finish each query's login type condition: the all-models default must
-		// match the old type, or be null when there is none, and the limits on
-		// grants also move when they are kept with no type
+		// match the old type, or be null when there is none, and the permissions and
+		// the limits on grants also move when they are kept with no type
 		String moveAllModelsDefault = MOVE_ALL_MODELS_DEFAULT + (oldType == null ? " IS NULL" : "=?");
 		String moveDirectLimits = MOVE_DIRECT_LIMITS + (oldType == null ? ")" : " OR SUBJECTTYPE=?)");
-		// Permission rows keep only the user id, so they move only when the id
-		// changes
-		if (idChanges) {
-			for (String updateQuery : MOVE_PERMISSIONS) {
-				QueryExecutionUtility.executeUpdate(connection, updateQuery, ps -> {
-					ps.setString(1, newId);
-					ps.setString(2, oldId);
-				});
-			}
+		String oldTypeCondition = oldType == null ? ")" : " OR TYPE=?)";
+		for (String movePermissions : MOVE_PERMISSIONS) {
+			QueryExecutionUtility.executeUpdate(connection, movePermissions + oldTypeCondition, ps -> {
+				int parameterIndex = 1;
+				ps.setString(parameterIndex++, newId);
+				ps.setString(parameterIndex++, newType);
+				ps.setString(parameterIndex++, oldId);
+				if (oldType != null) {
+					ps.setString(parameterIndex++, oldType);
+				}
+			});
 		}
 		QueryExecutionUtility.executeUpdate(connection, moveDirectLimits, ps -> {
 			int parameterIndex = 1;

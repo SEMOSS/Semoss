@@ -56,7 +56,8 @@ public class RequestInsightReactor extends AbstractReactor {
 		String userId = token.getId();
 		String userType = token.getProvider().toString();
 		// check user permission for the insight
-		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, projectId, insightId);
+		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, userType, projectId,
+				insightId);
 		// make sure requesting new level of permission
 		int requestPermission = -1;
 		try {

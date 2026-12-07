@@ -250,7 +250,7 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		insertLimitRow("other", ModelUsageLimitKey.direct(MODEL, "other", "NATIVE"), "2026-01-01 00:00:00", 100);
 
 		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), conn -> {
-			SecurityModelUsageLimitUtils.deleteDirectLimits(conn, MODEL, "jdoe");
+			SecurityModelUsageLimitUtils.deleteDirectLimits(conn, MODEL, "jdoe", null);
 			return null;
 		});
 
@@ -604,8 +604,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		save(ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), tokensADay(100));
 		save(ModelUsageLimitKey.allModels("jdoe", "NATIVE"), tokensADay(5_000));
 
-		ModelUsageLimitPath path = ModelUsageLimitResolver
-				.resolve(ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
+		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(
+				ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
 
 		assertEquals(StepLimitType.APP, path.getBilledLimitType());
 		assertEquals("claims-app", path.getBillingOrder().get(0).getKey().subjectId());
@@ -626,8 +626,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 	void resolve_anAppWithNoLimitDefinedPassesOnToThePersonsAllModelsDefault() throws Exception {
 		save(ModelUsageLimitKey.allModels("jdoe", "NATIVE"), tokensADay(5_000));
 
-		ModelUsageLimitPath path = ModelUsageLimitResolver
-				.resolve(ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
+		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(
+				ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
 
 		assertEquals(StepLimitType.ALL_MODELS, path.getBilledLimitType());
 		assertEquals(State.NOT_DEFINED, step(path, StepLimitType.APP).getState());
@@ -639,8 +639,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		save(ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), tokensADay(100));
 		save(ModelUsageLimitKey.publicUse(MODEL), tokensADay(50));
 
-		ModelUsageLimitPath path = ModelUsageLimitResolver
-				.resolve(ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
+		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(
+				ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
 
 		assertEquals(StepLimitType.APP, path.getBilledLimitType());
 		assertEquals(State.NOT_REACHED, step(path, StepLimitType.PUBLIC).getState());
@@ -653,8 +653,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		execute("UPDATE ENGINE SET GLOBAL = TRUE");
 		save(ModelUsageLimitKey.publicUse(MODEL), tokensADay(50));
 
-		ModelUsageLimitPath path = ModelUsageLimitResolver
-				.resolve(ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
+		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(
+				ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
 
 		assertEquals(StepLimitType.PUBLIC, path.getBilledLimitType());
 		assertEquals(State.NOT_DEFINED, step(path, StepLimitType.APP).getState());
@@ -666,8 +666,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		save(ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), tokensADay(100));
 		save(ModelUsageLimitKey.allModels("jdoe", "NATIVE"), tokensADay(5_000));
 
-		ModelUsageLimitPath path = ModelUsageLimitResolver
-				.resolve(ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
+		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(
+				ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
 
 		assertEquals(StepLimitType.ALL_MODELS, path.getBilledLimitType());
 		assertEquals(State.SKIPPED, step(path, StepLimitType.APP).getState());
@@ -681,8 +681,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		save(ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), tokensADay(100));
 		save(ModelUsageLimitKey.publicUse(MODEL), tokensADay(50));
 
-		ModelUsageLimitPath path = ModelUsageLimitResolver
-				.resolve(ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
+		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(
+				ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("claims-app"));
 
 		assertEquals(StepLimitType.PUBLIC, path.getBilledLimitType());
 		assertEquals(Reason.HAS_GRANT, step(path, StepLimitType.APP).getReason());
@@ -703,8 +703,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 	void resolve_oneAppsLimitIsNotAnotherApps() throws Exception {
 		save(ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), tokensADay(100));
 
-		ModelUsageLimitPath path = ModelUsageLimitResolver
-				.resolve(ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("another-app"));
+		ModelUsageLimitPath path = ModelUsageLimitResolver.resolve(
+				ModelUsageLimitResolver.storedPerson("jdoe", "NATIVE"), MODEL, EngineGrantee.ofApp("another-app"));
 
 		assertEquals(State.NOT_DEFINED, step(path, StepLimitType.APP).getState());
 		assertNull(path.getBilledLimitType());
@@ -732,11 +732,12 @@ class SecurityModelUsageLimitUtilsUnitTests {
 
 	@Test
 	void anAppsLimitTakesSharedRulesAndRulesForEachPerson() {
-		ModelUsageLimit both = ModelUsageLimit.of(List.of(
-				new ModelUsageLimitRule(Metric.TOKENS, 1_000L, Window.DAY, Counts.SHARED),
-				new ModelUsageLimitRule(Metric.TOKENS, 100L, Window.DAY, Counts.EACH_PERSON)));
+		ModelUsageLimit both = ModelUsageLimit
+				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, 1_000L, Window.DAY, Counts.SHARED),
+						new ModelUsageLimitRule(Metric.TOKENS, 100L, Window.DAY, Counts.EACH_PERSON)));
 
-		assertNull(SecurityModelUsageLimitUtils.findProblem(both, ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), true));
+		assertNull(SecurityModelUsageLimitUtils.findProblem(both,
+				ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), true));
 		assertNull(SecurityModelUsageLimitUtils.findProblem(ModelUsageLimit.unlimited(),
 				ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT"), true));
 	}
@@ -750,7 +751,8 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		SecurityModelUsageLimitUtils.deleteGranteeLimits(connection, "claims-app", "PROJECT");
 
 		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL, "claims-app", "PROJECT")));
-		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL, "another-app", "PROJECT")));
+		assertNotNull(
+				SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.grantee(MODEL, "another-app", "PROJECT")));
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "claims-app", "NATIVE")));
 	}
 

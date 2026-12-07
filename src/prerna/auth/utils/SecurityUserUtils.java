@@ -585,4 +585,22 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 		return soleTypes;
 	}
 
+	/**
+	 * The login types of one id in SMSS_USER, together with one more the caller
+	 * names, such as the login a change is for. A grant or a limit kept with no
+	 * login type holds on each of them, so it is split into one for each.
+	 *
+	 * @param userId    the id
+	 * @param loginType a login type to include whether or not SMSS_USER has it;
+	 *                  null adds none
+	 * @return the login types, the id's own first
+	 */
+	public static Set<String> getLoginTypesWith(String userId, String loginType) {
+		Set<String> types = new LinkedHashSet<>(getLoginTypes(List.of(userId)).getOrDefault(userId, Set.of()));
+		if (loginType != null) {
+			types.add(loginType);
+		}
+		return types;
+	}
+
 }
