@@ -242,6 +242,32 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertNull(admin.get("model_usage_limit"));
 	}
 
+	@Test
+	void testGetAllUsers_namesWhoMadeTheAccount() throws Exception {
+		assertTrue(SecurityUpdateUtils.registerUser(adminUser, "addedid", "Added", "added@test.com", "Test123!",
+				AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, null));
+		// another login with the admin's id, which the account does not name
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"INSERT INTO SMSS_USER (ID, TYPE, NAME, EMAIL) VALUES (?,?,?,?)", ps -> {
+					ps.setString(1, "adminid");
+					ps.setString(2, AuthProvider.MICROSOFT.getLabel());
+					ps.setString(3, "Other Login");
+					ps.setString(4, "other@test.com");
+				});
+
+		Map<String, Object> added = instance.getAllUsers("addedid", 10, 0).getFirst();
+		assertEquals("adminid", added.get("created_by"));
+		assertEquals(AuthProvider.NATIVE.getLabel(), added.get("created_by_type"));
+		assertEquals("adminname", added.get("created_by_name"));
+		assertEquals("admin@test.com", added.get("created_by_email"));
+
+		// the admin made their own account
+		Map<String, Object> admin = instance.getAllUsers("adminname", 10, 0).getFirst();
+		assertNull(admin.get("created_by"));
+		assertNull(admin.get("created_by_name"));
+		assertNull(admin.get("created_by_email"));
+	}
+
 	///
 	/// getAllUserEngines
 	///

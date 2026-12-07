@@ -104,6 +104,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	private static final int LIMIT_READ_CHUNK = 500;
 	/** The key of {@link #editUser} for the all-models default */
 	private static final String MODEL_USAGE_LIMIT_KEY = "model_usage_limit";
+	/** The key of {@link #getAllUsers} for the id of who made the account */
+	private static final String CREATED_BY_KEY = "created_by";
+	/** The key of {@link #getAllUsers} for that person's login type */
+	private static final String CREATED_BY_TYPE_KEY = "created_by_type";
+	/** The key of {@link #getAllUsers} for that person's name */
+	private static final String CREATED_BY_NAME_KEY = "created_by_name";
+	/** The key of {@link #getAllUsers} for that person's email */
+	private static final String CREATED_BY_EMAIL_KEY = "created_by_email";
 
 	private static SecurityAdminUtils instance = new SecurityAdminUtils();
 
@@ -253,7 +261,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Get all users. Each row has the person's all-models default as
 	 * {@code model_usage_limit}, or null for no limit defined, who made the account
 	 * for them as {@code created_by} and {@code created_by_type}, or null when they
-	 * made it themselves, whether it awaits their first sign in as
+	 * made it themselves, that person's name and email as {@code created_by_name}
+	 * and {@code created_by_email}, whether it awaits their first sign in as
 	 * {@code awaiting_first_login}, and when they first signed in as
 	 * {@code first_login}.
 	 * 
@@ -280,8 +289,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "PHONEEXTENSION", "phoneextension"));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "COUNTRYCODE", "countrycode"));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "LOCKED", "locked"));
-		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBY", "created_by"));
-		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBYTYPE", "created_by_type"));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBY", CREATED_BY_KEY));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBYTYPE", CREATED_BY_TYPE_KEY));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "AWAITINGFIRSTLOGIN", "awaiting_first_login"));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "FIRSTLOGIN", "first_login"));
 		qs.addOrderBy(new QueryColumnOrderBySelector(SMSS_USER_PREFIX + "NAME"));
@@ -300,7 +309,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (offset > 0) {
 			qs.setOffSet(offset);
 		}
-		return addAllModelsDefaults(getSimpleQuery(qs));
+		return addCreators(addAllModelsDefaults(getSimpleQuery(qs)));
 	}
 
 	/**
@@ -371,6 +380,33 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		}
 		for (int i = 0; i < users.size(); i++) {
 			users.get(i).put(MODEL_USAGE_LIMIT_KEY, limits.get(keys.get(i)));
+		}
+		return users;
+	}
+
+	/**
+	 * Adds the name and email of the person who made each account to its row, as
+	 * {@code created_by_name} and {@code created_by_email}. Both are null when the
+	 * person made the account themselves or the login that made it is gone.
+	 *
+	 * @param users the rows, each with {@code created_by} and
+	 *              {@code created_by_type}
+	 * @return the rows
+	 */
+	private static List<Map<String, Object>> addCreators(List<Map<String, Object>> users) {
+		List<Pair<String, String>> creators = new ArrayList<>(users.size());
+		for (Map<String, Object> row : users) {
+			String creatorId = Objects.toString(row.get(CREATED_BY_KEY), null);
+			creators.add(creatorId == null ? null
+					: Pair.with(creatorId, Objects.toString(row.get(CREATED_BY_TYPE_KEY), null)));
+		}
+		Set<Pair<String, String>> wanted = new HashSet<>(creators);
+		wanted.remove(null);
+		Map<Pair<String, String>, String[]> namesAndEmails = SecurityUserUtils.getNamesAndEmails(wanted);
+		for (int i = 0; i < users.size(); i++) {
+			String[] nameAndEmail = creators.get(i) == null ? null : namesAndEmails.get(creators.get(i));
+			users.get(i).put(CREATED_BY_NAME_KEY, nameAndEmail == null ? null : nameAndEmail[0]);
+			users.get(i).put(CREATED_BY_EMAIL_KEY, nameAndEmail == null ? null : nameAndEmail[1]);
 		}
 		return users;
 	}
