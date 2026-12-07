@@ -39,6 +39,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Properties;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -77,6 +78,60 @@ class AppLogManagerTest {
 			} else {
 				properties.setProperty(Constants.APP_LOGGING_ENABLED, previous);
 			}
+		}
+	}
+
+	@Test
+	void capturesFrameworkWarningsAndErrorsButNotInfo() {
+		Properties properties = InternalUtility.getCoreProp();
+		String previous = properties.getProperty(Constants.APP_LOGGING_ENABLED);
+		try {
+			properties.setProperty(Constants.APP_LOGGING_ENABLED, "true");
+			assertTrue(AppLogManager.shouldCaptureEvent("p1", "p1", "prerna.sablecc2.PixelRunner", Level.ERROR));
+			assertTrue(AppLogManager.shouldCaptureEvent("p1", "p1", "prerna.om.Insight", Level.WARN));
+			assertFalse(AppLogManager.shouldCaptureEvent("p1", "p1", "prerna.om.Insight", Level.INFO));
+			assertFalse(AppLogManager.shouldCaptureEvent("p1", "p2", "prerna.om.Insight", Level.ERROR));
+		} finally {
+			if (previous == null) {
+				properties.remove(Constants.APP_LOGGING_ENABLED);
+			} else {
+				properties.setProperty(Constants.APP_LOGGING_ENABLED, previous);
+			}
+		}
+	}
+
+	@Test
+	void writesAppInfoAndFrameworkErrorsToProjectFile() throws Exception {
+		Properties properties = InternalUtility.getCoreProp();
+		String prevEnabled = properties.getProperty(Constants.APP_LOGGING_ENABLED);
+		String prevDir = properties.getProperty("APP_LOG_DIRECTORY");
+		try {
+			properties.setProperty(Constants.APP_LOGGING_ENABLED, "true");
+			properties.setProperty("APP_LOG_DIRECTORY", tempDir.getAbsolutePath());
+			AppLogManager.ensureAppender("e2e-proj", "E2E");
+
+			try (var ctx = org.apache.logging.log4j.CloseableThreadContext.put("projectId", "e2e-proj")) {
+				org.apache.logging.log4j.LogManager.getLogger("someapp.Reactor").info("app-info-line");
+				org.apache.logging.log4j.LogManager.getLogger("prerna.sablecc2.PixelRunner").error("framework-error-line");
+				org.apache.logging.log4j.LogManager.getLogger("prerna.om.Insight").info("framework-info-line");
+			}
+
+			String content = java.nio.file.Files.readString(
+					tempDir.toPath().resolve("e2e-proj").resolve("app.log"));
+			assertTrue(content.contains("app-info-line"), content);
+			assertTrue(content.contains("framework-error-line"), content);
+			assertFalse(content.contains("framework-info-line"), content);
+		} finally {
+			restore(properties, Constants.APP_LOGGING_ENABLED, prevEnabled);
+			restore(properties, "APP_LOG_DIRECTORY", prevDir);
+		}
+	}
+
+	private static void restore(Properties properties, String key, String previous) {
+		if (previous == null) {
+			properties.remove(key);
+		} else {
+			properties.setProperty(key, previous);
 		}
 	}
 
