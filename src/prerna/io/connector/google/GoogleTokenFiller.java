@@ -53,17 +53,17 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "gender", "locale", "email", "id" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
+	protected String getDefaultAuthorizeUrl(String providerKey) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
+	protected String getDefaultTokenUrl(String providerKey) {
 		return TOKEN_URL;
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return USER_INFO_URL;
 	}
 
@@ -99,8 +99,8 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 	@Override
 	public AccessToken refreshAccessToken(AccessToken currentAccessToken, Map<String, Object> params) {
 		String refreshToken = currentAccessToken == null ? null : currentAccessToken.getRefresh_token();
-		String prefix = AuthProvider.GOOGLE.getSocialPrefix() + "_";
-		String clientId = socialData.getProperty(prefix + "client_id");
+		String providerKey = AuthProvider.GOOGLE.getSocialPrefix();
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
 		if (ValueUtils.isBlank(refreshToken) || ValueUtils.isBlank(clientId)) {
 			return null;
 		}
@@ -109,12 +109,12 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 		refreshParams.put("client_id", clientId);
 		refreshParams.put("grant_type", "refresh_token");
 		refreshParams.put("refresh_token", refreshToken);
-		String clientSecret = socialData.getProperty(prefix + "secret_key");
+		String clientSecret = socialData.getProviderProperty(providerKey, "secret_key");
 		if (!ValueUtils.isBlank(clientSecret)) {
 			refreshParams.put("client_secret", clientSecret);
 		}
 
-		String tokenUrl = resolve(socialData.getProperty(prefix + "token_url"), TOKEN_URL);
+		String tokenUrl = resolve(socialData.getProviderProperty(providerKey, "token_url"), TOKEN_URL);
 		AccessToken refreshedToken = HttpHelperUtility.getAccessToken(tokenUrl, refreshParams, true, true);
 		if (refreshedToken == null || ValueUtils.isBlank(refreshedToken.getAccess_token())) {
 			return null;
@@ -134,9 +134,9 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	protected Map<String, String> getExtraAuthorizeParams(String prefix) {
+	protected Map<String, String> getExtraAuthorizeParams(String providerKey) {
 		Map<String, String> extra = new LinkedHashMap<>();
-		String accessType = socialData.getProperty(prefix + "access_type");
+		String accessType = socialData.getProviderProperty(providerKey, "access_type");
 		if (!ValueUtils.isBlank(accessType)) {
 			extra.put("access_type", accessType);
 		}
