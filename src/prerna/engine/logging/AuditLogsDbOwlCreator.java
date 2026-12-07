@@ -61,7 +61,13 @@ public class AuditLogsDbOwlCreator extends AbstractOwlCreator {
 					Pair.with("USER_ID", "VARCHAR(255)"),
 					Pair.with("USER_TYPE", "VARCHAR(255)"),
 					Pair.with("USER_NAME", "VARCHAR(255)"),
-					Pair.with("USER_EMAIL", "VARCHAR(255)")));
+					Pair.with("USER_EMAIL", "VARCHAR(255)"),
+					Pair.with("APP_ID", "VARCHAR(255)"),
+					Pair.with("ROOM_ID", "VARCHAR(255)"),
+					Pair.with("INSIGHT_ID", "VARCHAR(255)"),
+					Pair.with("SESSION_ID", "VARCHAR(255)"),
+					Pair.with("STACK_TRACE", queryUtil.getClobDataTypeName()),
+					Pair.with("TRACE_TRUNCATED", queryUtil.getIntegerDataTypeName())));
 		}
 	}
 

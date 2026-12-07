@@ -28,6 +28,8 @@
 package prerna.engine.logging;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.Writer;
 import java.net.SocketTimeoutException;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -39,6 +41,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,23 +61,23 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 
+import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.sablecc2.om.execptions.SemossModelEngineException;
-import prerna.auth.AccessToken;
-import java.util.LinkedHashMap;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
+import prerna.security.SecretRedactor;
 import prerna.reactor.ReactorFactory.UnknownReactorException;
 import prerna.tcp.client.ResponseTimeoutException;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
-/** Stores app errors and model failure attempts with session actors for owner dashboards. */
+/** Stores app errors and model failure attempts with session actors for editor and owner dashboards. */
 public final class ProjectErrorStore {
 	static final String TABLE = "PROJECT_ERROR_EVENT";
 	private static final Logger LOG = LogManager.getLogger(ProjectErrorStore.class);
@@ -83,6 +86,7 @@ public final class ProjectErrorStore {
 	private static final Pattern REQUEST_ID = Pattern.compile("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
 	private static final DateTimeFormatter EVENT_TIME = new DateTimeFormatterBuilder().appendInstant(3).toFormatter();
 	private static final int PAGE_SIZE = 25;
+	private static final int MAX_TRACE = 32768;
 	private static final int MAX_PAGE = 1000;
 	private static final AtomicLong DROPPED = new AtomicLong();
 	private static final ThreadPoolExecutor WRITER = new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS,
@@ -116,6 +120,12 @@ public final class ProjectErrorStore {
 
 	/** Records a failed model invocation even when there is no calling app. */
 	public static void recordModel(Insight insight, User caller, String engineId, String operation, Throwable failure) {
+		recordModel(insight, caller, engineId, operation, null, failure);
+	}
+
+	/** Includes an explicit room argument even when a model call has no Insight argument. */
+	public static void recordModel(Insight insight, User caller, String engineId, String operation,
+			String roomId, Throwable failure) {
 		try {
 			var recorded = MODEL_FAILURES.get();
 			var causes = new IdentityHashMap<Throwable, Boolean>();
@@ -152,7 +162,8 @@ public final class ProjectErrorStore {
 			}
 			// App errors are recorded at the Pixel boundary. Keep attempts scoped to
 			// the engine so a recovered router attempt does not become an app failure.
-			enqueue(insight == null ? caller : insight.getUser(), null, engineId, operation, type, "ATTEMPT_FAILED", status, reason);
+			enqueue(insight, insight == null ? caller : insight.getUser(), null, engineId, operation, type,
+					"ATTEMPT_FAILED", status, reason, roomId, failure);
 		} catch (RuntimeException e) {
 			reportDrop(e);
 		}
@@ -185,7 +196,7 @@ public final class ProjectErrorStore {
 		case "TypeError", "RangeError", "ReferenceError", "SyntaxError", "Error", "UnhandledRejection", "ResourceError" -> type;
 		default -> throw new IllegalArgumentException("Unsupported browser error type.");
 		};
-		return enqueue(insight.getUser(), project, "Browser", new ErrorType(Category.BROWSER, safeType), "BROWSER");
+		return enqueue(insight, insight.getUser(), project, null, "Browser", new ErrorType(Category.BROWSER, safeType), "BROWSER", "", "", null, null);
 	}
 
 	private static void record(Insight insight, String operation, String pixel, Throwable failure, Object returnedError,
@@ -209,7 +220,7 @@ public final class ProjectErrorStore {
 			}
 			Matcher fallback = CALL.matcher(pixel == null ? "" : pixel.stripLeading());
 			String name = identifier(operation) ? operation : fallback.lookingAt() ? fallback.group(1) : "Pixel";
-			enqueue(insight.getUser(), project, name, error, stopped ? "STOPPED" : "ERROR");
+			enqueue(insight, insight.getUser(), project, null, name, error, stopped ? "STOPPED" : "ERROR", "", "", null, failure);
 		} catch (RuntimeException e) {
 			reportDrop(e);
 		}
@@ -280,12 +291,8 @@ public final class ProjectErrorStore {
 		return name != null && IDENTIFIER.matcher(name).matches();
 	}
 
-	private static boolean enqueue(User user, String project, String operation, ErrorType type, String outcome) {
-		return enqueue(user, project, null, operation, type, outcome, "", "");
-	}
-
-	private static boolean enqueue(User user, String project, String engineId, String operation, ErrorType type,
-			String outcome, String providerStatus, String providerReason) {
+	private static boolean enqueue(Insight insight, User user, String project, String engineId, String operation,
+			ErrorType type, String outcome, String providerStatus, String providerReason, String explicitRoomId, Throwable failure) {
 		IRDBMSEngine db = database();
 		if (db == null || (project != null && project.length() > 255) || (engineId != null && engineId.length() > 255)) {
 			return false;
@@ -296,6 +303,20 @@ public final class ProjectErrorStore {
 		String actorType = login == null || login.getProvider() == null ? null : login.getProvider().getLabel();
 		String actorName = login == null ? null : bounded(login.getName());
 		String actorEmail = login == null ? null : bounded(login.getEmail());
+		String appId = insight == null ? project : insight.getContextProjectId();
+		if ((appId == null || appId.isBlank()) && insight != null) {
+			appId = insight.getProjectId();
+		}
+		String contextApp = bounded(appId);
+		String roomId = bounded(explicitRoomId != null ? explicitRoomId : insight == null ? null : insight.getRoomId());
+		String insightId = bounded(insight == null ? null : insight.getInsightId());
+		// The web layer puts a hash here. Never persist ThreadStore's raw HTTP session ID.
+		String sessionId = bounded(ThreadContext.get(SemossLogUtils.SESSION_ID));
+		TraceWriter trace = new TraceWriter();
+		if (failure != null) {
+			failure.printStackTrace(new PrintWriter(trace));
+		}
+		String stackTrace = SecretRedactor.redactError(trace.text());
 		String id = UUID.randomUUID().toString();
 		Instant now = Instant.now();
 		String day = now.atOffset(ZoneOffset.UTC).toLocalDate().toString();
@@ -307,8 +328,9 @@ public final class ProjectErrorStore {
 					QueryExecutionUtility.executeUpdate(db, """
 							INSERT INTO PROJECT_ERROR_EVENT
 								(EVENT_ID, PROJECT_ID, OCCURRED_AT, ERROR_DAY, OPERATION_NAME, ERROR_CATEGORY,
-								 ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL, ENGINE_ID, PROVIDER_STATUS, PROVIDER_REASON)
-							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+								 ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL, ENGINE_ID, PROVIDER_STATUS, PROVIDER_REASON,
+								 APP_ID, ROOM_ID, INSIGHT_ID, SESSION_ID, STACK_TRACE, TRACE_TRUNCATED)
+							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 							""", ps -> {
 						ps.setQueryTimeout(3);
 						ps.setString(1, id);
@@ -327,6 +349,12 @@ public final class ProjectErrorStore {
 						ps.setString(14, engineId);
 						ps.setString(15, providerStatus);
 						ps.setString(16, providerReason);
+						ps.setString(17, contextApp);
+						ps.setString(18, roomId);
+						ps.setString(19, insightId);
+						ps.setString(20, sessionId);
+						ps.setString(21, stackTrace);
+						ps.setInt(22, trace.truncated ? 1 : 0);
 					});
 				} catch (Exception e) {
 					reportDrop(e);
@@ -359,14 +387,11 @@ public final class ProjectErrorStore {
 	/** Reads app errors filtered by an optional session user identity. */
 	public static Map<String, Object> read(User user, String project, String category, String range, String search,
 			String outcome, int page, String userId, String userType) throws Exception {
-		if (project == null || project.isBlank() || project.length() > 255 || user == null
-				|| !SecurityProjectUtils.userIsOwner(user, project)) {
-			throw new IllegalArgumentException("Project ownership is required to view app errors.");
-		}
+		authorize(user, project, false);
 		return readResource(project, false, category, range, search, outcome, page, userId, userType);
 	}
 
-	/** Reads model failure attempts for the engine owner. */
+	/** Reads model failure attempts for engine editors and owners. */
 	public static Map<String, Object> readEngine(User user, String engine, String category, String range,
 			String search, String outcome, int page) throws Exception {
 		return readEngine(user, engine, category, range, search, outcome, page, null, null);
@@ -375,11 +400,73 @@ public final class ProjectErrorStore {
 	/** Reads model errors filtered by an optional session user identity. */
 	public static Map<String, Object> readEngine(User user, String engine, String category, String range,
 			String search, String outcome, int page, String userId, String userType) throws Exception {
-		if (engine == null || engine.isBlank() || engine.length() > 255 || user == null
-				|| !SecurityEngineUtils.userIsOwner(user, engine)) {
-			throw new IllegalArgumentException("Engine ownership is required to view model errors.");
-		}
+		authorize(user, engine, true);
 		return readResource(engine, true, category, range, search, outcome, page, userId, userType);
+	}
+
+	private static void authorize(User user, String resource, boolean engine) {
+		if (resource == null || resource.isBlank() || resource.length() > 255 || user == null
+				|| !(engine ? SecurityEngineUtils.userCanEditEngine(user, resource)
+						: SecurityProjectUtils.userCanEditProject(user, resource))) {
+			throw new IllegalArgumentException("Editor or owner access is required to view resource errors.");
+		}
+	}
+
+	/** Loads diagnostic context only for an event belonging to the authorized resource. */
+	public static Map<String, Object> readDetail(User user, String resource, boolean engine, String eventId) throws Exception {
+		authorize(user, resource, engine);
+		if (eventId == null || !REQUEST_ID.matcher(eventId).matches()) {
+			throw new IllegalArgumentException("Invalid error event ID.");
+		}
+		IRDBMSEngine db = database();
+		if (db == null) {
+			throw new IllegalStateException("Error storage is unavailable.");
+		}
+		String sql = "SELECT COALESCE(APP_ID, PROJECT_ID) AS APP_ID, ROOM_ID, INSIGHT_ID, SESSION_ID, STACK_TRACE, TRACE_TRUNCATED FROM PROJECT_ERROR_EVENT WHERE "
+				+ (engine ? "ENGINE_ID" : "PROJECT_ID") + " = ? AND EVENT_ID = ?";
+		var rows = QueryExecutionUtility.queryList(db, sql, ps -> {
+			ps.setQueryTimeout(5);
+			ps.setString(1, resource);
+			ps.setString(2, eventId);
+		}, rs -> {
+			Map<String, Object> detail = new LinkedHashMap<>();
+			detail.put("id", eventId);
+			for (String[] field : List.of(new String[]{"appId", "APP_ID"}, new String[]{"roomId", "ROOM_ID"},
+					new String[]{"insightId", "INSIGHT_ID"}, new String[]{"sessionId", "SESSION_ID"},
+					new String[]{"stackTrace", "STACK_TRACE"})) {
+				detail.put(field[0], Objects.toString(rs.getString(field[1]), ""));
+			}
+			detail.put("stackTraceTruncated", rs.getInt("TRACE_TRUNCATED") == 1);
+			return detail;
+		});
+		if (rows.isEmpty()) {
+			throw new IllegalArgumentException("Error event not found in this resource.");
+		}
+		return rows.getFirst();
+	}
+
+	/** Bounds stack rendering before enqueueing, including causes and suppressed exceptions. */
+	private static final class TraceWriter extends Writer {
+		private final StringBuilder buffer = new StringBuilder();
+		private boolean truncated;
+
+		@Override
+		public void write(char[] chars, int offset, int length) {
+			int remaining = MAX_TRACE - buffer.length();
+			buffer.append(chars, offset, Math.min(remaining, length));
+			truncated |= length > remaining;
+		}
+		@Override
+		public void flush() {}
+
+		@Override
+		public void close() {}
+
+		private String text() {
+			// Discard a cut-off final line before redaction, which may contain part of a secret.
+			int newline = buffer.lastIndexOf("\n");
+			return truncated ? (newline < 0 ? "" : buffer.substring(0, newline)) : buffer.toString();
+		}
 	}
 
 	private static Map<String, Object> readResource(String resource, boolean engine, String category, String range,

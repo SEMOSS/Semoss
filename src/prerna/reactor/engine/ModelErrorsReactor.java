@@ -33,17 +33,21 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-/** Reads the error dashboard for a model engine owned by the signed-in user. */
+/** Reads the error dashboard for a model engine editable by the signed-in user. */
 public class ModelErrorsReactor extends AbstractReactor {
 	public ModelErrorsReactor() {
-		this.keysToGet = new String[] { "engine", "category", "range", "search", "outcome", "page", "userId", "userType" };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { "engine", "category", "range", "search", "outcome", "page", "userId", "userType", "eventId" };
+		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
 		try {
+			if (this.keyValue.containsKey("eventId")) {
+				return new NounMetadata(ProjectErrorStore.readDetail(this.insight.getUser(), this.keyValue.get("engine"),
+						true, this.keyValue.get("eventId")), PixelDataType.MAP);
+			}
 			return new NounMetadata(ProjectErrorStore.readEngine(this.insight.getUser(), this.keyValue.get("engine"),
 					this.keyValue.get("category"), this.keyValue.get("range"), this.keyValue.get("search"),
 					this.keyValue.get("outcome"), Integer.parseInt(this.keyValue.getOrDefault("page", "0")),
@@ -58,7 +62,7 @@ public class ModelErrorsReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Lists error occurrences and counts for a model engine you own.")
+		return super.getReactorDefinition().description("Reads error details or lists occurrences and counts for a model engine you can edit.")
 				.key("engine", "Model engine id.")
 				.key("category", "Error category or ALL.")
 				.key("range", "UTC date range, ALL, TODAY, WEEK or FORTNIGHT.")
@@ -67,6 +71,7 @@ public class ModelErrorsReactor extends AbstractReactor {
 				.key("page", "Zero-based page number.")
 				.key("userId", "Optional exact user ID. Supply userType with it.")
 				.key("userType", "Login provider label for the selected user ID.")
-				.output(java.util.Map.class, "Availability, error events, totals and error-type counts.");
+				.key("eventId", "Optional event ID to read stack trace and execution context instead of the list.")
+				.output(java.util.Map.class, "Error details, or availability, events, totals and error-type counts.");
 	}
 }
