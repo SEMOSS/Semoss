@@ -72,6 +72,7 @@ Filesystem containment, restricted built-in commands, and optional process sandb
 
 ## Related guides
 
+- [Authenticating with an access key and secret key](../how-to-guides/authenticating_with_access_keys.md)
 - [Agent configuration](../agents/agent_configuration.md)
 - [Approval and input pauses](../agents/agent_runs.md#approval-and-input-pauses)
 - [Skill content and access](../agents/skills/skills_doc.md)

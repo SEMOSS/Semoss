@@ -28,14 +28,20 @@
 package prerna.reactor.agent.skill;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -63,8 +69,9 @@ import prerna.engine.impl.pipeline.AgentRunOperation;
  * folder).</li>
  * <li>Checks the existing {@code .skill-meta} sidecar at
  * {@code <workingDir>/.claude/skills/<slug>/.skill-meta}. If the source
- * folder's last-modified time matches what we previously staged, the cache hits
- * and the copy is skipped.</li>
+ * folder's fingerprint (every entry's path and every file's content) matches
+ * the one recorded when it was last staged, the cache hits and the copy is
+ * skipped.</li>
  * <li>Otherwise: wipes any previously-staged skill folder for this slug, copies
  * the source folder over, then writes the {@code .skill-meta} sidecar.</li>
  * </ol>
@@ -87,6 +94,7 @@ public final class SkillStager {
 	private static final String CLAUDE_DIR = ".claude";
 	private static final String SKILLS_DIR = "skills";
 	private static final String SKILL_META_FILE = ".skill-meta";
+	private static final String FINGERPRINT_ALGORITHM = "SHA-256";
 	/**
 	 * Why a skill the person cannot open, and the agent was not given, is left out
 	 */
@@ -258,7 +266,7 @@ public final class SkillStager {
 	 */
 	private static StageOutcome stageFromSource(Path skillsRoot, String slug, Path sourceDir, String identity)
 			throws IOException {
-		long sourceFingerprint = computeFingerprint(sourceDir);
+		String sourceFingerprint = computeFingerprint(sourceDir);
 		Path targetDir = skillsRoot.resolve(slug);
 		if (cacheHit(targetDir, identity, sourceFingerprint)) {
 			return StageOutcome.CACHED;
@@ -277,28 +285,62 @@ public final class SkillStager {
 	}
 
 	/**
-	 * Cheap fingerprint of the source folder: the maximum file last-modified time
-	 * (in milliseconds) across all regular files. Any add/edit/delete shifts this
-	 * value, which is enough to invalidate the cache without hashing content.
+	 * Fingerprint of the source folder: a SHA-256 over every entry
+	 * {@link #copyTree} copies, in path order, each recorded as its kind, its path
+	 * relative to the folder and, for a file, the SHA-256 of its content. Adding,
+	 * removing, renaming or editing any file or folder changes it, whatever the
+	 * files' timestamps, so the cache hits only when a fresh copy would come out
+	 * the same.
+	 *
+	 * @param sourceDir the skill's content folder
+	 * @return the fingerprint, as lowercase hex
+	 * @throws IOException when the folder or one of its files cannot be read
 	 */
-	private static long computeFingerprint(Path sourceDir) throws IOException {
-		final long[] max = { 0L };
+	private static String computeFingerprint(Path sourceDir) throws IOException {
+		List<Path> entries;
 		try (Stream<Path> walk = Files.walk(sourceDir)) {
-			walk.filter(Files::isRegularFile).forEach(p -> {
-				try {
-					long mtime = Files.getLastModifiedTime(p).toMillis();
-					if (mtime > max[0]) {
-						max[0] = mtime;
-					}
-				} catch (IOException ignored) {
-					// best-effort; missed files just mean cache may re-stage
-				}
-			});
+			entries = walk.sorted().toList();
 		}
-		return max[0];
+		MessageDigest fingerprint = newDigest();
+		for (Path entry : entries) {
+			boolean directory = Files.isDirectory(entry);
+			String line = (directory ? "d" : "f") + '\0' + sourceDir.relativize(entry) + '\0'
+					+ (directory ? "" : contentHash(entry)) + '\0';
+			fingerprint.update(line.getBytes(StandardCharsets.UTF_8));
+		}
+		return HexFormat.of().formatHex(fingerprint.digest());
 	}
 
-	private static boolean cacheHit(Path targetDir, String skillId, long expectedFingerprint) {
+	/**
+	 * The SHA-256 of a file's content, read the way {@link #copyTree} reads it.
+	 *
+	 * @param file the file
+	 * @return the hash, as lowercase hex
+	 * @throws IOException when the file cannot be read
+	 */
+	private static String contentHash(Path file) throws IOException {
+		MessageDigest digest = newDigest();
+		try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+			in.transferTo(OutputStream.nullOutputStream());
+		}
+		return HexFormat.of().formatHex(digest.digest());
+	}
+
+	/**
+	 * A fresh digest for {@link #FINGERPRINT_ALGORITHM}, which every Java platform
+	 * provides.
+	 *
+	 * @return the digest
+	 */
+	private static MessageDigest newDigest() {
+		try {
+			return MessageDigest.getInstance(FINGERPRINT_ALGORITHM);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("The " + FINGERPRINT_ALGORITHM + " digest is not available", e);
+		}
+	}
+
+	private static boolean cacheHit(Path targetDir, String skillId, String expectedFingerprint) {
 		Path meta = targetDir.resolve(SKILL_META_FILE);
 		if (!Files.exists(meta)) {
 			return false;
@@ -307,15 +349,15 @@ public final class SkillStager {
 			String text = new String(Files.readAllBytes(meta), StandardCharsets.UTF_8);
 			JSONObject obj = new JSONObject(text);
 			String metaSkillId = obj.optString("skill_id", null);
-			long metaFingerprint = obj.optLong("source_fingerprint", -1L);
-			return skillId.equals(metaSkillId) && metaFingerprint == expectedFingerprint;
+			String metaFingerprint = obj.optString("source_fingerprint", null);
+			return skillId.equals(metaSkillId) && expectedFingerprint.equals(metaFingerprint);
 		} catch (Exception e) {
 			logger.debug("SkillStager: cache miss for skill '{}' - unreadable sidecar: {}", skillId, e.getMessage());
 			return false;
 		}
 	}
 
-	private static void writeMetaSidecar(Path targetDir, String skillId, long sourceFingerprint) throws IOException {
+	private static void writeMetaSidecar(Path targetDir, String skillId, String sourceFingerprint) throws IOException {
 		JSONObject obj = new JSONObject();
 		obj.put("skill_id", skillId);
 		obj.put("source_fingerprint", sourceFingerprint);

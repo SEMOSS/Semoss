@@ -32,12 +32,14 @@ import java.util.Map;
 
 import com.google.gson.GsonBuilder;
 
+import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IModelRouterEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -59,8 +61,9 @@ public class UpdateModelRouterConfigReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+		User user = requireUser();
 		String engineId = this.keyValue.get(this.keysToGet[0]);
-		if (!SecurityEngineUtils.userCanEditEngine(this.insight.getUser(), engineId)) {
+		if (!SecurityEngineUtils.userCanEditEngine(user, engineId)) {
 			throw new IllegalArgumentException(
 					"Engine " + engineId + " does not exist or user does not have edit access to it");
 		}
@@ -82,6 +85,8 @@ public class UpdateModelRouterConfigReactor extends AbstractReactor {
 		} catch (IOException e) {
 			throw new IllegalStateException("Unable to write the router configuration: " + e.getMessage(), e);
 		}
+
+		CatalogDependencyDerivation.syncRouter(user, engineId, config);
 
 		if (ClusterUtil.IS_CLUSTER) {
 			ClusterUtil.pushEngine(engineId);

@@ -50,7 +50,7 @@ public final class WorkWikiRoutine {
 	static final int LOOKBACK_DAYS = 7;
 
 	static final WorkRoutine.Kind KIND = new WorkRoutine.Kind(ID, "WORK_WIKI_ROUTINE", "WorkRunWikiRoutine();",
-			"Weekly wiki maintenance", "wiki-maintenance.automation.json", "maintenance", "weekly wiki maintenance",
+			"Weekly notes maintenance", "wiki-maintenance.automation.json", "maintenance", "weekly notes maintenance",
 			"maintenance report",
 			Map.of("time", "08:00", "days", List.of("MON"), "timezone", "UTC", "preferences", ""),
 			WorkWikiRoutine::settings, WorkWikiRoutine::inputs, null);
@@ -90,7 +90,7 @@ public final class WorkWikiRoutine {
 
 	private static void settings(Map<String, Object> input, Map<String, Object> config) {
 		if (((List<?>) config.get("days")).size() != 1) {
-			throw new IllegalArgumentException("Choose one day of the week for wiki maintenance");
+			throw new IllegalArgumentException("Choose one day of the week for notes maintenance");
 		}
 	}
 

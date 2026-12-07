@@ -56,8 +56,6 @@ public final class CollaborationMemoryRunHook implements IAgentRunHook {
 			BrainMemoryReview.schedule(user, room.getId(), CollaborationUtils.threadIdOf(room));
 			if (CollaborationUtils.brainEnabled()) {
 				BrainChatTopics.schedule(user, room.getId());
-			} else {
-				CollaborationWikiCompounder.schedule(user, room, ctx, result);
 			}
 		}
 	}

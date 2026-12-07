@@ -105,7 +105,8 @@ app dead in a different way, so know what they are:
    - `LoadApp("<appId>");` when an app id is known, otherwise the no-op `META | init`
    - plus `WriteObjectToFile(...) ; LoadPyFromFile(...)` when a `python` option was passed
    - then `SetRoomForInsight(roomId=...)` when the app is running as an MCP tool in a room
-   Finally `isReady` becomes true and `initialize()` resolves to `{ tool }`.
+   `LoadApp` answers with the app's named dependencies, and the SDK copies them into
+   `Env.DEPENDENCIES`. Finally `isReady` becomes true and `initialize()` resolves to `{ tool }`.
 
 **`LoadApp` is what makes requests valid.** It binds the fresh insight to the project so the
 project's reactors, asset folder, working directory, and MCP tools resolve. An insight created
@@ -114,6 +115,44 @@ this bug hides: the smoke test passes and everything project-scoped fails.
 
 The app id reaches `LoadApp` from `Env.APP`, which comes from the `semoss-env` tag in
 production and from `.env.local` in dev. If neither is set, the insight is created contextless.
+
+### What `LoadApp` returns: the app's named dependencies
+
+The output of `LoadApp` is a map with two keys:
+
+```json
+{
+  "message": "Successfully set app context to '<project-id>'",
+  "dependencies": { "summaryModel": "<engine-id>", "salesDb": "<engine-id>" }
+}
+```
+
+`dependencies` holds the app's named dependencies. A dependency the app's owner adds in the
+app's Dependencies tab can be given a name, and each name is a key here, mapped to the id of
+that engine or project. A dependency with no name has no entry.
+
+`initialize()` reads this for you: when the insight's app is the page's own (`Env.APP`), the SDK
+puts the map in `Env.DEPENDENCIES`. Read an engine id by its name instead of writing the id in
+source:
+
+```ts
+import { Env } from "@semoss/sdk";
+
+const modelId = Env.DEPENDENCIES.summaryModel;
+if (!modelId) {
+  throw new Error('Add a dependency named "summaryModel" to this app');
+}
+await insight.actions.run(`LLM(engine="${modelId}", command=["..."]);`);
+```
+
+Pointing the app at another model is then an edit to the dependency, and the code stays as it
+is. The same names work on every server the app is cloned or promoted to, where the ids differ.
+
+`Env.DEPENDENCIES` is `{}` until `initialize()` resolves. An insight initialized with a
+different `app` option leaves it as it is, because `Env` belongs to the page. When you call
+`LoadApp` yourself through `runPixel`, the same map is `pixelReturn[0].output`. In tests, or
+on a dev server with no backend, set it with
+`Env.update({ DEPENDENCIES: { summaryModel: "<engine-id>" } })`.
 
 ### Bootstrap, no framework
 
@@ -286,6 +325,7 @@ the login gate rather than retrying.
 | `MODULE` | `client/.env` -> `MODULE="/Monolith"`, the dev server proxies it to `ENDPOINT` | injected by the server into `semoss-env` |
 | `APP` | `client/.env.local` -> `APP="<project-id>"` | injected by the server into `semoss-env` |
 | `ACCESS_KEY` / `SECRET_KEY` | `client/.env.local` -> `VITE_ACCESS_KEY` / `VITE_SECRET_KEY` | absent, cookie session instead |
+| `DEPENDENCIES` | filled by `initialize()` from the output of `LoadApp` | filled by `initialize()` from the output of `LoadApp` |
 
 Access keys are sent as HTTP basic auth. Because basic auth is not cookie-based it is not
 CSRF-forgeable, so the SDK skips the CSRF handshake entirely when both keys are set. That is a
@@ -538,6 +578,7 @@ it when they finish.
 | `Error("No response")` from `actions.run` | the session died; `UnauthorizedError` was swallowed and `isAuthorized` is now false |
 | Login page never clears after a correct password | logged in with the bare `login()` instead of `actions.login()`, so no insight was created |
 | Generic pixels work, project pixels do not | insight created without `LoadApp`: `Env.APP` was empty, or the call ran with no `insightId` |
+| `Env.DEPENDENCIES.<name>` is `undefined` | read before `initialize()` resolved, the dependency has no name in the app's Dependencies tab, or the insight was initialized with an `app` other than `Env.APP` |
 | Every call is slow and state never persists | `runPixel` called without `insightId`, so each call creates a throwaway insight |
 | `uploaded.map is not a function` | `uploadInsight`/`uploadApp`/`uploadEngine`/`uploadUser` return `{ response, data }`, not the array |
 | `path=[object File]` in an upload request | argument order: `upload(files, path)` vs `uploadInsight(path, files)` |
@@ -558,6 +599,8 @@ it when they finish.
 - Do not create more than one `Insight` for the app.
 - Do not read or write `insight._store`.
 - Do not hand-write the `semoss-env` tag or hardcode an app id in source.
+- Do not hardcode the id of an engine the app has a named dependency for. Read it from
+  `Env.DEPENDENCIES`.
 - Do not run pixels before `isReady`, or without an `insightId`.
 - Do not set `Content-Type` on an upload.
 - Do not commit `.env.local`.

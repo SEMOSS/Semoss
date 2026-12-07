@@ -44,10 +44,8 @@ abstract class AbstractSandbox implements ISandbox {
 	}
 
 	@Override
-	public void grantFolder(String absPath) {
-		if (helper != null) {
-			helper.symlinkFolder(absPath);
-		}
+	public boolean grantFolder(String absPath) {
+		return helper == null || helper.symlinkFolder(absPath);
 	}
 
 	@Override

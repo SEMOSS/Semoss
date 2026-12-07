@@ -27,6 +27,18 @@
  *******************************************************************************/
 package prerna.util;
 
+import static org.mockito.ArgumentMatchers.any;
+import org.mockito.Mockito;
+import prerna.auth.AccessToken;
+import prerna.auth.User;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.project.api.IProject;
+import prerna.util.sql.RdbmsTypeEnum;
+import prerna.util.sql.SqlQueryUtilFactory;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -34,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -68,15 +81,6 @@ import org.mockito.MockedStatic;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-
-import prerna.auth.AccessToken;
-import prerna.auth.User;
-import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.project.api.IProject;
-import prerna.util.sql.RdbmsTypeEnum;
-import prerna.util.sql.SqlQueryUtilFactory;
 
 class AgentProjectArchiveUtilsUnitTests {
 
@@ -280,17 +284,29 @@ class AgentProjectArchiveUtilsUnitTests {
 				() -> AgentProjectArchiveUtils.readAgent(directory.toFile(), properties()));
 	}
 
+	/**
+	 * The platform skill is in the security database, which gives its type; the
+	 * tool is not, so its exported type is kept. The expected dependencies are
+	 * built before the static mock, whose verify would count the record's own
+	 * calls.
+	 */
 	@Test
-	void restoresDependenciesWithExportedTypesIncludingPlatformSkills() throws Exception {
-		Path file = directory.resolve(NAME + IProject.DEPENDENCIES_FILE_SUFFIX);
+	void restoresDependenciesWithTheirTypesIncludingPlatformSkills() throws Exception {
+		Path file = directory.resolve(NAME + IEngine.DEPENDENCIES_FILE_SUFFIX);
 		Files.writeString(file, """
 				[{"engine_id":"python","engine_type":"PROJECT"}, {"engine_id":"tool","engine_type":"FUNCTION"}]
 				""");
-		try (var projects = mockStatic(SecurityProjectUtils.class)) {
+		List<SecurityCatalogDependencyUtils.Dependency> expected = List.of(
+				new SecurityCatalogDependencyUtils.Dependency("python", "SKILL"),
+				new SecurityCatalogDependencyUtils.Dependency("tool", "FUNCTION"));
+		try (var types = mockStatic(CatalogTypes.class, Mockito.CALLS_REAL_METHODS);
+				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class, Mockito.CALLS_REAL_METHODS)) {
+			types.when(() -> CatalogTypes.readTypesOf(anyCollection())).thenReturn(Map.of("python", "SKILL"));
+			dependencies.when(() -> SecurityCatalogDependencyUtils.replaceAllDependencies(any(), any(), any(), any()))
+					.thenAnswer(invocation -> null);
 			AgentProjectArchiveUtils.importDependencies(directory.toFile(), NAME, ID, user);
-			projects.verify(() -> SecurityProjectUtils.updateProjectDependencies(user, ID,
-					List.of(Map.of("ENGINEID", "python", "ENGINETYPE", "PROJECT"),
-							Map.of("ENGINEID", "tool", "ENGINETYPE", "FUNCTION"))));
+			dependencies.verify(
+					() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, ID, "WORKSPACE", expected));
 		}
 		assertFalse(Files.exists(file));
 	}

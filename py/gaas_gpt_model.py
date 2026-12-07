@@ -703,11 +703,9 @@ class ModelEngine(AbstractModelEngine):
 
                 if self.model_type in ["OPEN_AI", "VERTEX", "ANTHROPIC", "BEDROCK"]:
                     full_prompt: List[Dict[str, Any]]
-                    from langchain_community.adapters.openai import (
-                        convert_message_to_dict,
-                    )
+                    from langchain_core.messages import convert_to_openai_messages
 
-                    full_prompt = [convert_message_to_dict(m) for m in messages]
+                    full_prompt = convert_to_openai_messages(messages)
                     return full_prompt
                 else:
                     full_prompt: str

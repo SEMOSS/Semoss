@@ -45,7 +45,7 @@ public class BrainResetMyDataReactor extends AbstractCollaborationReactor {
 	public NounMetadata execute() {
 		// the word itself, so a stray call never wipes anything
 		if (!"reset".equals(getString(CONFIRM))) {
-			throw new IllegalArgumentException("Pass confirm=[\"reset\"] to delete all of your Collaboration data");
+			throw new IllegalArgumentException("Pass confirm=[\"reset\"] to delete all of your Teamwork data");
 		}
 		return mapResult(BrainResetUtils.resetMyData(getUser()));
 	}

@@ -42,7 +42,7 @@ public abstract class AbstractCollaborationReactor extends AbstractReactor {
 	// parameter
 	protected User getUser() {
 		if (!Utility.isCollaborationDatabaseEnabled() || !CollaborationDbUtils.isInitalized()) {
-			throw new IllegalArgumentException("Collaboration is not enabled on this instance");
+			throw new IllegalArgumentException("Teamwork is not enabled on this instance");
 		}
 		return requireUser();
 	}

@@ -36,6 +36,7 @@ import java.util.Map;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.StaticModelMetadataCatalog;
 
@@ -59,7 +60,6 @@ import prerna.util.StaticModelMetadataCatalog;
  */
 public class MatchStaticModelMetadataReactor extends AbstractReactor {
 
-	static final String MODEL_ID_KEY = "modelId";
 	static final String LIMIT_KEY = "limit";
 
 	static final String MODEL_ID_OUTPUT = "modelId";
@@ -71,7 +71,7 @@ public class MatchStaticModelMetadataReactor extends AbstractReactor {
 	static final int MAXIMUM_LIMIT = 50;
 
 	public MatchStaticModelMetadataReactor() {
-		this.keysToGet = new String[] { MODEL_ID_KEY, LIMIT_KEY };
+		this.keysToGet = new String[] { ReactorKeysEnum.MODEL_ID.getKey(), LIMIT_KEY };
 		this.keyRequired = new int[] { 1, 0 };
 	}
 
@@ -79,7 +79,8 @@ public class MatchStaticModelMetadataReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 
-		String modelId = requireValue(this.keyValue.get(MODEL_ID_KEY), MODEL_ID_KEY);
+		String modelId = requireValue(this.keyValue.get(ReactorKeysEnum.MODEL_ID.getKey()),
+				ReactorKeysEnum.MODEL_ID.getKey());
 		int limit = getLimit();
 		Path metadataFile = getMetadataFile();
 
@@ -134,7 +135,7 @@ public class MatchStaticModelMetadataReactor extends AbstractReactor {
 		return super.getReactorDefinition().description(
 				"Matches a model ID against meta/model.json, returning the exact catalog key when there is one, "
 						+ "the closest catalog entries, and every catalog key to choose from")
-				.key(MODEL_ID_KEY, "The model ID to match against the keys and provider IDs in meta/model.json")
+				.key(ReactorKeysEnum.MODEL_ID, "The model ID to match against the keys and provider IDs in meta/model.json")
 				.key(LIMIT_KEY, "How many suggested matches to return, defaulting to " + DEFAULT_LIMIT
 						+ " and capped at " + MAXIMUM_LIMIT);
 	}

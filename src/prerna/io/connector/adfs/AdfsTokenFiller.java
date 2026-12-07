@@ -52,8 +52,7 @@ public class AdfsTokenFiller extends AbstractOAuthTokenFiller {
 	// beanProps: AccessToken property each projected value maps to, by position.
 	// NOTE: ADFS claim names depend on the relying-party claim rules; these are a
 	// sensible default (standard OIDC "name"/"email" claims) and are meant to be
-	// overridden per deployment via the {prefix}jsonPattern/{prefix}beanProps
-	// props.
+	// overridden per deployment via the provider's jsonPattern/beanProps props.
 	private static final String DEFAULT_JSON_PATTERN = "[name, email]";
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "email" };
 

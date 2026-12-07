@@ -96,10 +96,12 @@ import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
 /**
- * Work's cursor and reconcile against an in-memory H2 Collaboration schema, with the model and the mail source
- * stubbed: mail left unread holds WORK_REF back, mail that always fails is moved past, a thread behind on its mail is
- * taken again, and a done claim closes a loose step. Also the prompts' date, Tidy, a rebuild that replaces old steps,
- * the owners' lanes on the Work pool, and the first build.
+ * Work's cursor and reconcile against an in-memory H2 Collaboration schema,
+ * with the model and the mail source stubbed: mail left unread holds WORK_REF
+ * back, mail that always fails is moved past, a thread behind on its mail is
+ * taken again, and a done claim closes a loose step. Also the prompts' date,
+ * Tidy, a rebuild that replaces old steps, the owners' lanes on the Work pool,
+ * and the first build.
  */
 class WorkPipelineDbUnitTests {
 
@@ -116,22 +118,30 @@ class WorkPipelineDbUnitTests {
 	// runs once, during the next model call
 	private Runnable onAsk;
 	private final Map<String, String> bodies = new HashMap<>();
-	// graph id -> the addresses the message was written to; graph ids of calendar messages
+	// graph id -> the addresses the message was
+	// written to; graph ids of calendar messages
 	private final Map<String, List<String>> sentTo = new HashMap<>();
 	private final Set<String> invites = new HashSet<>();
 	private final Set<String> failing = new HashSet<>();
 	private Executor pool;
 	private IntFunction<ExecutorService> readPool;
+	private IntFunction<ExecutorService> titlePool;
+	private IntFunction<ExecutorService> planPool;
 
 	@BeforeEach
 	void setUp() throws Exception {
 		// the tries below come seconds apart; one test checks the real floor
 		WorkPipeline.giveUpAfter = Duration.ZERO;
-		// lane jobs and their thread reads run on the test thread, where the static mocks are
+		// lane jobs and their thread reads run on the
+		// test thread, where the static mocks are
 		pool = WorkPipeline.pool;
 		WorkPipeline.pool = Runnable::run;
 		readPool = WorkPipeline.readPool;
 		WorkPipeline.readPool = size -> MoreExecutors.newDirectExecutorService();
+		titlePool = WorkPipeline.titlePool;
+		WorkPipeline.titlePool = size -> MoreExecutors.newDirectExecutorService();
+		planPool = WorkReconcile.planPool;
+		WorkReconcile.planPool = size -> MoreExecutors.newDirectExecutorService();
 		connection = DriverManager.getConnection("jdbc:h2:mem:collab_work_" + UUID.randomUUID());
 		AbstractSqlQueryUtil queryUtil = SqlQueryUtilFactory.initialize(RdbmsTypeEnum.H2_DB);
 		IRDBMSEngine engine = mock(IRDBMSEngine.class);
@@ -181,9 +191,9 @@ class WorkPipelineDbUnitTests {
 			if (failing.contains(graphId)) {
 				throw new IllegalStateException("Graph returned 503");
 			}
-			Map<String, Object> message = new HashMap<>(Map.of("subject", "Deck", "body",
-					Map.of("content", bodies.get(graphId), "contentType", "text"), "from",
-					Map.of("emailAddress", Map.of("name", "Kira", "address", "kira@test.com"))));
+			Map<String, Object> message = new HashMap<>(
+					Map.of("subject", "Deck", "body", Map.of("content", bodies.get(graphId), "contentType", "text"),
+							"from", Map.of("emailAddress", Map.of("name", "Kira", "address", "kira@test.com"))));
 			if (sentTo.containsKey(graphId)) {
 				message.put("toRecipients", sentTo.get(graphId).stream()
 						.map(address -> Map.of("emailAddress", Map.of("name", address, "address", address))).toList());
@@ -202,6 +212,8 @@ class WorkPipelineDbUnitTests {
 		WorkPipeline.giveUpAfter = Duration.ofHours(6);
 		WorkPipeline.pool = pool;
 		WorkPipeline.readPool = readPool;
+		WorkPipeline.titlePool = titlePool;
+		WorkReconcile.planPool = planPool;
 		source.close();
 		registry.close();
 		connection.close();
@@ -216,7 +228,8 @@ class WorkPipelineDbUnitTests {
 		for (int i = 0; i < 5; i++) {
 			assertThrows(IllegalStateException.class, () -> extract("th-1"));
 		}
-		// five quick failures, as a model outage gives: the ask is still there to read once it is over
+		// five quick failures, as a model outage gives:
+		// the ask is still there to read once it is over
 		assertNull(workRef("th-1"));
 	}
 
@@ -230,7 +243,8 @@ class WorkPipelineDbUnitTests {
 		extract("th-1");
 		// g2 was not read: the next run starts just before it, not after g3
 		assertEquals("2026-11-05T10:00:59Z", workRef("th-1"));
-		// it keeps failing: tries that end where they started count, and the third in a row moves past it
+		// it keeps failing: tries that end where they started
+		// count, and the third in a row moves past it
 		for (int i = 0; i < 2; i++) {
 			extract("th-1");
 			assertEquals("2026-11-05T10:00:59Z", workRef("th-1"));
@@ -246,8 +260,8 @@ class WorkPipelineDbUnitTests {
 		for (int i = 0; i < 12; i++) {
 			String n = String.format("%02d", i);
 			// ten of these fill the budget
-			email("th-1", "g" + n, at("2026-11-05T10:" + n + ":00"), ("Part " + n + " " + "x".repeat(4000)).substring(0,
-					4000));
+			email("th-1", "g" + n, at("2026-11-05T10:" + n + ":00"),
+					("Part " + n + " " + "x".repeat(4000)).substring(0, 4000));
 		}
 		extract("th-1");
 		assertEquals("2026-11-05T10:09:59Z", workRef("th-1"));
@@ -265,7 +279,8 @@ class WorkPipelineDbUnitTests {
 		email("th-1", "g2", at("2026-11-05T10:01:00"), "Weekly newsletter");
 		sql("UPDATE BRAIN_MESSAGE SET DECISION = ? WHERE GRAPH_ID = 'g2'", BrainRulesGate.OFF);
 		extract("th-1");
-		// the cursor reaches the thread's newest mail, so the thread is not behind on it
+		// the cursor reaches the thread's newest
+		// mail, so the thread is not behind on it
 		assertEquals("2026-11-05T10:01:00Z", workRef("th-1"));
 	}
 
@@ -273,7 +288,8 @@ class WorkPipelineDbUnitTests {
 	void anExtractThatKeepsFailingMovesPastItsMailOnTheThirdTryInARow() throws Exception {
 		thread("th-1", at("2026-11-05T10:00:00"), null);
 		email("th-1", "g1", at("2026-11-05T10:00:00"), "Can you send the deck?");
-		// a reply that cannot be read is about this thread's mail, not about the model being down
+		// a reply that cannot be read is about this
+		// thread's mail, not about the model being down
 		reply = "this is not json";
 		for (int i = 0; i < 2; i++) {
 			assertThrows(IllegalStateException.class, () -> extract("th-1"));
@@ -287,7 +303,8 @@ class WorkPipelineDbUnitTests {
 	void aLongModelOutageNeverMovesTheCursorWhateverTheTimeOrTheNumberOfTries() throws Exception {
 		thread("th-1", at("2026-11-05T10:00:00"), null);
 		email("th-1", "g1", at("2026-11-05T10:00:00"), "Can you send the deck?");
-		// the model is down (429) for far more tries than the give-up count, with no minimum span
+		// the model is down (429) for far more tries
+		// than the give-up count, with no minimum span
 		reply = null;
 		for (int i = 0; i < 8; i++) {
 			assertThrows(IllegalStateException.class, () -> extract("th-1"));
@@ -298,7 +315,9 @@ class WorkPipelineDbUnitTests {
 				+ "\"askedBy\": \"me\", \"directedAtOwner\": true, \"message\": \"m1\", \"due\": \"\", "
 				+ "\"quote\": \"\"}]}";
 		extract("th-1");
-		assertEquals(1, value("SELECT COUNT(*) FROM WORK_CANDIDATE WHERE ASSIGNEE = 'me'") instanceof Number n ? n.intValue() : -1);
+		assertEquals(1,
+				value("SELECT COUNT(*) FROM WORK_CANDIDATE WHERE ASSIGNEE = 'me'") instanceof Number n ? n.intValue()
+						: -1);
 	}
 
 	@Test
@@ -336,12 +355,14 @@ class WorkPipelineDbUnitTests {
 	@Test
 	void aDoneClaimClosesAStepOfItsOwnThreadAndNotOneOfAnotherThreadItDoesNotName() throws Exception {
 		LocalDateTime at = at("2026-11-05T10:00:00");
-		// Kira's ask on an unfiled thread became a loose step; the owner's reply is a done claim
+		// Kira's ask on an unfiled thread became a
+		// loose step; the owner's reply is a done claim
 		thread("unfiled", at, null);
 		step("kira-step", "unfiled", null, "Send Kira the deck");
 		candidate("reply", "unfiled", null, "Sent Kira the deck", at.plusMinutes(1));
-		// a loose step under a topic, and a done claim on another of the topic's threads that does not name it: on
-		// real mail such a claim matched the wrong step far more often than the right one, so the step stays open
+		// a loose step under a topic, and a done claim on another of the topic's
+		// threads that does not name it: on real mail such a claim matched the wrong
+		// step far more often than the right one, so the step stays open
 		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) VALUES (?, ?, 'budget', 'Budget', "
 				+ "'active')", ownerId, ownerType);
 		thread("ask", at, null);
@@ -375,7 +396,8 @@ class WorkPipelineDbUnitTests {
 		email("inspection", "g1", at, "Good work. Schedule the city inspection.");
 		sql("UPDATE BRAIN_MESSAGE SET SENDER_PERSON_ID = 'self' WHERE GRAPH_ID = 'g1'");
 		sentTo.put("g1", List.of("peter@test.com"));
-		// the model hands the owner their own request, and a promise of theirs in the same message
+		// the model hands the owner their own request,
+		// and a promise of theirs in the same message
 		reply = "{\"candidates\": [{\"kind\": \"task\", \"text\": \"Schedule the city inspection\", \"assignee\": "
 				+ "\"me\", \"askedBy\": \"me\", \"directedAtOwner\": false, \"message\": \"m1\", \"due\": \"\", "
 				+ "\"quote\": \"\"}, {\"kind\": \"commitment\", \"text\": \"Tell Ingrid\", \"assignee\": \"me\", "
@@ -419,8 +441,10 @@ class WorkPipelineDbUnitTests {
 				+ "\"me\", \"askedBy\": \"\", \"directedAtOwner\": true, \"message\": \"m1\", "
 				+ "\"due\": \"2026-11-06\", \"quote\": \"\"}]}";
 		WorkPipeline.extract(user, ownerId, ownerType, "due", model, new String[] { "self", "Owner" });
-		// the model is told the day of the mail (owner's zone: Wednesday 2026-11-04), not only today
-		assertTrue(prompts.stream().anyMatch(p -> p.contains("\"day\":\"2026-11-04 (Wednesday)\"")), prompts.toString());
+		// the model is told the day of the mail (owner's
+		// zone: Wednesday 2026-11-04), not only today
+		assertTrue(prompts.stream().anyMatch(p -> p.contains("\"day\":\"2026-11-04 (Wednesday)\"")),
+				prompts.toString());
 		// stored at noon UTC, so the day holds for owners west of Greenwich
 		assertEquals(Timestamp.valueOf("2026-11-06 12:00:00"),
 				value("SELECT DUE_AT FROM WORK_CANDIDATE WHERE TEXT = 'Send the deck'"));
@@ -491,14 +515,16 @@ class WorkPipelineDbUnitTests {
 		sql(card, ownerId, ownerType, "card-wait", "th-wait", "waiting_on", "waiting");
 		sql(card, ownerId, ownerType, "card-me", "th-me", "reply", "open");
 		String aside = (String) WorkTaskUtils.saveWork(user, Map.of("title", "Read along"), "owner").get("id");
-		WorkTaskUtils.addStep(user, Map.of("text", "Note the new date", "taskId", aside, "threadId", "th-fyi"), "owner");
+		WorkTaskUtils.addStep(user, Map.of("text", "Note the new date", "taskId", aside, "threadId", "th-fyi"),
+				"owner");
 		WorkTaskUtils.addStep(user, Map.of("text", "Chase the quote", "taskId", aside, "threadId", "th-wait"), "owner");
 		String asked = (String) WorkTaskUtils.saveWork(user, Map.of("title", "Answer Kira"), "owner").get("id");
 		WorkTaskUtils.addStep(user, Map.of("text", "Send the deck", "taskId", asked, "threadId", "th-me"), "owner");
 		String hand = (String) WorkTaskUtils.saveWork(user, Map.of("title", "Book the room"), "owner").get("id");
 		WorkTaskUtils.addStep(user, Map.of("text", "Call the venue", "taskId", hand), "owner");
 
-		// a survey from an organisation the owner has never written with, and an ask from one they have
+		// a survey from an organisation the owner has never
+		// written with, and an ask from one they have
 		String person = "INSERT INTO BRAIN_PERSON (OWNER_ID, OWNER_TYPE, PERSON_ID, EMAIL_NORM, RELATIONSHIP) VALUES (?, "
 				+ "?, ?, ?, ?)";
 		String message = "INSERT INTO BRAIN_MESSAGE (OWNER_ID, OWNER_TYPE, MESSAGE_KEY, THREAD_ID, SENDER_PERSON_ID) "
@@ -507,7 +533,8 @@ class WorkPipelineDbUnitTests {
 		sql(person, ownerId, ownerType, "p-panel", "invites@fieldline.com", "external");
 		sql(person, ownerId, ownerType, "p-kira", "kira@adatum.com", "external");
 		sql(person, ownerId, ownerType, "p-omar", "omar@adatum.com", "external");
-		for (String[] row : new String[][] { { "th-survey", "reply" }, { "th-omar", "reply" }, { "th-kira", "reply" } }) {
+		for (String[] row : new String[][] { { "th-survey", "reply" }, { "th-omar", "reply" },
+				{ "th-kira", "reply" } }) {
 			sql("INSERT INTO BRAIN_THREAD (OWNER_ID, OWNER_TYPE, THREAD_ID, SOURCE, SUBJECT) VALUES (?, ?, ?, 'email', ?)",
 					ownerId, ownerType, row[0], row[0]);
 			sql(card, ownerId, ownerType, "card-" + row[0], row[0], row[1], "open");
@@ -518,9 +545,11 @@ class WorkPipelineDbUnitTests {
 		sql(message, ownerId, ownerType, "m3", "th-kira", "p-kira");
 		sql(message, ownerId, ownerType, "m4", "th-kira", "p-me");
 		String survey = (String) WorkTaskUtils.saveWork(user, Map.of("title", "Survey"), "owner").get("id");
-		WorkTaskUtils.addStep(user, Map.of("text", "Take the survey", "taskId", survey, "threadId", "th-survey"), "owner");
+		WorkTaskUtils.addStep(user, Map.of("text", "Take the survey", "taskId", survey, "threadId", "th-survey"),
+				"owner");
 		String omar = (String) WorkTaskUtils.saveWork(user, Map.of("title", "Omar"), "owner").get("id");
-		WorkTaskUtils.addStep(user, Map.of("text", "Send Omar the quote", "taskId", omar, "threadId", "th-omar"), "owner");
+		WorkTaskUtils.addStep(user, Map.of("text", "Send Omar the quote", "taskId", omar, "threadId", "th-omar"),
+				"owner");
 
 		Map<String, Map<String, Object>> byId = new java.util.HashMap<>();
 		for (Map<String, Object> item : (List<Map<String, Object>>) WorkTaskUtils.listMyWork(user, Map.of())
@@ -549,7 +578,8 @@ class WorkPipelineDbUnitTests {
 			}
 		}
 
-		// a card that warns about its sender does not make its step need the owner, until the owner says so
+		// a card that warns about its sender does not make its step need the owner,
+		// until the owner says so
 		String warning = WorkTaskUtils.SENDER_WARNING + "adatum-billing.com is not adatum.com";
 		sql("UPDATE WORK_ITEM SET REASONS_JSON = ? WHERE ITEM_ID = ?", "[\"" + warning + "\",\"Asks you to pay\"]",
 				"card-th-omar");
@@ -573,10 +603,12 @@ class WorkPipelineDbUnitTests {
 	@Test
 	@SuppressWarnings("unchecked")
 	void whatTheOwnerSettledIsNotMadeAgainOrClosedAgainByOlderMail() throws Exception {
-		// the owner removed one step and reopened another that a message had closed; then the mail is read again
+		// the owner removed one step and reopened another that a message had closed;
+		// then the mail is read again
 		step("s-gone", "deck", null, "Send Kira the deck");
 		step("s-back", "quote", null, "Approve the Tarnwick quote 4471");
-		// removed, not "not mine": newer mail may raise a removed step again, a "not mine" one stays away
+		// removed, not "not mine": newer mail may raise a removed step again, a "not
+		// mine" one stays away
 		WorkTaskUtils.updateStep(user, "s-gone", Map.of("status", "dropped"), "owner");
 		WorkTaskUtils.updateStep(user, "s-back", Map.of("status", "open"), "owner");
 		String reply = "{\"decisions\": [{\"candidate\": \"c1\", \"action\": \"leftover\", \"ref\": \"\", \"reason\": \"\"}, "
@@ -595,7 +627,8 @@ class WorkPipelineDbUnitTests {
 		assertEquals(0, ((List<?>) topic.get("closes")).size());
 		assertTrue(((List<Map<String, Object>>) topic.get("dropped")).stream()
 				.anyMatch(d -> "the owner already settled this".equals(d.get("reason"))));
-		// mail written after the owner's change is new: it may ask again and may finish the step
+		// mail written after the owner's change is new:
+		// it may ask again and may finish the step
 		String later = java.time.Instant.now().plusSeconds(3600).toString();
 		Map<String, Object> next = plan(reply.replace("c3", "c9"), on(task("c1", "Send Kira the deck"), "deck", later),
 				on(claim("c2", "Approved the Tarnwick quote"), "quote", later));
@@ -608,8 +641,8 @@ class WorkPipelineDbUnitTests {
 		Map<String, Object> reminder = on(task("c1", "Send Kira the deck"), "deck", "2026-11-09T10:00:00Z");
 		Map<String, Object> notMine = new HashMap<>(Map.of("threadId", "deck", "text", "Send Kira the deck", "note",
 				"not mine", "ownerSetAt", "2026-11-06 10:00:00"));
-		Map<String, Object> finished = new HashMap<>(Map.of("threadId", "deck", "text", "Send Kira the deck",
-				"ownerSetAt", "2026-11-06 10:00:00"));
+		Map<String, Object> finished = new HashMap<>(
+				Map.of("threadId", "deck", "text", "Send Kira the deck", "ownerSetAt", "2026-11-06 10:00:00"));
 		assertTrue(WorkReconcile.settledBefore(reminder, List.of(notMine)));
 		assertFalse(WorkReconcile.settledBefore(reminder, List.of(finished)));
 	}
@@ -671,12 +704,13 @@ class WorkPipelineDbUnitTests {
 			Map<String, Object> notes = new HashMap<>();
 			List<BrainTopicStructure.Facts> pool = new ArrayList<>();
 			for (String id : List.of("freezer", "away")) {
-				pool.add(new BrainTopicStructure.Facts(id, "About " + id, at.toString(), List.of(), Set.of(), false, false,
-						false, false, 1, true, null, Set.of()));
+				pool.add(new BrainTopicStructure.Facts(id, "About " + id, at.toString(), List.of(), Set.of(), false,
+						false, false, false, 1, true, null, Set.of()));
 			}
 			Map<String, List<BrainTopicStructure.Text>> read = BrainTopicOnboarding
 					.reader(user, ownerId, ownerType, BrainMessageSource.current(), notes).read(pool);
-			// oldest first, as the thread read cleans them; the thread that cannot be read has no words
+			// oldest first, as the thread read cleans them;
+			// the thread that cannot be read has no words
 			assertEquals(Set.of("freezer"), read.keySet());
 			assertEquals(List.of("The compressor teardown is booked for Tuesday", "Crane deposit is paid"),
 					read.get("freezer").stream().map(BrainTopicStructure.Text::text).toList());
@@ -715,11 +749,13 @@ class WorkPipelineDbUnitTests {
 		}
 		step("mine-1", "ask", "budget", "Send Kira the budget");
 		step("mine-2", "ask", "budget", "Send Kira the forecast");
-		// as the product stores them: an open step with no one named is the owner's
-		// loose steps are listed newest first: the forecast step is s1, the budget step s2
+		// as the product stores them: an open step with no one
+		// named is the owner's loose steps are listed newest
+		// first: the forecast step is s1, the budget step s2
 		sql("UPDATE WORK_THREAD_STEP SET CREATED_AT = ? WHERE STEP_ID = 'mine-2'",
 				Timestamp.valueOf("2026-11-04 10:00:00"));
-		// Kira did something else with the same words; the owner did what the other step asks
+		// Kira did something else with the same words;
+		// the owner did what the other step asks
 		candidate("kira-claim", "kira-says", "budget", "Kira approved the budget", at.plusMinutes(1));
 		sql("UPDATE WORK_CANDIDATE SET ASKED_BY = 'kira' WHERE CANDIDATE_ID = 'kira-claim'");
 		candidate("owner-claim", "owner-says", "budget", "Sent Kira the forecast", at.plusMinutes(2));
@@ -733,7 +769,8 @@ class WorkPipelineDbUnitTests {
 		assertTrue(prompt.contains("\"for\":\"me\"") || prompt.contains("\"for\": \"me\""), prompt);
 		assertTrue(prompt.contains("\"by\":\"Kira\"") || prompt.contains("\"by\": \"Kira\""), prompt);
 		assertTrue(prompt.contains("\"by\":\"me\"") || prompt.contains("\"by\": \"me\""), prompt);
-		// Kira's message does not finish the owner's step; the owner's own message finishes theirs
+		// Kira's message does not finish the owner's
+		// step; the owner's own message finishes theirs
 		assertEquals("open", stepStatus("mine-1"));
 		assertEquals("done", stepStatus("mine-2"));
 	}
@@ -756,7 +793,8 @@ class WorkPipelineDbUnitTests {
 		assertEquals("waiting", stepStatus("deck-step"));
 		assertEquals("reassign", value("SELECT RESULT FROM WORK_CANDIDATE WHERE CANDIDATE_ID = 'handover'"));
 
-		// the owner takes it back; the same old message read again does not hand it over a second time
+		// the owner takes it back; the same old message
+		// read again does not hand it over a second time
 		Map<String, Object> back = new HashMap<>();
 		back.put("assigneeId", null);
 		back.put("status", "open");
@@ -778,8 +816,9 @@ class WorkPipelineDbUnitTests {
 		reply = "{\"decisions\": [{\"candidate\": \"c1\", \"action\": \"leftover\", \"ref\": \"\", \"reason\": \"\"}], "
 				+ "\"newItems\": [], \"loose\": [\"c1\"]}";
 		WorkPipeline.reconcile(user, ownerId, ownerType, model);
-		assertEquals(WorkTaskUtils.UNCLEAR_WHO, CollaborationDbUtils.queryOne("SELECT NOTE FROM WORK_THREAD_STEP "
-				+ "WHERE OWNER_ID = ?", rs -> CollaborationDbUtils.getString(rs, "NOTE"), ownerId));
+		assertEquals(WorkTaskUtils.UNCLEAR_WHO,
+				CollaborationDbUtils.queryOne("SELECT NOTE FROM WORK_THREAD_STEP " + "WHERE OWNER_ID = ?",
+						rs -> CollaborationDbUtils.getString(rs, "NOTE"), ownerId));
 	}
 
 	@Test
@@ -787,7 +826,8 @@ class WorkPipelineDbUnitTests {
 		LocalDateTime at = at("2026-11-05T10:00:00");
 		thread("deck", at, null);
 		step("kira-step", "deck", null, "Send Kira the deck");
-		// Kira asks again and the owner's reply finishes it; the close names the repeat (c1), not the step (s1)
+		// Kira asks again and the owner's reply finishes it; the close names the repeat
+		// (c1), not the step (s1)
 		candidate("again", "deck", null, "Send Kira the deck", at.plusMinutes(1));
 		sql("UPDATE WORK_CANDIDATE SET KIND = 'task', ASSIGNEE = 'me' WHERE CANDIDATE_ID = 'again'");
 		candidate("reply", "deck", null, "Sent Kira the deck", at.plusMinutes(2));
@@ -808,7 +848,8 @@ class WorkPipelineDbUnitTests {
 		// added on a thread's workspace, which records no origin
 		itemStep("workspace", "open", null, "Email Bill the response");
 		itemStep("brain-2", "waiting", "brain", "Get Bill the response");
-		// only Brain's own duplicate folds, and the owner's open steps that stay do not make the kept step theirs
+		// only Brain's own duplicate folds, and the owner's open steps that stay do not
+		// make the kept step theirs
 		assertEquals(1, WorkTaskUtils.mergeSteps(ownerId, ownerType, "bill", "brain", "Send Bill the final response",
 				List.of("mine", "workspace", "brain-2")));
 		assertEquals(List.of("waiting", "open", "open", "dropped"),
@@ -817,8 +858,9 @@ class WorkPipelineDbUnitTests {
 		assertEquals(1, WorkTaskUtils.mergeSteps(ownerId, ownerType, "bill", "mine", "Send Bill the response",
 				List.of("brain")));
 		assertEquals("dropped", stepStatus("brain"));
-		assertEquals("Reply to Bill with the response", CollaborationDbUtils.queryOne("SELECT TEXT FROM "
-				+ "WORK_THREAD_STEP WHERE STEP_ID = ?", rs -> CollaborationDbUtils.getString(rs, "TEXT"), "mine"));
+		assertEquals("Reply to Bill with the response",
+				CollaborationDbUtils.queryOne("SELECT TEXT FROM " + "WORK_THREAD_STEP WHERE STEP_ID = ?",
+						rs -> CollaborationDbUtils.getString(rs, "TEXT"), "mine"));
 	}
 
 	@Test
@@ -875,7 +917,8 @@ class WorkPipelineDbUnitTests {
 			CountDownLatch done = new CountDownLatch(4);
 			String a = "owner-a-" + UUID.randomUUID();
 			String b = "owner-b-" + UUID.randomUUID();
-			// A's first job holds the only thread until two more of A's jobs and one of B's are waiting
+			// A's first job holds the only thread until two
+			// more of A's jobs and one of B's are waiting
 			WorkPipeline.submit(WorkPipeline.lane(a, ownerType), job(order, "a1", go, done));
 			WorkPipeline.submit(WorkPipeline.lane(a, ownerType), job(order, "a2", null, done));
 			WorkPipeline.submit(WorkPipeline.lane(a, ownerType), job(order, "a3", null, done));
@@ -945,7 +988,8 @@ class WorkPipelineDbUnitTests {
 	void anOwnerWhoseTopicsWereFiledBeforeTheMarkerIsNotBuiltAgain() throws Exception {
 		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
 		job(BrainMailImport.KIND, "done", "{\"days\": 30}");
-		// the old first build ran when this filing finished; it found nothing, so no candidate shows it ran
+		// the old first build ran when this filing finished; it found nothing, so no
+		// candidate shows it ran
 		job(BrainThreadClassifier.JOB_KIND, "done", "{\"mode\": \"topics\"}");
 		backlog(now, 2);
 		try (AutoCloseable models = models(model)) {
@@ -960,7 +1004,8 @@ class WorkPipelineDbUnitTests {
 		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.SECONDS);
 		int part = WorkPipeline.BUILD_PART;
 		backlog(now, 2 * part + 5);
-		// the model is gone after the first part, which cuts the build off as a restart would
+		// the model is gone after the first part,
+		// which cuts the build off as a restart would
 		try (AutoCloseable models = models(model, null, model)) {
 			WorkPipeline.firstBuild(user);
 			assertEquals(part, backlogRead());
@@ -1025,13 +1070,15 @@ class WorkPipelineDbUnitTests {
 		};
 	}
 
-	// the owner's Work model, and what each load of it gives in turn (null: it cannot be loaded)
+	// the owner's Work model, and what each load of
+	// it gives in turn (null: it cannot be loaded)
 	private static AutoCloseable models(IModelEngine first, IModelEngine... then) {
 		MockedStatic<BrainTopicModel> engine = mockStatic(BrainTopicModel.class);
 		engine.when(() -> BrainTopicModel.engine(any())).thenReturn("work-model");
 		MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
 		utility.when(() -> Utility.getModel("work-model")).thenReturn(first, then);
-		// one reader, so threads are read on the test thread, where the static mocks are
+		// one reader, so threads are read on the
+		// test thread, where the static mocks are
 		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_WORK_EXTRACT_PARALLEL)).thenReturn("1");
 		return () -> {
 			utility.close();
@@ -1039,7 +1086,8 @@ class WorkPipelineDbUnitTests {
 		};
 	}
 
-	// threads with an ask each, older than a sync run takes up on its own (they were never read)
+	// threads with an ask each, older than a sync
+	// run takes up on its own (they were never read)
 	private void backlog(LocalDateTime now, int count) throws Exception {
 		for (int i = 0; i < count; i++) {
 			String threadId = String.format("old-%02d", i);
@@ -1050,13 +1098,14 @@ class WorkPipelineDbUnitTests {
 	}
 
 	private int backlogRead() throws Exception {
-		return ((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_ID LIKE 'old-%' AND WORK_REF IS NOT "
-				+ "NULL")).intValue();
+		return ((Number) value(
+				"SELECT COUNT(*) FROM BRAIN_THREAD WHERE THREAD_ID LIKE 'old-%' AND WORK_REF IS NOT " + "NULL"))
+				.intValue();
 	}
 
 	private String buildState() {
-		Map<String, Object> build = CollaborationDbUtils.parseMap(CollaborationDbUtils.queryOne("SELECT WORK_BUILD_JSON "
-				+ "FROM BRAIN_SETTINGS WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
+		Map<String, Object> build = CollaborationDbUtils.parseMap(CollaborationDbUtils.queryOne(
+				"SELECT WORK_BUILD_JSON " + "FROM BRAIN_SETTINGS WHERE OWNER_ID = ? AND OWNER_TYPE = ?",
 				rs -> CollaborationDbUtils.getString(rs, "WORK_BUILD_JSON"), ownerId, ownerType));
 		return build == null ? null : (String) build.get("state");
 	}
@@ -1131,7 +1180,8 @@ class WorkPipelineDbUnitTests {
 				Timestamp.valueOf("2026-11-04 09:00:00"));
 	}
 
-	// an item closes when its last open step is done, and reopens when a step on it is open again; one the owner
+	// an item closes when its last open step is done, and
+	// reopens when a step on it is open again; one the owner
 	// closed stays closed, and one with no steps is left alone
 	@Test
 	void anItemFollowsItsStepsUnlessTheOwnerClosedIt() throws Exception {
@@ -1146,17 +1196,20 @@ class WorkPipelineDbUnitTests {
 		WorkTaskUtils.updateStep(user, "b", Map.of("status", "open"), "owner");
 		assertEquals("active", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'bill'"));
 
-		// the owner closed the item itself: a step reopened on it does not reopen the item
+		// the owner closed the item itself: a step
+		// reopened on it does not reopen the item
 		WorkTaskUtils.saveWork(user, Map.of("id", "bill", "title", "Answer Bill", "status", "done"), "owner");
 		WorkTaskUtils.updateStep(user, "a", Map.of("status", "open"), "owner");
 		assertEquals("done", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'bill'"));
 
-		// the owner reopens an item whose steps are all finished: the next build leaves it open
+		// the owner reopens an item whose steps are
+		// all finished: the next build leaves it open
 		WorkTaskUtils.updateStep(user, "a", Map.of("status", "done"), "owner");
 		WorkTaskUtils.updateStep(user, "b", Map.of("status", "done"), "owner");
 		assertEquals("done", value("SELECT STATUS FROM WORK_TASK WHERE TASK_ID = 'bill'"));
-		assertEquals(0L, ((Number) value("SELECT COUNT(*) FROM WORK_THREAD_STEP WHERE TASK_ID = 'bill' AND STATUS IN "
-				+ "('open', 'waiting')")).longValue());
+		assertEquals(0L, ((Number) value(
+				"SELECT COUNT(*) FROM WORK_THREAD_STEP WHERE TASK_ID = 'bill' AND STATUS IN " + "('open', 'waiting')"))
+				.longValue());
 		Thread.sleep(20);
 		WorkTaskUtils.saveWork(user, Map.of("id", "bill", "title", "Answer Bill", "status", "active"), "owner");
 		WorkTaskUtils.settleAll(ownerId, ownerType);
@@ -1176,8 +1229,8 @@ class WorkPipelineDbUnitTests {
 	// a step of the work item 'bill'
 	private void itemStep(String stepId, String status, String origin, String text) throws Exception {
 		sql("INSERT INTO WORK_THREAD_STEP (OWNER_ID, OWNER_TYPE, STEP_ID, TASK_ID, TEXT, KIND, STATUS, ORIGIN, CREATED_AT, "
-				+ "UPDATED_AT) VALUES (?, ?, ?, 'bill', ?, 'task', ?, ?, ?, ?)", ownerId, ownerType, stepId, text, status,
-				origin, Timestamp.valueOf("2026-11-04 09:00:00"), Timestamp.valueOf("2026-11-04 09:00:00"));
+				+ "UPDATED_AT) VALUES (?, ?, ?, 'bill', ?, 'task', ?, ?, ?, ?)", ownerId, ownerType, stepId, text,
+				status, origin, Timestamp.valueOf("2026-11-04 09:00:00"), Timestamp.valueOf("2026-11-04 09:00:00"));
 	}
 
 	private Object stepStatus(String stepId) throws Exception {
@@ -1187,8 +1240,8 @@ class WorkPipelineDbUnitTests {
 	private void candidate(String candidateId, String threadId, String topicId, String text, LocalDateTime at)
 			throws Exception {
 		sql("INSERT INTO WORK_CANDIDATE (OWNER_ID, OWNER_TYPE, CANDIDATE_ID, THREAD_ID, KIND, TEXT, TOPIC_ID, MESSAGE_AT) "
-				+ "VALUES (?, ?, ?, ?, 'done_claim', ?, ?, ?)", ownerId, ownerType, candidateId, threadId, text, topicId,
-				Timestamp.valueOf(at));
+				+ "VALUES (?, ?, ?, ?, 'done_claim', ?, ?, ?)", ownerId, ownerType, candidateId, threadId, text,
+				topicId, Timestamp.valueOf(at));
 	}
 
 	private String workRef(String threadId) throws Exception {

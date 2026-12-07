@@ -18,7 +18,7 @@ Unlimited.
 | Team Total | `SecurityModelUsageLimitUtils.setTeamTotal` | admins |
 | General Platform Limit | `SecurityModelUsageLimitUtils.setPlatformDefault` | admins |
 
-An owner can be one through a team: `CurrentPermissionLevel.of` counts the
+An owner can be one through a team: `CurrentPermissionLevel.levelIdOf` counts the
 user's own grant and the grants of every team they are in. Admin entry points
 take a `SecurityAdminUtils`, which `SecurityAdminUtils.getInstance(user)` returns
 only for an admin, as proof.

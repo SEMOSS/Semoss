@@ -238,6 +238,25 @@ class ValueUtilsUnitTests {
 		}
 	}
 
+	@Test
+	void parseNonNegativeWholeNumber_readsZeroAndUpAndNothingAsNull() {
+		assertEquals(0, ValueUtils.parseNonNegativeWholeNumber("0", "depth"));
+		assertEquals(3, ValueUtils.parseNonNegativeWholeNumber(" 3 ", "depth"));
+		assertEquals(2, ValueUtils.parseNonNegativeWholeNumber("2.0", "depth"));
+		assertNull(ValueUtils.parseNonNegativeWholeNumber(null, "depth"));
+		assertNull(ValueUtils.parseNonNegativeWholeNumber(" ", "depth"));
+	}
+
+	@Test
+	void parseNonNegativeWholeNumber_namesTheNumberWhenItIsRefused() {
+		assertEquals("The depth must be a whole number, not '1.5'", assertThrows(IllegalArgumentException.class,
+				() -> ValueUtils.parseNonNegativeWholeNumber("1.5", "depth")).getMessage());
+		assertEquals("The depth must be a whole number, not 'deep'", assertThrows(IllegalArgumentException.class,
+				() -> ValueUtils.parseNonNegativeWholeNumber("deep", "depth")).getMessage());
+		assertEquals("The depth cannot be negative", assertThrows(IllegalArgumentException.class,
+				() -> ValueUtils.parseNonNegativeWholeNumber("-1", "depth")).getMessage());
+	}
+
 	/**
 	 * A value with the given text, counting how often its text is read.
 	 */

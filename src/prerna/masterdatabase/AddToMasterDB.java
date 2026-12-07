@@ -56,7 +56,7 @@ import prerna.engine.impl.owl.ReadOnlyOWLEngine;
 import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.masterdatabase.utility.MetadataUtility;
-import prerna.reactor.masterdatabase.util.GenerateMetamodelUtility;
+import prerna.reactor.masterdatabase.GenerateMetamodelUtility;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.LocalMasterConceptIdHash;

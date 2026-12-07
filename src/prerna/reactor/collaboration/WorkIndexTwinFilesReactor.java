@@ -50,7 +50,7 @@ public class WorkIndexTwinFilesReactor extends AbstractCollaborationReactor {
 		User user = getUser();
 		String projectId = getString(ReactorKeysEnum.PROJECT.getKey());
 		if (projectId == null || projectId.isBlank()) {
-			throw new IllegalArgumentException("Pass the Digital Twin's id as project");
+			throw new IllegalArgumentException("Pass the persona's id as project");
 		}
 		projectId = projectId.trim();
 		// one answer whether it is missing, not the caller's to change, or not a twin:
@@ -58,7 +58,7 @@ public class WorkIndexTwinFilesReactor extends AbstractCollaborationReactor {
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)
 				|| !SecurityProjectUtils.isDigitalTwin(projectId)) {
 			throw new IllegalArgumentException(
-					"Digital Twin " + projectId + " does not exist or is not yours to change");
+					"Persona " + projectId + " does not exist or is not yours to change");
 		}
 		return mapResult(WorkTwinIndex.sync(user, projectId));
 	}
