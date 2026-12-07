@@ -24,7 +24,7 @@ SEMOSS separates platform metadata into system databases. They can use embedded 
 
 [SecurityEngineUtils](../../src/prerna/auth/utils/SecurityEngineUtils.java) and [SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) manage engine/project metadata and access. Agent workspaces and skills are projects of types `WORKSPACE` and `SKILL`, so their reusable identity and permissions participate in this catalog.
 
-External connector state also lives in the security database: `GITHUB_APP` holds the configured app, `GITHUB_PROJECT_LINK` maps projects to repositories, and `MS_GRAPH_SUBSCRIPTION` holds Microsoft change-notification subscriptions and subscriber credentials. [SecurityExternalConnectorsUtils](../../src/prerna/auth/utils/SecurityExternalConnectorsUtils.java) manages these records. See [Monolith webhooks](../integrations/monolith_webhooks.md) for setup, delivery, and renewal behavior.
+External connector state also lives in the security database: `GITHUB_APP` holds the configured app, `GITHUB_PROJECT_LINK` maps projects to repositories, `MS_GRAPH_CREDENTIAL` holds the Microsoft sign ins people save for background work, one per Microsoft login (`USER_ID`, and `USER_TYPE`, which is `MICROSOFT`), and `MS_GRAPH_SUBSCRIPTION` holds Microsoft change-notification subscriptions and subscriber credentials. [SecurityExternalConnectorsUtils](../../src/prerna/auth/utils/SecurityExternalConnectorsUtils.java) manages these records. See [Monolith webhooks](../integrations/monolith_webhooks.md) for setup, delivery, and renewal behavior.
 
 ## Scheduler database
 
@@ -47,15 +47,16 @@ With the integration of GenAI capabilities, managing prompts effectively is cruc
 *   **Purpose**: To store, categorize, and manage prompts that can be used with various LLMs integrated into SEMOSS. This allows users to save, reuse, and share effective prompts with access control via a `GLOBAL` flag.
 *   **Tables**:
     *   `PROMPT`: Stores the core prompt data. Supports versioning — updates create a new row with an incremented `VERSION` and the previous row's `IS_LATEST` is set to `false`.
-        *   `ID` (VARCHAR) — Unique prompt identifier (UUID)
-        *   `TITLE` (VARCHAR) — Prompt name
-        *   `CONTEXT` (CLOB) — The prompt text/template
-        *   `VERSION` (INTEGER) — Version number, starting at 0
-        *   `INTENT` (VARCHAR) — Optional description of the prompt's purpose
-        *   `CREATED_BY` (VARCHAR) — User ID of the creator
-        *   `DATE_CREATED` (TIMESTAMP) — Creation timestamp
-        *   `IS_LATEST` (BOOLEAN) — Whether this is the current version
-        *   `GLOBAL` (BOOLEAN) — Whether the prompt is visible to all users. When `false`, only the creator can see it.
+        *   `ID` (VARCHAR) - Unique prompt identifier (UUID)
+        *   `TITLE` (VARCHAR) - Prompt name
+        *   `CONTEXT` (CLOB) - The prompt text/template
+        *   `VERSION` (INTEGER) - Version number, starting at 0
+        *   `INTENT` (VARCHAR) - Optional description of the prompt's purpose
+        *   `CREATED_BY` (VARCHAR) - User ID of the login that saved this version
+        *   `CREATED_BY_TYPE` (VARCHAR) - Login type of the login that saved this version
+        *   `DATE_CREATED` (TIMESTAMP) - Creation timestamp
+        *   `IS_LATEST` (BOOLEAN) - Whether this is the current version
+        *   `GLOBAL` (BOOLEAN) - Whether the prompt is visible to all users. When `false`, only the login that saved it can see it.
     *   `PROMPTMETA`: Stores tags and arbitrary key-value metadata for prompts. Tags are stored with `METAKEY='tag'`; other metadata uses the actual key name.
         *   `PROMPT_ID` (VARCHAR) — Foreign key to `PROMPT.ID`
         *   `METAKEY` (VARCHAR) — The metadata category (e.g., `"tag"`, `"department"`, `"region"`)
@@ -70,10 +71,10 @@ With the integration of GenAI capabilities, managing prompts effectively is cruc
 
 ### Access Control
 
-Prompt visibility and modification are governed by the `GLOBAL` flag and the `CREATED_BY` field:
+Prompt visibility and modification are governed by the `GLOBAL` flag and the login that saved the prompt (`CREATED_BY` and `CREATED_BY_TYPE`, its user ID and login type). A prompt belongs to a user when its `CREATED_BY` and `CREATED_BY_TYPE` match one of the user's logins, or when its `CREATED_BY` matches a login's ID and it has no `CREATED_BY_TYPE`.
 
-*   **Listing/Viewing**: Users see prompts where `GLOBAL = true` OR `CREATED_BY = <their user ID>`. This applies uniformly to regular users and admins.
-*   **Updating**: Regular users can only update prompts they created. Admins can update prompts they created or any global prompt, but cannot update another user's non-global prompt.
+*   **Listing/Viewing**: Users see prompts where `GLOBAL = true` and the prompts that belong to them. This applies uniformly to regular users and admins.
+*   **Updating**: Regular users can only update prompts that belong to them. Admins can update their own prompts or any global prompt, but cannot update another user's non-global prompt.
 *   **Deleting**: Same authorization rules as updating.
 *   **GetPromptMetaValues**: Restricted to admin users only.
 
@@ -88,7 +89,7 @@ Prompt visibility and modification are governed by the `GLOBAL` flag and the `CR
     *   `checkPromptTitle(...)` — Checks if an accessible prompt with the given title exists.
     *   `getAvailableMetaValues(...)` — Returns distinct metadata values with usage counts, grouped by metakey.
     *   `updatePromptMetadata(...)` — Replaces specific metadata fields for a prompt.
-*   **`prerna.prompt.AbstractPromptUtils.java`**: Handles database initialization and schema migration, including adding new columns (e.g., `GLOBAL`) to existing tables.
+*   **Startup**: `PromptUtils` creates the tables, adds the columns an existing table lacks, and gives prompts with no `CREATED_BY_TYPE` the type of their ID's sole login in `SMSS_USER` ([LoginTypeFill](../../src/prerna/auth/utils/LoginTypeFill.java)).
 *   **`prerna.prompt.PromptOwlCreator.java`**: Defines the OWL representation of the prompt database schema.
 *   **Reactors** (in `src/prerna/reactor/prompt/`):
     *   `AddPromptReactor` — Creates a prompt, returns the new prompt UUID.
@@ -100,6 +101,19 @@ Prompt visibility and modification are governed by the `GLOBAL` flag and the `CR
     *   `GetPromptMetaValuesReactor` — Returns metadata value counts (admin only).
 
 See each reactor class for Pixel usage, parameters, and return types.
+
+## Other tables that record a user
+
+A user is an id and a login type, so these tables keep both:
+
+| Database | Table | User columns |
+| --- | --- | --- |
+| Notifications | `NOTIFICATION_EVENT` | The login that made the notification (`CREATED_BY`, `CREATED_BY_TYPE`) |
+| Themes | `BLOCKS_TABLE` | The login that added the block (`CREATED_BY`, `CREATED_BY_TYPE`) |
+| User tracking | `INSIGHT_OPENS` | The user who opened the insight (`USERID`, `TYPE`) |
+| Security | `MS_GRAPH_CREDENTIAL` | The Microsoft login the credential belongs to (`USER_ID`, `USER_TYPE`) |
+
+At startup, notifications and blocks with no login type take the type of their id's sole login in `SMSS_USER` ([LoginTypeFill](../../src/prerna/auth/utils/LoginTypeFill.java)), and Microsoft credentials with no login type take `MICROSOFT`. Insight opens are an activity log and keep each row as it was written. Query struct reads for a user, such as the prompt and room lists, use [LoginFilters](../../src/prerna/auth/utils/LoginFilters.java), which matches a row with no login type by its id under any type.
 
 ## Model-inference database
 

@@ -27,9 +27,12 @@
  *******************************************************************************/
 package prerna.theme;
 
+import java.util.List;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.utils.LoginTypeFill;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
@@ -60,10 +63,13 @@ public abstract class AbstractThemeUtils {
 	}
 
 	/**
-	 * Creates the theme tables when they do not exist. Each DDL statement runs and
-	 * commits on its own through the engine, with no transaction across statements,
-	 * since several dialects commit DDL implicitly. Table lookups run in their own
-	 * reads on the shared executor.
+	 * Creates the theme tables when they do not exist, adds the blocks table's
+	 * missing columns, and gives the blocks saved with no creator login type the
+	 * type of their creator id's sole login. Each DDL statement runs and commits on
+	 * its own through the engine, with no transaction across statements, since
+	 * several dialects commit DDL implicitly. Table and column lookups run in their
+	 * own reads on the shared executor. The login type fill logs its own failure
+	 * and never stops startup.
 	 *
 	 * @throws Exception when a table cannot be looked up or created
 	 */
@@ -99,6 +105,38 @@ public abstract class AbstractThemeUtils {
 				themeDb.insertData(queryUtil.createTable(ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(),
 						BlocksThemeUtils.BLOCK_COLUMN_NAMES, blocksTableTypes));
 				populateBlocksTemplateTable(BlocksThemeUtils.BLOCK_COLUMN_NAMES, blocksTableTypes, queryUtil);
+			}
+		}
+		addMissingColumns(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(), BlocksThemeUtils.BLOCK_COLUMN_NAMES,
+				blocksTableTypes);
+		// the blocks kept with no creator login type take the type of their id's sole
+		// login
+		LoginTypeFill.fillFromSoleLogin(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(), "CREATED_BY",
+				"CREATED_BY_TYPE");
+	}
+
+	/**
+	 * Adds each of a table's columns that the table lacks. The column lookup runs
+	 * in one read on the shared executor, and each column is added by its own DDL
+	 * statement through the engine.
+	 *
+	 * @param themeDb   the theme database
+	 * @param tableName the table
+	 * @param colNames  the table's columns
+	 * @param types     the columns' types, in the same order
+	 * @throws Exception when the columns cannot be looked up or one cannot be added
+	 */
+	private static void addMissingColumns(IRDBMSEngine themeDb, String tableName, String[] colNames, String[] types)
+			throws Exception {
+		AbstractSqlQueryUtil queryUtil = themeDb.getQueryUtil();
+		List<String> allCols = QueryExecutionUtility.read(themeDb, connection -> queryUtil.getTableColumns(connection,
+				tableName, themeDb.getDatabase(), themeDb.getSchema()));
+		for (int i = 0; i < colNames.length; i++) {
+			String col = colNames[i];
+			if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
+				String sql = queryUtil.alterTableAddColumn(tableName, col, types[i]);
+				classLogger.info("Running sql {}", sql);
+				themeDb.insertData(sql);
 			}
 		}
 	}

@@ -53,7 +53,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.LoginTypeFill;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityUserUtils;
@@ -158,6 +160,9 @@ public class NotificationDbUtils {
 			if (!conn.getAutoCommit()) {
 				conn.commit();
 			}
+			// the notifications kept with no creator login type take the type of their id's
+			// sole login
+			LoginTypeFill.fillFromSoleLogin(notificationDb, "NOTIFICATION_EVENT", "CREATED_BY", "CREATED_BY_TYPE");
 		} finally {
 			if (conn != null && notificationDb.isConnectionPooling()) {
 				conn.close();
@@ -205,7 +210,9 @@ public class NotificationDbUtils {
 			recipients.add(affectedUser);
 		}
 
-		String createdBy = loggedInUser.getAccessToken(loggedInUser.getLogins().get(0)).getId();
+		AuthProvider creatorLogin = loggedInUser.getLogins().get(0);
+		String createdBy = loggedInUser.getAccessToken(creatorLogin).getId();
+		String createdByType = creatorLogin.getLabel();
 		Timestamp createdAt = Utility.getCurrentSqlTimestampUTC();
 		String type = deriveType(notificationType);
 		String scopeType = deriveScopeType(notificationSource);
@@ -226,7 +233,7 @@ public class NotificationDbUtils {
 			return;
 		}
 
-		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_BY_TYPE,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 		try {
 			QueryExecutionUtility.executeBatch(notificationDb, query, notified, (ps, recipient) -> {
 				int parameterIndex = 1;
@@ -248,6 +255,7 @@ public class NotificationDbUtils {
 				ps.setString(parameterIndex++, catalogId);
 				ps.setString(parameterIndex++, metadataJson);
 				ps.setString(parameterIndex++, createdBy);
+				ps.setString(parameterIndex++, createdByType);
 				ps.setTimestamp(parameterIndex++, createdAt);
 			});
 		} catch (RuntimeException e) {
@@ -258,10 +266,17 @@ public class NotificationDbUtils {
 		}
 	}
 
+	/**
+	 * Inserts a notification under a new id.
+	 *
+	 * @param createdBy the login that makes it, as its user id and login type;
+	 *                  either may be null
+	 * @return the new notification's id
+	 */
 	static String insertNotificationEvent(String type, String scopeType, String scopeId, String audienceType,
 			String audienceId, String audienceUserType, String title, String message, String priority,
 			String displaySurface, String sourceType, String sourceId, String targetType, String targetId,
-			String metadataJson, String createdBy) {
+			String metadataJson, Pair<String, String> createdBy) {
 		return insertNotificationEventRow(GUID.v7().toUUID().toString(), type, scopeType, scopeId, audienceType,
 				audienceId, audienceUserType, title, message, priority, displaySurface, sourceType, sourceId,
 				targetType, targetId, metadataJson, createdBy);
@@ -271,11 +286,14 @@ public class NotificationDbUtils {
 	 * Inserts under a caller-chosen id so a producer can find (and dismiss) its own
 	 * notification later. The id is also the idempotency key: a retried producer
 	 * gets the existing notification back instead of a duplicate.
+	 *
+	 * @param createdBy the login that makes it, as its user id and login type;
+	 *                  either may be null
 	 */
 	static String insertNotificationEventIfAbsent(String notificationId, String type, String scopeType, String scopeId,
 			String audienceType, String audienceId, String audienceUserType, String title, String message,
 			String priority, String displaySurface, String sourceType, String sourceId, String targetType,
-			String targetId, String metadataJson, String createdBy) {
+			String targetId, String metadataJson, Pair<String, String> createdBy) {
 		if (notificationExists(notificationId)) {
 			return notificationId;
 		}
@@ -300,9 +318,9 @@ public class NotificationDbUtils {
 	private static String insertNotificationEventRow(String notificationId, String type, String scopeType,
 			String scopeId, String audienceType, String audienceId, String audienceUserType, String title,
 			String message, String priority, String displaySurface, String sourceType, String sourceId,
-			String targetType, String targetId, String metadataJson, String createdBy) {
+			String targetType, String targetId, String metadataJson, Pair<String, String> createdBy) {
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
-		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_BY_TYPE,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 		try {
 			QueryExecutionUtility.executeUpdate(notificationDb, query, ps -> {
 				int parameterIndex = 1;
@@ -322,7 +340,8 @@ public class NotificationDbUtils {
 				ps.setString(parameterIndex++, targetType);
 				ps.setString(parameterIndex++, targetId);
 				ps.setString(parameterIndex++, metadataJson);
-				ps.setString(parameterIndex++, createdBy);
+				ps.setString(parameterIndex++, createdBy == null ? null : createdBy.getValue0());
+				ps.setString(parameterIndex++, createdBy == null ? null : createdBy.getValue1());
 				ps.setTimestamp(parameterIndex++, Utility.getCurrentSqlTimestampUTC());
 			});
 			return notificationId;
@@ -362,7 +381,8 @@ public class NotificationDbUtils {
 		StringBuilder query = new StringBuilder();
 		query.append("SELECT n.NOTIFICATION_ID, n.TYPE, n.SCOPE_TYPE, n.SCOPE_ID, n.AUDIENCE_TYPE, ").append(
 				"n.AUDIENCE_ID, n.AUDIENCE_USER_TYPE, n.TITLE, n.MESSAGE, n.PRIORITY, n.DISPLAY_SURFACE, n.SOURCE_TYPE, ")
-				.append("n.SOURCE_ID, n.TARGET_TYPE, n.TARGET_ID, n.METADATA_JSON, n.CREATED_BY, n.CREATED_AT, ")
+				.append("n.SOURCE_ID, n.TARGET_TYPE, n.TARGET_ID, n.METADATA_JSON, n.CREATED_BY, n.CREATED_BY_TYPE, ")
+				.append("n.CREATED_AT, ")
 				.append("CASE WHEN EXISTS (SELECT 1 FROM NOTIFICATION_USER_STATE urs WHERE urs.NOTIFICATION_ID = n.NOTIFICATION_ID AND ")
 				.append(readCondition).append(") THEN TRUE ELSE FALSE END AS IS_READ ")
 				.append("FROM NOTIFICATION_EVENT n WHERE (").append(audienceCondition).append(") ").append("AND (")
@@ -603,6 +623,7 @@ public class NotificationDbUtils {
 		row.put("user_existingrole", getMetadataString(metadata, "affectedUserPreviousRole"));
 		row.put("user_newrole", getMetadataString(metadata, "affectedUserNewRole"));
 		row.put("notification_createdby", getString(rs, "CREATED_BY"));
+		row.put("notification_createdby_type", getString(rs, "CREATED_BY_TYPE"));
 		row.put("type", getString(rs, "TYPE"));
 		row.put("scope_type", getString(rs, "SCOPE_TYPE"));
 		row.put("scope_id", getString(rs, "SCOPE_ID"));

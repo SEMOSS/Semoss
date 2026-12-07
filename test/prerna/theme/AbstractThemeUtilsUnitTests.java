@@ -63,16 +63,17 @@ class AbstractThemeUtilsUnitTests {
 			assertEquals(0, db.count("ADMIN_THEME"));
 			assertEquals(0, db.count("BLOCKS_TABLE"));
 			verify(db.engine, times(2)).insertData(anyString());
-			// two table lookups end their reads; the block delete commits
-			verify(db.engine, times(3)).getConnection();
-			verify(db.connection, times(2)).rollback();
+			// the two table lookups, the blocks column lookup and the read of the blocks
+			// with no creator login type end their reads; the block delete commits
+			verify(db.engine, times(5)).getConnection();
+			verify(db.connection, times(4)).rollback();
 			verify(db.connection, times(1)).commit();
 			verify(db.engine, never()).commit();
 			assertFalse(db.connection.isClosed());
 
 			initialize();
 			verify(db.engine, times(2)).insertData(anyString());
-			verify(db.connection, times(4)).rollback();
+			verify(db.connection, times(8)).rollback();
 			verify(db.connection, times(1)).commit();
 		}
 	}

@@ -44,6 +44,8 @@ import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
 import prerna.auth.User;
+import prerna.auth.utils.LoginFilters;
+import prerna.auth.utils.LoginTypeFill;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -69,10 +71,10 @@ public final class PromptUtils {
 
 	private final static String PROMPT = "PROMPT";
 	private final static List<String> PROMPT_COLUMNS = Arrays.asList("ID", "TITLE", "CONTEXT", "VERSION", "INTENT",
-			"CREATED_BY", "DATE_CREATED", "IS_LATEST", "GLOBAL");
+			"CREATED_BY", "CREATED_BY_TYPE", "DATE_CREATED", "IS_LATEST", "GLOBAL");
 
-	private final static String INSERT_PROMPT_QUERY = "INSERT INTO PROMPT (ID, TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, DATE_CREATED, IS_LATEST, GLOBAL) "
-			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+	private final static String INSERT_PROMPT_QUERY = "INSERT INTO PROMPT (ID, TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, IS_LATEST, GLOBAL) "
+			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 	/**
 	 * 
@@ -90,7 +92,8 @@ public final class PromptUtils {
 
 	/**
 	 * Creates the prompt tables and columns from the OWL schema, the PROMPTMETA
-	 * index, and the default PROMPTMETAKEYS rows.
+	 * index, and the default PROMPTMETAKEYS rows, and gives the prompts saved with
+	 * no creator login type the type of their creator id's sole login.
 	 *
 	 * <p>
 	 * Each DDL statement runs and commits on its own through the engine, with no
@@ -98,7 +101,8 @@ public final class PromptUtils {
 	 * Table and column lookups run in their own reads on the shared executor. The
 	 * default meta keys are a data migration stage: the row count, the delete and
 	 * the inserts run in one write, so the defaults are replaced completely or not
-	 * at all; a failure is logged and startup continues.
+	 * at all; a failure is logged and startup continues. The login type fill logs
+	 * its own failure and never stops startup.
 	 *
 	 * @param dbSchema table and column metadata to apply
 	 * @throws Exception when a table cannot be looked up or created
@@ -176,6 +180,9 @@ public final class PromptUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to initialize default records in {}.", Constants.PROMPT_METAKEYS, e);
 		}
+		// the prompts kept with no creator login type take the type of their id's sole
+		// login
+		LoginTypeFill.fillFromSoleLogin(promptDb, PROMPT, "CREATED_BY", "CREATED_BY_TYPE");
 	}
 
 	/**
@@ -261,23 +268,25 @@ public final class PromptUtils {
 	}
 
 	/**
-	 * Creates a filter that allows prompts that are either global or created by the
-	 * user. Returns an OR query filter: GLOBAL = true OR CREATED_BY = userId
+	 * Creates a filter that allows prompts that are either global or saved by one
+	 * of the user's logins: GLOBAL = true, or CREATED_BY and CREATED_BY_TYPE match
+	 * a login's id and type. A prompt with no creator login type matches its id
+	 * under any type.
 	 * 
 	 * @param user The user to create the filter for
-	 * @return OrQueryFilter combining global and created_by conditions
+	 * @return OrQueryFilter combining the global and creator conditions
 	 */
 	private static OrQueryFilter createGlobalOrCreatedByFilter(User user) {
-		String userId = user.getPrimaryLoginToken().getId();
 		OrQueryFilter globalOrCreatedByFilter = new OrQueryFilter();
 		globalOrCreatedByFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__GLOBAL", "==", true));
-		globalOrCreatedByFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__CREATED_BY", "==", userId));
+		globalOrCreatedByFilter
+				.addFilter(LoginFilters.belongsToAnyLogin("PROMPT__CREATED_BY", "PROMPT__CREATED_BY_TYPE", user));
 		return globalOrCreatedByFilter;
 	}
 
 	/**
-	 * Applies the filter GLOBAL = true OR CREATED_BY = userId to the
-	 * SelectQueryStruct
+	 * Applies the filter from {@link #createGlobalOrCreatedByFilter(User)}, global
+	 * prompts and those saved by one of the user's logins, to the SelectQueryStruct
 	 * 
 	 * @param user The user to apply filters for
 	 * @param qs   The SelectQueryStruct to add filters to
@@ -289,9 +298,10 @@ public final class PromptUtils {
 	/**
 	 * Retrieves a list of prompts accessible to the user, with optional filtering.
 	 * Each prompt is returned as a Map containing: - Basic prompt information (ID,
-	 * TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, DATE_CREATED, GLOBAL) - tags:
-	 * List of String values where METAKEY equals "tag" - metaKeys: Map<String,
-	 * Collection<String>> containing all other metadata organized by metakey
+	 * TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, CREATED_BY_TYPE, DATE_CREATED,
+	 * GLOBAL) - tags: List of String values where METAKEY equals "tag" - metaKeys:
+	 * Map<String, Collection<String>> containing all other metadata organized by
+	 * metakey
 	 * 
 	 * Only returns prompts that are either global or created by the requesting
 	 * user.
@@ -334,21 +344,21 @@ public final class PromptUtils {
 	 * 
 	 * <p>
 	 * The prompt row is written as described in
-	 * {@link #insertPrompt(Map, String, String, boolean)}. The tags and metadata
-	 * are written after it, in a separate stage: any meta key missing from
-	 * PROMPTMETAKEYS is first copied from the security database's USERMETAKEYS,
-	 * which spans two databases, then the PROMPTMETA rows are inserted in one
-	 * write. A failure in that stage is logged and leaves the prompt without its
-	 * tags and metadata.
+	 * {@link #insertPrompt(Map, Pair, String, boolean)}, with the user's primary
+	 * login as its creator. The tags and metadata are written after it, in a
+	 * separate stage: any meta key missing from PROMPTMETAKEYS is first copied from
+	 * the security database's USERMETAKEYS, which spans two databases, then the
+	 * PROMPTMETA rows are inserted in one write. A failure in that stage is logged
+	 * and leaves the prompt without its tags and metadata.
 	 * 
 	 * @param promptDetails Map containing all prompt information
 	 * @param user          The user creating the prompt
-	 * @param userId        The ID of the user creating the prompt
 	 * @return The UUID of the newly created prompt
 	 * @throws IllegalArgumentException if validation fails or the prompt row cannot
 	 *                                  be written
 	 */
-	public static String addPrompt(Map<String, Object> promptDetails, User user, String userId) {
+	public static String addPrompt(Map<String, Object> promptDetails, User user) {
+		Pair<String, String> creator = User.getPrimaryUserIdAndTypePair(user);
 		List<String> tags = (List<String>) promptDetails.get("tags");
 		Map<String, Collection<String>> userSelectedMeta = (Map<String, Collection<String>>) promptDetails
 				.get("metaMap");
@@ -361,7 +371,7 @@ public final class PromptUtils {
 
 		promptDetailsValidation(promptDetails);
 
-		insertPrompt(promptDetails, userId, promptId, false);
+		insertPrompt(promptDetails, creator, promptId, false);
 		insertTagsAndMeta(tags, userSelectedMeta, promptId);
 
 		return promptId;
@@ -377,9 +387,9 @@ public final class PromptUtils {
 	 * 
 	 * <p>
 	 * The new version is written as described in
-	 * {@link #insertPrompt(Map, String, String, boolean)}, so the prompt keeps
-	 * exactly one latest version whether the write succeeds or fails. The tags and
-	 * metadata are replaced after it by
+	 * {@link #insertPrompt(Map, Pair, String, boolean)}, with the user's primary
+	 * login as its creator, so the prompt keeps exactly one latest version whether
+	 * the write succeeds or fails. The tags and metadata are replaced after it by
 	 * {@link #updatePromptTags(String, Map, List)}, a separate stage that spans the
 	 * security and prompt databases; a failure there is logged and leaves the new
 	 * version with the previous tags and metadata.
@@ -391,7 +401,7 @@ public final class PromptUtils {
 	 *                                  or the new version cannot be written
 	 */
 	public static void editPrompt(Map<String, Object> promptDetails, User user) {
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> creator = User.getPrimaryUserIdAndTypePair(user);
 
 		List<String> tags = (List<String>) promptDetails.get("tags");
 		Map<String, Collection<String>> userSelectedMeta = (Map<String, Collection<String>>) promptDetails
@@ -408,7 +418,7 @@ public final class PromptUtils {
 		validatePromptUpdateAuthorization(promptId, user);
 
 		promptDetailsValidation(promptDetails);
-		insertPrompt(promptDetails, userId, promptId, true);
+		insertPrompt(promptDetails, creator, promptId, true);
 		updatePromptTags(promptId, userSelectedMeta, tags);
 	}
 
@@ -416,7 +426,9 @@ public final class PromptUtils {
 	 * Validates that a user has permission to update a specific prompt.
 	 * Authorization rules: - Regular users can only update prompts they created
 	 * (regardless of global status) - Admins can update any global prompt OR any
-	 * prompt they created
+	 * prompt they created. The user created a prompt when its CREATED_BY and
+	 * CREATED_BY_TYPE are one of their logins' id and type, or its CREATED_BY is a
+	 * login's id and it has no creator login type.
 	 * 
 	 * @param promptId The ID of the prompt to validate update permission for
 	 * @param user     The user object for authorization checks
@@ -425,11 +437,11 @@ public final class PromptUtils {
 	 */
 	private static void validatePromptUpdateAuthorization(String promptId, User user) {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		String userId = user.getPrimaryLoginToken().getId();
 
-		// Query to get prompt details (CREATED_BY and GLOBAL fields)
+		// Query to get prompt details (CREATED_BY, CREATED_BY_TYPE and GLOBAL fields)
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROMPT__CREATED_BY"));
+		qs.addSelector(new QueryColumnSelector("PROMPT__CREATED_BY_TYPE"));
 		qs.addSelector(new QueryColumnSelector("PROMPT__GLOBAL"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__ID", "==", promptId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__IS_LATEST", "==", true));
@@ -442,6 +454,7 @@ public final class PromptUtils {
 
 			Map<String, Object> promptData = results.get(0);
 			String createdBy = (String) promptData.get("CREATED_BY");
+			String createdByType = (String) promptData.get("CREATED_BY_TYPE");
 			Boolean isGlobal = (Boolean) promptData.get("GLOBAL");
 
 			if (isGlobal == null) {
@@ -449,7 +462,7 @@ public final class PromptUtils {
 			}
 
 			boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-			boolean isCreator = userId.equals(createdBy);
+			boolean isCreator = LoginFilters.isAnyLoginOf(user, createdBy, createdByType);
 
 			// Regular users can only update their own prompts
 			if (!isAdmin && !isCreator) {
@@ -587,7 +600,7 @@ public final class PromptUtils {
 	 * @param limit                Optional limit on number of results (as string)
 	 * @param offset               Optional offset for pagination (as string)
 	 * @return List of maps containing prompt information (ID, TITLE, CONTEXT,
-	 *         VERSION, INTENT, CREATED_BY, DATE_CREATED, GLOBAL)
+	 *         VERSION, INTENT, CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, GLOBAL)
 	 */
 	private static List<Map<String, Object>> appendPromptInfo(User user, GenRowFilters filters,
 			Map<String, Object> promptMetadataFilter, String limit, String offset) {
@@ -867,14 +880,14 @@ public final class PromptUtils {
 	 * 
 	 * @param promptDetails Map containing prompt information (title, context,
 	 *                      intent, global)
-	 * @param userId        The ID of the user creating/updating the prompt
+	 * @param creator       The id and login type of the login saving this version
 	 * @param promptId      The UUID for the prompt (generated for new prompts,
 	 *                      reused for updates)
 	 * @param replaceLatest true to mark the prompt's current versions as no longer
 	 *                      latest before inserting
 	 * @throws IllegalArgumentException if the write fails
 	 */
-	private static void insertPrompt(Map<String, Object> promptDetails, String userId, String promptId,
+	private static void insertPrompt(Map<String, Object> promptDetails, Pair<String, String> creator, String promptId,
 			boolean replaceLatest) {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
 		AbstractSqlQueryUtil queryUtil = promptDb.getQueryUtil();
@@ -898,7 +911,8 @@ public final class PromptUtils {
 					// Get version of existing prompt
 					promptPS.setInt(index++, version);
 					promptPS.setString(index++, (String) promptDetails.get("intent"));
-					promptPS.setString(index++, userId);
+					promptPS.setString(index++, creator.getValue0());
+					promptPS.setString(index++, creator.getValue1());
 					promptPS.setTimestamp(index++, java.sql.Timestamp.valueOf(LocalDateTime.now()));
 					promptPS.setBoolean(index++, true);
 					// Set GLOBAL value, default to false if not provided
@@ -1001,9 +1015,9 @@ public final class PromptUtils {
 	 * Retrieves a specific prompt by ID with access control. Returns the prompt
 	 * only if it is global or created by the requesting user. The returned map
 	 * includes: - Basic prompt information (ID, TITLE, CONTEXT, VERSION, INTENT,
-	 * CREATED_BY, DATE_CREATED, GLOBAL) - tags: List of String values where METAKEY
-	 * equals "tag" - metaKeys: Map<String, List<String>> containing all other
-	 * metadata organized by metakey
+	 * CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, GLOBAL) - tags: List of String
+	 * values where METAKEY equals "tag" - metaKeys: Map<String, List<String>>
+	 * containing all other metadata organized by metakey
 	 * 
 	 * @param promptID The ID of the prompt to retrieve
 	 * @param user     The user requesting the prompt, used for access control
@@ -1043,9 +1057,9 @@ public final class PromptUtils {
 	 * Retrieves a specific prompt by ID with access control. Returns the prompt
 	 * only if it is global or created by the requesting user. The returned map
 	 * includes: - Basic prompt information (ID, TITLE, CONTEXT, VERSION, INTENT,
-	 * CREATED_BY, DATE_CREATED, GLOBAL) - tags: List of String values where METAKEY
-	 * equals "tag" - metaKeys: Map<String, List<String>> containing all other
-	 * metadata organized by metakey
+	 * CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, GLOBAL) - tags: List of String
+	 * values where METAKEY equals "tag" - metaKeys: Map<String, List<String>>
+	 * containing all other metadata organized by metakey
 	 * 
 	 * @param promptID The ID of the prompt to retrieve
 	 * @param user     The user requesting the prompt, used for access control

@@ -116,11 +116,12 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("ATTACHMENTS", CLOB_DATATYPE_NAME),
 				Pair.with("IS_HTML", BOOLEAN_DATATYPE_NAME)));
 
-		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user,
-		// when and the ORIGIN the open came from
+		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user
+		// (USERID and TYPE, their id and login type), when and the ORIGIN the open came from
 		addTable("INSIGHT_OPENS", Arrays.asList(
 				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("OPENED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ORIGIN", "VARCHAR(2000)")));
 

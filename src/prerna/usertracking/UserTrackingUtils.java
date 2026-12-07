@@ -214,28 +214,30 @@ public class UserTrackingUtils {
 	 * Records that a user opened an insight. No-op when user tracking is disabled.
 	 *
 	 * @param insightId the id of the opened insight
-	 * @param userId    the id of the user who opened it
+	 * @param opener    the id and login type of the user who opened it; the type is
+	 *                  null when it is not known
 	 * @param origin    where the open originated from
 	 */
-	public static void trackInsightOpen(String insightId, String userId, String origin) {
+	public static void trackInsightOpen(String insightId, Pair<String, String> opener, String origin) {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, OPENED_ON, ORIGIN) " + "VALUES (?, ?, ?, ?)";
+		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, TYPE, OPENED_ON, ORIGIN) VALUES (?, ?, ?, ?, ?)";
 		try {
 			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
 				int index = 1;
 				ps.setString(index++, insightId);
-				ps.setString(index++, userId);
+				ps.setString(index++, opener.getValue0());
+				userTrackingDb.getQueryUtil().setNullableString(ps, index++, opener.getValue1());
 				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
 				ps.setString(index++, origin);
 
 				// execute
 			});
 		} catch (Exception e) {
-			classLogger.error("Failed to track insight open for insight {} by user {} (origin {})", insightId, userId,
-					origin, e);
+			classLogger.error("Failed to track insight open for insight {} by user {} of type {} (origin {})",
+					insightId, opener.getValue0(), opener.getValue1(), origin, e);
 		}
 	}
 

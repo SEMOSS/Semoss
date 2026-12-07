@@ -137,6 +137,8 @@ public abstract class AbstractSecurityUtils {
 		updateUserTypeEnum();
 		// a person's grants saved with no login type take their id's sole login type
 		fillPermissionLoginTypes();
+		// the Microsoft background credentials saved with no login type take MICROSOFT
+		SecurityExternalConnectorsUtils.fillMicrosoftGraphCredentialLoginTypes();
 
 		// The local property may hold a Boolean or text, and either form of true
 		// turns the setting on
@@ -2574,9 +2576,9 @@ public abstract class AbstractSecurityUtils {
 			}
 
 			// Delegated credentials for opted-in background work, independent of webhooks.
-			colNames = new String[] { "USER_ID", "USER_EMAIL", "ACCESS_TOKEN", "REFRESH_TOKEN", "TOKEN_EXPIRATION",
-					"CREATED_ON", "UPDATED_ON" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME,
+			colNames = new String[] { "USER_ID", "USER_TYPE", "USER_EMAIL", "ACCESS_TOKEN", "REFRESH_TOKEN",
+					"TOKEN_EXPIRATION", "CREATED_ON", "UPDATED_ON" };
+			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME,
 					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
 			if (allowIfExistsTable) {
 				securityDb.insertData(queryUtil.createTableIfNotExists("MS_GRAPH_CREDENTIAL", colNames, types));

@@ -367,8 +367,8 @@ public final class HumanDelegationService {
 			metadata.put("requester", requester.toMap());
 			metadata.put("assignee", assignee.toMap());
 			NotificationService.createCollaborationNotification(notificationId, type, recipient.userId(),
-					recipient.provider(), StringUtils.abbreviate(title, 255), message, sender.userId(), roomId,
-					GSON.toJson(metadata));
+					recipient.provider(), StringUtils.abbreviate(title, 255), message, sender.userId(),
+					sender.provider(), roomId, GSON.toJson(metadata));
 		} catch (RuntimeException e) {
 			logger.warn("Unable to send the {} notification for actionId={}", type, actionId, e);
 		}

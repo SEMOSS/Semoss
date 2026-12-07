@@ -724,12 +724,14 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("UPDATED_ON", TIMESTAMP_DATATYPE_NAME)));
 
 		// the Microsoft sign in a person saves so Collaboration can read their mailbox while they
-		// are signed out: one row per Microsoft user id (USER_ID), with their email, the access and
-		// refresh tokens and when the access token ends. Through MicrosoftGraphCredentialStore,
-		// saving background access writes it and routines, syncs and the new mail webhook read and
-		// renew it; forgetting background access removes it
+		// are signed out: one row per Microsoft login (USER_ID, and USER_TYPE, its login type,
+		// MICROSOFT), with their email, the access and refresh tokens and when the access token
+		// ends. Through MicrosoftGraphCredentialStore, saving background access writes it and
+		// routines, syncs and the new mail webhook read and renew it; forgetting background
+		// access removes it
 		addTable("MS_GRAPH_CREDENTIAL", Arrays.asList(
 				Pair.with("USER_ID", VARCHAR_255),
+				Pair.with("USER_TYPE", VARCHAR_255),
 				Pair.with("USER_EMAIL", VARCHAR_255),
 				Pair.with("ACCESS_TOKEN", CLOB_DATATYPE_NAME),
 				Pair.with("REFRESH_TOKEN", CLOB_DATATYPE_NAME),

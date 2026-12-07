@@ -61,8 +61,8 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 
 import prerna.algorithm.api.SemossDataType;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.LoginFilters;
 import prerna.auth.utils.LoginTypeFill;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.engine.api.IHeadersDataRow;
@@ -78,8 +78,6 @@ import prerna.query.interpreters.sql.SqlInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.GenRowFilters;
-import prerna.query.querystruct.filters.IQueryFilter;
-import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.IQuerySort;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
@@ -92,7 +90,6 @@ import prerna.query.querystruct.selectors.QueryOpaqueSelector;
 import prerna.query.querystruct.selectors.QueryTypedColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
-import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.SessionIds;
 import prerna.util.ConnectionUtils;
@@ -411,7 +408,7 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(
 				QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.COUNT, "MESSAGE__MESSAGE_ID", "Counts"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__MESSAGE_ID", "==", messageId));
-		qs.addExplicitFilter(ownerFilter("MESSAGE__USER_ID", "MESSAGE__USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(LoginFilters.belongsToLogin("MESSAGE__USER_ID", "MESSAGE__USER_TYPE", userIdAndType));
 		boolean isAuthor = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(modelInferenceLogsDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -1491,7 +1488,7 @@ public class ModelInferenceLogsUtils {
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ROOM__IS_ACTIVE"));
-		qs.addExplicitFilter(ownerFilter("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_ID", "==", roomId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", false, PixelDataType.BOOLEAN));
@@ -1615,7 +1612,7 @@ public class ModelInferenceLogsUtils {
 		if (projectId != null && !projectId.trim().isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__PROJECT_ID", "==", projectId));
 		}
-		qs.addExplicitFilter(ownerFilter("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
 		if (!includeUnnamedRooms) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_NAME", "!=", null));
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_NAME", "!=", ""));
@@ -1784,7 +1781,7 @@ public class ModelInferenceLogsUtils {
 		qs.addRelation("MESSAGE__MESSAGE_TYPE", "FEEDBACK__MESSAGE_TYPE", "left.join");
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__ROOM_ID", "==", roomId));
-		qs.addExplicitFilter(ownerFilter("MESSAGE__USER_ID", "MESSAGE__USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(LoginFilters.belongsToLogin("MESSAGE__USER_ID", "MESSAGE__USER_TYPE", userIdAndType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__MESSAGE_METHOD", "==", "ask"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("MESSAGE__DATE_CREATED", dateSort));
 		return qs;
@@ -1814,7 +1811,7 @@ public class ModelInferenceLogsUtils {
 		qs.addRelation("MESSAGE__MESSAGE_TYPE", "FEEDBACK__MESSAGE_TYPE", "left.join");
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__ROOM_ID", "==", roomId));
-		qs.addExplicitFilter(ownerFilter("MESSAGE__USER_ID", "MESSAGE__USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(LoginFilters.belongsToLogin("MESSAGE__USER_ID", "MESSAGE__USER_TYPE", userIdAndType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__MESSAGE_METHOD", "==", "nearestNeighbor"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("MESSAGE__DATE_CREATED", dateSort));
 		return QueryExecutionUtility.flushRsToMap(modelInferenceLogsDb, qs);
@@ -1835,7 +1832,7 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(new QueryColumnSelector("ROOM__PROJECT_ID"));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_ID", "==", roomId));
-		qs.addExplicitFilter(ownerFilter("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
 		qs.setDistinct(true);
 		return QueryExecutionUtility.flushRsToMap(modelInferenceLogsDb, qs);
 	}
@@ -1904,7 +1901,7 @@ public class ModelInferenceLogsUtils {
 		SelectQueryStruct subQs = new SelectQueryStruct();
 		subQs.addSelector(new QueryColumnSelector("ROOM__ROOM_ID"));
 		subQs.addRelation("ROOM__ROOM_ID", "MESSAGE__ROOM_ID", "inner.join");
-		subQs.addExplicitFilter(ownerFilter("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
+		subQs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
 		subQs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
 		subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__MESSAGE_DATA", "!=", null));
@@ -2241,7 +2238,8 @@ public class ModelInferenceLogsUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(ROOM_TABLE_NAME + "ROOM_CONTEXT"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ROOM_TABLE_NAME + "ROOM_ID", "==", roomId));
-		qs.addExplicitFilter(ownerFilter(ROOM_TABLE_NAME + "USER_ID", ROOM_TABLE_NAME + "USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(
+				LoginFilters.belongsToLogin(ROOM_TABLE_NAME + "USER_ID", ROOM_TABLE_NAME + "USER_TYPE", userIdAndType));
 
 		return QueryExecutionUtility.flushRsToMap(modelInferenceLogsDb, qs);
 	}
@@ -2263,7 +2261,7 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(new QueryColumnSelector("ROOM__ROOM_NAME"));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__ROOM_ID", "==", roomId));
-		qs.addExplicitFilter(ownerFilter("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(LoginFilters.belongsToLogin("ROOM__USER_ID", "ROOM__USER_TYPE", userIdAndType));
 
 		Set<String> mapKeys = new HashSet<>();
 		mapKeys.add("OPTIONS");
@@ -2764,7 +2762,8 @@ public class ModelInferenceLogsUtils {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter(ROOM_TABLE_NAME + "IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ROOM_TABLE_NAME + "ROOM_ID", "==", roomId));
-		qs.addExplicitFilter(ownerFilter(ROOM_TABLE_NAME + "USER_ID", ROOM_TABLE_NAME + "USER_TYPE", userIdAndType));
+		qs.addExplicitFilter(
+				LoginFilters.belongsToLogin(ROOM_TABLE_NAME + "USER_ID", ROOM_TABLE_NAME + "USER_TYPE", userIdAndType));
 
 		return QueryExecutionUtility.flushRsToMap(modelInferenceLogsDb, qs);
 	}
@@ -3387,7 +3386,7 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(new QueryOpaqueSelector("COUNT(*) OVER()", "total_row_count"));
 
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__WORKSPACE_ID", "==", workspaceId));
-		qs.addExplicitFilter(anyLoginFilter("ROOM__USER_ID", "ROOM__USER_TYPE", user));
+		qs.addExplicitFilter(LoginFilters.belongsToAnyLogin("ROOM__USER_ID", "ROOM__USER_TYPE", user));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
 
@@ -3398,7 +3397,7 @@ public class ModelInferenceLogsUtils {
 		messageExistsQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MESSAGE__MESSAGE_DATA", "!=", null));
 		messageExistsQs
 				.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ROOM__WORKSPACE_ID", "==", workspaceId));
-		messageExistsQs.addExplicitFilter(anyLoginFilter("ROOM__USER_ID", "ROOM__USER_TYPE", user));
+		messageExistsQs.addExplicitFilter(LoginFilters.belongsToAnyLogin("ROOM__USER_ID", "ROOM__USER_TYPE", user));
 		messageExistsQs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ROOM__IS_ACTIVE", "==", true, PixelDataType.BOOLEAN));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ROOM__ROOM_ID", "==", messageExistsQs));
@@ -3493,7 +3492,7 @@ public class ModelInferenceLogsUtils {
 		subQs.addSelector(new QueryColumnSelector("WORKSPACE__DATE_UPDATED", "date_updated"));
 
 		subQs.addSelector(QueryIfSelector.makeQueryIfSelector(
-				anyLoginFilter("WORKSPACE__OWNER", "WORKSPACE__OWNER_TYPE", user),
+				LoginFilters.belongsToAnyLogin("WORKSPACE__OWNER", "WORKSPACE__OWNER_TYPE", user),
 				new QueryConstantSelector(Boolean.TRUE), new QueryConstantSelector(Boolean.FALSE), "is_creator"));
 
 		subQs.addExplicitFilter(
@@ -3633,55 +3632,6 @@ public class ModelInferenceLogsUtils {
 	public static List<String> ownerValues(Pair<String, String> userIdAndType) {
 		return userIdAndType.getValue1() == null ? Collections.singletonList(userIdAndType.getValue0())
 				: Arrays.asList(userIdAndType.getValue0(), userIdAndType.getValue1());
-	}
-
-	/**
-	 * The query filter that a row belongs to a user, as
-	 * {@link #ownerCondition(Pair)} matches it.
-	 *
-	 * @param idColumn      the user id column, such as {@code ROOM__USER_ID}
-	 * @param typeColumn    the login type column, such as {@code ROOM__USER_TYPE}
-	 * @param userIdAndType the user's id and login type; a null type matches the id
-	 *                      under any type
-	 * @return the filter
-	 */
-	private static IQueryFilter ownerFilter(String idColumn, String typeColumn, Pair<String, String> userIdAndType) {
-		SimpleQueryFilter id = SimpleQueryFilter.makeColToValFilter(idColumn, "==", userIdAndType.getValue0());
-		if (userIdAndType.getValue1() == null) {
-			return id;
-		}
-		OrQueryFilter type = new OrQueryFilter();
-		type.addFilter(SimpleQueryFilter.makeColToValFilter(typeColumn, "==", userIdAndType.getValue1()));
-		type.addFilter(SimpleQueryFilter.makeColToValFilter(typeColumn, "==", null, PixelDataType.NULL_VALUE));
-		AndQueryFilter owner = new AndQueryFilter();
-		owner.addFilter(id);
-		owner.addFilter(type);
-		return owner;
-	}
-
-	/**
-	 * The query filter that a row belongs to any of a user's logins, each matched
-	 * by its id and login type as {@link #ownerFilter} matches it.
-	 *
-	 * @param idColumn   the user id column, such as {@code ROOM__USER_ID}
-	 * @param typeColumn the login type column, such as {@code ROOM__USER_TYPE}
-	 * @param user       the user; their logins come from the session
-	 * @return the filter, which matches no rows when the user has no logins
-	 */
-	private static IQueryFilter anyLoginFilter(String idColumn, String typeColumn, User user) {
-		OrQueryFilter anyLogin = new OrQueryFilter();
-		if (user != null) {
-			for (AuthProvider login : user.getLogins()) {
-				anyLogin.addFilter(ownerFilter(idColumn, typeColumn,
-						Pair.with(Utility.inputSQLSanitizer(user.getAccessToken(login).getId()), login.getLabel())));
-			}
-		}
-		if (anyLogin.isEmpty()) {
-			// no logins must never become an unrestricted query
-			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
-					new NounMetadata(0, PixelDataType.CONST_INT));
-		}
-		return anyLogin;
 	}
 
 	/**
@@ -4136,7 +4086,8 @@ public class ModelInferenceLogsUtils {
 		// usage belongs to the primary login, by its id and type; rows written before
 		// USER_TYPE existed belong to the same id
 		Pair<String, String> primary = User.getPrimaryUserIdAndTypePair(user);
-		qs.addExplicitFilter(ownerFilter(MESSAGE_TABLE_NAME + "USER_ID", MESSAGE_TABLE_NAME + "USER_TYPE", primary));
+		qs.addExplicitFilter(
+				LoginFilters.belongsToLogin(MESSAGE_TABLE_NAME + "USER_ID", MESSAGE_TABLE_NAME + "USER_TYPE", primary));
 
 		// Filter by engine IDs
 		if (engineIds != null && !engineIds.isEmpty()) {
@@ -4213,8 +4164,8 @@ public class ModelInferenceLogsUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ROOM_TABLE_NAME + "PROJECT_ID", "==", projectId));
 		}
 		if (userIdAndType != null && !ValueUtils.isBlank(userIdAndType.getValue0())) {
-			qs.addExplicitFilter(
-					ownerFilter(MESSAGE_TABLE_NAME + "USER_ID", MESSAGE_TABLE_NAME + "USER_TYPE", userIdAndType));
+			qs.addExplicitFilter(LoginFilters.belongsToLogin(MESSAGE_TABLE_NAME + "USER_ID",
+					MESSAGE_TABLE_NAME + "USER_TYPE", userIdAndType));
 		}
 		if (engineId != null && !engineId.trim().isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", engineId));
@@ -4339,8 +4290,8 @@ public class ModelInferenceLogsUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ROOM_TABLE_NAME + "PROJECT_ID", "==", projectId));
 		}
 		if (userIdAndType != null && !ValueUtils.isBlank(userIdAndType.getValue0())) {
-			qs.addExplicitFilter(
-					ownerFilter(MESSAGE_TABLE_NAME + "USER_ID", MESSAGE_TABLE_NAME + "USER_TYPE", userIdAndType));
+			qs.addExplicitFilter(LoginFilters.belongsToLogin(MESSAGE_TABLE_NAME + "USER_ID",
+					MESSAGE_TABLE_NAME + "USER_TYPE", userIdAndType));
 		}
 		if (engineId != null && !engineId.trim().isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(MESSAGE_TABLE_NAME + "AGENT_ID", "==", engineId));
