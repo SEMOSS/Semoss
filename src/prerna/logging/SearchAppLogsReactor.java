@@ -43,7 +43,6 @@ import org.apache.commons.io.input.ReversedLinesFileReader;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.GenRowStruct;
@@ -96,10 +95,7 @@ public class SearchAppLogsReactor extends AbstractReactor {
 
 		User user = this.insight.getUser();
 		if (user == null || user.getPrimaryLoginToken() == null) {
-			throwAnonymousUserError();
-		}
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
+			throw new IllegalArgumentException("User must be logged in to search app logs");
 		}
 
 		Map<String, Object> params = getParamMap();
