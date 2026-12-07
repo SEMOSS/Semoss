@@ -284,12 +284,15 @@ public class ModelInferenceLogsUtils {
 	 * Gives the MESSAGE rows stored with no login type the type of their user id's
 	 * oldest login, on a thread of its own so startup does not wait for it. Each
 	 * server types the users in its own random order, a few hundred messages per
-	 * commit ({@link LoginTypeFill#fillInBackground}). Call it after
+	 * commit ({@link LoginTypeFill#fillInBackground}). The rows were logged before
+	 * calls recorded their login type and cost, so each is marked
+	 * LOGGED_BEFORE_COST as it is typed, and its cost is still worked out from
+	 * current prices ({@link #sumModelUsageBeforeCost}). Call it after
 	 * {@link #initModelInferenceLogsDatabase()}.
 	 */
 	public static void fillMessageLoginTypesInBackground() {
 		LoginTypeFill.fillInBackground(SystemEngineRegistry.getModelInferenceLogsDb(), "MESSAGE", "USER_ID",
-				"USER_TYPE", "MESSAGE_ID");
+				"USER_TYPE", "MESSAGE_ID", "LOGGED_BEFORE_COST");
 	}
 
 	/**
@@ -2458,7 +2461,7 @@ public class ModelInferenceLogsUtils {
 	public static List<ModelUsageLogTotals> sumModelUsageBeforeCost(ModelUsageLogFilter filter, Instant start,
 			Instant end) throws Exception {
 		List<Object> values = new ArrayList<>();
-		String where = usageWhere(filter, start, end, values) + " AND USER_TYPE IS NULL AND COST_MICROS IS NULL";
+		String where = usageWhere(filter, start, end, values) + " AND " + loggedBeforeCost("");
 		String sql = "SELECT AGENT_ID, "
 				+ "SUM(CASE WHEN MESSAGE_TYPE = 'INPUT' THEN MESSAGE_TOKENS ELSE 0 END) AS PROMPT_TOKENS, "
 				+ "SUM(CASE WHEN MESSAGE_TYPE = 'RESPONSE' THEN MESSAGE_TOKENS ELSE 0 END) AS RESPONSE_TOKENS, "
@@ -2471,6 +2474,22 @@ public class ModelInferenceLogsUtils {
 				rs -> new ModelUsageLogTotals(rs.getString("AGENT_ID"), rs.getLong("PROMPT_TOKENS"),
 						rs.getLong("CACHE_READ"), rs.getLong("CACHE_WRITE"), rs.getLong("RESPONSE_TOKENS"),
 						rs.getLong("THINKING")));
+	}
+
+	/**
+	 * The condition that a {@code MESSAGE} row was logged before calls recorded
+	 * their login type and cost, so its cost is worked out from its model's current
+	 * prices. Such a row has no cost, and either no login type yet or the
+	 * LOGGED_BEFORE_COST mark that {@link #fillMessageLoginTypesInBackground} sets
+	 * as it gives the row one.
+	 *
+	 * @param alias the MESSAGE table's alias with its dot, such as {@code m.}, or
+	 *              empty for none
+	 * @return the condition
+	 */
+	public static String loggedBeforeCost(String alias) {
+		return alias + "COST_MICROS IS NULL AND (" + alias + "USER_TYPE IS NULL OR " + alias
+				+ "LOGGED_BEFORE_COST = TRUE)";
 	}
 
 	/**
@@ -2492,8 +2511,7 @@ public class ModelInferenceLogsUtils {
 			where.append(" AND USER_ID = ?");
 			values.add(filter.userId());
 			if (filter.userType() != null) {
-				// rows written before USER_TYPE existed belong to the same id
-				where.append(" AND (USER_TYPE = ? OR USER_TYPE IS NULL)");
+				where.append(" AND USER_TYPE = ?");
 				values.add(filter.userType());
 			}
 		}
@@ -3586,8 +3604,7 @@ public class ModelInferenceLogsUtils {
 
 	/**
 	 * The SQL condition that a row belongs to a user: their id, and their login
-	 * type unless it is not known. A row that stores no type matches the id alone,
-	 * since its login type is not known either.
+	 * type unless it is not known.
 	 *
 	 * @param userIdAndType the user's id and login type; a null type matches the id
 	 *                      under any type
@@ -3610,7 +3627,7 @@ public class ModelInferenceLogsUtils {
 	 */
 	public static String ownerCondition(String prefix, Pair<String, String> userIdAndType) {
 		return userIdAndType.getValue1() == null ? prefix + "USER_ID = ?"
-				: prefix + "USER_ID = ? AND (" + prefix + "USER_TYPE = ? OR " + prefix + "USER_TYPE IS NULL)";
+				: prefix + "USER_ID = ? AND " + prefix + "USER_TYPE = ?";
 	}
 
 	/**
@@ -4094,8 +4111,7 @@ public class ModelInferenceLogsUtils {
 		qs.addSelector(
 				QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.COUNT, requestIf, "TOTAL_REQUESTS"));
 
-		// usage belongs to the primary login, by its id and type; rows written before
-		// USER_TYPE existed belong to the same id
+		// usage belongs to the primary login, by its id and type
 		Pair<String, String> primary = User.getPrimaryUserIdAndTypePair(user);
 		qs.addExplicitFilter(
 				LoginFilters.belongsToLogin(MESSAGE_TABLE_NAME + "USER_ID", MESSAGE_TABLE_NAME + "USER_TYPE", primary));

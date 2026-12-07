@@ -79,6 +79,6 @@ public class AdminCloseRoomReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.ROOM_ID, "The room to close.")
 				.key(ReactorKeysEnum.USER_ID, "The user the room belongs to; rooms are kept per user.")
 				.key(ReactorKeysEnum.USER_TYPE,
-						"The login type of the user, such as NATIVE. Runs that store no login type match the user id alone.");
+						"The login type of the user, such as NATIVE. Left out, the user id is matched under any login type.");
 	}
 }

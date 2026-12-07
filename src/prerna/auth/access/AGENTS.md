@@ -130,19 +130,18 @@ What validating a batch finds (built while saving; saving works from these)
   change that gives no type takes the type of the id's sole login; when the id
   has logins of several types the change is blocked as `LOGIN_TYPE_NEEDED`
   ("This user id belongs to more than one login type. Send the type."), which
-  the endpoints answer with 400. An id with no login yet is kept with no type.
-- A row with no login type, such as one for an id with no login, holds on
-  every login of its id: reads match it for any type
-  (`USERID = ? AND (TYPE = ? OR TYPE IS NULL)`). Start up gives each such row
-  the type of its id's login in `SMSS_USER` (`GrantLoginTypeFill`). A row
-  whose id has logins of several types, or no account, is removed with its
-  usage limit, a log line and a `PERMISSION_DELETE` audit event with SEMOSS as
-  the actor and `SEVERAL_LOGIN_TYPES` or `NO_ACCOUNT` as its reason; a Direct
-  Limit with no login type of such an id goes the same way. The first admin's
-  rows wait for that person's first sign in, which gives the account and its
-  rows the type of that login. Changing or removing the access of one
-  login first splits the id's rows with no type into one row for each of its
-  logins, so the other logins keep the access they had.
+  the endpoints answer with 400. The first admin, whose account has no login
+  type until their first sign in, is changed by their id alone.
+- Reads, writes and joins match a grant on its id and its login type together
+  (`USERID = ? AND TYPE = ?`; `SecurityOwlCreator` relates `USERID` and `TYPE`
+  to `SMSS_USER.ID` and `TYPE`). Start up gives a row with no login type the
+  type of its id's login in `SMSS_USER` (`GrantLoginTypeFill`). A row whose id
+  has logins of several types, or no account, is removed with its usage limit,
+  a log line and a `PERMISSION_DELETE` audit event with SEMOSS as the actor and
+  `SEVERAL_LOGIN_TYPES` or `NO_ACCOUNT` as its reason; a Direct Limit with no
+  login type of such an id goes the same way. The first admin's rows wait for
+  that person's first sign in, which gives the account and its rows the type
+  of that login.
 - A team subject always needs its type.
 - `TEAM` and `TEAM_MANAGERS` take only `ADD` and `REMOVE`; they have no level
   to change.
@@ -488,9 +487,10 @@ most one waiting request on each project or engine.
 A person's account in `SMSS_USER` is kept for one login too: an id that
 signs in with two login types has two accounts, and admin, publisher and
 exporter rights are read from the account of each signed in login
-(`AbstractSecurityUtils.getUserAccountsFilter`). An account an admin registers
-with no login type keeps an empty type until the person first signs in, and
-holds for its id under any login type until then.
+(`AbstractSecurityUtils.getUserAccountsFilter`). Every account is made with a
+login type, except the first admin's (`SecurityUpdateUtils.registerInitialAdmin`),
+which keeps an empty type until the person first signs in, and holds for its id
+under any login type until then.
 
 Admin mode is proven only by holding `SecurityAdminUtils` or
 `AdminSecurityGroupUtils` from their `getInstance(user)`, which returns null
@@ -602,14 +602,12 @@ the batch's own transaction through `SecurityModelUsageLimitUtils.setLimit`.
   the subjects `PUBLIC` and `MODEL` are
   `ModelUsageLimitKey.publicUse(engineId)` and `modelTotal(engineId)`.
 - A person's grant keeps its limit with the grant's login type: the change's
-  subject type, or else the one login type `SMSS_USER` has for the user id. A
-  limit whose login type is not known is kept with none and applies to the user
-  id on any login, as a grant kept with none does; writing the limit with a
-  login type replaces it, splitting a grant with no type splits its limit too,
-  and start up gives it one where the user id has one login
-  (`fillDirectLimitLoginTypes`). Read a grant's
-  limit with `SecurityModelUsageLimitUtils.findDirectLimit`, which falls back
-  to the one kept with none.
+  subject type, or else the one login type `SMSS_USER` has for the user id.
+  Start up gives a limit kept with no login type the type of its user id's one
+  login (`fillDirectLimitLoginTypes`), or removes it as it removes the grant
+  (`GrantLoginTypeFill`). Read a grant's limit with
+  `SecurityModelUsageLimitUtils.findDirectLimit`, which matches the login type
+  asked.
 - Removing a login's grant removes the limit kept with its login type. A change that leaves the limit as it is writes nothing.
 - A key has one `MODELUSAGELIMIT` row: `setLimit` deletes every row the
   key has, its rules first, and writes one new row. Should two writes at the

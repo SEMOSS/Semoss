@@ -111,10 +111,13 @@ public final class LoginTypeFill {
 	 * @param keyColumn  a column that names one row, such as MESSAGE_ID, so a
 	 *                   user's rows are typed a part at a time; null when the table
 	 *                   has none, and each user's rows are typed at once
+	 * @param markColumn a boolean column set to true on each row typed, in the same
+	 *                   update, so readers can still tell the rows logged with no
+	 *                   login type, such as LOGGED_BEFORE_COST; null for none
 	 */
 	public static void fillInBackground(IRDBMSEngine engine, String table, String idColumn, String typeColumn,
-			String keyColumn) {
-		Thread thread = new Thread(() -> fillEachUser(engine, table, idColumn, typeColumn, keyColumn),
+			String keyColumn, String markColumn) {
+		Thread thread = new Thread(() -> fillEachUser(engine, table, idColumn, typeColumn, keyColumn, markColumn),
 				"login-type-fill-" + table.toLowerCase());
 		thread.setDaemon(true);
 		thread.start();
@@ -133,9 +136,11 @@ public final class LoginTypeFill {
 	 * @param idColumn   the user id column, such as USER_ID
 	 * @param typeColumn the login type column, such as USER_TYPE
 	 * @param keyColumn  a column that names one row, or null
+	 * @param markColumn a boolean column set to true on each row typed, or null
 	 * @return the rows typed
 	 */
-	static int fillEachUser(IRDBMSEngine engine, String table, String idColumn, String typeColumn, String keyColumn) {
+	static int fillEachUser(IRDBMSEngine engine, String table, String idColumn, String typeColumn, String keyColumn,
+			String markColumn) {
 		List<String> ids;
 		Map<String, String> oldestTypes;
 		try {
@@ -157,7 +162,7 @@ public final class LoginTypeFill {
 				continue;
 			}
 			try {
-				filled += fillUser(engine, table, idColumn, typeColumn, keyColumn, id, type);
+				filled += fillUser(engine, table, idColumn, typeColumn, keyColumn, markColumn, id, type);
 			} catch (Exception e) {
 				classLogger.warn("Unable to give the {} rows of user {} their login type", table, id, e);
 			}
@@ -170,16 +175,18 @@ public final class LoginTypeFill {
 	}
 
 	/**
-	 * Types one user's rows that have no login type: a part at a time when the
-	 * table has a key column, else all at once.
+	 * Types one user's rows that have no login type, and marks them when the table
+	 * has a mark column: a part at a time when the table has a key column, else all
+	 * at once.
 	 *
 	 * @return the rows typed
 	 * @throws Exception when a query fails
 	 */
 	private static int fillUser(IRDBMSEngine engine, String table, String idColumn, String typeColumn, String keyColumn,
-			String id, String type) throws Exception {
-		String typeUntypedRows = "UPDATE " + table + " SET " + typeColumn + " = ? WHERE " + idColumn + " = ? AND "
-				+ typeColumn + " IS NULL";
+			String markColumn, String id, String type) throws Exception {
+		String mark = markColumn == null ? "" : ", " + markColumn + " = TRUE";
+		String typeUntypedRows = "UPDATE " + table + " SET " + typeColumn + " = ?" + mark + " WHERE " + idColumn
+				+ " = ? AND " + typeColumn + " IS NULL";
 		if (keyColumn == null) {
 			return QueryExecutionUtility.executeUpdate(engine, typeUntypedRows, ps -> {
 				ps.setString(1, type);

@@ -102,8 +102,14 @@ class PromptUtilsUnitTests {
 					() -> PromptUtils.updatePromptMetadata("p", Map.of("tag", List.of("mine")), user));
 			assertEquals(0, db.count("PROMPTMETA"));
 
-			// a prompt kept with no creator login type matches its id under any type
+			// a prompt kept with no creator login type is no login's
 			saved.remove("CREATED_BY_TYPE");
+			assertThrows(IllegalArgumentException.class,
+					() -> PromptUtils.updatePromptMetadata("p", Map.of("tag", List.of("mine")), user));
+			assertEquals(0, db.count("PROMPTMETA"));
+
+			// the login that saved it changes it
+			saved.put("CREATED_BY_TYPE", AuthProvider.NATIVE.getLabel());
 			PromptUtils.updatePromptMetadata("p", Map.of("tag", List.of("mine")), user);
 			assertEquals(1, db.count("PROMPTMETA"));
 		}

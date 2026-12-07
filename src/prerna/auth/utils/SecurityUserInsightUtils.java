@@ -331,11 +331,9 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
-		// Joined to SMSS_USER for each login's own grant, where a grant with no login
-		// type shows once for each login with that id, and to PERMISSION for the
+		// Joined to SMSS_USER for each login's own grant, and to PERMISSION for the
 		// level's name
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("USERINSIGHTPERMISSION"));
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
@@ -384,7 +382,6 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("USERINSIGHTPERMISSION"));
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));

@@ -100,11 +100,11 @@ import prerna.util.sql.AbstractSqlQueryUtil;
  * takes the row changed last should two exist, and the next write for the key
  * replaces both.</li>
  * <li><b>A Direct Limit and its login type.</b> A Direct Limit keeps the login
- * type of its grant in {@code ENGINEPERMISSION}; one whose type is not known is
- * kept with none and applies to the user id on any login. Read a Direct Limit
- * with {@link #findDirectLimit}, which falls back to it. A change for one login
- * first splits the limit kept with none into one per login
- * ({@link #splitUntypedDirectLimit}).</li>
+ * type of its grant in {@code ENGINEPERMISSION}. Startup gives one kept with
+ * none the login type of its id ({@link #fillDirectLimitLoginTypes}), or
+ * removes it when the id has logins of several types or no account
+ * ({@link GrantLoginTypeFill}). Read a Direct Limit with
+ * {@link #findDirectLimit}.</li>
  * <li><b>The version is per server.</b> On a cluster, the other servers read a
  * change when the paths they cached expire, within half a minute
  * ({@code ModelUsageGuard}).</li>
@@ -124,20 +124,14 @@ public final class SecurityModelUsageLimitUtils {
 			+ "LIMITWINDOW, WINDOWLENGTH, COUNTS) VALUES (?,?,?,?,?,?)";
 	/**
 	 * The condition that a Direct Limit has no grant left to apply to: no grant on
-	 * its model with its id and its login type, or with its id and no login type,
-	 * and, for a limit kept with no login type, no grant of its id at all
+	 * its model with its id and its login type. A limit kept with no login type, as
+	 * the first admin's is before their first sign in, belongs to the grant kept
+	 * with none.
 	 */
 	private static final String NO_GRANT_FOR_LIMIT = "NOT EXISTS (SELECT 1 FROM ENGINEPERMISSION P "
 			+ "WHERE P.USERID = MODELUSAGELIMIT.SUBJECTID AND P.ENGINEID = MODELUSAGELIMIT.ENGINEID "
-			+ "AND (P.TYPE = MODELUSAGELIMIT.SUBJECTTYPE OR P.TYPE IS NULL OR MODELUSAGELIMIT.SUBJECTTYPE IS NULL))";
-	// a limit copied under a new id and login type, and its rules under the new id
-	private static final String COPY_LIMIT = "INSERT INTO MODELUSAGELIMIT (ID, ENGINEID, LIMITTYPE, SUBJECTID, "
-			+ "SUBJECTTYPE, UNLIMITED, DATEADDED, ADDEDBYID, ADDEDBYTYPE, DATEMODIFIED, MODIFIEDBYID, MODIFIEDBYTYPE) "
-			+ "SELECT ?, ENGINEID, LIMITTYPE, SUBJECTID, ?, UNLIMITED, DATEADDED, ADDEDBYID, ADDEDBYTYPE, "
-			+ "DATEMODIFIED, MODIFIEDBYID, MODIFIEDBYTYPE FROM MODELUSAGELIMIT WHERE ID = ?";
-	private static final String COPY_RULES = "INSERT INTO MODELUSAGELIMITRULE (LIMITID, METRIC, AMOUNT, "
-			+ "LIMITWINDOW, WINDOWLENGTH, COUNTS) SELECT ?, METRIC, AMOUNT, LIMITWINDOW, WINDOWLENGTH, COUNTS "
-			+ "FROM MODELUSAGELIMITRULE WHERE LIMITID = ?";
+			+ "AND (P.TYPE = MODELUSAGELIMIT.SUBJECTTYPE "
+			+ "OR (P.TYPE IS NULL AND MODELUSAGELIMIT.SUBJECTTYPE IS NULL)))";
 	private static final String SELECT_LOGIN_TYPES = "SELECT DISTINCT TYPE FROM SMSS_USER WHERE ID = ? "
 			+ "AND TYPE IS NOT NULL AND TYPE <> ''";
 	/**
@@ -223,28 +217,25 @@ public final class SecurityModelUsageLimitUtils {
 
 	/**
 	 * The limit on a person's grant on a model, from the model's limits. A grant's
-	 * limit is kept with the person's login type; one whose login type is not known
-	 * is kept with none, and applies to the user id on any login.
+	 * limit is kept with the person's login type, as the grant is.
 	 *
 	 * @param limits   the model's limits, from {@link #getEngineLimits}
 	 * @param engineId the model
 	 * @param userId   the user id
 	 * @param type     the login type, or null when it is not known
-	 * @return the limit kept with the login type, else the one kept with none,
-	 *         else, with no login type given, the only one the user id has; or null
-	 *         when none is defined
+	 * @return the limit kept with the login type; with no login type given, the one
+	 *         kept with none, else the only one the user id has; or null when none
+	 *         is defined
 	 */
 	public static ModelUsageLimit findDirectLimit(Map<ModelUsageLimitKey, ModelUsageLimit> limits, String engineId,
 			String userId, String type) {
 		if (limits == null || engineId == null || userId == null) {
 			return null;
 		}
-		ModelUsageLimitKey untyped = ModelUsageLimitKey.direct(engineId, userId, null);
-		// A login type given: the limit kept with it, else the one kept with none
 		if (type != null) {
-			ModelUsageLimit typed = limits.get(ModelUsageLimitKey.direct(engineId, userId, type));
-			return typed != null ? typed : limits.get(untyped);
+			return limits.get(ModelUsageLimitKey.direct(engineId, userId, type));
 		}
+		ModelUsageLimitKey untyped = ModelUsageLimitKey.direct(engineId, userId, null);
 		// No login type given: the limit kept with none, else the user id's only one
 		if (limits.containsKey(untyped)) {
 			return limits.get(untyped);
@@ -496,8 +487,7 @@ public final class SecurityModelUsageLimitUtils {
 	 * @param connection the security database connection, in the caller's
 	 *                   transaction
 	 * @param limitKey   which limit. A person's grant on a model is kept with their
-	 *                   login type, read from SMSS_USER when it is not given, and
-	 *                   writing it replaces the row kept with no login type.
+	 *                   login type, read from SMSS_USER when it is not given.
 	 * @param limit      the limit, or null to remove it, leaving no limit defined
 	 * @param by         who is changing it, as user id and login type
 	 */
@@ -664,62 +654,6 @@ public final class SecurityModelUsageLimitUtils {
 	}
 
 	/**
-	 * Splits the Direct Limit of a person's grant on a model that is kept with no
-	 * login type into one limit for each login of their id
-	 * ({@link SecurityUserUtils#getLoginTypesWith}), with the same rules and the
-	 * same record of who added and changed it, so changing the limit of one login
-	 * leaves the others' as it was. A login with a limit of its own keeps it. Runs
-	 * in the caller's transaction, before a change for one login; the limits in
-	 * effect do not change, so nothing is marked changed.
-	 *
-	 * @param connection the security database connection, in the caller's
-	 *                   transaction
-	 * @param engineId   the model
-	 * @param userId     the person's user id
-	 * @param userType   the login type the change is for
-	 */
-	static void splitUntypedDirectLimit(Connection connection, String engineId, String userId, String userType)
-			throws Exception {
-		// the row changed last, as a read takes it should the key have two
-		String untypedId = QueryExecutionUtility.queryOne(connection,
-				"SELECT ID FROM MODELUSAGELIMIT WHERE ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ? "
-						+ "AND SUBJECTTYPE IS NULL ORDER BY DATEMODIFIED DESC",
-				ps -> {
-					ps.setString(1, engineId);
-					ps.setString(2, Type.USER.name());
-					ps.setString(3, userId);
-				}, rs -> rs.getString(1));
-		if (untypedId == null) {
-			return;
-		}
-		Set<String> typed = new HashSet<>(QueryExecutionUtility.queryList(connection,
-				"SELECT DISTINCT SUBJECTTYPE FROM MODELUSAGELIMIT WHERE ENGINEID = ? AND LIMITTYPE = ? "
-						+ "AND SUBJECTID = ? AND SUBJECTTYPE IS NOT NULL",
-				ps -> {
-					ps.setString(1, engineId);
-					ps.setString(2, Type.USER.name());
-					ps.setString(3, userId);
-				}, rs -> rs.getString(1)));
-		for (String type : SecurityUserUtils.getLoginTypesWith(userId, userType)) {
-			if (typed.contains(type)) {
-				continue;
-			}
-			String id = UUID.randomUUID().toString();
-			QueryExecutionUtility.executeUpdate(connection, COPY_LIMIT, ps -> {
-				ps.setString(1, id);
-				ps.setString(2, type);
-				ps.setString(3, untypedId);
-			});
-			QueryExecutionUtility.executeUpdate(connection, COPY_RULES, ps -> {
-				ps.setString(1, id);
-				ps.setString(2, untypedId);
-			});
-		}
-		deleteWhere(connection, "ENGINEID = ? AND LIMITTYPE = ? AND SUBJECTID = ? AND SUBJECTTYPE IS NULL",
-				List.of(engineId, Type.USER.name(), userId));
-	}
-
-	/**
 	 * Removes the Direct Limit of a person on a model that is kept with no login
 	 * type, for when its user id has logins of several types or no account, so the
 	 * limit cannot say whose it is.
@@ -738,9 +672,8 @@ public final class SecurityModelUsageLimitUtils {
 
 	/**
 	 * Removes the limits on a person's grants that no longer exist, for when their
-	 * grants are removed or replaced, such as by the login sync. A limit kept with
-	 * a login type stays while that login, or the id with no login type, holds a
-	 * grant on the model; one kept with no login type stays while the id holds any.
+	 * grants are removed or replaced, such as by the login sync. A limit stays
+	 * while its login holds a grant on the model.
 	 */
 	static void deleteDirectLimitsWithoutGrant(Connection connection, String userId) throws Exception {
 		deleteWhere(connection, "ENGINEID IS NOT NULL AND LIMITTYPE = ? AND SUBJECTID = ? AND " + NO_GRANT_FOR_LIMIT,
@@ -774,19 +707,13 @@ public final class SecurityModelUsageLimitUtils {
 	 *
 	 * @param key    which limit
 	 * @param values the values to bind, which this adds to
-	 * @return the condition that matches every row of the key; for a grant's limit
-	 *         with a login type, the row kept with no login type too, so writing
-	 *         the limit replaces it
+	 * @return the condition that matches every row of the key
 	 */
 	private static String keyMatches(ModelUsageLimitKey key, List<String> values) {
 		values.add(key.type().name());
-		String subject = "LIMITTYPE = ? AND " + matches("ENGINEID", key.engineId(), values) + " AND "
-				+ matches("SUBJECTID", key.subjectId(), values) + " AND ";
-		if (key.isDirect() && key.subjectType() != null) {
-			values.add(key.subjectType());
-			return subject + "(SUBJECTTYPE = ? OR SUBJECTTYPE IS NULL)";
-		}
-		return subject + matches("SUBJECTTYPE", key.subjectType(), values);
+		return "LIMITTYPE = ? AND " + matches("ENGINEID", key.engineId(), values) + " AND "
+				+ matches("SUBJECTID", key.subjectId(), values) + " AND "
+				+ matches("SUBJECTTYPE", key.subjectType(), values);
 	}
 
 	/**

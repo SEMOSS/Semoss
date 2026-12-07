@@ -188,31 +188,35 @@ class SecurityModelUsageLimitUtilsUnitTests {
 		save(ModelUsageLimitKey.direct(MODEL, "jdoe", null), tokensADay(100));
 
 		assertEquals(1L, count("SELECT COUNT(*) FROM MODELUSAGELIMIT WHERE SUBJECTTYPE IS NULL"));
-		// a limit kept with no login type applies to the user id on any login
-		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "jdoe", "MICROSOFT")));
+		// a limit kept with no login type is read by the id alone, and is no login's
+		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "jdoe", null)));
+		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "jdoe", "MICROSOFT")));
 	}
 
 	@Test
-	void setLimit_withALoginTypeReplacesTheGrantsLimitKeptWithNone() throws Exception {
+	void setLimit_withALoginTypeWritesOnlyThatLoginsLimit() throws Exception {
 		insertLimitRow("untyped", ModelUsageLimitKey.direct(MODEL, "jdoe", null), "2026-01-01 00:00:00", 100);
 
 		save(ModelUsageLimitKey.direct(MODEL, "jdoe", "NATIVE"), tokensADay(300));
 
-		assertEquals(1L, count("SELECT COUNT(*) FROM MODELUSAGELIMIT"));
+		assertEquals(2L, count("SELECT COUNT(*) FROM MODELUSAGELIMIT"));
 		assertEquals(1L, count("SELECT COUNT(*) FROM MODELUSAGELIMIT WHERE SUBJECTTYPE = 'NATIVE'"));
 		assertEquals(300L, SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "jdoe", "NATIVE"))
+				.getRules().get(0).getAmount());
+		assertEquals(100L, SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct(MODEL, "jdoe", null))
 				.getRules().get(0).getAmount());
 	}
 
 	@Test
-	void findDirectLimit_prefersTheLoginTypeThenNoneAndIsUnsureAcrossTwoLogins() {
+	void findDirectLimit_matchesTheLoginTypeAndIsUnsureAcrossTwoLogins() {
 		ModelUsageLimit typed = tokensADay(100);
 		ModelUsageLimit untyped = tokensADay(200);
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = new LinkedHashMap<>();
 		limits.put(ModelUsageLimitKey.direct(MODEL, "jdoe", "NATIVE"), typed);
 		limits.put(ModelUsageLimitKey.direct(MODEL, "jdoe", null), untyped);
 		assertSame(typed, SecurityModelUsageLimitUtils.findDirectLimit(limits, MODEL, "jdoe", "NATIVE"));
-		assertSame(untyped, SecurityModelUsageLimitUtils.findDirectLimit(limits, MODEL, "jdoe", "MICROSOFT"));
+		assertNull(SecurityModelUsageLimitUtils.findDirectLimit(limits, MODEL, "jdoe", "MICROSOFT"));
+		// with no login type asked, the limit kept with none
 		assertSame(untyped, SecurityModelUsageLimitUtils.findDirectLimit(limits, MODEL, "jdoe", null));
 
 		Map<ModelUsageLimitKey, ModelUsageLimit> twoLogins = new LinkedHashMap<>();

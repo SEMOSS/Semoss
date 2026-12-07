@@ -394,7 +394,7 @@ public class UserTrackingUtils {
 	 */
 	public static void fillInsightOpenLoginTypesInBackground() {
 		LoginTypeFill.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS", "USERID", "TYPE",
-				null);
+				null, null);
 	}
 
 	/**

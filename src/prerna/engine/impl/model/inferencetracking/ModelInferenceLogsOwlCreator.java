@@ -142,7 +142,11 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("BILLED_SUBJECT_TYPE", VARCHAR_255),
 				// the call's cost in millionths of a dollar, on the RESPONSE row, or null
 				// when the model has no known prices
-				Pair.with("COST_MICROS", BIGINT_DATATYPE_NAME)));
+				Pair.with("COST_MICROS", BIGINT_DATATYPE_NAME),
+				// true on a row logged before calls recorded their login type and cost, once
+				// startup gives it a login type; the cost of such a row is worked out from
+				// its model's current prices when it is read
+				Pair.with("LOGGED_BEFORE_COST", BOOLEAN_DATATYPE_NAME)));
 
 		// a user's feedback on one model response in their room: MESSAGE_ID is the response, RATING
 		// the user's true or false rating and FEEDBACK_TEXT their comment. SubmitLlmFeedbackReactor

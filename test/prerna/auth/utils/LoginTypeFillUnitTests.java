@@ -19,7 +19,8 @@ import prerna.util.SystemEngineRegistry;
 
 /**
  * How rows that store a user id with no login type get one: the type of the
- * id's oldest login, and none for an id with no login.
+ * id's oldest login, and none for an id with no login. A background fill can
+ * also mark each row it types.
  */
 class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
@@ -36,7 +37,8 @@ class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		this.securityDb = SystemEngineRegistry.getSecurityDb();
 		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
 		QueryExecutionUtility.executeUpdate(this.securityDb,
-				"CREATE TABLE " + TABLE + " (ROW_ID VARCHAR(50), USER_ID VARCHAR(255), USER_TYPE VARCHAR(255))",
+				"CREATE TABLE " + TABLE
+						+ " (ROW_ID VARCHAR(50), USER_ID VARCHAR(255), USER_TYPE VARCHAR(255), MARKED BOOLEAN)",
 				QueryExecutionUtility.NO_PARAMETERS);
 		// one login; two logins, Microsoft's first; the first admin; and no account
 		addAccount("solo", NATIVE, "2020-01-01 00:00:00");
@@ -82,7 +84,7 @@ class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		insertRows("twin", 3);
 		insertRows("ghost", 2);
 
-		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", "ROW_ID");
+		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", "ROW_ID", null);
 
 		assertEquals(1_204, filled);
 		assertEquals(0, untypedRowsOf("solo"));
@@ -95,13 +97,26 @@ class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		insertRows("solo", 3);
 		insertRows("firstadmin", 1);
 
-		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null);
+		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null, null);
 
 		assertEquals(3, filled);
 		assertEquals(0, untypedRowsOf("solo"));
 		assertEquals(1, untypedRowsOf("firstadmin"));
 		// a second run finds nothing more to type
-		assertEquals(0, LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null));
+		assertEquals(0, LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null, null));
+	}
+
+	@Test
+	void fillEachUser_marksOnlyTheRowsItTypes() throws Exception {
+		insertRows("solo", 2);
+		insertRows("ghost", 1);
+		insertTypedRow("kept", "twin", GOOGLE);
+
+		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", "ROW_ID", "MARKED");
+
+		assertEquals(2, filled);
+		// the row already typed and the row of an id with no login stay unmarked
+		assertEquals(List.of("solo-0", "solo-1"), markedRows());
 	}
 
 	private void addAccount(String id, String type, String created) throws Exception {
@@ -141,6 +156,13 @@ class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		return QueryExecutionUtility.queryList(this.securityDb,
 				"SELECT USER_ID, USER_TYPE FROM " + TABLE + " ORDER BY USER_ID, USER_TYPE",
 				QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getString(1) + "=" + rs.getString(2));
+	}
+
+	/** The rows marked by a fill, in order */
+	private List<String> markedRows() throws Exception {
+		return QueryExecutionUtility.queryList(this.securityDb,
+				"SELECT ROW_ID FROM " + TABLE + " WHERE MARKED = TRUE ORDER BY ROW_ID",
+				QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getString(1));
 	}
 
 	private int untypedRowsOf(String userId) throws Exception {

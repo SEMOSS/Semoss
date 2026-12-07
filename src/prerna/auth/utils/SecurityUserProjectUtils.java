@@ -68,8 +68,8 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get one login's own grant level on a project: a grant with its id and login
-	 * type, or with its id and no login type.
+	 * Get one login's own grant level on a project: the grant with its id and its
+	 * login type.
 	 *
 	 * @param userId    the login's id
 	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
@@ -268,8 +268,8 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Checks whether a login holds a grant on a project: its own, or one for its id
-	 * with no login type.
+	 * Checks whether a login holds a grant on a project: one with its id and its
+	 * login type.
 	 *
 	 * @param projectId the project
 	 * @param userId    the login's id
@@ -335,11 +335,9 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
-		// Joined to SMSS_USER for each login's own grant, where a grant with no login
-		// type shows once for each login with that id, and to PERMISSION for the
+		// Joined to SMSS_USER for each login's own grant, and to PERMISSION for the
 		// level's name
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("PROJECTPERMISSION"));
 		qs.addRelation("PROJECTPERMISSION", "PERMISSION", "inner.join");
 		// Owners first, then editors, then read-only users
 		qs.addOrderBy(new QueryColumnOrderBySelector("PERMISSION__ID"));

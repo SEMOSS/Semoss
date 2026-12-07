@@ -562,8 +562,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get one login's own grant level on an insight: a grant with its id and login
-	 * type, or with its id and no login type.
+	 * Get one login's own grant level on an insight: the grant with its id and its
+	 * login type.
 	 *
 	 * @param userId    the login's id
 	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
@@ -596,8 +596,8 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the level each login holds on an insight, from its own grant or a grant
-	 * for its id with no login type.
+	 * Reads the level each login holds on an insight, from the grant with its id
+	 * and its login type.
 	 *
 	 * @param logins    the logins, each its id and its login type; a null type
 	 *                  matches the id under any type
@@ -2958,7 +2958,6 @@ public class SecurityInsightUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PERMISSION__ID", "==", AccessPermissionEnum.OWNER.getId()));
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("USERINSIGHTPERMISSION"));
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
 		return QueryExecutionUtility.flushToListString(securityDb, qs);

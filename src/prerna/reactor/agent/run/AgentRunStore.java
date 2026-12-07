@@ -1085,12 +1085,10 @@ public final class AgentRunStore {
 			List<String> matches = new ArrayList<>();
 			matches.add("LOWER(ar.USER_ID) LIKE ? ESCAPE '!'");
 			params.add(containsPattern(text));
-			// Each user passed in, matched by id and type as
-			// ModelInferenceLogsUtils.ownerCondition matches
+			// Each user passed in, matched by id and type
 			for (Pair<String, String> user : users) {
-				matches.add("(ar.USER_ID = ? AND (ar.USER_TYPE = ? OR ar.USER_TYPE IS NULL))");
-				params.add(user.getValue0());
-				params.add(user.getValue1());
+				matches.add("(" + ModelInferenceLogsUtils.ownerCondition("ar.", user) + ")");
+				params.addAll(ModelInferenceLogsUtils.ownerValues(user));
 			}
 			query.append(" AND (").append(String.join(" OR ", matches)).append(')');
 		}

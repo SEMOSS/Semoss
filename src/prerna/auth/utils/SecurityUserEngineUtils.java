@@ -59,8 +59,8 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserEngineUtils.class);
 
 	/**
-	 * Get one login's own grant level on an engine: a grant with its id and login
-	 * type, or with its id and no login type.
+	 * Get one login's own grant level on an engine: the grant with its id and its
+	 * login type.
 	 *
 	 * @param userId   the login's id
 	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
@@ -252,8 +252,8 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Checks whether a login holds a grant on an engine: its own, or one for its id
-	 * with no login type.
+	 * Checks whether a login holds a grant on an engine: one with its id and its
+	 * login type.
 	 *
 	 * @param engineId the engine
 	 * @param userId   the login's id
@@ -279,8 +279,8 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the level each login holds on an engine, from its own grant or a grant
-	 * for its id with no login type.
+	 * Reads the level each login holds on an engine, from the grant with its id and
+	 * its login type.
 	 *
 	 * @param logins   the logins, each its id and its login type; a null type
 	 *                 matches the id under any type
@@ -348,7 +348,6 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 			// filter to the engine
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
 			qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
-			qs.addExplicitFilter(getGrantOfJoinedLoginFilter("ENGINEPERMISSION"));
 			qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 
 			users = QueryExecutionUtility.flushRsToMap(securityDb, qs);
@@ -408,10 +407,8 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
-		// Each login shows its own grant, and a grant with no login type shows once
-		// for each login with that id
+		// Each login shows its own grant
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("ENGINEPERMISSION"));
 		qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("PERMISSION__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));

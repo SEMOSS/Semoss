@@ -633,8 +633,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get one login's own grant level on an engine: a grant with its id and login
-	 * type, or with its id and no login type.
+	 * Get one login's own grant level on an engine: the grant with its id and its
+	 * login type.
 	 *
 	 * @param userId   the login's id
 	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
@@ -1062,10 +1062,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
-		// Each login counts its own grant, and a grant with no login type counts
-		// once for each login with that id
+		// Each login counts its own grant
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("ENGINEPERMISSION"));
 		qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 		return QueryExecutionUtility.flushToLong(securityDb, qs);
 	}
@@ -1817,8 +1815,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Checks whether a login holds a grant on an engine: its own, or one for its id
-	 * with no login type.
+	 * Checks whether a login holds a grant on an engine: one with its id and its
+	 * login type.
 	 *
 	 * @param engineId the engine
 	 * @param userId   the login's id
@@ -2103,7 +2101,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PERMISSION__ID", "==", AccessPermissionEnum.OWNER.getId()));
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("ENGINEPERMISSION"));
 		qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
 		return QueryExecutionUtility.flushToListString(securityDb, qs);
@@ -3012,7 +3009,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		Pair<String, String> primaryLogin = User.getPrimaryUserIdAndTypePair(user);
 		String userId = primaryLogin.getValue0();
 		String userType = primaryLogin.getValue1();
-		String deleteQuery = "DELETE FROM ENGINEPERMISSION WHERE USERID = ? AND (TYPE = ? OR TYPE IS NULL)";
+		String deleteQuery = "DELETE FROM ENGINEPERMISSION WHERE USERID = ? AND TYPE = ?";
 		String insertQuery = "INSERT INTO ENGINEPERMISSION (USERID, TYPE, PERMISSION, ENGINEID, DATEADDED) "
 				+ "VALUES (?, ?, ?, ?, ?)";
 		Timestamp currentTimestamp = Utility.getCurrentSqlTimestampUTC();
@@ -3035,8 +3032,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				}
 
 				// Every grant of the person's primary login, on any engine, is replaced by
-				// the ones given: the grants with its login type, and those with its id and
-				// no login type
+				// the ones given
 				QueryExecutionUtility.executeUpdate(connection, deleteQuery, ps -> {
 					ps.setString(1, userId);
 					ps.setString(2, userType);
@@ -3096,7 +3092,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		// Level 1 is OWNER, which the UI calls Author
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==", 1));
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("ENGINEPERMISSION"));
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}

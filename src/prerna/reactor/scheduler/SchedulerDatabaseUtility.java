@@ -888,9 +888,8 @@ public class SchedulerDatabaseUtility {
 	}
 
 	/**
-	 * The condition on a job's owner: the id and the login type, where a job kept
-	 * with no login type matches its id under any type, or the id alone when no
-	 * type is given. {@link #ownerValues} gives its values.
+	 * The condition on a job's owner: the id and the login type, or the id alone
+	 * when no type is given. {@link #ownerValues} gives its values.
 	 *
 	 * @param userType the owner's login type, or null
 	 * @return the condition, with a parameter for the id and one for the type when
@@ -898,7 +897,7 @@ public class SchedulerDatabaseUtility {
 	 */
 	private static String ownerCondition(String userType) {
 		return userType == null ? "SMSS_JOB_RECIPES.USER_ID=?"
-				: "SMSS_JOB_RECIPES.USER_ID=? AND (SMSS_JOB_RECIPES.USER_TYPE=? OR SMSS_JOB_RECIPES.USER_TYPE IS NULL)";
+				: "SMSS_JOB_RECIPES.USER_ID=? AND SMSS_JOB_RECIPES.USER_TYPE=?";
 	}
 
 	/**

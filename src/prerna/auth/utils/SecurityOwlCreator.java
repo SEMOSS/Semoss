@@ -47,10 +47,23 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 	 */
 	private static final List<Pair<String, String>> REMOVED_COLUMNS = List.of(Pair.with("ENGINE", "TOOL_APP"));
 
+	/**
+	 * The joins from a login in SMSS_USER to its grants on insights, engines and
+	 * projects: on the user id and on the login type
+	 */
+	private static final List<String[]> GRANT_OF_LOGIN_RELATIONS = List.of(
+			new String[] { "SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.ID.USERINSIGHTPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.TYPE.USERINSIGHTPERMISSION.TYPE" },
+			new String[] { "SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.ID.ENGINEPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.TYPE.ENGINEPERMISSION.TYPE" },
+			new String[] { "SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.ID.PROJECTPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.TYPE.PROJECTPERMISSION.TYPE" });
+
 	// Joins as from table, to table and relation name; additionalRemakeChecks
 	// remakes an OWL that lacks one of them
 	private static List<String[]> relationshipsRequired = new ArrayList<String[]>();
 	static {
+		relationshipsRequired.addAll(GRANT_OF_LOGIN_RELATIONS);
 		relationshipsRequired.add(
 				new String[] { "GITHUB_APP", "GITHUB_PROJECT_LINK", "GITHUB_APP.APP_ID.GITHUB_PROJECT_LINK.APP_ID" });
 		relationshipsRequired.add(
@@ -139,12 +152,11 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("BENCHMARKS", CLOB_DATATYPE_NAME),
 				Pair.with("PRICING", CLOB_DATATYPE_NAME)));
 
-		// a person's grant on an engine: the login (USERID and TYPE; a grant with no TYPE holds on
-		// each login of its id), the level (PERMISSION, an id in the PERMISSION table), who gave it
-		// and when, and when it ends (ENDDATE, null for never; ExpiredAccessRemoval removes the row
-		// once that passes). On a model, the grant's usage limit is in MODELUSAGELIMIT (LIMITTYPE
-		// USER). Permission checks read it with the team grants, and every change to it is saved as
-		// a permission batch (PermissionBatchUtils)
+		// a person's grant on an engine: the login (USERID and TYPE), the level (PERMISSION, an id
+		// in the PERMISSION table), who gave it and when, and when it ends (ENDDATE, null for never;
+		// ExpiredAccessRemoval removes the row once that passes). On a model, the grant's usage limit
+		// is in MODELUSAGELIMIT (LIMITTYPE USER). Permission checks read it with the team grants, and
+		// every change to it is saved as a permission batch (PermissionBatchUtils)
 		addTable("ENGINEPERMISSION", Arrays.asList(
 				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
@@ -805,13 +817,10 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.INSIGHTID.USERINSIGHTPREFERENCE.INSIGHTID");
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.PROJECTID.USERINSIGHTPREFERENCE.PROJECTID");
 
-		// a person's grants join their logins on the id alone, since
-		// a grant with no login type holds on each login of its id;
-		// queries that join them keep the grants of the joined login
-		// with AbstractSecurityUtils.getGrantOfJoinedLoginFilter
-		owler.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.ID.USERINSIGHTPERMISSION.USERID");
-		owler.addRelation("SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.ID.ENGINEPERMISSION.USERID");
-		owler.addRelation("SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.ID.PROJECTPERMISSION.USERID");
+		// a person's grants join the login they are for on the id and the login type
+		for (String[] grantOfLogin : GRANT_OF_LOGIN_RELATIONS) {
+			owler.addRelation(grantOfLogin[0], grantOfLogin[1], grantOfLogin[2]);
+		}
 		owler.addRelation("SMSS_USER", "USERENGINEPREFERENCE", "SMSS_USER.ID.USERENGINEPREFERENCE.USERID");
 		owler.addRelation("SMSS_USER", "USERPROJECTPREFERENCE", "SMSS_USER.ID.USERPROJECTPREFERENCE.USERID");
 		owler.addRelation("SMSS_USER", "USERINSIGHTPREFERENCE", "SMSS_USER.ID.USERINSIGHTPREFERENCE.USERID");

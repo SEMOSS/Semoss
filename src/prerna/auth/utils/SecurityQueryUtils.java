@@ -558,8 +558,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads a login's grant on an engine: its own, or one for its id with no login
-	 * type.
+	 * Reads a login's grant on an engine: the one with its id and its login type.
 	 *
 	 * @param userId   the login's id
 	 * @param userType the login's type, such as {@code NATIVE}; null matches the id

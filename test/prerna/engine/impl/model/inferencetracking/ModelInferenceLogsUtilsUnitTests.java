@@ -626,8 +626,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 		try (MockedStatic<ConnectionUtils> connUtils = Mockito.mockStatic(ConnectionUtils.class,
 				Mockito.CALLS_REAL_METHODS)) {
 			when(conn.prepareStatement(
-					"UPDATE ROOM SET OPTIONS = ? WHERE ROOM_ID = ? AND USER_ID = ? AND (USER_TYPE = ? OR USER_TYPE IS NULL)"))
-					.thenReturn(ps);
+					"UPDATE ROOM SET OPTIONS = ? WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?")).thenReturn(ps);
 			when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 
 			when(ps.getConnection()).thenReturn(conn);
@@ -654,7 +653,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 		try (MockedStatic<ConnectionUtils> connUtils = Mockito.mockStatic(ConnectionUtils.class,
 				Mockito.CALLS_REAL_METHODS)) {
 			when(conn.prepareStatement(
-					"UPDATE ROOM SET WORKSPACE_ID = ? WHERE ROOM_ID = ? AND USER_ID = ? AND (USER_TYPE = ? OR USER_TYPE IS NULL)"))
+					"UPDATE ROOM SET WORKSPACE_ID = ? WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?"))
 					.thenReturn(ps);
 
 			when(ps.getConnection()).thenReturn(conn);
@@ -682,7 +681,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	@Test
 	void llm2_updateRoomMessages() throws Exception {
 		when(conn.prepareStatement(
-				"UPDATE ROOM SET MESSAGES = ?, UPDATED_AT = ? WHERE ROOM_ID = ? AND USER_ID = ? AND (USER_TYPE = ? OR USER_TYPE IS NULL)"))
+				"UPDATE ROOM SET MESSAGES = ?, UPDATED_AT = ? WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?"))
 				.thenReturn(ps);
 
 		when(ps.executeUpdate()).thenReturn(1).thenReturn(0).thenThrow(SQLException.class);
@@ -700,7 +699,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	void llm2_updateRoomMessages2() throws Exception {
 		when(conn.prepareStatement(
 				"UPDATE ROOM SET MESSAGES = ?, UPDATED_AT = ? , ROOM_NAME = ?, MODEL_ID = ?  WHERE ROOM_ID = ? AND "
-						+ "USER_ID = ? AND (USER_TYPE = ? OR USER_TYPE IS NULL)"))
+						+ "USER_ID = ? AND USER_TYPE = ?"))
 				.thenThrow(SQLException.class).thenReturn(ps);
 		when(ps.executeUpdate()).thenReturn(1);
 		when(ps.getConnection()).thenReturn(conn);
@@ -719,8 +718,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 		Room expected = new Room("roomId", "", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true,
 				"", "", "");
 
-		when(conn.prepareStatement(
-				"SELECT * FROM ROOM WHERE ROOM_ID = ? AND USER_ID = ? AND (USER_TYPE = ? OR USER_TYPE IS NULL)"))
+		when(conn.prepareStatement("SELECT * FROM ROOM WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?"))
 				.thenThrow(SQLException.class).thenReturn(ps);
 		when(ps.executeQuery()).thenReturn(rs);
 		when(rs.next()).thenReturn(false).thenReturn(true);

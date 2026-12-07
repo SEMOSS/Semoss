@@ -13,8 +13,8 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
  * Query filters that keep a user's rows in a table that stores a user as an id
- * column and a login type column. A row that stores no login type matches its
- * id under any type, since its type is not known.
+ * column and a login type column. A row is a login's when both its id and its
+ * login type are the login's.
  */
 public final class LoginFilters {
 
@@ -23,7 +23,7 @@ public final class LoginFilters {
 	}
 
 	/**
-	 * Keeps the rows of one login: its id, with its login type or no type.
+	 * Keeps the rows of one login: its id and its login type.
 	 *
 	 * @param idColumn   the user id column, such as {@code ROOM__USER_ID}
 	 * @param typeColumn the login type column, such as {@code ROOM__USER_TYPE}
@@ -36,12 +36,9 @@ public final class LoginFilters {
 		if (login.getValue1() == null) {
 			return id;
 		}
-		OrQueryFilter type = new OrQueryFilter();
-		type.addFilter(SimpleQueryFilter.makeColToValFilter(typeColumn, "==", login.getValue1()));
-		type.addFilter(SimpleQueryFilter.makeColToValFilter(typeColumn, "==", null, PixelDataType.NULL_VALUE));
 		AndQueryFilter owner = new AndQueryFilter();
 		owner.addFilter(id);
-		owner.addFilter(type);
+		owner.addFilter(SimpleQueryFilter.makeColToValFilter(typeColumn, "==", login.getValue1()));
 		return owner;
 	}
 
@@ -71,12 +68,12 @@ public final class LoginFilters {
 	}
 
 	/**
-	 * Says whether a row's stored user is one of a user's logins: the ids match,
-	 * and the row's login type matches that login's or the row has none.
+	 * Says whether a row's stored user is one of a user's logins: the ids and the
+	 * login types match.
 	 *
 	 * @param user    the user; their logins come from the session
 	 * @param rowId   the user id stored on the row
-	 * @param rowType the login type stored on the row; null when the row has none
+	 * @param rowType the login type stored on the row
 	 * @return true when the row belongs to one of the user's logins
 	 */
 	public static boolean isAnyLoginOf(User user, String rowId, String rowType) {
@@ -84,8 +81,7 @@ public final class LoginFilters {
 			return false;
 		}
 		for (AuthProvider login : user.getLogins()) {
-			if (rowId.equals(user.getAccessToken(login).getId())
-					&& (rowType == null || rowType.equals(login.getLabel()))) {
+			if (rowId.equals(user.getAccessToken(login).getId()) && login.getLabel().equals(rowType)) {
 				return true;
 			}
 		}

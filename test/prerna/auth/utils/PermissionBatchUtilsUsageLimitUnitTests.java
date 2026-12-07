@@ -274,8 +274,8 @@ class PermissionBatchUtilsUsageLimitUnitTests extends AbstractSecurityUtilsUnitT
 		assertTrue(SecurityModelUsageLimitUtils.getEngineLimits(MODEL_ID)
 				.containsKey(ModelUsageLimitKey.direct(MODEL_ID, "strangerid", NATIVE)));
 
-		// a limit kept for the same user id on another login, which the grant covers
-		// too
+		// a limit kept for the same user id on another login, which has no grant of its
+		// own and goes with the cleanup
 		QueryExecutionUtility.write(securityDb, conn -> {
 			SecurityModelUsageLimitUtils.setLimit(conn, ModelUsageLimitKey.direct(MODEL_ID, "strangerid", "MICROSOFT"),
 					tokensADay(100), null);

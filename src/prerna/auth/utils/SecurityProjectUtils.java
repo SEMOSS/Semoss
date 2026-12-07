@@ -1144,8 +1144,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get one login's own grant level on a project: a grant with its id and login
-	 * type, or with its id and no login type.
+	 * Get one login's own grant level on a project: the grant with its id and its
+	 * login type.
 	 *
 	 * @param userId    the login's id
 	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
@@ -1158,8 +1158,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Reads the level each login holds on a project, from its own grant or a grant
-	 * for its id with no login type.
+	 * Reads the level each login holds on a project, from the grant with its id and
+	 * its login type.
 	 *
 	 * @param logins    the logins, each its id and its login type; a null type
 	 *                  matches the id under any type
@@ -1666,7 +1666,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("PROJECTPERMISSION"));
 		qs.addRelation("PROJECTPERMISSION", "PERMISSION", "inner.join");
 		return QueryExecutionUtility.flushToLong(securityDb, qs);
 	}
@@ -2539,8 +2538,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Checks whether a login holds a grant on a project: its own, or one for its id
-	 * with no login type.
+	 * Checks whether a login holds a grant on a project: one with its id and its
+	 * login type.
 	 *
 	 * @param projectId the project
 	 * @param userId    the login's id
@@ -3505,7 +3504,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PERMISSION__ID", "==", AccessPermissionEnum.OWNER.getId()));
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("PROJECTPERMISSION"));
 		qs.addRelation("PROJECTPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
 		return QueryExecutionUtility.flushToListString(securityDb, qs);
@@ -3973,7 +3971,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		// 1 is OWNER, which the UI calls Author
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==", 1));
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("PROJECTPERMISSION"));
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}

@@ -112,11 +112,11 @@ class MicrosoftGraphCredentialDbUnitTests {
 					"CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_TYPE VARCHAR, USER_EMAIL VARCHAR, "
 							+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)",
 					"INSERT INTO MS_GRAPH_CREDENTIAL (USER_ID, ACCESS_TOKEN, REFRESH_TOKEN) VALUES ('one', 'access', 'refresh')");
-			// a row with no login type matches its id
-			assertEquals("access",
-					SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("one").get("accessToken"));
 			SecurityExternalConnectorsUtils.fillMicrosoftGraphCredentialLoginTypes();
 			assertEquals("MICROSOFT", db.value("SELECT USER_TYPE FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = 'one'"));
+			// the row is the Microsoft login's now
+			assertEquals("access",
+					SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("one").get("accessToken"));
 			assertTrue(SecurityExternalConnectorsUtils.deleteMicrosoftGraphCredential("one"));
 			assertEquals(0, db.count("MS_GRAPH_CREDENTIAL"));
 		}

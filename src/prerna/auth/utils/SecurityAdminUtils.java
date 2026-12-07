@@ -964,10 +964,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		// Every insight of the project, with the login's level on it when it holds
-		// one, from a left join on its insight permission rows: the rows with its
-		// login type and the rows with none
-		String loginCondition = userType == null ? ""
-				: " AND (USERINSIGHTPERMISSION.TYPE = ? OR USERINSIGHTPERMISSION.TYPE IS NULL)";
+		// one, from a left join on its insight permission rows with its login type
+		String loginCondition = userType == null ? "" : " AND USERINSIGHTPERMISSION.TYPE = ?";
 		String query = "SELECT DISTINCT " + "INSIGHT.INSIGHTID AS \"insight_id\", "
 				+ "INSIGHT.INSIGHTNAME AS \"insight_name\", " + "INSIGHT.GLOBAL AS \"insight_public\", "
 				+ "INSIGHT.PROJECTID AS \"project_id\", " + "SUB_Q.NAME AS \"insight_permission\", "
@@ -1319,15 +1317,12 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Delete a user, an id and a login type, and all its relationships, including
 	 * their model usage limits: the ones on their grants and their all-models
-	 * default. The login's own engine, project and insight permissions go with it;
-	 * a permission with no login type holds on every login with the id, so it is
-	 * deleted only with the last one.
+	 * default. The login's own engine, project and insight permissions go with it.
 	 * 
 	 * @param userIdToDelete   the user's id
 	 * @param userTypeToDelete the user's login type
 	 * @return true once the user is deleted
-	 * @throws IllegalArgumentException when the id or the type is missing, or the
-	 *                                  user's other logins cannot be read
+	 * @throws IllegalArgumentException when the id or the type is missing
 	 */
 	public boolean deleteUser(String userIdToDelete, String userTypeToDelete) {
 		if (userIdToDelete == null || userIdToDelete.isBlank()) {
@@ -1337,39 +1332,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("The login type cannot be null or empty");
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		boolean otherLoginsRemain;
-		try {
-			otherLoginsRemain = !QueryExecutionUtility
-					.queryList(securityDb, "SELECT TYPE FROM SMSS_USER WHERE ID=? AND TYPE<>?", ps -> {
-						ps.setString(1, userIdToDelete);
-						ps.setString(2, userTypeToDelete);
-					}, rs -> rs.getString(1)).isEmpty();
-		} catch (Exception e) {
-			classLogger.error("Failed to read the other logins of the user to delete", e);
-			throw new IllegalArgumentException("An error occurred deleting this user");
-		}
-		if (!otherLoginsRemain) {
-			// the id's last login: every permission left with the id goes, those with
-			// no login type included
-			String[] deleteQueries = new String[] { "DELETE FROM ENGINEPERMISSION WHERE USERID=?",
-					"DELETE FROM PROJECTPERMISSION WHERE USERID=?",
-					"DELETE FROM USERINSIGHTPERMISSION WHERE USERID=?", };
-			// Each delete runs on its own: a checked failure is logged and the next
-			// delete still runs, while a runtime failure stops the method
-			for (String query : deleteQueries) {
-				try {
-					String boundQuery = query;
-					QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, userIdToDelete);
-					});
-				} catch (RuntimeException e) {
-					throw e;
-				} catch (Exception e) {
-					classLogger.error("Failed to delete user records from the security database", e);
-				}
-			}
-		}
 		{
 			String[] deleteQueries = new String[] { "DELETE FROM ENGINEPERMISSION WHERE USERID=? AND TYPE=?",
 					"DELETE FROM PROJECTPERMISSION WHERE USERID=? AND TYPE=?",
@@ -2415,7 +2377,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("ENGINEPERMISSION"));
 		qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 		return QueryExecutionUtility.flushToLong(securityDb, qs);
 	}
@@ -2455,7 +2416,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("PROJECTPERMISSION"));
 		qs.addRelation("PROJECTPERMISSION", "PERMISSION", "inner.join");
 		return QueryExecutionUtility.flushToLong(securityDb, qs);
 	}
@@ -3278,7 +3238,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("USERINSIGHTPERMISSION"));
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("PERMISSION__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
@@ -3323,7 +3282,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
-		qs.addExplicitFilter(getGrantOfJoinedLoginFilter("USERINSIGHTPERMISSION"));
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		return QueryExecutionUtility.flushToLong(securityDb, qs);
 	}
@@ -4211,9 +4169,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Reads the logins that the grants a query selects are for, so a permission
-	 * batch can change each of them. A grant with a login type is for that login. A
-	 * grant with no login type is for every login of its id, or for the id alone
-	 * when the id has no login.
+	 * batch can change each of them.
 	 *
 	 * @param grants a query selecting the USERID and the TYPE of a person
 	 *               permission table's rows
@@ -4221,29 +4177,11 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 */
 	private static List<Pair<String, String>> loginsOfGrants(SelectQueryStruct grants) {
 		Set<Pair<String, String>> logins = new LinkedHashSet<>();
-		Set<String> untypedIds = new LinkedHashSet<>();
 		for (Object[] row : QueryExecutionUtility.flushRsToListOfObjArray(SystemEngineRegistry.getSecurityDb(),
 				grants)) {
 			String id = ValueUtils.toStringOrNull(row[0]);
-			String type = ValueUtils.toStringOrNull(row[1]);
-			if (id == null) {
-				continue;
-			}
-			if (type == null) {
-				untypedIds.add(id);
-			} else {
-				logins.add(Pair.with(id, type));
-			}
-		}
-		Map<String, Set<String>> loginTypes = untypedIds.isEmpty() ? Map.of()
-				: SecurityUserUtils.getLoginTypes(untypedIds);
-		for (String id : untypedIds) {
-			Set<String> types = loginTypes.getOrDefault(id, Set.of());
-			if (types.isEmpty()) {
-				logins.add(Pair.with(id, (String) null));
-			}
-			for (String type : types) {
-				logins.add(Pair.with(id, type));
+			if (id != null) {
+				logins.add(Pair.with(id, ValueUtils.toStringOrNull(row[1])));
 			}
 		}
 		return new ArrayList<>(logins);

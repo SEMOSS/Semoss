@@ -288,8 +288,8 @@ class ModelInferenceLogsJdbcUnitTests {
 			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U, "missing"));
 			assertFalse(ModelInferenceLogsUtils.isRoomInActive(OTHER, "closed"));
 			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U_MICROSOFT, "closed"));
-			// a row with no login type matches its id under any type
-			assertTrue(ModelInferenceLogsUtils.isRoomInActive(U_MICROSOFT, "untyped"));
+			// a row is matched on its login type too
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U_MICROSOFT, "untyped"));
 			// a caller with no type matches the id under any type
 			assertTrue(ModelInferenceLogsUtils.isRoomInActive(Pair.with("u", null), "closed"));
 			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U, null));

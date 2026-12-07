@@ -612,40 +612,4 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 		return accounts;
 	}
 
-	/**
-	 * The login type of each id that has exactly one login. An id with no login, or
-	 * with logins of several types, is left out, since the id alone does not say
-	 * which login it is.
-	 *
-	 * @param userIds the ids to look up
-	 * @return each id with one login, with that login's type, such as NATIVE
-	 */
-	public static Map<String, String> getSoleLoginTypes(Collection<String> userIds) {
-		Map<String, String> soleTypes = new HashMap<>();
-		getLoginTypes(userIds).forEach((id, types) -> {
-			if (types.size() == 1) {
-				soleTypes.put(id, types.iterator().next());
-			}
-		});
-		return soleTypes;
-	}
-
-	/**
-	 * The login types of one id in SMSS_USER, together with one more the caller
-	 * names, such as the login a change is for. A grant or a limit kept with no
-	 * login type holds on each of them, so it is split into one for each.
-	 *
-	 * @param userId    the id
-	 * @param loginType a login type to include whether or not SMSS_USER has it;
-	 *                  null adds none
-	 * @return the login types, the id's own first
-	 */
-	public static Set<String> getLoginTypesWith(String userId, String loginType) {
-		Set<String> types = new LinkedHashSet<>(getLoginTypes(List.of(userId)).getOrDefault(userId, Set.of()));
-		if (loginType != null) {
-			types.add(loginType);
-		}
-		return types;
-	}
-
 }

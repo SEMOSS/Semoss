@@ -497,15 +497,13 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
-	void testDeleteUser_keepsThePermissionsAnotherLoginWithTheIdShares() throws Exception {
+	void testDeleteUser_keepsThePermissionsOfTheIdsOtherLogin() throws Exception {
 		UnitTestSecurityAuthUtils.createUser("shared", false);
 		registerMicrosoftLogin("sharedid");
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
 		UnitTestSecurityAuthUtils.createEngine("engine2", "Engine Two", adminUser);
-		UnitTestSecurityAuthUtils.createEngine("engine3", "Engine Three", adminUser);
 		SecurityEngineUtils.addEngineUser(adminUser, "sharedid", "MICROSOFT", "engine1", "EDIT", null, null);
-		grantWithNoLoginType("sharedid", "engine2", AccessPermissionEnum.READ_ONLY);
-		SecurityEngineUtils.addEngineUser(adminUser, "sharedid", "NATIVE", "engine3", "EDIT", null, null);
+		SecurityEngineUtils.addEngineUser(adminUser, "sharedid", "NATIVE", "engine2", "EDIT", null, null);
 
 		instance.deleteUser("sharedid", "NATIVE");
 
@@ -514,29 +512,12 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertEquals("MICROSOFT", remaining.get(0).get("type"));
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
 				SecurityEngineUtils.getUserEnginePermission("sharedid", "MICROSOFT", "engine1"));
-		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
-				SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine2"));
-		assertNull(SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine3"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine2"));
 
 		instance.deleteUser("sharedid", "MICROSOFT");
 
 		assertTrue(instance.getAllUsers("shared", 10, 0).isEmpty());
 		assertNull(SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine1"));
-		assertNull(SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine2"));
-	}
-
-	/**
-	 * Stores a grant on an engine with no login type, which matches its id under
-	 * any login type.
-	 */
-	private void grantWithNoLoginType(String userId, String engineId, AccessPermissionEnum permission)
-			throws Exception {
-		QueryExecutionUtility.executeUpdate(securityDb,
-				"INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID) VALUES (?,?,?)", ps -> {
-					ps.setString(1, userId);
-					ps.setInt(2, permission.getId());
-					ps.setString(3, engineId);
-				});
 	}
 
 	/**

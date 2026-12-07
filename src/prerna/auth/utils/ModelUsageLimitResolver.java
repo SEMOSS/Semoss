@@ -315,9 +315,7 @@ public final class ModelUsageLimitResolver {
 		// or else the first login with a grant
 		Step direct = null;
 		for (Pair<String, String> login : person.logins()) {
-			// A login has a grant of its own, or one kept with its id and no login type
-			if (!context.directGrants.contains(login)
-					&& !context.directGrants.contains(Pair.with(login.getValue0(), (String) null))) {
+			if (!context.directGrants.contains(login)) {
 				continue;
 			}
 			ModelUsageLimitKey key = ModelUsageLimitKey.direct(engineId, login.getValue0(), login.getValue1());
@@ -494,7 +492,7 @@ public final class ModelUsageLimitResolver {
 	private static final class EngineContext {
 		private final String engineId;
 		private boolean isPublic;
-		/** The logins with a grant in effect, each an id and a login type or null */
+		/** The logins with a grant in effect, each an id and a login type */
 		private final Set<Pair<String, String>> directGrants = new HashSet<>();
 		private final Map<String, Timestamp> teamGrants = new HashMap<>();
 		private Map<ModelUsageLimitKey, ModelUsageLimit> engineLimits;

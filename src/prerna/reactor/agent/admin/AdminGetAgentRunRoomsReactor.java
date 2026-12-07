@@ -122,7 +122,7 @@ public class AdminGetAgentRunRoomsReactor extends AbstractReactor {
 						"Lists only the rooms holding a run of this agent. This corresponds to AGENT_RUN.WORKSPACE_ID.")
 				.key(ReactorKeysEnum.USER_ID, "Lists only this user's rooms.")
 				.key(ReactorKeysEnum.USER_TYPE,
-						"The login type of the user filtered on, such as NATIVE. Runs that store no login type match the user id alone.")
+						"The login type of the user filtered on, such as NATIVE. Left out, the user id is matched under any login type.")
 				.key(ReactorKeysEnum.SEARCH, "Lists only the rooms whose name or id contains this text, in any case.")
 				.key(STATUS_KEY,
 						"Lists only the rooms holding a run in one of these statuses: SUBMITTED, RUNNING, INPUT_REQUIRED, COMPLETED, FAILED or CANCELLED.")

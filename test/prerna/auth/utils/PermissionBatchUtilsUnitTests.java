@@ -274,7 +274,7 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		assertBlocked(changes.get(0), "The end date nope for user strangerid is not a valid date");
 		assertBlocked(changes.get(1), "The change for user managerid does not say which access level to give");
-		// a project keeps only the id, so a person needs no login type there
+		// a person given with no login type takes the type of their id's sole login
 		assertAllowed(changes.get(2));
 		assertAllowed(changes.get(3));
 		assertBlocked(changes.get(4), "user readerid is in the batch more than once");

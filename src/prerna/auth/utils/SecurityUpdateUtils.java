@@ -66,20 +66,19 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Moves a person's permissions to a new id and login type: new id, new type,
-	 * old id, then the old type when there is one; the permissions kept with no
-	 * login type move too
+	 * old id, then the old type's condition
 	 */
 	private static final String[] MOVE_PERMISSIONS = new String[] {
-			"UPDATE ENGINEPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND (TYPE IS NULL",
-			"UPDATE PROJECTPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND (TYPE IS NULL",
-			"UPDATE USERINSIGHTPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND (TYPE IS NULL" };
+			"UPDATE ENGINEPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND TYPE",
+			"UPDATE PROJECTPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND TYPE",
+			"UPDATE USERINSIGHTPERMISSION SET USERID=?, TYPE=? WHERE USERID=? AND TYPE" };
 	/**
 	 * Moves the model usage limits on a person's grants to a new id and login type:
-	 * new id, new type, the key type of a person's limit, old id, then the old type
-	 * when there is one; the limits kept with no login type move too
+	 * new id, new type, the key type of a person's limit, old id, then the old
+	 * type's condition
 	 */
 	private static final String MOVE_DIRECT_LIMITS = "UPDATE MODELUSAGELIMIT SET SUBJECTID=?, SUBJECTTYPE=? "
-			+ "WHERE LIMITTYPE=? AND ENGINEID IS NOT NULL AND SUBJECTID=? AND (SUBJECTTYPE IS NULL";
+			+ "WHERE LIMITTYPE=? AND ENGINEID IS NOT NULL AND SUBJECTID=? AND SUBJECTTYPE";
 	/**
 	 * Moves a person's all-models default to a new id and login type: new id, new
 	 * type, the key type of a person's limit, old id, then the old type's condition
@@ -307,7 +306,9 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 *
 	 * @param connection the connection of the caller's transaction
 	 * @param oldId      the id the admin added the person with
-	 * @param oldType    the login type the admin added the person with, or null
+	 * @param oldType    the login type the admin added the person with; null or
+	 *                   empty for an account kept with no login type, whose
+	 *                   permissions and limits on grants are kept with none
 	 * @param newId      the id they sign in with
 	 * @param newType    the login type they sign in with
 	 * @return whether anything moved: false when the id and the login type are the
@@ -323,28 +324,29 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 		String userKeyType = ModelUsageLimitKey.Type.USER.name();
 		// Finish each query's login type condition: the all-models default must
 		// match the old type, or be null when there is none, and the permissions and
-		// the limits on grants also move when they are kept with no type
+		// the limits on grants move from the old type, or from none when the account
+		// had none
+		boolean hasOldType = !ValueUtils.isBlank(oldType);
+		String oldTypeCondition = hasOldType ? "=?" : " IS NULL";
 		String moveAllModelsDefault = MOVE_ALL_MODELS_DEFAULT + (oldType == null ? " IS NULL" : "=?");
-		String moveDirectLimits = MOVE_DIRECT_LIMITS + (oldType == null ? ")" : " OR SUBJECTTYPE=?)");
-		String oldTypeCondition = oldType == null ? ")" : " OR TYPE=?)";
 		for (String movePermissions : MOVE_PERMISSIONS) {
 			QueryExecutionUtility.executeUpdate(connection, movePermissions + oldTypeCondition, ps -> {
 				int parameterIndex = 1;
 				ps.setString(parameterIndex++, newId);
 				ps.setString(parameterIndex++, newType);
 				ps.setString(parameterIndex++, oldId);
-				if (oldType != null) {
+				if (hasOldType) {
 					ps.setString(parameterIndex++, oldType);
 				}
 			});
 		}
-		QueryExecutionUtility.executeUpdate(connection, moveDirectLimits, ps -> {
+		QueryExecutionUtility.executeUpdate(connection, MOVE_DIRECT_LIMITS + oldTypeCondition, ps -> {
 			int parameterIndex = 1;
 			ps.setString(parameterIndex++, newId);
 			ps.setString(parameterIndex++, newType);
 			ps.setString(parameterIndex++, userKeyType);
 			ps.setString(parameterIndex++, oldId);
-			if (oldType != null) {
+			if (hasOldType) {
 				ps.setString(parameterIndex++, oldType);
 			}
 		});
@@ -496,8 +498,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				if (typed == 0) {
 					return null;
 				}
-				// the grants and limits kept with no login type, or the empty one, move
-				// to the type
+				// the grants and limits kept with no login type move to the type
 				return moveAdminAddedUser(connection, id, "", id, type);
 			});
 			// Null means no account was kept with no login type. Limits that moved are

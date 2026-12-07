@@ -3384,9 +3384,9 @@ public abstract class AbstractSecurityUtils {
 
 	/**
 	 * Keeps the SMSS_USER rows of one login: the account with its id and login
-	 * type, or an account with its id and no login type. An account an admin
-	 * registers with no login type stores an empty type until the person first
-	 * signs in, and holds for their id under any login type until then.
+	 * type, or an account with its id and no login type. The first admin's account,
+	 * registered with the id alone, stores an empty type until they first sign in,
+	 * and holds for their id under any login type until then.
 	 *
 	 * @param userId   the login's user id
 	 * @param userType the login type, such as {@code NATIVE}; null matches the id
@@ -3432,9 +3432,7 @@ public abstract class AbstractSecurityUtils {
 
 	/**
 	 * Keep the rows of a person permission table that grant any of the user's
-	 * logins: a row whose id and login type match one of them, or whose id matches
-	 * and which has no login type, since a grant with no login type holds on each
-	 * login of its id.
+	 * logins: a row whose id and login type match one of them.
 	 *
 	 * @param user            the user; their logins come from the session
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
@@ -3476,9 +3474,9 @@ public abstract class AbstractSecurityUtils {
 
 	/**
 	 * Reads the level each login holds from rows of a person permission table. A
-	 * row is a login's when it has the login's id and its login type, or the id and
-	 * no login type; a login given with no type takes the rows of its id under any
-	 * type. When several rows are a login's, the highest level is kept.
+	 * row is a login's when it has the login's id and its login type; a login given
+	 * with no type takes the rows of its id under any type. When several rows are a
+	 * login's, the highest level is kept.
 	 *
 	 * @param logins the logins, each its id and its login type
 	 * @param rows   rows of USERID, TYPE and PERMISSION, in that order
@@ -3495,7 +3493,7 @@ public abstract class AbstractSecurityUtils {
 			Integer level = row[2] instanceof Number number ? Integer.valueOf(number.intValue()) : null;
 			for (Pair<String, String> login : logins) {
 				boolean isLogins = login.getValue0().equals(rowId)
-						&& (login.getValue1() == null || rowType == null || login.getValue1().equals(rowType));
+						&& (login.getValue1() == null || login.getValue1().equals(rowType));
 				// a lower level id is a higher level
 				if (isLogins && (!levels.containsKey(login)
 						|| (level != null && (levels.get(login) == null || level < levels.get(login))))) {
@@ -3508,8 +3506,8 @@ public abstract class AbstractSecurityUtils {
 
 	/**
 	 * Keep the rows of a person permission table that grant one login: the rows
-	 * with its id and its login type, and the rows with its id and no login type.
-	 * With no login type given, every row of the id is kept.
+	 * with its id and its login type. With no login type given, every row of the id
+	 * is kept.
 	 *
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
 	 *                        USERINSIGHTPERMISSION
@@ -3523,40 +3521,18 @@ public abstract class AbstractSecurityUtils {
 		if (userType == null) {
 			return id;
 		}
-		OrQueryFilter type = new OrQueryFilter();
-		type.addFilter(SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", userType));
-		type.addFilter(
-				SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", null, PixelDataType.NULL_VALUE));
 		AndQueryFilter login = new AndQueryFilter();
 		login.addFilter(id);
-		login.addFilter(type);
+		login.addFilter(SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", userType));
 		return login;
-	}
-
-	/**
-	 * Keep the rows of a join from SMSS_USER to a person permission table, which
-	 * joins on the id, where the grant is the joined login's: its login type is the
-	 * login's, or it has none.
-	 *
-	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
-	 *                        USERINSIGHTPERMISSION
-	 * @return the filter
-	 */
-	static IQueryFilter getGrantOfJoinedLoginFilter(String permissionTable) {
-		OrQueryFilter type = new OrQueryFilter();
-		type.addFilter(SimpleQueryFilter.makeColToColFilter(permissionTable + "__TYPE", "==", "SMSS_USER__TYPE"));
-		type.addFilter(
-				SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", null, PixelDataType.NULL_VALUE));
-		return type;
 	}
 
 	/**
 	 * Keep the SMSS_USER logins that hold none of the grants a query over a person
 	 * permission table selects, such as the rows of one engine that give a level. A
-	 * row grants a login when it has the login's id and its login type, or the
-	 * login's id and no login type. The login types the grants hold are read first,
-	 * so the filter has one subquery for each of them and one for the rows with no
-	 * login type.
+	 * row grants a login when it has the login's id and its login type. The login
+	 * types the grants hold are read first, so the filter has one subquery for each
+	 * of them.
 	 *
 	 * @param securityDb      the security database
 	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
@@ -3568,13 +3544,8 @@ public abstract class AbstractSecurityUtils {
 	static IQueryFilter getLoginsWithoutGrantFilter(IRDBMSEngine securityDb, String permissionTable,
 			Supplier<SelectQueryStruct> grants) {
 		AndQueryFilter noGrant = new AndQueryFilter();
-		// A row with no login type grants every login of its id
-		SelectQueryStruct untyped = grants.get();
-		untyped.addSelector(new QueryColumnSelector(permissionTable + "__USERID"));
-		untyped.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", null, PixelDataType.NULL_VALUE));
-		noGrant.addFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", untyped));
-		// A row with a login type grants only the login of that type
+		// A row grants only the login of its type; a row still waiting for its type,
+		// as the first admin's do until their first sign in, grants none
 		SelectQueryStruct typesQs = grants.get();
 		typesQs.setDistinct(true);
 		typesQs.addSelector(new QueryColumnSelector(permissionTable + "__TYPE"));
@@ -3588,6 +3559,11 @@ public abstract class AbstractSecurityUtils {
 			otherTypeOrNoGrant.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "!=", type));
 			otherTypeOrNoGrant.addFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", typed));
 			noGrant.addFilter(otherTypeOrNoGrant);
+		}
+		if (noGrant.isEmpty()) {
+			// No grants, so every login holds none
+			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
+					new NounMetadata(1, PixelDataType.CONST_INT));
 		}
 		return noGrant;
 	}

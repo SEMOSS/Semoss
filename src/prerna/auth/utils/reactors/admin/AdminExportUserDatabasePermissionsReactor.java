@@ -42,7 +42,6 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.InsightFile;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
@@ -86,7 +85,7 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID", "USER_ID"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE", "LOGIN_METHOD"));
+		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__TYPE", "LOGIN_METHOD"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
@@ -94,19 +93,13 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "DATABASE_ID"));
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME", "DATABASE_NAME"));
 
-		// The join on SMSS_USER is by id, so it keeps the logins each grant is for:
-		// the login of the grant's login type, every login of the id for a grant
-		// with no login type, and no login when the id has none
+		// SMSS_USER joins on the id and the login type, so each grant shows the
+		// account of its own login, and a grant whose login has no account shows no
+		// name
 		qs.addRelation("ENGINEPERMISSION__USERID", "SMSS_USER__ID", "left.join");
+		qs.addRelation("ENGINEPERMISSION__TYPE", "SMSS_USER__TYPE", "left.join");
 		qs.addRelation("ENGINEPERMISSION__PERMISSION", "PERMISSION__ID", "left.join");
 		qs.addRelation("ENGINE__ENGINEID", "ENGINEPERMISSION__ENGINEID", "left.join");
-		OrQueryFilter grantOfLogin = new OrQueryFilter();
-		grantOfLogin.addFilter(SimpleQueryFilter.makeColToColFilter("ENGINEPERMISSION__TYPE", "==", "SMSS_USER__TYPE"));
-		grantOfLogin.addFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__TYPE", "==", null, PixelDataType.NULL_VALUE));
-		grantOfLogin.addFilter(
-				SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", null, PixelDataType.NULL_VALUE));
-		qs.addExplicitFilter(grantOfLogin);
 
 		if (engineid != null && !engineid.isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineid));

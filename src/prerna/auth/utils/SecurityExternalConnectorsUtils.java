@@ -62,10 +62,9 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	private static final String MS_GRAPH_CREDENTIAL_LOGIN_TYPE = AuthProvider.MICROSOFT.getLabel();
 	/**
 	 * The condition that an MS_GRAPH_CREDENTIAL row is one Microsoft login's: its
-	 * id, then its login type, bound in that order. A row with no login type
-	 * matches its id.
+	 * id, then its login type, bound in that order.
 	 */
-	private static final String MS_GRAPH_CREDENTIAL_LOGIN = " WHERE USER_ID = ? AND (USER_TYPE = ? OR USER_TYPE IS NULL)";
+	private static final String MS_GRAPH_CREDENTIAL_LOGIN = " WHERE USER_ID = ? AND USER_TYPE = ?";
 	private static final String MS_GRAPH_SUBSCRIPTION_TABLE = "MS_GRAPH_SUBSCRIPTION";
 
 	/**

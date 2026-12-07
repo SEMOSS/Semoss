@@ -84,7 +84,6 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
-import prerna.util.QueryExecutionUtility.StatementBinder;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
@@ -178,10 +177,6 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			+ "AND INSIGHTID=? AND ";
 	private static final String DELETE_INSIGHT_USER = "DELETE FROM USERINSIGHTPERMISSION WHERE PROJECTID=? "
 			+ "AND INSIGHTID=? AND ";
-	// the columns a person's grant is copied with when a grant with no login type
-	// is split into one per login
-	private static final String GRANT_COPY_COLUMNS = "PERMISSION, PERMISSIONGRANTEDBY, PERMISSIONGRANTEDBYTYPE, "
-			+ "DATEADDED, ENDDATE";
 	/** Text a change for a person gets when their id has logins of several types */
 	static final String SEVERAL_LOGIN_TYPES = "This user id belongs to more than one login type. Send the type.";
 
@@ -1368,9 +1363,9 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * A person given access to a project, an engine or an insight is changed for
 	 * one login: a change that gives no login type takes the type of the id's sole
 	 * login, and is blocked as {@code LOGIN_TYPE_NEEDED} when the id has logins of
-	 * several types; an id with no login keeps no type, and matches its rows under
-	 * any type. A team's members and managers need the login type. A team's members
-	 * and managers have no level, so they can only be added or removed, and
+	 * several types; an id with no login keeps no type, and its rows are matched by
+	 * the id alone. A team's members and managers need the login type. A team's
+	 * members and managers have no level, so they can only be added or removed, and
 	 * managers have no end date. A model's public use and total have no id; see
 	 * {@link #readModelLimitChangeFields}. An app or engine on an engine has an id
 	 * and its catalog type; see {@link #readGranteeChangeFields}.
@@ -1751,7 +1746,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Reads when a login's access to an engine ends, from every row it has on it:
-	 * those with its id and login type, and those with its id and no login type.
+	 * those with its id and login type.
 	 *
 	 * @param userType the login type, or null for every row of the id
 	 * @return when a login's access to an engine ends: the latest end date among
@@ -1763,7 +1758,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		try {
 			endDates = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
 					"SELECT ENDDATE FROM ENGINEPERMISSION WHERE ENGINEID = ? AND USERID = ?"
-							+ (userType == null ? "" : " AND (TYPE = ? OR TYPE IS NULL)"),
+							+ (userType == null ? "" : " AND TYPE = ?"),
 					ps -> {
 						ps.setString(1, engineId);
 						ps.setString(2, userId);
@@ -2238,8 +2233,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	/**
 	 * Reads the rows that exist now for each login on a project, an engine or an
 	 * insight, in one query, ended or not, since a change writes over every row a
-	 * login has. A login's rows are those with its id and its login type, and those
-	 * with its id and no login type, which hold on each login of the id; a login
+	 * login has. A login's rows are those with its id and its login type; a login
 	 * with no login type has every row of its id. A login with more than one row
 	 * gets the highest level among them; a login whose only rows have no level maps
 	 * to null.
@@ -2273,7 +2267,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 				String rowType = ValueUtils.toStringOrNull(row[1]);
 				Integer level = row[2] instanceof Number number ? Integer.valueOf(number.intValue()) : null;
 				for (Pair<String, String> login : loginsById.getOrDefault(String.valueOf(row[0]), List.of())) {
-					if (login.getValue1() != null && rowType != null && !rowType.equals(login.getValue1())) {
+					if (login.getValue1() != null && !login.getValue1().equals(rowType)) {
 						continue;
 					}
 					Integer best = levels.get(login);
@@ -2405,12 +2399,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 			return;
 		}
 
-		// a person's grant is changed or removed for their login: their rows with no
-		// login type are first split into one per login of their id, so the other
-		// logins keep the access they had
-		if (subjectType != null && action != PermissionChange.Action.ADD) {
-			splitUntypedGrants(conn, target, subjectId, subjectType, options.removesInsightPermissions());
-		}
+		// a person's grant is changed or removed for their login
 		String login = loginCondition(subjectType);
 		switch (target.getResourceType()) {
 		case PROJECT:
@@ -2672,8 +2661,8 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 	/**
 	 * The condition that a person permission row is one login's grant: its id and
-	 * its login type. With no login type, which only a person with no account is
-	 * changed with, every row of the id.
+	 * its login type. With no login type, which only the first admin is changed
+	 * with before their first sign in, every row of the id.
 	 *
 	 * @param userType the login type, or null
 	 * @return the condition, whose values {@link #bindLogin} binds
@@ -2692,89 +2681,6 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		if (userType != null) {
 			ps.setString(index + 1, userType);
 		}
-	}
-
-	/**
-	 * Splits a person's grants on the target that have no login type into one grant
-	 * for each login of their id, with the same level, grantor and dates, so a
-	 * change for one login leaves the access of the others as it was. The logins
-	 * are the id's logins in SMSS_USER and the one the change is for. On an engine,
-	 * the Direct Limit kept with no login type is split the same way; on a project,
-	 * so are the person's grants on its insights when the change takes those away
-	 * too.
-	 *
-	 * @param userType        the login type the change is for
-	 * @param projectInsights whether the person's grants on the project's insights
-	 *                        are split too
-	 */
-	private static void splitUntypedGrants(Connection conn, PermissionTargetResource target, String userId,
-			String userType, boolean projectInsights) throws Exception {
-		switch (target.getResourceType()) {
-		case PROJECT:
-			splitUntypedRows(conn, "PROJECTPERMISSION", "PROJECTID", "PROJECTID=?", List.of(target.getId()), userId,
-					userType);
-			if (projectInsights) {
-				splitUntypedRows(conn, "USERINSIGHTPERMISSION", "PROJECTID, INSIGHTID", "PROJECTID=?",
-						List.of(target.getId()), userId, userType);
-			}
-			break;
-		case ENGINE:
-			splitUntypedRows(conn, "ENGINEPERMISSION", "ENGINEID", "ENGINEID=?", List.of(target.getId()), userId,
-					userType);
-			SecurityModelUsageLimitUtils.splitUntypedDirectLimit(conn, target.getId(), userId, userType);
-			break;
-		case INSIGHT:
-			splitUntypedRows(conn, "USERINSIGHTPERMISSION", "PROJECTID, INSIGHTID", "PROJECTID=? AND INSIGHTID=?",
-					List.of(target.getProjectId(), target.getId()), userId, userType);
-			break;
-		default:
-			break;
-		}
-	}
-
-	/**
-	 * Splits the rows of a person permission table that have the id and no login
-	 * type, among those the condition keeps, into one row for each login of the id
-	 * ({@link SecurityUserUtils#getLoginTypesWith}). Nothing is read past the count
-	 * when there are none.
-	 *
-	 * @param table         ENGINEPERMISSION, PROJECTPERMISSION or
-	 *                      USERINSIGHTPERMISSION
-	 * @param targetColumns the columns that say what a row is a grant on, copied as
-	 *                      they are
-	 * @param condition     the condition on those columns, with a parameter for
-	 *                      each value
-	 * @param values        the condition's values
-	 * @param userType      the login type the change is for
-	 */
-	private static void splitUntypedRows(Connection conn, String table, String targetColumns, String condition,
-			List<String> values, String userId, String userType) throws Exception {
-		String untyped = " FROM " + table + " WHERE " + condition + " AND USERID=? AND TYPE IS NULL";
-		StatementBinder bindUntyped = ps -> {
-			int i = 1;
-			for (String value : values) {
-				ps.setString(i++, value);
-			}
-			ps.setString(i, userId);
-		};
-		Integer count = QueryExecutionUtility.queryOne(conn, "SELECT COUNT(*)" + untyped, bindUntyped,
-				rs -> rs.getInt(1));
-		if (count == null || count == 0) {
-			return;
-		}
-		String copy = "INSERT INTO " + table + " (USERID, TYPE, " + targetColumns + ", " + GRANT_COPY_COLUMNS
-				+ ") SELECT USERID, ?, " + targetColumns + ", " + GRANT_COPY_COLUMNS + untyped;
-		for (String type : SecurityUserUtils.getLoginTypesWith(userId, userType)) {
-			QueryExecutionUtility.executeUpdate(conn, copy, ps -> {
-				ps.setString(1, type);
-				int i = 2;
-				for (String value : values) {
-					ps.setString(i++, value);
-				}
-				ps.setString(i, userId);
-			});
-		}
-		QueryExecutionUtility.executeUpdate(conn, "DELETE" + untyped, bindUntyped);
 	}
 
 	/**
@@ -3741,14 +3647,12 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		 * team's grant, public use or the total.
 		 *
 		 * @param key which limit on the engine
-		 * @return its limit now, or null for no limit defined. A person's grant falls
-		 *         back to the limit kept with no login type
-		 *         ({@link SecurityModelUsageLimitUtils#findDirectLimit}).
+		 * @return its limit now, or null for no limit defined. A person's grant is
+		 *         matched on its login type as
+		 *         {@link SecurityModelUsageLimitUtils#findDirectLimit} matches it.
 		 */
 		ModelUsageLimit current(ModelUsageLimitKey key) {
 			if (key.isDirect()) {
-				// a limit written when the login type was not known is kept with none,
-				// and applies to each login of the id
 				return SecurityModelUsageLimitUtils.findDirectLimit(current, key.engineId(), key.subjectId(),
 						key.subjectType());
 			}
@@ -3757,7 +3661,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 
 		/**
 		 * Whether a login has a Direct Limit on the engine: one kept with its login
-		 * type, or with none, which applies to each login of the id.
+		 * type.
 		 *
 		 * @param userId   a person's user id
 		 * @param userType the login type, or null to match a limit of the id under any
@@ -3768,7 +3672,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		boolean hasDirectLimit(String userId, String userType) {
 			for (ModelUsageLimitKey key : current.keySet()) {
 				if (key.isDirect() && userId.equals(key.subjectId())
-						&& (userType == null || key.subjectType() == null || userType.equals(key.subjectType()))) {
+						&& (userType == null || userType.equals(key.subjectType()))) {
 					return true;
 				}
 			}
