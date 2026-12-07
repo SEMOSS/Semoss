@@ -36,7 +36,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.logging.log4j.LogManager;
@@ -92,8 +91,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	protected PyTranslator pyTranslator = null;
 	protected File cacheFolder;
-	private ClientProcessWrapper cpw = null;
-	private final ReentrantLock startServerLock = new ReentrantLock();
+	private final ClientProcessWrapper cpw = new ClientProcessWrapper();
 
 	protected String varName = null;
 
@@ -150,116 +148,86 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
-	 * This method is responsible for starting the python process that is linked to
-	 * this model engine.
+	 * Starts the python process linked to this model engine, runs its init commands
+	 * and sends it the process prefix. Called through
+	 * {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)}, which holds
+	 * the wrapper's create lock, when the process is not running.
 	 * 
 	 * @param port The port number to use when creating the server/client
 	 *             connection.
 	 */
 	protected void startServer(int port) {
-		this.startServerLock.lock();
-		try {
-			if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
-				return;
-			}
-			if (this.workingDirectoryBasePath == null) {
-				this.createCacheFolder();
-			}
+		if (this.workingDirectoryBasePath == null) {
+			this.createCacheFolder();
+		}
 
-			// check if we have already created a process wrapper
-			ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
-			if (this.cpw != null) {
-				this.cpw.shutdown(false);
-			}
+		String timeout = "30";
+		if (this.smssProp.containsKey(Constants.IDLE_TIMEOUT)) {
+			timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT);
+		}
+		boolean debug = false;
 
-			String timeout = "30";
-			if (this.smssProp.containsKey(Constants.IDLE_TIMEOUT)) {
-				timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT);
-			}
-			if (cpwToInit.getSocketClient() == null) {
-				boolean debug = false;
+		// pull the relevant values from the smss
+		String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
+		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "INFO");
+		String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
+		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
 
-				// pull the relevant values from the smss
-				String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
-				String customClassPath = this.smssProp.getProperty("TCP_WORKER_CP");
-				String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "INFO");
-				String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
-				String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
-
-				if (port < 0) {
-					// port has not been forced
-					if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
-						try {
-							port = Integer.parseInt(forcePort);
-							debug = true;
-						} catch (NumberFormatException e) {
-							// ignore
-							classLogger.warn("Model {} has an invalid FORCE_PORT value",
-									SmssUtilities.getUniqueName(this.engineName, this.engineId));
-						}
-					}
-				}
-
-				String serverDirectory = this.cacheFolder.getAbsolutePath();
-				boolean nativePyServer = true;
+		if (port < 0) {
+			// port has not been forced
+			if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
 				try {
-					cpwToInit.setEngineOwned(true);
-					cpwToInit.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory,
-							customClassPath, debug, timeout, loggerLevel);
-				} catch (Exception e) {
-					classLogger.error("Failed to create the python process for engine: {}",
-							SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-					throw new IllegalArgumentException("Unable to connect to server for python model engine.");
-				}
-			} else if (!cpwToInit.getSocketClient().isConnected()) {
-				cpwToInit.shutdown(false);
-				try {
-					cpwToInit.reconnect();
-				} catch (Exception e) {
-					classLogger.error("Failed to reconnect to the python process for engine: {}",
-							SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-					throw new IllegalArgumentException("Failed to start TCP Server for Python Model Engine: "
-							+ SmssUtilities.getUniqueName(this.engineName, this.engineId));
-				}
-			}
-
-			// create the py translator
-			Insight processInsight = new Insight();
-			InsightStore.getInstance().put(processInsight);
-			this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
-
-			try {
-				// execute all the basic commands
-				String initCommands = this.smssProp.getProperty(Constants.INIT_MODEL_ENGINE);
-				// break the commands seperated by ;
-				String[] commands = initCommands.split(PyUtils.PY_COMMAND_SEPARATOR);
-				// replace the Vars
-				for (int commandIndex = 0; commandIndex < commands.length; commandIndex++) {
-					commands[commandIndex] = fillVars(commands[commandIndex]);
-				}
-				this.pyTranslator.runEmptyPyNoCancelTrace(commands);
-				// for debugging...
-				classLogger.info("Initializing '{}' python process with commands >>> {}",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId), String.join("\n", commands));
-
-				// run a prefix command
-				setPrefix(cpwToInit);
-
-				// finally set the cpw in the class
-				this.cpw = cpwToInit;
-			} catch (Exception e) {
-				classLogger.error("Failed to  to the python process for engine: {}",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-				if (cpwToInit != null) {
-					classLogger.warn(
-							"Able to start the python process for the python model engine {} but the start script failed",
+					port = Integer.parseInt(forcePort);
+					debug = true;
+				} catch (NumberFormatException e) {
+					// ignore
+					classLogger.warn("Model {} has an invalid FORCE_PORT value",
 							SmssUtilities.getUniqueName(this.engineName, this.engineId));
-					cpwToInit.shutdown(false);
 				}
-				throw e;
 			}
-		} finally {
-			this.startServerLock.unlock();
+		}
+
+		String serverDirectory = this.cacheFolder.getAbsolutePath();
+		boolean nativePyServer = true;
+		try {
+			this.cpw.setEngineOwned(true);
+			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
+					loggerLevel);
+		} catch (Exception e) {
+			classLogger.error("Failed to create the python process for engine: {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			throw new IllegalArgumentException("Unable to connect to server for python model engine.");
+		}
+
+		// create the py translator
+		Insight processInsight = new Insight();
+		InsightStore.getInstance().put(processInsight);
+		this.pyTranslator = new PyTranslator(this.cpw.getSocketClient(), processInsight);
+
+		try {
+			// execute all the basic commands
+			String initCommands = this.smssProp.getProperty(Constants.INIT_MODEL_ENGINE);
+			// break the commands seperated by ;
+			String[] commands = initCommands.split(PyUtils.PY_COMMAND_SEPARATOR);
+			// replace the Vars
+			for (int commandIndex = 0; commandIndex < commands.length; commandIndex++) {
+				commands[commandIndex] = fillVars(commands[commandIndex]);
+			}
+			this.pyTranslator.runEmptyPyNoCancelTrace(commands);
+			// for debugging...
+			classLogger.info("Initializing '{}' python process with commands >>> {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), String.join("\n", commands));
+
+			// run a prefix command
+			setPrefix();
+		} catch (Exception e) {
+			classLogger.error("Failed to initialize the python process for engine: {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			classLogger.warn(
+					"Able to start the python process for the python model engine {} but the start script failed",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId));
+			this.cpw.shutdown(false);
+			throw e;
 		}
 	}
 
@@ -268,6 +236,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	 * aliases the python message builders accept.
 	 */
 	private static boolean hasMaxTokensParam(Map<String, Object> parameters) {
+		// The same names ModelUsageRestrictionUtility.requestedMaxTokens reads
 		return parameters.containsKey(MAX_TOKENS) || parameters.containsKey("max_completion_tokens")
 				|| parameters.containsKey("max_output_tokens") || parameters.containsKey("max_new_tokens");
 	}
@@ -304,8 +273,11 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	 * Caller-supplied values never override engine metadata (including in routers).
 	 */
 	private Map<String, Object> withInputModalities(Map<String, Object> parameters) {
+		// A copy, so the caller's parameters are not changed
 		Map<String, Object> prepared = parameters == null ? new HashMap<>() : new HashMap<>(parameters);
+		// A caller's own value is dropped; only the engine's metadata sets it
 		prepared.remove(INPUT_MODALITIES_PARAM);
+		// Clients that prepare documents get the engine's modality names, sorted
 		if (supportsDocumentInputProcessing() && this.inputModalities != null) {
 			prepared.put(INPUT_MODALITIES_PARAM, this.inputModalities.stream().map(Enum::name).sorted().toList());
 		}
@@ -316,31 +288,55 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	 * This method checks whether the socket client is instantiated and connected.
 	 */
 	protected void checkSocketStatus() {
-		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
-			this.startServer(-1);
-		}
+		// Under the wrapper's create lock, a missing or disconnected client is shut
+		// down and startServer starts the process; -1 leaves the port to it
+		this.cpw.getOrStartSocketClient(() -> startServer(-1));
 	}
 
 	/**
 	 * 
 	 */
-	private void setPrefix(ClientProcessWrapper cpwToInit) {
-		this.prefix = cpwToInit.getPrefix();
+	private void setPrefix() {
+		this.prefix = this.cpw.getPrefix();
 		PayloadStruct prefixPayload = new PayloadStruct();
 		prefixPayload.payload = new String[] { "prefix", this.prefix };
 		prefixPayload.operation = PayloadStruct.OPERATION.CMD;
-		cpwToInit.getSocketClient().executeCommand(prefixPayload);
+		this.cpw.getSocketClient().executeCommand(prefixPayload);
 	}
 
+	/**
+	 * Runs one ask through the engine's Python process and returns the model's
+	 * reply. The parameters become keyword arguments of the Python client's
+	 * {@code ask}. The input message is not read here: the model gets the
+	 * {@code message_json} in the parameters, which the caller puts there.
+	 *
+	 * @param inputMessage the message the model answers
+	 * @param insight      the insight of the call, for the room check and the
+	 *                     Python call
+	 * @param roomId       the room the call is made in
+	 * @param parameters   the call's parameters, with its {@code message_json}
+	 * @return the model's reply, or an error response when the client caught a
+	 *         provider error
+	 * @throws IllegalArgumentException when the room is closed, the model does not
+	 *                                  take the thinking or effort asked for, or
+	 *                                  the reply cannot be read
+	 * @throws ModelUsageLimitException when the client finds the call does not fit
+	 *                                  in what is left of the usage limit
+	 */
 	@Override
 	public AskModelEngineResponse askCall(InputMessage inputMessage, Insight insight, String roomId,
 			Map<String, Object> parameters) {
+		// A room its user removed, or that a guardrail or an admin closed, takes
+		// no more asks
 		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserId(), roomId)) {
 			throw new IllegalArgumentException(
 					"The room being referenced has been permanently closed. Please open a new room");
 		}
+		// Starts the engine's Python process when it is not running
 		checkSocketStatus();
 
+		// A copy of the parameters from here on, so the caller's map is not
+		// changed; it carries the engine's input modalities to the client
 		parameters = withInputModalities(parameters);
 
 		// ride the engine's saved built-in tool selection and max output
@@ -357,9 +353,13 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			}
 		}
 
+		// Thinking and effort as the model's reasoning metadata allows, and no
+		// temperature for a model that takes none
 		parameters = applyReasoningParameters(parameters);
 		parameters = applyTemperatureParameter(parameters);
 
+		// The Python call: the client object's ask, with each parameter as a
+		// keyword argument written as a Python value
 		StringBuilder callMaker = new StringBuilder(varName + ".ask(");
 		if (parameters != null && !parameters.isEmpty()) {
 			Iterator<Map.Entry<String, Object>> paramEntries = parameters.entrySet().iterator();
@@ -374,30 +374,38 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			}
 		}
 
+		// The prefix the engine sent the process when it started goes on last
 		if (this.prefix != null) {
 			callMaker.append(", prefix='").append(prefix).append("'");
 		}
 
 		callMaker.append(")");
 
-		classLogger.debug("Running model command {}", callMaker.toString());
+		classLogger.debug("Running model ask for {}", this.engineId);
 
+		// This thread waits here for the process's reply. The socket client's reader
+		// thread matches the stream payloads sent meanwhile to this call and hands
+		// them to PixelJobManager.addStreamOut under this thread's job id
 		Object output = pyTranslator.runDirectPyNoCancelTrace(insight, callMaker.toString());
 		// the client refused the call before the provider saw it: it does not fit in
 		// what is left of the usage limit
 		if (ModelUsageTicket.callDoesNotFit(output)) {
 			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
 		}
+		// The reply map becomes a response: a reply, or an error response when the
+		// client caught a provider error
 		AskModelEngineResponse response = null;
 		try {
 			response = AskModelEngineResponse.fromObject(output);
 		} catch (Exception e) {
-			classLogger.error("Could not create response object from output: {}", output, e);
+			// A reply that cannot be read fails the call
+			classLogger.error("Could not create model response object", e);
 			throw new IllegalArgumentException(e.getMessage());
 		}
 
-		// DON'T UPDATE CHAT HISTORY IF RESPONSE IS AN ERRROR
 		if (response instanceof AskErrorModelEngineResponse error) {
+			// An error response is logged and returned, for AbstractModelEngine.askRoom
+			// to turn into an exception
 			classLogger.warn("Model returned an error: {}", response.getStringResponse());
 			// the engine of a model KServe serves says so when that model is not running
 			return ServedModelGuard.explain(this.smssProp, error);
@@ -669,9 +677,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	@Override
 	public void close() throws IOException {
-		if (this.cpw != null) {
-			this.cpw.shutdown(true);
-		}
+		this.cpw.shutdown(true);
 	}
 
 	/**

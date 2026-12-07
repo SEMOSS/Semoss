@@ -31,14 +31,14 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Vector;
+import java.util.ArrayList;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteProjectRunner;
@@ -77,22 +77,22 @@ public class DeleteProjectReactor extends AbstractReactor {
 		for (String projectId : projectIds) {
 			User user = this.insight.getUser();
 
+			// When deletes of this project type are kept for admins, this reactor
+			// refuses every caller, admins included; admins delete through
+			// AdminDeleteProjectReactor
 			// we may have the alias
-			projectId = SecurityProjectUtils.testUserProjectIdForAlias(this.insight.getUser(), projectId);
-			boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-			if (!isAdmin) {
-				if (AbstractSecurityUtils.adminOnlyProjectDelete(projectId)) {
-					throwFunctionalityOnlyExposedForAdminsError();
-				}
-
-				boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
-				if (!isOwner) {
-					throw new IllegalArgumentException("Project " + projectId
-							+ " does not exist or user does not have permissions to delete the project. "
-							+ "User must be the owner to perform this function.");
-				}
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.DELETE)) {
+				throwFunctionalityOnlyExposedForAdminsError();
 			}
 
+			boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
+			if (!isOwner) {
+				throw new IllegalArgumentException("Project " + projectId
+						+ " does not exist or user does not have permissions to delete the project. "
+						+ "User must be the owner to perform this function.");
+			}
+
+			// Projects built into the platform cannot be deleted, even by their owner
 			if (SystemDefaultEngines.getSystemApps().contains(projectId)
 					|| SystemDefaultEngines.getSystemSkills().contains(projectId)
 					|| SystemDefaultEngines.getSystemMCPs().contains(projectId)
@@ -129,6 +129,7 @@ public class DeleteProjectReactor extends AbstractReactor {
 	 */
 	private boolean deleteProject(IProject project) {
 		String projectId = project.getProjectId();
+		// An automation's scheduled jobs are removed with it
 		if (project.getProjectType() == IProject.PROJECT_TYPE.AUTOMATION) {
 			SchedulerDatabaseUtility.removeJobsForProject(projectId);
 		}
@@ -144,7 +145,7 @@ public class DeleteProjectReactor extends AbstractReactor {
 		// remove from DIHelper
 		UploadUtilities.removeProjectFromDIHelper(projectId);
 		// remove from security
-		SecurityProjectUtils.deleteProject(projectId);
+		SecurityProjectUtils.deleteProject(this.insight.getUser(), projectId);
 		// remove from user tracking
 		UserTrackingUtils.deleteProject(projectId);
 
@@ -164,7 +165,7 @@ public class DeleteProjectReactor extends AbstractReactor {
 	 * @return list of projects to delete
 	 */
 	public List<String> getProjectIds() {
-		List<String> projectIds = new Vector<String>();
+		List<String> projectIds = new ArrayList<>();
 
 		// see if added as key
 		GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[0]);

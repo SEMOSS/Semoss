@@ -43,17 +43,21 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.gson.reflect.TypeToken;
 
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
-import prerna.reactor.engine.AbstractEngineFileReactor;
+import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -64,27 +68,29 @@ import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
-public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor {
+public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreatePythonFunctionEngineReactor.class);
 
 	public CreatePythonFunctionEngineReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.FUNCTION.getKey(), ReactorKeysEnum.FUNCTION_DETAILS.getKey(),
-				ReactorKeysEnum.CONTENT.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.FUNCTION.getKey(),
+				ReactorKeysEnum.FUNCTION_DETAILS.getKey(), ReactorKeysEnum.CONTENT.getKey() };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		User user = this.insight.getUser();
-		validateUserAndEngineAccess(user);
+		User user = requireUser();
+		if (!SecurityQueryUtils.userIsPublisher(user)) {
+			throwUserNotPublisherError();
+		}
 		// validate we have not restricted this to only admins
-		if (AbstractSecurityUtils.adminOnlyFunctionAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
 		organizeKeys();
 
-		String functionEngineName = getStringFromKeyOrCurRowStringValue(ReactorKeysEnum.FUNCTION.getKey());
+		String functionEngineName = this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey());
 		if (functionEngineName == null || (functionEngineName = functionEngineName.trim()).isEmpty()) {
 			throw new NullPointerException("Must define the name of the new function engine");
 		}
@@ -103,6 +109,8 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 		}
 		String functionTypeStr = (String) functionDetails.get(IFunctionEngine.FUNCTION_TYPE);
 		String pythonFileName = (String) functionDetails.get(IFunctionEngine.PYTHON_FILE_NAME);
+		// A missing function type defaults to LOCAL_PYTHON, the only type this
+		// reactor accepts
 		if (functionTypeStr == null || (functionTypeStr = functionTypeStr.trim()).isEmpty()) {
 			functionTypeStr = FunctionTypeEnum.LOCAL_PYTHON.getFunctionName();
 		}
@@ -149,17 +157,19 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 			function.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(functionId, functionName, function, smssFile);
 			SecurityEngineUtils.addEngine(functionId, false, user);
+			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(),
+					functionDetails);
 
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider ap : logins) {
-				SecurityEngineUtils.addEngineOwner(functionId, user.getAccessToken(ap).getId());
-			}
+			SecurityEngineUtils.addEngineOwner(user, functionId);
 
 			ClusterUtil.pushEngine(functionId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.FUNCTION_CREATE, AuditTargetType.FUNCTION,
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create Python function engine '{}' ({})", functionName, functionId, e);
+			// Closes the engine and deletes its smss files, its assets folder, its
+			// DIHelper entries and its stored secrets; the error comes back as the
+			// result instead of being thrown
 			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}
@@ -207,6 +217,8 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 		}
 		// UI has passed the full .py content
 		if (fileContent != null && !fileContent.trim().isEmpty()) {
+			// Java style escapes in the content, such as \n, are turned back into
+			// the characters they stand for
 			String unescapedScript = StringEscapeUtils.unescapeJava(fileContent);
 			try (BufferedWriter writer = new BufferedWriter(new FileWriter(mainPy))) {
 				writer.write(unescapedScript);
@@ -235,10 +247,14 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 			throw new IllegalArgumentException("Must define the Python function name");
 		}
 		String pythonFunctionName = configuredFunctionName.toString().trim();
+		// These names are written into the Python source, so each must be a plain
+		// identifier
 		validatePythonIdentifier(pythonFunctionName, "function name");
 		for (String requiredParam : requiredParams) {
 			validatePythonIdentifier(requiredParam, "required parameter");
 		}
+		// The starter function takes each required parameter as a str, lists each
+		// in its docstring with its description, and prints each
 		String functionParameters = requiredParams.stream().map(param -> "    " + param + ": str,")
 				.collect(Collectors.joining("\n"));
 		String parameterDocumentation = requiredParams.stream()
@@ -280,32 +296,22 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return """
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("""
 				Create and register a LOCAL_PYTHON function engine. The reactor writes the supplied Python source
 				to the engine assets folder, or generates a starter function from the function metadata when no
 				source content is supplied.
-				""";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (ReactorKeysEnum.FUNCTION.getKey().equals(key)) {
-			return "The catalog name for the new Python function engine. It is normalized to UpperCamelCase for the engine name.";
-		} else if (ReactorKeysEnum.FUNCTION_DETAILS.getKey().equals(key)) {
-			return """
-					The function-engine SMSS properties. The map must define FUNCTION_TYPE as LOCAL_PYTHON,
-					PYTHON_FILE_NAME, FUNCTION_NAME, and FUNCTION_DESCRIPTION. FUNCTION_PARAMETERS and
-					FUNCTION_REQUIRED_PARAMETERS are used when generating starter source.
-					""";
-		} else if (ReactorKeysEnum.CONTENT.getKey().equals(key)) {
-			return """
-					Optional complete Python source for the configured file. When omitted, the reactor generates a
-					starter function with the configured function name, required parameters, parameter documentation,
-					and placeholder print statements.
-					""";
-		}
-
-		return super.getDescriptionForKey(key);
+				""").key(ReactorKeysEnum.CATALOG_NAME,
+				"The catalog name for the new Python function engine. It is normalized to UpperCamelCase for the engine name.")
+				.key(ReactorKeysEnum.FUNCTION_DETAILS, """
+						The function-engine SMSS properties. The map must define FUNCTION_TYPE as LOCAL_PYTHON,
+						PYTHON_FILE_NAME, FUNCTION_NAME, and FUNCTION_DESCRIPTION. FUNCTION_PARAMETERS and
+						FUNCTION_REQUIRED_PARAMETERS are used when generating starter source.
+						""").key(ReactorKeysEnum.CONTENT,
+						"""
+								Optional complete Python source for the configured file. When omitted, the reactor generates a
+								starter function with the configured function name, required parameters, parameter documentation,
+								and placeholder print statements.
+								""");
 	}
 }

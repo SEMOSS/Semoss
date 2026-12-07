@@ -68,6 +68,7 @@ import prerna.auth.access.ModelUsageLimitRule.Metric;
 import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.notifications.NotificationDbUtils;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
@@ -127,7 +128,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertTrue(SecurityEngineUtils.engineExists("testdb"));
 
 		// make sure user is owner to that way we can query for it
-		SecurityEngineUtils.addEngineOwner("testdb", "adminid");
+		SecurityEngineUtils.addEngineOwner(user, "testdb");
 
 		// assert engine exists now
 		List<Map<String, Object>> engineList = SecurityEngineUtils.getUserEngineList(user, null, null);
@@ -269,9 +270,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		SecurityEngineUtils.addEngine("engineId", "engineName", IEngine.CATALOG_TYPE.DATABASE, "subtype", "cost", true,
 				user);
-		String userId = user.getPrimaryLoginToken().getId();
-
-		SecurityEngineUtils.addEngineOwner("engineId", userId);
+		SecurityEngineUtils.addEngineOwner(user, "engineId");
 
 		List<String> owners = SecurityEngineUtils.getEngineOwners("engineId");
 		assertEquals(1, owners.size());
@@ -297,15 +296,43 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	///
-	/// getActualUserEnginePermission
+	/// getCurrentUserEngineLevel
 	///
 
 	@Test
-	void testGetActualUserEnginePermission() {
+	void testGetCurrentUserEngineLevel_owner() {
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
 
-		assertEquals("OWNER", SecurityEngineUtils.getActualUserEnginePermission(user, "testId"));
+		assertEquals(AccessPermissionEnum.OWNER, SecurityEngineUtils.getCurrentUserEngineLevel(user, "testId"));
+	}
+
+	@Test
+	void testGetCurrentUserEngineLevel_noAccessAndPublic() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+
+		assertNull(SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
+
+		SecurityEngineUtils.setEngineGlobal(user, "testId", true);
+		assertEquals(AccessPermissionEnum.READ_ONLY, SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
+	}
+
+	@Test
+	void testGetCurrentUserEngineLevel_theHigherOfOwnAndTeam() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, "user2id", "testId", "READ_ONLY");
+		assertEquals(AccessPermissionEnum.READ_ONLY, SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
+
+		AdminSecurityGroupUtils teams = AdminSecurityGroupUtils.getInstance(user);
+		teams.addGroup(user, "team", "CUSTOM", "a team");
+		teams.addUserToGroup(user, "team", "user2id", "NATIVE", null);
+		teams.addGroupEnginePermission(user, "team", "CUSTOM", "testId", AccessPermissionEnum.EDIT.getId(), null);
+
+		assertEquals(AccessPermissionEnum.EDIT, SecurityEngineUtils.getCurrentUserEngineLevel(user2, "testId"));
 	}
 
 	///
@@ -368,16 +395,16 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("id1", "name1", IEngine.CATALOG_TYPE.GUARDRAIL, user);
 
-		SecurityEngineUtils.setDefaultEngineMarkdown("id1", "First default");
+		SecurityEngineUtils.setDefaultEngineMarkdown(user, "id1", "First default");
 		assertEquals("First default", SecurityEngineUtils
 				.getAggregateEngineMetadata("id1", List.of(Constants.MARKDOWN), false).get(Constants.MARKDOWN));
 
-		SecurityEngineUtils.setDefaultEngineMarkdown("id1", "Second default");
+		SecurityEngineUtils.setDefaultEngineMarkdown(user, "id1", "Second default");
 		assertEquals("First default", SecurityEngineUtils
 				.getAggregateEngineMetadata("id1", List.of(Constants.MARKDOWN), false).get(Constants.MARKDOWN));
 
-		SecurityEngineUtils.updateEngineMetadata("id1", Map.of(Constants.MARKDOWN, ""));
-		SecurityEngineUtils.setDefaultEngineMarkdown("id1", "Replacement default");
+		SecurityEngineUtils.updateEngineMetadata(user, "id1", Map.of(Constants.MARKDOWN, ""));
+		SecurityEngineUtils.setDefaultEngineMarkdown(user, "id1", "Replacement default");
 		assertEquals("Replacement default", SecurityEngineUtils
 				.getAggregateEngineMetadata("id1", List.of(Constants.MARKDOWN), false).get(Constants.MARKDOWN));
 	}
@@ -403,7 +430,51 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
 
-		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("adminid", "testId"));
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("adminid", "NATIVE", "testId"));
+	}
+
+	/**
+	 * Asking again replaces the request that waited, and a request that was
+	 * withdrawn no longer waits.
+	 */
+	@Test
+	void testGetUserAccessRequestEnginePermission_readsTheRequestThatWaits() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to read it",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to change it",
+				AccessPermissionEnum.EDIT.getId(), user2);
+		assertEquals(AccessPermissionEnum.EDIT.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+
+		assertTrue(OwnAccessRequests.withdraw(OwnAccessRequests.ENGINE, "testId", user2));
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+	}
+
+	/**
+	 * The same id under another login type is another person, with no request, and
+	 * no login type matches the id alone.
+	 */
+	@Test
+	void testGetUserAccessRequestEnginePermission_isOfTheLoginTypeAsked() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+
+		SecurityEngineUtils.setUserAccessRequest("user2id", "NATIVE", "testId", "to read it",
+				AccessPermissionEnum.READ_ONLY.getId(), user2);
+
+		assertNull(SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "GOOGLE", "testId"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", "NATIVE", "testId"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserAccessRequestEnginePermission("user2id", null, "testId"));
 	}
 
 	///
@@ -435,7 +506,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		updatesMap.put("engineType", IEngine.CATALOG_TYPE.DATABASE);
 		updatesMap.put("permission", "EDIT");
 		updates.add(updatesMap);
-		SecurityEngineUtils.updateEngineUserPermissions(user, updates);
+		syncEnginePermissions(user, updates);
 
 		UnitTestSecurityAuthUtils.createUser("second", false);
 		List<Map<String, String>> requests = new ArrayList<>();
@@ -517,7 +588,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		updatesMap.put("engineType", IEngine.CATALOG_TYPE.DATABASE);
 		updatesMap.put("permission", "EDIT");
 		updates.add(updatesMap);
-		SecurityEngineUtils.updateEngineUserPermissions(user, updates);
+		syncEnginePermissions(user, updates);
 
 		List<String> requestIds = new ArrayList<>();
 
@@ -924,7 +995,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
 
-		SecurityEngineUtils.deleteEngine("testId");
+		SecurityEngineUtils.deleteEngine(user, "testId");
 
 		assertFalse(SecurityEngineUtils.engineExists("testId"));
 		assertFalse(SecurityEngineUtils.userIsOwner(user, "testId"));
@@ -944,10 +1015,38 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		saveLimit(ModelUsageLimitKey.publicUse("testId"), tokensADay(10));
 		saveLimit(ModelUsageLimitKey.direct("otherId", "adminid", null), tokensADay(100));
 
-		SecurityEngineUtils.deleteEngine("testId");
+		SecurityEngineUtils.deleteEngine(user, "testId");
 
 		assertTrue(SecurityModelUsageLimitUtils.getEngineLimits("testId").isEmpty());
 		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.direct("otherId", "adminid", null)));
+	}
+
+	/**
+	 * The teams given the engine and people's favorites of it go with the engine,
+	 * and another engine keeps its own.
+	 */
+	@Test
+	void testDeleteEngine_removesTeamAccessAndFavorites() throws Exception {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
+		UnitTestSecurityAuthUtils.createEngine("otherId", "otherAlias", user);
+		for (String engineId : List.of("testId", "otherId")) {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					"INSERT INTO GROUPENGINEPERMISSION (ID, TYPE, ENGINEID, PERMISSION) VALUES (?,?,?,?)", ps -> {
+						ps.setString(1, "data");
+						ps.setString(2, "CUSTOM");
+						ps.setString(3, engineId);
+						ps.setInt(4, AccessPermissionEnum.READ_ONLY.getId());
+					});
+			SecurityEngineUtils.setEngineFavorite(user, engineId, true);
+		}
+
+		SecurityEngineUtils.deleteEngine(user, "testId");
+
+		assertEquals(0L, rowsOfEngine("GROUPENGINEPERMISSION", "testId"));
+		assertEquals(0L, rowsOfEngine("USERENGINEPREFERENCE", "testId"));
+		assertEquals(1L, rowsOfEngine("GROUPENGINEPERMISSION", "otherId"));
+		assertEquals(1L, favoriteRows("otherId"));
 	}
 
 	///
@@ -1067,20 +1166,6 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	}
 
 	///
-	/// removeExpiredEngineUser
-	///
-
-	@Test
-	void testRemoveExpiredEngineUser() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
-
-		SecurityEngineUtils.removeExpiredEngineUser("adminid", "testId");
-		assertFalse(SecurityEngineUtils.userIsOwner(user, "testId"));
-		assertFalse(SecurityEngineUtils.userCanViewEngine(user, "testId"));
-	}
-
-	///
 	/// setEngineGlobal
 	///
 
@@ -1098,20 +1183,6 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		assertFalse(SecurityEngineUtils.engineIsGlobal("testId"));
 		SecurityEngineUtils.setEngineGlobal(user, "testId", true);
-		assertTrue(SecurityEngineUtils.engineIsGlobal("testId"));
-	}
-
-	///
-	/// setEngineCompletelyGlobal
-	///
-
-	@Test
-	void testSetEngineCompletelyGlobal() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testId", "testAlias", user);
-
-		assertFalse(SecurityEngineUtils.engineIsGlobal("testId"));
-		SecurityEngineUtils.setEngineCompletelyGlobal("testId");
 		assertTrue(SecurityEngineUtils.engineIsGlobal("testId"));
 	}
 
@@ -1274,7 +1345,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		Map<String, Object> meta = Map.of("domain", "value1", "description", List.of("list1", "list2"), "markdown",
 				"#title");
-		SecurityEngineUtils.updateEngineMetadata("testId", meta);
+		SecurityEngineUtils.updateEngineMetadata(user, "testId", meta);
 
 		Map<String, Object> ret = SecurityEngineUtils.getAggregateEngineMetadata("testId",
 				List.of("domain", "description"), true);
@@ -1344,8 +1415,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertTrue(engines.contains("testId2"));
 
 		// NOTE: This seems weird that two methods called something similar differ on if
-		// the engine is set to
-		// global
+		// the engine is set to global
 		assertTrue(SecurityEngineUtils.userHasExplicitAccess(user2, "testId"));
 		assertFalse(SecurityEngineUtils.userHasExplicitAccess(user2, "testId2"));
 	}
@@ -1436,7 +1506,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		Map<String, Object> meta = Map.of("domain", "value1", "description", List.of("list1", "list2"), "markdown",
 				"#title");
-		SecurityEngineUtils.updateEngineMetadata("testId", meta);
+		SecurityEngineUtils.updateEngineMetadata(user, "testId", meta);
 
 		List<Map<String, Object>> metadata = SecurityEngineUtils.getAvailableMetaValues(List.of("testId"),
 				List.of("domain"));
@@ -1538,7 +1608,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		Map<String, Object> meta = Map.of("domain", "value1", "description", List.of("list1", "list2"), "markdown",
 				"#title");
-		SecurityEngineUtils.updateEngineMetadata("testId2", meta);
+		SecurityEngineUtils.updateEngineMetadata(user2, "testId2", meta);
 
 		List<Map<String, Object>> vals = SecurityEngineUtils.getUserDiscoverableEngineList(user,
 				List.of("DATABASE", "FUNCTION"), List.of("testId", "testId2"), Map.of("domain", "value1"), null, "0",
@@ -1597,7 +1667,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		updatesMap.put("engineType", IEngine.CATALOG_TYPE.MODEL);
 		updatesMap.put("permission", "READ_ONLY");
 		updates.add(updatesMap);
-		SecurityEngineUtils.updateEngineUserPermissions(user, updates);
+		syncEnginePermissions(user, updates);
 
 		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
 				SecurityEngineUtils.getUserEnginePermission("adminid", "keptId"));
@@ -1615,7 +1685,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		List<Map<String, Object>> updates = new ArrayList<>();
 		updates.add(loginSyncGrant("newId", "EDIT"));
-		List<Map<String, Object>> added = SecurityEngineUtils.updateEngineUserPermissions(user, updates);
+		List<Map<String, Object>> added = syncEnginePermissions(user, updates);
 
 		assertEquals(1, added.size());
 		assertEquals("newId", added.getFirst().get("engineId"));
@@ -1638,7 +1708,7 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		addCheck("SYNC_FAIL", "ENGINEPERMISSION", "ENGINEID <> 'rejectId'");
 		try {
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-					() -> SecurityEngineUtils.updateEngineUserPermissions(user, updates));
+					() -> syncEnginePermissions(user, updates));
 			assertEquals("An error occurred while updating the user engine permissions in db ", e.getMessage());
 		} finally {
 			dropCheck("SYNC_FAIL", "ENGINEPERMISSION");
@@ -1670,23 +1740,6 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 	private static ModelUsageLimit tokensADay(long amount) {
 		return ModelUsageLimit
 				.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.EACH_PERSON)));
-	}
-
-	///
-	/// updateEngineToolApp
-	///
-
-	@Test
-	void testUpdateEngineToolApp() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createEngine("testId", "ta", user);
-
-		SecurityEngineUtils.updateEngineToolApp("testId", "testToolApp");
-
-		List<Map<String, Object>> engineList = SecurityEngineUtils.getUserEngineList(user, null, null);
-		assertEquals(1, engineList.size());
-
-		assertEquals("testToolApp", engineList.getFirst().get("engine_tool_app"));
 	}
 
 	///
@@ -1941,6 +1994,11 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 				"SELECT COUNT(*) FROM USERENGINEPREFERENCE WHERE ENGINEID=? AND FAVORITE=TRUE", engineId)).longValue();
 	}
 
+	private long rowsOfEngine(String table, String engineId) throws SQLException {
+		return ((Number) UnitTestGroupTables.queryValue(securityDb,
+				"SELECT COUNT(*) FROM " + table + " WHERE ENGINEID=?", engineId)).longValue();
+	}
+
 	private static String pendingRequestId(String engineId) {
 		List<Map<String, Object>> pending = SecurityEngineUtils.getUserAccessRequestsByEngine(engineId);
 		assertEquals(1, pending.size());
@@ -1975,4 +2033,22 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 				QueryExecutionUtility.NO_PARAMETERS);
 	}
 
+	/**
+	 * Replaces a person's engine permissions the way the platform's own permission
+	 * sync does, inside a platform operation.
+	 */
+	private static List<Map<String, Object>> syncEnginePermissions(User user, List<Map<String, Object>> updates)
+			throws Exception {
+		try (PlatformOperation operation = PlatformOperation.begin("test permission sync")) {
+			return SecurityEngineUtils.updateEngineUserPermissions(user, updates);
+		}
+	}
+
+	@Test
+	void testUpdateEngineUserPermissions_onlyThePlatformReplacesThem() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+
+		assertThrows(IllegalArgumentException.class,
+				() -> SecurityEngineUtils.updateEngineUserPermissions(user, new ArrayList<>()));
+	}
 }

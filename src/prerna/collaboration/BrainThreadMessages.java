@@ -27,7 +27,9 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -37,14 +39,22 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+
 import prerna.auth.User;
+import prerna.io.connector.ConnectorGuards;
+import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftMessageDisplay;
+import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.security.HttpHelperUtility;
 
 // The filtered thread read behind brain_get_thread. Today's rules run before any body is
 // fetched; bodies come from the source at call time, go through BrainMessageText, and are never stored.
@@ -54,6 +64,12 @@ public final class BrainThreadMessages {
 
 	private static final int DEFAULT_LIMIT = 20;
 	private static final int MAX_LIMIT = 100;
+
+	private record LiveEmailRef(String graphId, String conversationId, String threadId) {
+	}
+
+	private static final Cache<String, LiveEmailRef> LIVE_EMAIL_REFS = Caffeine.newBuilder()
+			.expireAfterAccess(Duration.ofHours(24)).maximumSize(10_000).build();
 
 	private record Row(String messageKey, String graphId, String personId, String folder, String at, String decision) {
 	}
@@ -99,10 +115,13 @@ public final class BrainThreadMessages {
 				includeDisplayBody, cursor, includeAttachments);
 	}
 
-	/** An exact email the owner can compose against, with current source and ingestion checks. */
+	/** An exact email the owner can compose against or be shown, with current source and ingestion checks. */
 	public static Map<String, Object> composeSource(User user, String emailId) {
 		if (emailId == null || emailId.isBlank()) {
 			return null;
+		}
+		if (!CollaborationUtils.brainEnabled()) {
+			return liveComposeSource(user, emailId);
 		}
 		boolean reference = emailId.startsWith("email:");
 		String id = reference ? emailId.substring("email:".length()) : emailId;
@@ -133,6 +152,7 @@ public final class BrainThreadMessages {
 		source.put("id", email.graphId());
 		String subject = CollaborationDbUtils.asString(email.message().get("subject"));
 		source.put("subject", subject == null ? "" : subject);
+		source.put("threadId", threadId);
 		return source;
 	}
 
@@ -159,6 +179,23 @@ public final class BrainThreadMessages {
 				rs -> new String[] { rs.getString("SOURCE"), rs.getString("THREAD_KEY"),
 						String.valueOf(Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "MUTED"))) },
 				ownerId, ownerType, threadId);
+		if (!CollaborationUtils.brainEnabled()) {
+			if (thread == null) {
+				if (threadId.startsWith("th-")) {
+					throw new IllegalArgumentException("Thread not found");
+				}
+				return readLiveEmail(user, ownerId, ownerType, threadId, threadId, false, limit, messages,
+						includeDisplayBody, cursor, includeAttachments);
+			}
+			if ("email".equals(thread[0])) {
+				String conversationId = thread[1] != null && thread[1].startsWith("email:")
+						? thread[1].substring("email:".length())
+						: threadId;
+				return readLiveEmail(user, ownerId, ownerType, threadId, conversationId,
+						Boolean.parseBoolean(thread[2]), limit, messages, includeDisplayBody, cursor,
+						includeAttachments);
+			}
+		}
 		if (thread == null) {
 			throw new IllegalArgumentException("Thread not found");
 		}
@@ -195,6 +232,7 @@ public final class BrainThreadMessages {
 		// shown emails that Graph says carry attachments; listed once the page is known
 		List<String> withAttachments = new ArrayList<>();
 		int unavailable = 0;
+		List<String> failedAt = new ArrayList<>();
 		int next = 0;
 		Exception firstError = null;
 		while (next < candidates.size() && out.size() < max) {
@@ -212,6 +250,7 @@ public final class BrainThreadMessages {
 				if (fetched.get(i).error() != null) {
 					firstError = firstError == null ? fetched.get(i).error() : firstError;
 					unavailable++;
+					failedAt.add(row.at());
 					continue;
 				}
 				Map<String, Object> message = fetched.get(i).message();
@@ -232,7 +271,7 @@ public final class BrainThreadMessages {
 				// have
 				Map<String, Object> clean = "teams".equals(source)
 						? Map.of("body", MicrosoftMessageDisplay.text(message))
-						: clean(message, row == rows.get(rows.size() - 1));
+						: clean(message, row == rows.get(rows.size() - 1), rules, ownerId, ownerType);
 				if (BrainRulesGate.keywordRule(rules, (String) clean.get("subject"),
 						(String) clean.get("body")) != null) {
 					hidden++;
@@ -275,6 +314,10 @@ public final class BrainThreadMessages {
 		result.put("messages", out);
 		result.put("hiddenCount", hidden);
 		result.put("unavailableCount", unavailable);
+		// when each failed fetch arrived, so Work's cursor waits for it; a gone message is not waited for
+		if (!failedAt.isEmpty()) {
+			result.put("failedAt", failedAt);
+		}
 		result.put("hasMore", next < candidates.size());
 		if (next > 0 && next < candidates.size()) {
 			result.put("nextCursor", Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -409,7 +452,7 @@ public final class BrainThreadMessages {
 			return null;
 		}
 		Map<String, Object> clean = "teams".equals(source) ? Map.of("body", MicrosoftMessageDisplay.text(message))
-				: clean(message, row == rows.get(rows.size() - 1));
+				: clean(message, row == rows.get(rows.size() - 1), rules, ownerId, ownerType);
 		if (BrainRulesGate.keywordRule(rules, (String) clean.get("subject"), (String) clean.get("body")) != null) {
 			return null;
 		}
@@ -512,12 +555,24 @@ public final class BrainThreadMessages {
 		return false;
 	}
 
-	private static Map<String, Object> clean(Map<String, Object> message, boolean keepHistory) {
+	private static Map<String, Object> clean(Map<String, Object> message, boolean keepHistory,
+			List<BrainRulesGate.Rule> rules, String ownerId, String ownerType) {
+		Map<String, Object> clean = clean(message, keepHistory, true);
+		// a never-ingest sender's own mail has no thread, so the reply or forward quoting it is what holds it
+		String from = BrainRulesGate.norm((String) clean.get("historyFrom"));
+		if (from != null && BrainRulesGate.neverRule(rules, from, BrainRulesGate.findPerson(ownerId, ownerType, from),
+				null) != null) {
+			return clean(message, false, false);
+		}
+		return clean;
+	}
+
+	private static Map<String, Object> clean(Map<String, Object> message, boolean keepHistory, boolean keepForward) {
 		Map<String, Object> unique = content(message.get("uniqueBody"));
 		Map<String, Object> body = content(message.get("body"));
 		return BrainMessageText.extract(CollaborationDbUtils.asString(message.get("subject")),
 				(String) unique.get("content"), (String) unique.get("contentType"), (String) body.get("content"),
-				(String) body.get("contentType"), keepHistory);
+				(String) body.get("contentType"), keepHistory, keepForward);
 	}
 
 	private static Map<String, Object> entry(Row row, Map<String, Object> clean, Map<String, Object> sender,
@@ -610,5 +665,395 @@ public final class BrainThreadMessages {
 	@SuppressWarnings("unchecked")
 	private static Map<String, Object> content(Object value) {
 		return value instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+	}
+
+	// ---- live mode (COLLAB_BRAIN = false) ----
+
+	private static Map<String, Object> readLiveEmail(User user, String ownerId, String ownerType, String requestedId,
+			String conversationId, boolean muted, Integer limit, BrainMessageSource messages,
+			boolean includeDisplayBody, String cursor, boolean includeAttachments) {
+		int max = limit == null ? DEFAULT_LIMIT : Math.max(1, Math.min(MAX_LIMIT, limit));
+		List<Map<String, Object>> rawMessages = fetchLiveConversation(user, conversationId, messages);
+		LiveMailGate gate = LiveMailGate.forUser(user);
+
+		int start = livePageStart(rawMessages, requestedId, cursor);
+		int hidden = 0;
+		List<Map<String, Object>> out = new ArrayList<>();
+		List<String> withAttachments = new ArrayList<>();
+		int next = start;
+		while (next < rawMessages.size() && out.size() < max) {
+			int index = next++;
+			Map<String, Object> message = rawMessages.get(index);
+			if (!gate.allowsEmailSenderAndFolder(message)) {
+				hidden++;
+				continue;
+			}
+			boolean isOldest = index == rawMessages.size() - 1;
+			Map<String, Object> clean = cleanLive(message, isOldest, gate);
+			if (gate.keepsOutKeyword((String) clean.get("subject"), (String) clean.get("body"))) {
+				hidden++;
+				continue;
+			}
+			String graphId = CollaborationDbUtils.asString(message.get("id"));
+			Map<String, Object> sender = sender(message);
+			String fromAddress = BrainRulesGate.norm(CollaborationDbUtils.asString(sender.get("address")));
+			String emailRef = registerLiveEmailRef(ownerId, ownerType, graphId, conversationId, requestedId, message);
+
+			Map<String, Object> entry = new LinkedHashMap<>();
+			entry.put("id", graphId);
+			entry.put("emailRef", emailRef);
+			entry.put("fromId", gate.personId(fromAddress));
+			entry.put("fromName", sender.get("name"));
+			entry.put("fromAddress", sender.get("address"));
+			entry.put("at", CollaborationDbUtils.asString(message.get("receivedDateTime")));
+			entry.put("subject", clean.get("subject"));
+			entry.put("text", clean.get("body"));
+			String footer = BrainMessageText.footer(clean);
+			if (footer != null) {
+				entry.put("footer", footer);
+			}
+			if (Boolean.TRUE.equals(clean.get("history"))) {
+				entry.put("history", true);
+			}
+			entry.put("excluded", false);
+			entry.put("muted", muted);
+			if (includeDisplayBody) {
+				entry.put("displayBody", MicrosoftMessageDisplay.body(message, (String) clean.get("body")));
+			}
+			entry.put("to", recipients(message.get("toRecipients")));
+			entry.put("cc", recipients(message.get("ccRecipients")));
+			if (BrainMailImport.meeting(message)) {
+				entry.put("meeting", true);
+			}
+			if (message.get("webLink") instanceof String link && link.startsWith("https://")) {
+				entry.put("webLink", link);
+			}
+			if (includeAttachments && Boolean.TRUE.equals(message.get("hasAttachments")) && graphId != null) {
+				withAttachments.add(graphId);
+			}
+			out.add(entry);
+		}
+		if (!withAttachments.isEmpty()) {
+			attach(user, "email", out, withAttachments, messages);
+		}
+		Collections.reverse(out);
+
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("threadId", requestedId);
+		result.put("conversationId", conversationId);
+		result.put("source", "email");
+		result.put("muted", muted);
+		result.put("messages", out);
+		result.put("hiddenCount", hidden);
+		result.put("unavailableCount", 0);
+		result.put("hasMore", next < rawMessages.size());
+		if (next > start && next < rawMessages.size()) {
+			String lastGraphId = CollaborationDbUtils.asString(rawMessages.get(next - 1).get("id"));
+			if (lastGraphId != null) {
+				result.put("nextCursor", Base64.getUrlEncoder().withoutPadding()
+						.encodeToString((requestedId + "\n" + lastGraphId).getBytes(StandardCharsets.UTF_8)));
+			}
+		}
+		return result;
+	}
+
+	private static final String LIVE_CONVERSATION_SELECT = "id,parentFolderId,subject,from,replyTo,toRecipients,"
+			+ "ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,hasAttachments,bodyPreview,body,"
+			+ "uniqueBody,internetMessageId,webLink,conversationId,isDraft";
+
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> fetchLiveConversation(User user, String conversationId,
+			BrainMessageSource messages) {
+		if (BrainMessageSource.fixturePath() != null) {
+			try {
+				List<Map<String, Object>> listed = messages.conversationMessages(user, List.of(conversationId),
+						MAX_LIMIT, new AtomicInteger());
+				if (listed == null || listed.isEmpty()) {
+					return List.of();
+				}
+				List<String> ids = listed.stream().map(m -> CollaborationDbUtils.asString(m.get("id")))
+						.filter(id -> id != null && !id.isBlank()).toList();
+				List<Map<String, Object>> full = new ArrayList<>();
+				for (BrainMessageSource.Fetched f : messages.fetchAll(user, "email", conversationId, ids)) {
+					if (f.message() != null) {
+						full.add(f.message());
+					}
+				}
+				full.sort((a, b) -> String.valueOf(b.getOrDefault("receivedDateTime", ""))
+						.compareTo(String.valueOf(a.getOrDefault("receivedDateTime", ""))));
+				return full;
+			} catch (SemossPixelException e) {
+				throw e;
+			} catch (Exception e) {
+				throw new IllegalStateException("Could not read fixture conversation: " + e.getMessage(), e);
+			}
+		}
+		String token;
+		try {
+			token = MicrosoftLoginUtils.getValidAccessToken(user);
+		} catch (SemossPixelException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Could not sign in to Microsoft: " + e.getMessage(), e);
+		}
+		String filter = URLEncoder.encode("conversationId eq '" + conversationId.replace("'", "''") + "'",
+				StandardCharsets.UTF_8).replace("+", "%20");
+		String startUrl = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/me/messages?$select="
+				+ LIVE_CONVERSATION_SELECT + "&$top=" + MAX_LIMIT + "&$filter=" + filter;
+		try {
+			return BrainGraphMessageSource.inTurn(user, () -> {
+				List<Map<String, Object>> out = new ArrayList<>();
+				String url = startUrl;
+				while (url != null && out.size() < MAX_LIMIT) {
+					Map<String, Object> page = CollaborationDbUtils.parseMap(HttpHelperUtility.getRequest(
+							ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API),
+							MicrosoftLoginUtils.getBearerHeader(token), null, null, null,
+							BrainGraphHeaderSource.TIMEOUT));
+					if (page != null && page.get("value") instanceof List<?> values) {
+						for (Object value : values) {
+							if (value instanceof Map<?, ?> map) {
+								out.add((Map<String, Object>) map);
+								if (out.size() >= MAX_LIMIT) {
+									break;
+								}
+							}
+						}
+					}
+					url = page != null && page.get("@odata.nextLink") instanceof String next ? next : null;
+				}
+				out.sort((a, b) -> String.valueOf(b.getOrDefault("receivedDateTime", ""))
+						.compareTo(String.valueOf(a.getOrDefault("receivedDateTime", ""))));
+				return out;
+			});
+		} catch (SemossPixelException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Could not read conversation from Microsoft Graph: " + e.getMessage(), e);
+		}
+	}
+
+	private static int livePageStart(List<Map<String, Object>> rawMessages, String requestedId, String cursor) {
+		if (cursor == null || cursor.isBlank()) {
+			return 0;
+		}
+		if (cursor.length() > 8192) {
+			throw new IllegalArgumentException("Invalid thread history cursor");
+		}
+		String decoded;
+		try {
+			decoded = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+		} catch (IllegalArgumentException e) {
+			throw new IllegalArgumentException("Invalid thread history cursor", e);
+		}
+		String prefix = requestedId + "\n";
+		if (!decoded.startsWith(prefix)) {
+			throw new IllegalArgumentException("Cursor belongs to a different thread");
+		}
+		String key = decoded.substring(prefix.length());
+		for (int i = 0; i < rawMessages.size(); i++) {
+			if (key.equals(CollaborationDbUtils.asString(rawMessages.get(i).get("id")))) {
+				return i + 1;
+			}
+		}
+		throw new IllegalArgumentException("Thread history changed. Reload the thread before loading older messages.");
+	}
+
+	private static Map<String, Object> cleanLive(Map<String, Object> message, boolean keepHistory, LiveMailGate gate) {
+		Map<String, Object> clean = clean(message, keepHistory, true);
+		String from = BrainRulesGate.norm((String) clean.get("historyFrom"));
+		if (from != null && gate.keepsOutSenderOrFolder(from, null, "email")) {
+			return clean(message, false, false);
+		}
+		return clean;
+	}
+
+	private static String registerLiveEmailRef(String ownerId, String ownerType, String graphId, String conversationId,
+			String threadId, Map<String, Object> message) {
+		String internetId = CollaborationDbUtils.asString(message.get("internetMessageId"));
+		String refKey = internetId != null && !internetId.isBlank()
+				? CollaborationDbUtils.deterministicId(ownerId, ownerType, "email", internetId)
+				: CollaborationDbUtils.deterministicId(ownerId, ownerType, "live-email", graphId);
+		if (graphId != null && !graphId.isBlank()) {
+			LIVE_EMAIL_REFS.put(ownerId + "|" + ownerType + "|" + refKey,
+					new LiveEmailRef(graphId, conversationId, threadId));
+		}
+		return "email:" + refKey;
+	}
+
+	private static Map<String, Object> liveComposeSource(User user, String emailId) {
+		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
+		String ownerId = owner.getValue0();
+		String ownerType = owner.getValue1();
+		String graphId = null;
+		String cachedThreadId = null;
+		boolean reference = emailId.startsWith("email:");
+		String id = reference ? emailId.substring("email:".length()) : emailId;
+
+		if (reference) {
+			LiveEmailRef cached = LIVE_EMAIL_REFS.getIfPresent(ownerId + "|" + ownerType + "|" + id);
+			if (cached != null) {
+				graphId = cached.graphId();
+				cachedThreadId = cached.threadId();
+			}
+		}
+		if (graphId == null) {
+			String[] stored = CollaborationDbUtils.queryOne(
+					"SELECT m.THREAD_ID, m.GRAPH_ID FROM BRAIN_MESSAGE m JOIN BRAIN_THREAD t "
+							+ "ON t.OWNER_ID = m.OWNER_ID AND t.OWNER_TYPE = m.OWNER_TYPE AND t.THREAD_ID = m.THREAD_ID "
+							+ "WHERE m.OWNER_ID = ? AND m.OWNER_TYPE = ? AND m."
+							+ (reference ? "MESSAGE_KEY" : "GRAPH_ID") + " = ? AND t.SOURCE = 'email'",
+					rs -> new String[] { rs.getString("THREAD_ID"), rs.getString("GRAPH_ID") }, ownerId, ownerType, id);
+			if (stored != null && stored[1] != null) {
+				cachedThreadId = stored[0];
+				graphId = stored[1];
+			}
+		}
+		if (graphId == null && (!reference || id.length() > 40)) {
+			graphId = id;
+		}
+		if (graphId == null || graphId.isBlank()) {
+			return null;
+		}
+
+		Map<String, Object> message;
+		try {
+			message = BrainMessageSource.current().fetch(user, "email", null, graphId);
+		} catch (SemossPixelException e) {
+			throw e;
+		} catch (Exception e) {
+			String msg = String.valueOf(e.getMessage());
+			if (msg.contains("404") || msg.contains("ErrorItemNotFound") || msg.contains("ErrorInvalidIdMalformed")) {
+				return null;
+			}
+			throw new IllegalStateException("Could not read this email: " + e.getMessage(), e);
+		}
+		if (message == null) {
+			return null;
+		}
+		LiveMailGate gate = LiveMailGate.forUser(user);
+		if (!gate.allowsEmailSenderAndFolder(message)) {
+			return null;
+		}
+		Map<String, Object> clean = cleanLive(message, true, gate);
+		if (gate.keepsOutKeyword((String) clean.get("subject"), (String) clean.get("body"))) {
+			return null;
+		}
+		String conversationId = CollaborationDbUtils.asString(message.get("conversationId"));
+		String resolvedThreadId = cachedThreadId;
+		if (resolvedThreadId == null && conversationId != null && !conversationId.isBlank()) {
+			resolvedThreadId = CollaborationDbUtils.queryOne(
+					"SELECT THREAD_ID FROM BRAIN_THREAD WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_KEY = ?",
+					rs -> rs.getString("THREAD_ID"), ownerId, ownerType, "email:" + conversationId);
+		}
+		if (resolvedThreadId == null) {
+			resolvedThreadId = conversationId;
+		}
+		Map<String, Object> source = new LinkedHashMap<>();
+		source.put("id", graphId);
+		String subject = CollaborationDbUtils.asString(message.get("subject"));
+		source.put("subject", subject == null ? "" : subject);
+		source.put("threadId", resolvedThreadId);
+		if (conversationId != null) {
+			source.put("conversationId", conversationId);
+		}
+		return source;
+	}
+
+	/**
+	 * Resolves a threadId or raw Graph conversationId to a Graph conversationId when reading
+	 * attachments in live mode.
+	 */
+	static String resolveConversationId(String ownerId, String ownerType, String threadOrConversationId) {
+		if (threadOrConversationId == null || threadOrConversationId.isBlank()) {
+			throw new IllegalArgumentException("Must pass a threadId or conversationId");
+		}
+		String[] thread = CollaborationDbUtils.queryOne(
+				"SELECT SOURCE, THREAD_KEY FROM BRAIN_THREAD WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?",
+				rs -> new String[] { rs.getString("SOURCE"), rs.getString("THREAD_KEY") }, ownerId, ownerType,
+				threadOrConversationId);
+		if (thread == null) {
+			if (threadOrConversationId.startsWith("th-")) {
+				throw new IllegalArgumentException("Thread not found");
+			}
+			return threadOrConversationId;
+		}
+		if (!"email".equals(thread[0])) {
+			throw new IllegalArgumentException("Only email attachments can be opened for now.");
+		}
+		return thread[1] != null && thread[1].startsWith("email:") ? thread[1].substring("email:".length())
+				: threadOrConversationId;
+	}
+
+	/** Graph ids of visible messages in a conversation, newest first, filtered by LiveMailGate. */
+	static List<String> liveEmailGraphIds(User user, String conversationId) {
+		List<Map<String, Object>> rawMessages = fetchLiveConversation(user, conversationId,
+				BrainMessageSource.current());
+		LiveMailGate gate = LiveMailGate.forUser(user);
+		List<String> ids = new ArrayList<>();
+		for (int i = 0; i < rawMessages.size(); i++) {
+			Map<String, Object> message = rawMessages.get(i);
+			if (!gate.allowsEmailSenderAndFolder(message)) {
+				continue;
+			}
+			Map<String, Object> clean = cleanLive(message, i == rawMessages.size() - 1, gate);
+			if (gate.keepsOutKeyword((String) clean.get("subject"), (String) clean.get("body"))) {
+				continue;
+			}
+			String id = CollaborationDbUtils.asString(message.get("id"));
+			if (id != null && !id.isBlank()) {
+				ids.add(id);
+			}
+		}
+		return ids;
+	}
+
+	/** Reads one live email in a conversation after enforcing LiveMailGate rules. */
+	static Readable liveReadable(User user, String conversationId, String graphId, BrainMessageSource messages) {
+		if (graphId == null || graphId.isBlank()) {
+			throw new IllegalArgumentException(
+					"No email with that messageId is on this thread. Copy the id exactly from the thread's messages.");
+		}
+		Map<String, Object> message;
+		try {
+			message = messages.fetch(user, "email", conversationId, graphId);
+		} catch (SemossPixelException e) {
+			throw e;
+		} catch (Exception e) {
+			String msg = String.valueOf(e.getMessage());
+			if (msg.contains("404") || msg.contains("ErrorItemNotFound") || msg.contains("ErrorInvalidIdMalformed")) {
+				message = null;
+			} else {
+				throw new IllegalStateException("Could not read this email: " + e.getMessage(), e);
+			}
+		}
+		String actualGraphId = graphId;
+		if (message == null) {
+			// Models occasionally flip case in 150-char Graph ids; check conversation messages once
+			for (Map<String, Object> candidate : fetchLiveConversation(user, conversationId, messages)) {
+				String candidateId = CollaborationDbUtils.asString(candidate.get("id"));
+				if (candidateId != null && candidateId.equalsIgnoreCase(graphId)) {
+					message = candidate;
+					actualGraphId = candidateId;
+					break;
+				}
+			}
+		}
+		if (message == null) {
+			return null;
+		}
+		String messageConversation = CollaborationDbUtils.asString(message.get("conversationId"));
+		if (conversationId != null && messageConversation != null && !conversationId.equals(messageConversation)) {
+			return null;
+		}
+		LiveMailGate gate = LiveMailGate.forUser(user);
+		if (!gate.allowsEmailSenderAndFolder(message)) {
+			return null;
+		}
+		Map<String, Object> clean = cleanLive(message, true, gate);
+		if (gate.keepsOutKeyword((String) clean.get("subject"), (String) clean.get("body"))) {
+			return null;
+		}
+		return new Readable("email", message, sender(message),
+				CollaborationDbUtils.asString(message.get("receivedDateTime")), actualGraphId);
 	}
 }

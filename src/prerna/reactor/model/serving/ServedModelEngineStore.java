@@ -42,8 +42,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.serving.ServedModelGuard;
 import prerna.reactor.model.serving.ServedModelEngineLinks.ModelEngine;
-import prerna.util.Constants;
-import prerna.util.DIHelper;
+import prerna.util.InternalUtility;
 
 /**
  * The model engines registered with this SEMOSS, read from their smss files
@@ -61,8 +60,8 @@ final class ServedModelEngineStore {
 	static List<ModelEngine> modelEngines() {
 		List<ModelEngine> engines = new ArrayList<>();
 		for (String engineId : SecurityEngineUtils.getAllEngineIds(List.of(IEngine.CATALOG_TYPE.MODEL.name()))) {
-			Object smss = DIHelper.getInstance().getEngineProperty(engineId + "_" + Constants.STORE);
-			if (!(smss instanceof String path) || path.isBlank() || !Files.isRegularFile(Path.of(path))) {
+			String path = InternalUtility.getEngineSmssPath(engineId);
+			if (path == null || path.isBlank() || !Files.isRegularFile(Path.of(path))) {
 				continue;
 			}
 			try {
@@ -97,7 +96,8 @@ final class ServedModelEngineStore {
 			throw new IllegalArgumentException(
 					"The smss file of " + engine.engineName() + " could not be changed: " + e.getMessage(), e);
 		}
-		if (DIHelper.getInstance().getEngineProperty(engine.engineId()) instanceof IEngine loaded) {
+		IEngine loaded = InternalUtility.getLoadedEngine(engine.engineId());
+		if (loaded != null) {
 			setLink(loaded.getSmssProp(), namespace, servedModel);
 			setLink(loaded.getOrigSmssProp(), namespace, servedModel);
 		}

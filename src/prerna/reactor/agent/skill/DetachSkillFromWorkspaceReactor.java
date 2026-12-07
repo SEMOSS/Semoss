@@ -34,10 +34,14 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.inferencetracking.reactors.workspaces.AbstractWorkspaceReactor;
+import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -51,7 +55,7 @@ import prerna.util.ValueUtils;
  * Detaches a skill from a workspace. Mirrors
  * {@link AttachSkillToWorkspaceReactor}: removes the
  * {@code WORKSPACE_RESOURCE__} row, the matching {@code CONFIG_JSON.skills[]}
- * entry, and the {@code PROJECTDEPENDENCIES} entry.
+ * entry, and the {@code CATALOGDEPENDENCIES} entry.
  *
  * <p>
  * No-op when the attachment does not exist. Does not delete the skill itself;
@@ -119,13 +123,14 @@ public class DetachSkillFromWorkspaceReactor extends AbstractReactor {
 
 		if (deleted > 0) {
 			try {
-				SecurityProjectUtils.removeProjectDependency(user, workspaceId, skillId);
+				SecurityCatalogDependencyUtils.removeAutomaticDependency(user, workspaceId,
+						IProject.PROJECT_TYPE.WORKSPACE.name(), skillId, CatalogDependencyRole.SKILL);
 			} catch (Exception depEx) {
 				classLogger.warn(
-						"Detached skill '{}' from workspace '{}' but failed to remove PROJECTDEPENDENCIES entry",
+						"Detached skill '{}' from workspace '{}' but failed to remove CATALOGDEPENDENCIES entry",
 						skillId, workspaceId, depEx);
 				response.put("dependency_warning",
-						"Skill detached but PROJECTDEPENDENCIES sync failed: " + depEx.getMessage());
+						"Skill detached but CATALOGDEPENDENCIES sync failed: " + depEx.getMessage());
 			}
 			UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.SKILL_DETACH, AuditTargetType.SKILL, skillId,
 					null, workspaceId, null, null, Map.of("workspaceId", workspaceId));
@@ -135,19 +140,11 @@ public class DetachSkillFromWorkspaceReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Detaches a skill from a workspace: removes the WORKSPACE_RESOURCE__ row and the matching "
-				+ "CONFIG_JSON.skills[] entry. No-op when the skill is not attached.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (ReactorKeysEnum.WORKSPACE_ID.getKey().equals(key)) {
-			return "Workspace identifier";
-		}
-		if (SKILL_ID.equals(key)) {
-			return "Identifier of the skill project to detach";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("Detaches a skill from a workspace: removes the WORKSPACE_RESOURCE__ row and the matching "
+						+ "CONFIG_JSON.skills[] entry. No-op when the skill is not attached.")
+				.key(ReactorKeysEnum.WORKSPACE_ID, "Workspace identifier")
+				.key(SKILL_ID, "Identifier of the skill project to detach");
 	}
 }

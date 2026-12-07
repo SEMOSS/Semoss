@@ -86,7 +86,6 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
-import prerna.engine.impl.storage.GoogleCloudStorageEngine;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
@@ -98,7 +97,8 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 
 	protected static final String DIR_SEPARATOR = "/";
 
-	protected static final String BUCKETENGINEID = "GOOGLE_BUCKET_ENGINEID";
+	/** The smss key of the storage engine this function reads its bucket from */
+	public static final String BUCKETENGINEID = "GOOGLE_BUCKET_ENGINEID";
 	protected static final String SMSS_KEY_SERVICE_ACCOUNT_CREDENTIALS = "SERVICE_ACCOUNT_CREDENTIALS";
 	protected static final String REGION = "REGION";
 	protected static final String PROJECT_ID = "PROJECT_ID";
@@ -179,7 +179,7 @@ public class GoogleOCRFunctionEngine extends AbstractFunctionEngine {
 			IStorageEngine storageEngine = Utility.getStorage(this.googleStorageEngineId);
 			if (storageEngine.getStorageType() == StorageTypeEnum.GOOGLE_CLOUD_STORAGE
 					|| storageEngine.getStorageType() == StorageTypeEnum.GOOGLE_CLOUD_STORAGE) {
-				this.bucketName = storageEngine.getSmssProp().getProperty(GoogleCloudStorageEngine.GCS_BUCKET_KEY);
+				this.bucketName = storageEngine.getBucketName();
 			} else {
 				throw new IllegalArgumentException("Storage engine is not an Amazon S3 implementation.");
 			}

@@ -35,7 +35,6 @@ import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.sql.Connection;
 import java.sql.Timestamp;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -71,7 +70,6 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
-import prerna.project.api.IProject;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.IQueryFilter;
@@ -82,7 +80,7 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
+import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemDefaultEngines;
 import prerna.util.SystemEngineRegistry;
@@ -97,70 +95,9 @@ public abstract class AbstractSecurityUtils {
 	static boolean adminSetPublisher = false;
 	static boolean adminSetExporter = false;
 	static String ADMIN_ADDED_USER = "ADMIN_ADDED_USER";
-	static boolean anonymousUsersEnabled = false;
-	static boolean anonymousUsersUploadData = false;
-
-	static boolean adminOnlyProjectAdd = false;
-	static boolean adminOnlyProjectDelete = false;
-	static boolean adminOnlyProjectAddAccess = false;
-	static boolean adminOnlyProjectSetPublic = false;
-	static boolean adminOnlyProjectSetDiscoverable = false;
-	static boolean adminOnlyWorkspaceAdd = false;
-	static boolean adminOnlyWorkspaceDelete = false;
-	static boolean adminOnlyWorkspaceAddAccess = false;
-	static boolean adminOnlyWorkspaceSetPublic = false;
-	static boolean adminOnlyWorkspaceSetDiscoverable = false;
-	static boolean adminOnlySkillAdd = false;
-	static boolean adminOnlySkillDelete = false;
-	static boolean adminOnlySkillAddAccess = false;
-	static boolean adminOnlySkillSetPublic = false;
-	static boolean adminOnlySkillSetDiscoverable = false;
-
-	static boolean adminOnlyDatabaseAdd = false;
-	static boolean adminOnlyDatabaseDelete = false;
-	static boolean adminOnlyDatabaseAddAccess = false;
-	static boolean adminOnlyDatabaseSetPublic = false;
-	static boolean adminOnlyDatabaseSetDiscoverable = false;
-
-	static boolean adminOnlyModelAdd = false;
-	static boolean adminOnlyModelDelete = false;
-	static boolean adminOnlyModelAddAccess = false;
-	static boolean adminOnlyModelSetPublic = false;
-	static boolean adminOnlyModelSetDiscoverable = false;
-
-	static boolean adminOnlyStorageAdd = false;
-	static boolean adminOnlyStorageDelete = false;
-	static boolean adminOnlyStorageAddAccess = false;
-	static boolean adminOnlyStorageSetPublic = false;
-	static boolean adminOnlyStorageSetDiscoverable = false;
-
-	static boolean adminOnlyVectorAdd = false;
-	static boolean adminOnlyVectorDelete = false;
-	static boolean adminOnlyVectorAddAccess = false;
-	static boolean adminOnlyVectorSetPublic = false;
-	static boolean adminOnlyVectorSetDiscoverable = false;
-
-	static boolean adminOnlyFunctionAdd = false;
-	static boolean adminOnlyFunctionDelete = false;
-	static boolean adminOnlyFunctionAddAccess = false;
-	static boolean adminOnlyFunctionSetPublic = false;
-	static boolean adminOnlyFunctionSetDiscoverable = false;
-
-	static boolean adminOnlyGuardrailAdd = false;
-	static boolean adminOnlyGuardrailDelete = false;
-	static boolean adminOnlyGuardrailAddAccess = false;
-	static boolean adminOnlyGuardrailSetPublic = false;
-	static boolean adminOnlyGuardrailSetDiscoverable = false;
-
-	static boolean adminOnlyVenvAdd = false;
-	static boolean adminOnlyVenvDelete = false;
-	static boolean adminOnlyVenvAddAccess = false;
-	static boolean adminOnlyVenvSetPublic = false;
-	static boolean adminOnlyVenvSetDiscoverable = false;
 
 	static boolean adminOnlyInsightSetPublic = false;
 	static boolean adminOnlyInsightAddAccess = false;
-
 	static boolean adminOnlyInsightShare = false;
 
 	static Gson securityGson = new GsonBuilder().disableHtmlEscaping().create();
@@ -188,6 +125,8 @@ public abstract class AbstractSecurityUtils {
 	public static void loadSecurityDatabase() throws Exception {
 		IRDBMSEngine loadedSecurityDb = SystemEngineRegistry.getSecurityDb();
 		SecurityOwlCreator owlCreator = new SecurityOwlCreator(loadedSecurityDb.getQueryUtil());
+		// Rebuild the OWL that maps the security tables when it lacks a declared
+		// table or column, or fails one of SecurityOwlCreator's extra checks
 		if (owlCreator.needsRemake(loadedSecurityDb)) {
 			owlCreator.remakeOwl(loadedSecurityDb);
 		}
@@ -195,23 +134,9 @@ public abstract class AbstractSecurityUtils {
 		// this is to update the bad naming in the security db for type values
 		updateUserTypeEnum();
 
-		Object anonymousUsers = Utility.getDIHelperLocalProperty(Constants.ANONYMOUS_USER_ALLOWED);
-		if (anonymousUsers == null) {
-			anonymousUsersEnabled = false;
-		} else {
-			anonymousUsersEnabled = (anonymousUsers instanceof Boolean && ((boolean) anonymousUsers))
-					|| (Boolean.parseBoolean(anonymousUsers.toString()));
-		}
-
-		Object anonymousUsersData = Utility.getDIHelperLocalProperty(Constants.ANONYMOUS_USER_UPLOAD_DATA);
-		if (anonymousUsersData == null) {
-			anonymousUsersUploadData = false;
-		} else {
-			anonymousUsersUploadData = (anonymousUsersData instanceof Boolean && ((boolean) anonymousUsersData))
-					|| (Boolean.parseBoolean(anonymousUsersData.toString()));
-		}
-
-		Object adminSetsPublisher = Utility.getDIHelperLocalProperty(Constants.ADMIN_SET_PUBLISHER);
+		// The local property may hold a Boolean or text, and either form of true
+		// turns the setting on
+		Object adminSetsPublisher = InternalUtility.getLocalProperty(Constants.ADMIN_SET_PUBLISHER);
 		if (adminSetsPublisher == null) {
 			adminSetPublisher = false;
 		} else {
@@ -219,7 +144,7 @@ public abstract class AbstractSecurityUtils {
 					|| (Boolean.parseBoolean(adminSetsPublisher.toString()));
 		}
 
-		Object adminSetsExporter = Utility.getDIHelperLocalProperty(Constants.ADMIN_SET_EXPORTER);
+		Object adminSetsExporter = InternalUtility.getLocalProperty(Constants.ADMIN_SET_EXPORTER);
 		if (adminSetsExporter == null) {
 			adminSetExporter = false;
 		} else {
@@ -227,76 +152,10 @@ public abstract class AbstractSecurityUtils {
 					|| (Boolean.parseBoolean(adminSetsExporter.toString()));
 		}
 
-		adminOnlyProjectAdd = Utility.getApplicationAdminOnlyProjectAdd();
-		adminOnlyProjectDelete = Utility.getApplicationAdminOnlyProjectDelete();
-		adminOnlyProjectAddAccess = Utility.getApplicationAdminOnlyProjectAddAccess();
-		adminOnlyProjectSetPublic = Utility.getApplicationAdminOnlyProjectSetPublic();
-		adminOnlyProjectSetDiscoverable = Utility.getApplicationAdminOnlyProjectSetDiscoverable();
-		adminOnlyWorkspaceAdd = Utility.getApplicationAdminOnlyWorkspaceAdd();
-		adminOnlyWorkspaceDelete = Utility.getApplicationAdminOnlyWorkspaceDelete();
-		adminOnlyWorkspaceAddAccess = Utility.getApplicationAdminOnlyWorkspaceAddAccess();
-		adminOnlyWorkspaceSetPublic = Utility.getApplicationAdminOnlyWorkspaceSetPublic();
-		adminOnlyWorkspaceSetDiscoverable = Utility.getApplicationAdminOnlyWorkspaceSetDiscoverable();
-		adminOnlySkillAdd = Utility.getApplicationAdminOnlySkillAdd();
-		adminOnlySkillDelete = Utility.getApplicationAdminOnlySkillDelete();
-		adminOnlySkillAddAccess = Utility.getApplicationAdminOnlySkillAddAccess();
-		adminOnlySkillSetPublic = Utility.getApplicationAdminOnlySkillSetPublic();
-		adminOnlySkillSetDiscoverable = Utility.getApplicationAdminOnlySkillSetDiscoverable();
-
-		adminOnlyDatabaseAdd = Utility.getApplicationAdminOnlyDbAdd();
-		adminOnlyDatabaseDelete = Utility.getApplicationAdminOnlyDbDelete();
-		adminOnlyDatabaseAddAccess = Utility.getApplicationAdminOnlyDbAddAccess();
-		adminOnlyDatabaseSetPublic = Utility.getApplicationAdminOnlyDbSetPublic();
-		adminOnlyDatabaseSetDiscoverable = Utility.getApplicationAdminOnlyDbSetDiscoverable();
-
-		adminOnlyModelAdd = Utility.getApplicationAdminOnlyModelAdd();
-		adminOnlyModelDelete = Utility.getApplicationAdminOnlyModelDelete();
-		adminOnlyModelAddAccess = Utility.getApplicationAdminOnlyModelAddAccess();
-		adminOnlyModelSetPublic = Utility.getApplicationAdminOnlyModelSetPublic();
-		adminOnlyModelSetDiscoverable = Utility.getApplicationAdminOnlyModelSetDiscoverable();
-
-		adminOnlyStorageAdd = Utility.getApplicationAdminOnlyStorageAdd();
-		adminOnlyStorageDelete = Utility.getApplicationAdminOnlyStorageDelete();
-		adminOnlyStorageAddAccess = Utility.getApplicationAdminOnlyStorageAddAccess();
-		adminOnlyStorageSetPublic = Utility.getApplicationAdminOnlyStorageSetPublic();
-		adminOnlyStorageSetDiscoverable = Utility.getApplicationAdminOnlyStorageSetDiscoverable();
-
-		adminOnlyVectorAdd = Utility.getApplicationAdminOnlyVectorAdd();
-		adminOnlyVectorDelete = Utility.getApplicationAdminOnlyVectorDelete();
-		adminOnlyVectorAddAccess = Utility.getApplicationAdminOnlyVectorAddAccess();
-		adminOnlyVectorSetPublic = Utility.getApplicationAdminOnlyVectorSetPublic();
-		adminOnlyVectorSetDiscoverable = Utility.getApplicationAdminOnlyVectorSetDiscoverable();
-
-		adminOnlyFunctionAdd = Utility.getApplicationAdminOnlyFunctionAdd();
-		adminOnlyFunctionDelete = Utility.getApplicationAdminOnlyFunctionDelete();
-		adminOnlyFunctionAddAccess = Utility.getApplicationAdminOnlyFunctionAddAccess();
-		adminOnlyFunctionSetPublic = Utility.getApplicationAdminOnlyFunctionSetPublic();
-		adminOnlyFunctionSetDiscoverable = Utility.getApplicationAdminOnlyFunctionSetDiscoverable();
-
-		adminOnlyGuardrailAdd = Utility.getApplicationAdminOnlyGuardrailAdd();
-		adminOnlyGuardrailDelete = Utility.getApplicationAdminOnlyGuardrailDelete();
-		adminOnlyGuardrailAddAccess = Utility.getApplicationAdminOnlyGuardrailAddAccess();
-		adminOnlyGuardrailSetPublic = Utility.getApplicationAdminOnlyGuardrailSetPublic();
-		adminOnlyGuardrailSetDiscoverable = Utility.getApplicationAdminOnlyGuardrailSetDiscoverable();
-
-		adminOnlyVenvAdd = Utility.getApplicationAdminOnlyVenvAdd();
-		adminOnlyVenvDelete = Utility.getApplicationAdminOnlyVenvDelete();
-		adminOnlyVenvAddAccess = Utility.getApplicationAdminOnlyVenvAddAccess();
-		adminOnlyVenvSetPublic = Utility.getApplicationAdminOnlyVenvSetPublic();
-		adminOnlyVenvSetDiscoverable = Utility.getApplicationAdminOnlyVenvSetDiscoverable();
-
+		CatalogAdminSettings.load(Utility::getDIHelperProperty);
 		adminOnlyInsightSetPublic = Utility.getApplicationAdminOnlyInsightSetPublic();
 		adminOnlyInsightAddAccess = Utility.getApplicationAdminOnlyInsightAddAccess();
-
 		adminOnlyInsightShare = Utility.getApplicationAdminOnlyInsightShare();
-	}
-
-	public static boolean anonymousUsersEnabled() {
-		return anonymousUsersEnabled;
-	}
-
-	public static boolean anonymousUserUploadData() {
-		return anonymousUsersEnabled() && anonymousUsersUploadData;
 	}
 
 	@Deprecated
@@ -306,281 +165,6 @@ public abstract class AbstractSecurityUtils {
 
 	public static boolean adminSetExporter() {
 		return adminSetExporter;
-	}
-
-	public static boolean adminOnlyProjectAdd() {
-		return adminOnlyProjectAdd;
-	}
-
-	public static boolean adminOnlyProjectAdd(IProject.PROJECT_TYPE type) {
-		if (IProject.PROJECT_TYPE.WORKSPACE == type) {
-			return adminOnlyWorkspaceAdd;
-		} else if (IProject.PROJECT_TYPE.SKILL == type) {
-			return adminOnlySkillAdd;
-		}
-		return adminOnlyProjectAdd;
-	}
-
-	public static boolean adminOnlyProjectDelete() {
-		return adminOnlyProjectDelete;
-	}
-
-	public static boolean adminOnlyProjectDelete(String projectId) {
-		return adminOnlyProjectDelete(getProjectTypeForAdminOnly(projectId));
-	}
-
-	public static boolean adminOnlyProjectDelete(IProject.PROJECT_TYPE type) {
-		if (IProject.PROJECT_TYPE.WORKSPACE == type) {
-			return adminOnlyWorkspaceDelete;
-		} else if (IProject.PROJECT_TYPE.SKILL == type) {
-			return adminOnlySkillDelete;
-		}
-		return adminOnlyProjectDelete;
-	}
-
-	public static boolean adminOnlyProjectAddAccess() {
-		return adminOnlyProjectAddAccess;
-	}
-
-	public static boolean adminOnlyProjectAddAccess(String projectId) {
-		return adminOnlyProjectAddAccess(getProjectTypeForAdminOnly(projectId));
-	}
-
-	public static boolean adminOnlyProjectAddAccess(IProject.PROJECT_TYPE type) {
-		if (IProject.PROJECT_TYPE.WORKSPACE == type) {
-			return adminOnlyWorkspaceAddAccess;
-		} else if (IProject.PROJECT_TYPE.SKILL == type) {
-			return adminOnlySkillAddAccess;
-		}
-		return adminOnlyProjectAddAccess;
-	}
-
-	public static boolean adminOnlyProjectSetPublic() {
-		return adminOnlyProjectSetPublic;
-	}
-
-	public static boolean adminOnlyProjectSetPublic(String projectId) {
-		return adminOnlyProjectSetPublic(getProjectTypeForAdminOnly(projectId));
-	}
-
-	public static boolean adminOnlyProjectSetPublic(IProject.PROJECT_TYPE type) {
-		if (IProject.PROJECT_TYPE.WORKSPACE == type) {
-			return adminOnlyWorkspaceSetPublic;
-		} else if (IProject.PROJECT_TYPE.SKILL == type) {
-			return adminOnlySkillSetPublic;
-		}
-		return adminOnlyProjectSetPublic;
-	}
-
-	public static boolean adminOnlyProjectSetDiscoverable() {
-		return adminOnlyProjectSetDiscoverable;
-	}
-
-	public static boolean adminOnlyProjectSetDiscoverable(String projectId) {
-		return adminOnlyProjectSetDiscoverable(getProjectTypeForAdminOnly(projectId));
-	}
-
-	public static boolean adminOnlyProjectSetDiscoverable(IProject.PROJECT_TYPE type) {
-		if (IProject.PROJECT_TYPE.WORKSPACE == type) {
-			return adminOnlyWorkspaceSetDiscoverable;
-		} else if (IProject.PROJECT_TYPE.SKILL == type) {
-			return adminOnlySkillSetDiscoverable;
-		}
-		return adminOnlyProjectSetDiscoverable;
-	}
-
-	public static boolean adminOnlyWorkspaceAdd() {
-		return adminOnlyWorkspaceAdd;
-	}
-
-	public static boolean adminOnlyWorkspaceDelete() {
-		return adminOnlyWorkspaceDelete;
-	}
-
-	public static boolean adminOnlyWorkspaceAddAccess() {
-		return adminOnlyWorkspaceAddAccess;
-	}
-
-	public static boolean adminOnlyWorkspaceSetPublic() {
-		return adminOnlyWorkspaceSetPublic;
-	}
-
-	public static boolean adminOnlyWorkspaceSetDiscoverable() {
-		return adminOnlyWorkspaceSetDiscoverable;
-	}
-
-	public static boolean adminOnlySkillAdd() {
-		return adminOnlySkillAdd;
-	}
-
-	public static boolean adminOnlySkillDelete() {
-		return adminOnlySkillDelete;
-	}
-
-	public static boolean adminOnlySkillAddAccess() {
-		return adminOnlySkillAddAccess;
-	}
-
-	public static boolean adminOnlySkillSetPublic() {
-		return adminOnlySkillSetPublic;
-	}
-
-	public static boolean adminOnlySkillSetDiscoverable() {
-		return adminOnlySkillSetDiscoverable;
-	}
-
-	private static IProject.PROJECT_TYPE getProjectTypeForAdminOnly(String projectId) {
-		String projectType = SecurityProjectUtils.getProjectTypeForId(projectId);
-		if (projectType == null || projectType.trim().isEmpty()) {
-			return IProject.PROJECT_TYPE.INSIGHTS;
-		}
-		try {
-			return IProject.PROJECT_TYPE.valueOf(projectType.trim());
-		} catch (IllegalArgumentException e) {
-			classLogger.warn("Unknown project type '{}' for project {}; applying project admin limits", projectType,
-					projectId);
-			return IProject.PROJECT_TYPE.INSIGHTS;
-		}
-	}
-
-	public static boolean adminOnlyDatabaseAdd() {
-		return adminOnlyDatabaseAdd;
-	}
-
-	public static boolean adminOnlyDatabaseDelete() {
-		return adminOnlyDatabaseDelete;
-	}
-
-	public static boolean adminOnlyDatabaseAddAccess() {
-		return adminOnlyDatabaseAddAccess;
-	}
-
-	public static boolean adminOnlyDatabaseSetPublic() {
-		return adminOnlyDatabaseSetPublic;
-	}
-
-	public static boolean adminOnlyDatabaseSetDiscoverable() {
-		return adminOnlyDatabaseSetDiscoverable;
-	}
-
-	public static boolean adminOnlyModelAdd() {
-		return adminOnlyModelAdd;
-	}
-
-	public static boolean adminOnlyModelDelete() {
-		return adminOnlyModelDelete;
-	}
-
-	public static boolean adminOnlyModelAddAccess() {
-		return adminOnlyModelAddAccess;
-	}
-
-	public static boolean adminOnlyModelSetPublic() {
-		return adminOnlyModelSetPublic;
-	}
-
-	public static boolean adminOnlyModelSetDiscoverable() {
-		return adminOnlyModelSetDiscoverable;
-	}
-
-	public static boolean adminOnlyStorageAdd() {
-		return adminOnlyStorageAdd;
-	}
-
-	public static boolean adminOnlyStorageDelete() {
-		return adminOnlyStorageDelete;
-	}
-
-	public static boolean adminOnlyStorageAddAccess() {
-		return adminOnlyStorageAddAccess;
-	}
-
-	public static boolean adminOnlyStorageSetPublic() {
-		return adminOnlyStorageSetPublic;
-	}
-
-	public static boolean adminOnlyStorageSetDiscoverable() {
-		return adminOnlyStorageSetDiscoverable;
-	}
-
-	public static boolean adminOnlyVectorAdd() {
-		return adminOnlyVectorAdd;
-	}
-
-	public static boolean adminOnlyVectorDelete() {
-		return adminOnlyVectorDelete;
-	}
-
-	public static boolean adminOnlyVectorAddAccess() {
-		return adminOnlyVectorAddAccess;
-	}
-
-	public static boolean adminOnlyVectorSetPublic() {
-		return adminOnlyVectorSetPublic;
-	}
-
-	public static boolean adminOnlyVectorSetDiscoverable() {
-		return adminOnlyVectorSetDiscoverable;
-	}
-
-	public static boolean adminOnlyFunctionAdd() {
-		return adminOnlyFunctionAdd;
-	}
-
-	public static boolean adminOnlyFunctionDelete() {
-		return adminOnlyFunctionDelete;
-	}
-
-	public static boolean adminOnlyFunctionAddAccess() {
-		return adminOnlyFunctionAddAccess;
-	}
-
-	public static boolean adminOnlyFunctionSetPublic() {
-		return adminOnlyFunctionSetPublic;
-	}
-
-	public static boolean adminOnlyFunctionSetDiscoverable() {
-		return adminOnlyFunctionSetDiscoverable;
-	}
-
-	public static boolean adminOnlyGuardrailAdd() {
-		return adminOnlyGuardrailAdd;
-	}
-
-	public static boolean adminOnlyGuardrailDelete() {
-		return adminOnlyGuardrailDelete;
-	}
-
-	public static boolean adminOnlyGuardrailAddAccess() {
-		return adminOnlyGuardrailAddAccess;
-	}
-
-	public static boolean adminOnlyGuardrailSetPublic() {
-		return adminOnlyGuardrailSetPublic;
-	}
-
-	public static boolean adminOnlyGuardrailSetDiscoverable() {
-		return adminOnlyGuardrailSetDiscoverable;
-	}
-
-	public static boolean adminOnlyVenvAdd() {
-		return adminOnlyVenvAdd;
-	}
-
-	public static boolean adminOnlyVenvDelete() {
-		return adminOnlyVenvDelete;
-	}
-
-	public static boolean adminOnlyVenvAddAccess() {
-		return adminOnlyVenvAddAccess;
-	}
-
-	public static boolean adminOnlyVenvSetPublic() {
-		return adminOnlyVenvSetPublic;
-	}
-
-	public static boolean adminOnlyVenvSetDiscoverable() {
-		return adminOnlyVenvSetDiscoverable;
 	}
 
 	public static boolean adminOnlyInsightSetPublic() {
@@ -593,126 +177,6 @@ public abstract class AbstractSecurityUtils {
 
 	public static boolean adminOnlyInsightShare() {
 		return adminOnlyInsightShare;
-	}
-
-	public static boolean adminOnlyEngineAdd(String engineId) {
-		return adminOnlyEngineAdd(SecurityEngineUtils.getEngineType(engineId));
-	}
-
-	public static boolean adminOnlyEngineAdd(IEngine.CATALOG_TYPE type) {
-		if (IEngine.CATALOG_TYPE.DATABASE == type) {
-			return adminOnlyDatabaseAdd;
-		} else if (IEngine.CATALOG_TYPE.MODEL == type) {
-			return adminOnlyModelAdd;
-		} else if (IEngine.CATALOG_TYPE.STORAGE == type) {
-			return adminOnlyStorageAdd;
-		} else if (IEngine.CATALOG_TYPE.VECTOR == type) {
-			return adminOnlyVectorAdd;
-		} else if (IEngine.CATALOG_TYPE.FUNCTION == type) {
-			return adminOnlyFunctionAdd;
-		} else if (IEngine.CATALOG_TYPE.GUARDRAIL == type) {
-			return adminOnlyGuardrailAdd;
-		} else if (IEngine.CATALOG_TYPE.VENV == type) {
-			return adminOnlyVenvAdd;
-		}
-
-		throw new IllegalArgumentException("Admin only configuration must be defined for catalog type = " + type);
-	}
-
-	public static boolean adminOnlyEngineDelete(String engineId) {
-		return adminOnlyEngineDelete(SecurityEngineUtils.getEngineType(engineId));
-	}
-
-	public static boolean adminOnlyEngineDelete(IEngine.CATALOG_TYPE type) {
-		if (IEngine.CATALOG_TYPE.DATABASE == type) {
-			return adminOnlyDatabaseDelete;
-		} else if (IEngine.CATALOG_TYPE.MODEL == type) {
-			return adminOnlyModelDelete;
-		} else if (IEngine.CATALOG_TYPE.STORAGE == type) {
-			return adminOnlyStorageDelete;
-		} else if (IEngine.CATALOG_TYPE.VECTOR == type) {
-			return adminOnlyVectorDelete;
-		} else if (IEngine.CATALOG_TYPE.FUNCTION == type) {
-			return adminOnlyFunctionDelete;
-		} else if (IEngine.CATALOG_TYPE.GUARDRAIL == type) {
-			return adminOnlyGuardrailDelete;
-		} else if (IEngine.CATALOG_TYPE.VENV == type) {
-			return adminOnlyVenvDelete;
-		}
-
-		throw new IllegalArgumentException("Admin only configuration must be defined for catalog type = " + type);
-	}
-
-	public static boolean adminOnlyEngineAddAccess(String engineId) {
-		return adminOnlyEngineAddAccess(SecurityEngineUtils.getEngineType(engineId));
-	}
-
-	public static boolean adminOnlyEngineAddAccess(IEngine.CATALOG_TYPE type) {
-		if (IEngine.CATALOG_TYPE.DATABASE == type) {
-			return adminOnlyDatabaseAddAccess;
-		} else if (IEngine.CATALOG_TYPE.MODEL == type) {
-			return adminOnlyModelAddAccess;
-		} else if (IEngine.CATALOG_TYPE.STORAGE == type) {
-			return adminOnlyStorageAddAccess;
-		} else if (IEngine.CATALOG_TYPE.VECTOR == type) {
-			return adminOnlyVectorAddAccess;
-		} else if (IEngine.CATALOG_TYPE.FUNCTION == type) {
-			return adminOnlyFunctionAddAccess;
-		} else if (IEngine.CATALOG_TYPE.GUARDRAIL == type) {
-			return adminOnlyGuardrailAddAccess;
-		} else if (IEngine.CATALOG_TYPE.VENV == type) {
-			return adminOnlyVenvAddAccess;
-		}
-
-		throw new IllegalArgumentException("Admin only configuration must be defined for catalog type = " + type);
-	}
-
-	public static boolean adminOnlyEngineSetPublic(String engineId) {
-		return adminOnlyEngineSetPublic(SecurityEngineUtils.getEngineType(engineId));
-	}
-
-	public static boolean adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE type) {
-		if (IEngine.CATALOG_TYPE.DATABASE == type) {
-			return adminOnlyDatabaseSetPublic;
-		} else if (IEngine.CATALOG_TYPE.MODEL == type) {
-			return adminOnlyModelSetPublic;
-		} else if (IEngine.CATALOG_TYPE.STORAGE == type) {
-			return adminOnlyStorageSetPublic;
-		} else if (IEngine.CATALOG_TYPE.VECTOR == type) {
-			return adminOnlyVectorSetPublic;
-		} else if (IEngine.CATALOG_TYPE.FUNCTION == type) {
-			return adminOnlyFunctionSetPublic;
-		} else if (IEngine.CATALOG_TYPE.GUARDRAIL == type) {
-			return adminOnlyGuardrailSetPublic;
-		} else if (IEngine.CATALOG_TYPE.VENV == type) {
-			return adminOnlyVenvSetPublic;
-		}
-
-		throw new IllegalArgumentException("Admin only configuration must be defined for catalog type = " + type);
-	}
-
-	public static boolean adminOnlyEngineSetDiscoverable(String engineId) {
-		return adminOnlyEngineSetDiscoverable(SecurityEngineUtils.getEngineType(engineId));
-	}
-
-	public static boolean adminOnlyEngineSetDiscoverable(IEngine.CATALOG_TYPE type) {
-		if (IEngine.CATALOG_TYPE.DATABASE == type) {
-			return adminOnlyDatabaseSetDiscoverable;
-		} else if (IEngine.CATALOG_TYPE.MODEL == type) {
-			return adminOnlyModelSetDiscoverable;
-		} else if (IEngine.CATALOG_TYPE.STORAGE == type) {
-			return adminOnlyStorageSetDiscoverable;
-		} else if (IEngine.CATALOG_TYPE.VECTOR == type) {
-			return adminOnlyVectorSetDiscoverable;
-		} else if (IEngine.CATALOG_TYPE.FUNCTION == type) {
-			return adminOnlyFunctionSetDiscoverable;
-		} else if (IEngine.CATALOG_TYPE.GUARDRAIL == type) {
-			return adminOnlyGuardrailSetDiscoverable;
-		} else if (IEngine.CATALOG_TYPE.VENV == type) {
-			return adminOnlyVenvSetDiscoverable;
-		}
-
-		throw new IllegalArgumentException("Admin only configuration must be defined for catalog type = " + type);
 	}
 
 	/**
@@ -751,10 +215,11 @@ public abstract class AbstractSecurityUtils {
 			final String VARCHAR_20 = "VARCHAR(20)";
 			final String VARCHAR_255 = "VARCHAR(255)";
 			final String VARCHAR_500 = "VARCHAR(500)";
+			final String VARCHAR_2000 = "VARCHAR(2000)";
 
 			// 2021-08-06
-			// on h2 when you renmae a column it doens't update/change anything on the index
-			// name
+			// on h2 when you renmae a column it doens't update/change anything on the
+			// index name
 			// also had some invalid indexes on certain tables
 			if (allowIfExistsIndexs) {
 				String sql = queryUtil.dropIndexIfExists("INSIGHT_ENGINEID_INDEX", "INSIGHT");
@@ -823,10 +288,12 @@ public abstract class AbstractSecurityUtils {
 
 			// ENGINE
 			colNames = new String[] { "ENGINEID", "ENGINENAME", "ENGINEDISPLAYNAME", "GLOBAL", "DISCOVERABLE",
-					"CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "ENGINETYPE", "ENGINESUBTYPE", "COST", "TOOL_APP", };
+					"CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "ENGINETYPE", "ENGINESUBTYPE", "COST", };
 			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					VARCHAR_255 };
+					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255 };
+			// Each table below is made the same way: with CREATE TABLE IF NOT EXISTS
+			// where the database supports it, otherwise only when tableExists finds
+			// no table
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExists("ENGINE", colNames, types);
 				classLogger.info("Running sql {}", sql);
@@ -843,6 +310,9 @@ public abstract class AbstractSecurityUtils {
 			// UPDATE TO CHECK ALL COLUMNS! - ADDED 07/07/2023
 			{
 				List<String> allCols = queryUtil.getTableColumns(conn, "ENGINE", database, schema);
+				// Add each column in colNames the table lacks. A column counts as present
+				// in upper or lower case, since some databases, such as Postgres, report
+				// names in lower case. The tables below repeat this check
 				for (int i = 0; i < colNames.length; i++) {
 					String col = colNames[i];
 					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
@@ -861,6 +331,13 @@ public abstract class AbstractSecurityUtils {
 						securityDb.insertData(dropTypeColumn);
 					}
 				}
+				// Drop TOOL_APP when the table has it, as it is not one of the ENGINE
+				// columns above
+				if (allCols.stream().anyMatch("TOOL_APP"::equalsIgnoreCase)) {
+					String dropToolAppColumn = queryUtil.alterTableDropColumn("ENGINE", "TOOL_APP");
+					classLogger.info("Running sql {}", dropToolAppColumn);
+					securityDb.insertData(dropToolAppColumn);
+				}
 
 				// engines with no type are databases, and existing rows get their display name
 				// from their canonical name, in one transaction
@@ -874,6 +351,8 @@ public abstract class AbstractSecurityUtils {
 					return null;
 				});
 			}
+			// Indexes follow the same pattern: CREATE INDEX IF NOT EXISTS where the
+			// database supports it, otherwise only when indexExists finds none
 			if (allowIfExistsIndexs) {
 				String sql = queryUtil.createIndexIfNotExists("ENGINE_GLOBAL_INDEX", "ENGINE", "GLOBAL");
 				classLogger.info("Running sql {}", sql);
@@ -927,6 +406,8 @@ public abstract class AbstractSecurityUtils {
 			// check if column exists
 			// TEMPORARY CHECK! - not sure when added but todays date is 12/16
 			{
+				// An ENGINEMETA table without METAORDER is dropped, and the create below
+				// makes it again with every column
 				List<String> allCols = queryUtil.getTableColumns(conn, "ENGINEMETA", database, schema);
 				// this should return in all upper case
 				// ... but sometimes it is not -_- i.e. postgres always lowercases
@@ -1001,6 +482,8 @@ public abstract class AbstractSecurityUtils {
 						securityDb.insertData(addColumnSql);
 					}
 				}
+				// Drop these columns when the table has them, as they are not among the
+				// MODELMETADATA columns above
 				for (String obsoleteColumn : new String[] { "LICENSE", "LINKS", "WEIGHTS", "OPENWEIGHTS", "LASTUPDATED",
 						"MAXINPUTTOKENS" }) {
 					if (allCols.stream().anyMatch(obsoleteColumn::equalsIgnoreCase)) {
@@ -1078,10 +561,8 @@ public abstract class AbstractSecurityUtils {
 
 			// MODELUSAGELIMITRULE
 			// the rules of a model usage limit; LIMITWINDOW, since WINDOW is a reserved
-			// word
-			// in postgres; WINDOWLENGTH is how many minutes or hours a minute or hour
-			// window
-			// is, null for 1
+			// word in postgres; WINDOWLENGTH is how many minutes or hours a minute or hour
+			// window is, null for 1
 			colNames = new String[] { "LIMITID", "METRIC", "AMOUNT", "LIMITWINDOW", "WINDOWLENGTH", "COUNTS" };
 			types = new String[] { VARCHAR_255, VARCHAR_20, "BIGINT", VARCHAR_20, INTEGER_DATATYPE_NAME, VARCHAR_20 };
 			if (allowIfExistsTable) {
@@ -1282,15 +763,17 @@ public abstract class AbstractSecurityUtils {
 
 			// PROJECT
 			// Type and cost are the main questions -
+			// Read before the create below, so engines are copied into PROJECT only
+			// when the table is new
 			boolean projectExists = queryUtil.tableExists(conn, "PROJECT", database, schema);
 			colNames = new String[] { "PROJECTID", "PROJECTNAME", "PROJECTDISPLAYNAME", "GLOBAL", "DISCOVERABLE",
-					"IS_TEMPLATE", "CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "DATELASTEDITED", "TYPE", "COST",
-					"CATALOGNAME", "PORTALPUBLISHED", "PORTALPUBLISHEDUSER", "PORTALPUBLISHEDTYPE", "REACTORSCOMPILED",
-					"REACTORSCOMPILEDUSER", "REACTORSCOMPILEDTYPE" };
+					"IS_TEMPLATE", "HAS_CUSTOM_LOGIN", "CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "DATELASTEDITED",
+					"TYPE", "COST", "CATALOGNAME", "PORTALPUBLISHED", "PORTALPUBLISHEDUSER", "PORTALPUBLISHEDTYPE",
+					"REACTORSCOMPILED", "REACTORSCOMPILEDUSER", "REACTORSCOMPILEDTYPE" };
 			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
+					BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
+					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
+					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExists("PROJECT", colNames, types);
 				classLogger.info("Running sql {}", sql);
@@ -1318,14 +801,18 @@ public abstract class AbstractSecurityUtils {
 					}
 				}
 
-				// existing rows get their display name from their canonical name, and rows with
-				// no template flag are not templates, in one transaction
+				// existing rows get their display name from their canonical name, rows with no
+				// template flag are not templates, and rows with no custom login flag have no
+				// login page of their own, in one transaction
 				QueryExecutionUtility.write(securityDb, connection -> {
 					QueryExecutionUtility.executeUpdate(connection,
 							"UPDATE PROJECT SET PROJECTDISPLAYNAME = PROJECTNAME WHERE PROJECTDISPLAYNAME IS NULL OR PROJECTDISPLAYNAME = ''",
 							QueryExecutionUtility.NO_PARAMETERS);
 					QueryExecutionUtility.executeUpdate(connection,
 							"UPDATE PROJECT SET IS_TEMPLATE = ? WHERE IS_TEMPLATE IS NULL",
+							ps -> ps.setBoolean(1, false));
+					QueryExecutionUtility.executeUpdate(connection,
+							"UPDATE PROJECT SET HAS_CUSTOM_LOGIN = ? WHERE HAS_CUSTOM_LOGIN IS NULL",
 							ps -> ps.setBoolean(1, false));
 					return null;
 				});
@@ -1443,6 +930,8 @@ public abstract class AbstractSecurityUtils {
 			}
 
 			// PROJECTPERMISSION
+			// Read before the create below: an existing table gets its column checks,
+			// and a new one is filled from ENGINEPERMISSION
 			boolean projectPermissionExists = queryUtil.tableExists(conn, "PROJECTPERMISSION", database, schema);
 			colNames = new String[] { "USERID", "PERMISSION", "PROJECTID", "PERMISSIONGRANTEDBY",
 					"PERMISSIONGRANTEDBYTYPE", "DATEADDED", "ENDDATE" };
@@ -1621,38 +1110,58 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 
-			// PROJECTDEPENDENCIES
-			colNames = new String[] { "PROJECTID", "ENGINEID", "ENGINETYPE", "USERID", "TYPE", "DATEADDED" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME };
+			// CATALOGDEPENDENCIES
+			colNames = new String[] { "CATALOGID", "CATALOGTYPE", "DEPENDENCYID", "DEPENDENCYTYPE", "USERID", "TYPE",
+					"DATEADDED", "IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION" };
+			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
+					TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_2000 };
 			defaultValues = null;
 			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PROJECTDEPENDENCIES", colNames, types);
+				String sql = queryUtil.createTableIfNotExists(SecurityCatalogDependencyUtils.TABLE, colNames, types);
 				classLogger.info("Running sql {}", sql);
 				securityDb.insertData(sql);
 			} else {
 				// see if table exists
-				if (!queryUtil.tableExists(conn, "PROJECTDEPENDENCIES", database, schema)) {
+				if (!queryUtil.tableExists(conn, SecurityCatalogDependencyUtils.TABLE, database, schema)) {
 					// make the table
-					String sql = queryUtil.createTable("PROJECTDEPENDENCIES", colNames, types);
+					String sql = queryUtil.createTable(SecurityCatalogDependencyUtils.TABLE, colNames, types);
 					classLogger.info("Running sql {}", sql);
 					securityDb.insertData(sql);
 				}
 			}
 			// handle column changes
 			{
-				List<String> projectCols = queryUtil.getTableColumns(conn, "PROJECTDEPENDENCIES", database, schema);
+				List<String> dependencyCols = queryUtil.getTableColumns(conn, SecurityCatalogDependencyUtils.TABLE,
+						database, schema);
 				for (int i = 0; i < colNames.length; i++) {
 					String col = colNames[i];
-					if (!projectCols.contains(col) && !projectCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, projectCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("PROJECTDEPENDENCIES", col, types[i]);
+					if (!dependencyCols.contains(col) && !dependencyCols.contains(col.toLowerCase())) {
+						classLogger.info("Column '{}' is not present in current list of columns: {}", col,
+								dependencyCols);
+						String addColumnSql = queryUtil.alterTableAddColumn(SecurityCatalogDependencyUtils.TABLE, col,
+								types[i]);
 						classLogger.info("Running sql {}", addColumnSql);
 						securityDb.insertData(addColumnSql);
 					}
 				}
 			}
-			performDependencyUpdate(securityDb);
+			for (String indexColumn : new String[] { "CATALOGID", "DEPENDENCYID" }) {
+				String indexName = SecurityCatalogDependencyUtils.TABLE + "_" + indexColumn + "_INDEX";
+				if (allowIfExistsIndexs) {
+					String sql = queryUtil.createIndexIfNotExists(indexName, SecurityCatalogDependencyUtils.TABLE,
+							indexColumn);
+					classLogger.info("Running sql {}", sql);
+					securityDb.insertData(sql);
+				} else if (!queryUtil.indexExists(securityDb, indexName, SecurityCatalogDependencyUtils.TABLE, database,
+						schema)) {
+					String sql = queryUtil.createIndex(indexName, SecurityCatalogDependencyUtils.TABLE, indexColumn);
+					classLogger.info("Running sql {}", sql);
+					securityDb.insertData(sql);
+				}
+			}
+			// Move the rows of PROJECTDEPENDENCIES, when that table exists, into
+			// CATALOGDEPENDENCIES and drop it
+			CatalogDependencyMigration.migrate(securityDb);
 
 			/**
 			 * 
@@ -2305,9 +1814,42 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 			// every team grant has a date, which orders the teams a person's model calls
-			// are
-			// billed to
+			// are billed to
 			setMissingDatesAdded(securityDb, "GROUPENGINEPERMISSION");
+
+			removeProjectEnginePermissionTable(securityDb, conn, queryUtil, database, schema);
+			// ENGINE2ENGINEPERMISSION
+			// The permissions an engine gives an app or another engine, one row per
+			// engine and grantee
+			colNames = new String[] { "ENGINEID", "ENGINETYPE", "GRANTEEENGINEID", "GRANTEEENGINETYPE", "PERMISSION",
+					"DATEADDED", "ENDDATE", "PERMISSIONGRANTEDBY", "PERMISSIONGRANTEDBYTYPE" };
+			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
+					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
+			if (allowIfExistsTable) {
+				String sql = queryUtil.createTableIfNotExists("ENGINE2ENGINEPERMISSION", colNames, types);
+				classLogger.info("Running sql {}", sql);
+				securityDb.insertData(sql);
+			} else {
+				if (!queryUtil.tableExists(conn, "ENGINE2ENGINEPERMISSION", database, schema)) {
+					String sql = queryUtil.createTable("ENGINE2ENGINEPERMISSION", colNames, types);
+					classLogger.info("Running sql {}", sql);
+					securityDb.insertData(sql);
+				}
+			}
+			// One row per engine and grantee: the index is made unique by turning the
+			// generated CREATE INDEX into CREATE UNIQUE INDEX
+			if (allowIfExistsIndexs || !queryUtil.indexExists(securityDb, "ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE",
+					"ENGINE2ENGINEPERMISSION", database, schema)) {
+				List<String> granteeColumns = List.of("ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE");
+				String sql = allowIfExistsIndexs
+						? queryUtil.createIndexIfNotExists("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE",
+								"ENGINE2ENGINEPERMISSION", granteeColumns)
+						: queryUtil.createIndex("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE", "ENGINE2ENGINEPERMISSION",
+								granteeColumns);
+				sql = sql.replaceFirst("(?i)CREATE INDEX", "CREATE UNIQUE INDEX");
+				classLogger.info("Running sql {}", sql);
+				securityDb.insertData(sql);
+			}
 
 			// GROUP PROJECT PERMISSION
 			// TODO::: look into how we want to allow user hiding of projects that are
@@ -2497,46 +2039,6 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 
-			// TOKEN
-			colNames = new String[] { "IPADDR", "VAL", "DATEADDED", "CLIENTID" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("TOKEN", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "TOKEN", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("TOKEN", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// MAKING MODIFICATION FOR ADDING ID COLUMN - 10/03/2022
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "TOKEN", database, schema);
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				if (!allCols.contains("CLIENTID") && !allCols.contains("clientid")) {
-					String addIdColumn = queryUtil.alterTableAddColumn("TOKEN", "CLIENTID", VARCHAR_255);
-					classLogger.info("Running sql {}", addIdColumn);
-					securityDb.insertData(addIdColumn);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("TOKEN_IPADDR_INDEX", "TOKEN", "IPADDR");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "TOKEN_IPADDR_INDEX", "TOKEN", database, schema)) {
-					String sql = queryUtil.createIndex("TOKEN_IPADDR_INDEX", "TOKEN", "IPADDR");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
 			// PERMISSION
 			colNames = new String[] { "ID", "NAME" };
 			types = new String[] { INTEGER_DATATYPE_NAME, VARCHAR_255 };
@@ -2625,6 +2127,11 @@ public abstract class AbstractSecurityUtils {
 					QueryExecutionUtility.write(securityDb, connection -> {
 						Long numrows = QueryExecutionUtility.queryOne(connection, "select count(*) from password_rules",
 								QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getLong(1));
+						// An empty table gets the default rules: at least 8 characters with
+						// upper, lower, numeric and special characters, a 90 day expiration,
+						// users may change their own password, the 10 newest passwords cannot
+						// be used again, and DAYS_TO_LOCK 0, which locks no account for not
+						// signing in
 						if (numrows != null && numrows == 0) {
 							insertRows(connection, queryUtil, "PASSWORD_RULES", passwordRulesColNames,
 									passwordRulesTypes,
@@ -2872,24 +2379,35 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 
-			// Insert default row for DEFAULTMODEL into USERMETAKEYS if not exists, in one
-			// transaction
+			// Insert the metakeys the platform defines into USERMETAKEYS, in one
+			// transaction. Each key is inserted only when it is missing, so a key added
+			// in a later release reaches a deployment whose table is already populated,
+			// and a key an admin has reconfigured is left as they set it.
 			{
 				String[] userMetaKeyColNames = colNames;
 				String[] userMetaKeyTypes = types;
+				String[] platformMetakeys = new String[] { Constants.DEFAULT_TEXT_GENERATION_MODEL_KEY,
+						Constants.DEFAULT_CODE_GENERATION_MODEL_KEY, Constants.PLAYGROUND_DEFAULT_INPUT_TEXT_MODEL_KEY,
+						Constants.PLAYGROUND_DEFAULT_CHAT_MODE_KEY, Constants.PLAYGROUND_DEFAULT_CHAT_AGENT_KEY };
 				try {
 					QueryExecutionUtility.write(securityDb, connection -> {
-						Long count = QueryExecutionUtility.queryOne(connection,
-								"select count(*) from " + Constants.USER_METAKEYS, QueryExecutionUtility.NO_PARAMETERS,
-								rs -> rs.getLong(1));
-						if (count != null && count == 0) {
-							int order = 0;
+						List<String> existingKeys = QueryExecutionUtility.queryList(connection,
+								"select METAKEY from " + Constants.USER_METAKEYS, QueryExecutionUtility.NO_PARAMETERS,
+								rs -> rs.getString(1));
+						Integer maxOrder = QueryExecutionUtility.queryOne(connection,
+								"select max(DISPLAYORDER) from " + Constants.USER_METAKEYS,
+								QueryExecutionUtility.NO_PARAMETERS, rs -> {
+									int value = rs.getInt(1);
+									return rs.wasNull() ? null : value;
+								});
+						// Keys added here go after the existing keys in display order
+						int order = maxOrder == null ? 0 : maxOrder + 1;
+						for (String metakey : platformMetakeys) {
+							if (existingKeys.contains(metakey)) {
+								continue;
+							}
 							insertRows(connection, queryUtil, Constants.USER_METAKEYS, userMetaKeyColNames,
-									userMetaKeyTypes,
-									new Object[] { Constants.DEFAULT_TEXT_GENERATION_MODEL_KEY, "single", order++,
-											"select-box", null },
-									new Object[] { Constants.DEFAULT_CODE_GENERATION_MODEL_KEY, "single", order++,
-											"select-box", null });
+									userMetaKeyTypes, new Object[] { metakey, "single", order++, "select-box", null });
 						}
 						return null;
 					});
@@ -3069,6 +2587,8 @@ public abstract class AbstractSecurityUtils {
 					}
 				}
 			}
+			// One credential row per USER_ID, made unique the same way as
+			// ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE
 			if (allowIfExistsIndexs || !queryUtil.indexExists(securityDb, "IX_MSGC_USER_UNIQUE", "MS_GRAPH_CREDENTIAL",
 					database, schema)) {
 				String sql = allowIfExistsIndexs
@@ -3123,6 +2643,7 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 
+			// Commit what is open on this connection when it does not auto commit
 			if (!conn.getAutoCommit()) {
 				conn.commit();
 			}
@@ -3146,6 +2667,34 @@ public abstract class AbstractSecurityUtils {
 	private static void moveModelUsageLimitColumns(IRDBMSEngine securityDb, Connection conn, String table,
 			List<String> columns, boolean allowIfExistsIndexs, String database, String schema) throws Exception {
 		ModelUsageLimitColumnMigration.move(securityDb, conn, table, columns, allowIfExistsIndexs, database, schema);
+	}
+
+	/**
+	 * Removes the table that kept the permissions engines gave apps before
+	 * {@code ENGINE2ENGINEPERMISSION} kept them with the permissions engines give
+	 * other engines, together with the App Limits on those permissions. Their
+	 * owners give them again. The limits go first, so a start up that stops between
+	 * the two removes them again on the next start.
+	 *
+	 * @param securityDb the security database
+	 * @param conn       a connection to it
+	 * @param queryUtil  its query utility
+	 * @param database   its database name
+	 * @param schema     its schema
+	 */
+	static void removeProjectEnginePermissionTable(IRDBMSEngine securityDb, Connection conn,
+			AbstractSqlQueryUtil queryUtil, String database, String schema) throws Exception {
+		if (!queryUtil.tableExists(conn, "PROJECTENGINEPERMISSION", database, schema)) {
+			return;
+		}
+		SecurityModelUsageLimitUtils.deleteLimitsOfType(conn, "PROJECT");
+		// Save the deleted limits before the table is dropped
+		if (!conn.getAutoCommit()) {
+			conn.commit();
+		}
+		String sql = queryUtil.dropTable("PROJECTENGINEPERMISSION");
+		classLogger.info("Running sql {}", sql);
+		securityDb.removeData(sql);
 	}
 
 	/**
@@ -3204,6 +2753,7 @@ public abstract class AbstractSecurityUtils {
 		allValues.put("ENGINEPERMISSION", new String[] { "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPENGINEPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPMANAGERS", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
+		allValues.put("ENGINE2ENGINEPERMISSION", new String[] { "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPINSIGHTPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPPROJECTPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("INSIGHTACCESSREQUEST", new String[] { "REQUEST_TYPE", "APPROVER_TYPE", "SUBMITTED_BY_TYPE" });
@@ -3211,7 +2761,7 @@ public abstract class AbstractSecurityUtils {
 		allValues.put("PASSWORD_RESET", new String[] { "TYPE" });
 		allValues.put("PROJECT", new String[] { "CREATEDBYTYPE", "PORTALPUBLISHEDTYPE", "REACTORSCOMPILEDTYPE" });
 		allValues.put("PROJECTACCESSREQUEST", new String[] { "REQUEST_TYPE", "APPROVER_TYPE", "SUBMITTED_BY_TYPE" });
-		allValues.put("PROJECTDEPENDENCIES", new String[] { "TYPE" });
+		allValues.put(SecurityCatalogDependencyUtils.TABLE, new String[] { "TYPE" });
 		allValues.put("SESSION_SHARE", new String[] { "TYPE" });
 		allValues.put("SMSS_GROUP", new String[] { "TYPE", "USERIDTYPE" });
 		allValues.put("SMSS_USER", new String[] { "TYPE" });
@@ -3231,6 +2781,9 @@ public abstract class AbstractSecurityUtils {
 				String query = "UPDATE " + tableName + " SET " + columnName + "=? WHERE LOWER(" + columnName
 						+ ")=? AND " + columnName + "<>?";
 				try {
+					// One statement per provider key, a lower case name or an alias such as
+					// ms: a value equal to the key in any case is set to the label, and a
+					// value already equal to the label is skipped
 					QueryExecutionUtility.executeBatch(securityDb, query, providersByKey.entrySet(), (ps, entry) -> {
 						String label = entry.getValue().getLabel();
 						ps.setString(1, label);
@@ -3266,6 +2819,9 @@ public abstract class AbstractSecurityUtils {
 				securityDb.insertData(queryUtil.createTable("SMSS_USER", colNames, types));
 			}
 		}
+		// Build SELECT <columns> FROM USER and INSERT INTO SMSS_USER with one
+		// placeholder per column; the insert escapes column names that are
+		// keywords in this database
 		StringBuilder query = new StringBuilder("SELECT ");
 		StringBuilder insertQuery = new StringBuilder("INSERT INTO SMSS_USER (");
 		StringBuilder placeholders = new StringBuilder();
@@ -3301,9 +2857,12 @@ public abstract class AbstractSecurityUtils {
 				String password = (String) values[index++];
 				String salt = (String) values[index++];
 				String username = (String) values[index++];
+				// ADMIN and PUBLISHER may be read as a Boolean or as text, so both are
+				// parsed from their text
 				Boolean admin = Boolean.parseBoolean(values[index++] + "");
 				Boolean publisher = Boolean.parseBoolean(values[index++] + "");
 
+				// Bind NAME through PUBLISHER, the first nine placeholders
 				index = 1;
 				queryUtil.setNullableString(insertPs, index++, name);
 				queryUtil.setNullableString(insertPs, index++, email);
@@ -3319,53 +2878,6 @@ public abstract class AbstractSecurityUtils {
 		});
 		// now delete the user table
 		securityDb.insertData(queryUtil.alterTableName("USER", "OLD_USER_TABLE"));
-	}
-
-	/**
-	 * Fills the engine type of the project dependencies that have none: the
-	 * engine's type for an engine, and PROJECT for a project. Engines and projects
-	 * are filled in a transaction each; one that fails is logged and saves nothing,
-	 * and the other is still filled.
-	 *
-	 * @param securityDb the security database
-	 */
-	@Deprecated
-	private static void performDependencyUpdate(IRDBMSEngine securityDb) {
-		String[] queryArray = new String[] { """
-				SELECT PROJECTDEPENDENCIES.ENGINEID, ENGINE.ENGINETYPE FROM ENGINE \
-				INNER JOIN PROJECTDEPENDENCIES on PROJECTDEPENDENCIES.ENGINEID=ENGINE.ENGINEID \
-				WHERE PROJECTDEPENDENCIES.ENGINETYPE IS NULL
-				""", """
-				SELECT PROJECTDEPENDENCIES.ENGINEID, 'PROJECT' AS PROJECTTYPE FROM PROJECT \
-				INNER JOIN PROJECTDEPENDENCIES on PROJECTDEPENDENCIES.ENGINEID=PROJECT.PROJECTID \
-				WHERE PROJECTDEPENDENCIES.ENGINETYPE IS NULL
-				""" };
-		String updateQuery = "UPDATE PROJECTDEPENDENCIES SET ENGINETYPE=? WHERE ENGINEID=?";
-
-		for (String query : queryArray) {
-			try {
-				QueryExecutionUtility.write(securityDb, connection -> {
-					Map<String, String> existing = new HashMap<>();
-					for (String[] row : QueryExecutionUtility.queryList(connection, query,
-							QueryExecutionUtility.NO_PARAMETERS,
-							rs -> new String[] { rs.getString(1), rs.getString(2) })) {
-						existing.put(row[0], row[1]);
-					}
-					if (!existing.isEmpty()) {
-						QueryExecutionUtility.executeBatch(connection, updateQuery, existing.entrySet(),
-								(ps, entry) -> {
-									ps.setString(1, entry.getValue());
-									ps.setString(2, entry.getKey());
-								});
-					}
-					return null;
-				});
-			} catch (RuntimeException e) {
-				throw e;
-			} catch (Exception e) {
-				classLogger.error("Error filling PROJECTDEPENDENCIES engine types using query: {}", query, e);
-			}
-		}
 	}
 
 	/**
@@ -3460,7 +2972,35 @@ public abstract class AbstractSecurityUtils {
 		return exists;
 	}
 
-	public static boolean ignoreDatabase(String databaseId) {
+	/**
+	 * Refuses the id of a new engine when a project already has it, so an engine
+	 * and a project never share an id.
+	 *
+	 * @param engineId the new engine's id
+	 * @throws IllegalArgumentException when a project has the id
+	 */
+	public static void requireNoProjectWithId(String engineId) {
+		if (containsProjectId(engineId)) {
+			throw new IllegalArgumentException(
+					"A project already has the id " + engineId + ". An engine cannot have the same id as a project.");
+		}
+	}
+
+	/**
+	 * Refuses the id of a new project when an engine already has it, so a project
+	 * and an engine never share an id.
+	 *
+	 * @param projectId the new project's id
+	 * @throws IllegalArgumentException when an engine has the id
+	 */
+	public static void requireNoEngineWithId(String projectId) {
+		if (containsEngineId(projectId)) {
+			throw new IllegalArgumentException(
+					"An engine already has the id " + projectId + ". A project cannot have the same id as an engine.");
+		}
+	}
+
+	static boolean ignoreDatabase(String databaseId) {
 		// dont add default semoss databases to security
 		if (SystemDefaultEngines.getDatabaseIgnoreSecurity().contains(databaseId)) {
 			return true;
@@ -3470,7 +3010,7 @@ public abstract class AbstractSecurityUtils {
 			return true;
 		}
 		// so that way all those Asset apps do not appear a bunch of times
-		String smssFile = DIHelper.getInstance().getEngineProperty(databaseId + "_" + Constants.STORE) + "";
+		String smssFile = InternalUtility.getEngineSmssPath(databaseId) + "";
 		File smssF = new File(smssFile);
 		if (smssFile != null && smssF.exists() && smssF.isFile()) {
 			Properties prop = Utility.loadProperties(smssFile);
@@ -3491,12 +3031,6 @@ public abstract class AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String imageDir = Utility.getBaseFolder() + "/images/stock/";
 		String layout = null;
-
-		// String query = "SELECT LAYOUT FROM INSIGHT WHERE INSIGHT.ENGINEID='" + appId
-		// + "' AND INSIGHT.INSIGHTID='" + insightId + "'";
-		// IRawSelectWrapper wrapper =
-		// WrapperManager.getInstance().getRawWrapper(securityDb,
-		// query);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("INSIGHT__LAYOUT"));
@@ -3718,6 +3252,8 @@ public abstract class AbstractSecurityUtils {
 						"Permission filters take 1 (owner), 2 (edit), or 3 (read only); got " + level);
 			}
 		}
+		// With no group grants in the query, the user's own grant is the
+		// effective one
 		if (groupPermCol == null) {
 			return SimpleQueryFilter.makeColToValFilter(userPermCol, "==", levels, PixelDataType.CONST_INT);
 		}
@@ -3746,6 +3282,8 @@ public abstract class AbstractSecurityUtils {
 		effective.addFilter(userDecides);
 		effective.addFilter(groupDecides);
 
+		// A global resource with no grant from the user or a group counts as
+		// read only
 		if (globalCol != null && levels.contains(AccessPermissionEnum.READ_ONLY.getId())) {
 			AndQueryFilter globalWithoutGrant = new AndQueryFilter();
 			globalWithoutGrant
@@ -3860,6 +3398,8 @@ public abstract class AbstractSecurityUtils {
 		StringBuilder keyFilter = new StringBuilder();
 		StringBuilder keyColumns = new StringBuilder();
 		StringBuilder keyParameters = new StringBuilder();
+		// Each key column goes into the update's WHERE clause and into the
+		// insert's column and VALUES lists
 		for (Pair<String, String> key : keys) {
 			keyFilter.append(" AND ").append(key.getValue0()).append("=?");
 			keyColumns.append(", ").append(key.getValue0());
@@ -3955,12 +3495,15 @@ public abstract class AbstractSecurityUtils {
 			for (AuthProvider login : user.getLogins()) {
 				AccessToken token = user.getAccessToken(login);
 				Collection<String> customGroups = AdminSecurityGroupUtils.getUserCustomGroups(token);
+				// Custom team grants are stored with TYPE CUSTOM
 				if (!customGroups.isEmpty()) {
 					AndQueryFilter custom = new AndQueryFilter();
 					custom.addFilter(SimpleQueryFilter.makeColToValFilter(permissionPrefix + "TYPE", "==", "CUSTOM"));
 					custom.addFilter(SimpleQueryFilter.makeColToValFilter(permissionPrefix + "ID", "==", customGroups));
 					memberships.addFilter(custom);
 				}
+				// Provider team grants are stored with the group type the login's token
+				// reports
 				if (!token.getUserGroups().isEmpty()) {
 					AndQueryFilter provider = new AndQueryFilter();
 					provider.addFilter(SimpleQueryFilter.makeColToValFilter(permissionPrefix + "TYPE", "==",
@@ -3976,6 +3519,7 @@ public abstract class AbstractSecurityUtils {
 			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
 					new NounMetadata(0, PixelDataType.CONST_INT));
 		}
+		// Keep only grants that have a level and have not ended
 		AndQueryFilter activeGrants = new AndQueryFilter();
 		activeGrants.addFilter(memberships);
 		activeGrants.addFilter(SimpleQueryFilter.makeColToValFilter(permissionPrefix + "PERMISSION", "!=", null,
@@ -4079,6 +3623,8 @@ public abstract class AbstractSecurityUtils {
 	 * @throws Exception
 	 */
 	public static void validEmail(String email, boolean isNewUser) throws Exception {
+		// A local part, @, and a domain with a dot followed by at least two
+		// characters, with no spaces and no other @ anywhere
 		if (email == null || !email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")) {
 			throw new IllegalArgumentException(email + " is not a valid email address. ");
 		}
@@ -4164,6 +3710,8 @@ public abstract class AbstractSecurityUtils {
 	 * @return hash
 	 */
 	public static String hash(String password, String salt) {
+		// A salt without the pbkdf2-sha256$ prefix is a BCrypt salt, so the
+		// password is hashed with BCrypt and stored BCrypt hashes still verify
 		if (isLegacySalt(salt)) {
 			return BCrypt.hashpw(password, salt);
 		}
@@ -4199,6 +3747,8 @@ public abstract class AbstractSecurityUtils {
 			classLogger.error("Unable to hash the provided credential for comparison.", e);
 			return false;
 		}
+		// MessageDigest.isEqual takes the same time wherever the bytes differ, so
+		// response times do not reveal how much of the hash matched
 		return MessageDigest.isEqual(storedHash.getBytes(StandardCharsets.UTF_8), computed);
 	}
 
@@ -4212,6 +3762,8 @@ public abstract class AbstractSecurityUtils {
 	 * @param migration    the rehash and update to run
 	 */
 	protected static void runCredentialMigration(String credentialId, Runnable migration) {
+		// add returns false when another thread is already migrating this
+		// credential
 		if (!MIGRATIONS_IN_PROGRESS.add(credentialId)) {
 			return;
 		}
@@ -4230,6 +3782,7 @@ public abstract class AbstractSecurityUtils {
 	 * @return hash
 	 */
 	private static String pbkdf2Hash(String password, String saltSpec) {
+		// The spec is pbkdf2-sha256$<iterations>$<base64 salt>, three parts
 		String[] parts = saltSpec.split("\\$");
 		if (parts.length != 3) {
 			throw new IllegalArgumentException("Stored credential salt is malformed");
@@ -4249,6 +3802,7 @@ public abstract class AbstractSecurityUtils {
 		} catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
 			throw new IllegalStateException("Unable to hash the password with " + PBKDF2_ALGORITHM, e);
 		} finally {
+			// Wipe the copy of the password the key spec holds
 			spec.clearPassword();
 		}
 	}
@@ -4260,23 +3814,11 @@ public abstract class AbstractSecurityUtils {
 	 * @return verifiedEndDate
 	 */
 	public static Timestamp calculateEndDate(String endDate) {
+		// Parse the date with its zone and keep the same instant in UTC, the zone
+		// end dates are stored in
 		ZonedDateTime zdt = ZonedDateTime.parse(endDate);
 		ZonedDateTime gmt = zdt.withZoneSameInstant(ZoneId.of("UTC"));
 		return java.sql.Timestamp.valueOf(gmt.toLocalDateTime());
-	}
-
-	/**
-	 * Check if permission end date has expired
-	 * 
-	 * @param endDate
-	 */
-	public static boolean endDateIsExpired(SemossDate endDate) throws Exception {
-		LocalDateTime currentTime = LocalDateTime.now();
-		if (endDate == null) {
-			return false;
-		}
-		LocalDateTime formattedEndDate = endDate.getLocalDateTime();
-		return formattedEndDate.isBefore(currentTime);
 	}
 
 }

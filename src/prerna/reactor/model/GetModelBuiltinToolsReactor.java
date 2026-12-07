@@ -40,9 +40,9 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
-import prerna.auth.utils.SecurityQueryUtils;
 import prerna.engine.api.IEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -72,11 +72,10 @@ public class GetModelBuiltinToolsReactor extends AbstractReactor {
 
 	static final String SERVING_PROVIDER_KEY = "servingProvider";
 	static final String MODEL_PROVIDER_KEY = "modelProvider";
-	static final String MODEL_ID_KEY = "modelId";
 
 	public GetModelBuiltinToolsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), SERVING_PROVIDER_KEY, MODEL_PROVIDER_KEY,
-				MODEL_ID_KEY };
+				ReactorKeysEnum.MODEL_ID.getKey() };
 		this.keyRequired = new int[] { 0, 0, 0, 0 };
 	}
 
@@ -86,7 +85,7 @@ public class GetModelBuiltinToolsReactor extends AbstractReactor {
 		String engineId = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.ENGINE.getKey()));
 		String servingProviderInput = ValueUtils.trimToNull(this.keyValue.get(SERVING_PROVIDER_KEY));
 		String modelProviderInput = ValueUtils.trimToNull(this.keyValue.get(MODEL_PROVIDER_KEY));
-		String modelIdInput = ValueUtils.trimToNull(this.keyValue.get(MODEL_ID_KEY));
+		String modelIdInput = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MODEL_ID.getKey()));
 
 		// an existing engine resolves everything itself; the explicit inputs
 		// serve the import flow, where the engine does not exist yet
@@ -94,7 +93,6 @@ public class GetModelBuiltinToolsReactor extends AbstractReactor {
 		Properties smssProp = null;
 		if (engineId != null) {
 			User user = this.insight.getUser();
-			engineId = SecurityQueryUtils.testUserEngineIdForAlias(user, engineId);
 			if (!SecurityEngineUtils.userCanViewEngine(user, engineId)) {
 				throw new IllegalArgumentException(
 						"Model engine does not exist or user does not have access to view it");
@@ -195,24 +193,16 @@ public class GetModelBuiltinToolsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Returns the provider-hosted built-in tools available to a model from meta/builtin-tools.json, resolved by serving provider and model provider. Pass an existing engine to resolve both from it (alongside its saved tool selection), or pass the providers and model id directly when the engine does not exist yet";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
-			return "The id or name of an existing model engine; optional when the providers are passed directly";
-		}
-		if (key.equals(SERVING_PROVIDER_KEY)) {
-			return "Who hosts the model (openai, anthropic, google, bedrock, azure); the SMSS MODEL_TYPE values are also accepted";
-		}
-		if (key.equals(MODEL_PROVIDER_KEY)) {
-			return "Who made the model (openai, anthropic, google); inferred from the model id when omitted";
-		}
-		if (key.equals(MODEL_ID_KEY)) {
-			return "The provider model id, used to infer the model provider and evaluate per-tool model constraints";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Returns the provider-hosted built-in tools available to a model from meta/builtin-tools.json, resolved by serving provider and model provider. Pass an existing engine to resolve both from it (alongside its saved tool selection), or pass the providers and model id directly when the engine does not exist yet")
+				.key(ReactorKeysEnum.ENGINE,
+						"The id or name of an existing model engine; optional when the providers are passed directly")
+				.key(SERVING_PROVIDER_KEY,
+						"Who hosts the model (openai, anthropic, google, bedrock, azure); the SMSS MODEL_TYPE values are also accepted")
+				.key(MODEL_PROVIDER_KEY,
+						"Who made the model (openai, anthropic, google); inferred from the model id when omitted")
+				.key(ReactorKeysEnum.MODEL_ID,
+						"The provider model id, used to infer the model provider and evaluate per-tool model constraints");
 	}
 }

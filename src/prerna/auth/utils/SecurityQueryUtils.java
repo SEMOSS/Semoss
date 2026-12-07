@@ -61,7 +61,8 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	private static final Logger classLogger = LogManager.getLogger(SecurityQueryUtils.class);
 
 	/**
-	 * Try to reconcile and get the engine id
+	 * This method is deprecated. Please do not use and expect an engineId for input
+	 * in your method.
 	 * 
 	 * @return
 	 */
@@ -70,6 +71,8 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> ids = new ArrayList<String>();
 
+		// First look for engines with this name or display name that one of the
+		// user's login ids has a grant on
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
 		OrQueryFilter nameOrDisplayFilter1 = new OrQueryFilter();
@@ -82,6 +85,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		qs.addRelation("ENGINE", "ENGINEPERMISSION", "inner.join");
 
 		ids = QueryExecutionUtility.flushToListString(securityDb, qs);
+		// Otherwise look among the public engines with that name or display name
 		if (ids.isEmpty()) {
 			qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
@@ -97,6 +101,8 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 			ids = QueryExecutionUtility.flushToListString(securityDb, qs);
 		}
 
+		// One match gives its id, several are refused, and no match returns the
+		// input as given
 		if (ids.size() == 1) {
 			potentialId = ids.get(0);
 		} else if (ids.size() > 1) {
@@ -472,6 +478,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
+		// LOCKED false or null both count as unlocked
 		List<Boolean> unlocked = new ArrayList<>();
 		unlocked.add(false);
 		unlocked.add(null);
@@ -542,6 +549,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		if (!ret.isEmpty()) {
 			return ret.get(0);
 		}
+		// No such account: one null for each selected column
 		return new Object[qs.getSelectors().size()];
 	}
 
@@ -573,6 +581,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		SelectQueryStruct securityQs = new SelectQueryStruct();
 		securityQs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		securityQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userIds));
+		// LOCKED false or null both count as unlocked
 		List<Boolean> falseFilter = new ArrayList<>();
 		falseFilter.add(false);
 		falseFilter.add(null);

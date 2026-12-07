@@ -39,10 +39,12 @@ import prerna.io.connector.mail.MailMessage;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 
 /**
- * Reads the mail of the signed in user's own Microsoft 365 mailbox.
+ * Reads the mail of the signed in user's own Microsoft 365 mailbox, or of a
+ * folder of their Online Archive.
  *
  * <p>
- * Required delegated Microsoft Graph scope: {@code Mail.Read}.
+ * Required delegated Microsoft Graph scope: {@code Mail.Read}, and
+ * {@code User.Read.All} to read the Online Archive.
  * </p>
  */
 public class MicrosoftOutlookListMailReactor extends AbstractListMailReactor {
@@ -58,14 +60,18 @@ public class MicrosoftOutlookListMailReactor extends AbstractListMailReactor {
 	@Override
 	protected ConnectorPage<MailMessage> listMail(User user, ListMailRequest request) throws Exception {
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
-		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
+		boolean thread = request.conversationId() != null;
+		// a folder of the Online Archive is read from the archive; a thread is read
+		// from the main mailbox, whatever folder comes with it
+		MicrosoftOutlookArchive.Read read = thread ? MicrosoftOutlookArchive.read(accessToken, null)
+				: MicrosoftOutlookArchive.readFolder(accessToken, request.folder());
+		MicrosoftOutlookMailHelper helper = read.helper();
 		MicrosoftOutlookMailHelper.MessageQuery query = new MicrosoftOutlookMailHelper.MessageQuery();
 		// graph reads a folder by well known name or by id, so a folder somebody
 		// named is looked up; a thread is read from every folder
-		query.folder = request.conversationId() == null ? helper.resolveDestination(accessToken, null, request.folder())
-				: request.folder();
-		query.subject = request.subject();
-		query.from = request.from();
+		query.folder = thread ? request.folder()
+				: read.mailbox() != null ? read.id() : helper.resolveDestination(accessToken, null, request.folder());
+		query.terms = request.terms();
 		query.unreadOnly = request.unreadOnly();
 		query.since = request.since() == null ? null : Date.from(request.since());
 		query.includeBody = request.includeBody();
@@ -81,12 +87,18 @@ public class MicrosoftOutlookListMailReactor extends AbstractListMailReactor {
 			query.top = Math.min(request.needed(), MAX_TOP);
 		}
 
-		// a null mailbox addresses /me, so the signed in user is the only mailbox
-		// this reactor is able to read
-		List<Map<String, Object>> found = helper.listMessages(accessToken, null, query);
-		List<MailMessage> messages = found.stream()
-				.map(message -> MicrosoftOutlookMessageMapper.toMailMessage(message, null, null, null)).toList();
-		return serverSkips ? ConnectorPage.ofWindow(messages, request.limit())
-				: ConnectorPage.of(messages, request.offset(), request.limit());
+		// a null mailbox addresses /me, and the only other one is the signed in
+		// user's own archive, so theirs are the only mailboxes this reactor is able
+		// to read
+		ConnectorPage<Map<String, Object>> found = helper.listMessagePage(accessToken, read.mailbox(), query);
+		List<MailMessage> messages = found.items().stream()
+				.map(message -> MicrosoftOutlookMessageMapper.toMailMessage(read.marked(message), null, null, null))
+				.toList();
+		if (serverSkips) {
+			return ConnectorPage.ofWindow(messages, request.limit());
+		}
+		ConnectorPage<MailMessage> page = ConnectorPage.of(messages, request.offset(), request.limit());
+		// a search narrowed in memory can stop with Graph's later pages unread
+		return new ConnectorPage<>(page.items(), page.hasMore() || found.hasMore());
 	}
 }

@@ -126,6 +126,7 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 				int userLimit = Integer.parseInt(userLimitStr);
 				int currentUserCount = SecurityQueryUtils.getApplicationUserCount();
 
+				// A limit of 0 or less sets no limit
 				if (userLimit > 0 && currentUserCount + 1 > userLimit) {
 					throw new SemossPixelException("User limit exceeded the max value of " + userLimit);
 				}
@@ -147,6 +148,8 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 			int passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
 			boolean limitsMoved = QueryExecutionUtility.write(securityDb, connection -> {
 				boolean moved = false;
+				// The row an admin added for this person has NAME ADMIN_ADDED_USER and
+				// the person's id or email as its ID
 				String[] adminAdded = QueryExecutionUtility.queryOne(connection, FIND_ADMIN_ADDED_USER, ps -> {
 					int parameterIndex = 1;
 					ps.setString(parameterIndex++, ADMIN_ADDED_USER);
@@ -206,6 +209,7 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 						timestamp, passReuseCount);
 				return moved;
 			});
+			// Cached limits are marked changed only after the transaction commits
 			if (limitsMoved) {
 				SecurityModelUsageLimitUtils.markChanged();
 			}
@@ -230,7 +234,7 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	 * @throws Exception when the password rules cannot be read, or the history
 	 *                   cannot be saved, in which case nothing is saved
 	 */
-	public static void storeUserPassword(String userId, String type, String hashPassword, String salt,
+	static void storeUserPassword(String userId, String type, String hashPassword, String salt,
 			java.sql.Timestamp timestamp) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		// read before the transaction, since the rules can be loaded from the database
@@ -290,6 +294,8 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 	 * @param newUser
 	 */
 	static void validInformation(AccessToken newUser, String password, boolean isNewUser) {
+		// Every check runs even when an earlier one fails, so the error lists all
+		// the problems at once
 		String error = "";
 		// User name validation
 		try {

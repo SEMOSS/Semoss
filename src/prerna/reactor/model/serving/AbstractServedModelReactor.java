@@ -35,7 +35,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.impl.model.serving.ServedModelService;
 import prerna.reactor.AbstractReactor;
@@ -88,9 +87,6 @@ public abstract class AbstractServedModelReactor extends AbstractReactor {
 			SemossPixelException error = new SemossPixelException(noun);
 			error.setContinueThreadOfExecution(false);
 			throw error;
-		}
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
 		}
 		if (!SecurityAdminUtils.userIsAdmin(user)) {
 			throw new IllegalArgumentException(

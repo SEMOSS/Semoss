@@ -30,8 +30,10 @@ package prerna.util;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Reading loosely typed values: text that may be missing or blank, text that
@@ -241,6 +243,29 @@ public final class ValueUtils {
 	}
 
 	/**
+	 * Read a whole number that cannot be negative, such as a count or a depth a
+	 * request sends, with an error that names it.
+	 *
+	 * @param value the text
+	 * @param name  what the number is, in words, such as {@code "depth"}
+	 * @return the number, or null when the text is null or blank
+	 * @throws IllegalArgumentException when the text is not a whole number that
+	 *                                  fits an int, or the number is negative
+	 */
+	public static Integer parseNonNegativeWholeNumber(String value, String name) {
+		Integer number;
+		try {
+			number = parseWholeNumber(value);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("The " + name + " must be a whole number, not '" + value + "'");
+		}
+		if (number != null && number < 0) {
+			throw new IllegalArgumentException("The " + name + " cannot be negative");
+		}
+		return number;
+	}
+
+	/**
 	 * Read a number that may come as a number or as text, such as a value read from
 	 * JSON or a form.
 	 *
@@ -290,6 +315,24 @@ public final class ValueUtils {
 			}
 		}
 		return number > 0 ? number : null;
+	}
+
+	/**
+	 * A map with text keys holding a value's entries, for a value read as an
+	 * untyped object, such as a parsed JSON map or a map an engine handed back. The
+	 * map is a copy, so changing it leaves the value as it was.
+	 *
+	 * @param value a map, or anything else
+	 * @return a new map of the value's entries, each key as text, in their order;
+	 *         null when the value is not a map
+	 */
+	public static Map<String, Object> toStringKeyMap(Object value) {
+		if (!(value instanceof Map<?, ?> map)) {
+			return null;
+		}
+		Map<String, Object> copy = new LinkedHashMap<>();
+		map.forEach((key, entry) -> copy.put(String.valueOf(key), entry));
+		return copy;
 	}
 
 	/**

@@ -32,10 +32,8 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -45,12 +43,14 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectPortalsHelper;
-import prerna.project.impl.notebook.INotebookHelper;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -89,15 +89,11 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 		User user = this.insight.getUser();
 		organizeKeys();
 		String projectId = this.keyValue.get(this.keysToGet[0]);
-
 		if (projectId == null || projectId.isEmpty()) {
 			throw new IllegalArgumentException("Must input an project id");
 		}
 
-		// make sure valid id for user
-		projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
 		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
-			// you dont have access
 			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
 		}
 
@@ -138,10 +134,8 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 		ProjectPortalsHelper.notePortalChange(user, projectId);
 
 		// auto save the engine dependencies as well
-		Map<String, String> engineDependenciesMap = project.getEngineDependencies();
-		Set<String> engineDependencyIds = new HashSet<>(engineDependenciesMap.values());
-		engineDependencyIds.remove(INotebookHelper.UNDEFINED_VALUE);
-		SecurityProjectUtils.updateProjectDependenciesWithoutType(user, projectId, engineDependencyIds);
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
+				() -> CatalogDependencySync.syncBlocks(user, projectId));
 		SecurityProjectUtils.updateProjectLastEditedDate(projectId);
 		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_BLOCKS_UPDATE, projectId,
 				project.getProjectName(), Map.of("changedFields", List.of("blocks", "dependencies")));
@@ -176,11 +170,12 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 	}
 
 	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.JSON.getKey())) {
-			return "The JSON that represents the blocks for the app";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Saves the blocks JSON of an app the user can edit, commits it to the app's version history with the given comment, and updates the app's engine dependencies.")
+				.key(ReactorKeysEnum.COMMENT_KEY, "The commit message for this save in the app's version history.")
+				.key(ReactorKeysEnum.JSON,
+						key -> key.type(Map.class).description("The JSON that represents the blocks for the app"));
 	}
 
 }

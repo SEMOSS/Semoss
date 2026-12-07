@@ -49,19 +49,22 @@
 		     WEB-INF/lib is decided by Monolith's libraries-fips.xml assembly, not
 		     by this pom. -->
 		<bc.fips.version>2.1.3</bc.fips.version>
-		<bcpkix.fips.version>2.1.12</bcpkix.fips.version>
-		<bcutil.fips.version>2.1.7</bcutil.fips.version>
+		<bcpkix.fips.version>2.1.13</bcpkix.fips.version>
+		<bcutil.fips.version>2.1.8</bcutil.fips.version>
 		<!-- Non-FIPS BouncyCastle, pinned via dependencyManagement only. Version 1.85
 		     addresses the vulnerabilities inherited through SSHJ; keep this separate
 		     from the FIPS artifact line above. -->
-		<bc.jdk18on.version>1.85</bc.jdk18on.version>
+		<bc.jdk18on.version>1.86</bc.jdk18on.version>
 		<log4j2.version>2.26.1</log4j2.version>
 		<!-- Jackson 2.x. jackson-annotations tracks the minor line (2.22), while
 		     core/databind/datatype ship patch releases off it (2.22.2), so the two
 		     cannot share a single property. -->
 		<jackson2.version>2.22.4</jackson2.version>
 		<jackson2.annotations.version>2.22</jackson2.annotations.version>
-		<jackson3.version>3.1.7</jackson3.version>
+		<!-- OpenAPI annotations for reactor contracts (AbstractReactor2); keep in step with Monolith's swagger.version -->
+		<swagger.version>2.2.30</swagger.version>
+		<guava.version>33.7.2-jre</guava.version>
+		<jackson3.version>3.1.8</jackson3.version>
 		<!-- Keep these security pins in sync with Monolith/pom.xml. -->
 		<lz4.version>1.11.4</lz4.version>
 		<rabbitmq.version>5.37.0</rabbitmq.version>
@@ -82,7 +85,7 @@
 		<graphstream.version>2.0</graphstream.version>
 		<jai.imageio.version>1.4.0</jai.imageio.version>
 		<hadoop.version>3.3.6</hadoop.version>
-		<asm.version>9.9.1</asm.version>
+		<asm.version>9.11.1</asm.version>
 		<!-- JUnit 6: jupiter and platform share one version line -->
 		<junit.version>6.0.0</junit.version>
 	</properties>
@@ -302,16 +305,6 @@
 				</executions>
 			</plugin>
 			<plugin>
-				<groupId>org.apache.maven.plugins</groupId>
-				<artifactId>maven-compiler-plugin</artifactId>
-				<version>3.14.0</version>
-				<configuration>
-					<source>21</source>
-					<target>21</target>
-					<encoding>cp1252</encoding>
-				</configuration>
-			</plugin>
-			<plugin>
 				<groupId>com.mycila</groupId>
 				<artifactId>license-maven-plugin</artifactId>
 				<version>4.3</version>
@@ -403,6 +396,10 @@
 			<id>dev</id>
 			<activation>
 				<activeByDefault>true</activeByDefault>
+				<!-- stay on when -Dfullenv turns on the fullenv profile -->
+				<property>
+					<name>fullenv</name>
+				</property>
 			</activation>
 			<build>
 				<plugins>
@@ -431,11 +428,17 @@
 						<configuration>
 							<includes>
 								<include>**/*UnitTests.java</include>
+								<include>**/*Test.java</include>
+								<include>**/*Tests.java</include>
 								<!-- <include>prerna.testing.AllTests.java</include> -->
 							</includes>
+							<excludes>
+								<!-- API tests that need a running environment -->
+								<exclude>prerna/testing/**</exclude>
+							</excludes>
 							<parallel>all</parallel>
 							<useUnlimitedThreads>true</useUnlimitedThreads>
-							<argLine>${argLine}</argLine>
+							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
 						</configuration>
 					</plugin>
 					<plugin>
@@ -498,10 +501,16 @@
 						<configuration>
 							<includes>
 								<include>**/*UnitTests.java</include>
+								<include>**/*Test.java</include>
+								<include>**/*Tests.java</include>
 							</includes>
+							<excludes>
+								<!-- API tests that need a running environment -->
+								<exclude>prerna/testing/**</exclude>
+							</excludes>
 							<parallel>all</parallel>
 							<useUnlimitedThreads>true</useUnlimitedThreads>
-							<argLine>${argLine}</argLine>
+							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
 						</configuration>
 					</plugin>
 					<plugin>
@@ -613,6 +622,63 @@
 				</plugins>
 			</build>
 		</profile>
+		<profile>
+			<!-- mvn clean install -Dfullenv: also compiles and runs test_legacy and the
+			prerna/testing API suite, which need a running environment -->
+			<id>fullenv</id>
+			<activation>
+				<property>
+					<name>fullenv</name>
+				</property>
+			</activation>
+			<dependencies>
+				<dependency>
+					<groupId>junit</groupId>
+					<artifactId>junit</artifactId>
+					<version>4.13.2</version>
+					<scope>test</scope>
+				</dependency>
+				<dependency>
+					<groupId>org.junit.vintage</groupId>
+					<artifactId>junit-vintage-engine</artifactId>
+					<version>${junit.version}</version>
+					<scope>test</scope>
+				</dependency>
+			</dependencies>
+			<build>
+				<plugins>
+					<plugin>
+						<groupId>org.codehaus.mojo</groupId>
+						<artifactId>build-helper-maven-plugin</artifactId>
+						<version>3.6.0</version>
+						<executions>
+							<execution>
+								<id>add-legacy-tests</id>
+								<phase>generate-test-sources</phase>
+								<goals>
+									<goal>add-test-source</goal>
+								</goals>
+								<configuration>
+									<sources>
+										<source>test_legacy</source>
+									</sources>
+								</configuration>
+							</execution>
+						</executions>
+					</plugin>
+					<plugin>
+						<groupId>org.apache.maven.plugins</groupId>
+						<artifactId>maven-surefire-plugin</artifactId>
+						<configuration>
+							<excludes combine.self="override">
+								<!-- suites that rerun tests already selected one by one -->
+								<exclude>**/AllTests.java</exclude>
+							</excludes>
+						</configuration>
+					</plugin>
+				</plugins>
+			</build>
+		</profile>
 	</profiles>
 	<repositories>
 		<repository>
@@ -694,11 +760,51 @@
 				<artifactId>reactor-netty-http</artifactId>
 				<version>1.2.18</version>
 			</dependency>
+			<!-- asm: maven-core brings asm 9.9.1 (CVE fixes in 9.11); asm-commons/asm-util are declared directly -->
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm</artifactId>
+				<version>${asm.version}</version>
+			</dependency>
+			<!-- livekit-server brings java-jwt 4.5.0 -->
+			<dependency>
+				<groupId>com.auth0</groupId>
+				<artifactId>java-jwt</artifactId>
+				<version>4.6.2</version>
+			</dependency>
 			<!-- reactor-core 3.8 brings jspecify 1.0.1; caffeine/selenium still declare 1.0.0 -->
 			<dependency>
 				<groupId>org.jspecify</groupId>
 				<artifactId>jspecify</artifactId>
 				<version>1.0.1</version>
+			</dependency>
+			<!-- guava: clickhouse-jdbc and google-cloud-* still declare 33.3.1-jre -->
+			<dependency>
+				<groupId>com.google.guava</groupId>
+				<artifactId>guava</artifactId>
+				<version>${guava.version}</version>
+			</dependency>
+			<!-- guava 33.7 brings j2objc-annotations 3.1; clickhouse-jdbc still declares 3.0.0 -->
+			<dependency>
+				<groupId>com.google.j2objc</groupId>
+				<artifactId>j2objc-annotations</artifactId>
+				<version>3.1</version>
+			</dependency>
+			<!-- dse-java-driver-core 1.9.0 brings jnr-posix 3.0.44 (use after free); 3.1.8 needs newer jnr-ffi/jnr-constants. jnr-ffi 2.2.17+ keeps junit test-scoped -->
+			<dependency>
+				<groupId>com.github.jnr</groupId>
+				<artifactId>jnr-posix</artifactId>
+				<version>3.1.8</version>
+			</dependency>
+			<dependency>
+				<groupId>com.github.jnr</groupId>
+				<artifactId>jnr-ffi</artifactId>
+				<version>2.2.19</version>
+			</dependency>
+			<dependency>
+				<groupId>com.github.jnr</groupId>
+				<artifactId>jnr-constants</artifactId>
+				<version>0.10.2</version>
 			</dependency>
 			<!-- Source: https://mvnrepository.com/artifact/tools.jackson.core/jackson-core -->
 			<dependency>
@@ -782,6 +888,12 @@
 				<artifactId>animal-sniffer-annotations</artifactId>
 				<version>1.26</version>
 			</dependency>
+			<!-- conscrypt 2.5.2 (via google-cloud-document-ai) has an improper certificate validation CVE, fixed in 2.10.0 -->
+			<dependency>
+				<groupId>org.conscrypt</groupId>
+				<artifactId>conscrypt-openjdk-uber</artifactId>
+				<version>2.10.0</version>
+			</dependency>
 		</dependencies>
 	</dependencyManagement>
 	<dependencies>
@@ -803,6 +915,11 @@
 			<artifactId>sesame-runtime</artifactId>
 			<version>${sesame.version}</version>
 			<exclusions>
+				<!-- commons-httpclient 3.1 (no fix upstream) is only used by sesame's remote HTTP/SPARQL repositories, which we do not use -->
+				<exclusion>
+					<groupId>commons-httpclient</groupId>
+					<artifactId>commons-httpclient</artifactId>
+				</exclusion>
 				<exclusion>
 					<groupId>com.fasterxml.jackson.core</groupId>
 					<artifactId>*</artifactId>
@@ -955,6 +1072,10 @@
 		            <artifactId>fontbox</artifactId>
 		        </exclusion>
 		        <exclusion>
+		            <groupId>org.apache.pdfbox</groupId>
+		            <artifactId>pdfbox</artifactId>
+		        </exclusion>
+		        <exclusion>
 		            <groupId>org.slf4j</groupId>
 		            <artifactId>slf4j-api</artifactId>
 		        </exclusion>
@@ -1086,17 +1207,6 @@
 			<groupId>commons-codec</groupId>
 			<artifactId>commons-codec</artifactId>
 			<version>1.19.0</version>
-		</dependency>
-		<dependency>
-			<groupId>commons-configuration</groupId>
-			<artifactId>commons-configuration</artifactId>
-			<version>1.10</version>
-			<exclusions>
-				<exclusion>
-					<groupId>*</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<dependency>
 			<groupId>commons-collections</groupId>
@@ -1288,7 +1398,7 @@
 		<dependency>
 			<groupId>org.checkerframework</groupId>
 			<artifactId>checker-qual</artifactId>
-			<version>3.54.0</version>
+			<version>3.55.1</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.github.spullara.mustache.java/compiler -->
 		<dependency>
@@ -1296,10 +1406,11 @@
 			<artifactId>compiler</artifactId>
 			<version>0.9.14</version>
 		</dependency>
+		<!-- CVE-2021-23463 (HIGH), CVE-2021-42392 (CRITICAL), CVE-2022-23221 (CRITICAL), CVE-2022-45868 (HIGH): bumped from 1.4.200 -->
 		<dependency>
 			<groupId>com.h2database</groupId>
 			<artifactId>h2</artifactId>
-			<version>1.4.200</version>
+			<version>2.4.240</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1380,7 +1491,7 @@
 		<dependency>
 			<groupId>org.apache.thrift</groupId>
 			<artifactId>libthrift</artifactId>
-			<version>0.24.0</version>
+			<version>0.25.0</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1875,7 +1986,7 @@
 		<dependency>
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
-			<version>42.7.12</version>
+			<version>42.7.15</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.pgvector/pgvector -->
 		<dependency>
@@ -1955,7 +2066,7 @@
 		<dependency>
 			<groupId>org.json</groupId>
 			<artifactId>json</artifactId>
-			<version>20251224</version>
+			<version>20260719</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-core -->
 		<dependency>
@@ -1982,6 +2093,13 @@
 		<dependency>
 			<groupId>tools.jackson.dataformat</groupId>
 			<artifactId>jackson-dataformat-yaml</artifactId>
+		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/io.swagger.core.v3/swagger-annotations-jakarta -->
+		<!-- Annotations only: describes AbstractReactor2 inputs for the OpenAPI document Monolith exports -->
+		<dependency>
+			<groupId>io.swagger.core.v3</groupId>
+			<artifactId>swagger-annotations-jakarta</artifactId>
+			<version>${swagger.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.datatype/jackson-datatype-jsr310 -->
 		<dependency>
@@ -2072,7 +2190,7 @@
 		<dependency>
 			<groupId>net.minidev</groupId>
 			<artifactId>json-smart</artifactId>
-			<version>2.6.0</version>
+			<version>2.6.1</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.ow2.asm</groupId>
@@ -2129,7 +2247,7 @@
 		<dependency>
 			<groupId>io.opentelemetry</groupId>
 			<artifactId>opentelemetry-sdk</artifactId>
-			<version>1.62.0</version>
+			<version>1.67.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/jakarta.ws.rs/jakarta.ws.rs-api -->
 		<dependency>
@@ -2369,6 +2487,11 @@
 			<artifactId>janusgraph-core</artifactId>
     		<version>1.2.0-20260818-222253.cbd6fc2</version>
 			<exclusions>
+				<!-- commons-configuration 1.x (no fix upstream): no class on our classpath references it, janusgraph/tinkerpop use configuration2 -->
+				<exclusion>
+					<groupId>commons-configuration</groupId>
+					<artifactId>commons-configuration</artifactId>
+				</exclusion>
 				<exclusion>
 					<groupId>org.apache.tinkerpop</groupId>
 					<artifactId>*</artifactId>
@@ -2565,7 +2688,7 @@
 		<dependency>
 			<groupId>org.objenesis</groupId>
 			<artifactId>objenesis</artifactId>
-			<version>3.3</version>
+			<version>3.6</version>
 		</dependency>
 
 		<!-- Source: https://mvnrepository.com/artifact/org.codehaus.plexus/plexus-classworlds -->
@@ -2634,9 +2757,15 @@
 		<dependency>
 			<groupId>org.owasp.esapi</groupId>
 			<artifactId>esapi</artifactId>
+			<!-- stay on 2.6.2.0: 2.7.0.0 blocks encodeForSQL unless opted in, and Utility.java/WebUtility call it -->
 			<version>2.6.2.0</version>
 			<classifier>jakarta</classifier>
 			<exclusions>
+				<!-- commons-configuration 1.x (no fix upstream) is only used by ESAPI's access controller, which we do not call -->
+				<exclusion>
+					<groupId>commons-configuration</groupId>
+					<artifactId>commons-configuration</artifactId>
+				</exclusion>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
 					<artifactId>*</artifactId>
@@ -2793,7 +2922,7 @@
 		<dependency>
 			<groupId>org.apache.pdfbox</groupId>
 			<artifactId>pdfbox</artifactId>
-			<version>3.0.7</version>
+			<version>3.0.8</version>
 			<exclusions>
 				<exclusion>
 					<groupId>commons-logging</groupId>
@@ -2992,6 +3121,11 @@
 			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>transcribe</artifactId>
 		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/software.amazon.awssdk/secretsmanager -->
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>secretsmanager</artifactId>
+		</dependency>
 		<!-- self hosted athena jar -->
 		<dependency>
 			<groupId>com.amazon.athena</groupId>
@@ -3008,7 +3142,7 @@
 		<dependency>
 			<groupId>com.google.guava</groupId>
 			<artifactId>guava</artifactId>
-			<version>33.3.1-jre</version>
+			<version>${guava.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.errorprone</groupId>
@@ -3317,7 +3451,7 @@
 		<dependency>
 			<groupId>org.jetbrains.kotlin</groupId>
 			<artifactId>kotlin-stdlib</artifactId>
-			<version>1.9.25</version>
+			<version>2.1.0</version>
 			<exclusions>
 			<exclusion>
 				<groupId>org.jetbrains</groupId>
@@ -3368,6 +3502,10 @@
 				<exclusion>
 					<groupId>org.jetbrains.kotlin</groupId>
 					<artifactId>kotlin-stdlib-jdk8</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.jetbrains.kotlin</groupId>
+					<artifactId>kotlin-stdlib-common</artifactId>
 				</exclusion>
 			</exclusions>
 		</dependency>

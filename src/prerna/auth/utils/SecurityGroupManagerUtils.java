@@ -131,6 +131,7 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			isManager = wrapper.hasNext();
 		} catch (Exception e) {
+			// A failed lookup is logged and counts as not a manager
 			classLogger.error("Unable to verify whether the user manages the group.", e);
 		}
 		return isManager;
@@ -171,6 +172,8 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 		if (groupId == null || !AdminSecurityGroupUtils.getUncheckedInstance().isCustomGroup(groupId)) {
 			return false;
 		}
+		// The owners of the project or engine passed can see the managers before they
+		// give the group access, and so can anyone who can see its people there
 		return (projectId != null && SecurityGroupProjectUtils.userCanManageGroupAccess(user, projectId))
 				|| (engineId != null && SecurityGroupEngineUtils.userCanManageGroupAccess(user, engineId))
 				|| userCanViewGroupPeople(user, groupId, projectId, engineId);
@@ -200,11 +203,15 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 		if (groupId == null || !AdminSecurityGroupUtils.getUncheckedInstance().isCustomGroup(groupId)) {
 			return false;
 		}
+		// A project, when passed, decides alone: its owners can see the people, and
+		// its editors can once the group holds a grant on the project
 		if (projectId != null) {
 			return SecurityGroupProjectUtils.userCanManageGroupAccess(user, projectId)
 					|| (SecurityGroupProjectUtils.getGroupProjectPermission(groupId, CUSTOM_GROUP_TYPE,
 							projectId) != null && SecurityProjectUtils.userCanEditProject(user, projectId));
 		}
+		// The same rule for an engine: its owners, or its editors once the group
+		// holds a grant on the engine
 		if (engineId != null) {
 			return SecurityGroupEngineUtils.userCanManageGroupAccess(user, engineId)
 					|| (SecurityGroupEngineUtils.getGroupDatabasePermission(groupId, CUSTOM_GROUP_TYPE,
@@ -398,6 +405,8 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__NAME"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPMANAGERS__GROUPID", "==", groupId));
+		// Joined on id and type, so each manager gets its own login's details; a
+		// manager with no matching user row is left out
 		qs.addRelation("GROUPMANAGERS__USERID", "SMSS_USER__ID", "inner.join");
 		qs.addRelation("GROUPMANAGERS__TYPE", "SMSS_USER__TYPE", "inner.join");
 		return getSimpleQuery(qs);
@@ -603,29 +612,35 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 	 * The projects a custom group has access to, so its managers know what the
 	 * people they add can use.
 	 *
-	 * @param limit page size, at most {@link #MAX_PAGE_SIZE}; 0 or less reads that
-	 *              many
+	 * @param limit        page size, at most {@link #MAX_PAGE_SIZE}; 0 or less
+	 *                     reads that many
+	 * @param projectTypes keep only the projects of these types; null or empty for
+	 *                     every type
 	 * @see AdminSecurityGroupUtils#getProjectsForGroup(String, String, String,
-	 *      long, long, boolean)
+	 *      long, long, List)
 	 * @throws IllegalAccessException when the user cannot manage the group
 	 */
 	public static List<Map<String, Object>> getProjectsForGroup(User user, String groupId, String searchTerm,
-			long limit, long offset, boolean onlyApps) throws IllegalAccessException {
+			long limit, long offset, List<String> projectTypes) throws IllegalAccessException {
 		checkCanManageGroup(user, groupId);
 		return AdminSecurityGroupUtils.getUncheckedInstance().getProjectsForGroup(groupId, CUSTOM_GROUP_TYPE,
-				searchTerm, clampPageSize(limit), offset, onlyApps);
+				searchTerm, clampPageSize(limit), offset, projectTypes);
 	}
 
 	/**
+	 * Counts the projects a custom group has access to, for paging that list.
+	 *
+	 * @param projectTypes keep only the projects of these types; null or empty for
+	 *                     every type
 	 * @see AdminSecurityGroupUtils#getNumProjectsForGroup(String, String, String,
-	 *      boolean)
+	 *      List)
 	 * @throws IllegalAccessException when the user cannot manage the group
 	 */
-	public static Long getNumProjectsForGroup(User user, String groupId, String searchTerm, boolean onlyApps)
+	public static Long getNumProjectsForGroup(User user, String groupId, String searchTerm, List<String> projectTypes)
 			throws IllegalAccessException {
 		checkCanManageGroup(user, groupId);
 		return AdminSecurityGroupUtils.getUncheckedInstance().getNumProjectsForGroup(groupId, CUSTOM_GROUP_TYPE,
-				searchTerm, onlyApps);
+				searchTerm, projectTypes);
 	}
 
 	/**
@@ -696,6 +711,8 @@ public class SecurityGroupManagerUtils extends AbstractSecurityUtils {
 	private static void changeMember(User user, boolean asAdmin, PermissionChange.Action action, String groupId,
 			String userId, String userType, String endDate) throws IllegalAccessException {
 		String type;
+		// Adding reads the login type before the user id and removing reads the id
+		// first, so a request missing both is told about a different value in each
 		if (action == PermissionChange.Action.ADD) {
 			type = normalizeUserType(userType);
 			ValueUtils.requireNonBlank(userId, USER_ID_REQUIRED);

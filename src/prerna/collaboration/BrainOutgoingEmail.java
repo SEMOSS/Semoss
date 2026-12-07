@@ -38,7 +38,7 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.outlook.MicrosoftOutlookMailHelper;
 import prerna.om.Insight;
 
-/** Keeps mail sent from a collaboration chat in that chat and its linked topics. */
+/** Keeps mail sent from a collaboration chat in that chat and the topics its owner set on it. */
 public final class BrainOutgoingEmail {
 
 	private BrainOutgoingEmail() {
@@ -54,6 +54,23 @@ public final class BrainOutgoingEmail {
 			return;
 		}
 		User user = insight.getUser();
+		if (!CollaborationUtils.brainEnabled()) {
+			Map<String, Object> draft = new MicrosoftOutlookMailHelper()
+					.getMessage(MicrosoftLoginUtils.getValidAccessToken(user), null, draftId);
+			if (draft == null || !draftId.equals(draft.get("id"))
+					|| !(draft.get("conversationId") instanceof String conversationId) || conversationId.isBlank()) {
+				return;
+			}
+			var owner = CollaborationDbUtils.ownerOf(user);
+			String threadKey = "email:" + conversationId;
+			String threadId = CollaborationDbUtils.queryOne(
+					"SELECT THREAD_ID FROM BRAIN_THREAD WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_KEY = ?",
+					rs -> rs.getString(1), owner.getValue0(), owner.getValue1(), threadKey);
+			if (threadId != null) {
+				BrainThreadRoomUtils.linkRoomThread(user, room.getId(), threadId, false);
+			}
+			return;
+		}
 		// Resolve by id to verify ownership, including rooms loaded from the shared room cache.
 		List<String> topics = BrainTopicRoomUtils.topicsOf(user, room.getId());
 		Map<String, Object> draft = new MicrosoftOutlookMailHelper()

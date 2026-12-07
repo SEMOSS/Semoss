@@ -61,7 +61,6 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.sablecc2.om.PixelDataType;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.QueryExecutionUtility;
@@ -112,6 +111,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
+		// Only admins get the instance, so holding one shows the caller is an admin
 		if (SecurityAdminUtils.userIsAdmin(user)) {
 			return instance;
 		}
@@ -180,6 +180,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 				throw new IllegalArgumentException("Group " + groupId + " with type " + groupType + " already exists");
 			}
 			QueryExecutionUtility.write(securityDb, conn -> {
+				// The creator is recorded by the id and type of their primary login
 				Pair<String, String> userDetails = User.getPrimaryUserIdAndTypePair(user);
 
 				String query = "INSERT INTO SMSS_GROUP (ID, TYPE, DESCRIPTION, DATEADDED, USERID, USERIDTYPE) "
@@ -235,6 +236,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		}
 		String[] queries;
 
+		// A custom group also has members and managers, in tables keyed by the group
+		// id alone
 		if ("CUSTOM".equals(groupType)) {
 			queries = new String[] { "DELETE FROM GROUPENGINEPERMISSION WHERE ID=? AND TYPE=?",
 					"DELETE FROM GROUPPROJECTPERMISSION WHERE ID=? AND TYPE=?",
@@ -265,6 +268,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 						}
 					}
 				}
+				// The team's model usage limits go in the same transaction
 				SecurityModelUsageLimitUtils.deleteTeamLimits(conn, groupId, groupType);
 				return null;
 			});
@@ -303,6 +307,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// The group row takes the new id and description, and the propagate queries
+		// move the grant and limit rows that name the group by its old id and type
 		String groupQuery = "UPDATE SMSS_GROUP SET ID=?, DESCRIPTION=? WHERE ID=? AND TYPE=?";
 		String[] propagateQueries = new String[] { "UPDATE GROUPENGINEPERMISSION SET ID=? WHERE ID=? AND TYPE=?",
 				"UPDATE GROUPPROJECTPERMISSION SET ID=? WHERE ID=? AND TYPE=?",
@@ -447,7 +453,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * @param groups rows with {@code id} and {@code type}, as the group lists
 	 *               return them
 	 */
-	public static void addMemberCounts(List<Map<String, Object>> groups) {
+	static void addMemberCounts(List<Map<String, Object>> groups) {
 		List<String> customIds = new ArrayList<>();
 		for (Map<String, Object> group : groups) {
 			if (SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE.equals(group.get("type")) && group.get("id") != null) {
@@ -481,6 +487,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			classLogger.error("Unable to count the members of the custom groups.", e);
 			return;
 		}
+		// A custom group with no members has no count row, so it shows 0
 		for (Map<String, Object> group : groups) {
 			if (SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE.equals(group.get("type")) && group.get("id") != null) {
 				group.put("member_count", counts.getOrDefault(group.get("id").toString(), 0L));
@@ -588,6 +595,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.COUNT,
 				"CUSTOMGROUPASSIGNMENT__USERID", "numUsers"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__GROUPID", "==", groupId));
+		// The user table is joined only for a search, so without one every
+		// assignment row of the group is counted
 		if (searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty()) {
 			qs.addRelation("CUSTOMGROUPASSIGNMENT__USERID", "SMSS_USER__ID", "inner.join");
 			qs.addRelation("CUSTOMGROUPASSIGNMENT__TYPE", "SMSS_USER__TYPE", "inner.join");
@@ -623,6 +632,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
+		// Leave out each user whose id and type, joined into one value, match a
+		// member row, so another login with the same id is still listed
 		{
 			SelectQueryStruct exisitngMembersQs = new SelectQueryStruct();
 			exisitngMembersQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction(
@@ -734,18 +745,18 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	/**
 	 * Lists the projects the team holds a grant on, with the grant's level and end
 	 * date and the project's details, sorted by name, one page at a time. The
-	 * search matches project id or name, and onlyApps keeps only the projects with
-	 * a portal.
+	 * search matches project id or name.
 	 * 
 	 * @param groupId
 	 * @param searchTerm
 	 * @param limit
 	 * @param offset
-	 * @param onlyApps
+	 * @param projectTypes keep only the projects of these types; null or empty for
+	 *                     every type
 	 * @return
 	 */
 	public List<Map<String, Object>> getProjectsForGroup(String groupId, String groupType, String searchTerm,
-			long limit, long offset, boolean onlyApps) {
+			long limit, long offset, List<String> projectTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (!groupExists(groupId, groupType)) {
 			throw new IllegalArgumentException("Group " + groupId + " with type " + groupType + " does not exist");
@@ -797,10 +808,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 					securityDb.getQueryUtil().getSearchRegexFilter(projectPrefix + "PROJECTNAME", searchTerm));
 			qs.addExplicitFilter(searchFilter);
 		}
-
-		if (onlyApps) {
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "HASPORTAL", "==", true,
-					PixelDataType.BOOLEAN));
+		if (projectTypes != null && !projectTypes.isEmpty()) {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "TYPE", "==", projectTypes));
 		}
 
 		// join
@@ -819,14 +828,16 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Counts the projects the team holds a grant on, with the same search and
-	 * onlyApps filters as getProjectsForGroup, for paging that list.
+	 * Counts the projects the team holds a grant on, with the same search as
+	 * getProjectsForGroup, for paging that list.
 	 * 
 	 * @param groupId
 	 * @param searchTerm
+	 * @param projectTypes keep only the projects of these types; null or empty for
+	 *                     every type
 	 * @return
 	 */
-	public Long getNumProjectsForGroup(String groupId, String groupType, String searchTerm, boolean onlyApps) {
+	public Long getNumProjectsForGroup(String groupId, String groupType, String searchTerm, List<String> projectTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (!groupExists(groupId, groupType)) {
 			throw new IllegalArgumentException("Group " + groupId + " with type " + groupType + " does not exist");
@@ -842,8 +853,11 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "TYPE", "==", groupType));
 
 		boolean hasSearchTerm = searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty();
+		boolean hasProjectTypes = projectTypes != null && !projectTypes.isEmpty();
 
-		if (hasSearchTerm || onlyApps) {
+		// The project table is joined only when a search or a type filter needs it,
+		// so without either every grant row of the team is counted
+		if (hasSearchTerm || hasProjectTypes) {
 			qs.addRelation(groupProjectPermission + "PROJECTID", projectPrefix + "PROJECTID", "inner.join");
 		}
 
@@ -855,11 +869,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 					securityDb.getQueryUtil().getSearchRegexFilter(projectPrefix + "PROJECTNAME", searchTerm));
 			qs.addExplicitFilter(searchFilter);
 		}
-
-		if (onlyApps) {
-			qs.addRelation(groupProjectPermission + "PROJECTID", projectPrefix + "PROJECTID", "inner.join");
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "HASPORTAL", "==", true,
-					PixelDataType.BOOLEAN));
+		if (hasProjectTypes) {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "TYPE", "==", projectTypes));
 		}
 
 		return QueryExecutionUtility.flushToLong(securityDb, qs);
@@ -868,17 +879,18 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	/**
 	 * Lists the projects the team holds no grant on yet, so an admin can pick ones
 	 * to add, sorted by name, one page at a time. The search matches project id or
-	 * name, and onlyApps keeps only the projects with a portal.
+	 * name.
 	 * 
 	 * @param groupId
 	 * @param searchTerm
 	 * @param limit
 	 * @param offset
-	 * @param onlyApps
+	 * @param projectTypes keep only the projects of these types; null or empty for
+	 *                     every type
 	 * @return
 	 */
 	public List<Map<String, Object>> getAvailableProjectsForGroup(String groupId, String groupType, String searchTerm,
-			long limit, long offset, boolean onlyApps) {
+			long limit, long offset, List<String> projectTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (!groupExists(groupId, groupType)) {
 			throw new IllegalArgumentException("Group " + groupId + " with type " + groupType + " does not exist");
@@ -921,6 +933,9 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 					securityDb.getQueryUtil().getSearchRegexFilter(projectPrefix + "PROJECTNAME", searchTerm));
 			qs.addExplicitFilter(searchFilter);
 		}
+		if (projectTypes != null && !projectTypes.isEmpty()) {
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "TYPE", "==", projectTypes));
+		}
 
 		// filter out projects that are already added
 		{
@@ -932,11 +947,6 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 					SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "TYPE", "==", groupType));
 			// filter out from engine list
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery(projectPrefix + "PROJECTID", "!=", subQs));
-		}
-
-		if (onlyApps) {
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "HASPORTAL", "==", true,
-					PixelDataType.BOOLEAN));
 		}
 
 		// add the sort
@@ -1058,7 +1068,6 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * @param searchTerm
 	 * @param limit
 	 * @param offset
-	 * @param onlyApps
 	 * @return
 	 */
 	public List<Map<String, Object>> getEnginesForGroup(String groupId, String groupType, String searchTerm, long limit,
@@ -1144,6 +1153,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "ID", "==", groupId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "TYPE", "==", groupType));
 
+		// The engine table is joined only for a search, so without one every grant
+		// row of the team is counted
 		if (searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty()) {
 			qs.addRelation(groupEnginePermission + "ENGINEID", enginePrefix + "ENGINEID", "inner.join");
 
@@ -1166,7 +1177,6 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	 * @param searchTerm
 	 * @param limit
 	 * @param offset
-	 * @param onlyApps
 	 * @return
 	 */
 	public List<Map<String, Object>> getAvailableEnginesForGroup(String groupId, String groupType, String searchTerm,
@@ -1231,22 +1241,17 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Lists the ids of the custom teams the login belongs to, leaving out
-	 * memberships that have ended.
-	 * 
-	 * @param accessToken
-	 * @return
+	 * Lists the ids of the custom teams the login belongs to, by its id and login
+	 * type, leaving out memberships that have ended.
+	 *
+	 * @param accessToken the login
+	 * @return the ids of its custom teams; empty when they cannot be read
 	 */
 	public static List<String> getUserCustomGroups(AccessToken accessToken) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> groups = new ArrayList<>();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("CUSTOMGROUPASSIGNMENT__GROUPID"));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__TYPE", "==", accessToken.getProvider()));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__USERID", "==", accessToken.getId()));
-		qs.addExplicitFilter(getUnexpiredFilter("CUSTOMGROUPASSIGNMENT__ENDDATE"));
+		SelectQueryStruct qs = CurrentPermissionLevel.currentMembershipsQuery(accessToken.getId(),
+				accessToken.getProvider().getLabel());
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				Object[] values = wrapper.next().getValues();

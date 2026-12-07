@@ -27,15 +27,23 @@
  *******************************************************************************/
 package prerna.reactor.project;
 
-import prerna.auth.User;
+import java.util.HashMap;
+import java.util.Map;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 public class LoadAppReactor extends AbstractReactor {
+
+	private static final Logger classLogger = LogManager.getLogger(LoadAppReactor.class);
 
 	/**
 	 * This tells the insight where it should search for custom reactors, custom
@@ -49,14 +57,7 @@ public class LoadAppReactor extends AbstractReactor {
 
 	@Override
 	public NounMetadata execute() {
-		User user = insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata("User must be signed into an account in order to set app context",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
+		requireUser();
 
 		organizeKeys();
 		String context = keyValue.get(keysToGet[0]);
@@ -71,18 +72,48 @@ public class LoadAppReactor extends AbstractReactor {
 			return getError("User does not have access to load the app " + context);
 		}
 
-		return new NounMetadata("Successfully set app context to '" + context, PixelDataType.CONST_STRING,
-				PixelOperationType.OPERATION);
+		return loadedAppResult(context);
+	}
+
+	/**
+	 * What the reactor answers once the app is the insight's context: the message,
+	 * and the app's named dependencies, so the app's code finds an engine or
+	 * project by the name its owner gave the dependency. A read of the dependencies
+	 * that fails is logged and the app stays loaded; the answer then has the
+	 * message alone.
+	 *
+	 * @param projectId the app that is now the insight's context
+	 * @return a map of message and dependencies, each dependency name mapped to its
+	 *         engine or project id
+	 */
+	protected NounMetadata loadedAppResult(String projectId) {
+		Map<String, Object> result = new HashMap<>();
+		result.put("message", loadedAppMessage(projectId));
+		try {
+			result.put("dependencies", SecurityCatalogDependencyUtils.getNamedDependencies(projectId));
+		} catch (RuntimeException e) {
+			classLogger.warn("Loaded app {} but could not read its named dependencies", projectId, e);
+		}
+		return new NounMetadata(result, PixelDataType.MAP, PixelOperationType.OPERATION);
+	}
+
+	/**
+	 * The message that the app is the insight's context
+	 *
+	 * @param projectId the app that is now the insight's context
+	 * @return the message
+	 */
+	protected static String loadedAppMessage(String projectId) {
+		return "Successfully set app context to '" + projectId + "'";
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Set the context for the insight in order to have access to app assets including custom reactors and python scripts";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Set the context for the insight in order to have access to app assets including custom reactors and python scripts. "
+						+ "Returns message and dependencies: the app's named dependencies, each dependency name mapped to its engine or project id")
+				.output(Map.class,
+						"message, and dependencies: each of the app's dependency names mapped to its engine or project id");
 	}
 
 }

@@ -75,6 +75,7 @@ import org.apache.commons.io.FileUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -96,6 +97,7 @@ import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.GenRowFilters;
+import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.IQuerySort;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -370,11 +372,13 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 					"INSERT INTO ROOM (INSIGHT_ID, ROOM_ID, ROOM_NAME, ROOM_CONTEXT, USER_ID, USER_NAME, USER_EMAIL_ID, AGENT_TYPE, AGENT_ID, IS_ACTIVE, DATE_CREATED, PROJECT_ID, PROJECT_NAME, WORKSPACE_ID, OPTIONS, PARENT_ROOM_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 			verify(engine, atLeastOnce()).getQueryUtil();
 			verify(absQueryUtil, times(2)).setNullableLargeText(eq(ps), eq(4), eq("roomContext"));
-			verify(absQueryUtil).setNullableJson(eq(ps), eq(15), any(HashMap.class), any(Gson.class));
+			verify(ps, times(2)).setString(1, FIXED_UUID.toString());
+			verify(ps, times(2)).setString(2, "roomId");
+			verify(absQueryUtil, times(2)).setNullableJson(eq(ps), eq(15), any(HashMap.class), any(Gson.class));
 
 			verify(ps).setString(16, "parentRoomId");
 			verify(absQueryUtil).setNullableLargeText(eq(ps), eq(4), org.mockito.ArgumentMatchers.isNull());
-			verify(absQueryUtil, times(2)).setNullableJson(eq(ps), eq(15), org.mockito.ArgumentMatchers.isNull(),
+			verify(absQueryUtil).setNullableJson(eq(ps), eq(15), org.mockito.ArgumentMatchers.isNull(),
 					any(Gson.class));
 			verify(conn).rollback();
 
@@ -440,9 +444,12 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 
 	@Test
 	void doRecordMessage() throws Exception {
-		when(conn.prepareStatement(
-				"INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_DATA, MESSAGE_METHOD, MESSAGE_TOKENS, RESPONSE_TIME, DATE_CREATED, AGENT_ID, INSIGHT_ID, ROOM_ID, SESSIONID, USER_ID, USER_NAME, USER_EMAIL_ID) 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
-				.thenReturn(ps);
+		String insertMessage = "INSERT INTO MESSAGE (MESSAGE_ID, TRANSACTION_ID, MESSAGE_TYPE, MESSAGE_DATA, MESSAGE_METHOD,"
+				+ " MESSAGE_TOKENS, INPUT_TOKENS, OUTPUT_TOKENS, CACHE_READ_TOKENS, CACHE_CREATION_TOKENS, THINKING_TOKENS,"
+				+ " RESPONSE_TIME, DATE_CREATED, AGENT_ID, INSIGHT_ID, ROOM_ID, SESSIONID, USER_ID, USER_NAME, USER_EMAIL_ID,"
+				+ " USER_TYPE, BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, BILLED_SUBJECT_TYPE, COST_MICROS) "
+				+ "\tVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		when(conn.prepareStatement(insertMessage)).thenReturn(ps);
 		when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 		when(ps.getConnection()).thenReturn(conn);
 
@@ -457,10 +464,11 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 		verify(engine, atLeastOnce()).getQueryUtil();
 		verify(absQueryUtil).handleInsertionOfBlob(conn, ps, "messageData", 4);
 		verify(ps, times(18)).setString(anyInt(), anyString());
-		verify(ps, times(16)).setNull(anyInt(), anyInt());
+		verify(ps, times(26)).setNull(anyInt(), anyInt());
 		verify(ps, times(2)).setTimestamp(anyInt(), any(Timestamp.class));
 		verify(ps, times(2)).setDouble(anyInt(), any(Double.class));
 		verify(ps, times(1)).setInt(anyInt(), anyInt());
+		verify(conn, times(2)).prepareStatement(insertMessage);
 		verify(ps, times(2)).executeUpdate();
 		verify(ps, never()).getConnection();
 		verify(conn, atLeastOnce()).getAutoCommit();
@@ -699,14 +707,15 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 
 	@Test
 	void getRoomById() throws Exception {
-		Room expected = new Room("", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true, "", "",
-				"");
+		Room expected = new Room("roomId", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true, "",
+				"", "");
 
 		when(conn.prepareStatement("SELECT * FROM ROOM WHERE ROOM_ID = ? and USER_ID = ?"))
 				.thenThrow(SQLException.class).thenReturn(ps);
 		when(ps.executeQuery()).thenReturn(rs);
 		when(rs.next()).thenReturn(false).thenReturn(true);
 		when(rs.getString(anyString())).thenReturn("");
+		when(rs.getString("ROOM_ID")).thenReturn("roomId");
 		when(rs.getBoolean(anyString())).thenReturn(true);
 		when(rs.getTimestamp(anyString())).thenReturn(new Timestamp(0));
 
@@ -1042,6 +1051,56 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			assertTrue(expected.toString().equals(ModelInferenceLogsUtils
 					.getWorkspaceResourcesByType("workspaceId", List.of("resourceType")).toString()));
 		}
+	}
+
+	@Test
+	void getWorkspaceResourcesByType_readsOnlyTheTypesGiven() throws Exception {
+		try (MockedStatic<WrapperManager> staticWrapper = Mockito.mockStatic(WrapperManager.class)) {
+			staticWrapper.when(() -> WrapperManager.getInstance()).thenReturn(wrapperManager);
+			ArgumentCaptor<SelectQueryStruct> query = ArgumentCaptor.forClass(SelectQueryStruct.class);
+			when(wrapperManager.getRawWrapper(eq(engine), query.capture())).thenReturn(rawWrapper);
+			when(rawWrapper.hasNext()).thenReturn(false);
+
+			assertEquals(List.of(),
+					ModelInferenceLogsUtils.getWorkspaceResourcesByType("workspaceId", List.of("VECTOR", "SKILL")));
+
+			List<SimpleQueryFilter> typeFilters = filtersOn(query.getValue(), "WORKSPACE_RESOURCE__RESOURCE_TYPE");
+			assertEquals(1, typeFilters.size());
+			assertEquals("==", typeFilters.get(0).getComparator());
+			assertEquals(List.of("VECTOR", "SKILL"), typeFilters.get(0).getRComparison().getValue());
+			assertEquals(1, filtersOn(query.getValue(), "WORKSPACE_RESOURCE__WORKSPACE_ID").size());
+		}
+	}
+
+	@Test
+	void getWorkspaceResourcesByType_readsEveryTypeWhenNoneAreGiven() throws Exception {
+		try (MockedStatic<WrapperManager> staticWrapper = Mockito.mockStatic(WrapperManager.class)) {
+			staticWrapper.when(() -> WrapperManager.getInstance()).thenReturn(wrapperManager);
+			ArgumentCaptor<SelectQueryStruct> query = ArgumentCaptor.forClass(SelectQueryStruct.class);
+			when(wrapperManager.getRawWrapper(eq(engine), query.capture())).thenReturn(rawWrapper);
+			when(rawWrapper.hasNext()).thenReturn(false);
+
+			ModelInferenceLogsUtils.getWorkspaceResourcesByType("workspaceId", null);
+			ModelInferenceLogsUtils.getWorkspaceResourcesByType("workspaceId", List.of());
+
+			assertEquals(2, query.getAllValues().size());
+			for (SelectQueryStruct read : query.getAllValues()) {
+				assertTrue(filtersOn(read, "WORKSPACE_RESOURCE__RESOURCE_TYPE").isEmpty());
+				assertEquals(1, filtersOn(read, "WORKSPACE_RESOURCE__WORKSPACE_ID").size());
+			}
+		}
+	}
+
+	/**
+	 * The simple filters of a query on one column.
+	 *
+	 * @param query  the query read
+	 * @param column the column, as TABLE__COLUMN
+	 * @return its filters on that column
+	 */
+	private static List<SimpleQueryFilter> filtersOn(SelectQueryStruct query, String column) {
+		return query.getExplicitFilters().getAllSimpleQueryFilters().stream()
+				.filter(filter -> filter.getAllQueryStructNames().contains(column)).toList();
 	}
 
 	@Test

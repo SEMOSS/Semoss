@@ -1,0 +1,843 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
+package prerna.collaboration;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.Status;
+import org.javatuples.Pair;
+
+import prerna.auth.AccessToken;
+import prerna.auth.User;
+import prerna.util.AssetUtility;
+
+/**
+ * Helpers for the owner's persistent OKF v0.2 Markdown knowledge wiki stored at
+ * {@code USER_ROOT/version/assets/llm-wiki}. Provides safe Java CRUD for reactors,
+ * prompt index injection, and git snapshots without escaping user assets.
+ */
+public final class CollaborationWikiUtils {
+
+	private static final Logger classLogger = LogManager.getLogger(CollaborationWikiUtils.class);
+
+	public static final String WIKI_DIR = "llm-wiki";
+	private static final String SOURCES_PREFIX = "references/sources/";
+	private static final Set<String> SYSTEM_FILES = Set.of("index.md", "log.md", "schema.md");
+	private static final Pattern ARCHIVE_LOG = Pattern.compile("^log-\\d{4}\\.md$");
+	private static final Pattern INLINE_AT = Pattern.compile("\\bat\\s*:\\s*([^,}\\r\\n]+)");
+	private static final int MAX_PROMPT_INDEX_LINES = 80;
+	private static final int MAX_PROMPT_INDEX_CHARS = 4_000;
+	private static final int MAX_RECENT_LOG_LINES = 25;
+	private static final int MAX_SUMMARY_CHARS = 180;
+	private static final String GENERATOR = "semoss-agent/llm-wiki";
+
+	private CollaborationWikiUtils() {
+	}
+
+	/** Resolves {@code USER_ROOT/version/assets/llm-wiki} for the signed-in owner, or null if unavailable. */
+	public static Path wikiDir(User user) {
+		if (user == null || user.getPrimaryLogin() == null) {
+			return null;
+		}
+		String projectId = user.getAssetProjectId(user.getPrimaryLogin());
+		if (projectId == null || projectId.isBlank()) {
+			return null;
+		}
+		String assetsFolder = AssetUtility.getUserAssetFolder("Asset", projectId);
+		if (assetsFolder == null || assetsFolder.isBlank()) {
+			return null;
+		}
+		return Path.of(assetsFolder, WIKI_DIR).toAbsolutePath().normalize();
+	}
+
+	/**
+	 * Commits what changed under the wiki to the owner's asset repository (version/), so any edit, by the agent or by
+	 * hand, can be reverted. A problem is logged and no more. Only the wiki folder is committed.
+	 */
+	public static void snapshot(User user, String message) {
+		Path root = wikiDir(user);
+		if (root == null || !Files.isRegularFile(root.resolve("index.md"), LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		Path repo = root.getParent() == null ? null : root.getParent().getParent();
+		if (repo == null || !Files.isDirectory(repo.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		String pattern = repo.relativize(root).toString().replace('\\', '/');
+		synchronized (wikiLock(user)) {
+			try (Git git = Git.open(repo.toFile())) {
+				// text pages only: a captured PDF or Office file would stay in the repository's history for good
+				try (Stream<Path> walk = Files.walk(root)) {
+					for (Path file : walk.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+							.filter(p -> !isHiddenRel(root, p)).filter(CollaborationWikiUtils::isTextFile).toList()) {
+						git.add().addFilepattern(pattern + "/" + root.relativize(file).toString().replace('\\', '/'))
+								.call();
+					}
+				}
+				// stages deletions and edits of what the repository already tracks
+				git.add().setUpdate(true).addFilepattern(pattern).call();
+				Status status = git.status().addPath(pattern).call();
+				if (status.getAdded().isEmpty() && status.getChanged().isEmpty() && status.getRemoved().isEmpty()) {
+					return;
+				}
+				AccessToken login = user.getAccessToken(user.getPrimaryLogin());
+				String author = login == null || login.getResolvedUsername() == null ? "SEMOSS"
+						: login.getResolvedUsername();
+				String email = login == null || login.getEmail() == null ? "semoss@semoss.org" : login.getEmail();
+				git.commit().setOnly(pattern).setMessage(message).setAuthor(author, email).call();
+			} catch (Exception e) {
+				classLogger.error("A change to the wiki could not be recorded in git", e);
+			}
+		}
+	}
+
+	/** Pages and notes the wiki keeps in git; a binary capture is not. */
+	private static boolean isTextFile(Path file) {
+		String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
+		return name.endsWith(".md") || name.endsWith(".txt") || name.endsWith(".json") || name.endsWith(".yaml")
+				|| name.endsWith(".yml") || name.endsWith(".csv");
+	}
+
+	/** Whether {@code index.md} exists in the owner's user-asset wiki bundle. */
+	public static boolean exists(User user) {
+		try {
+			Path dir = wikiDir(user);
+			return dir != null && Files.isRegularFile(dir.resolve("index.md"), LinkOption.NOFOLLOW_LINKS);
+		} catch (RuntimeException e) {
+			classLogger.debug("Could not check wiki existence: {}", e.getMessage());
+			return false;
+		}
+	}
+
+	/** Prompt section injected for interactive Collaboration chats (index + tool/skill hint). */
+	public static String promptBlock(User user) {
+		return promptBlock(user, false);
+	}
+
+	/**
+	 * Prompt section for the owner's knowledge wiki. When {@code indexOnly} is true
+	 * (for tool-less routines), emits only the compact index when present and omits
+	 * skill/tool update instructions. Never throws.
+	 */
+	public static String promptBlock(User user, boolean indexOnly) {
+		try {
+			Path dir = wikiDir(user);
+			if (dir == null) {
+				return "";
+			}
+			Path index = dir.resolve("index.md");
+			if (!Files.isRegularFile(index, LinkOption.NOFOLLOW_LINKS)) {
+				if (indexOnly) {
+					return "";
+				}
+				return "## Your notes (personal knowledge wiki, USER_ROOT/version/assets/llm-wiki)\n"
+						+ "Not initialized yet. When the owner asks to save something for later chats or to start a wiki, load "
+						+ "collaboration/references/wiki/llm-wiki.md and initialize it with wiki.init(...).";
+			}
+			String raw = Files.readString(index, StandardCharsets.UTF_8);
+			String capped = capIndex(raw);
+			if (indexOnly) {
+				return "## Owner's knowledge wiki index\n" + capped;
+			}
+			return "## Your notes (personal knowledge wiki, USER_ROOT/version/assets/llm-wiki)\n"
+					+ "Read relevant pages alongside live Microsoft 365 tools when they help. When the owner asks to save or "
+					+ "update something here, load collaboration/references/wiki/llm-wiki.md first.\n\n" + capped;
+		} catch (IOException | RuntimeException e) {
+			classLogger.warn("Could not read wiki index for prompt injection: {}", e.getMessage());
+			return "";
+		}
+	}
+
+	/** Lists all Markdown pages and recent log lines in the owner's wiki bundle. */
+	public static Map<String, Object> listBundle(User user) {
+		Path root = requireWikiDir(user);
+		boolean hasIndex = Files.isRegularFile(root.resolve("index.md"), LinkOption.NOFOLLOW_LINKS);
+		List<Map<String, Object>> pages = new ArrayList<>();
+		if (Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+			try (Stream<Path> walk = Files.walk(root)) {
+				List<Path> mdFiles = walk.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+						.filter(p -> !isHiddenRel(root, p))
+						.filter(p -> p.getFileName().toString().endsWith(".md"))
+						.toList();
+				for (Path file : mdFiles) {
+					String rel = root.relativize(file).toString().replace('\\', '/');
+					String content = Files.readString(file, StandardCharsets.UTF_8);
+					pages.add(describePage(rel, content, file));
+				}
+			} catch (IOException e) {
+				throw new IllegalStateException("Could not list wiki bundle: " + e.getMessage(), e);
+			}
+		}
+		pages.sort(Comparator.comparingInt((Map<String, Object> m) -> systemSortOrder(String.valueOf(m.get("path"))))
+				.thenComparing(m -> String.valueOf(m.get("path"))));
+
+		List<String> recentLog = readRecentLog(root.resolve("log.md"));
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("exists", hasIndex);
+		out.put("pageCount", pages.size());
+		out.put("pages", pages);
+		out.put("recentLog", recentLog);
+		return out;
+	}
+
+	/** Reads one Markdown page from the owner's wiki bundle. */
+	public static Map<String, Object> readPage(User user, String relPath) {
+		Path root = requireWikiDir(user);
+		Path target = resolveSafe(root, relPath);
+		if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+			throw new IllegalArgumentException("Wiki page not found: " + normalizeRel(root, target));
+		}
+		try {
+			String rel = normalizeRel(root, target);
+			String content = Files.readString(target, StandardCharsets.UTF_8);
+			Map<String, Object> meta = describePage(rel, content, target);
+			Map<String, Object> out = new LinkedHashMap<>();
+			out.put("path", rel);
+			out.put("content", content);
+			out.put("title", meta.get("title"));
+			out.put("type", meta.get("type"));
+			out.put("status", meta.get("status"));
+			out.put("updated", meta.get("updated"));
+			out.put("readonly", meta.get("readonly"));
+			return out;
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not read wiki page: " + e.getMessage(), e);
+		}
+	}
+
+	/** Writes a Markdown page (never overwriting immutable {@code references/sources/*}). */
+	public static Map<String, Object> writePage(User user, String relPath, String content, String logEntry) {
+		if (content == null) {
+			throw new IllegalArgumentException("content is required");
+		}
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			Path target = resolveSafe(root, relPath);
+			String rel = normalizeRel(root, target);
+			if (isReadonly(rel)) {
+				throw new IllegalArgumentException("Source captures under references/sources/ are immutable: " + rel);
+			}
+			try {
+				if (target.getParent() != null) {
+					Files.createDirectories(target.getParent());
+				}
+				Files.writeString(target, content, StandardCharsets.UTF_8);
+			} catch (IOException e) {
+				throw new IllegalStateException("Could not write wiki page: " + e.getMessage(), e);
+			}
+			if (logEntry != null && !logEntry.isBlank() && !"log.md".equals(rel)) {
+				prependLogLocked(root, logEntry);
+			}
+			Map<String, Object> meta = describePage(rel, content, target);
+			Map<String, Object> out = new LinkedHashMap<>();
+			out.put("saved", true);
+			out.put("path", rel);
+			out.put("title", meta.get("title"));
+			out.put("status", meta.get("status"));
+			out.put("updated", meta.get("updated"));
+			return out;
+		}
+	}
+
+	/** Deletes a non-system, non-source wiki page and optionally records a log entry. */
+	public static boolean deletePage(User user, String relPath, String logEntry) {
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			Path target = resolveSafe(root, relPath);
+			String rel = normalizeRel(root, target);
+			if (isSystemFile(rel)) {
+				throw new IllegalArgumentException("System wiki file cannot be deleted: " + rel);
+			}
+			try {
+				// a source the owner deletes takes the file it describes with it; only the owner's own delete gets here
+				if (isReadonly(rel) && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+					String resource = parseFrontmatter(Files.readString(target, StandardCharsets.UTF_8)).get("resource");
+					if (resource != null && resource.startsWith("/") && !resource.toLowerCase(Locale.ROOT).endsWith(".md")) {
+						Path binary = resolveSafe(root, resource);
+						if (isReadonly(normalizeRel(root, binary))) {
+							Files.deleteIfExists(binary);
+						}
+					}
+				}
+				boolean deleted = Files.deleteIfExists(target);
+				if (deleted && logEntry != null && !logEntry.isBlank()) {
+					prependLogLocked(root, logEntry);
+				}
+				return deleted;
+			} catch (IOException e) {
+				throw new IllegalStateException("Could not delete wiki page: " + e.getMessage(), e);
+			}
+		}
+	}
+
+	/** Initializes minimal OKF v0.2 skeleton files if {@code index.md} does not exist yet. */
+	public static void ensureInitialized(User user, String title, String domain) {
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			ensureInitializedLocked(root, title, domain);
+		}
+	}
+
+	/**
+	 * Starts the owner's notes at the end of setup: the folders, a schema, and an index titled with their first name,
+	 * scoped to their role when they gave one. Does nothing when the notes exist; a problem is logged and no more.
+	 */
+	public static void startNotes(User user) {
+		try {
+			if (user == null || exists(user)) {
+				return;
+			}
+			Map<String, Object> profile = BrainProfileUtils.getProfile(user);
+			String name = profile == null || profile.get("name") == null ? "" : String.valueOf(profile.get("name")).trim();
+			String first = name.isEmpty() ? "" : name.split("\\s+")[0];
+			Object role = profile == null || !(profile.get("role") instanceof Map<?, ?> r) ? null : r.get("value");
+			String title = first.isEmpty() ? "My notes" : first + "'s notes";
+			String domain = role == null || String.valueOf(role).isBlank()
+					? "What the owner has asked Teamwork to keep for later chats."
+					: "What the owner has asked Teamwork to keep for later chats, as a " + role + ".";
+			ensureInitialized(user, title, domain);
+			snapshot(user, "notes: start");
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not start the owner's notes", e);
+		}
+	}
+
+	/** Adds {@code relPath} to root {@code index.md} under its matching section if not already linked. */
+	public static void ensureIndexEntry(User user, String relPath, String title, String summary) {
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			Path target = resolveSafe(root, relPath);
+			String rel = normalizeRel(root, target);
+			if (isSystemFile(rel) || isReadonly(rel)) {
+				return;
+			}
+			ensureInitializedLocked(root, "Personal Work Wiki", "Compiled personal knowledge wiki.");
+			Path indexPath = root.resolve("index.md");
+			try {
+				String raw = Files.readString(indexPath, StandardCharsets.UTF_8);
+				if (raw.contains("(/" + rel + ")") || raw.contains("(" + rel + ")")) {
+					return;
+				}
+				String cleanTitle = (title == null || title.isBlank()) ? titleFromPath(rel) : cleanSingleLine(title);
+				String cleanSummary = cleanSingleLine(summary);
+				String entry = "- [" + cleanTitle + "](/" + rel + ")"
+						+ (cleanSummary.isEmpty() ? "" : " - " + cleanSummary);
+				String heading = sectionHeadingFor(rel);
+
+				List<String> lines = new ArrayList<>(List.of(raw.split("\\R", -1)));
+				while (!lines.isEmpty() && lines.get(lines.size() - 1).isEmpty()) {
+					lines.remove(lines.size() - 1);
+				}
+				int headingIdx = findHeadingIndex(lines, heading);
+				if (headingIdx >= 0) {
+					int insertAt = headingIdx + 1;
+					while (insertAt < lines.size() && lines.get(insertAt).trim().isEmpty()) {
+						insertAt++;
+					}
+					if (insertAt < lines.size() && isEmptySectionPlaceholder(lines.get(insertAt))) {
+						lines.set(insertAt, entry);
+					} else {
+						while (insertAt < lines.size() && !lines.get(insertAt).startsWith("## ")) {
+							insertAt++;
+						}
+						while (insertAt > headingIdx + 1 && lines.get(insertAt - 1).trim().isEmpty()) {
+							insertAt--;
+						}
+						lines.add(insertAt, entry);
+					}
+				} else {
+					lines.add("");
+					lines.add(heading);
+					lines.add("");
+					lines.add(entry);
+				}
+				Files.writeString(indexPath, String.join("\n", lines) + "\n", StandardCharsets.UTF_8);
+			} catch (IOException e) {
+				throw new IllegalStateException("Could not update wiki index.md: " + e.getMessage(), e);
+			}
+		}
+	}
+
+	/** Prepends a bullet entry under today's UTC {@code ## YYYY-MM-DD} heading in {@code log.md}. */
+	public static void prependLog(User user, String entry) {
+		if (entry == null || entry.isBlank()) {
+			return;
+		}
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			prependLogLocked(root, entry);
+		}
+	}
+
+	// ---- internal helpers ----
+
+	private static void ensureInitializedLocked(Path root, String title, String domain) {
+		Path indexPath = root.resolve("index.md");
+		if (Files.isRegularFile(indexPath, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		String safeTitle = (title == null || title.isBlank()) ? "Personal Work Wiki" : cleanSingleLine(title);
+		String safeDomain = (domain == null || domain.isBlank()) ? "Compiled personal knowledge wiki."
+				: cleanSingleLine(domain);
+		String now = DateTimeFormatter.ISO_INSTANT.format(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+		try {
+			Files.createDirectories(root.resolve("concepts"));
+			Files.createDirectories(root.resolve("analyses"));
+			Files.createDirectories(root.resolve("references/sources"));
+
+			String schema = String.join("\n", "---", "type: Wiki Schema", "title: Wiki Schema",
+					"description: Scope, page types, naming, and maintenance conventions for " + safeTitle + ".",
+					"tags: [governance]", "generated: { by: " + GENERATOR + ", at: " + now + " }",
+					"---", "", "# Wiki Schema", "", "## Domain", "", safeDomain, "", "## Page types", "",
+					"- `concepts/` - durable topics, people, projects, and systems.",
+					"- `analyses/` - synthesized answers, comparisons, and decisions worth keeping.",
+					"- `references/sources/` - immutable source captures.", "", "## Types", "",
+					"Set `type` in frontmatter, lowercase: concept, project, person, system, decision, analysis, or source.",
+					"", "## Naming", "",
+					"Lowercase kebab-case filenames. Standard Markdown links rooted at `/`.", "");
+			Files.writeString(root.resolve("schema.md"), schema, StandardCharsets.UTF_8);
+
+			String index = String.join("\n", "---", "okf_version: \"0.2\"", "---", "", "# " + safeTitle, "",
+					safeDomain, "", "## Governance", "",
+					"- [Wiki Schema](/schema.md) - Scope, page types, naming, and maintenance conventions.", "",
+					"## Concepts", "", "No concept pages have been added yet.", "", "## Analyses", "",
+					"No analysis pages have been added yet.", "");
+			Files.writeString(indexPath, index, StandardCharsets.UTF_8);
+
+			Files.writeString(root.resolve("log.md"), "# Wiki Log\n", StandardCharsets.UTF_8);
+			prependLogLocked(root, "**Initialization**: Created the wiki bundle.\n  - Changed: `index.md`, `log.md`, `schema.md`");
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not initialize wiki bundle: " + e.getMessage(), e);
+		}
+	}
+
+	private static void prependLogLocked(Path root, String entry) {
+		try {
+			Files.createDirectories(root);
+			Path logPath = root.resolve("log.md");
+			String raw = Files.isRegularFile(logPath, LinkOption.NOFOLLOW_LINKS)
+					? Files.readString(logPath, StandardCharsets.UTF_8)
+					: "# Wiki Log\n";
+			String normalizedEntry = entry.trim();
+			if (!normalizedEntry.startsWith("- ")) {
+				normalizedEntry = "- " + normalizedEntry;
+			}
+			String heading = "## " + LocalDate.now(ZoneOffset.UTC);
+			List<String> lines = new ArrayList<>(List.of(raw.split("\\R", -1)));
+			while (!lines.isEmpty() && lines.get(lines.size() - 1).isEmpty()) {
+				lines.remove(lines.size() - 1);
+			}
+			int headingIdx = lines.indexOf(heading);
+			if (headingIdx >= 0) {
+				int insertAt = headingIdx + 1;
+				while (insertAt < lines.size() && lines.get(insertAt).trim().isEmpty()) {
+					insertAt++;
+				}
+				lines.add(insertAt, normalizedEntry);
+			} else {
+				int titleIdx = lines.indexOf("# Wiki Log");
+				int insertAt = titleIdx >= 0 ? titleIdx + 1 : 0;
+				lines.addAll(insertAt, List.of("", heading, "", normalizedEntry));
+			}
+			Files.writeString(logPath, String.join("\n", lines) + "\n", StandardCharsets.UTF_8);
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not prepend wiki log: " + e.getMessage(), e);
+		}
+	}
+
+	private static Path requireWikiDir(User user) {
+		Path dir = wikiDir(user);
+		if (dir == null) {
+			throw new IllegalStateException("User asset folder is unavailable for this account");
+		}
+		return dir;
+	}
+
+	private static Object wikiLock(User user) {
+		try {
+			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
+			return CollaborationDbUtils.ownerLock(WIKI_DIR, owner.getValue0(), owner.getValue1());
+		} catch (RuntimeException e) {
+			return CollaborationWikiUtils.class;
+		}
+	}
+
+	private static Path resolveSafe(Path root, String relPath) {
+		if (relPath == null || relPath.isBlank()) {
+			throw new IllegalArgumentException("Wiki path is required");
+		}
+		String cleaned = relPath.trim().replace('\\', '/');
+		while (cleaned.startsWith("/")) {
+			cleaned = cleaned.substring(1);
+		}
+		if (cleaned.isEmpty() || !cleaned.endsWith(".md")) {
+			throw new IllegalArgumentException("Wiki path must name a .md file inside the wiki: " + relPath);
+		}
+		Path target = root.resolve(cleaned).normalize();
+		if (!target.startsWith(root) || target.equals(root)) {
+			throw new IllegalArgumentException("Wiki path escapes the wiki bundle: " + relPath);
+		}
+		if (Files.isSymbolicLink(target)) {
+			throw new IllegalArgumentException("Symbolic links are not allowed in the wiki bundle: " + relPath);
+		}
+		return target;
+	}
+
+	private static String normalizeRel(Path root, Path target) {
+		return root.relativize(target).toString().replace('\\', '/');
+	}
+
+	private static boolean isReadonly(String rel) {
+		return rel.startsWith(SOURCES_PREFIX) || "references/sources".equals(rel);
+	}
+
+	private static boolean isSystemFile(String rel) {
+		return SYSTEM_FILES.contains(rel) || ARCHIVE_LOG.matcher(rel).matches();
+	}
+
+	private static boolean isHiddenRel(Path root, Path file) {
+		Path rel = root.relativize(file);
+		for (Path part : rel) {
+			if (part.toString().startsWith(".")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static String capIndex(String raw) {
+		String normalized = raw == null ? "" : raw.replace("\r\n", "\n").trim();
+		if (normalized.isEmpty()) {
+			return "";
+		}
+		String[] lines = normalized.split("\n");
+		StringBuilder sb = new StringBuilder();
+		boolean truncated = false;
+		for (int i = 0; i < lines.length; i++) {
+			if (i >= MAX_PROMPT_INDEX_LINES) {
+				truncated = true;
+				break;
+			}
+			String line = lines[i];
+			int addLen = (sb.length() > 0 ? 1 : 0) + line.length();
+			if (sb.length() + addLen > MAX_PROMPT_INDEX_CHARS) {
+				truncated = true;
+				break;
+			}
+			if (sb.length() > 0) {
+				sb.append('\n');
+			}
+			sb.append(line);
+		}
+		if (truncated) {
+			sb.append("\n... (truncated; read full index.md via wiki.orient())");
+		}
+		return sb.toString();
+	}
+
+	private static Map<String, Object> describePage(String rel, String content, Path file) {
+		Map<String, String> fm = parseFrontmatter(content);
+		String body = stripFrontmatter(content);
+		String title = fm.get("title");
+		if (title == null || title.isBlank()) {
+			title = firstHeading(body);
+		}
+		if (title == null || title.isBlank()) {
+			title = titleFromPath(rel);
+		}
+		String type = fm.get("type");
+		if (type == null || type.isBlank()) {
+			type = "index.md".equals(rel) || rel.endsWith("/index.md") ? "Index"
+					: ("log.md".equals(rel) || ARCHIVE_LOG.matcher(rel).matches()) ? "Log" : "Page";
+		}
+		String status = fm.getOrDefault("status", "");
+		String updated = firstNonBlank(fm.get("updated"), fm.get("generated.at"), fm.get("captured_at"));
+		if (updated == null) {
+			updated = fileDateIso(file);
+		}
+		int slash = rel.lastIndexOf('/');
+		String folder = slash > 0 ? rel.substring(0, slash) : "";
+		String summary = fm.get("description");
+		if (summary == null || summary.isBlank()) {
+			summary = firstSummaryLine(body);
+		}
+		summary = clip(cleanSingleLine(summary), MAX_SUMMARY_CHARS);
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("path", rel);
+		out.put("title", title);
+		out.put("type", type);
+		out.put("status", status);
+		out.put("updated", updated);
+		out.put("folder", folder);
+		out.put("summary", summary);
+		out.put("readonly", isReadonly(rel));
+		return out;
+	}
+
+	private static Map<String, String> parseFrontmatter(String content) {
+		Map<String, String> out = new LinkedHashMap<>();
+		if (content == null) {
+			return out;
+		}
+		String[] lines = content.replace("\r\n", "\n").split("\n", -1);
+		if (lines.length < 3 || !"---".equals(lines[0].trim())) {
+			return out;
+		}
+		String currentSection = null;
+		for (int i = 1; i < lines.length; i++) {
+			String line = lines[i];
+			if ("---".equals(line.trim())) {
+				break;
+			}
+			if (line.trim().isEmpty()) {
+				continue;
+			}
+			if (!Character.isWhitespace(line.charAt(0))) {
+				int colon = line.indexOf(':');
+				if (colon <= 0) {
+					currentSection = null;
+					continue;
+				}
+				String key = line.substring(0, colon).trim();
+				String val = line.substring(colon + 1).trim();
+				if ("generated".equals(key)) {
+					currentSection = "generated";
+					Matcher m = INLINE_AT.matcher(val);
+					if (m.find()) {
+						out.put("generated.at", unquote(m.group(1)));
+					}
+				} else {
+					currentSection = null;
+					out.put(key, unquote(val));
+				}
+			} else if ("generated".equals(currentSection)) {
+				String trimmed = line.trim();
+				if (trimmed.startsWith("at:")) {
+					out.put("generated.at", unquote(trimmed.substring(3)));
+				}
+			}
+		}
+		return out;
+	}
+
+	private static String stripFrontmatter(String content) {
+		if (content == null) {
+			return "";
+		}
+		String[] lines = content.replace("\r\n", "\n").split("\n", -1);
+		if (lines.length >= 3 && "---".equals(lines[0].trim())) {
+			for (int i = 1; i < lines.length; i++) {
+				if ("---".equals(lines[i].trim())) {
+					return String.join("\n", List.of(lines).subList(i + 1, lines.length));
+				}
+			}
+		}
+		return content;
+	}
+
+	private static String firstHeading(String body) {
+		for (String line : body.split("\n")) {
+			String trimmed = line.trim();
+			if (trimmed.startsWith("# ")) {
+				return trimmed.substring(2).trim();
+			}
+		}
+		return null;
+	}
+
+	private static String firstSummaryLine(String body) {
+		for (String line : body.split("\n")) {
+			String trimmed = line.trim();
+			if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("---")) {
+				continue;
+			}
+			return trimmed;
+		}
+		return "";
+	}
+
+	private static String fileDateIso(Path file) {
+		try {
+			if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+				Instant at = Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toInstant();
+				return LocalDate.ofInstant(at, ZoneOffset.UTC).toString();
+			}
+		} catch (IOException ignored) {
+			// best-effort fallback
+		}
+		return "";
+	}
+
+	private static List<String> readRecentLog(Path logPath) {
+		List<String> out = new ArrayList<>();
+		if (!Files.isRegularFile(logPath, LinkOption.NOFOLLOW_LINKS)) {
+			return out;
+		}
+		try {
+			String raw = Files.readString(logPath, StandardCharsets.UTF_8);
+			for (String line : raw.split("\\R")) {
+				String trimmed = line.trim();
+				if (trimmed.isEmpty() || "# Wiki Log".equals(trimmed)) {
+					continue;
+				}
+				out.add(trimmed);
+				if (out.size() >= MAX_RECENT_LOG_LINES) {
+					break;
+				}
+			}
+		} catch (IOException ignored) {
+			// leave recentLog empty if unreadable
+		}
+		return out;
+	}
+
+	private static int systemSortOrder(String rel) {
+		if ("index.md".equals(rel)) {
+			return 0;
+		}
+		if ("schema.md".equals(rel)) {
+			return 1;
+		}
+		if ("log.md".equals(rel)) {
+			return 2;
+		}
+		if (ARCHIVE_LOG.matcher(rel).matches()) {
+			return 3;
+		}
+		return 4;
+	}
+
+	private static String sectionHeadingFor(String rel) {
+		if (rel.startsWith("concepts/")) {
+			return "## Concepts";
+		}
+		if (rel.startsWith("analyses/")) {
+			return "## Analyses";
+		}
+		if (rel.startsWith("people/")) {
+			return "## People";
+		}
+		if (rel.startsWith("profile/")) {
+			return "## Profile";
+		}
+		if (rel.startsWith("projects/")) {
+			return "## Projects";
+		}
+		if (rel.startsWith("comparisons/")) {
+			return "## Comparisons";
+		}
+		return "## Pages";
+	}
+
+	private static int findHeadingIndex(List<String> lines, String heading) {
+		for (int i = 0; i < lines.size(); i++) {
+			if (lines.get(i).trim().equalsIgnoreCase(heading)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	private static boolean isEmptySectionPlaceholder(String line) {
+		String lower = line.trim().toLowerCase(Locale.ROOT);
+		return lower.startsWith("no ") && lower.endsWith(" have been added yet.");
+	}
+
+	private static String titleFromPath(String rel) {
+		String name = Path.of(rel).getFileName().toString();
+		if (name.endsWith(".md")) {
+			name = name.substring(0, name.length() - 3);
+		}
+		String[] parts = name.split("[-_]+");
+		StringBuilder sb = new StringBuilder();
+		for (String part : parts) {
+			if (part.isEmpty()) {
+				continue;
+			}
+			if (sb.length() > 0) {
+				sb.append(' ');
+			}
+			sb.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+		}
+		return sb.length() == 0 ? rel : sb.toString();
+	}
+
+	private static String unquote(String value) {
+		if (value == null) {
+			return null;
+		}
+		String trimmed = value.trim();
+		if ((trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length() >= 2)
+				|| (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length() >= 2)) {
+			return trimmed.substring(1, trimmed.length() - 1);
+		}
+		return trimmed;
+	}
+
+	private static String cleanSingleLine(String text) {
+		return text == null ? "" : text.replaceAll("\\s+", " ").trim();
+	}
+
+	private static String clip(String text, int max) {
+		if (text == null || text.length() <= max) {
+			return text == null ? "" : text;
+		}
+		return text.substring(0, Math.max(0, max - 3)).trim() + "...";
+	}
+
+	private static String firstNonBlank(String... values) {
+		for (String val : values) {
+			if (val != null && !val.isBlank()) {
+				return val.trim();
+			}
+		}
+		return null;
+	}
+}

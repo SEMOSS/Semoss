@@ -123,12 +123,19 @@ public final class EnterpriseUsageUtils {
 	private static final List<String> AUDIT_METRICS = List.of("EVENTS", "USAGE_LIMIT_CHANGES", "ACCESS_CHANGES",
 			"SETTING_CHANGES", "DENIALS", "ACTORS", "PEOPLE_DENIED", "PEOPLE_AFFECTED");
 
+	// ROOM and AGENT are cut to one row per id before the joins, so each message
+	// joins one room row and one agent row at most and is counted once
 	private static final String MODEL_FROM = """
 			FROM MESSAGE m
 			 LEFT JOIN (SELECT ROOM_ID, MAX(PROJECT_ID) AS PROJECT_ID, MAX(PROJECT_NAME) AS PROJECT_NAME FROM ROOM GROUP BY ROOM_ID) r ON m.ROOM_ID = r.ROOM_ID
 			 LEFT JOIN (SELECT AGENT_ID, MAX(AGENT_NAME) AS AGENT_NAME FROM AGENT GROUP BY AGENT_ID) a ON m.AGENT_ID = a.AGENT_ID
 			        """;
 
+	// INPUT_TOKENS, OUTPUT_TOKENS and TOKENS are 0 when no message of their kind
+	// is in range, and NULL when some are but none recorded tokens. TOKEN_ROWS,
+	// CACHE_ROWS and THINKING_ROWS count the messages that recorded each count. A
+	// model is a message's AGENT_ID, and a negative response time is left out of
+	// the latency
 	private static final String MODEL_METRICS = """
 			COALESCE(SUM(CASE WHEN m.MESSAGE_TYPE = 'INPUT' THEN 1 ELSE 0 END), 0) AS REQUESTS,
 			 COUNT(DISTINCT m.USER_ID) AS USERS, COUNT(DISTINCT r.PROJECT_ID) AS APPS,
@@ -260,6 +267,8 @@ public final class EnterpriseUsageUtils {
 		if (value.isBlank()) {
 			return;
 		}
+		// =id matches the exact id. Anything else matches a fragment of the id or the
+		// name, in any case, with the LIKE wildcards % and _ escaped by !
 		if (value.startsWith("=")) {
 			sql.append(" AND ").append(id).append(" = ?");
 			params.add(value.substring(1));
@@ -304,6 +313,7 @@ public final class EnterpriseUsageUtils {
 
 	/** Rejects a page beyond the bounds every source allows. */
 	private static void pagination(int limit, int offset) {
+		// The offset is capped so offset plus limit stays within an int
 		if (limit < 1 || limit > MAX_LIMIT || offset < 0 || offset > Integer.MAX_VALUE - MAX_LIMIT) {
 			throw new IllegalArgumentException("Invalid pagination value");
 		}
@@ -318,6 +328,8 @@ public final class EnterpriseUsageUtils {
 		params.add(period.start());
 		params.add(period.end());
 		if (source == Source.MODEL) {
+			// The prompts and responses of model calls only, not the vector database
+			// searches logged as nearestNeighbor
 			sql.append(
 					" AND m.MESSAGE_TYPE IN ('INPUT', 'RESPONSE') AND (m.MESSAGE_METHOD IS NULL OR m.MESSAGE_METHOD <> 'nearestNeighbor')");
 			search(sql, params, "m.USER_ID", "m.USER_NAME", user);
@@ -356,16 +368,21 @@ public final class EnterpriseUsageUtils {
 		}
 		case TREND -> {
 			String day = day(source);
-			sql = "SELECT " + day + " AS DAY, " + metrics + " " + scope + " GROUP BY " + day + " ORDER BY " + day;
+			// DAY is reserved on H2 2.x
+			sql = "SELECT " + day + " AS \"DAY\", " + metrics + " " + scope + " GROUP BY " + day + " ORDER BY " + day;
 			bound = 366;
 		}
 		case LATENCY -> {
+			// The 95th percentile by nearest rank: the response time at position
+			// CEILING(N * 0.95) of the responses sorted by response time
 			sql = "SELECT MIN(LATENCY_MS) AS P95_MS FROM (SELECT m.RESPONSE_TIME AS LATENCY_MS, ROW_NUMBER() OVER (ORDER BY m.RESPONSE_TIME) AS RN, COUNT(*) OVER () AS N "
 					+ scope
 					+ " AND m.MESSAGE_TYPE = 'RESPONSE' AND m.RESPONSE_TIME >= 0) ranked WHERE RN >= CEILING(N * 0.95)";
 			bound = 1;
 		}
 		case FEEDBACK -> {
+			// Each rated response in range counts once, and as positive when any of its
+			// ratings is
 			sql = "SELECT COUNT(*) AS RATINGS, COALESCE(SUM(f.POSITIVE), 0) AS POSITIVE FROM (SELECT m.MESSAGE_ID, m.MESSAGE_TYPE "
 					+ scope
 					+ " AND m.MESSAGE_TYPE = 'RESPONSE' GROUP BY m.MESSAGE_ID, m.MESSAGE_TYPE) messages INNER JOIN (SELECT MESSAGE_ID, MESSAGE_TYPE, MAX(CASE WHEN RATING = TRUE THEN 1 ELSE 0 END) AS POSITIVE FROM FEEDBACK WHERE RATING IS NOT NULL GROUP BY MESSAGE_ID, MESSAGE_TYPE) f ON messages.MESSAGE_ID = f.MESSAGE_ID AND messages.MESSAGE_TYPE = f.MESSAGE_TYPE";
@@ -381,6 +398,8 @@ public final class EnterpriseUsageUtils {
 			};
 			sql = "SELECT " + id + " AS ENTITY_ID, MAX(" + name + ") AS ENTITY_NAME, " + metrics + " " + scope
 					+ " GROUP BY " + id + " ORDER BY TOKENS DESC, REQUESTS DESC, " + id;
+			// The bound is the most rows the statement returns, so a ranking stops at the
+			// top 100 at most
 			bound = Math.min(limit, 100);
 		}
 		case LOGS -> {
@@ -390,6 +409,7 @@ public final class EnterpriseUsageUtils {
 			String order = source == Source.MODEL
 					? "m.DATE_CREATED DESC, m.MESSAGE_ID, m.MESSAGE_TYPE, m.AGENT_ID, m.USER_ID"
 					: "l.LOG_TIMESTAMP DESC, l.LOG_ID";
+			// A page is the rows numbered past the offset, up to offset plus limit
 			sql = "SELECT * FROM (SELECT " + columns + ", ROW_NUMBER() OVER (ORDER BY " + order + ") AS ROW_NUM "
 					+ scope + ") page_rows WHERE ROW_NUM > ? AND ROW_NUM <= ? ORDER BY ROW_NUM";
 			params.add(offset);
@@ -424,6 +444,9 @@ public final class EnterpriseUsageUtils {
 		}
 		ParameterizedQuery query = reportQuery(source, view, from, to, user, app, engineFilter, dimension, limit,
 				offset);
+		// A cost adds the costs the calls recorded to an estimate for the calls logged
+		// before costs were recorded, matched to the rows by day in a trend and by
+		// the ranked id in a ranking
 		if (source == Source.MODEL && COSTED_VIEWS.contains(view)) {
 			return execute(source, query.limit(), engine -> {
 				List<Map<String, Object>> rows = readRows(engine, query);
@@ -469,6 +492,7 @@ public final class EnterpriseUsageUtils {
 			String engineFilter, String dimension, List<Map<String, Object>> ranked) {
 		List<Object> params = new ArrayList<>();
 		StringBuilder scope = new StringBuilder(scope(Source.MODEL, from, to, user, app, engineFilter, params));
+		// A message logged before calls recorded their login type and cost has neither
 		scope.append(" AND m.USER_TYPE IS NULL AND m.COST_MICROS IS NULL");
 		String group = switch (view) {
 		case SUMMARY -> null;
@@ -476,6 +500,8 @@ public final class EnterpriseUsageUtils {
 		case RANKING -> rankingId(option(Dimension.class, dimension));
 		default -> throw new IllegalArgumentException("Only a summary, trend or ranking reports a cost");
 		};
+		// A ranking reads only the consumers it ranks; a ranked row with no id matches
+		// the messages that have none
 		if (view == View.RANKING) {
 			if (ranked.isEmpty()) {
 				return null;
@@ -524,10 +550,12 @@ public final class EnterpriseUsageUtils {
 					new ModelUsageReport(count(totals, "PROMPT_TOKENS"), count(totals, "RESPONSE_TOKENS"),
 							count(totals, "CACHE_READ_TOKENS"), count(totals, "CACHE_WRITE_TOKENS"),
 							count(totals, "THINKING_TOKENS"), 0));
+			// Each group's estimate adds up the costs and requests of its models
 			estimates.merge(Objects.toString(totals.get("GROUP_KEY"), null),
 					new long[] { micros, count(totals, "REQUESTS") },
 					(a, b) -> new long[] { a[0] + b[0], a[1] + b[1] });
 		}
+		// A summary has no group key, so its one row takes the estimate kept under null
 		for (Map<String, Object> row : rows) {
 			long[] estimate = estimates.get(key == null ? null : Objects.toString(row.get(key), null));
 			Long recorded = row.get("RECORDED_COST_MICROS") instanceof Number number ? number.longValue() : null;
@@ -752,6 +780,7 @@ public final class EnterpriseUsageUtils {
 		List<Object> params = new ArrayList<>();
 		StringBuilder where = new StringBuilder(" FROM (").append(catalog)
 				.append(") entities WHERE ENTITY_ID IS NOT NULL");
+		// An id asks for that exact entry, and the search term is then not used
 		if (!text(id).isBlank()) {
 			search(where, params, "ENTITY_ID", "ENTITY_NAME", "=" + id);
 		} else {

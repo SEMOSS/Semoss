@@ -27,6 +27,9 @@
  *******************************************************************************/
 package prerna.io.connector.ms.outlook;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import prerna.auth.User;
 import prerna.io.connector.ConnectorPage;
 import prerna.io.connector.mail.AbstractListMailFoldersReactor;
@@ -35,10 +38,13 @@ import prerna.io.connector.mail.MailFolder;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 
 /**
- * Lists the mail folders of the signed in user's own Microsoft 365 mailbox.
+ * Lists the mail folders of the signed in user's own Microsoft 365 mailbox, the
+ * ones nested inside others included, each followed by the folders inside it,
+ * and after them the folders of their Online Archive when they have one.
  *
  * <p>
- * Required delegated Microsoft Graph scope: {@code Mail.Read}.
+ * Required delegated Microsoft Graph scope: {@code Mail.Read}, and
+ * {@code User.Read.All} for the Online Archive to be listed.
  * </p>
  */
 public class MicrosoftOutlookListMailFoldersReactor extends AbstractListMailFoldersReactor {
@@ -50,10 +56,18 @@ public class MicrosoftOutlookListMailFoldersReactor extends AbstractListMailFold
 
 	@Override
 	protected ConnectorPage<MailFolder> listFolders(User user, int offset, int limit) throws Exception {
-		// one more than the page holds, which is how a short page is told from a full
-		// one with more after it
-		return ConnectorPage.ofWindow(new MicrosoftOutlookMailHelper()
-				.listFolders(MicrosoftLoginUtils.getValidAccessToken(user), null, limit + 1, offset).stream()
-				.map(MicrosoftOutlookMessageMapper::toMailFolder).toList(), limit);
+		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
+		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
+		// the inbox is named in the user's language, so it is told apart by its id
+		String inboxId = helper.wellKnownFolderId(accessToken, null, MailFolder.INBOX);
+		// graph lists one level at a time, so the whole tree is read and the page cut
+		// from it
+		List<MicrosoftOutlookMailHelper.FolderNode> tree = new ArrayList<>(helper.listFolderTree(accessToken, null));
+		// the Online Archive is a mailbox of its own, listed after the main one's
+		// folders the way Outlook lists it
+		tree.addAll(MicrosoftOutlookArchive.folders(accessToken));
+		return ConnectorPage.of(
+				tree.stream().map(node -> MicrosoftOutlookMessageMapper.toMailFolder(node, inboxId)).toList(), offset,
+				limit);
 	}
 }

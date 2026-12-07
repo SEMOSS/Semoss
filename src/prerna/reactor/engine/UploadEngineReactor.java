@@ -42,10 +42,12 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.gson.reflect.TypeToken;
 
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -55,6 +57,8 @@ import prerna.engine.api.StorageTypeEnum;
 import prerna.engine.impl.SmssUtilities;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -64,8 +68,8 @@ import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
 import prerna.util.EngineUtility;
+import prerna.util.InternalUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -80,7 +84,7 @@ public class UploadEngineReactor extends AbstractReactor {
 
 	public UploadEngineReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILE_PATH.getKey(), ReactorKeysEnum.SPACE.getKey(),
-				ReactorKeysEnum.GLOBAL.getKey() };
+				ReactorKeysEnum.GLOBAL.getKey(), ReactorKeysEnum.ENGINE_TYPE.getKey() };
 	}
 
 	@Override
@@ -100,20 +104,7 @@ public class UploadEngineReactor extends AbstractReactor {
 		// do we want this project to be accessible to everyone
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 		// check security
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata(
-					"User must be signed into an account in order to create or update an app",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-
-		// throw error if user is anonymous
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
 		// throw error is user doesn't have rights to publish new apps
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(user)) {
@@ -142,6 +133,8 @@ public class UploadEngineReactor extends AbstractReactor {
 			fileList = filesAdded.get("FILE");
 			logger.info(step + ") Searching for smss");
 			for (String filePath : fileList) {
+				// The first smss outside the __MACOSX/ folder that macOS archives add
+				// is taken as the engine's
 				if (!filePath.startsWith("__MACOSX/") && filePath.endsWith(Constants.SEMOSS_EXTENSION)) {
 					smssFileLoc = randomTempUnzipFolderPath + DIR_SEPARATOR + filePath;
 					smssFile = new File(Utility.normalizePath(smssFileLoc));
@@ -181,12 +174,25 @@ public class UploadEngineReactor extends AbstractReactor {
 		Object[] typeAndSubtypeAndCost = SecurityEngineUtils.getEngineTypeAndSubTypeAndCost(prop);
 		IEngine.CATALOG_TYPE engineType = (IEngine.CATALOG_TYPE) typeAndSubtypeAndCost[0];
 
+		String expectedEngineType = this.keyValue.get(ReactorKeysEnum.ENGINE_TYPE.getKey());
+		if (expectedEngineType != null && !(expectedEngineType = expectedEngineType.trim()).isEmpty()
+				&& (engineType == null || !expectedEngineType.equalsIgnoreCase(engineType.name()))) {
+			cleanUpFolders(randomTempUnzipF);
+			SemossPixelException exception = new SemossPixelException(
+					NounMetadata.getErrorNounMessage("The file holds a " + engineType
+							+ " engine, but this upload expects a " + expectedEngineType.toUpperCase() + " engine"));
+			exception.setContinueThreadOfExecution(false);
+			throw exception;
+		}
+
 		// check if admin only
-		if (AbstractSecurityUtils.adminOnlyEngineAdd(engineType) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(engineType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
-		if (global && (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineType)
+		// A public upload is refused, not made private, when making engines of this
+		// type public is kept for admins and the user is not one
+		if (global && (CatalogAdminSettings.adminOnly(engineType, Operation.SET_PUBLIC)
 				&& !SecurityAdminUtils.userIsAdmin(user))) {
 			SemossPixelException exception = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("User can upload an engine but cannot make the engine global"));
@@ -194,11 +200,21 @@ public class UploadEngineReactor extends AbstractReactor {
 			throw exception;
 		}
 
+		// The upload keeps the engine id from its smss, so the id cannot belong to
+		// an engine or a project already on the server
 		// check if engine id already exists in security db
 		if (SecurityEngineUtils.engineExists(engineId)) {
 			cleanUpFolders(randomTempUnzipF);
 			SemossPixelException exception = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Engine id already exists"));
+			exception.setContinueThreadOfExecution(false);
+			throw exception;
+		}
+		try {
+			AbstractSecurityUtils.requireNoProjectWithId(engineId);
+		} catch (IllegalArgumentException e) {
+			cleanUpFolders(randomTempUnzipF);
+			SemossPixelException exception = new SemossPixelException(NounMetadata.getErrorNounMessage(e.getMessage()));
 			exception.setContinueThreadOfExecution(false);
 			throw exception;
 		}
@@ -228,8 +244,6 @@ public class UploadEngineReactor extends AbstractReactor {
 		String engineFolderPath = EngineUtility.getLocalEngineBaseDirectory(engineType);
 		logger.info("Determined the engine type = " + engineType);
 
-		String engines = (String) DIHelper.getInstance().getEngineProperty(Constants.ENGINES);
-
 		File finalEngineSmss = null;
 		File finalEngineFolder = null;
 		boolean engineAddedToDIHelper = false;
@@ -244,10 +258,7 @@ public class UploadEngineReactor extends AbstractReactor {
 					+ SmssUtilities.getUniqueName(engineName, engineId) + Constants.SEMOSS_EXTENSION));
 
 			// need to ignore file watcher
-			if (!(engines.startsWith(engineId) || engines.contains(";" + engineId + ";")
-					|| engines.endsWith(";" + engineId))) {
-				String newEngines = engines + ";" + engineId;
-				DIHelper.getInstance().setEngineProperty(Constants.ENGINES, newEngines);
+			if (InternalUtility.addEngineId(engineId)) {
 				engineAddedToDIHelper = true;
 			} else {
 				SemossPixelException exception = new SemossPixelException(
@@ -286,11 +297,10 @@ public class UploadEngineReactor extends AbstractReactor {
 		}
 
 		try {
-			DIHelper.getInstance().setEngineProperty(engineId + "_" + Constants.STORE,
-					finalEngineSmss.getAbsolutePath());
+			InternalUtility.setEngineSmssPath(engineId, finalEngineSmss.getAbsolutePath());
 			if (IEngine.CATALOG_TYPE.DATABASE == engineType) {
 				logger.info(step + ") Synchronizing database structure");
-				Utility.synchronizeEngineMetadata(engineId);
+				InternalUtility.synchronizeEngineMetadata(engineId);
 				logger.info(step + ") Done");
 				step++;
 			}
@@ -304,10 +314,10 @@ public class UploadEngineReactor extends AbstractReactor {
 			String displayName = prop.getProperty(Constants.ENGINE_DISPLAY_NAME);
 			if (displayName == null || displayName.trim().isEmpty()) {
 				try {
-					Utility.changePropertiesFileValue(finalEngineSmss.getAbsolutePath(), Constants.ENGINE_DISPLAY_NAME,
-							engineName);
+					InternalUtility.changePropertiesFileValue(finalEngineSmss.getAbsolutePath(),
+							Constants.ENGINE_DISPLAY_NAME, engineName);
 				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
+					classLogger.error("Failed to add the display name to the smss of engine {}", engineId, e);
 				}
 			}
 
@@ -319,7 +329,7 @@ public class UploadEngineReactor extends AbstractReactor {
 					Map<String, Object> metadata = (Map<String, Object>) GsonUtility.readJsonFileToObject(metadataFile,
 							new TypeToken<Map<String, Object>>() {
 							}.getType());
-					SecurityEngineUtils.updateEngineMetadata(engineId, metadata);
+					SecurityEngineUtils.updateEngineMetadata(user, engineId, metadata);
 					// delete this file since values can update and file is dynamically generated on
 					// export
 					metadataFile.delete();
@@ -364,14 +374,25 @@ public class UploadEngineReactor extends AbstractReactor {
 					lmDeleter.deleteEngineRDBMS(engineId);
 				}
 				// delete from security
-				SecurityEngineUtils.deleteEngine(engineId);
+				if (SecurityEngineUtils.containsEngineId(engineId)) {
+					SecurityEngineUtils.deleteEngine(user, engineId);
+				}
 			}
 		}
 
 		// add user as engine owner
-		List<AuthProvider> logins = user.getLogins();
-		for (AuthProvider ap : logins) {
-			SecurityEngineUtils.addEngineOwner(engineId, user.getAccessToken(ap).getId());
+		SecurityEngineUtils.addEngineOwner(user, engineId);
+
+		recordExportedDependencies(user, engineId, engineType, new File(Utility.normalizePath(
+				finalEngineFolder.getAbsolutePath() + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX)));
+
+		try {
+			CatalogDependencySync.syncEngineFromFiles(user, engineId, engineName, engineType, prop);
+		} catch (Exception e) {
+			classLogger.warn(
+					"Uploaded engine {} but could not record its dependencies. "
+							+ "Run SyncCatalogDependencies or AdminSyncCatalogDependencies to record them.",
+					Utility.cleanLogString(engineId), e);
 		}
 
 		ClusterUtil.pushEngine(engineId);
@@ -380,6 +401,36 @@ public class UploadEngineReactor extends AbstractReactor {
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), engineId);
 		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
+	}
+
+	/**
+	 * Records the dependencies an uploaded engine's export listed, then deletes the
+	 * file, since an export writes it fresh. It runs before the engine's automatic
+	 * dependencies are worked out from its files, so those replace the exported
+	 * ones of their roles and the manual ones are kept. The upload has already
+	 * happened, so a file that cannot be read or a write that fails is logged and
+	 * does not fail it.
+	 *
+	 * @param user           who uploaded the engine
+	 * @param engineId       the engine
+	 * @param engineType     its catalog type
+	 * @param dependencyFile the export's {@code <name>_dependencies.json}, or a
+	 *                       file that does not exist when the archive has none
+	 */
+	static void recordExportedDependencies(User user, String engineId, IEngine.CATALOG_TYPE engineType,
+			File dependencyFile) {
+		List<Map<String, Object>> exportedDependencies = SecurityCatalogDependencyUtils
+				.readDependencyFile(dependencyFile);
+		if (dependencyFile.isFile() && !dependencyFile.delete()) {
+			classLogger.warn("Unable to delete the dependency file of uploaded engine {}",
+					Utility.cleanLogString(engineId));
+		}
+		if (exportedDependencies.isEmpty()) {
+			return;
+		}
+		SecurityCatalogDependencyUtils.recordAfterSave(engineId,
+				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, engineId, engineType.name(),
+						SecurityCatalogDependencyUtils.fromExported(exportedDependencies)));
 	}
 
 	/**
@@ -399,20 +450,16 @@ public class UploadEngineReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Import a new engine. The user who uploads will by default be the owner of the engine";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
-			return "This is a required value containing the relative file path of the single zip file to be imported";
-		} else if (key.equals(ReactorKeysEnum.SPACE.getKey())) {
-			return "This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, project id space).";
-		} else if (key.equals(ReactorKeysEnum.GLOBAL.getKey())) {
-			return "This is a required value to determine if the engine is public or private";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("Import a new engine. The user who uploads will by default be the owner of the engine")
+				.key(ReactorKeysEnum.FILE_PATH,
+						"This is a required value containing the relative file path of the single zip file to be imported")
+				.key(ReactorKeysEnum.SPACE,
+						"This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, project id space).")
+				.key(ReactorKeysEnum.GLOBAL, "This is a required value to determine if the engine is public or private")
+				.key(ReactorKeysEnum.ENGINE_TYPE,
+						"An optional engine type, such as MODEL or GUARDRAIL. When it is given, the upload is refused unless the file holds an engine of that type. Without it, the engine is uploaded as the type its file holds.");
 	}
 
 }

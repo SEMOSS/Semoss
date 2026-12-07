@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.io.connector.google;
 
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -54,17 +53,17 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "gender", "locale", "email", "id" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
+	protected String getDefaultAuthorizeUrl(String providerKey) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
+	protected String getDefaultTokenUrl(String providerKey) {
 		return TOKEN_URL;
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return USER_INFO_URL;
 	}
 
@@ -99,9 +98,9 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 	 */
 	@Override
 	public AccessToken refreshAccessToken(AccessToken currentAccessToken, Map<String, Object> params) {
-		String refreshToken = getRefreshToken(currentAccessToken);
-		String prefix = AuthProvider.GOOGLE.getSocialPrefix() + "_";
-		String clientId = socialData.getProperty(prefix + "client_id");
+		String refreshToken = currentAccessToken == null ? null : currentAccessToken.getRefresh_token();
+		String providerKey = AuthProvider.GOOGLE.getSocialPrefix();
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
 		if (ValueUtils.isBlank(refreshToken) || ValueUtils.isBlank(clientId)) {
 			return null;
 		}
@@ -110,12 +109,12 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 		refreshParams.put("client_id", clientId);
 		refreshParams.put("grant_type", "refresh_token");
 		refreshParams.put("refresh_token", refreshToken);
-		String clientSecret = socialData.getProperty(prefix + "secret_key");
+		String clientSecret = socialData.getProviderProperty(providerKey, "secret_key");
 		if (!ValueUtils.isBlank(clientSecret)) {
 			refreshParams.put("client_secret", clientSecret);
 		}
 
-		String tokenUrl = resolve(socialData.getProperty(prefix + "token_url"), TOKEN_URL);
+		String tokenUrl = resolve(socialData.getProviderProperty(providerKey, "token_url"), TOKEN_URL);
 		AccessToken refreshedToken = HttpHelperUtility.getAccessToken(tokenUrl, refreshParams, true, true);
 		if (refreshedToken == null || ValueUtils.isBlank(refreshedToken.getAccess_token())) {
 			return null;
@@ -126,35 +125,18 @@ public class GoogleTokenFiller extends AbstractOAuthTokenFiller {
 		mergedToken.setToken_type(refreshedToken.getToken_type());
 		mergedToken.setExpires_in(refreshedToken.getExpires_in());
 		mergedToken.setStartTime(refreshedToken.getStartTime());
-		String updatedRefreshToken = getRefreshToken(refreshedToken);
-		mergedToken.addMetaValue(REFRESH_TOKEN_KEY,
-				ValueUtils.isBlank(updatedRefreshToken) ? refreshToken : updatedRefreshToken);
+		String updatedRefreshToken = refreshedToken.getRefresh_token();
+		mergedToken.setRefresh_token(ValueUtils.isBlank(updatedRefreshToken) ? refreshToken : updatedRefreshToken);
 		if (mergedToken.getProvider() == null) {
 			mergedToken.setProvider(AuthProvider.GOOGLE);
 		}
 		return mergedToken;
 	}
 
-	private static String getRefreshToken(AccessToken accessToken) {
-		if (accessToken == null) {
-			return null;
-		}
-		Collection<String> refreshTokens = accessToken.getMetaValues(REFRESH_TOKEN_KEY);
-		if (refreshTokens == null) {
-			return null;
-		}
-		for (String refreshToken : refreshTokens) {
-			if (!ValueUtils.isBlank(refreshToken)) {
-				return refreshToken;
-			}
-		}
-		return null;
-	}
-
 	@Override
-	protected Map<String, String> getExtraAuthorizeParams(String prefix) {
+	protected Map<String, String> getExtraAuthorizeParams(String providerKey) {
 		Map<String, String> extra = new LinkedHashMap<>();
-		String accessType = socialData.getProperty(prefix + "access_type");
+		String accessType = socialData.getProviderProperty(providerKey, "access_type");
 		if (!ValueUtils.isBlank(accessType)) {
 			extra.put("access_type", accessType);
 		}

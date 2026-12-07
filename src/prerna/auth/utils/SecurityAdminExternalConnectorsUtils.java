@@ -41,14 +41,13 @@ import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
 public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils {
 
-	private static final Logger classLogger = LogManager.getLogger(SecurityAdminUtils.class);
+	private static final Logger classLogger = LogManager.getLogger(SecurityAdminExternalConnectorsUtils.class);
 
 	private static SecurityAdminExternalConnectorsUtils instance = new SecurityAdminExternalConnectorsUtils();
 
@@ -72,6 +71,7 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		if (user == null) {
 			return null;
 		}
+		// Only admins get the instance, so holding one shows the caller is an admin
 		if (userIsAdmin(user)) {
 			return instance;
 		}
@@ -79,25 +79,14 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 	}
 
 	/**
-	 * Check if the user is an admin
-	 * 
-	 * @param userId String representing the id of the user to check
+	 * Whether the user acts as an admin now, as
+	 * {@link SecurityAdminUtils#userIsAdmin(User)} answers it.
+	 *
+	 * @param user the signed in user
+	 * @return true when the user is an admin and no project's custom code is acting
 	 */
 	public static Boolean userIsAdmin(User user) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("SMSS_USER__ADMIN", "==", true, PixelDataType.BOOLEAN));
-		boolean isAdmin = false;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			isAdmin = wrapper.hasNext();
-		} catch (Exception e) {
-			classLogger.error("Failed to verify whether the user has admin access", e);
-		}
-
-		return isAdmin;
+		return SecurityAdminUtils.userIsAdmin(user);
 	}
 
 	/**
@@ -126,6 +115,7 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String generatedId = UUID.randomUUID().toString();
 
+		// Any saved connection matched by either filter below blocks the insert
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SALESFORCE_CONNECTIONS__ID", "id"));
 		qs.addSelector(new QueryColumnSelector("SALESFORCE_CONNECTIONS__ALIAS", "alias"));
@@ -140,6 +130,8 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 						"A Salesforce connection with the same alias or clientId already exists.");
 			}
 		} catch (Exception e) {
+			// The duplicate error thrown above is caught here too, so the caller gets
+			// this message with the duplicate error as its cause
 			classLogger.error(
 					"An error occurred attemping to determine if clientId or alias already exist for salesforce connection",
 					e);
@@ -149,6 +141,7 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		}
 
 		try {
+			// The lambda below needs effectively final copies of the trimmed inputs
 			String boundClientId = clientId;
 			String boundClientSecret = clientSecret;
 			String boundAlias = alias;
@@ -167,6 +160,8 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 				}
 			});
 		} catch (RuntimeException e) {
+			// Runtime errors, such as the row count check above, reach the caller
+			// unchanged; only checked errors are wrapped below
 			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to insert Salesforce connection.", e);
@@ -209,6 +204,7 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String generatedId = UUID.randomUUID().toString();
 
+		// A saved connection with the same client id or alias blocks the insert
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SERVICENOW_CONNECTIONS__ID", "id"));
 		qs.addSelector(new QueryColumnSelector("SERVICENOW_CONNECTIONS__ALIAS", "alias"));
@@ -223,6 +219,8 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 						"A ServiceNow connection with the same alias or clientId already exists.");
 			}
 		} catch (Exception e) {
+			// The duplicate error thrown above is caught here too, so the caller gets
+			// this message with the duplicate error as its cause
 			classLogger.error(
 					"An error occurred attemping to determine if clientId or alias already exist for ServiceNow connection",
 					e);
@@ -232,6 +230,7 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		}
 
 		try {
+			// The lambda below needs effectively final copies of the trimmed inputs
 			String boundClientId = clientId;
 			String boundClientSecret = clientSecret;
 			String boundAlias = alias;
@@ -297,6 +296,7 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String generatedId = UUID.randomUUID().toString();
 
+		// A saved connection with the same client id or alias blocks the insert
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("JIRA_CONNECTIONS__ID", "id"));
 		qs.addSelector(new QueryColumnSelector("JIRA_CONNECTIONS__ALIAS", "alias"));
@@ -310,6 +310,8 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 				throw new IllegalArgumentException("A Jira connection with the same clientId or alias already exists.");
 			}
 		} catch (Exception e) {
+			// The duplicate error thrown above is caught here too, so the caller gets
+			// this message with the duplicate error as its cause
 			classLogger.error(
 					"An error occurred attempting to determine if clientId or alias already exists for Jira connection",
 					e);
@@ -319,6 +321,7 @@ public class SecurityAdminExternalConnectorsUtils extends AbstractSecurityUtils 
 		}
 
 		try {
+			// The lambda below needs effectively final copies of the trimmed inputs
 			String boundClientId = clientId;
 			String boundClientSecret = clientSecret;
 			String boundAlias = alias;

@@ -44,7 +44,6 @@ import prerna.auth.access.PermissionGrant;
 import prerna.auth.access.PermissionProblem;
 import prerna.auth.access.PermissionSubject;
 import prerna.auth.access.PermissionTargetResource;
-import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -97,13 +96,12 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PERMISSION"));
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__ENDDATE"));
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__ID"));
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__TYPE"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.CONST_INT));
+		// Matches each login's custom teams and its provider groups, each team by its
+		// id and type together
 		OrQueryFilter orFilter = new OrQueryFilter();
 		List<AuthProvider> logins = user.getLogins();
 		boolean anyUserGroups = false;
@@ -136,6 +134,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// A user in no team has no team grant, so the query is not run with an empty
+		// filter
 		if (!anyUserGroups) {
 			return false;
 		}
@@ -146,14 +146,6 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 			while (wrapper.hasNext()) {
 				Object[] values = wrapper.next().getValues();
 				Object val = values[0];
-				SemossDate endDate = (SemossDate) values[1];
-				if (AbstractSecurityUtils.endDateIsExpired(endDate)) {
-					// Need to delete expired permission here
-					String groupId = (String) values[2];
-					String groupType = (String) values[3];
-					removeExpiredProjectGroupPermission(groupId, groupType, projectId);
-					continue;
-				}
 				if (val != null) {
 					// actually do not care what the value is - we have a record so that means we
 					// can at least view
@@ -179,9 +171,6 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PERMISSION"));
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__ENDDATE"));
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__ID"));
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__TYPE"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
 		OrQueryFilter orFilter = new OrQueryFilter();
@@ -227,14 +216,6 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 			while (wrapper.hasNext()) {
 				Object[] values = wrapper.next().getValues();
 				Object val = values[0];
-				SemossDate endDate = (SemossDate) values[1];
-				if (AbstractSecurityUtils.endDateIsExpired(endDate)) {
-					// Need to delete expired permission here
-					String groupId = (String) values[2];
-					String groupType = (String) values[3];
-					removeExpiredProjectGroupPermission(groupId, groupType, projectId);
-					continue;
-				}
 				if (val != null) {
 					bestGroupDatabasePermission = ((Number) val).intValue();
 				}
@@ -301,6 +282,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		}
 
 		qs.addExplicitFilter(orFilter);
+		// Ascending ids put the highest level of the user's teams first
 		qs.addOrderBy(new QueryColumnOrderBySelector("GROUPPROJECTPERMISSION__PERMISSION"));
 		Integer bestGroupDatabasePermission = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -339,6 +321,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		// Ascending ids put the highest level among the user's logins first
 		qs.addOrderBy(new QueryColumnOrderBySelector("PROJECTPERMISSION__PERMISSION"));
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -364,6 +347,7 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
+		// Matches the provider groups of each of the user's logins
 		OrQueryFilter orFilter = new OrQueryFilter();
 		List<AuthProvider> logins = user.getLogins();
 		for (AuthProvider login : logins) {
@@ -388,6 +372,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("Failed to retrieve existing project permissions for user", e);
 		}
 
+		// With no grant at all a public project gives Read-Only; otherwise the grant
+		// with the lower id, the higher level, is returned
 		if (bestGroupProjectPermission == null && bestUserProjectPermission == null) {
 			if (SecurityProjectUtils.projectIsGlobal(projectId)) {
 				return AccessPermissionEnum.READ_ONLY.getId();
@@ -499,43 +485,6 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 				new PermissionErrorRules().illegalAccess(PermissionProblem.ErrorCode.NO_PERMISSION, OWNERS_ONLY)
 						.illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 								"Attempting to modify group permission for a user who does not currently have access to the project"));
-	}
-
-	/**
-	 * Delete a group project permission Note: Does not check to see if group
-	 * permission is expired
-	 * 
-	 * @param groupId
-	 * @param groupType
-	 * @param projectId
-	 * @return
-	 * @throws IllegalAccessException
-	 */
-	public static void removeExpiredProjectGroupPermission(String groupId, String groupType, String projectId)
-			throws IllegalAccessException {
-
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		// make sure we are trying to edit a permission that exists
-		Integer existingGroupPermission = getGroupProjectPermission(groupId, groupType, projectId);
-		if (existingGroupPermission == null) {
-			throw new IllegalArgumentException(
-					"Attempting to modify group permission for a user who does not currently have access to the project");
-		}
-
-		try {
-			QueryExecutionUtility.executeUpdate(securityDb,
-					"DELETE FROM GROUPPROJECTPERMISSION WHERE ID=? AND TYPE=? AND PROJECTID=?", ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, groupId);
-						ps.setString(parameterIndex++, groupType);
-						ps.setString(parameterIndex++, projectId);
-					});
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve the group-based project permission.", e);
-		}
 	}
 
 	/**
@@ -654,6 +603,8 @@ public class SecurityGroupProjectUtils extends AbstractSecurityUtils {
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_GROUP__TYPE"));
 		{
 			// leave out the groups that already have access
+			// A team is its id and type together, so both are joined into one key to
+			// compare
 			SelectQueryStruct attachedQs = new SelectQueryStruct();
 			attachedQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction("GROUPPROJECTPERMISSION__ID",
 					"GROUPPROJECTPERMISSION__TYPE", "GROUPKEY"));

@@ -86,7 +86,27 @@ public final class AutomationDefinitionService {
 	 * @return graph and Python source
 	 */
 	public static DefinitionFiles load(String projectId) {
-		Path assetsFolder = getAssetsFolder(projectId);
+		return loadFromAssetsFolder(getAssetsFolder(projectId));
+	}
+
+	/**
+	 * Loads the complete definition from the assets folder the project's name
+	 * names, without loading the project. Missing files produce an empty graph.
+	 *
+	 * @param projectName the project's name, which names its folder
+	 * @param projectId   project ID
+	 * @return graph and Python source
+	 */
+	public static DefinitionFiles load(String projectName, String projectId) {
+		return loadFromAssetsFolder(
+				Path.of(AssetUtility.getProjectAssetsFolder(projectName, projectId)).toAbsolutePath().normalize());
+	}
+
+	/**
+	 * Loads the complete definition from an automation's assets folder, from the
+	 * backup of a publish that did not finish when there is one.
+	 */
+	private static DefinitionFiles loadFromAssetsFolder(Path assetsFolder) {
 		Path transaction = transactionFolder(assetsFolder);
 		Path readableAssetsFolder = Files.isRegularFile(transaction.resolve(TRANSACTION_MARKER_FILE))
 				&& Files.isRegularFile(definitionPath(transaction.resolve(TRANSACTION_BACKUP_FOLDER)))
@@ -516,7 +536,14 @@ public final class AutomationDefinitionService {
 		return result;
 	}
 
-	static String safeNodeFileName(Map<String, Object> node) {
+	/**
+	 * Returns the stable file-system-safe base name used to persist a developer
+	 * Python node's source.
+	 *
+	 * @param node validated Automation node
+	 * @return stable source file base name without the {@code .py} suffix
+	 */
+	public static String safeNodeFileName(Map<String, Object> node) {
 		String nodeId = (String) node.get(AutomationConstants.NODE_FIELD_ID);
 		if (nodeId == null || nodeId.isBlank()) {
 			throw new IllegalArgumentException("Automation node id must be nonblank for source persistence.");

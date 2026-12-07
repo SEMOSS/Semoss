@@ -66,12 +66,13 @@ import prerna.engine.api.ModelCapabilityEnum;
 import prerna.engine.api.ModelModalityEnum;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
+import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.StaticBuiltinToolsCatalog;
 import prerna.util.StaticModelMetadataCatalog;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Persistence and validation for the one-row-per-engine MODELMETADATA table.
@@ -80,7 +81,7 @@ import prerna.util.Utility;
  * databases.
  * <p>
  * A model's prices ({@link Constants#PRICING}) decide how far its cost limits
- * go, so only its owners and admins change them, and they can be changed but
+ * go, so only its owners change them, and they can be changed but
  * never removed. A catalog sync, or a new catalog match, replaces them only
  * with prices of its own.
  */
@@ -205,10 +206,14 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		copyIfPresent(properties, details, Constants.BENCHMARKS);
 		copyIfPresent(properties, details, Constants.PRICING);
 
+		// The smss values go over what is stored, and the catalog entry fills only
+		// what neither gives
 		Map<String, Object> existing = getModelMetadata(engineId);
 		Map<String, Object> merged = toDetails(existing);
 		merged.putAll(details);
 		StaticModelMetadataCatalog.applyStaticDefaults(merged);
+		// A model with a row keeps its stored token limits, NULL included, over the
+		// smss and the catalog
 		if (existing != null) {
 			merged.put(Constants.CONTEXT_WINDOW, existing.get("contextWindow"));
 			merged.put(Constants.MAX_TOKENS, existing.get("maxOutputTokens"));
@@ -276,8 +281,8 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	/**
 	 * Update the user-editable metadata for a user who edits the model, which the
 	 * caller checks: {@link Constants#PRICING} needs an owner of the model,
-	 * directly or through a team, or an admin, since the prices decide how far the
-	 * model's cost limits go. Editors change every other key.
+	 * directly or through a team, since the prices decide how far the model's cost
+	 * limits go. Editors change every other key.
 	 *
 	 * @param user     the user, an editor of the model
 	 * @param engineId the model
@@ -288,7 +293,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	 */
 	public static void updateModelMetadata(User user, String engineId, Map<String, Object> updates) {
 		if (updates != null && updates.containsKey(Constants.PRICING)
-				&& !SecurityEngineUtils.userIsOwner(user, engineId) && SecurityAdminUtils.getInstance(user) == null) {
+				&& !SecurityEngineUtils.userIsOwner(user, engineId)) {
 			throw new IllegalArgumentException(PRICES_OWNERS_ONLY);
 		}
 		updateModelMetadata(engineId, updates);
@@ -324,6 +329,27 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		Map<String, Object> merged = toDetails(getModelMetadata(engineId));
 		merged.putAll(updates);
 		upsertModelMetadata(engineId, merged);
+	}
+
+	/**
+	 * Record the provider model id a model engine now calls, the {@code MODEL}
+	 * value of its smss, as its stored model id. The catalog entry picked by hand
+	 * is cleared, since it was picked for the previous id, so the catalog is looked
+	 * up with the new id from then on. Every other stored value is kept. This
+	 * checks no permissions and does not change the smss: the caller has already
+	 * saved the new id there.
+	 *
+	 * @param engineId the model engine
+	 * @param modelId  the provider model id now in its smss
+	 * @throws IllegalArgumentException when the engine id or the model id is blank
+	 */
+	public static void setModelId(String engineId, String modelId) {
+		String id = ValueUtils.requireNonBlank(engineId, "Engine id cannot be empty");
+		String newModelId = ValueUtils.requireNonBlank(modelId, "Model id cannot be empty");
+		Map<String, Object> details = toDetails(getModelMetadata(id));
+		details.put(Constants.MODEL, newModelId);
+		details.remove(Constants.CATALOG_MODEL_KEY);
+		upsertModelMetadata(id, details);
 	}
 
 	/**
@@ -372,15 +398,20 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	 * Engines the catalog cannot speak to are reported rather than touched, and an
 	 * engine whose values would not change is never written, so running this over
 	 * the full catalog is cheap and repeatable.
+	 * <p>
+	 * Only an admin syncs it, in an admin operation: an admin reactor or endpoint.
 	 *
+	 * @param user      the signed in admin
 	 * @param engineIds engines to sync, or null/empty for all model engines
 	 * @param force     overwrite stored values instead of only filling gaps
 	 * @param dryRun    report what would change without writing
 	 * @return one result map per engine holding engineId, modelId, catalogModelKey,
 	 *         status, and the list of fields that changed
+	 * @throws IllegalArgumentException when the call is not an admin's
 	 */
-	public static List<Map<String, Object>> syncModelMetadataFromCatalog(Collection<String> engineIds, boolean force,
-			boolean dryRun) {
+	public static List<Map<String, Object>> syncModelMetadataFromCatalog(User user, Collection<String> engineIds,
+			boolean force, boolean dryRun) {
+		ResourceWriteAccess.requireAdmin(user, "sync model metadata from the catalog");
 		List<String> targets = new ArrayList<>();
 		if (engineIds == null || engineIds.isEmpty()) {
 			targets.addAll(SecurityEngineUtils.getAllEngineIds(List.of(IEngine.CATALOG_TYPE.MODEL.toString())));
@@ -451,6 +482,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			changedFields.add(Constants.CATALOG_MODEL_KEY);
 		}
 		result.put("catalogModelKey", catalogModelKey);
+		// The catalog entry picked by hand names the entry to read, else the model id
 		String lookupId = catalogModelKey != null ? catalogModelKey : modelId;
 		if (lookupId == null) {
 			result.put("status", "NO_MODEL_ID");
@@ -465,6 +497,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			result.put("status", "ERROR");
 			return result;
 		}
+		// MODELMETADATA keeps no description, so the catalog's is left out
 		defaults.remove(Constants.DESCR);
 
 		if (defaults.isEmpty() && changedFields.isEmpty()) {
@@ -479,6 +512,8 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 				continue;
 			}
 			Object current = merged.get(key);
+			// With force, a stored value that differs from the catalog's is replaced;
+			// otherwise only an empty one is filled
 			boolean changed = force ? !sameNormalizedValue(key, current, entry.getValue())
 					: nullableString(current) == null;
 			if (changed) {
@@ -515,7 +550,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	 * that rather than failing, since one unreadable smss should not stop the rest.
 	 */
 	private static String getModelIdFromSmss(String engineId) {
-		Object smssFile = DIHelper.getInstance().getEngineProperty(engineId + "_" + Constants.STORE);
+		Object smssFile = InternalUtility.getEngineSmssPath(engineId);
 		if (smssFile == null) {
 			return null;
 		}
@@ -700,21 +735,6 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		return capabilities;
 	}
 
-	public static void deleteModelMetadata(String engineId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		try {
-			QueryExecutionUtility.executeUpdate(securityDb, "DELETE FROM MODELMETADATA WHERE ENGINEID=?",
-					ps -> ps.setString(1, engineId));
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			classLogger.error("Failed to delete model metadata for engine {}", engineId, e);
-			throw new IllegalArgumentException("Failed to delete model metadata", e);
-		} finally {
-			ModelUsageCost.clearCache(engineId);
-		}
-	}
-
 	/**
 	 * Whether a pricing update would leave the model with no prices, which
 	 * {@link #updateModelMetadata(String, Map)} refuses, since prices can be
@@ -752,6 +772,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		normalizePricingProperty(single);
 		Object json = single.get(Constants.PRICING);
 		List<?> entries = json == null ? null : parseStoredPricing(json.toString());
+		// An update that leaves no prices at all drops the entry cost limits use too
 		if (entries == null) {
 			return true;
 		}
@@ -831,6 +852,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			details.put(key, null);
 			return;
 		}
+		// An identifier is upper case, each run of spaces and hyphens one underscore
 		if (identifier) {
 			value = value.trim().toUpperCase(Locale.ROOT).replaceAll("[\\s-]+", "_");
 			if (!IDENTIFIER_PATTERN.matcher(value).matches()) {
@@ -879,6 +901,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 	}
 
 	private static List<String> parseList(Object value) {
+		// A list comes as a collection, a JSON array, or text separated by commas
 		if (value == null) {
 			return List.of();
 		}
@@ -905,6 +928,8 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 				}
 				return values;
 			} catch (RuntimeException e) {
+				// Not valid JSON: the brackets are dropped and the rest read as text
+				// separated by commas
 				stringValue = stringValue.substring(1, stringValue.length() - 1);
 			}
 		}
@@ -987,6 +1012,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 			details.put(key, null);
 			return;
 		}
+		// A full date first, else a year and month
 		try {
 			details.put(key, LocalDate.parse(value).toString());
 		} catch (DateTimeParseException e) {
@@ -1159,6 +1185,7 @@ public final class SecurityModelMetadataUtils extends AbstractSecurityUtils {
 		if (value == null || value.toString().trim().isEmpty()) {
 			return null;
 		}
+		// A number with a fraction, such as 5.5, is refused, while 5.0 reads as 5
 		if (value instanceof Number number) {
 			try {
 				return new BigDecimal(number.toString()).longValueExact();

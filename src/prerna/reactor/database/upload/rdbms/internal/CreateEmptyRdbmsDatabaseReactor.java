@@ -30,7 +30,6 @@ package prerna.reactor.database.upload.rdbms.internal;
 import java.io.File;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
@@ -39,9 +38,11 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -50,10 +51,10 @@ import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
-import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
@@ -70,11 +71,11 @@ import prerna.util.sql.SQLiteQueryUtil;
  *
  * Pixel usage:
  * <ul>
- * <li>CreateEmptyRdbmsDatabase(database=["MyDb"]);</li>
- * <li>CreateEmptyRdbmsDatabase(database=["MyDb"], rdbmsType=["SQLITE"]);</li>
- * <li>CreateEmptyRdbmsDatabase(database=["MyDb"], username=["admin"],
+ * <li>CreateEmptyRdbmsDatabase(catalogName=["MyDb"]);</li>
+ * <li>CreateEmptyRdbmsDatabase(catalogName=["MyDb"], rdbmsType=["SQLITE"]);</li>
+ * <li>CreateEmptyRdbmsDatabase(catalogName=["MyDb"], username=["admin"],
  * password=["secret"]);</li>
- * <li>CreateEmptyRdbmsDatabase(database=["MyDb"], rdbmsType=["SQLITE"],
+ * <li>CreateEmptyRdbmsDatabase(catalogName=["MyDb"], rdbmsType=["SQLITE"],
  * username=["admin"], password=["secret"]);</li>
  * </ul>
  */
@@ -96,7 +97,8 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 	protected transient boolean error = false;
 
 	public CreateEmptyRdbmsDatabaseReactor() {
-		this.keysToGet = new String[] { UploadInputUtility.DATABASE, RDBMS_TYPE_KEY, USERNAME_KEY, PASSWORD_KEY };
+		this.keysToGet = new String[] { UploadInputUtility.CATALOG_NAME + "," + UploadInputUtility.DATABASE,
+				RDBMS_TYPE_KEY, USERNAME_KEY, PASSWORD_KEY };
 		this.keyRequired = new int[] { 1, 0, 0, 0 };
 	}
 
@@ -105,29 +107,19 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 		this.logger = getLogger(this.getClass().getName());
 		organizeKeys();
 
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata("User must be signed into an account in order to create a database",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(user)) {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding databases is kept for admins, a user who is not an admin is
+		// refused
+		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
-		this.databaseName = UploadInputUtility.getEngineNameOrId(this.store,
-				this.keyValue.get(ReactorKeysEnum.DATABASE.getKey()));
+		this.databaseName = this.keyValue.get(UploadInputUtility.CATALOG_NAME);
 		RdbmsTypeEnum rdbmsType = getRdbmsType();
 
 		try {
@@ -147,6 +139,8 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			this.logger.info("Complete");
 
 			this.logger.info("Create properties file for database...");
+			// The credentials default to the sa user and an empty password, for
+			// SQLite as well as H2
 			String username = getString(USERNAME_KEY, "sa");
 			String password = getString(PASSWORD_KEY, "");
 			Map<String, Object> credDetails = new LinkedHashMap<>();
@@ -179,6 +173,7 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			UploadUtilities.addEngineToDIHelper(this.databaseId, this.databaseName, this.database, this.smssFile);
 
 			this.logger.info("Process database metadata to allow for traversing across databases");
+			// Also adds the database to the security database as private
 			UploadUtilities.updateMetadata(this.databaseId, user);
 			this.logger.info("Complete");
 		} catch (Exception e) {
@@ -201,10 +196,9 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		}
 
-		List<AuthProvider> logins = user.getLogins();
-		for (AuthProvider ap : logins) {
-			SecurityEngineUtils.addEngineOwner(this.databaseId, user.getAccessToken(ap).getId());
-		}
+		// Reached only when the create succeeded, since a failure rethrows above
+		// after the cleanup
+		SecurityEngineUtils.addEngineOwner(user, this.databaseId);
 
 		ClusterUtil.pushEngine(this.databaseId);
 
@@ -228,26 +222,14 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Creates a new, empty H2 or SQLite database without requiring a file upload or predefined schema. "
-				+ "Tables can be added later via SQL or the metamodel API.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(UploadInputUtility.DATABASE)) {
-			return "The name of the new database to create";
-		}
-		if (key.equals(RDBMS_TYPE_KEY)) {
-			return "The database engine type: H2_DB (default) or SQLITE";
-		}
-		if (key.equals(USERNAME_KEY)) {
-			return "The database username (default: sa for H2, empty for SQLite)";
-		}
-		if (key.equals(PASSWORD_KEY)) {
-			return "The database password (default: empty)";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Creates a new, empty H2 or SQLite database without requiring a file upload or predefined schema. "
+						+ "Tables can be added later via SQL or the metamodel API.")
+				.key(UploadInputUtility.CATALOG_NAME, "The name of the new database to create")
+				.key(RDBMS_TYPE_KEY, "The database engine type: H2_DB (default) or SQLITE")
+				.key(USERNAME_KEY, "The database username (default: sa for H2, empty for SQLite)")
+				.key(PASSWORD_KEY, "The database password (default: empty)");
 	}
 
 }

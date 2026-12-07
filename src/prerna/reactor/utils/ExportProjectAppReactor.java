@@ -38,22 +38,23 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.InsightFile;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.AgentProjectArchiveUtils;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 
@@ -75,18 +76,14 @@ public class ExportProjectAppReactor extends AbstractReactor {
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 
 		User user = this.insight.getUser();
-		projectId = SecurityProjectUtils.testUserProjectIdForAlias(this.insight.getUser(), projectId);
-		boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-		if (!isAdmin) {
-			boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
-			if (!isOwner) {
-				throw new IllegalArgumentException(
-						"Project " + projectId + "does not exist or user does not have access to export.");
-			}
+		boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
+		if (!isOwner) {
+			throw new IllegalArgumentException(
+					"Project " + projectId + "does not exist or user does not have access to export.");
 		}
 
 		logger.info("Exporting project now...");
-		String baseFolder = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER).replace("\\", "/");
+		String baseFolder = Utility.getDIHelperProperty(Constants.BASE_FOLDER).replace("\\", "/");
 		if (!baseFolder.endsWith("/")) {
 			baseFolder += "/";
 		}
@@ -143,10 +140,10 @@ public class ExportProjectAppReactor extends AbstractReactor {
 				// zip up the project dependencies
 				{
 					logger.info("Grabbing project dependencies to write to temporary file to zip...");
-					List<Map<String, Object>> projectDependencies = SecurityProjectUtils
-							.getProjectDependencyDetails(projectId, false);
+					List<Map<String, Object>> projectDependencies = SecurityCatalogDependencyUtils
+							.getDependencyDetails(projectId, false);
 					ZipUtils.zipObjectToFile(zos, null,
-							outputDir + "/" + projectName + IProject.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
+							outputDir + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX, projectDependencies);
 					logger.info("Done zipping project dependencies...");
 				}
 
@@ -193,6 +190,12 @@ public class ExportProjectAppReactor extends AbstractReactor {
 			// }
 		}
 
+		// recorded once the archive is built, so an export that fails records only its
+		// failure; an app's files never include the version history
+		IProject.PROJECT_TYPE projectType = project.getProjectType();
+		UserAuditTrailUtils.recordProjectExport(user, projectId, projectName,
+				projectType == null ? null : projectType.name(), getPixelName(), null);
+
 		// Generate a new key for the name of the zip file.
 		String downloadKey = UUID.randomUUID().toString();
 		InsightFile insightFile = new InsightFile();
@@ -213,16 +216,10 @@ public class ExportProjectAppReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Export an app as a single zip file";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
-			return "This is a required value containing the id of the app that is being exported";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Export an app as a single zip file").key(
+				ReactorKeysEnum.PROJECT,
+				"This is a required value containing the id of the app that is being exported");
 	}
 
 }
