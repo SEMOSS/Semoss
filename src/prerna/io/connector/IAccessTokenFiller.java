@@ -105,12 +105,12 @@ public interface IAccessTokenFiller {
 	 * need. Only fillers routed through the unified {@code /login/{provider}}
 	 * endpoint need to support this.
 	 *
-	 * @param prefix social.properties prefix for the provider (e.g.
-	 *               {@code "google_"})
-	 * @param state  opaque state value to round-trip through the provider
+	 * @param providerKey the provider's key in social.properties, such as
+	 *                    {@code google}
+	 * @param state       opaque state value to round-trip through the provider
 	 * @return fully built authorize redirect URL
 	 */
-	default String buildAuthorizeRedirect(String prefix, String state) {
+	default String buildAuthorizeRedirect(String providerKey, String state) {
 		throw new UnsupportedOperationException(
 				getClass().getSimpleName() + " does not support the unified login flow");
 	}
@@ -122,11 +122,11 @@ public interface IAccessTokenFiller {
 	 * provides the generic token exchange and provider fillers override the hooks
 	 * they need.
 	 *
-	 * @param prefix social.properties prefix for the provider
-	 * @param code   authorization code returned on the OAuth callback
+	 * @param providerKey the provider's key in social.properties
+	 * @param code        authorization code returned on the OAuth callback
 	 * @return the access token, or {@code null} when authentication failed
 	 */
-	default AccessToken exchangeCodeForToken(String prefix, String code) {
+	default AccessToken exchangeCodeForToken(String providerKey, String code) {
 		throw new UnsupportedOperationException(
 				getClass().getSimpleName() + " does not support the unified login flow");
 	}
@@ -140,9 +140,9 @@ public interface IAccessTokenFiller {
 	 * enough, profile fetched lazily elsewhere) should no-op.
 	 *
 	 * @param accessToken token to populate
-	 * @param prefix      social.properties prefix for the provider
+	 * @param providerKey the provider's key in social.properties
 	 */
-	default void fillAccessToken(AccessToken accessToken, String prefix) {
+	default void fillAccessToken(AccessToken accessToken, String providerKey) {
 		throw new UnsupportedOperationException(
 				getClass().getSimpleName() + " does not support the unified login flow");
 	}
@@ -150,26 +150,26 @@ public interface IAccessTokenFiller {
 	/**
 	 * Fetch the user's groups from the provider and store them on the access token.
 	 * <p>
-	 * Reads {@code {prefix}groups} (a boolean gate), {@code {prefix}group_url},
-	 * {@code {prefix}groupJsonPattern}, {@code {prefix}group_string_return}, and
-	 * {@code {prefix}group_string_regex} from the social properties.
+	 * Reads the provider's {@code groups} setting (a boolean gate),
+	 * {@code group_url}, {@code groupJsonPattern}, {@code group_string_return} and
+	 * {@code group_string_regex} from the social properties.
 	 * {@link AbstractOAuthTokenFiller} provides the generic implementation; the
 	 * default here is a no-op so providers that do not expose groups (or fetch them
 	 * some other way, e.g. the Microsoft Graph API) simply skip.
 	 *
 	 * @param accessToken the token to populate with groups (its provider should
 	 *                    already be set)
-	 * @param prefix      social.properties prefix for the provider
+	 * @param providerKey the provider's key in social.properties
 	 */
-	default void fillUserGroups(AccessToken accessToken, String prefix) {
+	default void fillUserGroups(AccessToken accessToken, String providerKey) {
 		// no-op by default; AbstractOAuthTokenFiller provides the generic
 		// implementation
 	}
 
 	/**
-	 * Provide a fallback redirect/callback URL to use when
-	 * {@code {prefix}redirect_uri} is not configured in the social properties. The
-	 * unified login endpoint passes the current callback URL here so that
+	 * Provide a fallback redirect/callback URL to use when the provider's
+	 * {@code redirect_uri} is not configured in the social properties. The unified
+	 * login endpoint passes the current callback URL here so that
 	 * {@code redirect_uri} can be left blank and default to the request's own
 	 * callback (matching the dynamic-connector endpoints).
 	 * <p>
@@ -204,14 +204,14 @@ public interface IAccessTokenFiller {
 	 * providers override to append
 	 * {@code code_challenge}/{@code code_challenge_method}.
 	 *
-	 * @param prefix        social.properties prefix for the provider
+	 * @param providerKey   the provider's key in social.properties
 	 * @param state         opaque state value to round-trip through the provider
 	 * @param codeChallenge the S256 PKCE code challenge ({@code null} when not
 	 *                      PKCE)
 	 * @return fully built authorize redirect URL
 	 */
-	default String buildAuthorizeRedirect(String prefix, String state, String codeChallenge) {
-		return buildAuthorizeRedirect(prefix, state);
+	default String buildAuthorizeRedirect(String providerKey, String state, String codeChallenge) {
+		return buildAuthorizeRedirect(providerKey, state);
 	}
 
 	/**
@@ -219,14 +219,14 @@ public interface IAccessTokenFiller {
 	 * default ignores the verifier and delegates to the non-PKCE form; PKCE
 	 * providers override to send the {@code code_verifier} in the token exchange.
 	 *
-	 * @param prefix       social.properties prefix for the provider
+	 * @param providerKey  the provider's key in social.properties
 	 * @param code         authorization code returned on the OAuth callback
 	 * @param codeVerifier the PKCE code verifier generated at authorize time
 	 *                     ({@code null} when not PKCE)
 	 * @return the access token, or {@code null} when authentication failed
 	 */
-	default AccessToken exchangeCodeForToken(String prefix, String code, String codeVerifier) {
-		return exchangeCodeForToken(prefix, code);
+	default AccessToken exchangeCodeForToken(String providerKey, String code, String codeVerifier) {
+		return exchangeCodeForToken(providerKey, code);
 	}
 
 }

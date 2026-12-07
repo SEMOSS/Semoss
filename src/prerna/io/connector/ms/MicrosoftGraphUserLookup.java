@@ -77,19 +77,22 @@ public class MicrosoftGraphUserLookup {
 
 	private static final Gson GSON = new Gson();
 
-	/** Social property that makes the directory available and the default. */
-	public static final String LOOKUP_ENABLED_PROPERTY = "ms_graphapi_lookup";
-	/** Social property naming a Graph group that scopes every search. */
-	public static final String GROUP_ID_PROPERTY = "ms_graphapi_groupId";
 	/**
-	 * Social property that searches with the application credentials instead of the
-	 * signed in user's Microsoft login.
+	 * Microsoft setting that makes the directory available and the default, such as
+	 * {@code microsoft_graphapi_lookup}.
 	 */
-	public static final String APPLICATION_CREDENTIALS_PROPERTY = "ms_graphapi_application_credentials";
+	public static final String LOOKUP_ENABLED_PROPERTY = "graphapi_lookup";
+	/** Microsoft setting naming a Graph group that scopes every search. */
+	public static final String GROUP_ID_PROPERTY = "graphapi_groupId";
 	/**
-	 * Social property holding a JSON map of SEMOSS user key to Graph user key.
+	 * Microsoft setting that searches with the application credentials instead of
+	 * the signed in user's Microsoft login.
 	 */
-	public static final String JSON_PATTERN_PROPERTY = "ms_graphapi_jsonPattern";
+	public static final String APPLICATION_CREDENTIALS_PROPERTY = "graphapi_application_credentials";
+	/**
+	 * Microsoft setting holding a JSON map of SEMOSS user key to Graph user key.
+	 */
+	public static final String JSON_PATTERN_PROPERTY = "graphapi_jsonPattern";
 
 	/**
 	 * Request parameter choosing where a user search looks: {@code true} for the
@@ -151,7 +154,7 @@ public class MicrosoftGraphUserLookup {
 	 * @return whether the directory is available to user searches
 	 */
 	public static boolean isEnabled() {
-		return Boolean.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty(LOOKUP_ENABLED_PROPERTY));
+		return Boolean.parseBoolean(microsoftSetting(LOOKUP_ENABLED_PROPERTY));
 	}
 
 	/**
@@ -172,8 +175,7 @@ public class MicrosoftGraphUserLookup {
 	 *         signed in user's Microsoft login
 	 */
 	public static boolean usesApplicationCredentials() {
-		return Boolean
-				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty(APPLICATION_CREDENTIALS_PROPERTY));
+		return Boolean.parseBoolean(microsoftSetting(APPLICATION_CREDENTIALS_PROPERTY));
 	}
 
 	/**
@@ -181,7 +183,18 @@ public class MicrosoftGraphUserLookup {
 	 *         tenant
 	 */
 	public static String getGroupId() {
-		return ValueUtils.trimToNull(SocialPropertiesUtil.getInstance().getProperty(GROUP_ID_PROPERTY));
+		return ValueUtils.trimToNull(microsoftSetting(GROUP_ID_PROPERTY));
+	}
+
+	/**
+	 * Reads one of the Microsoft settings this lookup uses, such as
+	 * {@code microsoft_graphapi_lookup}, then {@code ms_graphapi_lookup}.
+	 *
+	 * @param key the setting's name after the provider key
+	 * @return the value, or null when it is not set
+	 */
+	private static String microsoftSetting(String key) {
+		return SocialPropertiesUtil.getInstance().getProviderProperty(AuthProvider.MICROSOFT, key);
 	}
 
 	/**
@@ -315,8 +328,7 @@ public class MicrosoftGraphUserLookup {
 	 *         set
 	 */
 	public static Map<String, String> getFieldMapping() {
-		String jsonPattern = ValueUtils
-				.trimToNull(SocialPropertiesUtil.getInstance().getProperty(JSON_PATTERN_PROPERTY));
+		String jsonPattern = ValueUtils.trimToNull(microsoftSetting(JSON_PATTERN_PROPERTY));
 		if (jsonPattern == null) {
 			return null;
 		}

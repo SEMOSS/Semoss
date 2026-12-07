@@ -124,7 +124,8 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void findDirectoryUser_usesTheApplicationCredentialsWhenConfigured() throws Exception {
-		when(properties.getProperty(MicrosoftGraphUserLookup.APPLICATION_CREDENTIALS_PROPERTY)).thenReturn("true");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT,
+				MicrosoftGraphUserLookup.APPLICATION_CREDENTIALS_PROPERTY)).thenReturn("true");
 		User user = mock(User.class);
 
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = graphReturns(graphUserJson(USER_ID),
@@ -190,8 +191,9 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void findDirectoryUser_usesTheMappedIdPropertyAndSelectsTheMappedFields() throws Exception {
-		when(properties.getProperty(MicrosoftGraphUserLookup.JSON_PATTERN_PROPERTY)).thenReturn(
-				"{\"id\":\"mail\",\"name\":\"givenName\",\"email\":\"mail\",\"username\":\"userPrincipalName\"}");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, MicrosoftGraphUserLookup.JSON_PATTERN_PROPERTY))
+				.thenReturn(
+						"{\"id\":\"mail\",\"name\":\"givenName\",\"email\":\"mail\",\"username\":\"userPrincipalName\"}");
 		User user = userWithMicrosoftLogin(microsoftToken("user-token"));
 		String body = "{\"value\":[{\"id\":\"graph-guid\",\"mail\":\"" + MAIL + "\",\"givenName\":\"Person\","
 				+ "\"userPrincipalName\":\"" + PRINCIPAL_NAME + "\"}]}";
@@ -210,7 +212,8 @@ class MicrosoftGraphUserLookupUnitTests {
 
 	@Test
 	void findDirectoryUser_scopesTheLookupToTheConfiguredGroup() throws Exception {
-		when(properties.getProperty(MicrosoftGraphUserLookup.GROUP_ID_PROPERTY)).thenReturn("  group-guid  ");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, MicrosoftGraphUserLookup.GROUP_ID_PROPERTY))
+				.thenReturn("  group-guid  ");
 		AccessToken login = microsoftToken("user-token");
 
 		try (MockedConstruction<MicrosoftGraphUserSearchClient> clients = graphReturns(graphUserJson(USER_ID), null)) {
