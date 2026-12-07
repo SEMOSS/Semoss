@@ -134,6 +134,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		boolean exists = getGitHubApp(appId) != null;
 
 		try {
+			// The lambda below needs an effectively final copy of the trimmed slug
 			String boundSlug = slug;
 			QueryExecutionUtility.write(securityDb, conn -> {
 				Timestamp now = Utility.getCurrentSqlTimestampUTC();
@@ -268,6 +269,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		boolean exists = getGitHubProjectLink(projectId) != null;
 
 		try {
+			// The lambda below needs effectively final copies of the trimmed values
 			String boundBranch = branch;
 			String boundNormalizedSubdir = normalizedSubdir;
 			String boundProjectId = projectId;
@@ -427,6 +429,8 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		try {
 			QueryExecutionUtility.write(securityDb, conn -> {
 
+				// The project links made through the app go first, then the app row, in
+				// one transaction, so no link is left naming an app that is gone
 				QueryExecutionUtility.executeUpdate(conn,
 						"DELETE FROM " + GITHUB_PROJECT_LINK_TABLE + " WHERE APP_ID = ?", ps -> ps.setLong(1, appId));
 				QueryExecutionUtility.executeUpdate(conn, "DELETE FROM " + GITHUB_APP_TABLE + " WHERE APP_ID = ?",
@@ -694,6 +698,8 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 					ps.setTimestamp(5, now);
 					ps.setString(6, userId);
 				});
+				// No credential is stored for the user yet, so one is inserted in the same
+				// transaction as the update
 				if (updated == 0) {
 					QueryExecutionUtility.executeUpdate(conn, "INSERT INTO " + MS_GRAPH_CREDENTIAL_TABLE
 							+ " (USER_ID, USER_EMAIL, ACCESS_TOKEN, REFRESH_TOKEN, TOKEN_EXPIRATION, CREATED_ON, UPDATED_ON)"
@@ -753,6 +759,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
+			// The lambda below needs an effectively final copy of the trimmed id
 			String boundSubscriptionId = subscriptionId;
 			QueryExecutionUtility.write(securityDb, conn -> {
 				Timestamp now = Utility.getCurrentSqlTimestampUTC();

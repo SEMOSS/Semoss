@@ -92,6 +92,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 			return userPermission;
 		}
 
+		// A public insight the user holds no grant on is Read-Only
 		if (SecurityInsightUtils.insightIsGlobal(projectId, insightId)) {
 			return AccessPermissionEnum.READ_ONLY.getPermission();
 		}
@@ -148,6 +149,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
 
+		// Any one of the user's logins holding edit or owner is enough
 		boolean canEdit = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -186,6 +188,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
 
+		// Any one of the user's logins holding OWNER makes the user an owner
 		boolean isOwner = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -230,6 +233,8 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
+		// Ascending ids put the highest level first, and a user with no grant counts
+		// as Read-Only
 		qs.addOrderBy(new QueryColumnOrderBySelector("USERINSIGHTPERMISSION__PERMISSION"));
 
 		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
@@ -331,10 +336,13 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
+		// Joined to SMSS_USER by id alone, since USERINSIGHTPERMISSION keeps no login
+		// type, and to PERMISSION for the level's name
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
+		// Owners first, then editors, then read-only users
 		qs.addOrderBy(new QueryColumnOrderBySelector("PERMISSION__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
 		if (limit > 0) {

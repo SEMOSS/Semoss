@@ -84,6 +84,8 @@ public class AdminSchedulerStatsReactor extends AbstractReactor {
 				+ countOf(triggerStateCounts, STATE_EXECUTING);
 		long pausedJobs = countOf(triggerStateCounts, STATE_PAUSED) + countOf(triggerStateCounts, STATE_PAUSED_BLOCKED);
 
+		// No runs in the window counts as full success, and the rate keeps three
+		// decimal places
 		double successRate = audit.totalRuns() == 0 ? 1.0
 				: (audit.totalRuns() - audit.failures()) / (double) audit.totalRuns();
 		successRate = Math.round(successRate * 1000.0) / 1000.0;

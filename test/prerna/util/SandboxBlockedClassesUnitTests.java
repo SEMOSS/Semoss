@@ -189,7 +189,8 @@ class SandboxBlockedClassesUnitTests {
 			"prerna.util.LocalMasterConceptIdHash", "prerna.util.SystemProjectSeeder",
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
-			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher" })
+			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
+			"prerna.project.impl.ProjectRemoteMCP" })
 	void platformStateAndInternalHelpersAreBlocked(String name) {
 		assertTrue(SemossClassLoader.isReflectionApiBlocked(name));
 	}
@@ -217,6 +218,7 @@ class SandboxBlockedClassesUnitTests {
 		Path source = Path.of("src");
 		assertTrue(Files.isDirectory(source), "run from the Semoss folder");
 
+		// Each Admin*.java file under src is turned into its class name
 		List<String> adminClasses;
 		try (Stream<Path> files = Files.walk(source)) {
 			adminClasses = files.filter(file -> {
@@ -277,6 +279,7 @@ class SandboxBlockedClassesUnitTests {
 	void everyClassThatAsksForASystemDatabaseIsClosedToAProjectsDirectCalls() throws Exception {
 		Path source = Path.of("src");
 		assertTrue(Files.isDirectory(source), "run from the Semoss folder");
+		// Askers the check below accepts whatever the class loader says about them
 		List<String> open = List.of("prerna/util/SystemEngineRegistry", "prerna/auth/PasswordRequirements");
 
 		List<String> askers;
@@ -295,6 +298,8 @@ class SandboxBlockedClassesUnitTests {
 		}
 
 		assertFalse(askers.isEmpty());
+		// A reactor may ask; any other class must be closed to a project's direct
+		// calls or be in the list above
 		for (String asker : askers) {
 			boolean reactor = asker.endsWith("Reactor");
 			boolean closed = SemossClassLoader.isSystemDatabaseClass(asker)
@@ -326,6 +331,8 @@ class SandboxBlockedClassesUnitTests {
 			"java/net/http/HttpClient", "java/beans/XMLDecoder", "javax/naming/InitialContext",
 			"javax/management/MBeanServer", "javax/net/ssl/SSLSocketFactory", "java/lang/ProcessHandle" })
 	void aCustomClassCannotNameABlockedClassOrFindItByName(String internalName) throws Exception {
+		// The probe's name method loads the class as a constant, and its find
+		// method looks it up with Class.forName
 		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe()
 				.method("name", mv -> mv.visitLdcInsn(Type.getObjectType(internalName))).method("find", mv -> {
 					mv.visitLdcInsn(internalName.replace('/', '.'));

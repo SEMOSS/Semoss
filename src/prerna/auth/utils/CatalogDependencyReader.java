@@ -229,6 +229,8 @@ public final class CatalogDependencyReader {
 		for (int depth = 1; !currentLevelIds.isEmpty() && (maxDepth == null || depth <= maxDepth); depth++) {
 			List<String> nextLevelIds = new ArrayList<>();
 			for (DependencyLink link : readDependenciesOf(currentLevelIds)) {
+				// The visitor sees every link; its dependency goes to the next level only
+				// when the visitor asks for it and its links were not read already
 				if (visitor.visit(link, depth) && idsReadBelow.add(link.dependencyId())) {
 					nextLevelIds.add(link.dependencyId());
 				}
@@ -257,6 +259,8 @@ public final class CatalogDependencyReader {
 		List<DependencyLink> links;
 		try {
 			links = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(), qs, rs -> {
+				// A row from before IS_AUTOMATIC reads as false, a manual link. Only an
+				// automatic link keeps its stored role, and only a manual one its name
 				boolean isAutomatic = rs.getBoolean(5);
 				return new DependencyLink(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
 						isAutomatic,
@@ -267,6 +271,7 @@ public final class CatalogDependencyReader {
 		} catch (Exception e) {
 			throw new IllegalStateException("Unable to read the catalog dependencies", e);
 		}
+		// A row missing either id, or a catalog item's link to itself, is left out
 		links.removeIf(link -> link.catalogId() == null || link.dependencyId() == null
 				|| link.catalogId().equals(link.dependencyId()));
 		return links;
@@ -355,11 +360,14 @@ public final class CatalogDependencyReader {
 		for (String column : columns) {
 			qs.addSelector(new QueryColumnSelector(prefix + column));
 		}
+		// The first column of either list is the table's id column
 		if (ids != null) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(prefix + columns.get(0), "==", ids));
 		}
 		Map<String, CatalogItem> catalogItems = new HashMap<>();
 		try {
+			// The name is the display name, else the name; a project with no known type
+			// is an INSIGHTS project, and only an engine has a subtype
 			for (Map.Entry<String, CatalogItem> row : QueryExecutionUtility.queryList(
 					SystemEngineRegistry.getSecurityDb(), qs,
 					rs -> Map.entry(rs.getString(1),
@@ -416,6 +424,8 @@ public final class CatalogDependencyReader {
 		typeByCatalogId.forEach((id, type) -> (CatalogTypes.isProjectType(type) ? projectIds : engineIds).add(id));
 		List<MetadataValue> metadataValues = readMetadataValues(false, engineIds, metadataKeys);
 		metadataValues.addAll(readMetadataValues(true, projectIds, metadataKeys));
+		// Sorted by order, so the first description each item meets below is its
+		// lowest ordered one, and its tags are added in their order
 		metadataValues.sort(Comparator.comparingDouble(MetadataValue::order));
 
 		DescriptionsAndTags descriptionsAndTags = new DescriptionsAndTags(new HashMap<>(), new HashMap<>());
@@ -448,6 +458,7 @@ public final class CatalogDependencyReader {
 					? SecurityProjectUtils.getProjectMetadataWrapper(idsInQuery, metadataKeys, true)
 					: SecurityEngineUtils.getEngineMetadataWrapper(idsInQuery, metadataKeys, true)) {
 				while (wrapper.hasNext()) {
+					// Each row is the item's id, the key, the value and the value's order
 					Object[] values = wrapper.next().getValues();
 					if (values[0] == null || values[1] == null || values[2] == null) {
 						continue;

@@ -44,6 +44,8 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -131,6 +133,8 @@ public class UploadEngineReactor extends AbstractReactor {
 			fileList = filesAdded.get("FILE");
 			logger.info(step + ") Searching for smss");
 			for (String filePath : fileList) {
+				// The first smss outside the __MACOSX/ folder that macOS archives add
+				// is taken as the engine's
 				if (!filePath.startsWith("__MACOSX/") && filePath.endsWith(Constants.SEMOSS_EXTENSION)) {
 					smssFileLoc = randomTempUnzipFolderPath + DIR_SEPARATOR + filePath;
 					smssFile = new File(Utility.normalizePath(smssFileLoc));
@@ -182,11 +186,13 @@ public class UploadEngineReactor extends AbstractReactor {
 		}
 
 		// check if admin only
-		if (AbstractSecurityUtils.adminOnlyEngineAdd(engineType) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(engineType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
-		if (global && (AbstractSecurityUtils.adminOnlyEngineSetPublic(engineType)
+		// A public upload is refused, not made private, when making engines of this
+		// type public is kept for admins and the user is not one
+		if (global && (CatalogAdminSettings.adminOnly(engineType, Operation.SET_PUBLIC)
 				&& !SecurityAdminUtils.userIsAdmin(user))) {
 			SemossPixelException exception = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("User can upload an engine but cannot make the engine global"));
@@ -194,6 +200,8 @@ public class UploadEngineReactor extends AbstractReactor {
 			throw exception;
 		}
 
+		// The upload keeps the engine id from its smss, so the id cannot belong to
+		// an engine or a project already on the server
 		// check if engine id already exists in security db
 		if (SecurityEngineUtils.engineExists(engineId)) {
 			cleanUpFolders(randomTempUnzipF);

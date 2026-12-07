@@ -46,6 +46,8 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
@@ -54,6 +56,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -68,6 +71,7 @@ import prerna.util.InternalUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.ZipUtils;
 import prerna.util.gson.GsonUtility;
 
@@ -126,6 +130,8 @@ public class UploadProjectReactor extends AbstractReactor {
 			fileList = filesAdded.get("FILE");
 			logger.info("{}) Searching for smss", step);
 			for (String filePath : fileList) {
+				// The first smss outside the __MACOSX/ folder that macOS archives add
+				// is taken as the project's
 				if (!filePath.startsWith("__MACOSX/") && filePath.endsWith(Constants.SEMOSS_EXTENSION)) {
 					smssFileLoc = randomTempUnzipFolderPath + DIR_SEPARATOR + filePath;
 					smssFile = new File(Utility.normalizePath(smssFileLoc));
@@ -147,18 +153,24 @@ public class UploadProjectReactor extends AbstractReactor {
 
 			projectProperties = Utility.loadProperties(smssFileLoc);
 			String projectTypeString = projectProperties.getProperty(Constants.PROJECT_ENUM_TYPE);
+			// A smss without a project type is an INSIGHTS project; the admin only
+			// settings for the type decide who can upload it and make it public
 			IProject.PROJECT_TYPE projectType = projectTypeString == null ? IProject.PROJECT_TYPE.INSIGHTS
 					: IProject.PROJECT_TYPE.valueOf(projectTypeString.trim());
-			if (AbstractSecurityUtils.adminOnlyProjectAdd(projectType) && !SecurityAdminUtils.userIsAdmin(user)) {
+			if (CatalogAdminSettings.adminOnly(projectType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 				AbstractReactor.throwFunctionalityOnlyExposedForAdminsError();
 			}
-			if (global && AbstractSecurityUtils.adminOnlyProjectSetPublic(projectType)
+			// A public upload the user cannot make is refused, not made private
+			if (global && CatalogAdminSettings.adminOnly(projectType, Operation.SET_PUBLIC)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				SemossPixelException exception = new SemossPixelException(NounMetadata
 						.getErrorNounMessage("User can upload a project but cannot make the project public"));
 				exception.setContinueThreadOfExecution(false);
 				throw exception;
 			}
+			// the upload is always a new project, so it has no external MCP to keep
+			ProjectRemoteMCP.requireUserCanSet(user,
+					ValueUtils.trimToNull(projectProperties.getProperty(IProject.MCP_ENDPOINT)), null);
 			agentMetadata = AgentProjectArchiveUtils.readAgent(new File(randomTempUnzipF,
 					SmssUtilities.getUniqueName(projectProperties.getProperty(Constants.PROJECT_ALIAS),
 							projectProperties.getProperty(Constants.PROJECT))),
@@ -182,6 +194,10 @@ public class UploadProjectReactor extends AbstractReactor {
 		File finalProjectSmssF = null;
 		File finalProjectFolderF = null;
 		boolean projectAddedToDIHelper = false;
+		// true once this upload owns the final project folder and smss; until then
+		// those paths can belong to a loaded project or another upload with the same
+		// id, so a failed upload leaves them alone
+		boolean removeFinalFilesOnError = false;
 		try {
 			logger.info("{}) Reading smss", step);
 			Properties prop = projectProperties;
@@ -222,6 +238,7 @@ public class UploadProjectReactor extends AbstractReactor {
 			// need to ignore file watcher
 			if (InternalUtility.addProjectId(projectId)) {
 				projectAddedToDIHelper = true;
+				removeFinalFilesOnError = true;
 			} else {
 				SemossPixelException exception = new SemossPixelException(
 						NounMetadata.getErrorNounMessage("Project id already exists"));
@@ -251,7 +268,11 @@ public class UploadProjectReactor extends AbstractReactor {
 				if (projectAddedToDIHelper) {
 					UploadUtilities.removeProjectFromDIHelper(projectId);
 				}
-				cleanUpFolders(randomTempUnzipF, finalProjectSmssF, finalProjectFolderF);
+				if (removeFinalFilesOnError) {
+					cleanUpFolders(randomTempUnzipF, finalProjectSmssF, finalProjectFolderF);
+				} else {
+					cleanUpFolders(randomTempUnzipF);
+				}
 			} else {
 				// just delete the temp project folder
 				cleanUpFolders(randomTempUnzipF);
@@ -294,6 +315,8 @@ public class UploadProjectReactor extends AbstractReactor {
 
 				File dependenciesFile = new File(
 						finalProjectFolderF.getAbsolutePath() + "/" + projectName + IEngine.DEPENDENCIES_FILE_SUFFIX);
+				// An agent archive restores its dependencies through
+				// importDependencies below, so this file is read only for other uploads
 				if (agentMetadata == null && dependenciesFile.exists() && dependenciesFile.isFile()) {
 					List<Map<String, Object>> projectDependencies = (List<Map<String, Object>>) GsonUtility
 							.readJsonFileToObject(dependenciesFile, new TypeToken<List<Map<String, Object>>>() {

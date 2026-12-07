@@ -126,6 +126,8 @@ public class AdminExportEngineReactor extends AbstractReactor {
 		String thisEngineDir = EngineUtility.getSpecificEngineBaseFolder(engine.getCatalogType(), engineId, engineName);
 		String zipFilePath = outputDir + "/" + engineNameAndId + "_engine.zip";
 
+		// An engine that holds file locks is closed while it is zipped, under the
+		// engine lock that loading uses, so no other call opens it meanwhile
 		ReentrantLock lock = null;
 		if (engine.holdsFileLocks()) {
 			lock = EngineSyncUtility.getEngineLock(engineId);
@@ -135,6 +137,8 @@ public class AdminExportEngineReactor extends AbstractReactor {
 		try {
 			if (lock != null) {
 				logger.info("Stopping the engine... ");
+				// Forgetting the loaded engine makes another call wait on the lock and
+				// load it again, rather than use the closed engine
 				InternalUtility.removeLoadedEngine(engineId);
 				try {
 					engine.close();
@@ -151,12 +155,16 @@ public class AdminExportEngineReactor extends AbstractReactor {
 				ignoreDirs.add(
 						engineNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/.git");
 			}
+			// The metadata, model metadata and dependency files in the folder are
+			// left out, since fresh copies from the security database are written
+			// below
 			List<String> ignoreFiles = Arrays.asList(engineNameAndId + "/" + engineName + IEngine.METADATA_FILE_SUFFIX,
 					engineNameAndId + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX,
 					engineNameAndId + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX);
 
 			try (ZipOutputStream zos = openArchive(thisEngineDir, zipFilePath, ignoreDirs, ignoreFiles, logger)) {
 				logger.info("Grabbing engine metadata to write to temporary file to zip...");
+				// Every metadata tag of the engine, its markdown included
 				Map<String, Object> engineMeta = SecurityEngineUtils.getAggregateEngineMetadata(engineId, null, false);
 				ZipUtils.zipObjectToFile(zos, engineNameAndId,
 						outputDir + "/" + engineName + IEngine.METADATA_FILE_SUFFIX, engineMeta);
@@ -193,6 +201,8 @@ public class AdminExportEngineReactor extends AbstractReactor {
 			}
 			logger.info("Finished creating zip");
 		} finally {
+			// Only an engine this reactor closed is opened again, and the lock is
+			// released even when reopening fails
 			try {
 				if (closed) {
 					logger.info("Opening the engine again...");

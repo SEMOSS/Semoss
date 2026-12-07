@@ -40,7 +40,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.project.impl.ProjectHelper;
@@ -65,7 +67,8 @@ public final class CollaborationSkills {
 
 	/** Creates a private skill owned by the user, tagged for Collaboration, with the given SKILL.md body. */
 	public static Map<String, Object> create(User user, String name, String description, String instructions) {
-		if (AbstractSecurityUtils.adminOnlySkillAdd() && !Boolean.TRUE.equals(SecurityAdminUtils.userIsAdmin(user))) {
+		if (CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.ADD)
+				&& !Boolean.TRUE.equals(SecurityAdminUtils.userIsAdmin(user))) {
 			throw new IllegalArgumentException("Only an administrator can create skills on this server");
 		}
 		if (name == null || name.isBlank() || description == null || description.isBlank()) {
@@ -91,7 +94,8 @@ public final class CollaborationSkills {
 			throw new IllegalArgumentException("Pick one of your own Teamwork skills; " + skillId
 					+ " is not one of them");
 		}
-		if (AbstractSecurityUtils.adminOnlySkillDelete() && !Boolean.TRUE.equals(SecurityAdminUtils.userIsAdmin(user))) {
+		if (CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.DELETE)
+				&& !Boolean.TRUE.equals(SecurityAdminUtils.userIsAdmin(user))) {
 			throw new IllegalArgumentException("Only an administrator can delete skills on this server");
 		}
 		DeleteSkillReactor.delete(user, skillId);
@@ -119,6 +123,7 @@ public final class CollaborationSkills {
 				return false;
 			}
 			Object tags = SecurityProjectUtils.getAggregateProjectMetadata(skillId, List.of("tag"), true).get("tag");
+			// A project with one tag gives the tag itself, one with several a list
 			return tags instanceof Collection<?> list ? list.contains(TAG) : TAG.equals(tags);
 		} catch (RuntimeException e) {
 			classLogger.warn("Could not check skill {}: {}", skillId, e.getMessage());

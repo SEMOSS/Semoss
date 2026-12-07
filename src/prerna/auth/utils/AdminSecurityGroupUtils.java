@@ -111,6 +111,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
+		// Only admins get the instance, so holding one shows the caller is an admin
 		if (SecurityAdminUtils.userIsAdmin(user)) {
 			return instance;
 		}
@@ -179,6 +180,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 				throw new IllegalArgumentException("Group " + groupId + " with type " + groupType + " already exists");
 			}
 			QueryExecutionUtility.write(securityDb, conn -> {
+				// The creator is recorded by the id and type of their primary login
 				Pair<String, String> userDetails = User.getPrimaryUserIdAndTypePair(user);
 
 				String query = "INSERT INTO SMSS_GROUP (ID, TYPE, DESCRIPTION, DATEADDED, USERID, USERIDTYPE) "
@@ -234,6 +236,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		}
 		String[] queries;
 
+		// A custom group also has members and managers, in tables keyed by the group
+		// id alone
 		if ("CUSTOM".equals(groupType)) {
 			queries = new String[] { "DELETE FROM GROUPENGINEPERMISSION WHERE ID=? AND TYPE=?",
 					"DELETE FROM GROUPPROJECTPERMISSION WHERE ID=? AND TYPE=?",
@@ -264,6 +268,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 						}
 					}
 				}
+				// The team's model usage limits go in the same transaction
 				SecurityModelUsageLimitUtils.deleteTeamLimits(conn, groupId, groupType);
 				return null;
 			});
@@ -302,6 +307,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// The group row takes the new id and description, and the propagate queries
+		// move the grant and limit rows that name the group by its old id and type
 		String groupQuery = "UPDATE SMSS_GROUP SET ID=?, DESCRIPTION=? WHERE ID=? AND TYPE=?";
 		String[] propagateQueries = new String[] { "UPDATE GROUPENGINEPERMISSION SET ID=? WHERE ID=? AND TYPE=?",
 				"UPDATE GROUPPROJECTPERMISSION SET ID=? WHERE ID=? AND TYPE=?",
@@ -480,6 +487,7 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 			classLogger.error("Unable to count the members of the custom groups.", e);
 			return;
 		}
+		// A custom group with no members has no count row, so it shows 0
 		for (Map<String, Object> group : groups) {
 			if (SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE.equals(group.get("type")) && group.get("id") != null) {
 				group.put("member_count", counts.getOrDefault(group.get("id").toString(), 0L));
@@ -587,6 +595,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.COUNT,
 				"CUSTOMGROUPASSIGNMENT__USERID", "numUsers"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("CUSTOMGROUPASSIGNMENT__GROUPID", "==", groupId));
+		// The user table is joined only for a search, so without one every
+		// assignment row of the group is counted
 		if (searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty()) {
 			qs.addRelation("CUSTOMGROUPASSIGNMENT__USERID", "SMSS_USER__ID", "inner.join");
 			qs.addRelation("CUSTOMGROUPASSIGNMENT__TYPE", "SMSS_USER__TYPE", "inner.join");
@@ -622,6 +632,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
+		// Leave out each user whose id and type, joined into one value, match a
+		// member row, so another login with the same id is still listed
 		{
 			SelectQueryStruct exisitngMembersQs = new SelectQueryStruct();
 			exisitngMembersQs.addSelector(QueryFunctionSelector.makeConcat2ColumnsFunction(
@@ -843,6 +855,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		boolean hasSearchTerm = searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty();
 		boolean hasProjectTypes = projectTypes != null && !projectTypes.isEmpty();
 
+		// The project table is joined only when a search or a type filter needs it,
+		// so without either every grant row of the team is counted
 		if (hasSearchTerm || hasProjectTypes) {
 			qs.addRelation(groupProjectPermission + "PROJECTID", projectPrefix + "PROJECTID", "inner.join");
 		}
@@ -1139,6 +1153,8 @@ public class AdminSecurityGroupUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "ID", "==", groupId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(groupEnginePermission + "TYPE", "==", groupType));
 
+		// The engine table is joined only for a search, so without one every grant
+		// row of the team is counted
 		if (searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty()) {
 			qs.addRelation(groupEnginePermission + "ENGINEID", enginePrefix + "ENGINEID", "inner.join");
 

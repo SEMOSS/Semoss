@@ -84,6 +84,8 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 	private static String insertQuery = null;
 	private static Map<String, Integer> psIndex = new HashMap<>();
 	static {
+		// The INSERT names these columns in this order, and psIndex maps each to
+		// its placeholder number
 		String[] headers = new String[] { NAME_KEY, EMAIL_KEY, TYPE_KEY, ID_KEY, PASSWORD_KEY, SALT_KEY, USERNAME_KEY,
 				ADMIN_KEY, PUBLISHER_KEY };
 		StringBuilder builder = new StringBuilder("INSERT INTO SMSS_USER (");
@@ -163,6 +165,7 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 		}
 		processor.clear();
 
+		// The sheet is read over the first table range found on the first sheet
 		ExcelQueryStruct qs = new ExcelQueryStruct();
 		qs.setSheetName(sheetName);
 		qs.setSheetRange(range);
@@ -253,6 +256,8 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 					throw new IllegalArgumentException("Must have the id for the user defined - check row " + counter);
 				}
 				String id = null;
+				// A numeric id is written in plain decimal notation, never in exponent
+				// form
 				if (idObj instanceof Number) {
 					id = BigDecimal.valueOf(((Number) idObj).doubleValue()).toPlainString();
 				} else {
@@ -285,6 +290,7 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 				if (userLimit > 0 && currentUserCount + counter + 1 > userLimit) {
 					throw new SemossPixelException("User Limit exceeded the max value of " + userLimit);
 				}
+				// A login type that is not an AuthProvider name fails the whole import
 				AuthProvider provider = AuthProvider.valueOf(type.trim().toUpperCase());
 				// these 2 are required
 				ps.setString(psIndex.get(TYPE_KEY), provider.toString());
@@ -302,6 +308,8 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 				// but no salt
 				// make the salt and store that
 				if (password != null && !password.isEmpty() && salt != null && !salt.isEmpty()) {
+					// A password given with its salt is taken as already hashed, so it is
+					// stored without hashing
 					ps.setString(psIndex.get(PASSWORD_KEY), password.trim());
 					ps.setString(psIndex.get(SALT_KEY), salt.trim());
 				} else if (password != null && !password.isEmpty() && (salt == null || salt.isEmpty())) {

@@ -167,6 +167,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		IEngine.CATALOG_TYPE engineType = (IEngine.CATALOG_TYPE) typeAndCost[0];
 		boolean engineExists = containsEngineId(engineId);
 		if (engineExists) {
+			// An engine already listed keeps its name, access and public setting;
+			// only its type and subtype are read again from the smss
 			if (user != null) {
 				ResourceWriteAccess.requireEngine(user, engineId, AccessPermissionEnum.EDIT);
 			}
@@ -178,6 +180,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 					global, user);
 		}
 
+		// A model's metadata is saved from its smss whether the engine is new or
+		// already listed; a failure there leaves the engine cataloged without it
 		if (engineType == IEngine.CATALOG_TYPE.MODEL) {
 			try {
 				SecurityModelMetadataUtils.upsertModelMetadata(engineId, prop);
@@ -204,6 +208,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		String engineCost = "$";
 
 		String rawType = smssProp.get(Constants.ENGINE_TYPE).toString();
+		// The engine class the smss names is built with its no-argument
+		// constructor only to ask it for its catalog type and subtype; on a
+		// failure, whatever was not read stays null
 		try {
 			IEngine emptyClass = (IEngine) Class.forName(rawType).getConstructor().newInstance();
 			engineType = emptyClass.getCatalogType();
@@ -340,6 +347,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			queryUtil.setNullableString(ps, parameterIndex++, engineCost);
 			ps.setBoolean(parameterIndex++, global);
 			ps.setBoolean(parameterIndex++, false);
+			// The creator is the user's primary login: its id and its provider
 			if (user != null) {
 				AuthProvider ap = user.getPrimaryLogin();
 				AccessToken token = user.getAccessToken(ap);
@@ -393,12 +401,16 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("A signed in user is needed to own engine " + engineId);
 		}
 		ResourceWriteAccess.requireNewOwner(user, PermissionTargetResource.engine(engineId));
+		// ENGINEPERMISSION keeps the user id without a login type, so each
+		// distinct id among the user's logins gets one OWNER row
 		Set<String> userIds = new LinkedHashSet<>();
 		for (AuthProvider login : user.getLogins()) {
 			userIds.add(user.getAccessToken(login).getId());
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID, DATEADDED) VALUES (?,?,?,?)";
+		// Each row is its own write: an id that already holds a grant stops the
+		// call, and the rows written for the ids before it stay
 		for (String userId : userIds) {
 			if (getUserEnginePermission(userId, engineId) != null) {
 				throw new IllegalArgumentException("This user already has access to this engine");
@@ -417,6 +429,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to add engine owner", e);
 			}
 		}
+		// Grants decide which model usage limit applies, so the cached limits are
+		// read again
 		SecurityModelUsageLimitUtils.markChanged();
 	}
 
@@ -562,6 +576,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEMETA__METAKEY", "==", Constants.MARKDOWN));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEMETA__ENGINEID", "==", engineId));
 		{
+			// The markdown is read only for an engine that is discoverable (a null
+			// DISCOVERABLE counts) or that one of the user's ids holds a grant on.
+			// The inner join to ENGINEPERMISSION keeps only engines with a grant row
 			SelectQueryStruct qs1 = new SelectQueryStruct();
 			qs1.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
 			{
@@ -806,6 +823,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__ENGINEID", "==", engineId));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__APPROVER_DECISION", "==", "NEW_REQUEST"));
+		// Joined to SMSS_USER on both the requester's id and login type, so each
+		// request is named from its own login
 		qs.addRelation("ENGINEACCESSREQUEST__REQUEST_USERID", "SMSS_USER__ID", "inner.join");
 		qs.addRelation("ENGINEACCESSREQUEST__REQUEST_TYPE", "SMSS_USER__TYPE", "inner.join");
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
@@ -948,6 +967,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
+		// Whether the engine is public is read only when no grant in effect gives
+		// the user a level, or the grants cannot be read
 		return CurrentPermissionLevel.toUserAccess(
 				CurrentPermissionLevel.levelAndTeamOfOrNullOnError(user, PermissionTargetResource.engine(engineId)),
 				() -> engineIsGlobal(engineId));
@@ -1043,6 +1064,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
+		// SMSS_USER is joined on the id alone, since ENGINEPERMISSION keeps no
+		// login type, so a grant counts once for each login with that id
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
 		qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 		return QueryExecutionUtility.flushToLong(securityDb, qs);
@@ -1222,8 +1245,12 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		deletes.add("DELETE FROM ENGINE WHERE ENGINEID=?");
 		deletes.add("DELETE FROM ENGINEPERMISSION WHERE ENGINEID=?");
 		deletes.add("DELETE FROM GROUPENGINEPERMISSION WHERE ENGINEID=?");
+		// The permissions this engine gives; a project with the same id keeps the
+		// ones it gives
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE ENGINEID=? AND (ENGINETYPE IS NULL OR ENGINETYPE <> '"
 				+ PermissionSubject.PROJECT_TYPE + "')");
+		// The permissions this engine was given; an app with the same id keeps
+		// the ones it was given
 		deletes.add("DELETE FROM ENGINE2ENGINEPERMISSION WHERE GRANTEEENGINEID=? AND GRANTEEENGINETYPE <> '"
 				+ PermissionSubject.PROJECT_TYPE + "'");
 		deletes.add("DELETE FROM USERENGINEPREFERENCE WHERE ENGINEID=?");
@@ -1231,6 +1258,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		deletes.add("DELETE FROM MODELMETADATA WHERE ENGINEID=?");
 		deletes.add("DELETE FROM ENGINEACCESSREQUEST WHERE ENGINEID=?");
 
+		// Each delete is its own write: one that fails with a checked exception
+		// is logged and the rest still run
 		for (String deleteQuery : deletes) {
 			try {
 				QueryExecutionUtility.executeUpdate(securityDb, deleteQuery, ps -> ps.setString(1, engineId));
@@ -1352,6 +1381,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	static PermissionChange granteePermissionChange(String granteeEngineId, String granteeEngineType, String engineId,
 			PermissionGrant grant) {
 		PermissionSubject grantee = PermissionSubject.ofEngine(granteeEngineId, granteeEngineType);
+		// The stored row is looked up with the type read as the batch reads it,
+		// trimmed and in upper case, and with the id trimmed
 		String catalogType = PermissionBatchUtils.catalogTypeOf(granteeEngineType);
 		boolean given = granteeEngineId != null && catalogType != null && SecurityEngine2EngineUtils
 				.getGranteePermission(new EngineGrantee(granteeEngineId.trim(), catalogType), engineId) != null;
@@ -1472,6 +1503,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				ps.setString(2, engineId);
 				ps.setBoolean(3, global);
 			});
+			// The update skips a row that already has the value, so no row updated
+			// means the value was already set or the engine is missing; the select
+			// tells the two apart
 			if (updated == 0
 					&& QueryExecutionUtility.queryOne(securityDb, "SELECT ENGINEID FROM ENGINE WHERE ENGINEID=?",
 							ps -> ps.setString(1, engineId), rs -> rs.getString(1)) != null) {
@@ -1668,6 +1702,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				QueryExecutionUtility.executeBatch(connection, query, ps -> {
 					for (String field : metadata.keySet()) {
 						Object val = metadata.get(field);
+						// A list or other collection gives one row per value, numbered
+						// in METAORDER in the order it holds them; any other value is
+						// one row
 						List<Object> values = new ArrayList<>();
 						if (val instanceof List) {
 							values = (List<Object>) val;
@@ -1851,6 +1888,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
+		// Public engines are listed along with those one of the user's ids holds
+		// a grant on
 		OrQueryFilter orFilter = new OrQueryFilter();
 		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__GLOBAL", "==", true, PixelDataType.BOOLEAN));
 		orFilter.addFilter(
@@ -1907,6 +1946,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	public static void setUserAccessRequest(String userId, String userType, String engineId,
 			String requestReasonComment, int permission, User user) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// Both statements share one transaction, so the waiting request is marked
+		// OLD only when the new one is saved
 		try {
 			QueryExecutionUtility.write(securityDb, connection -> {
 				// first mark previously undecided requests as old
@@ -2244,6 +2285,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		{
 			SelectQueryStruct qs2 = new SelectQueryStruct();
 			qs2.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID", "ENGINEID"));
+			// The lowest level id among the user's ids is their highest level
 			qs2.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
 					"ENGINEPERMISSION__PERMISSION", "PERMISSION"));
 			qs2.addGroupBy(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID", "ENGINEID"));
@@ -2258,6 +2300,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			SelectQueryStruct prefQs = new SelectQueryStruct();
 			prefQs.addSelector(new QueryColumnSelector("USERENGINEPREFERENCE__ENGINEID", "ENGINEID"));
 
+			// Each login keeps its own preference row, and MAX gives 1 when any of
+			// them favorites or shows the engine. The flags are cast to integers
+			// for MAX
 			QueryFunctionSelector castFavorite = QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.CAST,
 					"USERENGINEPREFERENCE__FAVORITE", "castFavorite");
 			castFavorite.setDataType(securityDb.getQueryUtil().getIntegerDataTypeName());
@@ -2284,6 +2329,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 					groupEnginePermission + "PERMISSION", "PERMISSION"));
 			qs3.addGroupBy(new QueryColumnSelector(groupEnginePermission + "ENGINEID", "ENGINEID"));
 
+			// Only the grants in effect of the user's provider groups and custom
+			// teams count
 			qs3.addExplicitFilter(getUserGroupPermissionFilter(user, groupEnginePermission));
 
 			IRelation subQuery = new SubqueryRelationship(qs3, "GROUP_PERMISSIONS", "left.outer.join",
@@ -2324,6 +2371,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 					getCreatedByFilter(enginePrefix + "CREATEDBY", enginePrefix + "CREATEDBYTYPE", createdBy));
 		}
 
+		// An engine is listed when it is public or the user or a team they are in
+		// holds a grant on it
 		OrQueryFilter orFilter = new OrQueryFilter();
 		{
 			orFilter.addFilter(
@@ -2390,6 +2439,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		// always add a secondary sort by engine_id
 		qs1.addOrderBy(new QueryColumnOrderBySelector("engine_id"));
 
+		// The limit and offset come as text that may hold a decimal, so they are
+		// read as numbers and cut to whole ones; each stays -1 when not given
 		Long long_limit = -1L;
 		Long long_offset = -1L;
 		if (limit != null && !limit.trim().isEmpty()) {
@@ -2438,6 +2489,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		if (engineTypes != null && !engineTypes.isEmpty()) {
 			qs1.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(enginePrefix + "ENGINETYPE", "==", engineTypes));
 		}
+		// With existing access, the user's and their teams' grants are two more
+		// ways into the list; without it, they become exclusions every engine
+		// must pass, keeping only engines neither holds a grant on
 		String existingAccessComparator = "==";
 		if (!includeExistingAccess) {
 			existingAccessComparator = "!=";
@@ -2586,6 +2640,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINETYPE", "==", engineTypeFilter));
 		}
 		{
+			// Public and discoverable engines (a null DISCOVERABLE counts) are
+			// listed with the ones the user's ids or their teams hold a grant on
 			OrQueryFilter orFilter = new OrQueryFilter();
 			orFilter.addFilter(
 					SimpleQueryFilter.makeColToValFilter("ENGINE__GLOBAL", "==", true, PixelDataType.BOOLEAN));
@@ -2746,6 +2802,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		// only care about discoverable engines
 		qs1.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ENGINE__DISCOVERABLE", "==", true, PixelDataType.BOOLEAN));
+		// Public engines are left out, since everyone can already read them
 		qs1.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("ENGINE__GLOBAL", "==", false, PixelDataType.BOOLEAN));
 		// remove user permission access
@@ -2773,6 +2830,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 						user.getAccessToken(login).getUserGroups()));
 				orFilter.addFilter(andFilter);
 			}
+			// With no provider groups on any login there is no team grant to leave
+			// out, and no subquery is added
 			if (!orFilter.isEmpty()) {
 				subQsGroup.addExplicitFilter(orFilter);
 				qs1.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ENGINE__ENGINEID", "!=", subQsGroup));
@@ -2976,6 +3035,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 					}
 				}
 
+				// Every grant of the person's primary login id, on any engine, is
+				// replaced by the ones given
 				QueryExecutionUtility.executeUpdate(connection, deleteQuery, ps -> ps.setString(1, userId));
 				if (!permissions.isEmpty()) {
 					QueryExecutionUtility.executeBatch(connection, insertQuery, permissions, (ps, permissionMap) -> {
@@ -3028,6 +3089,7 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "userId"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE", "userType"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
+		// Level 1 is OWNER, which the UI calls Author
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==", 1));
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
 

@@ -135,6 +135,7 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 		}
 		processor.clear();
 
+		// The sheet is read over the first table range found on the first sheet
 		ExcelQueryStruct qs = new ExcelQueryStruct();
 		qs.setSheetName(sheetName);
 		qs.setSheetRange(range);
@@ -183,6 +184,8 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 			if (role == null || role.isEmpty()) {
 				throw new IllegalArgumentException("Must have the role for the user defined - check row " + counter);
 			}
+			// The PERMISSION cell holds a level's name, OWNER, EDIT or READ_ONLY, and
+			// any other value fails the upload
 			AccessPermissionEnum permission = AccessPermissionEnum.valueOf(role);
 
 			// people who have access already keep it
