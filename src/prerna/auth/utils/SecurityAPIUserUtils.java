@@ -28,7 +28,6 @@
 package prerna.auth.utils;
 
 import java.sql.PreparedStatement;
-import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -43,8 +42,7 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.ConnectionUtils;
-import prerna.util.SocialPropertiesUtil;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -58,41 +56,8 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 	private static final String PASSWORD_COL = SMSS_USER_TABLE_NAME + "__PASSWORD";
 	private static final String SALT_COL = SMSS_USER_TABLE_NAME + "__SALT";
 
-	// check for API User Key
-	public static final String API_USER_CHECK = "api_user_token_check";
-	// do we require a dynamic api token or do we login
-	public static final String REQUIRE_DYNAMIC_API_TOKEN = "api_user_require_dynamic_token";
-
 	private SecurityAPIUserUtils() {
 
-	}
-
-	/**
-	 * 
-	 * @return
-	 */
-	public static Boolean getApplicationAPIUserTokenCheck() {
-		String apiCheck = SocialPropertiesUtil.getInstance().getProperty(API_USER_CHECK);
-		if (apiCheck == null || (apiCheck = apiCheck.trim()).isEmpty()) {
-			// default to true
-			return true;
-		}
-
-		return Boolean.parseBoolean(apiCheck);
-	}
-
-	/**
-	 * 
-	 * @return
-	 */
-	public static Boolean getApplicationRequireDynamicToken() {
-		String requireDynamicToken = SocialPropertiesUtil.getInstance().getProperty(REQUIRE_DYNAMIC_API_TOKEN);
-		if (requireDynamicToken == null || (requireDynamicToken = requireDynamicToken.trim()).isEmpty()) {
-			// default to true
-			return true;
-		}
-
-		return Boolean.parseBoolean(requireDynamicToken);
 	}
 
 	/**
@@ -109,6 +74,8 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(PASSWORD_COL));
 		qs.addSelector(new QueryColumnSelector(SALT_COL));
+		// An API user is an SMSS_USER row with TYPE API_USER, whose PASSWORD and
+		// SALT hold the secret key's hash
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", clientId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.API_USER.toString()));
 
@@ -154,23 +121,25 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 
 			String updateQuery = "UPDATE " + SMSS_USER_TABLE_NAME + " SET PASSWORD=?, SALT=? WHERE ID=? AND TYPE=?";
 
-			PreparedStatement ps = null;
 			try {
-				int parameterIndex = 1;
-				ps = securityDb.getPreparedStatement(updateQuery);
-				ps.setString(parameterIndex++, saltedPassword);
-				ps.setString(parameterIndex++, salt);
-				ps.setString(parameterIndex++, clientId);
-				ps.setString(parameterIndex++, AuthProvider.API_USER.toString());
-				ps.execute();
-				if (!ps.getConnection().getAutoCommit()) {
-					ps.getConnection().commit();
-				}
-				classLogger.info("Migrated a stored API user secret key hash to the approved scheme");
-			} catch (SQLException e) {
+				QueryExecutionUtility.write(securityDb, connection -> {
+					int parameterIndex = 1;
+
+					try (PreparedStatement ps = connection.prepareStatement(updateQuery)) {
+						ps.setString(parameterIndex++, saltedPassword);
+						ps.setString(parameterIndex++, salt);
+						ps.setString(parameterIndex++, clientId);
+						ps.setString(parameterIndex++, AuthProvider.API_USER.toString());
+						ps.execute();
+
+						classLogger.info("Migrated a stored API user secret key hash to the approved scheme");
+					}
+					return null;
+				});
+			} catch (RuntimeException e) {
+				throw e;
+			} catch (Exception e) {
 				classLogger.error("Unable to migrate the stored secret key hash to the approved scheme.", e);
-			} finally {
-				ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 			}
 		});
 	}
@@ -183,6 +152,8 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 	public static Map<String, String> createAPIUser(String name) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		Map<String, String> details = new HashMap<>();
+		// The client id and secret key are random UUIDs. Only the secret key's
+		// hash is stored, and the secret key itself is returned to the caller once
 		String salt = AbstractSecurityUtils.generateSalt();
 		String clientId = UUID.randomUUID().toString();
 		String secretKey = UUID.randomUUID().toString();
@@ -194,33 +165,29 @@ public class SecurityAPIUserUtils extends AbstractSecurityUtils {
 				+ " (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, PASSWORD, SALT, DATECREATED, "
 				+ "LOCKED, PHONE, PHONEEXTENSION, COUNTRYCODE) " + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
-		PreparedStatement ps = null;
 		try {
-			int parameterIndex = 1;
-			ps = securityDb.getPreparedStatement(insertQuery);
-			ps.setString(parameterIndex++, clientId); // ID is the client ID
-			ps.setString(parameterIndex++, name);
-			ps.setNull(parameterIndex++, java.sql.Types.VARCHAR); // no username
-			ps.setNull(parameterIndex++, java.sql.Types.VARCHAR); // no email
-			ps.setString(parameterIndex++, AuthProvider.API_USER.toString());
-			// shouldn't be adding API as an admin
-			ps.setBoolean(parameterIndex++, false);
-			ps.setString(parameterIndex++, hashedPassword);
-			ps.setString(parameterIndex++, salt);
-			ps.setTimestamp(parameterIndex++, timestamp);
-			// not locked ...
-			ps.setBoolean(parameterIndex++, false);
-			ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-			ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-			ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
+			QueryExecutionUtility.executeUpdate(securityDb, insertQuery, ps -> {
+				int parameterIndex = 1;
+				ps.setString(parameterIndex++, clientId); // ID is the client ID
+				ps.setString(parameterIndex++, name);
+				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR); // no username
+				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR); // no email
+				ps.setString(parameterIndex++, AuthProvider.API_USER.toString());
+				// shouldn't be adding API as an admin
+				ps.setBoolean(parameterIndex++, false);
+				ps.setString(parameterIndex++, hashedPassword);
+				ps.setString(parameterIndex++, salt);
+				ps.setTimestamp(parameterIndex++, timestamp);
+				// not locked ...
+				ps.setBoolean(parameterIndex++, false);
+				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
+				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
+				ps.setNull(parameterIndex++, java.sql.Types.VARCHAR);
+			});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Unable to create API user.", e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 
 		details.put("clientId", clientId);

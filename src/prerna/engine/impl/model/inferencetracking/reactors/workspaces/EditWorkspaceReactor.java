@@ -39,12 +39,15 @@ import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.SystemDefaultEngines;
 
 public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
@@ -63,13 +66,16 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 	}
 
 	/**
-	 * Presence-detects {@code reactorKey} (via {@link #getGenRowStruct(String)}); if present,
-	 * stages it into {@code updates} under {@code jsonKey}. A present-but-blank value stages a
-	 * {@code null}, which {@link AbstractWorkspaceReactor#mirrorCoreFieldsIntoConfigJson} reads
-	 * as "clear this field" (falls back to the run-time default/cap) rather than a validation
-	 * failure - mirrors the blank-clears-{@code modelId} convention above.
+	 * Presence-detects {@code reactorKey} (via {@link #getGenRowStruct(String)});
+	 * if present, stages it into {@code updates} under {@code jsonKey}. A
+	 * present-but-blank value stages a {@code null}, which
+	 * {@link AbstractWorkspaceReactor#mirrorCoreFieldsIntoConfigJson} reads as
+	 * "clear this field" (falls back to the run-time default/cap) rather than a
+	 * validation failure - mirrors the blank-clears-{@code modelId} convention
+	 * above.
 	 *
-	 * @throws IllegalArgumentException if a non-blank value isn't a parseable integer &gt;= minValue
+	 * @throws IllegalArgumentException if a non-blank value isn't a parseable
+	 *                                  integer &gt;= minValue
 	 */
 	private void stageIntUpdate(Map<String, Integer> updates, String reactorKey, String jsonKey, int minValue) {
 		if (getGenRowStruct(reactorKey) == null) {
@@ -137,15 +143,13 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 			}
 		}
 
-		Set<String> curDepList = SecurityProjectUtils.getProjectDependencies(workspaceId, false).stream()
-				.map(map -> (String) map.get("engine_id")).collect(Collectors.toSet());
-		Set<String> curSkillList = ModelInferenceLogsUtils
-				.getWorkspaceResources(workspaceId, SKILL_RESOURCE_TYPE, null).stream()
-				.map(map -> (String) map.get("resource_id")).collect(Collectors.toSet());
+		Set<String> curDepList = SecurityCatalogDependencyUtils.getDependencies(workspaceId).stream()
+				.map(map -> (String) map.get("catalog_id")).collect(Collectors.toSet());
+		Set<String> curSkillList = ModelInferenceLogsUtils.getWorkspaceResources(workspaceId, SKILL_RESOURCE_TYPE, null)
+				.stream().map(map -> map.get("resource_id")).collect(Collectors.toSet());
 
 		Set<String> engines = new HashSet<>();
 		Set<String> projectDependencies = new HashSet<>();
-		List<Map<String, Object>> dependencyList = new ArrayList<>();
 		List<Map<String, String>> workspaceResources = new ArrayList<>();
 		Set<String> skillIds = new LinkedHashSet<>();
 		Map<String, Integer> budgetUpdates = new HashMap<>();
@@ -156,7 +160,7 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		List<Map<String, Object>> hookUpdates = null;
 		try {
 			validateWorkspaceInputs(user, workspaceId, curDepList, curSkillList, engines, projectDependencies,
-					dependencyList, workspaceResources, skillIds);
+					workspaceResources, skillIds);
 			stageIntUpdate(budgetUpdates, MAX_TURNS, "max_turns", 1);
 			stageIntUpdate(budgetUpdates, MAX_REFLECTIONS, "max_reflections", 0);
 			stageIntUpdate(budgetUpdates, MAX_SECONDS, "max_seconds", 0);
@@ -173,8 +177,6 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		} catch (IllegalArgumentException e) {
 			return getError(e.getMessage());
 		}
-
-		SecurityProjectUtils.updateProjectDependencies(user, workspaceId, dependencyList);
 
 		// Default/fallback model engine for the agent. Presence-detected so omitting
 		// the key leaves any existing CONFIG_JSON.model_id untouched; passing it blank
@@ -223,7 +225,8 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 
 		// Dual-write CONFIG_JSON: mirror system_prompt + MCP engine/project refs +
 		// skill refs into WORKSPACE.CONFIG_JSON. Preserve any other CONFIG_JSON fields
-		// (e.g. hooks) the workspace already has. Best-effort - a failure here is logged
+		// (e.g. hooks) the workspace already has. Best-effort - a failure here is
+		// logged
 		// but does not fail the reactor, since the legacy SYSTEM_PROMPT column +
 		// WORKSPACE_RESOURCE rows already landed and AgentConfigLoader still resolves
 		// correctly from those.
@@ -237,12 +240,17 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 			classLogger.warn(
 					"Failed to mirror system_prompt/mcps/skills into CONFIG_JSON for workspaceId '{}' (legacy writes already succeeded)",
 					workspaceId, e);
+			recordWorkspaceDependencies(user, workspaceId);
 			Map<String, Object> partial = new HashMap<>();
 			partial.put("success", true);
 			partial.put("warning", "Workspace saved but CONFIG_JSON sync failed: " + e.getMessage());
 			return new NounMetadata(partial, PixelDataType.MAP);
 		}
 
+		recordWorkspaceDependencies(user, workspaceId);
+		UserAuditTrailUtils.recordWorkspaceLifecycle(user, AuditEventType.WORKSPACE_UPDATE, workspaceId, workspaceName,
+				Map.of("isActive", isActive, "resourceCount", workspaceResources.size(), "dependencyCount",
+						engines.size() + projectDependencies.size() + skillIds.size()));
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 

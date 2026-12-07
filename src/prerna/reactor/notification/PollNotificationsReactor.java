@@ -28,13 +28,11 @@
 package prerna.reactor.notification;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.notifications.NotificationDbUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.NotificationConstants;
 import prerna.util.Utility;
 
 public class PollNotificationsReactor extends AbstractReactor {
@@ -52,37 +50,19 @@ public class PollNotificationsReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Notifications are not enabled on this instance");
 		}
 		organizeKeys();
-		User user = this.insight.getUser();
-		if (user == null || (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous())) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
-		String scopeType = normalizeScopeType(this.keyValue.get(SCOPE_TYPE));
 		String scopeId = this.keyValue.get(SCOPE_ID);
-		if (NotificationConstants.FetchScope.APP.equals(scopeType)
-				&& !SecurityProjectUtils.userCanViewProject(user, scopeId)) {
-			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
-		}
+		String scopeType = NotificationDbUtils.resolveReadScope(user, this.keyValue.get(SCOPE_TYPE), scopeId);
 
 		int newNotificationCount = NotificationDbUtils.fetchNewNotificationCount(user, scopeType, scopeId);
 		return new NounMetadata(newNotificationCount, PixelDataType.CONST_INT);
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Get the number of new notifications for the user";
-	}
-
-	private String normalizeScopeType(String scopeType) {
-		String normalized = scopeType == null || scopeType.trim().isEmpty() ? NotificationConstants.FetchScope.ALL
-				: scopeType.trim().toUpperCase();
-		if (!NotificationConstants.FetchScope.isValid(normalized)) {
-			throw new IllegalArgumentException("Notification scopeType must be ALL, SYSTEM, or APP");
-		}
-		if (NotificationConstants.FetchScope.APP.equals(normalized)
-				&& (this.keyValue.get(SCOPE_ID) == null || this.keyValue.get(SCOPE_ID).trim().isEmpty())) {
-			throw new IllegalArgumentException("Notification scopeId is required when scopeType is APP");
-		}
-		return normalized;
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Get the number of new notifications for the user")
+				.key(SCOPE_TYPE, "Which notifications to count: ALL, SYSTEM or APP, in any case. Defaults to ALL.")
+				.key(SCOPE_ID, "The id of the app project to count notifications for, required when scopeType is APP.");
 	}
 }

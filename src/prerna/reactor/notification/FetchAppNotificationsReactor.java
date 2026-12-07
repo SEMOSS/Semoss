@@ -6,6 +6,8 @@
  * 	you may not use this file except in compliance with the License.
  * 	You may obtain a copy of the License at
  *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
  * 	Unless required by applicable law or agreed to in writing, software
  * 	distributed under the License is distributed on an "AS IS" BASIS,
  * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -31,10 +33,10 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.notifications.NotificationDbUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -55,10 +57,7 @@ public class FetchAppNotificationsReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Notifications are not enabled on this instance");
 		}
 		organizeKeys();
-		User user = this.insight.getUser();
-		if (user == null || (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous())) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
 		String projectId = getInsightProjectId();
 		if (!SecurityProjectUtils.userCanViewProject(user, projectId)) {
@@ -75,8 +74,9 @@ public class FetchAppNotificationsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Fetch notifications for the project bound to the current insight";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("Fetch notifications for the project bound to the current insight");
 	}
 
 	private String getInsightProjectId() {

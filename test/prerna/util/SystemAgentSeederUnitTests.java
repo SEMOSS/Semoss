@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.util;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -55,8 +56,50 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.agent.config.AgentConfigLoader;
+import prerna.reactor.security.CatalogDependencySync;
 
 class SystemAgentSeederUnitTests {
+
+	@Test
+	void officeAgentSeedsItsNameAndSkillsWithoutForcingAPresentationWorkflow() throws Exception {
+		String id = Constants.AGENT_OFFICE;
+		try (var registry = mockStatic(SystemEngineRegistry.class);
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
+			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
+			SystemAgentSeeder.seed(id);
+
+			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
+			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
+			JSONObject config = configCaptor.getValue();
+			String prompt = config.getString("system_prompt");
+			assertFalse(prompt.isBlank());
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(), eq("Office Agent"),
+					anyString(), eq(prompt), argThat(resources -> resources.size() == 3
+							&& resources.stream().allMatch(resource -> "SKILL".equals(resource.get("resource_type")))
+							&& resources.stream().map(resource -> resource.get("resource_id")).toList()
+									.equals(List.of("docx", "pptx", "xlsx")))));
+			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("Office Agent"),
+					anyString(), eq(prompt)));
+			assertFalse(config.has("model_id"));
+			assertFalse(config.getBoolean("greeting_enabled"));
+			assertTrue(config.getBoolean("use_default_agent_tools"));
+
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
+					.thenReturn(Map.of("name", "Office Agent", "system_prompt", prompt));
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(id)).thenReturn(config);
+			var loaded = AgentConfigLoader.load(mock(Room.class), null, "selected-model", Map.of(), Map.of(), 30, 0, id);
+			assertEquals(prompt, loaded.getAuthoredPrompt());
+			assertEquals("selected-model", loaded.getModelId());
+			assertEquals(List.of("docx", "pptx", "xlsx"),
+					loaded.getSkills().stream().map(skill -> skill.get("skill_id")).toList());
+			assertTrue(loaded.useDefaultAgentTools());
+			assertTrue(loaded.getDisabledDefaultTools().isEmpty());
+			assertTrue(loaded.getMcps().isEmpty());
+			assertFalse(loaded.hasPptxWorkflow());
+			assertNull(loaded.getResultTool());
+		}
+	}
 
 	@Test
 	void analysisAgentsSeedNamedWorkspacesAndLoadTheirRuntimeSkills() throws Exception {
@@ -99,7 +142,7 @@ class SystemAgentSeederUnitTests {
 	}
 
 	@Test
-	void newPptxAuthorSeedsItsSkillAndResolvesTheSystemReviewer() throws Exception {
+	void newPptxAuthorSeedsPixabayAndItsSkillAndResolvesTheSystemReviewer() throws Exception {
 		String id = Constants.AGENT_PPTX;
 		assertTrue(SystemDefaultEngines.getSystemAgents().contains(id));
 		try (var registry = mockStatic(SystemEngineRegistry.class);
@@ -107,6 +150,7 @@ class SystemAgentSeederUnitTests {
 				var projects = mockStatic(SecurityProjectUtils.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
+			projects.when(() -> SecurityProjectUtils.getProjectTypeForId(Constants.MCP_PIXABAY)).thenReturn("CODE");
 			SystemAgentSeeder.seed(id);
 
 			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
@@ -115,12 +159,15 @@ class SystemAgentSeederUnitTests {
 			String prompt = config.getString("system_prompt");
 			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(), eq("PPTX Agent"),
 					anyString(), eq(prompt),
-					argThat(resources -> resources.size() == 1
-							&& Constants.SKILL_PPTX.equals(resources.getFirst().get("resource_id"))
-							&& "SKILL".equals(resources.getFirst().get("resource_type")))));
+					argThat(resources -> resources.size() == 2
+							&& resources.stream().anyMatch(resource -> Constants.SKILL_PPTX.equals(resource.get("resource_id"))
+									&& "SKILL".equals(resource.get("resource_type")))
+							&& resources.stream().anyMatch(resource -> Constants.MCP_PIXABAY.equals(resource.get("resource_id"))
+									&& "PROJECT".equals(resource.get("resource_type"))
+									&& "CODE".equals(resource.get("resource_subtype"))))));
 			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Agent"),
 					anyString(), eq(prompt)));
-			projects.verifyNoInteractions();
+			projects.verify(() -> SecurityProjectUtils.getProjectTypeForId(Constants.MCP_PIXABAY));
 			assertFalse(config.has("model_id"));
 
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
@@ -133,7 +180,7 @@ class SystemAgentSeederUnitTests {
 			assertEquals(prompt, loaded.getAuthoredPrompt());
 			assertEquals("selected-tool-model", loaded.getModelId());
 			assertTrue(loaded.useDefaultAgentTools());
-			assertTrue(loaded.getMcps().isEmpty());
+			assertEquals(List.of("pixabay"), loaded.getMcps().stream().map(mcp -> mcp.get("id")).toList());
 			assertEquals(List.of(Constants.SKILL_PPTX),
 					loaded.getSkills().stream().map(skill -> skill.get("skill_id")).toList());
 			assertTrue(loaded.hasPptxWorkflow());
@@ -143,6 +190,7 @@ class SystemAgentSeederUnitTests {
 			assertEquals(loaded.getPptxWorkflow().get("reviewer_alias"), reviewer.getAlias());
 			assertEquals(6, loaded.getPptxWorkflow().get("repair_turns"));
 			assertEquals(600, loaded.getPptxWorkflow().get("review_timeout_seconds"));
+			assertEquals(false, loaded.getPptxWorkflow().get("review_enabled"), "visual review is off by default");
 			assertEquals(Set.of("InspectPptx", "ExecuteNodeCode"), loaded.getDisabledDefaultTools());
 			assertEquals(Set.of(".claude/skills/pptx", ".semoss/pptx-workflow"), loaded.getReadOnlyPaths());
 			assertNull(loaded.getResultTool());
@@ -154,14 +202,18 @@ class SystemAgentSeederUnitTests {
 	}
 
 	@Test
-	void existingPptxAuthorRestoresItsSkillAndRemovesUnbundledResources() throws Exception {
+	void existingPptxAuthorRestoresPixabayAndItsSkillAndRemovesUnbundledResources() throws Exception {
 		String id = Constants.AGENT_PPTX;
 		try (var registry = mockStatic(SystemEngineRegistry.class);
-				var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var projects = mockStatic(SecurityProjectUtils.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			projects.when(() -> SecurityProjectUtils.getProjectTypeForId(Constants.MCP_PIXABAY)).thenReturn("CODE");
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
 					.thenReturn(Map.of("name", "Drifted author", "system_prompt", "Old prompt"));
 			workspaces.when(() -> ModelInferenceLogsUtils.findWorkspaceResource(id, Constants.SKILL_PPTX, "SKILL"))
+					.thenReturn(null);
+			workspaces.when(() -> ModelInferenceLogsUtils.findWorkspaceResource(id, Constants.MCP_PIXABAY, "PROJECT"))
 					.thenReturn(null);
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType(id, List.of("PROJECT")))
 					.thenReturn(List.of(Map.of("resource_id", "local-image-mcp")));
@@ -174,6 +226,8 @@ class SystemAgentSeederUnitTests {
 					anyString(), anyString(), anyString(), anyList()), never());
 			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceResource(anyString(), eq(id),
 					eq(Constants.SKILL_PPTX), eq("SKILL"), isNull()));
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceResource(anyString(), eq(id),
+					eq(Constants.MCP_PIXABAY), eq("PROJECT"), eq("CODE")));
 			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "local-image-mcp", "PROJECT"));
 			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "app-bootstrap", "SKILL"));
 			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, Constants.SKILL_PPTX, "SKILL"),
@@ -183,7 +237,8 @@ class SystemAgentSeederUnitTests {
 			JSONObject config = configCaptor.getValue();
 			assertEquals(Constants.AGENT_PPTX_REVIEWER,
 					config.getJSONArray("subagents").getJSONObject(0).getString("workspaceId"));
-			assertEquals(0, config.getJSONArray("mcps").length());
+			assertEquals(1, config.getJSONArray("mcps").length());
+			assertEquals("pixabay", config.getJSONArray("mcps").getJSONObject(0).getString("id"));
 			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Agent"),
 					anyString(), eq(config.getString("system_prompt"))));
 		}
@@ -318,10 +373,46 @@ class SystemAgentSeederUnitTests {
 	@Test
 	void disabledInferenceLogsDatabaseDoesNotWriteWorkspaceData() {
 		try (var registry = mockStatic(SystemEngineRegistry.class);
-				var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(false);
 			SystemAgentSeeder.seed(Constants.AGENT_PPTX_REVIEWER);
+			SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX_REVIEWER);
 			workspaces.verifyNoInteractions();
+			syncs.verifyNoInteractions();
+		}
+	}
+
+	@Test
+	void aSeededAgentsDependenciesAreRecordedAfterTheSeedWithNoUser() {
+		String id = Constants.AGENT_PPTX_REVIEWER;
+		try (var registry = mockStatic(SystemEngineRegistry.class);
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
+			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
+
+			SystemAgentSeeder.seed(id);
+			syncs.verifyNoInteractions();
+
+			SystemAgentSeeder.recordDependencies(id);
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, id));
+		}
+	}
+
+	@Test
+	void aDependencyWriteThatFailsIsLoggedAndTheNextAgentIsStillRecorded() {
+		try (var registry = mockStatic(SystemEngineRegistry.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
+			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			syncs.when(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX))
+					.thenThrow(new IllegalStateException("The resources of agent could not be read"));
+
+			assertDoesNotThrow(() -> SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX));
+			SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX_REVIEWER);
+
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX));
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX_REVIEWER));
 		}
 	}
 }

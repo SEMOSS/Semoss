@@ -31,26 +31,33 @@ import java.util.List;
 import java.util.Map;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.notifications.NotificationDbUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
-import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.NotificationConstants;
 import prerna.util.Utility;
 
+/**
+ * Fetches the user's notifications, newest first. By default every visible
+ * notification in the scope is marked read, which is how the platform bell
+ * clears; pass markRead=false to leave read state to MarkNotificationRead.
+ *
+ * <pre>{@code
+ * FetchNotifications(limit=["20"], offset=["0"]);
+ * FetchNotifications(scopeType=["APP"], scopeId=["SYSTEM__COLLABORATION"], markRead=[false]);
+ * }</pre>
+ */
 public class FetchNotificationsReactor extends AbstractReactor {
 	private static final String SCOPE_TYPE = "scopeType";
 	private static final String SCOPE_ID = "scopeId";
+	private static final String MARK_READ = "markRead";
 
 	public FetchNotificationsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.OFFSET.getKey(), SCOPE_TYPE,
-				SCOPE_ID };
-		this.keyRequired = new int[] { 0, 0, 0, 0 };
+				SCOPE_ID, MARK_READ };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -59,30 +66,17 @@ public class FetchNotificationsReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Notifications are not enabled on this instance");
 		}
 		organizeKeys();
-		User user = this.insight.getUser();
+		User user = requireUser();
 		String limit = this.keyValue.get(ReactorKeysEnum.LIMIT.getKey());
 		String offset = this.keyValue.get(ReactorKeysEnum.OFFSET.getKey());
-		String scopeType = normalizeScopeType(this.keyValue.get(SCOPE_TYPE));
 		String scopeId = this.keyValue.get(SCOPE_ID);
-		if (user == null) {
-			NounMetadata noun = new NounMetadata(
-					"User must be signed into an account to retrieve the function engine files",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-		if (user == null || (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous())) {
-			throwAnonymousUserError();
-		}
-		if (NotificationConstants.FetchScope.APP.equals(scopeType)
-				&& !SecurityProjectUtils.userCanViewProject(user, scopeId)) {
-			throw new IllegalArgumentException("Project does not exist or user does not have access to the project");
-		}
+		String markRead = this.keyValue.get(MARK_READ);
+		String scopeType = NotificationDbUtils.resolveReadScope(user, this.keyValue.get(SCOPE_TYPE), scopeId);
 
-		List<Map<String, Object>> allNotifications = NotificationDbUtils.fetchNotifications(user, scopeType, scopeId, limit,
-				offset);
-		if (!allNotifications.isEmpty()) {
+		List<Map<String, Object>> allNotifications = NotificationDbUtils.fetchNotifications(user, scopeType, scopeId,
+				limit, offset);
+		boolean resetReadState = markRead == null || markRead.isBlank() || Boolean.parseBoolean(markRead.trim());
+		if (resetReadState && !allNotifications.isEmpty()) {
 			NotificationDbUtils.resetNotificationActionType(user, scopeType, scopeId);
 		}
 
@@ -90,20 +84,12 @@ public class FetchNotificationsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Fetch all user notifications";
-	}
-
-	private String normalizeScopeType(String scopeType) {
-		String normalized = scopeType == null || scopeType.trim().isEmpty() ? NotificationConstants.FetchScope.ALL
-				: scopeType.trim().toUpperCase();
-		if (!NotificationConstants.FetchScope.isValid(normalized)) {
-			throw new IllegalArgumentException("Notification scopeType must be ALL, SYSTEM, or APP");
-		}
-		if (NotificationConstants.FetchScope.APP.equals(normalized)
-				&& (this.keyValue.get(SCOPE_ID) == null || this.keyValue.get(SCOPE_ID).trim().isEmpty())) {
-			throw new IllegalArgumentException("Notification scopeId is required when scopeType is APP");
-		}
-		return normalized;
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Fetch all user notifications")
+				.key(SCOPE_TYPE, "ALL (default), SYSTEM, or APP.")
+				.key(SCOPE_ID,
+						"The app id when scopeType is APP, e.g. SYSTEM__COLLABORATION for the Collaboration inbox.")
+				.key(MARK_READ,
+						"Whether fetching marks every visible notification in the scope as read. Defaults to true.");
 	}
 }

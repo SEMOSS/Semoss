@@ -77,7 +77,7 @@ class TypeSafeReactorUnitTests {
 		TypeSafeModelEngineResponse response = TypeSafeModelEngineResponse.fromObject(Map.of("model", "jev-latest",
 				"usage", Map.of("input_tokens", 10, "output_tokens", 2), "answers",
 				Map.of("urgent", Map.of("type", "noul", "noul", 0.9))));
-		when(engine.evaluate(any(), anyMap(), same(insight), anyMap())).thenReturn(response);
+		when(engine.evaluate(any(), anyMap(), isNull(), same(insight), anyMap())).thenReturn(response);
 	}
 
 	@Test
@@ -88,6 +88,7 @@ class TypeSafeReactorUnitTests {
 		when(engine.getEngineId()).thenReturn("model-id");
 		when(engine.getEngineName()).thenReturn("Jev");
 		when(engine.getCatalogSubType(any())).thenReturn("TYPESAFE");
+		when(engine.getCatalogSubType()).thenReturn("TYPESAFE");
 		Logger logger = mock(Logger.class);
 		when(engine.getEngineLogger("EngineLogger")).thenReturn(logger);
 		IModelEngine guarded = EngineProxyFactory.createGuardedModelEngine(engine);
@@ -99,7 +100,7 @@ class TypeSafeReactorUnitTests {
 			utility.when(() -> Utility.getModel("model-id")).thenReturn(guarded);
 			NounMetadata result = reactor.execute();
 			assertEquals(PixelDataType.MAP, result.getNounType());
-			verify(engine).evaluate(eq("ticket"), same(questions), same(insight), eq(Map.of()));
+			verify(engine).evaluate(eq("ticket"), same(questions), isNull(), same(insight), eq(Map.of()));
 			verify(logger).info(any(Map.class));
 		}
 	}
@@ -114,7 +115,7 @@ class TypeSafeReactorUnitTests {
 			NounMetadata result = reactor.execute();
 			assertEquals(PixelDataType.MAP, result.getNounType());
 			assertTrue(((Map<?, ?>) result.getValue()).get("response") instanceof Map);
-			verify(engine).evaluate(same(state), same(questions), same(insight), same(parameters));
+			verify(engine).evaluate(same(state), same(questions), isNull(), same(insight), same(parameters));
 		}
 	}
 
@@ -124,7 +125,8 @@ class TypeSafeReactorUnitTests {
 		reactor.getNounStore().makeNoun("state").addLiteral("second");
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			reactor.execute();
-			verify(engine).evaluate(eq(List.of("first", "second")), same(questions), same(insight), eq(Map.of()));
+			verify(engine).evaluate(eq(List.of("first", "second")), same(questions), isNull(), same(insight),
+					eq(Map.of()));
 		}
 	}
 
@@ -133,7 +135,7 @@ class TypeSafeReactorUnitTests {
 		reactor.getCurRow().addLiteral("ticket");
 		try (MockedStatic<SecurityEngineUtils> security = security(); MockedStatic<Utility> utility = utility()) {
 			reactor.execute();
-			verify(engine).evaluate(eq("ticket"), same(questions), same(insight), eq(Map.of()));
+			verify(engine).evaluate(eq("ticket"), same(questions), isNull(), same(insight), eq(Map.of()));
 		}
 	}
 

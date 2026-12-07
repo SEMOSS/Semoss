@@ -49,6 +49,7 @@ import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.om.Insight;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /** Delivers detached child results and submits their optional continuation. */
 public final class ChildRunCompletionService {
@@ -135,10 +136,12 @@ public final class ChildRunCompletionService {
 		return childRunIds;
 	}
 
-	// A request the owner withdrew needs no follow-up run.
+	// A request the owner withdrew needs no follow-up run, and a closed room takes
+	// none.
 	private static boolean continues(Delivery delivery) {
 		return delivery.mode() == SubAgentRunCompletionMode.POST_AND_CONTINUE
-				&& !(delivery.humanExecutorLabel() != null && delivery.status() == AgentRunStatus.CANCELLED);
+				&& !(delivery.humanExecutorLabel() != null && delivery.status() == AgentRunStatus.CANCELLED)
+				&& !ModelInferenceLogsUtils.isRoomInActive(delivery.userId(), delivery.parentRoomId());
 	}
 
 	private static boolean continuationMissing(Delivery delivery) {
@@ -170,6 +173,12 @@ public final class ChildRunCompletionService {
 		if (appended) {
 			logger.info("Delivered child completion runId={} parentRunId={} mode={}", delivery.childRunId(),
 					delivery.parentRunId(), delivery.mode());
+		}
+		if (delivery.humanExecutorLabel() != null) {
+			// After the append, so a requester's notice opens a room that already shows
+			// the answer. Never throws; retries reuse the same notification ids.
+			HumanDelegationService.notifySettled(delivery.childRunId(), delivery.parentRoomId(),
+					humanOutcome(delivery));
 		}
 		if (!continueRun) {
 			return;
@@ -237,14 +246,16 @@ public final class ChildRunCompletionService {
 
 	@SuppressWarnings("unchecked")
 	private static Delivery deliveryFrom(Map<String, Object> completion) {
-		Map<String, Object> request = GSON.fromJson(stringValue(completion.get("requestJson")), Map.class);
+		Map<String, Object> request = GSON.fromJson(ValueUtils.trimToNull(completion.get("requestJson")), Map.class);
 		SubAgentRunCompletionMode mode = SubAgentRunCompletionMode
 				.fromPersistedValue(request == null ? null : request.get("completionMode"));
 		AgentRunRequest parsed = request == null ? null : AgentRunRequest.fromPersistedMap(request, null);
 		return new Delivery(required(completion, "childRunId"), required(completion, "parentRunId"),
 				required(completion, "parentRoomId"), required(completion, "userId"),
-				AgentRunStatus.valueOf(required(completion, "status")), mode, stringValue(completion.get("finalText")),
-				stringValue(completion.get("errorMessage")), stringValue(completion.get("parentRequestJson")),
+				AgentRunStatus.valueOf(required(completion, "status")), mode,
+				ValueUtils.trimToNull(completion.get("finalText")),
+				ValueUtils.trimToNull(completion.get("errorMessage")),
+				ValueUtils.trimToNull(completion.get("parentRequestJson")),
 				parsed == null ? null : parsed.getHumanExecutorLabel(), parsed == null ? null : parsed.getInput());
 	}
 
@@ -390,7 +401,7 @@ public final class ChildRunCompletionService {
 	}
 
 	private static String required(Map<String, Object> values, String key) {
-		String value = stringValue(values.get(key));
+		String value = ValueUtils.trimToNull(values.get(key));
 		if (value == null) {
 			throw new IllegalStateException("Missing child completion field: " + key);
 		}
@@ -401,11 +412,4 @@ public final class ChildRunCompletionService {
 		return value == null || value.isBlank() ? fallback : value;
 	}
 
-	private static String stringValue(Object value) {
-		if (value == null) {
-			return null;
-		}
-		String text = String.valueOf(value).trim();
-		return text.isEmpty() ? null : text;
-	}
 }

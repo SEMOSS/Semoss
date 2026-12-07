@@ -30,12 +30,15 @@ package prerna.project.api;
 import java.io.File;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.TreeSet;
 import java.util.Vector;
 
+import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
 import prerna.date.SemossDate;
 import prerna.ds.py.PyTranslator;
+import prerna.engine.api.EngineAccess;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IMCP;
 import prerna.engine.api.IRDBMSEngine;
@@ -48,6 +51,8 @@ import prerna.reactor.IReactor;
 import prerna.reactor.frame.r.util.TCPRTranslator;
 import prerna.sablecc2.NotebookExecution;
 import prerna.tcp.client.SocketClient;
+import prerna.util.Constants;
+import prerna.util.openshell.OpenShellSecrets;
 
 /**
  * Contract for SEMOSS project engines and their project-scoped resources.
@@ -62,8 +67,12 @@ public interface IProject extends IEngine, IMCP {
 	String MCP_ENDPOINT = "MCP_ENDPOINT";
 	String MCP_AUTH_SCHEME = "MCP_AUTH_SCHEME";
 	String MCP_AUTH_TOKEN = "MCP_AUTH_TOKEN";
+	
+	String MCP_CLIENT_REQUEST_TIMEOUT_SECONDS = "MCP_CLIENT_REQUEST_TIMEOUT_SECONDS";
+	String MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS = "MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS";
+	String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
+	String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
 
-	String DEPENDENCIES_FILE_SUFFIX = "_dependencies.json";
 	String BLOCK_FILE_NAME = "blocks.json";
 	String NOTEBOOK_FOLDER = ".notebooks";
 
@@ -71,7 +80,33 @@ public interface IProject extends IEngine, IMCP {
 	 * Project capabilities used to select the correct creation and lifecycle path.
 	 */
 	enum PROJECT_TYPE {
-		BLOCKS, CODE, WORKSPACE, SKILL, INSIGHTS, NOTEBOOK, AUTOMATION,
+		BLOCKS, CODE, WORKSPACE, SKILL, INSIGHTS, NOTEBOOK, AUTOMATION;
+
+		/**
+		 * Whether a project of this type holds insights, and so has an insights
+		 * database. Only an INSIGHTS project does.
+		 *
+		 * @return true for INSIGHTS
+		 */
+		public boolean holdsInsights() {
+			return this == INSIGHTS;
+		}
+
+		/**
+		 * Read a project's type from its smss PROJECT_ENUM_TYPE. A project whose smss
+		 * does not set it is an INSIGHTS project.
+		 *
+		 * @param smssProp the project smss properties
+		 * @return the project type
+		 * @throws IllegalArgumentException when PROJECT_ENUM_TYPE is not a project type
+		 */
+		public static PROJECT_TYPE fromSmss(Properties smssProp) {
+			String projectType = smssProp.getProperty(Constants.PROJECT_ENUM_TYPE);
+			if (projectType == null || projectType.isBlank()) {
+				return INSIGHTS;
+			}
+			return valueOf(projectType.trim());
+		}
 	};
 
 	/**
@@ -80,6 +115,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @param projectId - id to set the project
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.OWNER)
 	void setProjectId(String projectId);
 
 	/**
@@ -88,6 +124,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	String getProjectId();
 
 	/**
@@ -95,6 +132,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	IProject.PROJECT_TYPE getProjectType();
 
 	/**
@@ -103,6 +141,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @param projectName - name of the project
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.OWNER)
 	void setProjectName(String projectName);
 
 	/**
@@ -111,34 +150,41 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	String getProjectName();
 
 	// gets the perspectives for this engine
 	// REFAC: Not sure we need this anymore
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	Vector<String> getPerspectives();
 
 	// gets the questions for a given perspective
 	// REFAC: Not sure we need this anymore
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	Vector<String> getInsights(String perspective);
 
 	// get all the insights irrespective of perspective
 	// REFAC: Not sure we need this anymore
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	Vector<String> getInsights();
 
 	// get the insight for a given question description
 	// REFAC: Not sure we need this anymore - we can do this where id is null
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	Vector<Insight> getInsight(String... id);
 
 	/**
-	 * Get the insight database
-	 * 
-	 * @return
+	 * Get the insights database. A project has one only when its type holds
+	 * insights and it is not a user asset project.
+	 *
+	 * @return the insights database, or null when the project has none
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	IRDBMSEngine getInsightDatabase();
 
 	/**
@@ -147,6 +193,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @param insightDatabase
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.EDIT, projectCode = AccessPermissionEnum.OWNER)
 	void setInsightDatabase(IRDBMSEngine insightDatabase);
 
 	/**
@@ -155,11 +202,13 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	String getInsightDefinition();
 
 	/**
 	 * Compile the project specific reactors
 	 */
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	void compileReactors();
 
 	/**
@@ -169,6 +218,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @param loader
 	 * @return
 	 */
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	IReactor getReactor(String reactorName);
 
 	/**
@@ -177,6 +227,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	TreeSet<String> getAvailableReactors();
 
 	// publish the engine assets to a specific location
@@ -193,6 +244,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	boolean requirePublish(boolean pullFromCloud);
 
 	/**
@@ -201,6 +253,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @param pullFromCloud
 	 * @return
 	 */
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	boolean publish(String location, boolean pullFromCloud);
 
 	/**
@@ -208,6 +261,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @param republish
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	void setRepublish(boolean republish);
 
 	/**
@@ -215,6 +269,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	boolean isPublished();
 
 	/**
@@ -222,6 +277,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	SemossDate getLastPublishDate();
 
 	/**
@@ -229,6 +285,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	List<File> writeNotebooks();
 
 	/**
@@ -236,6 +293,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	INotebookHelper getNotebookHelper();
 
 	/**
@@ -245,6 +303,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	NotebookExecution executeNotebooks(Insight insight, Map<String, String> inputReplacements);
 
 	/**
@@ -253,6 +312,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return Map of the variable name to the engine id
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	Map<String, String> getEngineDependencies();
 
 	/**
@@ -261,6 +321,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	boolean isAsset();
 
 	/**
@@ -270,6 +331,7 @@ public interface IProject extends IEngine, IMCP {
 	 */
 	@IgnoreEngineLogging
 	@Deprecated
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	ProjectProperties getProjectProperties();
 
 	/**
@@ -278,6 +340,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	String getProjectGitProvider();
 
 	/**
@@ -286,6 +349,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	String getProjectGitRepo();
 
 	/**
@@ -294,12 +358,14 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	AuthProvider getGitProvider();
 
 	/**
 	 * Clears the class cache
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	void clearClassCache();
 
 	/**
@@ -307,6 +373,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	ClientProcessWrapper getClientProcessWrapper();
 
 	/**
@@ -314,6 +381,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	SocketClient getProjectTcpClient();
 
 	/**
@@ -322,6 +390,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	SocketClient getProjectTcpClient(boolean create);
 
 	/**
@@ -331,6 +400,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	SocketClient getProjectTcpClient(boolean create, int port);
 
 	/**
@@ -338,6 +408,7 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	TCPRTranslator getProjectRTranslator();
 
 	/**
@@ -345,13 +416,29 @@ public interface IProject extends IEngine, IMCP {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	PyTranslator getProjectPyTranslator();
+
+	/**
+	 * Clears the project modules cached in the project's dedicated python process
+	 * by running {@code smss_clear_app_imports()} with the project asset paths, so
+	 * the next import reads the current .py files. The process keeps running, and a
+	 * process that is not running is not started.
+	 *
+	 * @return the result of {@code smss_clear_app_imports()}, a map of the cleared
+	 *         module keys and MCP aliases, or null when the project python process
+	 *         is not running
+	 */
+	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.EDIT)
+	Object clearPythonImports();
 
 	/**
 	 * 
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	String getCompileOutput();
 
 	/**
@@ -360,6 +447,7 @@ public interface IProject extends IEngine, IMCP {
 	 * properties. No-op for implementations that do not cache a handler.
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.OWNER)
 	default void resetMCP() {
 		// no-op
 	}
@@ -369,6 +457,7 @@ public interface IProject extends IEngine, IMCP {
 	 *         when the project serves its own generated tools
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	default String getRemoteMCPEndpoint() {
 		return null;
 	}
@@ -382,8 +471,37 @@ public interface IProject extends IEngine, IMCP {
 	 *         Bearer or Basic, or null when none is configured
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	default String getRemoteMCPAuthScheme() {
 		return null;
+	}
+
+	/**
+	 * The project's sandbox secrets: its {@link OpenShellSecrets#SECRETS_PROP}
+	 * declaration and each {@link OpenShellSecrets#VALUE_PROP_PREFIX} value, and no
+	 * other setting. The platform hands them to the project's sandbox for everyone
+	 * who can open the project, as placeholders on OpenShell and as values in the
+	 * fakechroot and namespace jails ({@link prerna.util.sandbox.JailSecrets}); a
+	 * project's custom code reads them only for its owners, as it does the rest of
+	 * its settings.
+	 *
+	 * @return a copy holding only the sandbox secret settings, empty when there are
+	 *         none
+	 */
+	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.OWNER)
+	default Properties getSandboxSecretSettings() {
+		Properties sandboxSecrets = new Properties();
+		Properties smssProp = getSmssProp();
+		if (smssProp == null) {
+			return sandboxSecrets;
+		}
+		for (String key : smssProp.stringPropertyNames()) {
+			if (key.equals(OpenShellSecrets.SECRETS_PROP) || key.startsWith(OpenShellSecrets.VALUE_PROP_PREFIX)) {
+				sandboxSecrets.setProperty(key, smssProp.getProperty(key));
+			}
+		}
+		return sandboxSecrets;
 	}
 
 }

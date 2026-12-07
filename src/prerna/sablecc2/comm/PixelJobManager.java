@@ -40,6 +40,7 @@ import com.github.f4b6a3.uuid.alt.GUID;
 import prerna.om.Insight;
 import prerna.reactor.agent.stream.AgentRunStreamService;
 import prerna.sablecc2.PixelRunner;
+import prerna.security.SecretRedactor;
 
 public final class PixelJobManager {
 
@@ -181,7 +182,7 @@ public final class PixelJobManager {
 		JobOutputHolder<String> holder = jobError.computeIfAbsent(jobId, k -> new JobOutputHolder<>());
 		holder.lock.lock();
 		try {
-			holder.outputList.add(stdErr);
+			holder.outputList.add(SecretRedactor.redactError(stdErr));
 		} finally {
 			holder.lock.unlock();
 		}
@@ -218,11 +219,16 @@ public final class PixelJobManager {
 	 * @param stream
 	 */
 	public void addStreamOut(String jobId, Map<String, Object> stream) {
+		// An agent run's job id: the run's stream session on this server takes the
+		// payload, and AgentRunStreamService makes the run's item events from it
 		if (AgentRunStreamService.get().isRegistered(jobId)) {
 			AgentRunStreamService.get().acceptEnvelope(jobId, stream);
 			return;
 		}
+		// Any other job keeps the payload in its own buffer, which the pixel job
+		// poll reads through getStreamOut
 		JobOutputHolder<Map<String, Object>> holder = jobStreamMap.computeIfAbsent(jobId, k -> new JobOutputHolder<>());
+		// The buffer's lock keeps this add apart from a poll reading the buffer
 		holder.lock.lock();
 		try {
 			holder.outputList.add(stream);
