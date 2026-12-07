@@ -50,13 +50,16 @@ ENV PATH=/usr/lib/python/semossvenv/bin:$PATH
 # one identity. It has a passwd entry so python and pip can resolve a home directory.
 RUN groupadd -g 10001 sandbox && useradd -u 10001 -g 10001 -m -s /bin/bash sandbox
 
-# the worker source (build context is the repo's py/)
+# the worker source (build context is the repo's py/), kept read-only (root-owned, no write bits)
 COPY . /opt/semosshome/py/
 
-# setup() appends to insight/log.txt; grants-* are the policy's ro/rw drop points
-RUN mkdir -p /opt/semosshome/insight /opt/grants-rw /opt/grants-ro \
+# setup() appends to insight/log.txt; grants-* are the policy's ro/rw drop points.
+# Only the writable subtrees of /opt/semosshome are owned by uid 10001; py/ stays read-only.
+RUN mkdir -p /opt/semosshome/insight /opt/semosshome/project /opt/semosshome/room /opt/semosshome/user /opt/semosshome/InsightCache /opt/grants-rw /opt/grants-ro \
  && touch /opt/semosshome/insight/log.txt \
- && chown -R 10001:10001 /opt/semosshome /opt/grants-rw /opt/grants-ro \
+ && chown -R root:root /opt/semosshome/py \
+ && chmod -R a-w /opt/semosshome/py \
+ && chown -R 10001:10001 /opt/semosshome/insight /opt/semosshome/project /opt/semosshome/room /opt/semosshome/user /opt/semosshome/InsightCache /opt/grants-rw /opt/grants-ro \
  && chmod 755 /opt/grants-rw /opt/grants-ro
 
 # Workstation homes. Files cross into a sandbox at their host path, so a Mac's BaseFolder
@@ -67,4 +70,4 @@ RUN mkdir -p /Users && chown 10001:10001 /Users /home
 
 # OpenShell refuses to start unless the workspace is writable by the sandbox identity
 USER 10001:10001
-WORKDIR /opt/semosshome/py
+WORKDIR /opt/semosshome/insight

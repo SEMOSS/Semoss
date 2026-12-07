@@ -59,6 +59,7 @@ import org.mockito.Mockito;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.util.sandbox.NonoWorkspace;
 import prerna.util.sandbox.SandboxInjector;
 import prerna.util.sandbox.SandboxTransporter;
 
@@ -443,8 +444,162 @@ class SymlinkHelperUnitTests {
 			assertFalse(mounted.contains(base.toString()), "a folder that holds both was mounted");
 			assertTrue(mounted.contains(insightFolder.toString()), "a granted insight folder was not mounted");
 			assertTrue(mounted.contains(roomFolder.toString()), "a granted room folder was not mounted");
-			// fakechroot still links the python folder; only the namespace mount is refused
-			assertTrue(Files.isSymbolicLink(chroot.resolve(pyFolder.toString().substring(1))));
+			// the chroot gets a read-only copy of py/, never a symlink to host py/
+			Path chrootPy = chroot.resolve(pyFolder.toString().substring(1));
+			assertFalse(Files.isSymbolicLink(chrootPy), "py/ must not be a symlink");
+			assertTrue(Files.isDirectory(chrootPy, LinkOption.NOFOLLOW_LINKS), "py/ copy should exist");
+			assertFalse(Files.getPosixFilePermissions(chrootPy).contains(PosixFilePermission.OWNER_WRITE),
+					"py/ copy should be read-only");
+			helper.removeChrootFolder();
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "NONO", "OPENSHELL" })
+	void theSharedPythonFolderIsNeverTransportedToNonoOrOpenShell(String mode) throws IOException {
+		Path base = Files.createDirectories(this.folder.toRealPath().resolve("semosshome-" + mode));
+		Path cache = Files.createDirectories(base.resolve("InsightCache"));
+		Path insightFolder = Files.createDirectories(cache.resolve("session-id/insight-id"));
+		Path pyFolder = Files.createDirectories(base.resolve(Constants.PY_BASE_FOLDER));
+		Path pyInside = Files.createDirectories(pyFolder.resolve("genai_client"));
+		write(pyFolder.resolve("semoss.py"));
+		write(pyInside.resolve("client.py"));
+		Path chroot = this.folder.toRealPath().resolve("chroot-" + mode);
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR, cache.toString());
+		settings.setProperty(Constants.SANDBOX_MODE, mode);
+		DIHelper.getInstance().setCoreProp(settings);
+		List<String> sent = new ArrayList<>();
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class)) {
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), new User());
+			helper.symlinkFolder(base.toString());
+			helper.symlinkFolder(pyFolder.toString());
+			helper.symlinkFolder(pyInside.toString());
+			helper.symlinkFolder(insightFolder.toString());
+			helper.setTransport(new SandboxTransporter() {
+				@Override
+				public boolean transport(String absPath) {
+					return transport(absPath, false);
+				}
+
+				@Override
+				public boolean transport(String absPath, boolean viewOnly) {
+					return sent.add(absPath);
+				}
+
+				@Override
+				public boolean close() {
+					return true;
+				}
+			});
+
+			assertFalse(sent.contains(pyFolder.toString()), mode + ": py/ was transported");
+			assertFalse(sent.contains(pyInside.toString()), mode + ": subpath of py/ was transported");
+			assertFalse(sent.contains(cache.toString()), mode + ": insight cache was transported");
+			assertFalse(sent.contains(base.toString()), mode + ": base folder was transported");
+			assertTrue(sent.contains(insightFolder.toString()), mode + ": granted insight folder was not transported");
+			helper.removeChrootFolder();
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "FAKECHROOT", "NAMESPACE", "NONO", "OPENSHELL" })
+	void thePythonFolderInChrootIsAReadOnlyCopyNotASymlinkAndCleansUp(String mode) throws IOException {
+		Path base = Files.createDirectories(this.folder.toRealPath().resolve("semosshome-py-" + mode));
+		Path cache = Files.createDirectories(base.resolve("InsightCache"));
+		Path pyFolder = Files.createDirectories(base.resolve(Constants.PY_BASE_FOLDER));
+		write(pyFolder.resolve("semoss.py"));
+		write(pyFolder.resolve("genai_client/helper.py"));
+		write(pyFolder.resolve("__pycache__/stale.pyc"));
+		Path chroot = this.folder.toRealPath().resolve("chroot-py-" + mode);
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR, cache.toString());
+		settings.setProperty(Constants.SANDBOX_MODE, mode);
+		DIHelper.getInstance().setCoreProp(settings);
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class)) {
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), new User());
+			Path chrootPy = chroot.resolve(pyFolder.toString().substring(1));
+
+			assertFalse(Files.isSymbolicLink(chrootPy), mode + ": py/ in chroot must not be a symlink");
+			assertTrue(Files.isDirectory(chrootPy, LinkOption.NOFOLLOW_LINKS), mode + ": py/ copy missing");
+			assertTrue(Files.isRegularFile(chrootPy.resolve("semoss.py")), mode + ": semoss.py not copied");
+			assertTrue(Files.isRegularFile(chrootPy.resolve("genai_client/helper.py")),
+					mode + ": nested py file not copied");
+			assertFalse(Files.exists(chrootPy.resolve("__pycache__")), mode + ": __pycache__ should be skipped");
+
+			Set<PosixFilePermission> dirPerms = Files.getPosixFilePermissions(chrootPy);
+			Set<PosixFilePermission> filePerms = Files.getPosixFilePermissions(chrootPy.resolve("semoss.py"));
+			assertFalse(dirPerms.contains(PosixFilePermission.OWNER_WRITE), mode + ": py/ dir is writable");
+			assertFalse(filePerms.contains(PosixFilePermission.OWNER_WRITE), mode + ": py/ file is writable");
+			assertThrows(AccessDeniedException.class,
+					() -> Files.writeString(chrootPy.resolve("semoss.py"), "tampered"),
+					mode + ": writing to copied py/ file should fail");
+
+			helper.removeChrootFolder();
+			assertFalse(Files.exists(chroot), mode + ": removeChrootFolder should delete read-only py/ copy");
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+		}
+	}
+
+	@Test
+	void openShellPolicyKeepsPyReadOnlyAndNotUnderReadWriteParent() throws IOException {
+		try (var in = SymlinkHelper.class.getResourceAsStream("/prerna/util/openshell/sandbox-policy.yaml")) {
+			assertTrue(in != null, "bundled sandbox-policy.yaml missing");
+			String yaml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+			int roIdx = yaml.indexOf("read_only:");
+			int rwIdx = yaml.indexOf("read_write:");
+			assertTrue(roIdx >= 0 && rwIdx > roIdx, "expected read_only before read_write in policy");
+			String roSection = yaml.substring(roIdx, rwIdx);
+			String rwSection = yaml.substring(rwIdx);
+			assertTrue(roSection.contains("- /opt/semosshome/py"), "py/ must be listed under read_only");
+			assertFalse(rwSection.lines().anyMatch(l -> l.trim().equals("- /opt/semosshome")),
+					"/opt/semosshome must not be listed wholesale under read_write (Landlock is additive)");
+			assertTrue(rwSection.contains("- /opt/semosshome/insight"), "insight/ must remain read_write");
+		}
+	}
+
+	@Test
+	void removeChrootFolderAlsoDeletesExternalNonoRootDirWorkspace() throws IOException {
+		Path base = Files.createDirectories(this.folder.toRealPath().resolve("semosshome-nono-cleanup"));
+		Path cache = Files.createDirectories(base.resolve("InsightCache"));
+		Files.createDirectories(base.resolve(Constants.PY_BASE_FOLDER));
+		Path nonoRoot = Files.createDirectories(this.folder.toRealPath().resolve("nono-root"));
+		Path chroot = this.folder.toRealPath().resolve("user-session-1");
+		Path otherSession = Files.createDirectories(nonoRoot.resolve("user-session-2/rw"));
+		write(otherSession.resolve("keep.txt"));
+
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR, cache.toString());
+		settings.setProperty(Constants.SANDBOX_MODE, "NONO");
+		settings.setProperty("NONO_ROOT_DIR", nonoRoot.toString());
+		DIHelper.getInstance().setCoreProp(settings);
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class)) {
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), new User());
+			Path userNonoRoot = NonoWorkspace.rootForUser(nonoRoot.toString(), chroot.toString());
+			NonoWorkspace ws = new NonoWorkspace(userNonoRoot, userNonoRoot.resolve("io"));
+			write(ws.rwRoot().resolve("work.txt"));
+			Path roFile = ws.roRoot().resolve("readonly.txt");
+			write(roFile);
+			SymlinkHelper.makeReadOnly(ws.roRoot());
+
+			assertTrue(Files.isDirectory(userNonoRoot));
+			helper.removeChrootFolder();
+
+			assertFalse(Files.exists(chroot), "chroot folder should be deleted");
+			assertFalse(Files.exists(userNonoRoot), "external NONO_ROOT_DIR workspace should be deleted");
+			assertTrue(Files.isRegularFile(otherSession.resolve("keep.txt")),
+					"sibling user workspaces under NONO_ROOT_DIR must not be touched");
 		} finally {
 			DIHelper.getInstance().setCoreProp(saved);
 		}
