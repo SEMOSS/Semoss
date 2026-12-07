@@ -42,6 +42,8 @@ public class AdminDatabaseReactor extends AbstractQueryStructReactor {
 	@Override
 	protected AbstractQueryStruct createQueryStruct() {
 		User user = this.insight.getUser();
+		// The admin check takes the place of the view permission check that
+		// DatabaseReactor makes, so an admin can query any database
 		SecurityAdminUtils adminUtils = SecurityAdminUtils.getInstance(user);
 		if (adminUtils == null) {
 			throw new IllegalArgumentException("User must be an admin to perform this function");
@@ -57,6 +59,8 @@ public class AdminDatabaseReactor extends AbstractQueryStructReactor {
 		// need to account if this is a hard query struct
 		if (this.qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY
 				|| this.qs.getQsType() == AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_FRAME_QUERY) {
+			// A raw query, whether written for a frame or for an engine, runs as a
+			// raw query on the engine
 			this.qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
 		} else {
 			this.qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.ENGINE);

@@ -77,6 +77,10 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.commons.io.FilenameUtils;
+import org.apache.commons.text.translate.AggregateTranslator;
+import org.apache.commons.text.translate.CharSequenceTranslator;
+import org.apache.commons.text.translate.JavaUnicodeEscaper;
+import org.apache.commons.text.translate.LookupTranslator;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -105,7 +109,6 @@ import prerna.engine.api.IReactorFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.IVenvEngine;
-import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.om.IStringExportProcessor;
 import prerna.project.api.IProject;
@@ -125,7 +128,15 @@ public final class Utility {
 	private static final Logger classLogger = LogManager.getLogger(Utility.class);
 
 	public static int id = 0;
+	// A query parameter such as @Title@, or @Title-value@ where the value can hold
+	// slashes, dots and colons
 	private static final String SPECIFIED_PATTERN = "[@]{1}\\w+[-]*[\\w/.:]+[@]";
+	// Writes a value the way Properties.load reads it back: a backslash and the
+	// control characters Properties.load knows by letter are escaped by letter, and
+	// every other character outside printable ASCII becomes a unicode escape
+	private static final CharSequenceTranslator PROPERTY_VALUE_ESCAPER = new AggregateTranslator(new LookupTranslator(
+			Map.<CharSequence, CharSequence>of("\\", "\\\\", "\t", "\\t", "\n", "\\n", "\r", "\\r", "\f", "\\f")),
+			JavaUnicodeEscaper.outsideOf(0x20, 0x7e));
 
 	/**
 	 * Matches the given query against a specified pattern. While the next substring
@@ -241,6 +252,7 @@ public final class Utility {
 		while (matcher.find()) {
 			String data = matcher.group();
 			data = data.substring(1, data.length() - 1);
+			// A parameter with a value, such as @Title-value@, is put back as @Title@
 			if (data.contains("-")) {
 				String paramName = data.substring(0, data.indexOf('-'));
 
@@ -322,6 +334,7 @@ public final class Utility {
 		int totalTok = tokens.countTokens();
 		String instanceName = null;
 
+		// The instance name is the last part of the uri
 		for (int tokIndex = 0; tokIndex <= totalTok && tokens.hasMoreElements(); tokIndex++) {
 			if (tokIndex + 2 == totalTok) {
 				tokens.nextToken();
@@ -353,6 +366,7 @@ public final class Utility {
 		int totalTok = tokens.countTokens();
 		String className = null;
 
+		// The class name is the part of the uri before the last one
 		for (int tokIndex = 0; tokIndex <= totalTok && tokens.hasMoreElements(); tokIndex++) {
 			if (tokIndex + 2 == totalTok) {
 				className = tokens.nextToken();
@@ -425,6 +439,8 @@ public final class Utility {
 		File f = new File(directory + "/" + fileName + "." + fileExtension);
 		int counter = 2;
 		while (f.exists()) {
+			// For x.mv.db the base name is x.mv and the extension db, so the counter
+			// goes in before .mv.db
 			if (isH2) {
 				f = new File(directory + "/" + fileName.replace(".mv", "") + " (" + counter + ")" + ".mv.db");
 			} else {
@@ -699,6 +715,7 @@ public final class Utility {
 	public static Double getDouble(String input) {
 		// try to do some basic clean up if it fails and try again
 		try {
+			// A number in parentheses, such as (5), is accounting notation for -5
 			if (input.startsWith("(") && input.endsWith(")")) {
 				input = "-" + input.substring(1, input.length() - 1);
 			}
@@ -712,12 +729,14 @@ public final class Utility {
 	public static Integer getInteger(String input) {
 		// try to do some basic clean up if it fails and try again
 		try {
+			// A number in parentheses, such as (5), is accounting notation for -5
 			if (input.startsWith("(") && input.endsWith(")")) {
 				input = "-" + input.substring(1, input.length() - 1);
 			}
 			Integer num = Integer.parseInt(input);
 			return num;
 		} catch (NumberFormatException e) {
+			// A whole number in decimal form, such as 5.0, still counts as an integer
 			Double db = getDouble(input);
 			if (db != null && db == db.intValue()) {
 				return db.intValue();
@@ -897,6 +916,7 @@ public final class Utility {
 	public static String getRandomString(int len) {
 		String alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ123456789";
 
+		// The string starts with the letter a, then len random characters
 		String retString = "a";
 		SecureRandom secureRandom = new SecureRandom();
 		for (int i = 0; i < len; i++) {
@@ -933,6 +953,9 @@ public final class Utility {
 	public static IProject getProject(String projectId, boolean pullIfNeeded) {
 		IProject project = null;
 
+		// The main server, with core unset or true, loads the project itself. The
+		// socket server process sets core to false and uses the project it
+		// registered under <projectId>__SOCKET
 		if ((DIHelper.getInstance().getLocalProp("core") == null
 				|| DIHelper.getInstance().getLocalProp("core").toString().equalsIgnoreCase("true"))) {
 			if (DIHelper.getInstance().getProjectProperty(projectId) != null) {
@@ -1728,6 +1751,8 @@ public final class Utility {
 		if (s == null) {
 			return null;
 		}
+		// Text with no %XX sequence comes back as it is, so a + in it stays a plus
+		// sign rather than being read as a space
 		if (performCheck) {
 			final Pattern PERCENT_ENCODED = Pattern.compile("%[0-9A-Fa-f]{2}");
 			if (!PERCENT_ENCODED.matcher(s).find()) {
@@ -1783,6 +1808,9 @@ public final class Utility {
 			stringToNormalize = stringToNormalize.replace("//", "/");
 		}
 
+		// NFKC turns lookalike forms, such as a full-width dot or slash, into the
+		// plain characters, so FilenameUtils.normalize resolves every . and ..
+		// segment, and gives null for a path that climbs above its root
 		String normalizedString = Normalizer.normalize(stringToNormalize, Form.NFKC);
 		normalizedString = FilenameUtils.normalize(normalizedString);
 		if (normalizedString == null) {
@@ -1794,8 +1822,10 @@ public final class Utility {
 		return normalizedString;
 	}
 
-	// true when the value (e.g. an id from the DB or a remote API) is one folder/file name: not blank, not . or .., no separator or NUL
-	// checked again after NFKC, since normalizePath applies it and full-width forms can turn into / \ or .
+	// true when the value (e.g. an id from the DB or a remote API) is one
+	// folder/file name: not blank, not . or .., no separator or NUL
+	// checked again after NFKC, since normalizePath applies it and full-width
+	// forms can turn into / \ or .
 	public static boolean isSafePathSegment(String value) {
 		return value != null && isSingleName(value) && isSingleName(Normalizer.normalize(value, Form.NFKC));
 	}
@@ -1805,7 +1835,8 @@ public final class Utility {
 				&& value.indexOf('\\') < 0 && value.indexOf('\0') < 0;
 	}
 
-	// returns the value, or logs and throws IllegalArgumentException when it is not a single safe name
+	// returns the value, or logs and throws
+	// IllegalArgumentException when it is not a single safe name
 	public static String requireSafePathSegment(String value, String what) {
 		if (!isSafePathSegment(value)) {
 			classLogger.warn("Refused {} that is not a single safe folder name: {}", what, cleanLogString(value));
@@ -1814,8 +1845,9 @@ public final class Utility {
 		return value;
 	}
 
-	// one name (e.g. an id from the DB or a remote API) under a folder; logs and throws IllegalArgumentException
-	// unless it is a single safe name whose normalized path is a direct child of the folder
+	// one name (e.g. an id from the DB or a remote API) under a folder; logs and
+	// throws IllegalArgumentException unless it is a single safe name whose
+	// normalized path is a direct child of the folder
 	public static String childPath(String folder, String name, String what) {
 		requireSafePathSegment(name, what);
 		Path base = checkedBaseFolder(folder, what);
@@ -1824,12 +1856,14 @@ public final class Utility {
 			classLogger.warn("Refused {} that leaves its folder: {}", what, cleanLogString(name));
 			throw new IllegalArgumentException("Not a valid " + what);
 		}
-		// same string form callers had before (folder + separator + name), from the checked name
+		// same string form callers had before (folder + separator + name),
+		// from the checked name
 		return folder + File.separator + child.getFileName();
 	}
 
-	// a relative path (sub folders allowed) under a folder; logs and throws IllegalArgumentException when it is
-	// blank, absolute, changes under NFKC or would leave the folder; returns the normalized path
+	// a relative path (sub folders allowed) under a folder; logs and throws
+	// IllegalArgumentException when it is blank, absolute, changes under NFKC or
+	// would leave the folder; returns the normalized path
 	public static String pathWithin(String folder, String relative, String what) {
 		if (relative == null || relative.isBlank() || relative.indexOf('\0') >= 0
 				|| !relative.equals(Normalizer.normalize(relative, Form.NFKC))) {
@@ -1855,7 +1889,8 @@ public final class Utility {
 		return Path.of(folder).toAbsolutePath().normalize();
 	}
 
-	// characters the file system does not allow (e.g. : on Windows) are logged like any other refused value
+	// characters the file system does not allow (e.g. : on Windows) are logged like
+	// any other refused value
 	private static Path checkedPath(String value, String what) {
 		try {
 			return Path.of(value);
@@ -1865,7 +1900,8 @@ public final class Utility {
 		}
 	}
 
-	// the real path of the nearest existing part, so a folder that is not created yet still compares true
+	// the real path of the nearest existing part, so a folder that is not created
+	// yet still compares true
 	private static Path realPathOfExisting(Path path) {
 		Path existing = path;
 		while (existing != null && !Files.exists(existing)) {
@@ -1985,6 +2021,7 @@ public final class Utility {
 				classLogger.error("Failed to load properties file: {}", ioe.getMessage(), ioe);
 			}
 		}
+		// Properties.load keeps the spaces after a value, so every value is trimmed
 		for (String name : retProp.stringPropertyNames()) {
 			String value = retProp.getProperty(name);
 			if (value != null) {
@@ -2009,6 +2046,7 @@ public final class Utility {
 				classLogger.error("Failed to load properties file: {}", ioe.getMessage(), ioe);
 			}
 		}
+		// Properties.load keeps the spaces after a value, so every value is trimmed
 		for (String name : retProp.stringPropertyNames()) {
 			String value = retProp.getProperty(name);
 			if (value != null) {
@@ -2016,6 +2054,25 @@ public final class Utility {
 			}
 		}
 		return retProp;
+	}
+
+	/**
+	 * Escapes a value for a line of an smss or other properties file, so
+	 * {@link #loadProperties(String)} reads it back exactly as given. Backslashes
+	 * and control characters are escaped, so a value can never end its line early,
+	 * add a line of its own or run on into the next line. Characters outside
+	 * printable ASCII are written as unicode escapes, since Properties.load reads a
+	 * file as ISO 8859-1. It is for values only: a key also needs its spaces,
+	 * {@code =} and {@code :} escaped.
+	 *
+	 * @param value the value, or null for an empty value
+	 * @return the escaped value
+	 */
+	public static String escapePropertyValue(Object value) {
+		if (value == null) {
+			return "";
+		}
+		return PROPERTY_VALUE_ESCAPER.translate(value.toString());
 	}
 
 	/**
@@ -2036,51 +2093,6 @@ public final class Utility {
 	}
 
 	/**
-	 * Determine if for this instance only the admin can add a project
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyProjectAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_PROJECT_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a project
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyProjectDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_PROJECT_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set project access
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyProjectAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_PROJECT_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
 	 * Determine if for this instance only the admin can add/set insight access
 	 * 
 	 * @return
@@ -2093,77 +2105,6 @@ public final class Utility {
 		}
 
 		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a project public
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyProjectSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_PROJECT_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set the project
-	 * discoverable
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyProjectSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_PROJECT_SET_DISCOVERABLE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	public static boolean getApplicationAdminOnlyWorkspaceAdd() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_WORKSPACE_ADD));
-	}
-
-	public static boolean getApplicationAdminOnlyWorkspaceDelete() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_WORKSPACE_DELETE));
-	}
-
-	public static boolean getApplicationAdminOnlyWorkspaceAddAccess() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_WORKSPACE_ADD_ACCESS));
-	}
-
-	public static boolean getApplicationAdminOnlyWorkspaceSetPublic() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_WORKSPACE_SET_PUBLIC));
-	}
-
-	public static boolean getApplicationAdminOnlyWorkspaceSetDiscoverable() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_WORKSPACE_SET_DISCOVERABLE));
-	}
-
-	public static boolean getApplicationAdminOnlySkillAdd() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_SKILL_ADD));
-	}
-
-	public static boolean getApplicationAdminOnlySkillDelete() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_SKILL_DELETE));
-	}
-
-	public static boolean getApplicationAdminOnlySkillAddAccess() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_SKILL_ADD_ACCESS));
-	}
-
-	public static boolean getApplicationAdminOnlySkillSetPublic() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_SKILL_SET_PUBLIC));
-	}
-
-	public static boolean getApplicationAdminOnlySkillSetDiscoverable() {
-		return Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.ADMIN_ONLY_SKILL_SET_DISCOVERABLE));
 	}
 
 	/**
@@ -2188,536 +2129,6 @@ public final class Utility {
 	 */
 	public static boolean getApplicationAdminOnlyInsightSetPublic() {
 		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_INSIGHT_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add a database
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyDbAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_DB_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a database
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyDbDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_DB_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set database access
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyDbAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_DB_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a database public
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyDbSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_DB_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a database discoverable
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyDbSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_DB_SET_DISCOVERABLE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add a model
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyModelAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_MODEL_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a model
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyModelDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_MODEL_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set model access
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyModelAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_MODEL_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a model public
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyModelSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_MODEL_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a model discoverable
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyModelSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_MODEL_SET_DISCOVERABLE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add a storage
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyStorageAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_STORAGE_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a storage
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyStorageDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_STORAGE_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set storage access
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyStorageAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_STORAGE_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a storage public
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyStorageSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_STORAGE_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a storage discoverable
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyStorageSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_STORAGE_SET_DISCOVERABLE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add a vector
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyVectorAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VECTOR_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a vector
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyVectorDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VECTOR_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set vector access
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyVectorAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VECTOR_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a vector public
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyVectorSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VECTOR_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a vector discoverable
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyVectorSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VECTOR_SET_DISCOVERABLE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add a function
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyFunctionAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_FUNCTION_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a function
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyFunctionDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_FUNCTION_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set function access
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyFunctionAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_FUNCTION_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a function public
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyFunctionSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_FUNCTION_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a function discoverable
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyFunctionSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_FUNCTION_SET_DISCOVERABLE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add a guardrail
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyGuardrailAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_GUARDRAIL_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a guardrail
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyGuardrailDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_GUARDRAIL_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set guardrail access
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyGuardrailAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_GUARDRAIL_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a guardrail public
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyGuardrailSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_GUARDRAIL_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a guardrail
-	 * discoverable
-	 * 
-	 * @return
-	 */
-	public static boolean getApplicationAdminOnlyGuardrailSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_GUARDRAIL_SET_DISCOVERABLE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add a virtual environment
-	 * 
-	 * @return true if only an admin can add a virtual environment
-	 */
-	public static boolean getApplicationAdminOnlyVenvAdd() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VENV_ADD);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can delete a virtual
-	 * environment
-	 * 
-	 * @return true if only an admin can delete a virtual environment
-	 */
-	public static boolean getApplicationAdminOnlyVenvDelete() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VENV_DELETE);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can add/set virtual environment
-	 * access
-	 * 
-	 * @return true if only an admin can add/set virtual environment access
-	 */
-	public static boolean getApplicationAdminOnlyVenvAddAccess() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VENV_ADD_ACCESS);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a virtual environment
-	 * public
-	 * 
-	 * @return true if only an admin can set a virtual environment public
-	 */
-	public static boolean getApplicationAdminOnlyVenvSetPublic() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VENV_SET_PUBLIC);
-		if (boolString == null) {
-			// default false
-			return false;
-		}
-
-		return Boolean.parseBoolean(boolString);
-	}
-
-	/**
-	 * Determine if for this instance only the admin can set a virtual environment
-	 * discoverable
-	 * 
-	 * @return true if only an admin can set a virtual environment discoverable
-	 */
-	public static boolean getApplicationAdminOnlyVenvSetDiscoverable() {
-		String boolString = Utility.getDIHelperProperty(Constants.ADMIN_ONLY_VENV_SET_DISCOVERABLE);
 		if (boolString == null) {
 			// default false
 			return false;
@@ -3082,6 +2493,8 @@ public final class Utility {
 			String protocol = redirectUrl.getProtocol();
 			int port = redirectUrl.getPort();
 			String host = redirectUrl.getHost();
+			// getPort gives -1 when the redirect url names no port, which leaves the
+			// scheme's default port
 			if (port > 0) {
 				return protocol + "://" + host + ":" + port;
 			} else {
@@ -3110,6 +2523,8 @@ public final class Utility {
 
 	public static String getApplicationOptionalRoutePath() {
 		String route = Utility.getDIHelperProperty(Constants.MONOLITH_ROUTE);
+		// Without an RDF_Map value, the route comes from the environment variable of
+		// the same name
 		if (route == null) {
 			Map<String, String> envMap = System.getenv();
 			if (envMap.containsKey(Constants.MONOLITH_ROUTE)) {
@@ -3309,6 +2724,34 @@ public final class Utility {
 	}
 
 	/**
+	 * Turns text, such as a display name, into a name {@link #validateName(String)}
+	 * accepts: each run of characters a name cannot hold becomes one space, and
+	 * anything before the first letter is left out.
+	 *
+	 * @param text the text, or null
+	 * @return the name, or an empty string when the text has no letter
+	 */
+	public static String toValidName(String text) {
+		if (text == null) {
+			return "";
+		}
+		return text.replaceAll("[^a-zA-Z0-9_-]+", " ").replaceFirst("^[^a-zA-Z]+", "").trim();
+	}
+
+	/**
+	 * Builds the name a clone gets when none is given for it, for an engine or a
+	 * skill: the source's name made valid with {@link #toValidName(String)},
+	 * followed by {@link Constants#CLONE_NAME_SUFFIX}. The result always passes
+	 * {@link #validateName(String)}.
+	 *
+	 * @param sourceName the name of what is cloned, or null
+	 * @return the clone's default name, such as "Sales 2024 Copy"
+	 */
+	public static String defaultCloneName(String sourceName) {
+		return (toValidName(sourceName) + " " + Constants.CLONE_NAME_SUFFIX).trim();
+	}
+
+	/**
 	 * 
 	 * @param size
 	 * @return
@@ -3318,6 +2761,8 @@ public final class Utility {
 			return "0 B";
 		}
 		final String[] units = new String[] { "B", "KB", "MB", "GB", "TB" };
+		// The whole part of the size's log base 1024 picks the unit, so 1536 reads as
+		// 1.5 KB
 		int digitGroups = (int) (Math.log10(size) / Math.log10(1024));
 		return new DecimalFormat("#,##0.#").format(size / Math.pow(1024, digitGroups)) + " " + units[digitGroups];
 	}

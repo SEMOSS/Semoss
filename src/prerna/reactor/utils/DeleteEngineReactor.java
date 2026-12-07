@@ -38,7 +38,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteEngineRunner;
@@ -73,7 +74,10 @@ public class DeleteEngineReactor extends AbstractReactor {
 		// first validate all the inputs
 		User user = this.insight.getUser();
 		for (String engineId : engineIds) {
-			if (AbstractSecurityUtils.adminOnlyEngineDelete(engineId)) {
+			// When deletes of this engine type are kept for admins, this reactor
+			// refuses every caller, admins included; admins delete through
+			// AdminDeleteEngineReactor
+			if (CatalogAdminSettings.adminOnlyForEngine(engineId, Operation.DELETE)) {
 				throwFunctionalityOnlyExposedForAdminsError();
 			}
 
@@ -86,6 +90,8 @@ public class DeleteEngineReactor extends AbstractReactor {
 
 		// once all are good, we can delete
 		for (String engineId : engineIds) {
+			// Loaded without pulling it from cloud storage first; when it cannot be
+			// loaded, its name and type come from the security database
 			IEngine engine = Utility.getEngine(engineId, false);
 			String engineName = null;
 			IEngine.CATALOG_TYPE engineType = null;

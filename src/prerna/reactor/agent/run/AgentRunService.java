@@ -90,19 +90,40 @@ import prerna.util.ValueUtils;
  */
 public final class AgentRunService {
 
+	/** The logger for this class. */
 	private static final Logger logger = LogManager.getLogger(AgentRunService.class);
+	/** Parses the JSON text in the tool fields of pending actions. */
 	private static final Gson GSON = new Gson();
 
+	/**
+	 * The setting that holds how long {@link #waitForRun} waits by default, in ms.
+	 */
 	private static final String WAIT_TIMEOUT_MS = "AGENT_RUN_WAIT_TIMEOUT_MS";
+	/**
+	 * How long {@link #waitForRun} waits when neither the caller nor the setting
+	 * gives a time: one hour.
+	 */
 	private static final long DEFAULT_WAIT_TIMEOUT_MS = 3600000L;
 	/** Why a run in a closed room is refused, or cancelled before it starts */
 	static final String ROOM_CLOSED_MESSAGE = "Room is closed";
+	/** Why the runs of a room an admin closes are cancelled. */
 	private static final String ADMIN_CLOSED_MESSAGE = "Agent run cancelled: an admin closed the room";
+	/** Why the runs of a room its user closes are cancelled. */
 	private static final String OWNER_CLOSED_MESSAGE = "Agent run cancelled: its user closed the room";
 	/** How many reads closing a room makes at most while following its runs */
 	private static final int MAX_ROOM_TREE_READS = 1000;
+	/**
+	 * How long a user's stop waits for the room while the run's thread unwinds, so
+	 * the stop's answer usually names the saved question and reply. A run stuck in
+	 * a provider call keeps the room longer; its own thread saves the turn later.
+	 */
+	private static final long STOP_SAVE_WAIT_MS = 2000L;
+	/** The one instance, which {@link #get} returns. */
 	private static final AgentRunService INSTANCE = new AgentRunService();
 
+	/**
+	 * Starts the submitted runs on this server and delivers child runs' results.
+	 */
 	private final AgentRunQueueLoop queueLoop;
 
 	/**
@@ -127,44 +148,86 @@ public final class AgentRunService {
 	public record RoomClosure(String agentId, List<String> closedRoomIds, List<String> cancelledRunIds) {
 	}
 
+	/** The one instance every caller shares. */
 	public static AgentRunService get() {
 		return INSTANCE;
 	}
 
+	/** Creates the queue loop, whose thread starts on the first signal. */
 	private AgentRunService() {
 		this.queueLoop = new AgentRunQueueLoop();
 	}
 
+	/**
+	 * Submits a run under the calling thread's job id, or under a fresh id when the
+	 * thread has none or a run already has it, and returns its handle at once.
+	 *
+	 * @param request what to run, with the insight of the user it runs for
+	 * @return the run's handle, SUBMITTED
+	 */
 	public AgentRunHandle run(AgentRunRequest request) {
 		String runId = resolveRunId(request.getInsight());
 		return runWithId(runId, request);
 	}
 
+	/**
+	 * Submits a run under an id the caller chose, such as a subagent's, and returns
+	 * its handle at once.
+	 *
+	 * @param runId   the id for the run, which no run may have yet
+	 * @param request what to run, with the insight of the user it runs for
+	 * @return the run's handle, SUBMITTED
+	 * @throws IllegalArgumentException when the id is blank or already used
+	 */
 	public AgentRunHandle runWithId(String runId, AgentRunRequest request) {
+		// A run id is required
 		if (runId == null || runId.trim().isEmpty()) {
 			throw new IllegalArgumentException("runId is required");
 		}
 		String resolvedRunId = runId.trim();
+		// One row per run: an id already used is refused
 		if (AgentRunStore.runExists(resolvedRunId)) {
 			throw new IllegalArgumentException("AGENT_RUN already exists for runId=" + resolvedRunId);
 		}
+		// The caller keeps its user: the run's handle does not own it
 		return submitNewRun(resolvedRunId, request, false);
 	}
 
+	/**
+	 * Records a run as SUBMITTED, opens its live stream, keeps the submitter's
+	 * context for the run's thread and wakes the queue loop, which starts the run
+	 * once its room is free.
+	 *
+	 * @param runId    the run's id
+	 * @param request  what to run
+	 * @param ownsUser whether the run's handle owns the request's user, and calls
+	 *                 its removeUserMemory when the run ends
+	 * @return the run's handle, SUBMITTED
+	 * @throws IllegalStateException when the room is closed
+	 */
 	private AgentRunHandle submitNewRun(String runId, AgentRunRequest request, boolean ownsUser) {
+		// A question sent as rich HTML is checked and sanitized before it is stored;
+		// plain text is left as it is
 		request = request.withNormalizedUserContent();
+		// The run belongs to the primary login of the insight's user
 		String userId = resolveUserId(request.getInsight());
 		// A guardrail, the room's user or an admin closed it; no agent runs in it
 		// again.
 		if (ModelInferenceLogsUtils.isRoomInActive(userId, request.getRoomId())) {
 			throw new IllegalStateException(ROOM_CLOSED_MESSAGE);
 		}
+		// The AGENT_RUN row, SUBMITTED, with the user's id and login type
 		AgentRunStore.insertSubmitted(runId, request, userId, resolveUserType(request.getInsight()));
+		// A harness that publishes stream items gets the run's live stream on this
+		// server, which pollers drain
 		if (supportsCanonicalStreaming(request.getHarnessType())) {
 			AgentRunStreamService.get().register(runId);
 		}
+		// The submitter's user and context, kept for the run's own thread
 		queueLoop.rememberInsight(runId, request.getInsight(), ownsUser);
+		// Wakes the queue loop, which claims the room and starts the run
 		queueLoop.signal();
+		// The caller gets the handle without waiting for the run
 		return new AgentRunHandle(runId, request.getRoomId(), AgentRunStatus.SUBMITTED);
 	}
 
@@ -173,12 +236,15 @@ public final class AgentRunService {
 	 * path.
 	 */
 	boolean runBackgroundWithIdIfAbsent(String runId, AgentRunRequest request) {
+		// A background run needs an id and an insight that carries its user
 		if (runId == null || runId.isBlank() || request == null || request.getInsight() == null) {
 			throw new IllegalArgumentException("Background agent submission requires runId and an execution Insight");
 		}
 		String resolvedRunId = runId.trim();
+		// Whether this call recorded the run; only then does its handle own the user
 		boolean submitted = false;
 		try {
+			// Submitted only when no run has the id; a retry of the same work finds the row
 			if (!AgentRunStore.runExists(resolvedRunId)) {
 				submitNewRun(resolvedRunId, request, true);
 				submitted = true;
@@ -195,6 +261,7 @@ public final class AgentRunService {
 				request.getInsight().getUser().removeUserMemory();
 			}
 		}
+		// The run was recorded before: the queue loop is still woken to scan for it
 		if (!submitted) {
 			queueLoop.signal();
 		}
@@ -206,39 +273,60 @@ public final class AgentRunService {
 	 * work.
 	 */
 	static Insight createBackgroundExecutionInsight(String userId, AgentRunRequest request) {
+		// A run with no stored owner is refused
 		if (request == null || userId == null || userId.isBlank()) {
 			throw new SecurityException("Agent run is missing its durable owner identity");
 		}
+		// The owner's login type and the agent come from the run's stored request
 		return createBackgroundExecutionInsight(userId, request.getOwnerAuthType(), request.getWorkspaceId());
 	}
 
+	/**
+	 * Builds an insight for a user who is not signed in, from a stored id and login
+	 * type, once the account is found to exist and not be locked.
+	 *
+	 * @param userId      the user's id
+	 * @param authType    the login type, as a provider's label or name
+	 * @param workspaceId the agent, set as the insight's project, or null
+	 * @return the insight, carrying the user
+	 * @throws SecurityException when the id or the type is missing or invalid, or
+	 *                           the account is missing or locked
+	 */
 	static Insight createBackgroundExecutionInsight(String userId, String authType, String workspaceId) {
+		// The id and the login type are both required: an id alone is not a user
 		if (userId == null || userId.isBlank()) {
 			throw new SecurityException("Agent run is missing its durable owner identity");
 		}
 		if (authType == null || authType.isBlank()) {
 			throw new SecurityException("Agent run is missing its durable owner authentication type");
 		}
+		// An unknown type maps to GENERIC, so the type must match the label or the name
+		// of the provider found
 		AuthProvider provider = AuthProvider.getProviderFromString(authType);
 		if (!provider.getLabel().equalsIgnoreCase(authType) && !provider.name().equalsIgnoreCase(authType)) {
 			throw new SecurityException("Agent run owner authentication type is invalid");
 		}
+		// The account still exists under that login type
 		if (!SecurityQueryUtils.isUserType(userId, provider)) {
 			throw new SecurityException("Agent run owner no longer exists");
 		}
+		// A locked account runs nothing; LOCKED is the first column read
 		Object[] accountState = SecurityQueryUtils.getUserLockAndLastLoginAndLastPassReset(userId, provider);
 		if (accountState.length > 0 && Boolean.TRUE.equals(accountState[0])) {
 			throw new SecurityException("Agent run owner is locked");
 		}
 
+		// A login token for the account, with the metadata stored for it
 		AccessToken token = new AccessToken();
 		token.setProvider(provider);
 		token.setId(userId);
 		SecurityUserUtils.loadUserMetadata(token);
+		// A user with that one login as its primary login
 		User user = new User();
 		user.setAccessToken(token);
 		user.setPrimaryLogin(provider);
 
+		// The insight carries the user, and the agent as its project when one is given
 		Insight insight = new Insight();
 		insight.setUser(user);
 		if (workspaceId != null && !workspaceId.isBlank()) {
@@ -249,9 +337,9 @@ public final class AgentRunService {
 	}
 
 	/**
-	 * Wake up the queue loop to scan for SUBMITTED runs. Called by
-	 * {@code RunMCPToolReactor} after transitioning a run from
-	 * {@code INPUT_REQUIRED} back to {@code SUBMITTED}.
+	 * Wake up the queue loop to scan for SUBMITTED runs. A resumed run wakes it
+	 * through {@link #signalWorkerForResume} or
+	 * {@link #signalWorkerForAutomationResume} instead.
 	 */
 	public void signalWorker() {
 		queueLoop.signal();
@@ -271,14 +359,19 @@ public final class AgentRunService {
 	 */
 	public void queueChildCompletionsForRoom(String parentRoomId, Insight insight) {
 		try {
+			// The child rows read are the signed in user's; with no user the method returns
+			// without waking the loop
 			String userId = resolveUserId(insight);
 			if (userId == null) {
 				return;
 			}
+			// Each child that ended but whose result is missing from the parent's room, or
+			// whose follow-up run is missing, goes back on the delivery queue
 			for (String childRunId : ChildRunCompletionService.findUndeliveredChildIdsForRoom(parentRoomId, userId)) {
 				queueLoop.enqueueChildCompletion(childRunId);
 			}
 		} catch (Exception e) {
+			// A failure is only logged, so the caller's read goes on
 			logger.warn("Unable to queue child completions for roomId={}: {}", parentRoomId, e.getMessage(), e);
 		}
 		// Starts the loop, and with it the one-time recovery scan, on the first room
@@ -293,8 +386,11 @@ public final class AgentRunService {
 	 * node without needing cross-node insight reconstruction.
 	 */
 	public void signalWorkerForResume(String runId, prerna.om.Insight insight) {
+		// The approving user's insight is kept for the resumed run's thread
 		if (runId != null && !runId.trim().isEmpty() && insight != null) {
 			queueLoop.rememberInsight(runId, insight);
+			// A resumed SEMOSS run streams again: its stream is opened on this server when
+			// none is held here
 			try {
 				AgentRunRecord record = AgentRunStore.getRun(runId, insight);
 				if (record != null && record.request() != null && isSemossHarness(record.request().getHarnessType())) {
@@ -304,6 +400,7 @@ public final class AgentRunService {
 				// stream re-registration is best-effort
 			}
 		}
+		// Wakes the queue loop, which starts the run once it is SUBMITTED again
 		queueLoop.signal();
 	}
 
@@ -319,10 +416,15 @@ public final class AgentRunService {
 	 * @param ownerRoom room loaded under the durable agent-run owner
 	 */
 	public void signalWorkerForAutomationResume(String runId, Insight insight, Room ownerRoom) {
+		// The run, the editor's insight and the owner's room are all required
 		if (runId == null || runId.isBlank() || insight == null || ownerRoom == null) {
 			throw new IllegalArgumentException("Automation resume requires runId, insight, and owner room.");
 		}
+		// The editor's insight runs the models and tools, and the owner's room is the
+		// one the run continues in
 		queueLoop.rememberAutomationResume(runId, insight, ownerRoom);
+		// A resumed SEMOSS run streams again: its stream is opened on this server when
+		// none is held here
 		try {
 			AgentRunRecord record = AgentRunStore.getRunForAutomation(runId, insight);
 			if (record != null && record.request() != null && isSemossHarness(record.request().getHarnessType())) {
@@ -331,27 +433,50 @@ public final class AgentRunService {
 		} catch (Exception e) {
 			// Stream re-registration is best-effort.
 		}
+		// Wakes the queue loop, which starts the run once it is SUBMITTED again
 		queueLoop.signal();
 	}
 
+	/**
+	 * Returns one of the caller's runs, with the approvals it waits on.
+	 *
+	 * @param runId   agent run identifier
+	 * @param insight the caller's insight
+	 * @return agent run details
+	 * @throws IllegalArgumentException when the id is blank, or the caller has no
+	 *                                  run with it
+	 */
 	public Map<String, Object> getRun(String runId, Insight insight) {
+		// A run id is required
 		if (runId == null || runId.trim().isEmpty()) {
 			throw new IllegalArgumentException("runId is required");
 		}
+		// Read only when it is the caller's run; another user's run reads as missing
 		Map<String, Object> run = AgentRunStore.getRunMap(runId, insight);
 		if (run == null) {
 			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + runId);
 		}
+		// A run waiting for input lists the approvals it waits on
 		populatePendingActions(run, runId);
 		return run;
 	}
 
+	/**
+	 * Returns one of the caller's runs, with its room messages when asked.
+	 *
+	 * @param runId           agent run identifier
+	 * @param insight         the caller's insight
+	 * @param includeMessages whether to include the run's room messages
+	 * @return agent run details
+	 */
 	public Map<String, Object> getRun(String runId, Insight insight, boolean includeMessages) {
 		Map<String, Object> run = getRun(runId, insight);
+		// Without messages, the run as read
 		if (!includeMessages) {
 			return run;
 		}
 
+		// The messages come from the caller's copy of the run's room
 		return attachMessages(run, runId, resolveUserId(insight));
 	}
 
@@ -368,17 +493,22 @@ public final class AgentRunService {
 	 * @return agent run details
 	 */
 	public Map<String, Object> getRunForAutomation(String runId, Insight insight, boolean includeMessages) {
+		// A run id is required
 		if (runId == null || runId.isBlank()) {
 			throw new IllegalArgumentException("runId is required");
 		}
+		// Read for any owner: the Automation reactor checked the trace first
 		Map<String, Object> run = AgentRunStore.getRunMapForAutomation(runId);
 		if (run == null) {
 			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + runId);
 		}
+		// A run waiting for input lists the approvals it waits on
 		populatePendingActions(run, runId);
+		// Messages are read from the owner's room, as the owner sees them
 		if (includeMessages) {
 			attachMessages(run, runId, ValueUtils.trimToNull(run.get("userId")));
 		}
+		// The owner's id is left out of what the editor gets
 		run.remove("userId");
 		return run;
 	}
@@ -394,16 +524,21 @@ public final class AgentRunService {
 	 * @throws SecurityException when {@code access} is missing
 	 */
 	public Map<String, Object> getRunForAdmin(AdminAccess access, String runId, boolean includeMessages) {
+		// Refused without the admin proof
 		AdminAccess.require(access);
+		// A run id is required
 		if (runId == null || runId.isBlank()) {
 			throw new IllegalArgumentException("runId is required");
 		}
 		String trimmed = runId.trim();
+		// Any user's run, with the user who ran it
 		Map<String, Object> run = AgentRunStore.getRunMapForAdmin(access, trimmed);
 		if (run == null) {
 			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + trimmed);
 		}
+		// A run waiting for input lists the approvals it waits on
 		populatePendingActions(run, trimmed);
+		// Messages are read from the room of the run's user
 		if (includeMessages) {
 			attachMessages(run, trimmed, ValueUtils.trimToNull(run.get("userId")));
 		}
@@ -428,8 +563,11 @@ public final class AgentRunService {
 	 *                           or closed
 	 */
 	public RoomClosure closeRoomForAdmin(User admin, String roomId, String userId, String userType) {
+		// Refused unless the user is an admin, before anything is read
 		AdminAccess.of(admin);
+		// Cancels the runs of the room and its subagents' rooms, and closes the rooms
 		RoomClosure closure = closeRoomTree(roomId, userId, userType, ADMIN_CLOSED_MESSAGE);
+		// The audit trail records the close, with the admin as its actor
 		UserAuditTrailUtils.recordAgentRoomClose(admin, closure.agentId(), roomId, userId, userType,
 				closure.closedRoomIds(), closure.cancelledRunIds());
 		return closure;
@@ -446,10 +584,12 @@ public final class AgentRunService {
 	 * @throws SecurityException when the caller is not signed in
 	 */
 	public RoomClosure closeRoom(String roomId, Insight insight) {
+		// The caller's primary login names the rooms and runs that are theirs
 		String userId = resolveUserId(insight);
 		if (userId == null || userId.isBlank()) {
 			throw new SecurityException("Closing a room requires an authenticated user");
 		}
+		// Closed as an admin closing it would, with the owner's reason stored
 		return closeRoomTree(roomId, userId, resolveUserType(insight), OWNER_CLOSED_MESSAGE);
 	}
 
@@ -467,12 +607,17 @@ public final class AgentRunService {
 	 * @return the rooms closed and the runs cancelled
 	 */
 	private RoomClosure closeRoomTree(String roomId, String userId, String userType, String message) {
+		// The room, the rooms its runs reach, and every run below them
 		RoomTree tree = roomTree(roomId, userId, userType);
+		// The user has no runs in the room, so there is nothing to close
 		if (tree.runs().isEmpty()) {
 			throw new IllegalArgumentException("No agent runs found in roomId=" + roomId + " for this user");
 		}
+		// Unfinished runs are cancelled before the rooms close
 		List<String> cancelledRunIds = cancelUnfinished(tree, message);
 		List<String> closedRoomIds = new ArrayList<>();
+		// Each room is marked inactive for its user. A room read as inactive afterwards
+		// has its Redis copy of the messages dropped and counts as closed
 		for (Map.Entry<String, String> room : tree.rooms().entrySet()) {
 			if (!ModelInferenceLogsUtils.doSetRoomToInactive(room.getValue(), room.getKey())) {
 				logger.warn("Unable to close roomId={}; its runs are still cancelled", room.getKey());
@@ -482,6 +627,7 @@ public final class AgentRunService {
 				closedRoomIds.add(room.getKey());
 			}
 		}
+		// A run that started while the rooms closed is cancelled too
 		cancelledRunIds.addAll(cancelUnfinished(roomTree(roomId, userId, userType), message));
 		logger.info("Closed roomId={} ({}): {} rooms closed, {} runs cancelled", roomId, message, closedRoomIds.size(),
 				cancelledRunIds.size());
@@ -499,8 +645,10 @@ public final class AgentRunService {
 		List<String> cancelled = new ArrayList<>();
 		for (Map<String, Object> run : tree.runs()) {
 			String runId = ValueUtils.trimToNull(run.get("runId"));
+			// Closing a room does not wait on each run's room: a run whose room is
+			// busy saves its own turn as its thread unwinds
 			if (runId != null && isUnfinished(run)
-					&& cancelAndRelease(runId, ValueUtils.trimToNull(run.get("parentRunId")), message)) {
+					&& cancelAndRelease(runId, ValueUtils.trimToNull(run.get("parentRunId")), message, 0L)) {
 				cancelled.add(runId);
 			}
 		}
@@ -520,36 +668,50 @@ public final class AgentRunService {
 	 *         room
 	 */
 	static RoomTree roomTree(String roomId, String userId, String userType) {
+		// The owner's id and login type; a null type matches the id alone
 		String owner = userId.trim();
 		String type = ValueUtils.trimToNull(userType);
+		// Each room found, mapped to its owner, starting with the room itself
 		Map<String, String> rooms = new LinkedHashMap<>();
 		rooms.put(roomId.trim(), owner);
+		// Two work lists: the rooms whose runs are still to be read, and the runs whose
+		// subagent runs are still to be read
 		Deque<String> roomsToRead = new ArrayDeque<>(List.of(roomId.trim()));
 		Deque<String> runsToFollow = new ArrayDeque<>();
+		// The runs found, in the order found, and their ids, so none is taken twice
 		List<Map<String, Object>> found = new ArrayList<>();
 		Set<String> seen = new HashSet<>();
+		// Each read is one query, and the count caps the walk
 		int reads = 0;
+		// One read per pass, while work is left and the cap is not reached
 		while ((!roomsToRead.isEmpty() || !runsToFollow.isEmpty()) && reads < MAX_ROOM_TREE_READS) {
 			reads++;
+			// The next room's runs of the owner; once no room is left to read, the subagent
+			// runs of the next run, of any user
 			List<Map<String, Object>> reached = roomsToRead.isEmpty()
 					? AgentRunStore.getSubagentRunsOfAnyUser(runsToFollow.poll())
 					: AgentRunStore.getUserRunsForRoom(roomsToRead.poll(), owner, type);
+			// A run with no id, another user's run, or one already found is skipped
 			for (Map<String, Object> run : reached) {
 				String runId = ValueUtils.trimToNull(run.get("runId"));
 				if (runId == null || !isOwnersRun(run, owner, type) || !seen.add(runId)) {
 					continue;
 				}
+				// The run is kept, and its subagent runs are read later
 				found.add(run);
 				runsToFollow.add(runId);
+				// Its room is read too when not known yet, such as a subagent's room
 				String runRoomId = ValueUtils.trimToNull(run.get("roomId"));
 				if (runRoomId != null && rooms.putIfAbsent(runRoomId, owner) == null) {
 					roomsToRead.add(runRoomId);
 				}
 			}
 		}
+		// The cap ends the walk; the runs found so far are still returned
 		if (reads >= MAX_ROOM_TREE_READS) {
 			logger.warn("Closing roomId={} stopped following its runs after {} reads", roomId, reads);
 		}
+		// The last found first, so a child run comes before the run that spawned it
 		List<Map<String, Object>> lastFoundFirst = new ArrayList<>(found);
 		Collections.reverse(lastFoundFirst);
 		return new RoomTree(rooms, lastFoundFirst);
@@ -582,6 +744,8 @@ public final class AgentRunService {
 	 */
 	private static String agentIdOf(String roomId, List<Map<String, Object>> runs) {
 		String agentId = null;
+		// Only runs in the room itself count. A run's agent is its workspace id, and
+		// the greatest one wins
 		for (Map<String, Object> run : runs) {
 			String runAgentId = ValueUtils.trimToNull(run.get("workspaceId"));
 			if (runAgentId != null && roomId.equals(ValueUtils.trimToNull(run.get("roomId")))
@@ -592,12 +756,27 @@ public final class AgentRunService {
 		return agentId;
 	}
 
+	/**
+	 * Waits for one of the caller's runs to end or pause for input, reading it once
+	 * a second, and returns it with its messages.
+	 *
+	 * @param runId     agent run identifier
+	 * @param insight   the caller's insight
+	 * @param timeoutMs how long to wait; 0 or less uses the
+	 *                  AGENT_RUN_WAIT_TIMEOUT_MS setting, one hour by default
+	 * @return agent run details with its messages, and waitTimedOut, true when the
+	 *         wait ended before the run did
+	 * @throws InterruptedException when the waiting thread is interrupted
+	 */
 	public Map<String, Object> waitForRun(String runId, Insight insight, long timeoutMs) throws InterruptedException {
+		// A run id is required
 		if (runId == null || runId.trim().isEmpty()) {
 			throw new IllegalArgumentException("runId is required");
 		}
+		// The caller's timeout, else the setting, else one hour
 		long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : getLongProperty(WAIT_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS);
 		long deadline = System.currentTimeMillis() + effectiveTimeoutMs;
+		// Each pass reads the run as the caller: another user's run throws as missing
 		while (true) {
 			Map<String, Object> run = getRun(runId, insight);
 			// isTerminalStatus also returns true for INPUT_REQUIRED, the synchronous
@@ -607,56 +786,96 @@ public final class AgentRunService {
 				result.put("waitTimedOut", false);
 				return result;
 			}
+			// Past the deadline, the run is returned as it is, unfinished
 			long remaining = deadline - System.currentTimeMillis();
 			if (remaining <= 0) {
 				Map<String, Object> result = getRun(runId, insight, true);
 				result.put("waitTimedOut", true);
 				return result;
 			}
+			// Reads again in a second, or at the deadline when that comes first
 			Thread.sleep(Math.min(1000L, remaining));
 		}
 	}
 
+	/**
+	 * Stops one of the caller's runs and returns it as stopped.
+	 *
+	 * @param runId   agent run identifier
+	 * @param insight the caller's insight
+	 * @return agent run details
+	 * @throws IllegalArgumentException when the id is blank, or the caller has no
+	 *                                  run with it
+	 */
 	public Map<String, Object> stop(String runId, Insight insight) {
+		// A run id is required
 		if (runId == null || runId.trim().isEmpty()) {
 			throw new IllegalArgumentException("runId is required");
 		}
+		// The caller's own run; another user's run reads as missing
 		AgentRunRecord record = AgentRunStore.getRun(runId, insight);
 		if (record == null) {
 			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + runId);
 		}
+		// Waits a little for the room, so the snapshot below usually names the
+		// saved question and reply
 		cancelAndRelease(runId, record.request() == null ? null : record.request().getParentRunId(),
-				"Agent run cancelled");
+				"Agent run cancelled", STOP_SAVE_WAIT_MS);
+		// Read after the save, so it carries the turn's message ids when saved
 		return getRun(runId, insight);
 	}
 
 	/**
-	 * Cancels a run on behalf of someone stopping it, and frees what it holds on
-	 * this node.
+	 * Cancels a run on behalf of someone stopping it, frees what it holds on this
+	 * node, and saves its turn to its room when the room is free.
 	 *
 	 * @param runId       the run to cancel
 	 * @param parentRunId the run that spawned it, or null for a root run
 	 * @param message     why the run was cancelled, stored as its error
+	 * @param saveWaitMs  how long to wait for the room to save the run's turn
 	 * @return {@code true} when this call moved the run to CANCELLED, {@code false}
 	 *         when it had already settled
 	 */
-	private boolean cancelAndRelease(String runId, String parentRunId, String message) {
+	private boolean cancelAndRelease(String runId, String parentRunId, String message, long saveWaitMs) {
 		// Frees the room even when the run's thread cannot be interrupted out of a
 		// blocking call. A run queued here or executing on another node has nothing to
 		// free locally; marking it cancelled below is what stops it.
 		queueLoop.cancel(runId);
+		// Cancels the run's subagents spawned on this server, and interrupts the CLI
+		// harness sidecar bound to the run's job, when there is one
 		prerna.reactor.agent.AgentCancelHook.onStop(runId);
+		// The run's row turns CANCELLED, unless the run already ended
 		if (!AgentRunStore.markCancelledIfNotTerminal(runId, runId, message)) {
 			return false;
 		}
+		// Ends the run's stream, keeping the reply text streaming now as what the
+		// user saw
 		notifyStreamCancelled(runId, message);
 		// Approvals the stopped run was waiting on, or the person's open request.
 		AgentRunActionStore.cancelPendingForRun(runId);
+		// The question and the partial reply go to the room when it is free
+		// within the wait; otherwise the run's own thread saves them
+		saveStoppedTurn(runId, saveWaitMs);
 		// A child cancelled while idle has no executor to report it.
 		if (parentRunId != null) {
 			queueChildCompletion(runId);
 		}
 		return true;
+	}
+
+	/**
+	 * Saves a cancelled run's question and the reply it had streamed to its room,
+	 * when the room frees up within {@code waitMs}. The run's own thread, or the
+	 * next run in the room, saves the turn when this cannot, so a failure here is
+	 * only logged.
+	 */
+	private static void saveStoppedTurn(String runId, long waitMs) {
+		try {
+			AgentRunConversation.trySaveStoppedTurn(runId, waitMs);
+		} catch (RuntimeException e) {
+			logger.warn("AgentRunService: could not save the turn of stopped runId={} yet: {}", runId, e.getMessage(),
+					e);
+		}
 	}
 
 	/**
@@ -671,20 +890,32 @@ public final class AgentRunService {
 	 * @return terminal agent run details
 	 */
 	public Map<String, Object> stopForAutomation(String runId, Insight insight) {
+		// A run id is required
 		if (runId == null || runId.isBlank()) {
 			throw new IllegalArgumentException("runId is required");
 		}
+		// Read for any owner: the Automation reactor checked the trace first
 		AgentRunRecord record = AgentRunStore.getRunForAutomation(runId, insight);
 		if (record == null) {
 			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + runId);
 		}
+		// Frees the room on this server and interrupts the run's thread, when the run
+		// executes here
 		queueLoop.cancel(runId);
+		// Cancels the run's subagents spawned on this server, and interrupts the CLI
+		// harness sidecar bound to the run's job, when there is one
 		prerna.reactor.agent.AgentCancelHook.onStop(runId);
 		String message = "Agent run cancelled by an Automation project editor";
+		// The row turns CANCELLED unless the run already ended; only then are its
+		// stream ended and its approvals cancelled
 		if (AgentRunStore.markCancelledIfNotTerminal(runId, runId, message)) {
 			notifyStreamCancelled(runId, message);
 			AgentRunActionStore.cancelPendingForRun(runId);
+			// Saves the turn only when the room is free now; otherwise the run's
+			// own thread saves it
+			saveStoppedTurn(runId, 0L);
 		}
+		// The run as the editor sees it, without messages
 		return getRunForAutomation(runId, insight, false);
 	}
 
@@ -697,15 +928,24 @@ public final class AgentRunService {
 	 *         when it had already settled
 	 */
 	public boolean cancelRun(String runId, String reason) {
+		// A blank run id cancels nothing
 		if (runId == null || runId.trim().isEmpty()) {
 			return false;
 		}
+		// The reason given, or a default one, is stored as the run's error
 		String message = reason == null || reason.trim().isEmpty() ? "Agent run cancelled" : reason.trim();
+		// Frees the room on this server and interrupts the run's thread, when the run
+		// executes here
 		queueLoop.cancel(runId);
+		// The row turns CANCELLED unless the run already ended
 		boolean cancelled = AgentRunStore.markCancelledIfNotTerminal(runId, runId, message);
+		// Ends the run's stream and cancels the approvals it waited on
 		if (cancelled) {
 			notifyStreamCancelled(runId, message);
 			AgentRunActionStore.cancelPendingForRun(runId);
+			// Saves the turn only when the room is free now; otherwise the run's
+			// own thread saves it
+			saveStoppedTurn(runId, 0L);
 		}
 		return cancelled;
 	}
@@ -714,13 +954,16 @@ public final class AgentRunService {
 	 * Snapshot of one run shaped for the agent streaming poll contract.
 	 */
 	public Map<String, Object> getRunSnapshot(String runId, Insight insight) {
+		// A run id is required
 		if (runId == null || runId.trim().isEmpty()) {
 			throw new IllegalArgumentException("runId is required");
 		}
+		// The caller's own run; another user's run reads as missing
 		Map<String, Object> run = AgentRunStore.getRunMap(runId, insight);
 		if (run == null) {
 			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + runId);
 		}
+		// The fields every poll carries
 		Map<String, Object> snapshot = new HashMap<>();
 		snapshot.put("runId", run.get("runId"));
 		snapshot.put("roomId", run.get("roomId"));
@@ -729,14 +972,17 @@ public final class AgentRunService {
 		snapshot.put("finalOutputMessageId", run.get("finalOutputMessageId"));
 		snapshot.put("finalText", run.get("finalText"));
 		snapshot.put("errorMessage", run.get("errorMessage"));
+		// The run's progress, when the run map has it
 		if (run.containsKey("progress")) {
 			snapshot.put("progress", run.get("progress"));
 		}
+		// The other fields a poll carries, when the run map has them
 		for (String key : List.of("artifacts", "reviewOutcome", "warnings", "taskOutcome")) {
 			if (run.containsKey(key)) {
 				snapshot.put(key, run.get(key));
 			}
 		}
+		// A run waiting for input lists the approvals it waits on; others list none
 		List<Map<String, Object>> pendingActions = new ArrayList<>();
 		if (AgentRunStatus.INPUT_REQUIRED.name().equals(String.valueOf(run.get("status")))) {
 			try {
@@ -749,20 +995,36 @@ public final class AgentRunService {
 		return snapshot;
 	}
 
-	private static boolean isSemossHarness(String harnessType) {
+	/** Whether a harness type names the SEMOSS harness, as a blank type does. */
+	static boolean isSemossHarness(String harnessType) {
 		return harnessType == null || harnessType.trim().isEmpty()
 				|| SemossAgentHarness.NAME.equalsIgnoreCase(harnessType.trim());
 	}
 
+	/**
+	 * Whether a run of the harness publishes items to its live stream: the SEMOSS
+	 * harness does, and so does the CLI harness whose activity is mapped to the
+	 * same items.
+	 */
 	private static boolean supportsCanonicalStreaming(String harnessType) {
 		return isSemossHarness(harnessType)
 				|| ClaudeCodeAgentHarness.NAME.equalsIgnoreCase(ValueUtils.trimToNull(harnessType));
 	}
 
+	/**
+	 * Ends a cancelled run's live stream and, when this server spawned the run as a
+	 * subagent, shows the cancel on its parent's stream.
+	 *
+	 * @param runId   the cancelled run
+	 * @param message why it was cancelled
+	 */
 	private static void notifyStreamCancelled(String runId, String message) {
 		AgentRunStreamService streams = AgentRunStreamService.get();
+		// Ends the stream and keeps the reply text streaming at this point
 		streams.markTerminal(runId);
+		// The spawn record of a subagent spawned on this server, if any
 		SubAgentMeta meta = AgentSubAgentRegistry.getManager().lookup(runId);
+		// A subagent's parent sees it cancelled, with the reason
 		if (meta != null && meta.getParentJobId() != null && !meta.getParentJobId().isBlank()) {
 			Map<String, Object> item = AgentStreamItems.subagentItem(runId, meta.getAlias(), meta.getChildRoomId(),
 					meta.getWorkspaceId(), AgentRunStatus.CANCELLED.name());
@@ -771,7 +1033,12 @@ public final class AgentRunService {
 		}
 	}
 
+	/**
+	 * Parses the JSON text of each pending action's tool arguments, tool metadata
+	 * and edited arguments into maps.
+	 */
 	private static List<Map<String, Object>> normalizePendingActions(List<Map<String, Object>> actions) {
+		// No actions gives an empty list
 		if (actions == null) {
 			return new ArrayList<>();
 		}
@@ -783,11 +1050,17 @@ public final class AgentRunService {
 		return actions;
 	}
 
+	/**
+	 * Puts the approvals a run waits on in its run map, under pendingActions: empty
+	 * unless the run is INPUT_REQUIRED.
+	 */
 	private static void populatePendingActions(Map<String, Object> run, String runId) {
+		// Empty by default, which stays for a run not waiting for input
 		run.put("pendingActions", new ArrayList<>());
 		if (!AgentRunStatus.INPUT_REQUIRED.name().equals(String.valueOf(run.get("status")))) {
 			return;
 		}
+		// The pending actions, with their JSON fields parsed
 		try {
 			run.put("pendingActions", normalizePendingActions(AgentRunActionStore.getPendingActions(runId)));
 		} catch (Exception e) {
@@ -795,10 +1068,23 @@ public final class AgentRunService {
 		}
 	}
 
+	/**
+	 * Adds the room messages a run wrote to its run map, under messages, read from
+	 * the given user's copy of the run's room.
+	 *
+	 * @param run    the run map
+	 * @param runId  the run
+	 * @param userId the user whose copy of the room is read, or null
+	 * @return the same run map
+	 */
 	private static Map<String, Object> attachMessages(Map<String, Object> run, String runId, String userId) {
 		String roomId = ValueUtils.trimToNull(run.get("roomId"));
+		// The run's room as the user holds it; none without a room id or a user
 		Room room = roomId != null && userId != null ? ModelInferenceLogsUtils.getRoomById(roomId, userId) : null;
+		// The messages tagged with the run, in the shape the UIs read
 		List<Map<String, Object>> messages = room == null ? new ArrayList<>() : collectRunMessages(room, runId);
+		// One CLI harness keeps its activity in a transcript, which is merged in
+		// between the run's question and its final reply
 		if (ClaudeCodeAgentHarness.NAME.equalsIgnoreCase(ValueUtils.trimToNull(run.get("harnessType")))) {
 			messages = ClaudeCodeRunActivityAdapter.projectMessages(run, messages);
 		}
@@ -806,30 +1092,44 @@ public final class AgentRunService {
 		return run;
 	}
 
+	/**
+	 * Replaces a JSON text field of an action with the map it holds, or with null
+	 * when the text is blank, malformed or not a JSON object.
+	 */
 	private static void normalizeJsonField(Map<String, Object> action, String key) {
 		Object value = action.get(key);
+		// A field that is not text, such as null, stays as it is
 		if (!(value instanceof String)) {
 			return;
 		}
 		String json = ((String) value).trim();
+		// Blank text becomes null
 		if (json.isEmpty()) {
 			action.put(key, null);
 			return;
 		}
+		// A JSON object becomes a map; any other JSON value becomes null
 		try {
 			Object parsed = GSON.fromJson(json, Object.class);
 			action.put(key, parsed instanceof Map ? parsed : null);
 		} catch (Exception e) {
+			// Malformed JSON becomes null and is logged
 			action.put(key, null);
 			logger.warn("AgentRunService: malformed {} JSON on actionId={}", key, action.get("actionId"));
 		}
 	}
 
+	/**
+	 * Reads a setting as a positive whole number, or the default when it is
+	 * missing, not a number, or not positive.
+	 */
 	private static long getLongProperty(String key, long defaultValue) {
 		String value = Utility.getDIHelperProperty(key);
+		// A missing setting uses the default
 		if (value == null || value.trim().isEmpty()) {
 			return defaultValue;
 		}
+		// Only a positive number replaces the default
 		try {
 			long parsed = Long.parseLong(value.trim());
 			return parsed > 0 ? parsed : defaultValue;
@@ -838,6 +1138,7 @@ public final class AgentRunService {
 		}
 	}
 
+	/** The primary login id of the insight's user, or null when there is none. */
 	private static String resolveUserId(Insight insight) {
 		if (insight == null) {
 			return null;
@@ -864,8 +1165,10 @@ public final class AgentRunService {
 		return token == null || token.getProvider() == null ? null : token.getProvider().getLabel();
 	}
 
+	/** The messages of a room tagged with a run, in the shape the UIs read. */
 	private static List<Map<String, Object>> collectRunMessages(Room room, String runId) {
 		List<AbstractMessage> runMessages = new ArrayList<>();
+		// Only the messages tagged with the run's id are kept
 		for (AbstractMessage message : room.getMessages()) {
 			if (message == null) {
 				continue;
@@ -875,10 +1178,16 @@ public final class AgentRunService {
 				runMessages.add(message);
 			}
 		}
+		// Converted to the shape the UIs read, with each tool call's project details
 		return RoomUtils.getMessagesForClient(room, runMessages);
 	}
 
+	/**
+	 * The id for a run: the calling thread's job id when no run has it yet,
+	 * otherwise a fresh time-ordered id.
+	 */
 	private String resolveRunId(Insight insight) {
+		// The thread's job id names the run, unless a run already has it
 		String threadJobId = ThreadStore.getJobId();
 		if (threadJobId != null && !threadJobId.trim().isEmpty()) {
 			String candidate = threadJobId.trim();
@@ -886,9 +1195,11 @@ public final class AgentRunService {
 				return candidate;
 			}
 		}
+		// Otherwise a fresh version 7 UUID, which is time-ordered
 		return GUID.v7().toUUID().toString();
 	}
 
+	/** Whether {@link #waitForRun} stops: the run ended, or it paused for input. */
 	private static boolean isTerminalStatus(String status) {
 		return AgentRunStatus.COMPLETED.name().equals(status) || AgentRunStatus.FAILED.name().equals(status)
 				|| AgentRunStatus.CANCELLED.name().equals(status)
