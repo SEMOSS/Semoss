@@ -43,7 +43,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import prerna.util.Constants;
-import prerna.util.DIHelper;
+import prerna.util.InternalUtility;
 
 class AppLogManagerTest {
 
@@ -52,7 +52,7 @@ class AppLogManagerTest {
 
 	@Test
 	void applicationLoggingIsOptIn() {
-		Properties properties = DIHelper.getInstance().getCoreProp();
+		Properties properties = InternalUtility.getCoreProp();
 		String previous = properties.getProperty(Constants.APP_LOGGING_ENABLED);
 		try {
 			properties.remove(Constants.APP_LOGGING_ENABLED);
