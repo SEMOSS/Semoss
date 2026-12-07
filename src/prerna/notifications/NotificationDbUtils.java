@@ -33,6 +33,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -40,11 +42,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
+import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -53,17 +57,24 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityUserUtils;
+import prerna.collaboration.CollaborationUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.engine.impl.owl.AbstractOwlCreator.OwlIndex;
-import prerna.util.ConnectionUtils;
 import prerna.util.NotificationConstants;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
 public class NotificationDbUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(NotificationDbUtils.class);
+
+	private static final Gson GSON = new Gson();
+
+	// App scopes with no project row behind them. Every signed-in user can read
+	// their notifications, so they count as accessible apps for everyone.
+	private static final List<String> SYSTEM_APP_SCOPE_IDS = List.of(CollaborationUtils.COLLABORATION_PROJECT_ID);
 
 	static boolean initialized = false;
 
@@ -88,6 +99,42 @@ public class NotificationDbUtils {
 	 */
 	public static boolean isInitalized() {
 		return NotificationDbUtils.initialized;
+	}
+
+	/**
+	 * Whether the user can read notifications scoped to an app: any signed-in user
+	 * for a system app such as Collaboration, otherwise viewers of the project.
+	 */
+	public static boolean canViewAppScope(User user, String projectId) {
+		if (StringUtils.isBlank(projectId)) {
+			return false;
+		}
+		String id = projectId.trim();
+		return SYSTEM_APP_SCOPE_IDS.contains(id) || SecurityProjectUtils.userCanViewProject(user, id);
+	}
+
+	/**
+	 * Normalizes a read-scope selector (blank means ALL) and checks that the user
+	 * may read it.
+	 *
+	 * @return ALL, SYSTEM, or APP
+	 */
+	public static String resolveReadScope(User user, String scopeType, String scopeId) {
+		String normalized = StringUtils.isBlank(scopeType) ? NotificationConstants.FetchScope.ALL
+				: scopeType.trim().toUpperCase();
+		if (!NotificationConstants.FetchScope.isValid(normalized)) {
+			throw new IllegalArgumentException("Notification scopeType must be ALL, SYSTEM, or APP");
+		}
+		if (NotificationConstants.FetchScope.APP.equals(normalized)) {
+			if (StringUtils.isBlank(scopeId)) {
+				throw new IllegalArgumentException("Notification scopeId is required when scopeType is APP");
+			}
+			if (!canViewAppScope(user, scopeId)) {
+				throw new IllegalArgumentException(
+						"Project does not exist or user does not have access to the project");
+			}
+		}
+		return normalized;
 	}
 
 	private static void initialize(List<Pair<String, List<Pair<String, String>>>> dbSchema) throws Exception {
@@ -119,7 +166,14 @@ public class NotificationDbUtils {
 	}
 
 	/**
-	 * Adapter for existing access-request notification producers.
+	 * Adapter for existing access-request notification producers. Notifies the
+	 * catalog's authors and the affected user.
+	 *
+	 * <p>
+	 * The recipients are read from the security database first. The notification
+	 * rows for every recipient are then inserted in one write on the notification
+	 * database, so either every recipient is notified or none is. A failed write is
+	 * logged and not thrown.
 	 */
 	public static void createNotification(User loggedInUser, String affectedUserId, String affectedUserType,
 			String catalogId, String notificationType, String notificationSource, String priority,
@@ -162,14 +216,19 @@ public class NotificationDbUtils {
 		String metadataJson = buildLegacyMetadata(affectedUserId, affectedUserType, affectedUserPreviousRole,
 				affectedUserNewRole, notificationType, notificationSource);
 
-		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+		List<Map<String, Object>> notified = new ArrayList<>();
 		for (Map<String, Object> recipient : recipients) {
-			if (recipient == null || recipient.get("userId") == null) {
-				continue;
+			if (recipient != null && recipient.get("userId") != null) {
+				notified.add(recipient);
 			}
-			PreparedStatement ps = null;
-			try {
-				ps = notificationDb.getPreparedStatement(query);
+		}
+		if (notified.isEmpty()) {
+			return;
+		}
+
+		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+		try {
+			QueryExecutionUtility.executeBatch(notificationDb, query, notified, (ps, recipient) -> {
 				int parameterIndex = 1;
 				ps.setString(parameterIndex++, GUID.v7().toUUID().toString());
 				ps.setString(parameterIndex++, type);
@@ -190,69 +249,89 @@ public class NotificationDbUtils {
 				ps.setString(parameterIndex++, metadataJson);
 				ps.setString(parameterIndex++, createdBy);
 				ps.setTimestamp(parameterIndex++, createdAt);
-
-				ps.execute();
-				if (!ps.getConnection().getAutoCommit()) {
-					ps.getConnection().commit();
-				}
-			} catch (SQLException e) {
-				classLogger.error("Failed to insert notification for recipient {} (type {}) on catalog {}",
-						recipient.get("userId"), recipient.get("userType"), catalogId, e);
-			} finally {
-				ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, ps);
-			}
+			});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to insert notifications for {} recipients on catalog {}", notified.size(),
+					catalogId, e);
 		}
 	}
 
-	static String insertNotificationEvent(String type, String scopeType, String scopeId,
-			String audienceType, String audienceId, String audienceUserType, String title, String message,
-			String priority, String displaySurface, String sourceType, String sourceId, String targetType,
-			String targetId, String metadataJson, String createdBy) {
-		return insertNotificationEvent(GUID.v7().toUUID().toString(), type, scopeType, scopeId, audienceType,
+	static String insertNotificationEvent(String type, String scopeType, String scopeId, String audienceType,
+			String audienceId, String audienceUserType, String title, String message, String priority,
+			String displaySurface, String sourceType, String sourceId, String targetType, String targetId,
+			String metadataJson, String createdBy) {
+		return insertNotificationEventRow(GUID.v7().toUUID().toString(), type, scopeType, scopeId, audienceType,
 				audienceId, audienceUserType, title, message, priority, displaySurface, sourceType, sourceId,
 				targetType, targetId, metadataJson, createdBy);
 	}
 
-	// Caller-chosen id so a producer can find (and dismiss) its own notification later.
-	static String insertNotificationEvent(String notificationId, String type, String scopeType, String scopeId,
+	/**
+	 * Inserts under a caller-chosen id so a producer can find (and dismiss) its own
+	 * notification later. The id is also the idempotency key: a retried producer
+	 * gets the existing notification back instead of a duplicate.
+	 */
+	static String insertNotificationEventIfAbsent(String notificationId, String type, String scopeType, String scopeId,
 			String audienceType, String audienceId, String audienceUserType, String title, String message,
 			String priority, String displaySurface, String sourceType, String sourceId, String targetType,
 			String targetId, String metadataJson, String createdBy) {
+		if (notificationExists(notificationId)) {
+			return notificationId;
+		}
+		return insertNotificationEventRow(notificationId, type, scopeType, scopeId, audienceType, audienceId,
+				audienceUserType, title, message, priority, displaySurface, sourceType, sourceId, targetType, targetId,
+				metadataJson, createdBy);
+	}
+
+	private static boolean notificationExists(String notificationId) {
+		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
+		try {
+			return Boolean.TRUE.equals(QueryExecutionUtility.queryOne(notificationDb,
+					"SELECT 1 FROM NOTIFICATION_EVENT WHERE NOTIFICATION_ID = ?", ps -> ps.setString(1, notificationId),
+					rs -> true));
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException("Unable to check for notification " + notificationId, e);
+		}
+	}
+
+	private static String insertNotificationEventRow(String notificationId, String type, String scopeType,
+			String scopeId, String audienceType, String audienceId, String audienceUserType, String title,
+			String message, String priority, String displaySurface, String sourceType, String sourceId,
+			String targetType, String targetId, String metadataJson, String createdBy) {
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
 		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-		PreparedStatement ps = null;
 		try {
-			ps = notificationDb.getPreparedStatement(query);
-			int parameterIndex = 1;
-			ps.setString(parameterIndex++, notificationId);
-			ps.setString(parameterIndex++, type);
-			ps.setString(parameterIndex++, scopeType);
-			ps.setString(parameterIndex++, scopeId);
-			ps.setString(parameterIndex++, audienceType);
-			ps.setString(parameterIndex++, audienceId);
-			ps.setString(parameterIndex++, audienceUserType);
-			ps.setString(parameterIndex++, title);
-			ps.setString(parameterIndex++, message);
-			ps.setString(parameterIndex++, priority);
-			ps.setString(parameterIndex++, normalizeDisplaySurface(displaySurface));
-			ps.setString(parameterIndex++, sourceType);
-			ps.setString(parameterIndex++, sourceId);
-			ps.setString(parameterIndex++, targetType);
-			ps.setString(parameterIndex++, targetId);
-			ps.setString(parameterIndex++, metadataJson);
-			ps.setString(parameterIndex++, createdBy);
-			ps.setTimestamp(parameterIndex++, Utility.getCurrentSqlTimestampUTC());
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+			QueryExecutionUtility.executeUpdate(notificationDb, query, ps -> {
+				int parameterIndex = 1;
+				ps.setString(parameterIndex++, notificationId);
+				ps.setString(parameterIndex++, type);
+				ps.setString(parameterIndex++, scopeType);
+				ps.setString(parameterIndex++, scopeId);
+				ps.setString(parameterIndex++, audienceType);
+				ps.setString(parameterIndex++, audienceId);
+				ps.setString(parameterIndex++, audienceUserType);
+				ps.setString(parameterIndex++, title);
+				ps.setString(parameterIndex++, message);
+				ps.setString(parameterIndex++, priority);
+				ps.setString(parameterIndex++, normalizeDisplaySurface(displaySurface));
+				ps.setString(parameterIndex++, sourceType);
+				ps.setString(parameterIndex++, sourceId);
+				ps.setString(parameterIndex++, targetType);
+				ps.setString(parameterIndex++, targetId);
+				ps.setString(parameterIndex++, metadataJson);
+				ps.setString(parameterIndex++, createdBy);
+				ps.setTimestamp(parameterIndex++, Utility.getCurrentSqlTimestampUTC());
+			});
 			return notificationId;
-		} catch (SQLException e) {
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Failed to insert notification event [type={}, scopeType={}, scopeId={}]", type,
 					scopeType, scopeId, e);
 			throw new IllegalStateException("Unable to create notification", e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, ps);
 		}
 	}
 
@@ -260,8 +339,8 @@ public class NotificationDbUtils {
 		return fetchNotifications(user, NotificationConstants.FetchScope.ALL, null, limit, offset);
 	}
 
-	public static List<Map<String, Object>> fetchNotifications(User user, String scopeType, String scopeId, String limit,
-			String offset) {
+	public static List<Map<String, Object>> fetchNotifications(User user, String scopeType, String scopeId,
+			String limit, String offset) {
 		List<Pair<String, String>> userIdAndTypeList = User.getUserIdAndType(user);
 		if (userIdAndTypeList.isEmpty()) {
 			return new ArrayList<>();
@@ -273,20 +352,21 @@ public class NotificationDbUtils {
 		List<Object> readParameters = new ArrayList<>();
 		String audienceCondition = buildVisibleAudienceSqlCondition(userIdAndTypeList, accessibleProjectIds,
 				audienceParameters);
-		String scopeCondition = buildVisibleScopeSqlCondition(scopeType, scopeId, accessibleProjectIds, scopeParameters);
+		String scopeCondition = buildVisibleScopeSqlCondition(scopeType, scopeId, accessibleProjectIds,
+				scopeParameters);
 		String dismissedCondition = buildStateExistsSqlCondition("us", userIdAndTypeList, dismissedParameters,
 				"us.IS_DISMISSED = TRUE");
 		String readCondition = buildStateExistsSqlCondition("urs", userIdAndTypeList, readParameters,
 				"urs.IS_READ = TRUE");
 
 		StringBuilder query = new StringBuilder();
-		query.append("SELECT n.NOTIFICATION_ID, n.TYPE, n.SCOPE_TYPE, n.SCOPE_ID, n.AUDIENCE_TYPE, ")
-				.append("n.AUDIENCE_ID, n.AUDIENCE_USER_TYPE, n.TITLE, n.MESSAGE, n.PRIORITY, n.DISPLAY_SURFACE, n.SOURCE_TYPE, ")
+		query.append("SELECT n.NOTIFICATION_ID, n.TYPE, n.SCOPE_TYPE, n.SCOPE_ID, n.AUDIENCE_TYPE, ").append(
+				"n.AUDIENCE_ID, n.AUDIENCE_USER_TYPE, n.TITLE, n.MESSAGE, n.PRIORITY, n.DISPLAY_SURFACE, n.SOURCE_TYPE, ")
 				.append("n.SOURCE_ID, n.TARGET_TYPE, n.TARGET_ID, n.METADATA_JSON, n.CREATED_BY, n.CREATED_AT, ")
 				.append("CASE WHEN EXISTS (SELECT 1 FROM NOTIFICATION_USER_STATE urs WHERE urs.NOTIFICATION_ID = n.NOTIFICATION_ID AND ")
 				.append(readCondition).append(") THEN TRUE ELSE FALSE END AS IS_READ ")
-				.append("FROM NOTIFICATION_EVENT n WHERE (").append(audienceCondition).append(") ")
-				.append("AND (").append(scopeCondition).append(") ")
+				.append("FROM NOTIFICATION_EVENT n WHERE (").append(audienceCondition).append(") ").append("AND (")
+				.append(scopeCondition).append(") ")
 				.append("AND NOT EXISTS (SELECT 1 FROM NOTIFICATION_USER_STATE us WHERE us.NOTIFICATION_ID = n.NOTIFICATION_ID AND ")
 				.append(dismissedCondition).append(") ").append("ORDER BY n.CREATED_AT DESC");
 		List<Object> parameters = new ArrayList<>();
@@ -320,15 +400,25 @@ public class NotificationDbUtils {
 	}
 
 	public static int deleteNotification(User user, String notificationId) {
-		return deleteNotification(User.getUserIdAndType(user), getAccessibleProjectIds(user), notificationId);
+		return deleteNotification(user, notificationId, NotificationConstants.FetchScope.ALL, null);
+	}
+
+	/**
+	 * Dismisses one notification, or every visible notification in the scope when
+	 * notificationId is null.
+	 */
+	public static int deleteNotification(User user, String notificationId, String scopeType, String scopeId) {
+		return deleteNotification(User.getUserIdAndType(user), getAccessibleProjectIds(user), notificationId, scopeType,
+				scopeId);
 	}
 
 	public static int deleteNotification(List<Pair<String, String>> recipientPairs, String notificationId) {
-		return deleteNotification(recipientPairs, new ArrayList<>(), notificationId);
+		return deleteNotification(recipientPairs, new ArrayList<>(), notificationId,
+				NotificationConstants.FetchScope.ALL, null);
 	}
 
 	private static int deleteNotification(List<Pair<String, String>> recipientPairs, List<String> accessibleProjectIds,
-			String notificationId) {
+			String notificationId, String scopeType, String scopeId) {
 		if (recipientPairs == null || recipientPairs.isEmpty()) {
 			return 0;
 		}
@@ -338,8 +428,8 @@ public class NotificationDbUtils {
 				notificationIds.add(notificationId);
 			}
 		} else {
-			notificationIds.addAll(fetchVisibleNotificationIds(recipientPairs, accessibleProjectIds,
-					NotificationConstants.FetchScope.ALL, null));
+			notificationIds.addAll(
+					fetchVisibleNotificationIds(recipientPairs, accessibleProjectIds, scopeType, scopeId, false));
 		}
 		int count = 0;
 		Timestamp dismissedAt = Utility.getCurrentSqlTimestampUTC();
@@ -354,23 +444,32 @@ public class NotificationDbUtils {
 	}
 
 	public static void resetNotificationActionType(User user) {
-		resetNotificationActionType(user, NotificationConstants.FetchScope.ALL, null);
+		markAllNotificationsRead(user, NotificationConstants.FetchScope.ALL, null);
 	}
 
 	public static void resetNotificationActionType(User user, String scopeType, String scopeId) {
+		markAllNotificationsRead(user, scopeType, scopeId);
+	}
+
+	/**
+	 * Marks every unread notification the user can see in the scope as read.
+	 * Already-read notifications keep their original read time.
+	 *
+	 * @return the number of notifications marked
+	 */
+	public static int markAllNotificationsRead(User user, String scopeType, String scopeId) {
 		List<Pair<String, String>> userIdAndTypeList = User.getUserIdAndType(user);
-		if (userIdAndTypeList.isEmpty()) {
-			return;
-		}
 		Pair<String, String> statePair = firstValidPair(userIdAndTypeList);
 		if (statePair == null) {
-			return;
+			return 0;
 		}
 		Timestamp readAt = Utility.getCurrentSqlTimestampUTC();
+		int count = 0;
 		for (String notificationId : fetchVisibleNotificationIds(userIdAndTypeList, getAccessibleProjectIds(user),
-				scopeType, scopeId)) {
-			upsertNotificationState(notificationId, statePair, true, readAt, null, null);
+				scopeType, scopeId, true)) {
+			count += upsertNotificationState(notificationId, statePair, true, readAt, null, null);
 		}
+		return count;
 	}
 
 	public static void markNotificationRead(String notificationId, Timestamp readDate) {
@@ -383,7 +482,8 @@ public class NotificationDbUtils {
 	}
 
 	public static int markNotificationRead(User user, String notificationId, Timestamp readDate) {
-		return markNotificationRead(notificationId, readDate, User.getUserIdAndType(user), getAccessibleProjectIds(user));
+		return markNotificationRead(notificationId, readDate, User.getUserIdAndType(user),
+				getAccessibleProjectIds(user));
 	}
 
 	private static int markNotificationRead(String notificationId, Timestamp readDate,
@@ -408,7 +508,8 @@ public class NotificationDbUtils {
 	}
 
 	public static int fetchNewNotificationCount(User user, String scopeType, String scopeId) {
-		return fetchNewNotificationCount(User.getUserIdAndType(user), getAccessibleProjectIds(user), scopeType, scopeId);
+		return fetchNewNotificationCount(User.getUserIdAndType(user), getAccessibleProjectIds(user), scopeType,
+				scopeId);
 	}
 
 	public static int fetchNewNotificationCount(List<Pair<String, String>> recipientPairs) {
@@ -427,7 +528,8 @@ public class NotificationDbUtils {
 		List<Object> readParameters = new ArrayList<>();
 		String audienceCondition = buildVisibleAudienceSqlCondition(recipientPairs, accessibleProjectIds,
 				audienceParameters);
-		String scopeCondition = buildVisibleScopeSqlCondition(scopeType, scopeId, accessibleProjectIds, scopeParameters);
+		String scopeCondition = buildVisibleScopeSqlCondition(scopeType, scopeId, accessibleProjectIds,
+				scopeParameters);
 		String dismissedCondition = buildStateExistsSqlCondition("us", recipientPairs, dismissedParameters,
 				"us.IS_DISMISSED = TRUE");
 		String readCondition = buildStateExistsSqlCondition("urs", recipientPairs, readParameters,
@@ -444,39 +546,29 @@ public class NotificationDbUtils {
 				+ "AND NOT EXISTS (SELECT 1 FROM NOTIFICATION_USER_STATE urs WHERE urs.NOTIFICATION_ID = n.NOTIFICATION_ID AND "
 				+ readCondition + ")";
 
-		PreparedStatement ps = null;
 		try {
-			ps = notificationDb.getPreparedStatement(query);
-			setParameters(ps, parameters);
-			try (ResultSet rs = ps.executeQuery()) {
-				if (rs.next()) {
-					return rs.getInt(1);
-				}
-			}
-		} catch (SQLException e) {
+			return java.util.Objects.requireNonNullElse(QueryExecutionUtility.queryOne(notificationDb, query, ps -> {
+				setParameters(ps, parameters);
+			}, rs -> rs.getInt(1)), 0);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Failed to fetch new notification count for recipient pairs {}", recipientPairs, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, ps);
 		}
 		return 0;
 	}
 
 	private static List<Map<String, Object>> executeNotificationFetch(String query, List<Object> parameters) {
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
-		PreparedStatement ps = null;
 		List<Map<String, Object>> rows = new ArrayList<>();
 		try {
-			ps = notificationDb.getPreparedStatement(query);
-			setParameters(ps, parameters);
-			try (ResultSet rs = ps.executeQuery()) {
-				while (rs.next()) {
-					rows.add(mapNotificationRow(rs));
-				}
-			}
-		} catch (SQLException e) {
+			QueryExecutionUtility.queryList(notificationDb, query, ps -> {
+				setParameters(ps, parameters);
+			}, rs -> mapNotificationRow(rs), rows);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Failed to fetch notifications", e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, ps);
 		}
 		return rows;
 	}
@@ -489,6 +581,7 @@ public class NotificationDbUtils {
 		String sourceId = getString(rs, "SOURCE_ID");
 		String targetId = getString(rs, "TARGET_ID");
 		String catalogId = targetId != null ? targetId : sourceId;
+		Timestamp createdAt = rs.getTimestamp("CREATED_AT");
 
 		row.put("notification_id", getString(rs, "NOTIFICATION_ID"));
 		row.put("recipient_id", getString(rs, "AUDIENCE_ID"));
@@ -502,7 +595,7 @@ public class NotificationDbUtils {
 		row.put("display_surface", normalizeDisplaySurface(getString(rs, "DISPLAY_SURFACE")));
 		row.put("notification_type", legacyType == null ? getString(rs, "TYPE") : legacyType);
 		row.put("catalog_id", catalogId);
-		row.put("notification_createddate", rs.getTimestamp("CREATED_AT"));
+		row.put("notification_createddate", createdAt);
 		row.put("notification_readdate", null);
 		row.put("notification_source", deriveLegacyNotificationSource(sourceType, getString(rs, "SCOPE_TYPE")));
 		row.put("recipient_user_id", getMetadataString(metadata, "affectedUserId"));
@@ -515,7 +608,17 @@ public class NotificationDbUtils {
 		row.put("scope_id", getString(rs, "SCOPE_ID"));
 		row.put("target_type", getString(rs, "TARGET_TYPE"));
 		row.put("target_id", targetId);
+		// For clients that route by type: an unambiguous timestamp and the producer's
+		// metadata (e.g. the delegation a Collaboration notification is about).
+		row.put("created_at", toIsoUtc(createdAt));
+		row.put("metadata", GSON.fromJson(metadata, Map.class));
 		return row;
+	}
+
+	// CREATED_AT holds UTC wall-clock time; see Utility.getCurrentSqlTimestampUTC.
+	private static String toIsoUtc(Timestamp timestamp) {
+		return timestamp == null ? null
+				: timestamp.toLocalDateTime().atOffset(ZoneOffset.UTC).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
 	}
 
 	private static void hydrateLegacyDisplayFields(List<Map<String, Object>> notificationList) {
@@ -558,44 +661,49 @@ public class NotificationDbUtils {
 	}
 
 	private static List<String> fetchVisibleNotificationIds(List<Pair<String, String>> recipientPairs,
-			List<String> accessibleProjectIds, String scopeType, String scopeId) {
+			List<String> accessibleProjectIds, String scopeType, String scopeId, boolean unreadOnly) {
 		List<Object> audienceParameters = new ArrayList<>();
 		List<Object> scopeParameters = new ArrayList<>();
 		List<Object> dismissedParameters = new ArrayList<>();
+		List<Object> readParameters = new ArrayList<>();
 		String audienceCondition = buildVisibleAudienceSqlCondition(recipientPairs, accessibleProjectIds,
 				audienceParameters);
-		String scopeCondition = buildVisibleScopeSqlCondition(scopeType, scopeId, accessibleProjectIds, scopeParameters);
+		String scopeCondition = buildVisibleScopeSqlCondition(scopeType, scopeId, accessibleProjectIds,
+				scopeParameters);
 		String dismissedCondition = buildStateExistsSqlCondition("us", recipientPairs, dismissedParameters,
 				"us.IS_DISMISSED = TRUE");
 		List<Object> parameters = new ArrayList<>();
 		parameters.addAll(audienceParameters);
 		parameters.addAll(scopeParameters);
 		parameters.addAll(dismissedParameters);
-		String query = "SELECT n.NOTIFICATION_ID FROM NOTIFICATION_EVENT n WHERE (" + audienceCondition + ") "
-				+ "AND (" + scopeCondition + ") "
+		String query = "SELECT n.NOTIFICATION_ID FROM NOTIFICATION_EVENT n WHERE (" + audienceCondition + ") " + "AND ("
+				+ scopeCondition + ") "
 				+ "AND NOT EXISTS (SELECT 1 FROM NOTIFICATION_USER_STATE us WHERE us.NOTIFICATION_ID = n.NOTIFICATION_ID AND "
 				+ dismissedCondition + ")";
+		if (unreadOnly) {
+			String readCondition = buildStateExistsSqlCondition("urs", recipientPairs, readParameters,
+					"urs.IS_READ = TRUE");
+			parameters.addAll(readParameters);
+			query += " AND NOT EXISTS (SELECT 1 FROM NOTIFICATION_USER_STATE urs WHERE urs.NOTIFICATION_ID = n.NOTIFICATION_ID AND "
+					+ readCondition + ")";
+		}
 		List<String> ids = new ArrayList<>();
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
-		PreparedStatement ps = null;
+		String notificationQuery = query;
 		try {
-			ps = notificationDb.getPreparedStatement(query);
-			setParameters(ps, parameters);
-			try (ResultSet rs = ps.executeQuery()) {
-				while (rs.next()) {
-					ids.add(rs.getString(1));
-				}
-			}
-		} catch (SQLException e) {
+			QueryExecutionUtility.queryList(notificationDb, notificationQuery, ps -> {
+				setParameters(ps, parameters);
+			}, rs -> rs.getString(1), ids);
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Failed to fetch visible notification ids for recipient pairs {}", recipientPairs, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, ps);
 		}
 		return ids;
 	}
 
-	private static boolean isNotificationVisibleToUser(String notificationId,
-			List<Pair<String, String>> recipientPairs, List<String> accessibleProjectIds) {
+	private static boolean isNotificationVisibleToUser(String notificationId, List<Pair<String, String>> recipientPairs,
+			List<String> accessibleProjectIds) {
 		List<Object> audienceParameters = new ArrayList<>();
 		List<Object> scopeParameters = new ArrayList<>();
 		List<Object> dismissedParameters = new ArrayList<>();
@@ -610,23 +718,20 @@ public class NotificationDbUtils {
 		parameters.addAll(scopeParameters);
 		parameters.add(notificationId);
 		parameters.addAll(dismissedParameters);
-		String query = "SELECT 1 FROM NOTIFICATION_EVENT n WHERE (" + audienceCondition + ") "
-				+ "AND (" + scopeCondition + ") " + "AND n.NOTIFICATION_ID = ? "
+		String query = "SELECT 1 FROM NOTIFICATION_EVENT n WHERE (" + audienceCondition + ") " + "AND ("
+				+ scopeCondition + ") " + "AND n.NOTIFICATION_ID = ? "
 				+ "AND NOT EXISTS (SELECT 1 FROM NOTIFICATION_USER_STATE us WHERE us.NOTIFICATION_ID = n.NOTIFICATION_ID AND "
 				+ dismissedCondition + ")";
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
-		PreparedStatement ps = null;
 		try {
-			ps = notificationDb.getPreparedStatement(query);
-			setParameters(ps, parameters);
-			try (ResultSet rs = ps.executeQuery()) {
-				return rs.next();
-			}
-		} catch (SQLException e) {
+			return Boolean.TRUE.equals(QueryExecutionUtility.queryOne(notificationDb, query, ps -> {
+				setParameters(ps, parameters);
+			}, rs -> true));
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Failed to check notification visibility [notificationId={}, recipientPairs={}]",
 					notificationId, recipientPairs, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, ps);
 		}
 		return false;
 	}
@@ -634,8 +739,6 @@ public class NotificationDbUtils {
 	private static int upsertNotificationState(String notificationId, Pair<String, String> userPair, Boolean isRead,
 			Timestamp readAt, Boolean isDismissed, Timestamp dismissedAt) {
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
-		PreparedStatement updatePs = null;
-		PreparedStatement insertPs = null;
 		try {
 			List<String> sets = new ArrayList<>();
 			List<Object> parameters = new ArrayList<>();
@@ -659,32 +762,31 @@ public class NotificationDbUtils {
 			parameters.add(userPair.getValue1());
 			String update = "UPDATE NOTIFICATION_USER_STATE SET " + String.join(", ", sets)
 					+ " WHERE NOTIFICATION_ID = ? AND USER_ID = ? AND USER_TYPE = ?";
-			updatePs = notificationDb.getPreparedStatement(update);
-			setParameters(updatePs, parameters);
-			int updated = updatePs.executeUpdate();
-			if (updated == 0) {
-				insertPs = notificationDb.getPreparedStatement(
-						"INSERT INTO NOTIFICATION_USER_STATE (NOTIFICATION_ID,USER_ID,USER_TYPE,IS_READ,READ_AT,IS_DISMISSED,DISMISSED_AT) VALUES (?,?,?,?,?,?,?)");
-				insertPs.setString(1, notificationId);
-				insertPs.setString(2, userPair.getValue0());
-				insertPs.setString(3, userPair.getValue1());
-				insertPs.setBoolean(4, isRead != null && isRead.booleanValue());
-				insertPs.setTimestamp(5, readAt);
-				insertPs.setBoolean(6, isDismissed != null && isDismissed.booleanValue());
-				insertPs.setTimestamp(7, dismissedAt);
-				insertPs.executeUpdate();
-			}
-			Connection conn = updatePs.getConnection();
-			if (conn != null && !conn.getAutoCommit()) {
-				conn.commit();
-			}
-			return 1;
-		} catch (SQLException e) {
+			return QueryExecutionUtility.write(notificationDb, connection -> {
+				try (PreparedStatement updatePs = connection.prepareStatement(update)) {
+					setParameters(updatePs, parameters);
+					int updated = updatePs.executeUpdate();
+					if (updated == 0) {
+						QueryExecutionUtility.executeUpdate(connection,
+								"INSERT INTO NOTIFICATION_USER_STATE (NOTIFICATION_ID,USER_ID,USER_TYPE,IS_READ,READ_AT,IS_DISMISSED,DISMISSED_AT) VALUES (?,?,?,?,?,?,?)",
+								insertPs -> {
+									insertPs.setString(1, notificationId);
+									insertPs.setString(2, userPair.getValue0());
+									insertPs.setString(3, userPair.getValue1());
+									insertPs.setBoolean(4, isRead != null && isRead.booleanValue());
+									insertPs.setTimestamp(5, readAt);
+									insertPs.setBoolean(6, isDismissed != null && isDismissed.booleanValue());
+									insertPs.setTimestamp(7, dismissedAt);
+								});
+					}
+					return 1;
+				}
+			});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Failed to upsert notification state [notificationId={}, userPair={}]", notificationId,
 					userPair, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, insertPs);
-			ConnectionUtils.closeAllConnectionsIfPooling(notificationDb, updatePs);
 		}
 		return 0;
 	}
@@ -702,13 +804,12 @@ public class NotificationDbUtils {
 			parameters.add(pair.getValue0());
 			parameters.add(pair.getValue1());
 		}
-		if (accessibleProjectIds != null && !accessibleProjectIds.isEmpty()) {
-			conditions.add("(n.AUDIENCE_TYPE = ? AND n.SCOPE_TYPE = ? AND n.SCOPE_ID IN ("
-					+ String.join(",", java.util.Collections.nCopies(accessibleProjectIds.size(), "?")) + "))");
-			parameters.add(NotificationConstants.Audience.APP_MEMBERS);
-			parameters.add(NotificationConstants.Scope.APP);
-			parameters.addAll(accessibleProjectIds);
-		}
+		List<String> projectIds = withSystemAppScopes(accessibleProjectIds);
+		conditions.add("(n.AUDIENCE_TYPE = ? AND n.SCOPE_TYPE = ? AND n.SCOPE_ID IN ("
+				+ String.join(",", java.util.Collections.nCopies(projectIds.size(), "?")) + "))");
+		parameters.add(NotificationConstants.Audience.APP_MEMBERS);
+		parameters.add(NotificationConstants.Scope.APP);
+		parameters.addAll(projectIds);
 		conditions.add("(n.AUDIENCE_TYPE = ?)");
 		parameters.add(NotificationConstants.Audience.GLOBAL);
 		return String.join(" OR ", conditions);
@@ -716,7 +817,8 @@ public class NotificationDbUtils {
 
 	private static String buildVisibleScopeSqlCondition(String scopeType, String scopeId,
 			List<String> accessibleProjectIds, List<Object> parameters) {
-		String normalizedScopeType = scopeType == null ? NotificationConstants.FetchScope.ALL : scopeType.trim().toUpperCase();
+		String normalizedScopeType = scopeType == null ? NotificationConstants.FetchScope.ALL
+				: scopeType.trim().toUpperCase();
 		if (!NotificationConstants.FetchScope.isValid(normalizedScopeType)) {
 			throw new IllegalArgumentException("Notification scopeType must be ALL, SYSTEM, or APP");
 		}
@@ -732,15 +834,25 @@ public class NotificationDbUtils {
 			parameters.add(scopeId.trim());
 			return "n.SCOPE_TYPE = ? AND n.SCOPE_ID = ?";
 		}
-		if (accessibleProjectIds == null || accessibleProjectIds.isEmpty()) {
-			parameters.add(NotificationConstants.Scope.SYSTEM);
-			return "n.SCOPE_TYPE = ?";
-		}
+		List<String> projectIds = withSystemAppScopes(accessibleProjectIds);
 		parameters.add(NotificationConstants.Scope.SYSTEM);
 		parameters.add(NotificationConstants.Scope.APP);
-		parameters.addAll(accessibleProjectIds);
+		parameters.addAll(projectIds);
 		return "n.SCOPE_TYPE = ? OR (n.SCOPE_TYPE = ? AND n.SCOPE_ID IN ("
-				+ String.join(",", java.util.Collections.nCopies(accessibleProjectIds.size(), "?")) + "))";
+				+ String.join(",", java.util.Collections.nCopies(projectIds.size(), "?")) + "))";
+	}
+
+	// Every recipient can read system app notifications, including server-side
+	// callers that only know the recipient's id.
+	private static List<String> withSystemAppScopes(List<String> accessibleProjectIds) {
+		List<String> projectIds = accessibleProjectIds == null ? new ArrayList<>()
+				: new ArrayList<>(accessibleProjectIds);
+		for (String id : SYSTEM_APP_SCOPE_IDS) {
+			if (!projectIds.contains(id)) {
+				projectIds.add(id);
+			}
+		}
+		return projectIds;
 	}
 
 	private static List<String> getAccessibleProjectIds(User user) {

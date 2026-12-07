@@ -34,9 +34,11 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /**
  * Reads one message posted in a Teams channel, or one reply to it.
@@ -66,12 +68,12 @@ public class MicrosoftTeamsGetChannelMessageReactor extends AbstractMicrosoftTea
 	}
 
 	@Override
-	public NounMetadata execute() {
+	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
-		String teamId = trimToNull(this.keyValue.get(TEAM_ID));
-		String channelId = trimToNull(this.keyValue.get(CHANNEL_ID));
-		String messageId = trimToNull(this.keyValue.get(MESSAGE_ID));
-		String replyId = trimToNull(this.keyValue.get(REPLY_ID));
+		String teamId = ValueUtils.trimToNull(this.keyValue.get(TEAM_ID));
+		String channelId = ValueUtils.trimToNull(this.keyValue.get(CHANNEL_ID));
+		String messageId = ValueUtils.trimToNull(this.keyValue.get(MESSAGE_ID));
+		String replyId = ValueUtils.trimToNull(this.keyValue.get(REPLY_ID));
 		boolean includeReplies = Boolean.parseBoolean(this.keyValue.get(INCLUDE_REPLIES));
 		int maxBodyChars = positiveInt(MAX_BODY_CHARS, DEFAULT_MAX_BODY_CHARS, Integer.MAX_VALUE);
 
@@ -107,15 +109,12 @@ public class MicrosoftTeamsGetChannelMessageReactor extends AbstractMicrosoftTea
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Read one message posted in a Microsoft Teams channel, with the replies underneath it when they are asked for.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(REPLY_ID)) {
-			return "Optional id of a reply to the message, which is what is read when it is given.";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Read one message posted in a Microsoft Teams channel, with the replies underneath it when they are asked for.")
+				.key(TEAM_ID, TEAM_ID_DESCRIPTION).key(CHANNEL_ID, CHANNEL_ID_DESCRIPTION)
+				.key(MESSAGE_ID, MESSAGE_ID_DESCRIPTION).key(INCLUDE_REPLIES, INCLUDE_REPLIES_DESCRIPTION)
+				.key(MAX_BODY_CHARS, MAX_BODY_CHARS_DESCRIPTION)
+				.key(REPLY_ID, "Optional id of a reply to the message, which is what is read when it is given.");
 	}
 }

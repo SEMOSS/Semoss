@@ -51,6 +51,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.HttpHelperUtility;
 import prerna.util.BeanFiller;
 import prerna.util.SocialPropertiesUtil;
+import prerna.util.ValueUtils;
 
 /**
  * Base implementation of {@link IAccessTokenFiller} that owns the full OAuth2
@@ -74,8 +75,6 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	protected static final Logger classLogger = LogManager.getLogger(AbstractOAuthTokenFiller.class);
 	protected static final SocialPropertiesUtil socialData = SocialPropertiesUtil.getInstance();
 	private static final String UTF8 = StandardCharsets.UTF_8.name();
-
-	public static final String REFRESH_TOKEN_KEY = "refresh_token";
 
 	// fallback redirect/callback URL used when {prefix}redirect_uri is not
 	// configured; supplied per request by the unified login endpoint
@@ -154,6 +153,17 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 		return null;
 	}
 
+	/**
+	 * The scope the sign in asks for: {@code {prefix}scope} from social.properties,
+	 * or the provider's default when that is not set.
+	 *
+	 * @param prefix social.properties prefix for the provider, such as {@code ms_}
+	 * @return the requested scopes as one string, or null when there are none
+	 */
+	public String getRequestedScope(String prefix) {
+		return resolve(socialData.getProperty(prefix + "scope"), getDefaultScope(prefix));
+	}
+
 	/** Extra provider-specific query params appended to the authorize redirect. */
 	protected Map<String, String> getExtraAuthorizeParams(String prefix) {
 		return new LinkedHashMap<>();
@@ -163,11 +173,6 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	 * Whether {@code &response_mode=query} is appended to the authorize redirect.
 	 */
 	protected boolean includeResponseMode() {
-		return true;
-	}
-
-	/** Whether {@code &state=...} is appended to the authorize redirect. */
-	protected boolean includeState() {
 		return true;
 	}
 
@@ -203,10 +208,10 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	public String buildAuthorizeRedirect(String prefix, String state) {
 		String clientId = socialData.getProperty(prefix + "client_id");
 		String redirectUri = resolveRedirectUri(prefix);
-		String scope = resolve(socialData.getProperty(prefix + "scope"), getDefaultScope(prefix));
+		String scope = getRequestedScope(prefix);
 		String authUrl = resolve(socialData.getProperty(prefix + "auth_url"), getDefaultAuthorizeUrl(prefix));
 
-		if (isBlank(authUrl)) {
+		if (ValueUtils.isBlank(authUrl)) {
 			throw new IllegalArgumentException("Authorize URL can not be null or empty");
 		}
 
@@ -218,12 +223,10 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 		if (includeResponseMode()) {
 			sb.append("&response_mode=query");
 		}
-		if (!isBlank(scope)) {
+		if (!ValueUtils.isBlank(scope)) {
 			sb.append("&scope=").append(encode(scope));
 		}
-		if (includeState()) {
-			sb.append("&state=").append(state);
-		}
+		sb.append("&state=").append(state);
 		for (Map.Entry<String, String> extra : getExtraAuthorizeParams(prefix).entrySet()) {
 			sb.append("&").append(extra.getKey()).append("=").append(extra.getValue());
 		}
@@ -242,10 +245,10 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 		String clientId = socialData.getProperty(prefix + "client_id");
 		String clientSecret = socialData.getProperty(prefix + "secret_key");
 		String redirectUri = resolveRedirectUri(prefix);
-		String scope = resolve(socialData.getProperty(prefix + "scope"), getDefaultScope(prefix));
+		String scope = getRequestedScope(prefix);
 		String tokenUrl = resolve(socialData.getProperty(prefix + "token_url"), getDefaultTokenUrl(prefix));
 
-		if (isBlank(tokenUrl)) {
+		if (ValueUtils.isBlank(tokenUrl)) {
 			throw new IllegalArgumentException("Token URL can not be null or empty");
 		}
 
@@ -255,7 +258,7 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 		params.put("code", code);
 		params.put("grant_type", "authorization_code");
 		params.put("client_secret", clientSecret);
-		if (includeScopeInTokenRequest() && !isBlank(scope)) {
+		if (includeScopeInTokenRequest() && !ValueUtils.isBlank(scope)) {
 			params.put("scope", scope);
 		}
 
@@ -286,12 +289,13 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 			String userInfoUrl = resolve(socialData.getProperty(prefix + "userinfo_url"),
 					getDefaultUserInfoUrl(prefix));
 			// no userinfo endpoint => profile is fetched lazily elsewhere; nothing to fill
-			if (isBlank(userInfoUrl)) {
+			if (ValueUtils.isBlank(userInfoUrl)) {
 				return;
 			}
 			output = userInfoUsesPost()
 					? HttpHelperUtility.makePostCall(userInfoUrl, accessToken.getAccess_token(), null, true)
-					: HttpHelperUtility.makeGetCall(userInfoUrl, accessToken.getAccess_token(), null, true);
+					: HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(), userInfoUrl,
+							HttpHelperUtility.bearerJsonHeaders(accessToken.getAccess_token()));
 		}
 
 		if (sanitize) {
@@ -327,7 +331,9 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 
 	private void fetchAndFill(AccessToken accessToken, String userInfoUrl, String jsonPattern, String[] beanProps,
 			Map<String, Object> params, boolean sanitize) {
-		String output = HttpHelperUtility.makeGetCall(userInfoUrl, accessToken.getAccess_token(), params, true);
+		String output = HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(),
+				HttpHelperUtility.withQueryParameters(userInfoUrl, params),
+				HttpHelperUtility.bearerJsonHeaders(accessToken.getAccess_token()));
 		if (sanitize) {
 			output = output.replace("\\", "\\\\");
 		}
@@ -351,7 +357,8 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 			return;
 		}
 		String group_url = socialData.getProperty(prefix + "group_url");
-		String groupsJson = HttpHelperUtility.makeGetCall(group_url, accessToken.getAccess_token());
+		String groupsJson = HttpHelperUtility.getRequest(HttpHelperUtility.getSystemClient(), group_url,
+				HttpHelperUtility.bearerJsonHeaders(accessToken.getAccess_token()));
 		boolean sanitizeGroupResponse = Boolean.parseBoolean(socialData.getProperty(prefix + "sanitizeGroupResponse"));
 		if (sanitizeGroupResponse) {
 			groupsJson = groupsJson.replace("\\", "\\\\");
@@ -399,21 +406,17 @@ public abstract class AbstractOAuthTokenFiller implements IAccessTokenFiller {
 	 * {@code fallback}.
 	 */
 	protected String resolve(String configured, String fallback) {
-		return isBlank(configured) ? fallback : configured;
+		return ValueUtils.isBlank(configured) ? fallback : configured;
 	}
 
 	/**
 	 * Parse a comma-separated beanProps value, or {@code null} when not configured.
 	 */
 	protected static String[] parseBeanProps(String beanProps) {
-		if (isBlank(beanProps)) {
+		if (ValueUtils.isBlank(beanProps)) {
 			return null;
 		}
 		return beanProps.split(",", -1);
-	}
-
-	protected static boolean isBlank(String value) {
-		return value == null || value.trim().isEmpty();
 	}
 
 	/**

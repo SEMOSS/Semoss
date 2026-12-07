@@ -27,8 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.HashMap;
@@ -46,7 +44,7 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.ConnectionUtils;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SocialPropertiesUtil;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -87,13 +85,14 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(EMAIL_COL, "==", email));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", type));
 
+		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
+			exists = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user email exists.", e);
 		}
 
-		return false;
+		return exists;
 	}
 
 	/**
@@ -108,15 +107,16 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(USERID_COL));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(EMAIL_COL, "==", email));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", type));
+		String userId = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
-				return (String) wrapper.next().getValues()[0];
+				userId = (String) wrapper.next().getValues()[0];
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to retrieve user ID from email.", e);
 		}
 
-		return null;
+		return userId;
 	}
 
 	/**
@@ -131,6 +131,8 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		AuthProvider provider = null;
 		try {
 			provider = AuthProvider.valueOf(type);
+			// Only native, LinOTP and LDAP passwords can be reset here; see
+			// userResetPassword for where each is changed
 			if (provider != AuthProvider.NATIVE && provider != AuthProvider.LINOTP && provider != AuthProvider.LDAP) {
 				throw new IllegalArgumentException("Cannot reset password for type = '" + type + "'");
 			}
@@ -143,26 +145,25 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 		}
 
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
+		// A random UUID is the one time token the reset link carries
 		String uniqueToken = UUID.randomUUID().toString();
 
-		PreparedStatement ps = null;
 		try {
-			ps = securityDb.bulkInsertPreparedStatement(
-					new Object[] { "PASSWORD_RESET", "EMAIL", "TYPE", "TOKEN", "DATE_ADDED" });
-			int parameterIndex = 1;
-			ps.setString(parameterIndex++, email);
-			ps.setString(parameterIndex++, type);
-			ps.setString(parameterIndex++, uniqueToken);
-			ps.setTimestamp(parameterIndex++, timestamp);
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					securityDb.getQueryUtil().createInsertPreparedStatementString("PASSWORD_RESET",
+							new String[] { "EMAIL", "TYPE", "TOKEN", "DATE_ADDED" }),
+					ps -> {
+						int parameterIndex = 1;
+						ps.setString(parameterIndex++, email);
+						ps.setString(parameterIndex++, type);
+						ps.setString(parameterIndex++, uniqueToken);
+						ps.setTimestamp(parameterIndex++, timestamp);
+					});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Unable to determine whether the user is allowed to reset the password.", e);
 			throw new IllegalArgumentException("Error occurred inserting the request to update the password");
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 
 		return uniqueToken;
@@ -213,6 +214,9 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 					"This link to reset the password has expired, please request a new link");
 		}
 
+		// The token's email and login type find the account; a native password is
+		// stored in SMSS_USER, and LDAP and LinOTP passwords are changed through
+		// the configured LDAP authenticator
 		String userId = getUserIdFromEmail(email, provider.toString());
 		if (provider == AuthProvider.NATIVE) {
 			SecurityNativeUserUtils.performResetPassword(userId, newPassword);
@@ -239,20 +243,16 @@ public class SecurityPasswordResetUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean deleteToken(String token) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		PreparedStatement ps = null;
 		try {
-			ps = securityDb.getPreparedStatement("DELETE FROM PASSWORD_RESET WHERE TOKEN=?");
-			int parameterIndex = 1;
-			ps.setString(parameterIndex++, token);
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
+			QueryExecutionUtility.executeUpdate(securityDb, "DELETE FROM PASSWORD_RESET WHERE TOKEN=?", ps -> {
+				int parameterIndex = 1;
+				ps.setString(parameterIndex++, token);
+			});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Unable to delete token.", e);
 			return false;
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 
 		return true;

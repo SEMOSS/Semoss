@@ -34,14 +34,15 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.io.connector.google.AbstractGoogleReactor;
 import prerna.io.connector.google.GoogleLoginUtils;
-import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class GoogleDriveListReactor extends AbstractReactor {
+public class GoogleDriveListReactor extends AbstractGoogleReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleDriveListReactor.class);
 
@@ -51,7 +52,7 @@ public class GoogleDriveListReactor extends AbstractReactor {
 	}
 
 	@Override
-	public NounMetadata execute() {
+	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
 		String limitStr = this.keyValue.get(this.keysToGet[0]);
 		if (limitStr == null || limitStr.trim().isEmpty()) {
@@ -84,15 +85,8 @@ public class GoogleDriveListReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "List files from the user's Google Drive.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
-			return "Maximum number of files to return.";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("List files from the user's Google Drive.")
+				.key(ReactorKeysEnum.LIMIT, "Maximum number of files to return.");
 	}
 }

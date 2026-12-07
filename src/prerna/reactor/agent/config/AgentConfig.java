@@ -70,6 +70,7 @@ public final class AgentConfig {
 
 	// Agent specific params
 	private final Map<String, Object> agentParams;
+	private final boolean includeCurrentTime;
 
 	// Tool policy
 	private final boolean useDefaultAgentTools;
@@ -82,6 +83,18 @@ public final class AgentConfig {
 
 	// Filesystem
 	private final String workingDir;
+	private final String agentFilesDir;
+
+	// A Digital Twin, the display name of the person it answers about, whether that person is the one running it,
+	// and their persona as a section of its prompt
+	private final boolean digitalTwin;
+	private final String digitalTwinOwner;
+	private final boolean digitalTwinOwnChat;
+	private final String digitalTwinPersona;
+
+	// What the Collaboration Agent is told in its owner's own chat, where it is their own Digital Twin: who it is
+	// and the parts of their persona it thinks with
+	private final String mainTwinPrompt;
 
 	// MCP tool projects (union of WORKSPACE_RESOURCE + room.options.mcp[])
 	private final List<Map<String, String>> mcps;
@@ -130,11 +143,18 @@ public final class AgentConfig {
 				: Collections.emptyMap();
 		this.agentParams = b.agentParams != null ? Collections.unmodifiableMap(new HashMap<>(b.agentParams))
 				: Collections.emptyMap();
+		this.includeCurrentTime = b.includeCurrentTime;
 		this.useDefaultAgentTools = b.useDefaultAgentTools;
 		this.disabledDefaultTools = b.disabledDefaultTools != null ? Set.copyOf(b.disabledDefaultTools)
 				: Collections.emptySet();
 		this.workingDir = b.workingDir;
-		this.mcps = b.mcps != null ? Collections.unmodifiableList(new ArrayList<>(b.mcps)) : Collections.emptyList();
+		this.agentFilesDir = b.agentFilesDir;
+		this.digitalTwin = b.digitalTwin;
+		this.digitalTwinOwner = b.digitalTwinOwner;
+		this.digitalTwinOwnChat = b.digitalTwinOwnChat;
+		this.digitalTwinPersona = b.digitalTwinPersona;
+		this.mainTwinPrompt = b.mainTwinPrompt;
+		this.mcps =b.mcps != null ? Collections.unmodifiableList(new ArrayList<>(b.mcps)) : Collections.emptyList();
 		this.skills = b.skills != null ? Collections.unmodifiableList(new ArrayList<>(b.skills))
 				: Collections.emptyList();
 		this.budgets = b.budgets != null ? b.budgets : Budgets.defaults();
@@ -257,6 +277,11 @@ public final class AgentConfig {
 		return agentParams;
 	}
 
+	/** Whether server clock data should accompany the dynamic conversation-tail runtime notes. */
+	public boolean includeCurrentTime() {
+		return includeCurrentTime;
+	}
+
 	/** Whether the harness may expose its general built-in tools for this agent. */
 	public boolean useDefaultAgentTools() {
 		return useDefaultAgentTools;
@@ -311,6 +336,60 @@ public final class AgentConfig {
 	 */
 	public String getWorkingDir() {
 		return workingDir;
+	}
+
+	/**
+	 * The folder holding the agent's own files: the public assets folder of its
+	 * project, which everyone who can use the agent can already read. A run reads
+	 * it in place and never writes it. {@code null} when the run has no stored
+	 * agent or the agent has no such folder.
+	 */
+	public String getAgentFilesDir() {
+		return agentFilesDir;
+	}
+
+	/**
+	 * Whether the agent is a Digital Twin: an agent that answers about one person
+	 * from the copies that person put into its files, for the people they named.
+	 */
+	public boolean isDigitalTwin() {
+		return digitalTwin;
+	}
+
+	/**
+	 * The display name of the person a Digital Twin answers about, its creator.
+	 * {@code null} for any other agent, and for a twin whose creator is not on
+	 * record.
+	 */
+	public String getDigitalTwinOwner() {
+		return digitalTwinOwner;
+	}
+
+	/**
+	 * Whether the person running a Digital Twin is the person it answers about,
+	 * its creator: their own chat with their own twin. False for any other agent.
+	 */
+	public boolean isDigitalTwinOwnChat() {
+		return digitalTwinOwnChat;
+	}
+
+	/**
+	 * The persona of the person a Digital Twin answers about, as the section of
+	 * its prompt that goes before its rules. {@code null} for any other agent, for
+	 * a twin whose owner has no persona, and for one they switched it off for.
+	 */
+	public String getDigitalTwinPersona() {
+		return digitalTwinPersona;
+	}
+
+	/**
+	 * What a person's own Digital Twin is told about itself: who it is, then the
+	 * parts of their persona it thinks with. Set only for the Collaboration Agent
+	 * in that person's own chat; {@code null} for any other agent or room, and
+	 * for every Digital Twin a person shares.
+	 */
+	public String getMainTwinPrompt() {
+		return mainTwinPrompt;
 	}
 
 	// MCP tool projects
@@ -393,6 +472,7 @@ public final class AgentConfig {
 		private Map<String, Object> modelParams;
 		private Map<String, Object> agentParams;
 		private boolean useDefaultAgentTools = true;
+		private boolean includeCurrentTime;
 		private Set<String> disabledDefaultTools;
 		private String resultTool;
 		private Set<String> readOnlyPaths;
@@ -400,6 +480,12 @@ public final class AgentConfig {
 		private int finishingTurns;
 		private Map<String, Object> pptxWorkflow;
 		private String workingDir;
+		private String agentFilesDir;
+		private boolean digitalTwin;
+		private String digitalTwinOwner;
+		private boolean digitalTwinOwnChat;
+		private String digitalTwinPersona;
+		private String mainTwinPrompt;
 		private List<Map<String, String>> mcps;
 		private List<Map<String, String>> skills;
 		private Budgets budgets;
@@ -463,6 +549,11 @@ public final class AgentConfig {
 			return this;
 		}
 
+		public Builder includeCurrentTime(boolean v) {
+			this.includeCurrentTime = v;
+			return this;
+		}
+
 		public Builder disabledDefaultTools(Set<String> v) {
 			this.disabledDefaultTools = v;
 			return this;
@@ -495,6 +586,36 @@ public final class AgentConfig {
 
 		public Builder workingDir(String v) {
 			this.workingDir = v;
+			return this;
+		}
+
+		public Builder agentFilesDir(String v) {
+			this.agentFilesDir = v;
+			return this;
+		}
+
+		public Builder digitalTwin(boolean v) {
+			this.digitalTwin = v;
+			return this;
+		}
+
+		public Builder digitalTwinOwner(String v) {
+			this.digitalTwinOwner = v;
+			return this;
+		}
+
+		public Builder digitalTwinOwnChat(boolean v) {
+			this.digitalTwinOwnChat = v;
+			return this;
+		}
+
+		public Builder digitalTwinPersona(String v) {
+			this.digitalTwinPersona = v;
+			return this;
+		}
+
+		public Builder mainTwinPrompt(String v) {
+			this.mainTwinPrompt = v;
 			return this;
 		}
 

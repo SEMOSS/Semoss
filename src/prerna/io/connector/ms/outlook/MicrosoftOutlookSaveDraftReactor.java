@@ -27,99 +27,84 @@
  *******************************************************************************/
 package prerna.io.connector.ms.outlook;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.auth.User;
+import prerna.collaboration.BrainDraftFormat;
+import prerna.collaboration.BrainThreadMessages;
+import prerna.collaboration.CollaborationUtils;
+import prerna.io.connector.mail.AbstractReplyMailReactor.ReplyMailRequest;
+import prerna.io.connector.mail.AbstractSaveDraftReactor;
+import prerna.io.connector.mail.ComposedMail;
+import prerna.io.connector.mail.MailApp;
+import prerna.io.connector.mail.OutgoingMail;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
-import prerna.sablecc2.om.PixelDataType;
-import prerna.sablecc2.om.execptions.SemossPixelException;
-import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /**
- * Writes a message into the signed in user's Drafts folder without sending it.
+ * Saves an email as a draft in the signed in user's own Microsoft 365 mailbox,
+ * for them to review and send.
  *
  * <p>
- * This is the reviewable half of composing mail: something generates a message,
- * it lands in the person's own Drafts where they can read it, change it and
- * decide, and nothing leaves the mailbox unless they say so. The returned
- * {@code webLink} opens the draft in Outlook, and the returned {@code draftId}
- * sends it from here through {@code MicrosoftOutlookSendDraft}.
- * </p>
- *
- * <p>
- * Required delegated Microsoft Graph scope:
- * </p>
- * <ul>
- * <li>{@code Mail.ReadWrite} for {@code POST /me/messages}</li>
- * </ul>
- *
- * <p>
- * Unlike sending, nothing here is required. A draft with no recipient or no
- * body is a normal thing to save for somebody to finish.
+ * Required delegated Microsoft Graph scope: {@code Mail.ReadWrite}.
  * </p>
  */
-public class MicrosoftOutlookSaveDraftReactor extends AbstractMicrosoftOutlookComposeReactor {
-
-	private static final Logger classLogger = LogManager.getLogger(MicrosoftOutlookSaveDraftReactor.class);
+public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 
 	public MicrosoftOutlookSaveDraftReactor() {
-		// cloned rather than shared, since keysToGet belongs to the reactor instance
-		this.keysToGet = COMPOSE_KEYS.clone();
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0 };
+		super(REPLY_TO, REPLY_ALL);
 	}
 
 	@Override
-	public NounMetadata execute() {
-		this.organizeKeys();
+	protected MailApp getMailApp() {
+		return MailApp.OUTLOOK;
+	}
 
-		try {
-			User user = this.insight.getUser();
-			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
-
-			// nothing is required, since a draft is meant to be finished by hand
-			ComposedMail composed = compose(false, "save a draft");
-			// a null mailbox addresses /me, so the draft is saved in the signed in
-			// user's own Drafts folder and nowhere else
-			Map<String, Object> draft = new MicrosoftOutlookMailHelper().createDraft(accessToken, null,
-					composed.message);
-
-			Map<String, Object> output = new LinkedHashMap<>();
-			output.put("saved", true);
-			if (draft != null) {
-				// the id is how the draft is found again, and the link is how a person
-				// opens it in Outlook to decide whether it goes out
-				MicrosoftOutlookMessageMapper.putIfPresent(output, "draftId", draft.get("id"));
-				MicrosoftOutlookMessageMapper.putIfPresent(output, "webLink", draft.get("webLink"));
-			}
-			composed.describe(output);
-			return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
-		} catch (SemossPixelException e) {
-			classLogger.error("Error while saving a draft for the signed in user", e);
-			throw e;
-		} catch (Exception e) {
-			classLogger.error("Failed to save a draft for the signed in user", e);
-			throw new SemossPixelException("An error occurred saving the draft. Error message: " + e.getMessage());
+	@Override
+	protected ComposedMail saveDraft(User user, OutgoingMail mail) throws Exception {
+		// a Collaboration owner's draft is in their font and signature, from their own address so Outlook lists a
+		// sender; anyone else's goes as given with no from address, so it belongs to the token's mailbox
+		BrainDraftFormat.Format look = BrainDraftFormat.forOwner(user);
+		String[] sender = look == null ? null : BrainDraftFormat.sender(user);
+		Map<String, Object> message = MicrosoftOutlookMailHelper.buildMessage(mail.subject(),
+				look == null ? mail.body() : BrainDraftFormat.body(look, mail.body(), mail.html()), look != null || mail.html(),
+				mail.toArray(), mail.ccArray(), mail.bccArray(), sender == null ? null : sender[0],
+				sender == null ? null : sender[1], mail.attachmentPaths());
+		// a null mailbox addresses /me, so the draft is saved in the signed in user's
+		// own mailbox and nowhere else
+		Map<String, Object> draft = new MicrosoftOutlookMailHelper()
+				.createDraft(MicrosoftLoginUtils.getValidAccessToken(user), null, message);
+		if (draft == null) {
+			return ComposedMail.of(mail, null, null, null);
 		}
+		// into the folder chosen in Collaboration settings, when there is one
+		return MicrosoftOutlookDraftFolder.place(user,
+				ComposedMail.of(mail, ValueUtils.toStringOrNull(draft.get("id")),
+						ValueUtils.toStringOrNull(draft.get("conversationId")),
+						ValueUtils.toStringOrNull(draft.get("webLink"))));
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Save an email as a draft in the signed in user's own Microsoft 365 mailbox, for them to review and send.";
+	protected ComposedMail saveReply(User user, ReplyMailRequest request) throws Exception {
+		// Outlook only finds a message in the signed in user's own mailbox, so an id from elsewhere cannot be answered
+		ReplyMailRequest resolved = new ReplyMailRequest(outlookId(user, request.id()), request.body(), request.html(),
+				request.replyAll(), request.recipients(), request.attachments());
+		// into the folder chosen in Collaboration settings, when there is one
+		return MicrosoftOutlookDraftFolder.place(user, MicrosoftOutlookReplyMailReactor.draftReplyFor(user, resolved));
 	}
 
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(TO)) {
-			return "Optional recipients of the draft, which can be left for the person reviewing it to fill in.";
-		} else if (key.equals(SUBJECT)) {
-			return "Optional subject line of the draft.";
-		} else if (key.equals(MESSAGE)) {
-			return "Optional body of the draft.";
+	// a Brain emailRef is mapped to its Outlook id, and only for mail in the owner's own Brain
+	private static String outlookId(User user, String id) {
+		if (!id.startsWith("email:")) {
+			return id;
 		}
-		return super.getDescriptionForKey(key);
+		Map<String, Object> email = BrainThreadMessages.composeSource(user, id);
+		if (email == null || !(email.get("id") instanceof String outlookId)) {
+			throw new IllegalArgumentException(CollaborationUtils.brainEnabled()
+					? "That emailRef is not in your Brain; pass an id or emailRef a read returned."
+					: "That emailRef could not be found or is hidden by your rules; pass an id or emailRef a read returned.");
+		}
+		return outlookId;
 	}
+
 }

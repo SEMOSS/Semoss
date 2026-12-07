@@ -56,24 +56,39 @@ public final class AgentRunContext {
     public static final int DEFAULT_MAX_REFLECTIONS = AgentConfig.Budgets.DEFAULT_MAX_REFLECTIONS;
 
     // Root = not spawned by another agent. Each spawn increments by 1.
+    /** The spawn depth of a run no other agent started. */
     public static final int ROOT_SPAWN_DEPTH = 0;
 
     // Live per-call state
+    /** The room the run reads its history from and writes its messages to. */
     private final Room          room;
+    /** The model engine every model call of the run uses. */
     private final IModelEngine  modelEngine;
+    /** The run's insight, whose user is the person the run is for. */
     private final Insight       insight;
+    /** The room owner's user id. */
     private final String        userId;
+    /** The question the model gets, with any context the caller added. */
     private final String        input;
+    /** The words the user typed, when the caller sent them apart. */
+    private final String        userText;
+    /** The sandbox paths and mode the caller set, or null for the default. */
     private final SandboxPolicy sandboxPolicy;
+    /** The run's id, which tags the room messages it writes. */
     private final String        runId;
+    /** Room-local media files for the first user message; never null. */
     private final List<String>  mediaInputPaths;
+    /** Media URLs for the first user message; never null. */
     private final List<String>  mediaUrls;
+    /** The authorized folder the agent works in. */
     private final AgentRunTarget agentTarget;
 
     // 0 for a root run, parent.spawnDepth+1 for a subagent run.
+    /** How deep in the sub-agent tree the run is. */
     private final int           spawnDepth;
 
     // Resolved agent spec shared across harnesses.
+    /** The agent config resolved for the run. */
     private final AgentConfig   agentConfig;
 
     /**
@@ -84,14 +99,17 @@ public final class AgentRunContext {
      */
     private final boolean       resumeMode;
 
+    /** Copies the builder's values. */
     private AgentRunContext(Builder b) {
         this.room          = b.room;
         this.modelEngine   = b.modelEngine;
         this.insight       = b.insight;
         this.userId        = b.userId;
         this.input         = b.input;
+        this.userText      = b.userText;
         this.sandboxPolicy = b.sandboxPolicy;
         this.runId         = b.runId;
+        // The media lists are copied without blank entries, and cannot change
         this.mediaInputPaths = immutableStringList(b.mediaInputPaths);
         this.mediaUrls       = immutableStringList(b.mediaUrls);
         this.agentTarget    = b.agentTarget;
@@ -106,7 +124,7 @@ public final class AgentRunContext {
         return room;
     }
 
-    /** Model engine resolved from {@code agentConfig.getModelId()} (or fallback). */
+    /** The run's model engine, which AgentRunner resolves before the config. */
     public IModelEngine getModelEngine() {
         return modelEngine;
     }
@@ -124,6 +142,11 @@ public final class AgentRunContext {
     /** Initial user message to start the agentic loop. */
     public String getInput() {
         return input;
+    }
+
+    /** What the user typed; {@link #getInput()} when the caller sent no separate text. */
+    public String getUserText() {
+        return userText == null || userText.isBlank() ? input : userText;
     }
 
     /** Durable {@code AGENT_RUN.RUN_ID} for this invocation. May be {@code null} for legacy direct callers. */
@@ -161,9 +184,9 @@ public final class AgentRunContext {
     /**
      * Resolved agent configuration - the single source of truth every harness
      * reads from. Built once by
-     * {@link prerna.reactor.agent.config.AgentConfigLoader#load(Room, String, String, Map, int, int)}
-     * at the top of {@link AgentRunner#run(String, String, String, String, int, int, Map, Insight)}.
-     * Never {@code null}.
+     * {@link prerna.reactor.agent.config.AgentConfigLoader#load(Room, String, String, Map, Map, int, int, String)}
+     * in {@link AgentRunner}, after the room, model and working folder are
+     * resolved. Never {@code null}.
      */
     public AgentConfig getAgentConfig() {
         return agentConfig;
@@ -224,6 +247,7 @@ public final class AgentRunContext {
     }
 
     // Builder
+    /** A builder for a run's context. */
     public static Builder builder() {
         return new Builder();
     }
@@ -237,43 +261,76 @@ public final class AgentRunContext {
      */
     public static final class Builder {
         // Live state
+        /** The run's room; required. */
         private Room          room;
+        /** The run's model engine; required. */
         private IModelEngine  modelEngine;
+        /** The run's insight; required. */
         private Insight       insight;
+        /** The room owner's user id. */
         private String        userId;
+        /** The question for the model; required. */
         private String        input;
+        /** The words the user typed. */
+        private String        userText;
+        /** The caller's sandbox policy, or null. */
         private SandboxPolicy sandboxPolicy;
+        /** The run's id. */
         private String        runId;
+        /** Room-local media files for the first user message. */
         private List<String>  mediaInputPaths;
+        /** Media URLs for the first user message. */
         private List<String>  mediaUrls;
+        /** The authorized folder the agent works in. */
         private AgentRunTarget agentTarget;
 
+        /** The run's depth in the sub-agent tree; a root run's by default. */
         private int           spawnDepth = ROOT_SPAWN_DEPTH;
 
         // Either supplied directly or assembled from the legacy setters below.
+        /** The resolved agent config. */
         private AgentConfig   agentConfig;
 
+        /** Whether the run resumes after a pause; false by default. */
         private boolean       resumeMode = false;
 
         // Legacy field holders (used only when agentConfig is not supplied directly)
+        /** The working directory set by {@code filePath}. */
         private String              legacyFilePath;
+        /** The model params set by {@code paramMap}. */
         private Map<String, Object> legacyParamMap;
+        /** The turn cap set by {@code maxTurns}. */
         private int                 legacyMaxTurns       = AgentConfig.Budgets.DEFAULT_MAX_TURNS;
+        /** The reflection cap set by {@code maxReflections}. */
         private int                 legacyMaxReflections = AgentConfig.Budgets.DEFAULT_MAX_REFLECTIONS;
 
+        /** Sets the run's room. */
         public Builder room(Room room)                       { this.room = room;                   return this; }
+        /** Sets the run's model engine. */
         public Builder modelEngine(IModelEngine modelEngine) { this.modelEngine = modelEngine;     return this; }
+        /** Sets the run's insight. */
         public Builder insight(Insight insight)              { this.insight = insight;             return this; }
+        /** Sets the room owner's user id. */
         public Builder userId(String userId)                 { this.userId = userId;               return this; }
+        /** Sets the question for the model. */
         public Builder input(String input)                   { this.input = input;                 return this; }
+        /** Sets the words the user typed. */
+        public Builder userText(String userText)             { this.userText = userText;           return this; }
+        /** Sets the caller's sandbox policy. */
         public Builder sandboxPolicy(SandboxPolicy policy)   { this.sandboxPolicy = policy;        return this; }
+        /** Sets the run's id. */
         public Builder runId(String runId)                   { this.runId = runId;                 return this; }
+        /** Sets the room-local media files for the first user message. */
         public Builder mediaInputPaths(List<String> paths)   { this.mediaInputPaths = paths;       return this; }
+        /** Sets the media URLs for the first user message. */
         public Builder mediaUrls(List<String> urls)          { this.mediaUrls = urls;              return this; }
+        /** Sets the authorized folder the agent works in. */
         public Builder agentTarget(AgentRunTarget target)    { this.agentTarget = target;         return this; }
 
+        /** Sets the run's depth in the sub-agent tree. */
         public Builder spawnDepth(int spawnDepth)            { this.spawnDepth = spawnDepth;       return this; }
 
+        /** Sets whether the run resumes after a pause. */
         public Builder resumeMode(boolean resumeMode)        { this.resumeMode = resumeMode;       return this; }
 
         /** Sets the canonical agent spec. Preferred path. */
@@ -286,6 +343,7 @@ public final class AgentRunContext {
         /** @deprecated set on {@link AgentConfig} via {@link #agentConfig(AgentConfig)}. */
         @Deprecated
         public Builder paramMap(Map<String, Object> paramMap) {
+            // A null map counts as empty
             this.legacyParamMap = paramMap != null ? paramMap : new HashMap<>();
             return this;
         }
@@ -298,7 +356,16 @@ public final class AgentRunContext {
         @Deprecated
         public Builder maxReflections(int maxReflections)    { this.legacyMaxReflections = maxReflections; return this; }
 
+        /**
+         * Builds the context. With no agent config set, one is built from the
+         * working directory, model params and caps the deprecated setters gave.
+         *
+         * @return the context
+         * @throws IllegalStateException when the room, model engine, insight or
+         *                               question is missing
+         */
         public AgentRunContext build() {
+            // The room, model engine, insight and question are required
             if (room == null)        throw new IllegalStateException("room is required");
             if (modelEngine == null) throw new IllegalStateException("modelEngine is required");
             if (insight == null)     throw new IllegalStateException("insight is required");
@@ -318,10 +385,13 @@ public final class AgentRunContext {
         }
     }
 
+    /** A copy of a list without null or blank entries, which cannot change. */
     private static List<String> immutableStringList(List<String> values) {
+        // No list, or an empty one: the shared empty list
         if (values == null || values.isEmpty()) {
             return Collections.emptyList();
         }
+        // Each entry that is not blank is kept
         List<String> copy = new ArrayList<>();
         for (String value : values) {
             if (value != null && !value.trim().isEmpty()) {

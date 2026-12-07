@@ -6,6 +6,8 @@
  * 	you may not use this file except in compliance with the License.
  * 	You may obtain a copy of the License at
  *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
  * 	Unless required by applicable law or agreed to in writing, software
  * 	distributed under the License is distributed on an "AS IS" BASIS,
  * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
@@ -28,10 +30,10 @@ package prerna.reactor.notification;
 import org.apache.commons.lang3.StringUtils;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.notifications.NotificationDbUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.NotificationConstants;
@@ -45,10 +47,7 @@ public class PollAppNotificationsReactor extends AbstractReactor {
 		if (!Utility.isNotificationDatabaseEnabled()) {
 			throw new IllegalArgumentException("Notifications are not enabled on this instance");
 		}
-		User user = this.insight.getUser();
-		if (user == null || (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous())) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
 		String projectId = this.insight.getContextProjectId();
 		if (StringUtils.isBlank(projectId)) {
@@ -64,7 +63,8 @@ public class PollAppNotificationsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Get unread notifications for the project bound to the current insight";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("Get unread notifications for the project bound to the current insight").noKeys();
 	}
 }

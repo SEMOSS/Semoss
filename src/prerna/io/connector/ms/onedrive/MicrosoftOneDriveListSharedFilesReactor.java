@@ -36,10 +36,12 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /**
  * Lists the files other people have shared with the signed in user.
@@ -88,9 +90,9 @@ public class MicrosoftOneDriveListSharedFilesReactor extends AbstractMicrosoftOn
 	}
 
 	@Override
-	public NounMetadata execute() {
+	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
-		String search = trimToNull(this.keyValue.get(ReactorKeysEnum.SEARCH.getKey()));
+		String search = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.SEARCH.getKey()));
 		int limit = positiveInt(ReactorKeysEnum.LIMIT.getKey(), DEFAULT_LIMIT, MAX_LIMIT);
 
 		try {
@@ -116,18 +118,12 @@ public class MicrosoftOneDriveListSharedFilesReactor extends AbstractMicrosoftOn
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "List the OneDrive and SharePoint files other people have shared with the signed in user.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.SEARCH.getKey())) {
-			return "Optional text the file has to match. Everything shared with the signed in user is returned when omitted.";
-		} else if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
-			return "Optional maximum number of files to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
-					+ MAX_LIMIT + ".";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("List the OneDrive and SharePoint files other people have shared with the signed in user.")
+				.key(ReactorKeysEnum.SEARCH,
+						"Optional text the file has to match. Everything shared with the signed in user is returned when omitted.")
+				.key(ReactorKeysEnum.LIMIT, "Optional maximum number of files to return. Defaults to " + DEFAULT_LIMIT
+						+ " and is capped at " + MAX_LIMIT + ".");
 	}
 }

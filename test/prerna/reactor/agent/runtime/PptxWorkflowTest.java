@@ -61,6 +61,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import prerna.collaboration.CollaborationUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
@@ -80,7 +81,7 @@ class PptxWorkflowTest {
 	void setup() throws Exception {
 		Files.writeString(root.resolve("build-deck.js"), "generator v1");
 		operations = new FakeOperations();
-		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
 	}
 
 	@Test
@@ -96,6 +97,71 @@ class PptxWorkflowTest {
 		assertTrue(workflow.finalText().contains("deck.pptx"));
 		assertTrue(workflow.finalText().contains("Full-deck visual review completed"));
 		assertEquals(PptxWorkflow.hash(root.resolve("deck.pptx")), workflow.snapshot().getString("sourceHash"));
+	}
+
+	@Test
+	void onlyRootCollaborationRunsWithoutAManagedAgentStartTheWorkflowOnDemand() {
+		var collab = mock(Room.class);
+		when(collab.getProjectId()).thenReturn(CollaborationUtils.COLLABORATION_PROJECT_ID);
+		var other = mock(Room.class);
+		when(other.getProjectId()).thenReturn("some-app");
+		var plain = AgentConfig.builder().workingDir(root.toString()).build();
+		var managed = AgentConfig.builder().workingDir(root.toString()).pptxWorkflow(Map.of("enabled", true)).build();
+		assertTrue(PptxWorkflow.onDemand(runContext(collab, plain, 0)));
+		assertFalse(PptxWorkflow.onDemand(runContext(other, plain, 0)));
+		assertFalse(PptxWorkflow.onDemand(runContext(collab, managed, 0)), "a PPTX agent keeps its own workflow");
+		assertFalse(PptxWorkflow.onDemand(runContext(collab, plain, 1)), "the reviewer child must not author");
+		assertFalse(PptxWorkflow.onDemand(runContext(collab, AgentConfig.builder().build(), 0)));
+	}
+
+	@Test
+	void collaborationDeliveryLinksTheSavedDeckInTheRoom() {
+		workflow.roomLinks = true;
+		workflow.build(args, 1);
+		assertTrue(workflow.finalText().startsWith("Saved [deck.pptx](room://deck.pptx) (2 slides)"),
+				workflow.finalText());
+	}
+
+	@Test
+	void withoutAVisionModelTheAuthorIsToldAndNoReviewIsAttempted() {
+		operations.unavailable = "Selected model does not support image input";
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		assertTrue(workflow.guidance(0).contains("Visual review is unavailable in this run"));
+		workflow.build(Map.of("generator", "build-deck.js", "filePath", "deck.pptx", "expectedSlides", 2), 1);
+		assertEquals(0, operations.reviewCalls);
+		assertNull(workflow.completionError(), "the validated deck is still delivered");
+		assertTrue(workflow.finalText().contains("Visual review was skipped: Selected model does not support image input."),
+				workflow.finalText());
+	}
+
+	@Test
+	void withReviewDisabledAValidBuildIsDeliveredCleanWithoutSpawningTheReviewer() {
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, false);
+		assertTrue(workflow.guidance(0).contains("Visual review is disabled for this agent"));
+		var result = workflow.build(args, 1);
+		assertEquals(0, operations.reviewCalls, "an explicit engine must not force a review either");
+		assertTrue(workflow.isTerminal());
+		assertEquals("complete", result.getString("status"));
+		assertNull(workflow.completionError());
+		assertNull(workflow.completionWarning());
+		assertFalse(workflow.finalText().contains("visual review"), workflow.finalText());
+		assertEquals("not_started", result.getJSONObject("reviewOutcome").getString("status"));
+	}
+
+	@Test
+	void anExplicitVisionEngineIsStillReviewedWhenTheDefaultHasNoVision() {
+		operations.unavailable = "Selected model does not support image input";
+		workflow = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
+		workflow.build(args, 1);
+		assertEquals(1, operations.reviewCalls);
+	}
+
+	private static AgentRunContext runContext(Room room, AgentConfig config, int depth) {
+		var ctx = mock(AgentRunContext.class);
+		when(ctx.getRoom()).thenReturn(room);
+		when(ctx.getAgentConfig()).thenReturn(config);
+		when(ctx.getSpawnDepth()).thenReturn(depth);
+		return ctx;
 	}
 
 	@Test
@@ -219,16 +285,60 @@ class PptxWorkflowTest {
 	}
 
 	@Test
-	void structuralErrorsGetOneBoundedAttemptAndNoReviewUntilValid() {
+	void structuralErrorsKeepRepairingWithinTheBudgetAndNoReviewUntilValid() {
 		operations.valid = false;
 		workflow.build(args, 4);
-		assertFalse(workflow.isTerminal());
-		assertEquals(0, operations.reviewCalls);
 		workflow.build(args, 6);
-		assertTrue(workflow.isTerminal());
+		assertFalse(workflow.isTerminal(), "Without a validated deck a second failure does not end the run");
+		assertEquals("structural_repair", workflow.phase());
+		workflow.afterRound(9, 40);
+		assertFalse(workflow.isTerminal());
+		workflow.afterRound(10, 40);
+		assertTrue(workflow.isTerminal(), "The repair budget counts from the first failure");
 		assertNotNull(workflow.completionError());
 		assertEquals("unavailable", workflow.snapshot().getJSONObject("artifact").getString("status"));
+		assertEquals(2, operations.buildCalls);
 		assertEquals(0, operations.reviewCalls);
+	}
+
+	@Test
+	void aValidBuildAfterRepeatedStructuralFailuresIsDelivered() {
+		operations.valid = false;
+		workflow.build(args, 4);
+		workflow.build(args, 5);
+		operations.valid = true;
+		workflow.build(args, 6);
+		assertTrue(workflow.isTerminal());
+		assertNull(workflow.completionError());
+		assertEquals("available", workflow.snapshot().getJSONObject("artifact").getString("status"));
+		assertEquals(3, operations.buildCalls);
+		assertEquals(1, operations.reviewCalls);
+	}
+
+	@Test
+	void anEditIsNotBlockedByStructuralErrorsItsInputAlreadyHad() {
+		String inherited = "xml: customXml/item1.xml: text outside XML root";
+		operations.valid = false;
+		operations.errors = List.of(inherited);
+		operations.baselineErrors = List.of(inherited);
+		workflow.build(args, 4);
+		assertTrue(workflow.isTerminal());
+		assertNull(workflow.completionError());
+		assertEquals("available", workflow.snapshot().getJSONObject("artifact").getString("status"));
+		assertEquals(1, operations.reviewCalls);
+	}
+
+	@Test
+	void anEditStillFailsOnStructuralErrorsItIntroduced() {
+		String inherited = "colors: ppt/slides/slide2.xml: invalid color \"#FFFFFF\"; use 6 hex digits, no # or alpha.";
+		operations.valid = false;
+		operations.errors = List.of(inherited, inherited, "xml: ppt/slides/slide1.xml: mismatched XML closing tag");
+		operations.baselineErrors = List.of(inherited);
+		String error = workflow.build(args, 4).getString("buildError");
+		assertFalse(workflow.isTerminal());
+		assertEquals(0, operations.reviewCalls);
+		assertTrue(error.contains("mismatched XML closing tag"));
+		assertEquals(1, error.split("invalid color", -1).length - 1, "A second copy of an inherited error is new");
 	}
 
 	@Test
@@ -265,7 +375,7 @@ class PptxWorkflowTest {
 		assertEquals(result.getJSONObject("artifact").toMap(), saved.getJSONObject("artifact").toMap());
 		assertEquals(workflow.completionWarning(), progress.get().get("warning"));
 		assertEquals(1, operations.reviewCalls);
-		var resumed = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations);
+		var resumed = new PptxWorkflow(root, root.resolve(".semoss/pptx-workflow/test"), 6, operations, true);
 		var restore = PptxWorkflow.class.getDeclaredMethod("restore");
 		restore.setAccessible(true);
 		restore.invoke(resumed);
@@ -440,8 +550,8 @@ class PptxWorkflowTest {
 		String savedHash = PptxWorkflow.hash(root.resolve("deck.pptx"));
 		var room = mock(Room.class);
 		var messages = new ArrayList<AbstractMessage>();
-		messages.add(ResponseMessage.toolResponses(
-				List.of(Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js")))));
+		messages.add(ResponseMessage.toolResponses(List.of(new HashMap<>(
+				Map.of("id", "read-generator", "name", "ReadFile", "input", Map.of("path", "build-deck.js"))))));
 		when(room.getMessages()).thenReturn(messages);
 		when(room.getOptionsMap()).thenReturn(new HashMap<>());
 		when(room.getSystemPromptForModel()).thenReturn("Stable PPTX author instructions");
@@ -461,7 +571,7 @@ class PptxWorkflowTest {
 		when(ctx.getAgentConfig()).thenReturn(
 				AgentConfig.builder().workingDir(root.toString()).pptxWorkflow(Map.of("enabled", true)).build());
 		try (var factory = mockStatic(PptxWorkflow.class, CALLS_REAL_METHODS)) {
-			factory.when(() -> PptxWorkflow.create(ctx)).thenReturn(workflow);
+			factory.when(() -> PptxWorkflow.create(ctx, true)).thenReturn(workflow);
 			var result = new SemossAgentHarness().execute(ctx);
 			assertNull(result.getCompletionError());
 			assertTrue(result.getFinalText().contains("Model connection failed after saved build"));
@@ -533,8 +643,14 @@ class PptxWorkflowTest {
 
 	final class FakeOperations implements PptxWorkflow.Operations {
 		boolean valid = true, cancelBuild;
-		String severity, corruption, instructions, engine;
+		String severity, corruption, instructions, engine, unavailable;
+
+		@Override
+		public String reviewUnavailable() {
+			return unavailable;
+		}
 		String slide1 = "slide1", slide2 = "slide2", theme = "theme";
+		List<String> errors, baselineErrors;
 		int buildCalls, reviewCalls;
 		List<List<Integer>> scopes = new ArrayList<>();
 
@@ -556,10 +672,11 @@ class PptxWorkflowTest {
 			for (int i = 0; i < 11; i++) {
 				warnings.put("warning " + i);
 			}
-			return new JSONObject().put("ok", valid).put("slides", 2)
-					.put("errors", new JSONArray(valid ? List.of() : List.of("bad XML"))).put("warnings", warnings)
-					.put("sourceHash", PptxWorkflow.hash(root.resolve("deck.pptx")))
+			JSONObject report = new JSONObject().put("ok", valid).put("slides", 2)
+					.put("errors", new JSONArray(errors != null ? errors : valid ? List.of() : List.of("bad XML")))
+					.put("warnings", warnings).put("sourceHash", PptxWorkflow.hash(root.resolve("deck.pptx")))
 					.put("generatorHash", PptxWorkflow.hash(root.resolve("build-deck.js")));
+			return baselineErrors == null ? report : report.put("baselineErrors", new JSONArray(baselineErrors));
 		}
 
 		@Override

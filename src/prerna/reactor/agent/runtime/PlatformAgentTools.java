@@ -55,6 +55,7 @@ public final class PlatformAgentTools {
 	private static final String PARAM_TOOLS = "tools";
 	private static final String PROP_DEFAULT_TOOLS_MCP_ID = "AGENT_DEFAULT_TOOLS_MCP_ID";
 	private static final String PROP_DEFAULT_TOOLS_MCP_PROJECT_ID = "AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID";
+	private static final Set<String> DEFERRED_DEFAULT_TOOLS = Set.of("InspectPptx", "MultiEdit");
 
 	private static final Map<String, PlatformAgentToolHandlers.ToolHandler> PLATFORM_TOOLS =
 			PlatformAgentToolHandlers.handlersByName();
@@ -87,6 +88,16 @@ public final class PlatformAgentTools {
 			resolved.removeIf(tool -> disabledNames.contains(String.valueOf(tool.get("name"))));
 		}
 		return resolved;
+	}
+
+	/**
+	 * Whether the deployment replaces the built-in default tools with a toolbox
+	 * ({@code AGENT_DEFAULT_TOOLS_MCP_ID}, or {@code AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID} when unset). The harness then leaves out its prompt
+	 * blocks about the built-in tools: that toolbox's tools are described by their
+	 * own definitions, even where a name matches.
+	 */
+	static boolean defaultToolsReplaced() {
+		return getDefaultToolsMcpId() != null;
 	}
 
 	static ToolExecutionResult policyDenialResult(String toolName, AgentRunContext ctx) {
@@ -179,7 +190,11 @@ public final class PlatformAgentTools {
 	private static List<Map<String, Object>> getPlatformToolDefinitions() {
 		List<Map<String, Object>> tools = new ArrayList<>();
 		for (PlatformAgentToolHandlers.ToolHandler handler : PLATFORM_TOOLS.values()) {
-			tools.add(handler.asToolDefinition().toMap());
+			JSONObject tool = handler.asToolDefinition();
+			if (DEFERRED_DEFAULT_TOOLS.contains(handler.getName())) {
+				tool.getJSONObject("_meta").put(MCPUtility.SMSS_MCP_DEFERRED, true);
+			}
+			tools.add(tool.toMap());
 		}
 		return tools;
 	}

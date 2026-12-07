@@ -37,22 +37,33 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 import org.apache.hc.core5.http.ContentType;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.safety.Safelist;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
+import prerna.io.connector.ConnectorGuards;
+import prerna.io.connector.ConnectorPage;
+import prerna.query.parsers.MailSearchParser;
 import prerna.security.HttpHelperUtility;
+import prerna.util.Utility;
 
 /**
  * The Outlook mail operations of Microsoft Graph, as plain calls.
@@ -76,8 +87,10 @@ import prerna.security.HttpHelperUtility;
  * Two Graph rules are worth knowing, because they are the ones that shape
  * {@link MessageQuery}: {@code $search} and {@code $filter} cannot be combined
  * on messages, and {@code $orderby} is ignored while searching. So a query that
- * asks for text finds by search and narrows the rest in memory, and one that
- * does not filters and orders on the server.
+ * asks for text finds by search, which Graph orders by when each message was
+ * sent, then narrows the result in memory and orders it by when each message
+ * arrived, as every listing is; one that does not filters and orders on the
+ * server.
  */
 public class MicrosoftOutlookMailHelper {
 
@@ -89,16 +102,40 @@ public class MicrosoftOutlookMailHelper {
 	public static final String DEFAULT_GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0";
 
 	/** The fields a message listing asks for when the caller wants the body. */
-	private static final String MESSAGE_FIELDS = "id,subject,from,toRecipients,ccRecipients,receivedDateTime,"
-			+ "sentDateTime,isRead,hasAttachments,bodyPreview,body,internetMessageId";
+	private static final String MESSAGE_FIELDS = "id,parentFolderId,subject,from,replyTo,toRecipients,ccRecipients,bccRecipients,"
+			+ "receivedDateTime,sentDateTime,isRead,hasAttachments,bodyPreview,body,internetMessageId,webLink,"
+			+ "conversationId";
+
+	/**
+	 * What a thread asks for: the body, and the part of it that is the message's
+	 * own, without the earlier messages it quotes.
+	 */
+	private static final String CONVERSATION_FIELDS = MESSAGE_FIELDS + ",uniqueBody";
 
 	/** The same without the body, for a listing that only wants headers. */
-	private static final String MESSAGE_FIELDS_NO_BODY = "id,subject,from,toRecipients,ccRecipients,"
-			+ "receivedDateTime,sentDateTime,isRead,hasAttachments,bodyPreview,internetMessageId";
+	private static final String MESSAGE_FIELDS_NO_BODY = "id,parentFolderId,subject,from,toRecipients,ccRecipients,"
+			+ "receivedDateTime,sentDateTime,isRead,hasAttachments,bodyPreview,internetMessageId,conversationId,"
+			+ "webLink";
 
 	// graph refuses a message over this size on the simple send, and the limit is
 	// on the encoded form rather than the file, so it is checked after encoding
 	private static final long MAX_SEND_BYTES = 4L * 1024L * 1024L;
+	// graph takes a file under this in one attach request; larger needs an upload
+	// session
+	private static final int SMALL_ATTACHMENT_BYTES = 3 * 1024 * 1024;
+	// upload chunks are multiples of 320KiB and stay under the 4MB a request may
+	// carry
+	private static final int UPLOAD_CHUNK_BYTES = 320 * 1024 * 10;
+	// RDF_Map, else an environment variable: the largest message sent, in MB, files
+	// encoded;
+	// Exchange Online's default per mailbox, which an admin can raise to 150
+	public static final String MAX_MESSAGE_MB_SETTING = "MS_MAIL_MAX_MESSAGE_MB";
+	private static final int DEFAULT_MAX_MESSAGE_MB = 35;
+	// left for the body and headers when working out how much file fits
+	private static final long MESSAGE_HEADROOM_BYTES = 1024L * 1024L;
+	// the largest attachment a download takes, checked against the size Graph
+	// lists and against the bytes downloaded
+	static final long MAX_DOWNLOAD_BYTES = 100L * 1024L * 1024L;
 
 	/**
 	 * The folders Graph addresses by name rather than by id. Anything else somebody
@@ -109,6 +146,71 @@ public class MicrosoftOutlookMailHelper {
 			"conversationhistory", "deleteditems", "drafts", "inbox", "junkemail", "localfailures", "msgfolderroot",
 			"outbox", "recoverableitemsdeletions", "scheduled", "searchfolders", "sentitems", "serverfailures",
 			"syncissues");
+
+	/**
+	 * Messages by when they arrived, newest first, for the reads Graph does not
+	 * order that way: a search, which it orders by when each message was sent, and
+	 * a conversation, which it will not order alongside its filter.
+	 */
+	private static final Comparator<Map<String, Object>> NEWEST_FIRST = Comparator
+			.comparing((Map<String, Object> message) -> String.valueOf(message.getOrDefault("receivedDateTime", "")))
+			.reversed();
+
+	/**
+	 * What the keyword query syntax reads as its own, taken as plain text in a
+	 * search.
+	 */
+	private static final Pattern KEYWORD_SYNTAX = Pattern.compile("[\"\\\\():<>=]");
+
+	/**
+	 * The message properties Graph's keyword query reads beyond the fields a search
+	 * names itself, which a search passes through when typed before a value, as in
+	 * {@code received>=2026-10-01}.
+	 */
+	private static final Set<String> KEYWORD_PROPERTIES = Set.of("attachment", "bcc", "hasattachment", "hasattachments",
+			"importance", "kind", "participants", "received", "recipients", "sent", "size");
+
+	/**
+	 * What the value of one of those properties may hold unquoted: words,
+	 * addresses, dates such as {@code 10/01/2026}, and ranges such as
+	 * {@code 1..500000}.
+	 */
+	private static final Pattern KEYWORD_VALUE = Pattern.compile("[A-Za-z0-9@._+\\-/:]+");
+
+	/**
+	 * The words the keyword query syntax joins clauses with, searched as words
+	 * instead.
+	 */
+	private static final Set<String> KEYWORD_JOINS = Set.of("AND", "OR", "NOT", "NEAR", "ONEAR");
+
+	/** What a walk of the folder tree reads of each folder. */
+	private static final String TREE_FOLDER_FIELDS = "id,displayName,parentFolderId,totalItemCount,unreadItemCount,"
+			+ "childFolderCount";
+
+	/** How many folders one read of a level of the folder tree asks for. */
+	private static final int FOLDER_PAGE_SIZE = 100;
+
+	/**
+	 * The most folders a walk of the folder tree reads, so a huge mailbox cannot
+	 * stall a listing.
+	 */
+	private static final int MAX_TREE_FOLDERS = 1000;
+
+	/** How many levels of folders a walk of the folder tree goes down. */
+	private static final int MAX_TREE_DEPTH = 10;
+
+	/**
+	 * The most pages of results a search narrowed in memory reads to fill what the
+	 * query asks for, so a sparse match cannot page through a whole mailbox.
+	 */
+	private static final int MAX_SEARCH_PAGES = 5;
+
+	/**
+	 * A Graph folder id is a long run of the characters Graph writes ids with,
+	 * which no name a person gives a folder looks like. A slash is not among them,
+	 * so a long path such as {@code Inbox/Clients/Contoso} is never taken for one.
+	 */
+	private static final Pattern FOLDER_ID = Pattern.compile("[A-Za-z0-9+=_-]{60,}");
 
 	private final String graphBaseUrl;
 
@@ -134,8 +236,10 @@ public class MicrosoftOutlookMailHelper {
 	 * @param mailbox         the mailbox to send as, or null for the signed in user
 	 * @param message         the message, as built by
 	 *                        {@link #buildMessage(String, String, boolean, String[], String[], String[], String, String, String[])}
-	 * @param saveToSentItems whether a copy is kept in Sent Items
-	 * @throws IOException when the message is too large for a single send
+	 * @param saveToSentItems whether a copy is kept in Sent Items; a message too
+	 *                        large for one send goes out as a draft, which always
+	 *                        keeps one
+	 * @throws IOException when the message is too large even without its files
 	 */
 	public void sendMail(String accessToken, String mailbox, Map<String, Object> message, boolean saveToSentItems)
 			throws IOException {
@@ -147,7 +251,18 @@ public class MicrosoftOutlookMailHelper {
 		// measured on the bytes rather than the characters, since the limit is on
 		// what goes over the wire and a body is not all ascii
 		int requestBytes = body.getBytes(StandardCharsets.UTF_8).length;
+		long maxMessageBytes = maxMessageBytes();
+		if (requestBytes > maxMessageBytes) {
+			throw new IOException("The email is " + (requestBytes / (1024 * 1024))
+					+ " MB with its files encoded, over the " + (maxMessageBytes / (1024 * 1024))
+					+ " MB limit for one message (" + MAX_MESSAGE_MB_SETTING + ")");
+		}
 		if (requestBytes > MAX_SEND_BYTES) {
+			if (message.get("attachments") instanceof List<?> files && !files.isEmpty()) {
+				// the files are what made it large: draft, upload them, then send
+				sendWithLargeAttachments(accessToken, mailbox, message, saveToSentItems);
+				return;
+			}
 			throw new IOException("The message is " + requestBytes + " bytes, over the " + MAX_SEND_BYTES
 					+ " byte limit Graph accepts on a single send");
 		}
@@ -159,6 +274,135 @@ public class MicrosoftOutlookMailHelper {
 		String response = HttpHelperUtility.postRequestStringBody(url, headers(accessToken), body,
 				ContentType.APPLICATION_JSON, null, null, null);
 		throwOnError(response, "send an email");
+	}
+
+	/**
+	 * The largest message sent, files encoded, from
+	 * {@link #MAX_MESSAGE_MB_SETTING}.
+	 */
+	public static long maxMessageBytes() {
+		String value = Utility.getDIHelperProperty(MAX_MESSAGE_MB_SETTING);
+		if (value == null || value.isBlank()) {
+			value = System.getenv(MAX_MESSAGE_MB_SETTING);
+		}
+		long mb = DEFAULT_MAX_MESSAGE_MB;
+		if (value != null && !value.isBlank()) {
+			try {
+				mb = Math.max(1, Long.parseLong(value.trim()));
+			} catch (NumberFormatException e) {
+				classLogger.warn("{} is not a whole number of MB, using {}", MAX_MESSAGE_MB_SETTING,
+						DEFAULT_MAX_MESSAGE_MB);
+			}
+		}
+		return mb * 1024L * 1024L;
+	}
+
+	/**
+	 * How many bytes of files fit in one message under that limit, once base64 adds
+	 * its third and the body and headers have their room.
+	 */
+	public static long maxAttachmentBytes() {
+		return Math.max(0, (maxMessageBytes() - MESSAGE_HEADROOM_BYTES) / 4 * 3);
+	}
+
+	/**
+	 * Sends a message whose files are over the single send limit: saved as a draft
+	 * with its files added one by one, then sent. A draft that fails part way is
+	 * deleted.
+	 */
+	private void sendWithLargeAttachments(String accessToken, String mailbox, Map<String, Object> message,
+			boolean saveToSentItems) {
+		if (!saveToSentItems) {
+			classLogger.info("A large message is sent from a draft, so a copy stays in Sent Items");
+		}
+		String draftId = draftId(createDraft(accessToken, mailbox, message));
+		boolean sent = false;
+		try {
+			sendDraft(accessToken, mailbox, draftId);
+			sent = true;
+		} finally {
+			if (!sent) {
+				deleteQuietly(accessToken, mailbox, draftId);
+			}
+		}
+	}
+
+	/**
+	 * Adds files to a draft one request each, through an upload session for the
+	 * ones too large for a single request.
+	 */
+	private void addAttachments(String accessToken, String mailbox, String draftId, List<Map<String, Object>> files) {
+		String attachmentsUrl = userPath(mailbox) + "/messages/" + encode(draftId) + "/attachments";
+		for (Map<String, Object> file : files) {
+			byte[] bytes = Base64.getDecoder().decode(String.valueOf(file.get("contentBytes")));
+			if (bytes.length >= SMALL_ATTACHMENT_BYTES) {
+				uploadAttachment(accessToken, attachmentsUrl, String.valueOf(file.get("name")), bytes);
+				continue;
+			}
+			String response = HttpHelperUtility.postRequestStringBody(attachmentsUrl, headers(accessToken),
+					GSON.toJson(file), ContentType.APPLICATION_JSON, null, null, null);
+			throwOnError(response, "attach a file to the draft email");
+			if (!(readMap(response).get("id") instanceof String attachmentId) || attachmentId.isBlank()) {
+				throw new IllegalArgumentException(
+						"The draft attachment could not be confirmed. Check the draft in Outlook.");
+			}
+		}
+	}
+
+	// refuses files that, encoded, are over the one message limit
+	private static void checkAttachmentSize(List<Map<String, Object>> files) {
+		long encoded = 0;
+		for (Map<String, Object> file : files) {
+			encoded += String.valueOf(file.get("contentBytes")).length();
+		}
+		long max = maxMessageBytes() - MESSAGE_HEADROOM_BYTES;
+		if (encoded > max) {
+			throw new IllegalArgumentException("The email's files are " + (encoded / 4 * 3 / (1024 * 1024))
+					+ " MB, over the " + (maxAttachmentBytes() / (1024 * 1024)) + " MB that fit in one message ("
+					+ MAX_MESSAGE_MB_SETTING + ")");
+		}
+	}
+
+	private static String draftId(Map<String, Object> draft) {
+		if (draft == null || !(draft.get("id") instanceof String id) || id.isBlank()) {
+			throw new IllegalStateException("Microsoft Graph did not return the draft to attach the files to");
+		}
+		return id;
+	}
+
+	private void deleteQuietly(String accessToken, String mailbox, String draftId) {
+		try {
+			deleteMessage(accessToken, mailbox, draftId);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not delete the unsent draft {}", draftId, e);
+		}
+	}
+
+	/**
+	 * Uploads one file to a draft through an upload session, in chunks under the
+	 * 4MB a request may carry. The upload url is pre-authenticated, so no bearer
+	 * header is sent with the chunks.
+	 */
+	private static void uploadAttachment(String accessToken, String attachmentsUrl, String name, byte[] bytes) {
+		Map<String, Object> item = new LinkedHashMap<>();
+		item.put("attachmentType", "file");
+		item.put("name", name);
+		item.put("size", bytes.length);
+		String session = HttpHelperUtility.postRequestStringBody(attachmentsUrl + "/createUploadSession",
+				headers(accessToken), GSON.toJson(Map.of("AttachmentItem", item)), ContentType.APPLICATION_JSON, null,
+				null, null);
+		throwOnError(session, "start uploading a file to the email");
+		Object uploadUrl = readMap(session).get("uploadUrl");
+		if (uploadUrl == null) {
+			throw new IllegalStateException("Microsoft Graph did not return an upload session for " + name);
+		}
+		for (int offset = 0; offset < bytes.length; offset += UPLOAD_CHUNK_BYTES) {
+			int end = Math.min(offset + UPLOAD_CHUNK_BYTES, bytes.length);
+			Map<String, String> chunkHeaders = new HashMap<>();
+			chunkHeaders.put("Content-Range", "bytes " + offset + "-" + (end - 1) + "/" + bytes.length);
+			HttpHelperUtility.putRequestBytesBody(ConnectorGuards.requirePreAuthenticated(uploadUrl.toString()), chunkHeaders,
+					Arrays.copyOfRange(bytes, offset, end), ContentType.APPLICATION_OCTET_STREAM, null, null, null);
+		}
 	}
 
 	/**
@@ -176,15 +420,40 @@ public class MicrosoftOutlookMailHelper {
 	 * @return the draft as Graph created it, which carries the id it was given and
 	 *         a webLink that opens it in Outlook
 	 */
+	@SuppressWarnings("unchecked")
 	public Map<String, Object> createDraft(String accessToken, String mailbox, Map<String, Object> message) {
 		String url = userPath(mailbox) + "/messages";
 		classLogger.info("Saving a draft email through {}", url);
+		String body = GSON.toJson(message);
+		List<Map<String, Object>> files = null;
+		if (message.get("attachments") instanceof List<?> attached && !attached.isEmpty()
+				&& body.getBytes(StandardCharsets.UTF_8).length > MAX_SEND_BYTES) {
+			// too large for one request: save it bare, then add the files one by one
+			files = (List<Map<String, Object>>) attached;
+			checkAttachmentSize(files);
+			Map<String, Object> bare = new LinkedHashMap<>(message);
+			bare.remove("attachments");
+			body = GSON.toJson(bare);
+		}
 		// unlike sendMail, this answers with the message it created, since the id it
 		// was given is the only way to find it again
-		String response = HttpHelperUtility.postRequestStringBody(url, headers(accessToken), GSON.toJson(message),
+		String response = HttpHelperUtility.postRequestStringBody(url, headers(accessToken), body,
 				ContentType.APPLICATION_JSON, null, null, null);
 		throwOnError(response, "save a draft email");
-		return readMap(response);
+		Map<String, Object> draft = readMap(response);
+		if (files != null) {
+			String draftId = draftId(draft);
+			boolean attached = false;
+			try {
+				addAttachments(accessToken, mailbox, draftId, files);
+				attached = true;
+			} finally {
+				if (!attached) {
+					deleteQuietly(accessToken, mailbox, draftId);
+				}
+			}
+		}
+		return draft;
 	}
 
 	/**
@@ -202,6 +471,33 @@ public class MicrosoftOutlookMailHelper {
 		String response = HttpHelperUtility.postRequestStringBody(url, headers(accessToken), "",
 				ContentType.APPLICATION_JSON, null, null, null);
 		throwOnError(response, "send a saved draft");
+	}
+
+	/**
+	 * Send a message through a draft, so its internetMessageId is known before it goes out. The id stays the same
+	 * on the sent and received copies, which lets a caller recognize the message when it reads it back.
+	 *
+	 * @param beforeSend given the id once the draft exists and before it is sent
+	 * @return the sent message's internetMessageId
+	 */
+	public String sendThroughDraft(String accessToken, String mailbox, Map<String, Object> message,
+			java.util.function.Consumer<String> beforeSend) {
+		Map<String, Object> draft = createDraft(accessToken, mailbox, message);
+		String draftId = draftId(draft);
+		boolean sent = false;
+		try {
+			if (!(draft.get("internetMessageId") instanceof String internetId) || internetId.isBlank()) {
+				throw new IllegalStateException("Microsoft Graph did not return the draft's message id");
+			}
+			beforeSend.accept(internetId);
+			sendDraft(accessToken, mailbox, draftId);
+			sent = true;
+			return internetId;
+		} finally {
+			if (!sent) {
+				deleteQuietly(accessToken, mailbox, draftId);
+			}
+		}
 	}
 
 	/**
@@ -281,6 +577,113 @@ public class MicrosoftOutlookMailHelper {
 	}
 
 	/**
+	 * Save HTML in a native reply draft while keeping Outlook's original quoted
+	 * body and recipients.
+	 */
+	public Map<String, Object> replyHtmlDraft(String accessToken, String uid, String html, boolean replyAll) {
+		return fillHtmlDraft(accessToken, reply(accessToken, null, uid, null, replyAll, true), html);
+	}
+
+	/** Save an HTML note above the native forwarded message and its attachments. */
+	public Map<String, Object> forwardHtmlDraft(String accessToken, String uid, String[] to, String html) {
+		return fillHtmlDraft(accessToken, forward(accessToken, null, uid, to, null, true), html);
+	}
+
+	/**
+	 * Save an edited envelope on the same native reply draft as the formatted body.
+	 * An empty list removes everybody from it; a null one keeps the list Outlook
+	 * wrote.
+	 */
+	public Map<String, Object> replyHtmlDraft(String accessToken, String uid, String html, boolean replyAll,
+			String[] to, String[] cc) {
+		String[] validatedTo = to == null ? null : MicrosoftOutlookReplyRecipients.validate(to);
+		String[] validatedCc = cc == null ? null : MicrosoftOutlookReplyRecipients.validate(cc);
+		return fillHtmlDraft(accessToken, reply(accessToken, null, uid, null, replyAll, true), html, validatedTo,
+				validatedCc);
+	}
+
+	private Map<String, Object> fillHtmlDraft(String accessToken, Map<String, Object> draft, String html) {
+		return fillHtmlDraft(accessToken, draft, html, null, null);
+	}
+
+	private Map<String, Object> fillHtmlDraft(String accessToken, Map<String, Object> draft, String html, String[] to,
+			String[] cc) {
+		if (draft == null || !(draft.get("id") instanceof String id) || id.isBlank()) {
+			throw new IllegalStateException("The reply draft could not be confirmed. Check Outlook before retrying.");
+		}
+		boolean filled = false;
+		try {
+			Map<String, Object> original = draft.get("body") instanceof Map<?, ?> ? draft
+					: getMessage(accessToken, null, id);
+			if (original == null || !(original.get("body") instanceof Map<?, ?> body)) {
+				throw new IllegalStateException(
+						"The created draft body could not be read. Check Outlook before retrying.");
+			}
+			Map<String, Object> request = new LinkedHashMap<>();
+			request.put("body", Map.of("contentType", "HTML", "content", prependHtml(html, body)));
+			boolean envelope = to != null || cc != null;
+			if (envelope) {
+				// Empty lists are intentional removals, not omitted properties; an omitted one
+				// keeps Outlook's own.
+				if (to != null) {
+					request.put("toRecipients", List.of());
+					putRecipients(request, "toRecipients", to);
+				}
+				if (cc != null) {
+					request.put("ccRecipients", List.of());
+					putRecipients(request, "ccRecipients", cc);
+				}
+				request.put("bccRecipients", List.of());
+			}
+			String response = HttpHelperUtility.patchRequestStringBody(userPath(null) + "/messages/" + encode(id),
+					headers(accessToken), GSON.toJson(request), ContentType.APPLICATION_JSON, null, null, null);
+			throwOnError(response, "format the draft");
+			Map<String, Object> updated = readMap(response);
+			if (updated == null || !id.equals(updated.get("id"))) {
+				throw new IllegalStateException(
+						"The formatted draft could not be confirmed. Check Outlook before retrying.");
+			}
+			if (envelope && ((to != null && !MicrosoftOutlookReplyRecipients.matches(updated.get("toRecipients"), to))
+					|| (cc != null && !MicrosoftOutlookReplyRecipients.matches(updated.get("ccRecipients"), cc))
+					|| !MicrosoftOutlookReplyRecipients.matches(updated.get("bccRecipients"), new String[0]))) {
+				throw new IllegalStateException(
+						"The saved reply recipients could not be confirmed. Check Outlook before retrying.");
+			}
+			if (!updated.containsKey("webLink") && draft.get("webLink") instanceof String link) {
+				updated.put("webLink", link);
+			}
+			filled = true;
+			return updated;
+		} finally {
+			if (!filled) {
+				// a half-made draft could still be sent, and every retry would leave another
+				deleteQuietly(accessToken, null, id);
+			}
+		}
+	}
+
+	/**
+	 * Compose only the newly authored fragment with the draft's native source body.
+	 */
+	static String prependHtml(String html, Map<?, ?> body) {
+		String content = body.get("content") instanceof String text ? text : "";
+		Document original;
+		if ("html".equalsIgnoreCase(String.valueOf(body.get("contentType")))) {
+			original = Jsoup.parse(content);
+		} else {
+			original = Jsoup.parse("");
+			original.body().appendElement("pre").text(content);
+		}
+		Safelist allowed = Safelist.relaxed().addTags("span", "h1", "h2", "h3", "s").addAttributes(":all", "style")
+				.addAttributes("td", "colspan", "rowspan").addAttributes("th", "colspan", "rowspan", "scope");
+		original.outputSettings().prettyPrint(false);
+		String clean = Jsoup.clean(html == null ? "" : html, "", allowed,
+				new Document.OutputSettings().prettyPrint(false));
+		original.body().prepend(clean + "<br>");
+		return original.outerHtml();
+	}
+
+	/**
 	 * Read one attachment, including its bytes when it is a file.
 	 *
 	 * @param accessToken  the token to read with
@@ -298,25 +701,74 @@ public class MicrosoftOutlookMailHelper {
 	}
 
 	/**
+	 * Read the bytes of one file attachment raw ({@code $value}) rather than as
+	 * base64 {@code contentBytes}. They pass through a temporary file, so bytes
+	 * over {@link #MAX_DOWNLOAD_BYTES} are refused before they are read.
+	 *
+	 * @param accessToken  the token to read with
+	 * @param mailbox      the mailbox, or null for the signed in user
+	 * @param messageId    the message holding it
+	 * @param attachmentId the attachment to read
+	 * @param name         what a refusal calls it
+	 * @return the bytes
+	 * @throws IllegalArgumentException when the read fails or the attachment is
+	 *                                  over the limit
+	 * @throws IOException              when the temporary file cannot be read
+	 */
+	public byte[] getAttachmentBytes(String accessToken, String mailbox, String messageId, String attachmentId,
+			String name) throws IOException {
+		String url = userPath(mailbox) + "/messages/" + encode(messageId) + "/attachments/" + encode(attachmentId)
+				+ "/$value";
+		String folder = System.getProperty("java.io.tmpdir");
+		// named up front, so a download that breaks part way is deleted too
+		File file = new File(folder, ".attachment-" + UUID.randomUUID());
+		try {
+			file = HttpHelperUtility.getRequestFileDownload(url, headers(accessToken), null, null, null, folder,
+					file.getName());
+			checkDownloadSize(file.length(), name);
+			return Files.readAllBytes(file.toPath());
+		} finally {
+			Files.deleteIfExists(file.toPath());
+		}
+	}
+
+	/**
+	 * Refuses an attachment over {@link #MAX_DOWNLOAD_BYTES}.
+	 *
+	 * @param size its size in bytes, as Graph lists it or as downloaded
+	 * @param name what the refusal calls it
+	 */
+	static void checkDownloadSize(long size, String name) {
+		if (size > MAX_DOWNLOAD_BYTES) {
+			throw new IllegalArgumentException(
+					name + " is larger than the " + MAX_DOWNLOAD_BYTES / (1024 * 1024) + " MB limit for a download.");
+		}
+	}
+
+	/**
 	 * Work out what to hand {@link #moveMessage} for a folder somebody named.
 	 *
 	 * <p>
 	 * Graph takes a well known name such as {@code archive} and an id, and nothing
-	 * else, so a folder somebody made is looked up by the name they call it. Only
-	 * the top level of the mailbox is searched, which is what {@link #listFolders}
-	 * reads, so a folder nested inside another has to be named by its id.
+	 * else, so a folder somebody made is looked up by the name they call it, or by
+	 * its path such as {@code Inbox/Projects}, anywhere in the mailbox. A value
+	 * shaped like a Graph id is passed straight through, since walking the folder
+	 * tree for it would cost a read for every folder that holds others.
 	 * </p>
 	 *
 	 * @param accessToken the token to read with
 	 * @param mailbox     the mailbox, or null for the signed in user
-	 * @param destination a well known name, a folder id, or the name of a folder in
-	 *                    the mailbox
+	 * @param destination a well known name, a folder id, or the name or path of a
+	 *                    folder in the mailbox
 	 * @return what Graph will accept for that folder
 	 */
 	public String resolveDestination(String accessToken, String mailbox, String destination) {
 		String wanted = destination.trim();
 		if (WELL_KNOWN_FOLDERS.contains(wanted.toLowerCase(Locale.ROOT))) {
 			return wanted.toLowerCase(Locale.ROOT);
+		}
+		if (isFolderIdShaped(wanted)) {
+			return wanted;
 		}
 		String byName = resolveFolderId(accessToken, mailbox, wanted);
 		// nothing of that name leaves the value as it was given, which is what an id
@@ -368,19 +820,71 @@ public class MicrosoftOutlookMailHelper {
 		putRecipients(message, "bccRecipients", bcc);
 
 		if (attachments != null && attachments.length > 0) {
-			List<Map<String, Object>> attached = new ArrayList<>();
-			for (String path : attachments) {
-				File file = new File(path);
-				Map<String, Object> attachment = new LinkedHashMap<>();
-				// the only attachment type the simple send takes inline
-				attachment.put("@odata.type", "#microsoft.graph.fileAttachment");
-				attachment.put("name", file.getName());
-				attachment.put("contentBytes", Base64.getEncoder().encodeToString(Files.readAllBytes(file.toPath())));
-				attached.add(attachment);
-			}
-			message.put("attachments", attached);
+			message.put("attachments", fileAttachments(attachments));
 		}
 		return message;
+	}
+
+	/**
+	 * Materialize files before creating a remote draft, so local failures cannot
+	 * send anything. Files over {@link #maxAttachmentBytes()} in all are refused
+	 * before any is read.
+	 */
+	public static List<Map<String, Object>> fileAttachments(String[] paths) throws IOException {
+		List<Map<String, Object>> attached = new ArrayList<>();
+		if (paths == null) {
+			return attached;
+		}
+		// sized on disk before any is read, so files too large to send never reach memory
+		long total = Arrays.stream(paths).mapToLong(path -> new File(path).length()).sum();
+		if (total > maxAttachmentBytes()) {
+			throw new IllegalArgumentException("The email's files are " + (total / (1024 * 1024)) + " MB, over the "
+					+ (maxAttachmentBytes() / (1024 * 1024)) + " MB that fit in one message (" + MAX_MESSAGE_MB_SETTING
+					+ ")");
+		}
+		for (String path : paths) {
+			File file = new File(path);
+			Map<String, Object> attachment = new LinkedHashMap<>();
+			attachment.put("@odata.type", "#microsoft.graph.fileAttachment");
+			// The editor gives uploads a UUID prefix to prevent same-name collisions.
+			attachment.put("name",
+					file.getName().replaceFirst("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-", ""));
+			attachment.put("contentBytes", Base64.getEncoder().encodeToString(Files.readAllBytes(file.toPath())));
+			attached.add(attachment);
+		}
+		return attached;
+	}
+
+	/**
+	 * Add authored files without replacing the native forward's existing
+	 * attachments.
+	 */
+	public void attachToDraft(String accessToken, Map<String, Object> draft, List<Map<String, Object>> files) {
+		if (files.isEmpty()) {
+			return;
+		}
+		if (draft == null || !(draft.get("id") instanceof String id) || id.isBlank()) {
+			throw new IllegalArgumentException("The saved draft attachment target could not be confirmed.");
+		}
+		checkAttachmentSize(files);
+		addAttachments(accessToken, null, id, files);
+	}
+
+	/**
+	 * {@link #attachToDraft} for a draft a reply or forward has just made: when the
+	 * files cannot be added the draft is deleted, since it could still be sent
+	 * without them and every retry would leave another.
+	 */
+	public void attachToNewDraft(String accessToken, Map<String, Object> draft, List<Map<String, Object>> files) {
+		boolean attached = false;
+		try {
+			attachToDraft(accessToken, draft, files);
+			attached = true;
+		} finally {
+			if (!attached && draft != null && draft.get("id") instanceof String id && !id.isBlank()) {
+				deleteQuietly(accessToken, null, id);
+			}
+		}
 	}
 
 	/**
@@ -392,6 +896,31 @@ public class MicrosoftOutlookMailHelper {
 	 * @return the messages, newest first, as Graph returned them
 	 */
 	public List<Map<String, Object>> listMessages(String accessToken, String mailbox, MessageQuery query) {
+		return listMessagePage(accessToken, mailbox, query).items();
+	}
+
+	/**
+	 * Find messages in a mailbox, and say whether Graph has more of them than were
+	 * read.
+	 *
+	 * <p>
+	 * A search narrowed in memory drops what it does not want, so it reads on
+	 * through Graph's pages, up to {@value #MAX_SEARCH_PAGES} of them, until it has
+	 * as many messages as the query asks for.
+	 * </p>
+	 *
+	 * @param accessToken the token to read with
+	 * @param mailbox     the mailbox to read, or null for the signed in user
+	 * @param query       what to look for
+	 * @return the messages, newest first, as Graph returned them, with whether
+	 *         Graph has another page after the last one read
+	 */
+	public ConnectorPage<Map<String, Object>> listMessagePage(String accessToken, String mailbox,
+			MessageQuery query) {
+		if (query.conversationId != null) {
+			return new ConnectorPage<>(listConversation(accessToken, mailbox, query), false);
+		}
+
 		StringBuilder url = new StringBuilder(userPath(mailbox));
 		if (query.folder != null && !query.folder.isEmpty()) {
 			url.append("/mailFolders/").append(encode(query.folder));
@@ -399,22 +928,31 @@ public class MicrosoftOutlookMailHelper {
 		url.append("/messages?$select=").append(query.includeBody ? MESSAGE_FIELDS : MESSAGE_FIELDS_NO_BODY);
 		url.append("&$top=").append(Math.max(1, query.top));
 
-		boolean searching = query.from != null || query.subject != null;
+		List<MailSearchParser.Term> terms = new ArrayList<>(query.terms);
+		terms.addAll(MailSearchParser.parse(MailSearchParser.Field.FROM, query.from));
+		terms.addAll(MailSearchParser.parse(MailSearchParser.Field.SUBJECT, query.subject));
+		String search = keywordQuery(terms);
+		boolean searching = !search.isEmpty();
+		if (!searching && query.skip > 0) {
+			// graph will not skip alongside a text search, so a search always reads
+			// from the first message
+			url.append("&$skip=").append(query.skip);
+		}
 		if (searching) {
 			// $search cannot be combined with $filter, and ordering is ignored while
 			// searching, so the rest of the query is applied below in memory
-			List<String> terms = new ArrayList<>();
-			if (query.from != null) {
-				terms.add("from:" + query.from);
-			}
-			if (query.subject != null) {
-				terms.add("subject:" + query.subject);
-			}
-			url.append("&$search=").append(encode('"' + String.join(" AND ", terms) + '"'));
+			url.append("&$search=").append(encode('"' + search + '"'));
 		} else {
 			List<String> filters = new ArrayList<>();
 			if (query.since != null) {
 				filters.add("receivedDateTime ge " + DateTimeFormatter.ISO_INSTANT.format(query.since.toInstant()));
+			} else if (query.unreadOnly && query.until == null) {
+				// graph refuses a filter sorted by a field it does not filter on first, so
+				// the date the listing is sorted by leads the filter even with no cutoff
+				filters.add("receivedDateTime ge 1900-01-01T00:00:00Z");
+			}
+			if (query.until != null) {
+				filters.add("receivedDateTime le " + DateTimeFormatter.ISO_INSTANT.format(query.until.toInstant()));
 			}
 			if (query.unreadOnly) {
 				filters.add("isRead eq false");
@@ -425,24 +963,163 @@ public class MicrosoftOutlookMailHelper {
 			url.append("&$orderby=").append(encode("receivedDateTime desc"));
 		}
 
-		String response = HttpHelperUtility.getRequest(url.toString(), headers(accessToken), null, null, null);
-		throwOnError(response, "read the mailbox");
-		List<Map<String, Object>> messages = readList(response);
+		List<Map<String, Object>> messages = new ArrayList<>();
+		String next = url.toString();
+		int pages = 0;
+		do {
+			String response = HttpHelperUtility.getRequest(next,
+					query.includeBody ? textBodyHeaders(accessToken) : headers(accessToken), null, null, null);
+			throwOnError(response, "read the mailbox");
+			Map<String, Object> page = readMap(response);
+			for (Map<String, Object> message : values(page)) {
+				// what the server could not be asked for alongside the text search
+				if (searching && (query.unreadOnly && Boolean.TRUE.equals(message.get("isRead"))
+						|| query.since != null && receivedBefore(message, query.since)
+						|| query.until != null && receivedAfter(message, query.until))) {
+					continue;
+				}
+				messages.add(message);
+			}
+			next = page != null && page.get("@odata.nextLink") instanceof String link
+					? ConnectorGuards.requireUnder(link, this.graphBaseUrl)
+					: null;
+			pages++;
+		} while (searching && next != null && pages < MAX_SEARCH_PAGES && messages.size() < query.top);
 
 		if (searching) {
-			// what the server could not be asked for alongside the text search
-			List<Map<String, Object>> narrowed = new ArrayList<>();
-			for (Map<String, Object> message : messages) {
-				if (query.unreadOnly && Boolean.TRUE.equals(message.get("isRead"))) {
-					continue;
-				}
-				if (query.since != null && receivedBefore(message, query.since)) {
-					continue;
-				}
-				narrowed.add(message);
-			}
-			messages = narrowed;
+			// the order every listing has, by arrival, since a search comes back by when
+			// each message was sent and the page is cut from this
+			messages.sort(NEWEST_FIRST);
 		}
+		return new ConnectorPage<>(messages, next != null);
+	}
+
+	/**
+	 * Write a search's terms as the keyword query Graph's {@code $search} reads on
+	 * messages, every clause joined by {@code AND} and an excluded one led by
+	 * {@code NOT}.
+	 *
+	 * <p>
+	 * Each word of a term is a clause of its own, so {@code subject:budget report}
+	 * typed for the subject means a subject holding both words, where the query
+	 * syntax would narrow only the first. A phrase keeps its words together in
+	 * quotes, escaped because the whole query sits in quotes too. A term typed
+	 * after one of the properties Graph reads, such as {@code received>=2026-10-01}
+	 * or {@code participants:"Ada L"}, passes through as that property; any other
+	 * name, such as the {@code Re} of {@code Re:budget}, is searched for as a word.
+	 * What the syntax would read as its own, such as parentheses, quotes, a leading
+	 * minus, and a bare {@code AND}, is searched as plain text.
+	 * </p>
+	 *
+	 * @param terms the search's terms
+	 * @return the query, empty when there is nothing to look for
+	 */
+	static String keywordQuery(List<MailSearchParser.Term> terms) {
+		List<String> clauses = new ArrayList<>();
+		for (MailSearchParser.Term term : terms) {
+			for (String clause : keywordClauses(term)) {
+				clauses.add(term.excluded() ? "NOT " + clause : clause);
+			}
+		}
+		return String.join(" AND ", clauses);
+	}
+
+	/**
+	 * Write one term as keyword query clauses: one for a phrase or for a property
+	 * Graph reads, and one for each word otherwise.
+	 *
+	 * @param term the term
+	 * @return the clauses, empty when the term holds nothing to look for
+	 */
+	private static List<String> keywordClauses(MailSearchParser.Term term) {
+		MailSearchParser.Operator operator = term.operator();
+		if (operator != null) {
+			String property = operator.name().toLowerCase(Locale.ROOT);
+			if (KEYWORD_PROPERTIES.contains(property)) {
+				if (term.phrase()) {
+					String phrase = keywordText(term.value());
+					return phrase.isEmpty() ? List.of()
+							: List.of(property + operator.relation() + "\\\"" + phrase + "\\\"");
+				}
+				if (KEYWORD_VALUE.matcher(term.value()).matches()) {
+					return List.of(property + operator.relation() + term.value());
+				}
+			}
+			return keywordWords("", operator.name() + " " + term.value());
+		}
+		String prefix = term.field().getPrefix() == null ? "" : term.field().getPrefix() + ":";
+		if (term.phrase()) {
+			String phrase = keywordText(term.value());
+			return phrase.isEmpty() ? List.of() : List.of(prefix + "\\\"" + phrase + "\\\"");
+		}
+		return keywordWords(prefix, term.value());
+	}
+
+	/**
+	 * Text a search typed, without what the keyword query syntax would read as its
+	 * own.
+	 *
+	 * @param text the text
+	 * @return the text, trimmed
+	 */
+	private static String keywordText(String text) {
+		return KEYWORD_SYNTAX.matcher(text).replaceAll(" ").trim();
+	}
+
+	/**
+	 * Write text as one clause for each of its words.
+	 *
+	 * @param prefix the field every word is narrowed to, such as {@code subject:},
+	 *               or empty
+	 * @param text   the text
+	 * @return the clauses
+	 */
+	private static List<String> keywordWords(String prefix, String text) {
+		List<String> clauses = new ArrayList<>();
+		for (String word : keywordText(text).split("\\s+")) {
+			// a leading minus would exclude the word, and only the term says what is
+			// excluded
+			String plain = word.replaceFirst("^-+", "");
+			if (!plain.isEmpty()) {
+				clauses.add(prefix + (KEYWORD_JOINS.contains(plain) ? plain.toLowerCase(Locale.ROOT) : plain));
+			}
+		}
+		return clauses;
+	}
+
+	/**
+	 * Find the messages of one conversation, in every folder, so a thread holds the
+	 * replies the user sent as well as the ones they received.
+	 *
+	 * <p>
+	 * The conversation filter is sent without an ordering, which Graph can reject
+	 * alongside it as too complex, so the messages are put newest first here.
+	 * Bodies are asked for as text, which Graph writes out keeping the lines of the
+	 * message, and each message also comes back with its unique body, the part that
+	 * is not quoted from the messages before it.
+	 * </p>
+	 *
+	 * @param accessToken the token to read with
+	 * @param mailbox     the mailbox to read, or null for the signed in user
+	 * @param query       the conversation, how many messages, and whether bodies
+	 *                    come back
+	 * @return the messages, newest first, as Graph returned them
+	 */
+	private List<Map<String, Object>> listConversation(String accessToken, String mailbox, MessageQuery query) {
+		StringBuilder url = new StringBuilder(userPath(mailbox));
+		// isDraft, since a thread is read from every folder: an unsent reply is listed with it, and whoever saves the
+		// thread somewhere others can read has to be able to leave it out
+		url.append("/messages?$select=").append(query.includeBody ? CONVERSATION_FIELDS : MESSAGE_FIELDS_NO_BODY)
+				.append(",isDraft");
+		url.append("&$top=").append(Math.max(1, query.top));
+		// a quote inside an OData string is written twice
+		String conversationId = query.conversationId.replace("'", "''");
+		url.append("&$filter=").append(encode("conversationId eq '" + conversationId + "'"));
+
+		String response = HttpHelperUtility.getRequest(url.toString(), textBodyHeaders(accessToken), null, null, null);
+		throwOnError(response, "read the conversation");
+		List<Map<String, Object>> messages = new ArrayList<>(readList(response));
+		messages.sort(NEWEST_FIRST);
 		return messages;
 	}
 
@@ -456,9 +1133,44 @@ public class MicrosoftOutlookMailHelper {
 	 */
 	public Map<String, Object> getMessage(String accessToken, String mailbox, String messageId) {
 		String url = userPath(mailbox) + "/messages/" + encode(messageId) + "?$select=" + MESSAGE_FIELDS;
-		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+		String response = HttpHelperUtility.getRequest(url, textBodyHeaders(accessToken), null, null, null);
 		throwOnError(response, "read a message");
 		return readMap(response);
+	}
+
+	/**
+	 * Read the body of one message as it was written, html for an html message, for
+	 * showing it the way Outlook does. {@link #getMessage} reads the body as
+	 * Outlook's text rendering instead, which is what everything else uses.
+	 *
+	 * @param accessToken the token to read with
+	 * @param mailbox     the mailbox, or null for the signed in user
+	 * @param messageId   the message to read
+	 * @return the message with only its {@code body}, as Graph returned it
+	 */
+	public Map<String, Object> getMessageBody(String accessToken, String mailbox, String messageId) {
+		String url = userPath(mailbox) + "/messages/" + encode(messageId) + "?$select=body";
+		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+		throwOnError(response, "read the body of a message");
+		return readMap(response);
+	}
+
+	/**
+	 * List what is attached to a message, without the bytes, which is one call
+	 * however large the files are.
+	 *
+	 * @param accessToken the token to read with
+	 * @param mailbox     the mailbox, or null for the signed in user
+	 * @param messageId   the message whose attachments to list
+	 * @return the attachments as Graph returned them, each still saying what kind
+	 *         of attachment it is
+	 */
+	public List<Map<String, Object>> listAttachmentSummaries(String accessToken, String mailbox, String messageId) {
+		String url = userPath(mailbox) + "/messages/" + encode(messageId)
+				+ "/attachments?$select=id,name,contentType,size,isInline";
+		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+		throwOnError(response, "read the attachments of a message");
+		return readList(response);
 	}
 
 	/**
@@ -513,6 +1225,25 @@ public class MicrosoftOutlookMailHelper {
 	}
 
 	/**
+	 * Move a message to another folder and return the message as it is there.
+	 *
+	 * @param accessToken       the token to write with
+	 * @param mailbox           the mailbox, or null for the signed in user
+	 * @param messageId         the message to move
+	 * @param destinationFolder the folder to move it to, by well known name or id
+	 * @return the moved message, which carries the new id and webLink Graph gave it
+	 */
+	public Map<String, Object> moveMessageDetails(String accessToken, String mailbox, String messageId,
+			String destinationFolder) {
+		String url = userPath(mailbox) + "/messages/" + encode(messageId) + "/move";
+		String response = HttpHelperUtility.postRequestStringBody(url, headers(accessToken),
+				GSON.toJson(Map.of("destinationId", destinationFolder)), ContentType.APPLICATION_JSON, null, null,
+				null);
+		throwOnError(response, "move a message");
+		return readMap(response);
+	}
+
+	/**
 	 * Delete a message. It goes to Deleted Items rather than disappearing, which is
 	 * the one thing Graph does more gently than the mail protocols.
 	 *
@@ -527,38 +1258,219 @@ public class MicrosoftOutlookMailHelper {
 	}
 
 	/**
-	 * List the folders of a mailbox.
+	 * List every folder of a mailbox, the ones nested inside others included, each
+	 * followed by the folders inside it.
+	 *
+	 * <p>
+	 * Graph lists one level at a time, so every folder that holds others costs a
+	 * read of its own. The walk stops after {@value #MAX_TREE_FOLDERS} folders or
+	 * {@value #MAX_TREE_DEPTH} levels, and a level below the top that Graph will
+	 * not read is left out rather than failing the whole listing.
+	 * </p>
 	 *
 	 * @param accessToken the token to read with
 	 * @param mailbox     the mailbox, or null for the signed in user
-	 * @return the folders as Graph returned them
+	 * @return the folders, in the order a folder tree shows them
 	 */
-	public List<Map<String, Object>> listFolders(String accessToken, String mailbox) {
-		String url = userPath(mailbox) + "/mailFolders?$top=100&$select=id,displayName,totalItemCount";
+	public List<FolderNode> listFolderTree(String accessToken, String mailbox) {
+		List<FolderNode> tree = new ArrayList<>();
+		appendFolderLevel(accessToken, mailbox, null, null, 0, tree);
+		return tree;
+	}
+
+	/**
+	 * Add one level of the folder tree, and below each folder the folders inside
+	 * it.
+	 *
+	 * @param accessToken the token to read with
+	 * @param mailbox     the mailbox, or null for the signed in user
+	 * @param parentId    the folder whose children are read, or null for the top of
+	 *                    the mailbox
+	 * @param parentPath  the parent's path, or null for the top of the mailbox
+	 * @param depth       how many folders the children sit in
+	 * @param tree        the folders read so far, added to
+	 */
+	private void appendFolderLevel(String accessToken, String mailbox, String parentId, String parentPath, int depth,
+			List<FolderNode> tree) {
+		String base = userPath(mailbox) + "/mailFolders";
+		String url = (parentId == null ? base : base + "/" + encode(parentId) + "/childFolders") + "?$top="
+				+ FOLDER_PAGE_SIZE + "&$select=" + TREE_FOLDER_FIELDS;
+		while (url != null) {
+			Map<String, Object> page;
+			try {
+				String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+				throwOnError(response, "list the folders of the mailbox");
+				page = readMap(response);
+			} catch (RuntimeException e) {
+				if (parentId == null) {
+					throw e;
+				}
+				classLogger.warn("Could not read the folders inside mail folder '{}'", parentPath, e);
+				return;
+			}
+			for (Map<String, Object> folder : values(page)) {
+				if (tree.size() >= MAX_TREE_FOLDERS) {
+					classLogger.warn("Stopped listing mail folders after {}", MAX_TREE_FOLDERS);
+					return;
+				}
+				String name = folder.get("displayName") instanceof String displayName ? displayName : "";
+				String path = parentPath == null ? name : parentPath + "/" + name;
+				tree.add(new FolderNode(folder, parentId, path, depth));
+				if (folder.get("id") instanceof String id && depth + 1 < MAX_TREE_DEPTH
+						&& folder.get("childFolderCount") instanceof Number children && children.intValue() > 0) {
+					appendFolderLevel(accessToken, mailbox, id, path, depth + 1, tree);
+				}
+			}
+			url = page != null && page.get("@odata.nextLink") instanceof String next
+					? ConnectorGuards.requireUnder(next, this.graphBaseUrl)
+					: null;
+		}
+	}
+
+	/**
+	 * List the folders directly inside one folder, or at the top of the mailbox
+	 * when no parent is given.
+	 *
+	 * @param accessToken the token to read with
+	 * @param mailbox     the mailbox, or null for the signed in user
+	 * @param parentId    the parent folder id or well known name, or null for the
+	 *                    top level
+	 * @return the folders, each with its id, displayName and childFolderCount
+	 */
+	public List<Map<String, Object>> listFolderChildren(String accessToken, String mailbox, String parentId) {
+		String base = userPath(mailbox) + "/mailFolders";
+		String url = (parentId == null ? base : base + "/" + encode(parentId) + "/childFolders")
+				+ "?$top=100&$select=id,displayName,childFolderCount";
 		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
 		throwOnError(response, "list the folders of the mailbox");
 		return readList(response);
 	}
 
 	/**
-	 * Find the id of a folder by the name a person would call it.
+	 * The id of a folder by its well known name, such as {@code drafts}.
+	 *
+	 * @return the folder id, or null when Graph has no such folder
+	 */
+	public String wellKnownFolderId(String accessToken, String mailbox, String wellKnownName) {
+		String url = userPath(mailbox) + "/mailFolders/" + encode(wellKnownName) + "?$select=id";
+		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+		if (response == null || response.contains("\"error\"")) {
+			return null;
+		}
+		Map<String, Object> folder = readMap(response);
+		return folder == null ? null : (String) folder.get("id");
+	}
+
+	/**
+	 * The id Graph knows the signed in user's Online Archive by: the In-Place
+	 * Archive mailbox Exchange keeps beside the main one. It goes where the mailbox
+	 * does in a read.
+	 *
+	 * <p>
+	 * Only Graph's beta endpoint names the archive and reads it, so this is asked
+	 * of a helper made with that address. Graph asks for {@code User.Read.All} to
+	 * read these settings.
+	 * </p>
+	 *
+	 * @param accessToken the signed in user's token
+	 * @return the archive mailbox's id, or null when the user has no archive
+	 */
+	public String archiveMailboxId(String accessToken) {
+		String response = HttpHelperUtility.getRequest(userPath(null) + "/settings/exchange", headers(accessToken),
+				null, null, null);
+		throwOnError(response, "find the Online Archive");
+		Map<String, Object> settings = readMap(response);
+		return settings != null && settings.get("inPlaceArchiveMailboxId") instanceof String id && !id.isBlank() ? id
+				: null;
+	}
+
+	/**
+	 * Make a folder, or return the one of that name that is already there.
+	 *
+	 * @param accessToken the token to write with
+	 * @param mailbox     the mailbox, or null for the signed in user
+	 * @param parentId    the parent folder id or well known name, or null for the
+	 *                    top level
+	 * @param name        the folder name
+	 * @return the folder, with its id and displayName
+	 */
+	public Map<String, Object> createFolder(String accessToken, String mailbox, String parentId, String name) {
+		for (Map<String, Object> existing : listFolderChildren(accessToken, mailbox, parentId)) {
+			if (name.equalsIgnoreCase(String.valueOf(existing.get("displayName")))) {
+				return existing;
+			}
+		}
+		String base = userPath(mailbox) + "/mailFolders";
+		String url = parentId == null ? base : base + "/" + encode(parentId) + "/childFolders";
+		String response = HttpHelperUtility.postRequestStringBody(url, headers(accessToken),
+				GSON.toJson(Map.of("displayName", name)), ContentType.APPLICATION_JSON, null, null, null);
+		throwOnError(response, "create a folder");
+		return readMap(response);
+	}
+
+	/**
+	 * Find the id of a folder by the name a person would call it, anywhere in the
+	 * mailbox.
 	 *
 	 * <p>
 	 * Graph takes a well known name such as {@code inbox} straight through, so this
-	 * is only needed for a folder somebody made.
+	 * is only needed for a folder somebody made. A path such as
+	 * {@code Inbox/Projects} names one folder exactly; a bare name that more than
+	 * one folder has finds the one nearest the top of the mailbox.
+	 * </p>
 	 *
 	 * @param accessToken the token to read with
 	 * @param mailbox     the mailbox, or null for the signed in user
-	 * @param displayName the folder name to look for
+	 * @param displayName the folder name or path to look for
 	 * @return the folder id, or null when the mailbox has no such folder
 	 */
 	public String resolveFolderId(String accessToken, String mailbox, String displayName) {
-		for (Map<String, Object> folder : listFolders(accessToken, mailbox)) {
-			if (displayName.equalsIgnoreCase(String.valueOf(folder.get("displayName")))) {
-				return (String) folder.get("id");
+		FolderNode byName = null;
+		for (FolderNode node : listFolderTree(accessToken, mailbox)) {
+			if (displayName.equalsIgnoreCase(node.path())) {
+				return (String) node.folder().get("id");
+			}
+			if ((byName == null || node.depth() < byName.depth())
+					&& displayName.equalsIgnoreCase(String.valueOf(node.folder().get("displayName")))) {
+				byName = node;
 			}
 		}
-		return null;
+		return byName == null ? null : (String) byName.folder().get("id");
+	}
+
+	/**
+	 * Find a folder inside another one by name, making it when it is not there.
+	 *
+	 * @param accessToken the token to write with
+	 * @param mailbox     the mailbox, or null for the signed in user
+	 * @param parent      the folder it sits in, by well known name or id
+	 * @param displayName the folder name
+	 * @return the folder as Graph returned it, with created true when it was made
+	 */
+	public Map<String, Object> ensureChildFolder(String accessToken, String mailbox, String parent,
+			String displayName) {
+		String url = userPath(mailbox) + "/mailFolders/" + encode(parent) + "/childFolders";
+		String response = HttpHelperUtility.getRequest(
+				url + "?$select=id,displayName&$filter="
+						+ encode("displayName eq '" + displayName.replace("'", "''") + "'"),
+				headers(accessToken), null, null, null);
+		throwOnError(response, "find a mail folder");
+		List<Map<String, Object>> found = readList(response);
+		if (!found.isEmpty()) {
+			Map<String, Object> folder = new HashMap<>(found.get(0));
+			folder.put("created", false);
+			return folder;
+		}
+		response = HttpHelperUtility.postRequestStringBody(url, headers(accessToken),
+				GSON.toJson(Map.of("displayName", displayName)), ContentType.APPLICATION_JSON, null, null, null);
+		throwOnError(response, "create a mail folder");
+		Map<String, Object> made = readMap(response);
+		if (made == null) {
+			throw new IllegalStateException("Microsoft did not return the new mail folder.");
+		}
+		Map<String, Object> folder = new HashMap<>(made);
+		folder.put("created", true);
+		return folder;
 	}
 
 	/**
@@ -586,6 +1498,21 @@ public class MicrosoftOutlookMailHelper {
 	}
 
 	/**
+	 * The headers for a read that returns bodies, asking Graph for Outlook's own
+	 * plain text rendering. It keeps the paragraphs and line breaks, and writes a
+	 * link as its text followed by the address in angle brackets, where reducing
+	 * the markup here would run everything into one line.
+	 *
+	 * @param accessToken the token to read with
+	 * @return the headers
+	 */
+	private static Map<String, String> textBodyHeaders(String accessToken) {
+		Map<String, String> headers = headers(accessToken);
+		headers.put("Prefer", "outlook.body-content-type=\"text\"");
+		return headers;
+	}
+
+	/**
 	 * Turn an error Graph described into an exception, so a caller does not have to
 	 * inspect every response.
 	 *
@@ -600,10 +1527,12 @@ public class MicrosoftOutlookMailHelper {
 		try {
 			Map<String, Object> parsed = readMap(response);
 			Object error = parsed == null ? null : parsed.get("error");
-			if (error instanceof Map) {
-				Map<?, ?> errorMap = (Map<?, ?>) error;
-				detail = errorMap.get("code") + ": " + errorMap.get("message");
+			// a reply that only mentions "error" (a sender, subject or folder of that name) is not one
+			if (!(error instanceof Map)) {
+				return;
 			}
+			Map<?, ?> errorMap = (Map<?, ?>) error;
+			detail = errorMap.get("code") + ": " + errorMap.get("message");
 		} catch (RuntimeException e) {
 			classLogger.debug("Could not read the error Graph returned", e);
 		}
@@ -616,9 +1545,18 @@ public class MicrosoftOutlookMailHelper {
 	 * @param response the response body
 	 * @return the collection, empty when there is none
 	 */
-	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> readList(String response) {
-		Map<String, Object> parsed = readMap(response);
+		return values(readMap(response));
+	}
+
+	/**
+	 * Read the {@code value} collection out of a parsed Graph response.
+	 *
+	 * @param parsed the response, or null
+	 * @return the collection, empty when there is none
+	 */
+	@SuppressWarnings("unchecked")
+	private static List<Map<String, Object>> values(Map<String, Object> parsed) {
 		if (parsed == null) {
 			return new ArrayList<>();
 		}
@@ -627,6 +1565,17 @@ public class MicrosoftOutlookMailHelper {
 			return new ArrayList<>();
 		}
 		return (List<Map<String, Object>>) value;
+	}
+
+	/**
+	 * Whether a value somebody gave as a folder is shaped like a Graph folder id
+	 * rather than a name.
+	 *
+	 * @param value the value, trimmed
+	 * @return true when it can only be an id
+	 */
+	private static boolean isFolderIdShaped(String value) {
+		return FOLDER_ID.matcher(value).matches();
 	}
 
 	/**
@@ -656,6 +1605,20 @@ public class MicrosoftOutlookMailHelper {
 		}
 		try {
 			return Instant.parse(received.toString()).isBefore(since.toInstant());
+		} catch (RuntimeException e) {
+			classLogger.debug("Could not read the received date {}", received, e);
+			return false;
+		}
+	}
+
+	/** Whether a search result arrived after the inclusive upper cutoff. */
+	private static boolean receivedAfter(Map<String, Object> message, Date until) {
+		Object received = message.get("receivedDateTime");
+		if (received == null) {
+			return false;
+		}
+		try {
+			return Instant.parse(received.toString()).isAfter(until.toInstant());
 		} catch (RuntimeException e) {
 			classLogger.debug("Could not read the received date {}", received, e);
 			return false;
@@ -702,14 +1665,30 @@ public class MicrosoftOutlookMailHelper {
 		/** How many messages to ask Graph for. */
 		public int top = 10;
 
-		/** Text the sender has to contain, which makes this a search. */
+		/**
+		 * How many messages Graph skips before the ones it returns. Graph cannot skip
+		 * alongside a text search or a conversation, which always read from the first
+		 * message.
+		 */
+		public int skip = 0;
+
+		/**
+		 * What a search typed by a person looks for, as {@link MailSearchParser} reads
+		 * it, which makes this a search. The sender and subject below add to it.
+		 */
+		public List<MailSearchParser.Term> terms = List.of();
+
+		/** Words the sender has to contain, which makes this a search. */
 		public String from = null;
 
-		/** Text the subject has to contain, which makes this a search. */
+		/** Words the subject has to contain, which makes this a search. */
 		public String subject = null;
 
 		/** The oldest message to return. */
 		public Date since = null;
+
+		/** The newest message to return, including messages received at this time. */
+		public Date until = null;
 
 		/** Whether to return only messages nobody has opened. */
 		public boolean unreadOnly = false;
@@ -717,6 +1696,25 @@ public class MicrosoftOutlookMailHelper {
 		/** Whether the body comes back with each message. */
 		public boolean includeBody = true;
 
+		/**
+		 * The conversation to read, from every folder. When set, the folder, the text
+		 * search, the dates, and the unread filter are not applied.
+		 */
+		public String conversationId = null;
+
+	}
+
+	/**
+	 * One folder of a mailbox's folder tree.
+	 *
+	 * @param folder   the folder as Graph returned it
+	 * @param parentId the id of the folder it sits in, or null at the top of the
+	 *                 mailbox
+	 * @param path     its display name after those of the folders it sits in,
+	 *                 separated by {@code /}
+	 * @param depth    how many folders it sits in, 0 at the top of the mailbox
+	 */
+	public record FolderNode(Map<String, Object> folder, String parentId, String path, int depth) {
 	}
 
 }

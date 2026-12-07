@@ -30,13 +30,9 @@ package prerna.reactor.insights;
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.reactor.AbstractReactor;
-import prerna.sablecc2.om.PixelDataType;
-import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.EmailUtility;
 import prerna.util.Utility;
@@ -54,22 +50,11 @@ public class RequestInsightReactor extends AbstractReactor {
 		String insightId = this.keyValue.get(this.keysToGet[1]);
 		String permission = this.keyValue.get(this.keysToGet[2]);
 		String requestComment = this.keyValue.get(this.keysToGet[3]);
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata("User must be signed into an account in order to request a insight",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-
-		// throw error if user is anonymous
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
+		String userType = token.getProvider().toString();
 		// check user permission for the insight
 		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, projectId, insightId);
 		// make sure requesting new level of permission
@@ -86,13 +71,12 @@ public class RequestInsightReactor extends AbstractReactor {
 
 		// check user pending permission
 		Integer currentPendingUserPermission = SecurityInsightUtils.getUserAccessRequestInsightPermission(userId,
-				projectId, insightId);
+				userType, projectId, insightId);
 		if (currentPendingUserPermission != null && requestPermission == currentPendingUserPermission) {
 			throw new IllegalArgumentException(
 					"This user has already requested access to this insight with the given permission level");
 		}
 
-		String userType = token.getProvider().toString();
 		SecurityInsightUtils.setUserAccessRequest(userId, userType, projectId, requestComment, insightId,
 				requestPermission, user);
 

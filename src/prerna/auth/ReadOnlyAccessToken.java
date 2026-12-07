@@ -80,6 +80,11 @@ public class ReadOnlyAccessToken extends AccessToken implements Serializable {
 	}
 
 	@Override
+	public void setRefresh_token(String refreshToken) {
+		throw new IllegalArgumentException("This object cannot be modified");
+	}
+
+	@Override
 	public void setInstance_url(String instanceUrl) {
 		throw new IllegalArgumentException("This object cannot be modified");
 	}
@@ -209,26 +214,6 @@ public class ReadOnlyAccessToken extends AccessToken implements Serializable {
 
 	@Override
 	public void setLastPasswordReset(SemossDate lastPasswordReset) {
-		throw new IllegalArgumentException("This object cannot be modified");
-	}
-
-	@Override
-	public void setModelMaxTokens(int modelMaxTokens) {
-		throw new IllegalArgumentException("This object cannot be modified");
-	}
-
-	@Override
-	public void setModelMaxResponseTime(double modelMaxResponseTime) {
-		throw new IllegalArgumentException("This object cannot be modified");
-	}
-
-	@Override
-	public void setModelUsageFrequency(String modelUsageFrequency) {
-		throw new IllegalArgumentException("This object cannot be modified");
-	}
-
-	@Override
-	public void setModelUsageRestriction(String modelUsageRestriction) {
 		throw new IllegalArgumentException("This object cannot be modified");
 	}
 

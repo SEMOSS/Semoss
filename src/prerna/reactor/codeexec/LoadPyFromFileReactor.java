@@ -27,18 +27,27 @@
  *******************************************************************************/
 package prerna.reactor.codeexec;
 
+import java.io.File;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.User;
+import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
+import prerna.util.SymlinkHelper;
 import prerna.util.UploadInputUtility;
+import prerna.util.sandbox.ISandbox;
+import prerna.util.sandbox.SandboxSettings;
+import prerna.util.sandbox.SandboxTransporter;
 
 public class LoadPyFromFileReactor extends AbstractReactor {
 
@@ -70,14 +79,40 @@ public class LoadPyFromFileReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Provided alias " + alias + " is not a valid python variable name");
 		}
 		try {
+			PyTranslator pyTranslator = this.insight.getPyTranslator();
+			User user = this.insight.getUser();
+			// A user has a symlink helper only with chroot on; with chroot off the file
+			// is read from the host as it is
+			SymlinkHelper helper = user != null && SandboxSettings.chrootEnabled() ? user.getUserSymlinkHelper() : null;
+			if (helper != null) {
+				ISandbox sandbox = user.getSandbox();
+				if (sandbox != null && sandbox.capabilities().needsSync()) {
+					SandboxTransporter transporter = helper.getTransporter();
+					if (transporter != null) {
+						transporter.refreshFromHost();
+					}
+					String resolvedFile = sandbox.resolvePath(filePath).replace("\\", "/");
+					if (resolvedFile.equals(filePath.replace("\\", "/"))) {
+						File parent = new File(filePath).getParentFile();
+						if (parent != null && parent.isDirectory()) {
+							helper.symlinkFolder(parent.getAbsolutePath());
+							resolvedFile = sandbox.resolvePath(filePath).replace("\\", "/");
+						}
+					}
+					filePath = resolvedFile;
+					if (appFolder != null) {
+						appFolder = sandbox.resolvePath(appFolder).replace("\\", "/");
+					}
+				}
+			}
 			if (appFolder != null) {
 				String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path='"
 						+ filePath + "', search='" + appFolder + "')";
-				this.insight.getPyTranslator().runScript(script);
+				pyTranslator.runScript(script);
 			} else {
 				String script = alias + " = smssutil.load_module_from_file(module_name='" + alias + "', file_path='"
 						+ filePath + "', search=None)";
-				this.insight.getPyTranslator().runScript(script);
+				pyTranslator.runScript(script);
 			}
 
 			return new NounMetadata("Variable set " + alias, PixelDataType.CONST_STRING);
@@ -88,15 +123,9 @@ public class LoadPyFromFileReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Load a python file as a variable (alias input) to reference as a class object into the user's python process";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.ALIAS.getKey())) {
-			return "A valid string input for a python variable name";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Load a python file as a variable (alias input) to reference as a class object into the user's python process")
+				.key(ReactorKeysEnum.ALIAS, "A valid string input for a python variable name");
 	}
 }

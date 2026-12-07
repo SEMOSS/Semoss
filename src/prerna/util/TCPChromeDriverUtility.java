@@ -45,12 +45,12 @@ import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.openqa.selenium.support.ui.WebDriverWait;
 
 import prerna.om.ThreadStore;
-import prerna.util.insight.InsightUtility;
+import prerna.security.HttpHelperUtility;
 
 public class TCPChromeDriverUtility {
 
 	protected static final String DIR_SEPARATOR = java.nio.file.FileSystems.getDefault().getSeparator();
-	protected static final Logger classLogger = LogManager.getLogger(InsightUtility.class.getName());
+	protected static final Logger classLogger = LogManager.getLogger(TCPChromeDriverUtility.class.getName());
 
 	protected static String contextPath = null;
 	protected static String sessionCookie = null;
@@ -224,6 +224,8 @@ public class TCPChromeDriverUtility {
 	}
 
 	protected static void updateCookie(ChromeDriver driver, String cookieName, String cookieValue) {
+		cookieName = HttpHelperUtility.requireSafeHeaderValue(cookieName);
+		cookieValue = HttpHelperUtility.requireSafeHeaderValue(cookieValue);
 		classLogger.info("##CHROME DRIVER: driver is looking at {}", driver.getCurrentUrl());
 		classLogger.info("##CHROME DRIVER: driver is looking page source at {}", driver.getPageSource());
 
@@ -233,7 +235,7 @@ public class TCPChromeDriverUtility {
 		while (cooki2.hasNext()) {
 			Cookie cook3 = cooki2.next();
 			String name2 = cook3.getName();
-			classLogger.info("##CHROME DRIVER: INIT CHECK found cookie{}", cook3.toJson());
+			classLogger.info("##CHROME DRIVER: INIT CHECK found cookie with Name = {}", cook3.getName());
 		}
 
 		Iterator<Cookie> cooki = driver.manage().getCookies().iterator();
@@ -255,18 +257,25 @@ public class TCPChromeDriverUtility {
 		}
 
 		if (cookieFound) {
-			classLogger.info(
-					"##CHROME DRIVER: found cookie - Name {} domain: {} path: {} isHttpOnly: {} isSecure: {} value: {}",
-					cook.getName(), cook.getDomain(), cook.getPath(), cook.isHttpOnly(), cook.isSecure(),
-					cook.getValue());
+			classLogger.info("##CHROME DRIVER: found cookie - Name {} domain: {} path: {} isHttpOnly: {} isSecure: {}",
+					cook.getName(), cook.getDomain(), cook.getPath(), cook.isHttpOnly(), cook.isSecure());
+			String safeName = cook.getName().replace("\r", "").replace("\n", "").replace("\0", "");
+			String safeDomain = cook.getDomain() == null ? null
+					: cook.getDomain().replace("\r", "").replace("\n", "").replace("\0", "");
+			String safePath = cook.getPath() == null ? null
+					: cook.getPath().replace("\r", "").replace("\n", "").replace("\0", "");
+			if (!safeName.equals(cook.getName()) || !java.util.Objects.equals(safeDomain, cook.getDomain())
+					|| !java.util.Objects.equals(safePath, cook.getPath())) {
+				throw new IllegalArgumentException("Cookie fields must not contain CR, LF or NUL");
+			}
+			Cookie name = new Cookie(safeName, cookieValue, safeDomain, safePath, cook.getExpiry(), cook.isSecure(),
+					cook.isHttpOnly());
 			driver.manage().deleteCookie(cook);
 			classLogger.info("##CHROME DRIVER: deleted cookie with Name = {}", cookieName);
-			Cookie name = new Cookie(cook.getName(), cookieValue, cook.getDomain(), cook.getPath(), cook.getExpiry(),
-					cook.isSecure(), cook.isHttpOnly());
+
 			classLogger.info(
-					"##CHROME DRIVER: Adding cookie  - name: {} domain: {} path: {} isHttpOnly: {} isSecure: {} value: {}",
-					name.getName(), name.getDomain(), name.getPath(), name.isHttpOnly(), name.isSecure(),
-					name.getValue());
+					"##CHROME DRIVER: Adding cookie  - name: {} domain: {} path: {} isHttpOnly: {} isSecure: {}",
+					name.getName(), name.getDomain(), name.getPath(), name.isHttpOnly(), name.isSecure());
 			// works - but doesnt login
 			driver.manage().addCookie(name);
 		} else {
@@ -288,9 +297,9 @@ public class TCPChromeDriverUtility {
 			// true,
 			// true);
 			classLogger.info(
-					"##CHROME DRIVER: BASE ADD Adding cookie  - name: {} domain: {} path: {} isHttpOnly: {} isSecure: {} value: {} age: {} json: {}",
+					"##CHROME DRIVER: BASE ADD Adding cookie  - name: {} domain: {} path: {} isHttpOnly: {} isSecure: {} age: {}",
 					name.getName(), name.getDomain(), name.getPath(), name.isHttpOnly(), name.isSecure(),
-					name.getValue(), name.getExpiry(), name.toJson());
+					name.getExpiry());
 			// works - but doesnt login
 			driver.manage().addCookie(name);
 		}

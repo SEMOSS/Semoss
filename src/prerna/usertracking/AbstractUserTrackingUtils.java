@@ -27,8 +27,6 @@
  *******************************************************************************/
 package prerna.usertracking;
 
-import java.sql.PreparedStatement;
-
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -36,7 +34,7 @@ import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.util.ConnectionUtils;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -45,35 +43,32 @@ public abstract class AbstractUserTrackingUtils implements IUserTracking {
 	private static Logger classLogger = LogManager.getLogger(AbstractUserTrackingUtils.class);
 
 	/**
-	 * Persists a login session for the user, keyed by the anonymous id for
-	 * anonymous users or by the access token id for the given auth provider
-	 * otherwise.
+	 * Persists a login session for the user, keyed by the access token id for the
+	 * given auth provider.
 	 *
-	 * @param sessionId the HTTP session id
+	 * @param sessionId the session's hash
+	 *                  ({@link prerna.security.SessionIds#hash(String)})
 	 * @param utd       the tracking details (IP and geolocation) for the session
 	 * @param user      the user logging in
 	 * @param ap        the auth provider the login was performed against
 	 */
 	protected static void saveSession(String sessionId, UserTrackingDetails utd, User user, AuthProvider ap) {
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-		if (user.isAnonymous()) {
-			addSession(sessionId, utd, user.getAnonymousId(), "ANONYMOUS", timestamp);
-		} else {
-			// since we dont want to insert the same login multiple times
-			// we will only store for the parameter ap
-			AccessToken token = user.getAccessToken(ap);
-			addSession(sessionId, utd, token.getId(), ap.toString(), timestamp);
-		}
+		// since we dont want to insert the same login multiple times
+		// we will only store for the parameter ap
+		AccessToken token = user.getAccessToken(ap);
+		addSession(sessionId, utd, token.getId(), ap.toString(), timestamp);
 	}
 
 	/**
 	 * Inserts a user-tracking session row with the resolved user id, type, and
 	 * geolocation details.
 	 *
-	 * @param sessionId the HTTP session id
+	 * @param sessionId the session's hash
+	 *                  ({@link prerna.security.SessionIds#hash(String)})
 	 * @param utd       the tracking details (IP and geolocation) for the session
-	 * @param userId    the resolved user id (anonymous id or access token id)
-	 * @param type      the credential type (e.g. "ANONYMOUS" or the auth provider)
+	 * @param userId    the access token id
+	 * @param type      the auth provider
 	 * @param timestamp the session creation time
 	 */
 	private static void addSession(String sessionId, UserTrackingDetails utd, String userId, String type,
@@ -81,84 +76,47 @@ public abstract class AbstractUserTrackingUtils implements IUserTracking {
 		String query = "INSERT INTO USER_TRACKING " + "(SESSIONID, USERID, TYPE, CREATED_ON, ENDED_ON, "
 				+ "IP_ADDR, IP_LAT, IP_LONG, IP_COUNTRY, IP_STATE, IP_CITY) " + "VALUES (?,?,?,?,?,?,?,?,?,?,?)";
 
-		PreparedStatement ps = null;
 		IRDBMSEngine engine = SystemEngineRegistry.getUserTrackingDb();
 		try {
-			ps = engine.getPreparedStatement(query);
-			int index = 1;
-			ps.setString(index++, sessionId);
-			ps.setString(index++, userId);
-			ps.setString(index++, type);
-			ps.setTimestamp(index++, timestamp);
-			ps.setNull(index++, java.sql.Types.TIMESTAMP);
-			if (utd.getIpAddr() == null) {
-				ps.setNull(index++, java.sql.Types.VARCHAR);
-			} else {
-				ps.setString(index++, utd.getIpAddr());
-			}
-			if (utd.getIpLat() == null) {
-				ps.setNull(index++, java.sql.Types.VARCHAR);
-			} else {
-				ps.setString(index++, utd.getIpLat());
-			}
-			if (utd.getIpLong() == null) {
-				ps.setNull(index++, java.sql.Types.VARCHAR);
-			} else {
-				ps.setString(index++, utd.getIpLong());
-			}
-			if (utd.getIpCountry() == null) {
-				ps.setNull(index++, java.sql.Types.VARCHAR);
-			} else {
-				ps.setString(index++, utd.getIpCountry());
-			}
-			if (utd.getIpState() == null) {
-				ps.setNull(index++, java.sql.Types.VARCHAR);
-			} else {
-				ps.setString(index++, utd.getIpState());
-			}
-			if (utd.getIpCity() == null) {
-				ps.setNull(index++, java.sql.Types.VARCHAR);
-			} else {
-				ps.setString(index++, utd.getIpCity());
-			}
-
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+			QueryExecutionUtility.executeUpdate(engine, query, ps -> {
+				int index = 1;
+				ps.setString(index++, sessionId);
+				ps.setString(index++, userId);
+				ps.setString(index++, type);
+				ps.setTimestamp(index++, timestamp);
+				ps.setNull(index++, java.sql.Types.TIMESTAMP);
+				engine.getQueryUtil().setNullableString(ps, index++, utd.getIpAddr());
+				engine.getQueryUtil().setNullableString(ps, index++, utd.getIpLat());
+				engine.getQueryUtil().setNullableString(ps, index++, utd.getIpLong());
+				engine.getQueryUtil().setNullableString(ps, index++, utd.getIpCountry());
+				engine.getQueryUtil().setNullableString(ps, index++, utd.getIpState());
+				engine.getQueryUtil().setNullableString(ps, index++, utd.getIpCity());
+			});
 		} catch (Exception e) {
 			classLogger.error("Failed to save user tracking session {} for user {} ({})", sessionId, userId, type, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(engine, ps);
 		}
 	}
 
 	/**
 	 * Marks the session's tracking row as ended by stamping its end time.
 	 *
-	 * @param sessionId the HTTP session id that ended
+	 * @param sessionId the hash of the session that ended
+	 *                  ({@link prerna.security.SessionIds#hash(String)})
 	 */
 	@Override
 	public void registerLogout(String sessionId) {
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
 		String query = "UPDATE USER_TRACKING SET ENDED_ON = ? WHERE SESSIONID = ?";
 
-		PreparedStatement ps = null;
 		IRDBMSEngine engine = SystemEngineRegistry.getUserTrackingDb();
 		try {
-			ps = engine.getPreparedStatement(query);
-			int index = 1;
-			ps.setTimestamp(index++, timestamp);
-			ps.setString(index++, sessionId);
-
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+			QueryExecutionUtility.executeUpdate(engine, query, ps -> {
+				int index = 1;
+				ps.setTimestamp(index++, timestamp);
+				ps.setString(index++, sessionId);
+			});
 		} catch (Exception e) {
 			classLogger.error("Failed to update user tracking logout time for session {}", sessionId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(engine, ps);
 		}
 	}
 

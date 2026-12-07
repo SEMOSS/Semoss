@@ -27,15 +27,17 @@
  *******************************************************************************/
 package prerna.io.connector.ms.onedrive;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.reactor.AbstractReactor;
+import prerna.io.connector.ms.AbstractMicrosoftReactor;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.util.ValueUtils;
 
 /**
  * What every OneDrive reactor has in common.
@@ -57,7 +59,7 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
  * listings hand back.
  * </p>
  */
-public abstract class AbstractMicrosoftOneDriveReactor extends AbstractReactor {
+public abstract class AbstractMicrosoftOneDriveReactor extends AbstractMicrosoftReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractMicrosoftOneDriveReactor.class);
 
@@ -66,6 +68,14 @@ public abstract class AbstractMicrosoftOneDriveReactor extends AbstractReactor {
 	protected static final String PATH = "path";
 	protected static final String SHARE_URL = "shareUrl";
 	protected static final String CONFLICT_BEHAVIOR = "conflictBehavior";
+
+	// descriptions for keys several of these reactors take; each reactor lists the
+	// keys it takes
+	protected static final String DRIVE_ID_DESCRIPTION = "Optional id of the drive to work against, as returned by the OneDrive listings. The signed in user's own OneDrive is used when omitted, and another person's drive is named here to reach a file they shared.";
+	protected static final String ITEM_ID_DESCRIPTION = "Optional id of the drive item, as returned by the OneDrive listings.";
+	protected static final String PATH_DESCRIPTION = "Optional path relative to the drive root, or relative to the folder the item id names when both are given.";
+	protected static final String SHARE_URL_DESCRIPTION = "Optional sharing link to the file, which stands in for the drive id, item id and path. Use this for a link somebody sent rather than a file already listed.";
+	protected static final String CONFLICT_BEHAVIOR_DESCRIPTION = "Optional behavior when something of the same name is already there: fail, rename or replace.";
 
 	/**
 	 * Read a key that has to be a positive whole number.
@@ -76,14 +86,15 @@ public abstract class AbstractMicrosoftOneDriveReactor extends AbstractReactor {
 	 * @return the value
 	 */
 	protected int positiveInt(String key, int fallback, int cap) {
-		String value = trimToNull(this.keyValue.get(key));
+		String value = ValueUtils.trimToNull(this.keyValue.get(key));
 		if (value == null) {
 			return fallback;
 		}
 		int parsed;
 		try {
-			parsed = Integer.parseInt(value);
-		} catch (NumberFormatException e) {
+			// models often send a whole number as 50.0
+			parsed = new BigDecimal(value).intValueExact();
+		} catch (NumberFormatException | ArithmeticException e) {
 			classLogger.error("Invalid {} of '{}' passed to a Microsoft OneDrive reactor", key, value, e);
 			throw new SemossPixelException(key + " must be a whole number.");
 		}
@@ -127,34 +138,6 @@ public abstract class AbstractMicrosoftOneDriveReactor extends AbstractReactor {
 			return null;
 		}
 		return values.toArray(new String[0]);
-	}
-
-	/**
-	 * @param value the value to trim
-	 * @return the value without surrounding space, or null when there is nothing
-	 *         left of it
-	 */
-	protected static String trimToNull(String value) {
-		if (value == null || value.trim().isEmpty()) {
-			return null;
-		}
-		return value.trim();
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(DRIVE_ID)) {
-			return "Optional id of the drive to work against, as returned by the OneDrive listings. The signed in user's own OneDrive is used when omitted, and another person's drive is named here to reach a file they shared.";
-		} else if (key.equals(ITEM_ID)) {
-			return "Optional id of the drive item, as returned by the OneDrive listings.";
-		} else if (key.equals(PATH)) {
-			return "Optional path relative to the drive root, or relative to the folder the item id names when both are given.";
-		} else if (key.equals(SHARE_URL)) {
-			return "Optional sharing link to the file, which stands in for the drive id, item id and path. Use this for a link somebody sent rather than a file already listed.";
-		} else if (key.equals(CONFLICT_BEHAVIOR)) {
-			return "Optional behavior when something of the same name is already there: fail, rename or replace.";
-		}
-		return super.getDescriptionForKey(key);
 	}
 
 }

@@ -34,9 +34,12 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /**
  * Posts a message in a Teams channel, as the signed in user.
@@ -80,13 +83,13 @@ public class MicrosoftTeamsSendChannelMessageReactor extends AbstractMicrosoftTe
 	}
 
 	@Override
-	public NounMetadata execute() {
+	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
-		String teamId = trimToNull(this.keyValue.get(TEAM_ID));
-		String channelId = trimToNull(this.keyValue.get(CHANNEL_ID));
+		String teamId = ValueUtils.trimToNull(this.keyValue.get(TEAM_ID));
+		String channelId = ValueUtils.trimToNull(this.keyValue.get(CHANNEL_ID));
 		String content = this.keyValue.get(MESSAGE);
-		String subject = trimToNull(this.keyValue.get(SUBJECT));
-		String replyToId = trimToNull(this.keyValue.get(REPLY_TO_ID));
+		String subject = ValueUtils.trimToNull(this.keyValue.get(SUBJECT));
+		String replyToId = ValueUtils.trimToNull(this.keyValue.get(REPLY_TO_ID));
 		boolean html = Boolean.parseBoolean(this.keyValue.get(HTML));
 		String[] mentions = values(MENTIONS);
 		String[] attachmentUrls = values(ATTACHMENT_URLS);
@@ -119,17 +122,24 @@ public class MicrosoftTeamsSendChannelMessageReactor extends AbstractMicrosoftTe
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Post a message in a Microsoft Teams channel, or a reply underneath a message already there.";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description(
+						"Post a message in a Microsoft Teams channel, or a reply underneath a message already there.")
+				.key(TEAM_ID, TEAM_ID_DESCRIPTION).key(CHANNEL_ID, CHANNEL_ID_DESCRIPTION)
+				.key(MESSAGE, MESSAGE_DESCRIPTION).key(HTML, HTML_DESCRIPTION).key(MENTIONS, MENTIONS_DESCRIPTION)
+				.key(ATTACHMENT_URLS, ATTACHMENT_URLS_DESCRIPTION).key(ATTACHMENT_NAMES, ATTACHMENT_NAMES_DESCRIPTION)
+				.key(SUBJECT,
+						"Optional subject line for a new conversation in the channel. Microsoft Teams shows no subject on a reply.")
+				.key(REPLY_TO_ID,
+						"Optional id of the message to reply to. A new conversation is started in the channel when omitted.");
 	}
 
 	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(SUBJECT)) {
-			return "Optional subject line for a new conversation in the channel. Microsoft Teams shows no subject on a reply.";
-		} else if (key.equals(REPLY_TO_ID)) {
-			return "Optional id of the message to reply to. A new conversation is started in the channel when omitted.";
-		}
-		return super.getDescriptionForKey(key);
+	public Map<String, String> getMcpToolMetadata() {
+		// posts as the user, so an agent asks before running it
+		Map<String, String> meta = super.getMcpToolMetadata();
+		meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPUtility.MCPExecution.ASK.getValue());
+		return meta;
 	}
 }

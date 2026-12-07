@@ -29,7 +29,6 @@ package prerna.reactor.function.upload;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -38,9 +37,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -49,12 +50,16 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.AuditTargetType;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -65,41 +70,29 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(CreateFunctionEngineReactor.class);
 
 	public CreateFunctionEngineReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.FUNCTION.getKey(), ReactorKeysEnum.FUNCTION_DETAILS.getKey(),
-				ReactorKeysEnum.FILE_PATH.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.FUNCTION.getKey(),
+				ReactorKeysEnum.FUNCTION_DETAILS.getKey(), ReactorKeysEnum.FILE_PATH.getKey() };
 		this.keyRequired = new int[] { 1, 1, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata(
-					"User must be signed into an account in order to create a function engine",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-
-		if (AbstractSecurityUtils.anonymousUsersEnabled()) {
-			if (this.insight.getUser().isAnonymous()) {
-				throwAnonymousUserError();
-			}
-		}
+		User user = requireUser();
 
 		// throw error is user doesn't have rights to publish new databases
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(this.insight.getUser())) {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyFunctionAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding function engines is kept for admins, a user who is not an
+		// admin is refused
+		if (CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
 		organizeKeys();
 
-		String functionName = getStringFromKeyOrCurRowStringValue(ReactorKeysEnum.FUNCTION.getKey());
+		String functionName = this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey());
 		if (functionName == null || (functionName = functionName.trim()).isEmpty()) {
 			throw new NullPointerException("Must define the name of the new function engine");
 		}
@@ -136,6 +129,8 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			specificEngineAssetsFolder = UploadUtilities
 					.generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.FUNCTION, functionId, functionName);
 
+			// Only a LOCAL_PYTHON function takes the uploaded files, moved from the
+			// insight folder into the engine's assets folder
 			if (functionType == FunctionTypeEnum.LOCAL_PYTHON) {
 				moveFilesToEngineFolder(specificEngineAssetsFolder);
 			}
@@ -155,12 +150,13 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			tempSmss.delete();
 			function.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(functionId, functionName, function, smssFile);
+			// The engine is added to the security database as private, then the
+			// engines its details name are saved as its dependencies
 			SecurityEngineUtils.addEngine(functionId, false, user);
+			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(),
+					functionDetails);
 
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider ap : logins) {
-				SecurityEngineUtils.addEngineOwner(functionId, user.getAccessToken(ap).getId());
-			}
+			SecurityEngineUtils.addEngineOwner(user, functionId);
 
 			// Initialize git and commit initial engine files
 			try {
@@ -176,8 +172,13 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			}
 
 			ClusterUtil.pushEngine(functionId);
+			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.FUNCTION_CREATE, AuditTargetType.FUNCTION,
+					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create function engine '{}' ({})", functionName, functionId, e);
+			// Closes the engine and deletes its smss files, its assets folder, its
+			// DIHelper entries and its stored secrets; the error comes back as the
+			// result instead of being thrown
 			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineAssetsFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}
@@ -208,31 +209,20 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return """
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("""
 				Create and register a function engine from the supplied function metadata. The reactor validates the
 				engine type, creates its assets and SMSS configuration, assigns the caller as an owner, initializes
 				version control, and synchronizes the engine to the cluster.
-				""";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (ReactorKeysEnum.FUNCTION.getKey().equals(key)) {
-			return "The catalog name for the new function engine. The name must be unique and contain only supported engine-name characters.";
-		} else if (ReactorKeysEnum.FUNCTION_DETAILS.getKey().equals(key)) {
-			return """
-					The function-engine SMSS properties. The map must include FUNCTION_TYPE and the configuration
-					required by that engine type, such as FUNCTION_NAME, FUNCTION_DESCRIPTION, parameters,
-					credentials, connection settings, or provider-specific options.
-					""";
-		} else if (ReactorKeysEnum.FILE_PATH.getKey().equals(key)) {
-			return """
-					Optional path to a file in the current insight folder. For LOCAL_PYTHON engines, each supplied
-					file is moved into the new engine assets folder.
-					""";
-		}
-
-		return super.getDescriptionForKey(key);
+				""").key(ReactorKeysEnum.CATALOG_NAME,
+				"The catalog name for the new function engine. The name must be unique and contain only supported engine-name characters.")
+				.key(ReactorKeysEnum.FUNCTION_DETAILS, """
+						The function-engine SMSS properties. The map must include FUNCTION_TYPE and the configuration
+						required by that engine type, such as FUNCTION_NAME, FUNCTION_DESCRIPTION, parameters,
+						credentials, connection settings, or provider-specific options.
+						""").key(ReactorKeysEnum.FILE_PATH, """
+						Optional path to a file in the current insight folder. For LOCAL_PYTHON engines, each supplied
+						file is moved into the new engine assets folder.
+						""");
 	}
 }

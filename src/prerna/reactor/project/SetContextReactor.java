@@ -27,6 +27,11 @@
  *******************************************************************************/
 package prerna.reactor.project;
 
+import prerna.reactor.ReactorDefinition;
+import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.PixelOperationType;
+import prerna.sablecc2.om.nounmeta.NounMetadata;
+
 @Deprecated
 public class SetContextReactor extends LoadAppReactor {
 
@@ -35,10 +40,24 @@ public class SetContextReactor extends LoadAppReactor {
 		super();
 	}
 
-	@Deprecated
+	/**
+	 * What SetContext answers once the app is the insight's context: the message as
+	 * text, which is what its callers read. LoadApp answers with a map that also
+	 * holds the app's named dependencies.
+	 *
+	 * @param projectId the app that is now the insight's context
+	 * @return the message as a string
+	 */
 	@Override
-	public String getReactorDescription() {
-		return "This reactor is deprecated. Please update to LoadApp(project='') instead";
+	protected NounMetadata loadedAppResult(String projectId) {
+		return new NounMetadata(loadedAppMessage(projectId), PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("This reactor is deprecated. Please update to LoadApp(project='') instead")
+				.output(String.class, "A message that the insight's context is the app");
 	}
 
 }

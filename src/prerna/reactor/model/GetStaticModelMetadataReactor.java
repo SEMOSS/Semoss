@@ -31,16 +31,16 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.StaticModelMetadataCatalog;
 
 public class GetStaticModelMetadataReactor extends AbstractReactor {
 
-	static final String MODEL_ID_KEY = "modelId";
-
 	public GetStaticModelMetadataReactor() {
-		this.keysToGet = new String[] { MODEL_ID_KEY };
+		this.keysToGet = new String[] { ReactorKeysEnum.MODEL_ID.getKey() };
 		this.keyRequired = new int[] { 1 };
 	}
 
@@ -48,7 +48,8 @@ public class GetStaticModelMetadataReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 
-		String modelId = requireValue(this.keyValue.get(MODEL_ID_KEY), MODEL_ID_KEY);
+		String modelId = requireValue(this.keyValue.get(ReactorKeysEnum.MODEL_ID.getKey()),
+				ReactorKeysEnum.MODEL_ID.getKey());
 
 		Map<String, Object> metadata = getModelMetadata(getMetadataFile(), modelId);
 		return new NounMetadata(metadata, PixelDataType.MAP);
@@ -70,15 +71,8 @@ public class GetStaticModelMetadataReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Returns static metadata for a model from meta/model.json";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(MODEL_ID_KEY)) {
-			return "The catalog model key or fully qualified provider model ID in meta/model.json";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Returns static metadata for a model from meta/model.json")
+				.key(ReactorKeysEnum.MODEL_ID, "The catalog model key or fully qualified provider model ID in meta/model.json");
 	}
 }

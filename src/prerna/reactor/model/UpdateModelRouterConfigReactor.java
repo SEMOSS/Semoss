@@ -32,11 +32,14 @@ import java.util.Map;
 
 import com.google.gson.GsonBuilder;
 
+import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IModelRouterEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -44,10 +47,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
 
 /**
- * Rewrites a MODEL_ROUTER engine's router.json from the settings UI. The
- * config is validated with the same rules engine open uses before anything is
- * written, and the live engine instance applies the new routing immediately -
- * no engine reload required.
+ * Rewrites a MODEL_ROUTER engine's router.json from the settings UI. The config
+ * is validated with the same rules engine open uses before anything is written,
+ * and the live engine instance applies the new routing immediately - no engine
+ * reload required.
  */
 public class UpdateModelRouterConfigReactor extends AbstractReactor {
 
@@ -58,9 +61,11 @@ public class UpdateModelRouterConfigReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+		User user = requireUser();
 		String engineId = this.keyValue.get(this.keysToGet[0]);
-		if (!SecurityEngineUtils.userCanEditEngine(this.insight.getUser(), engineId)) {
-			throw new IllegalArgumentException("Engine " + engineId + " does not exist or user does not have edit access to it");
+		if (!SecurityEngineUtils.userCanEditEngine(user, engineId)) {
+			throw new IllegalArgumentException(
+					"Engine " + engineId + " does not exist or user does not have edit access to it");
 		}
 
 		IModelEngine model = Utility.getModel(engineId);
@@ -81,6 +86,8 @@ public class UpdateModelRouterConfigReactor extends AbstractReactor {
 			throw new IllegalStateException("Unable to write the router configuration: " + e.getMessage(), e);
 		}
 
+		CatalogDependencyDerivation.syncRouter(user, engineId, config);
+
 		if (ClusterUtil.IS_CLUSTER) {
 			ClusterUtil.pushEngine(engineId);
 		}
@@ -89,18 +96,10 @@ public class UpdateModelRouterConfigReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Validates and saves the routing configuration (router.json) for a model router engine, applying it to the running engine immediately. Requires edit access to the engine.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.ENGINE.getKey())) {
-			return "The id of the model router engine";
-		}
-		if (key.equals(ReactorKeysEnum.MAP.getKey())) {
-			return "The routing configuration as a map matching the router.json schema";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Validates and saves the routing configuration (router.json) for a model router engine, applying it to the running engine immediately. Requires edit access to the engine.")
+				.key(ReactorKeysEnum.ENGINE, "The id of the model router engine")
+				.key(ReactorKeysEnum.MAP, "The routing configuration as a map matching the router.json schema");
 	}
 }

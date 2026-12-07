@@ -31,9 +31,11 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 /** Opens the Playwright Sockets portal in recording mode. */
 public class OpenPlaywrightSocketsRoomRecordingReactor extends AbstractReactor {
@@ -50,7 +52,7 @@ public class OpenPlaywrightSocketsRoomRecordingReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		String startUrl = normalizeUrl(this.keyValue.get(START_URL));
-		String recordingNameHint = trim(this.keyValue.get(RECORDING_NAME_HINT));
+		String recordingNameHint = ValueUtils.trimToEmpty(this.keyValue.get(RECORDING_NAME_HINT));
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("status", "ui_required");
@@ -62,9 +64,10 @@ public class OpenPlaywrightSocketsRoomRecordingReactor extends AbstractReactor {
 	}
 
 	static String normalizeUrl(String value) {
-		String normalized = trim(value);
+		String normalized = ValueUtils.trimToEmpty(value);
 		if (normalized.isEmpty()) {
-			throw new IllegalArgumentException("start_url is required. Ask the user for a URL before calling this tool.");
+			throw new IllegalArgumentException(
+					"start_url is required. Ask the user for a URL before calling this tool.");
 		}
 		if (!normalized.matches("^[A-Za-z][A-Za-z0-9+.-]*://.*$")) {
 			normalized = "https://" + normalized;
@@ -72,23 +75,11 @@ public class OpenPlaywrightSocketsRoomRecordingReactor extends AbstractReactor {
 		return normalized;
 	}
 
-	private static String trim(String value) {
-		return value == null ? "" : value.trim();
-	}
-
 	@Override
-	public String getReactorDescription() {
-		return "Opens the Playwright Sockets remote browser, navigates to a URL, and starts a recording that can be saved to the current Playground room.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (START_URL.equals(key)) {
-			return "URL to open. Bare hostnames such as google.com are prefixed with https://.";
-		}
-		if (RECORDING_NAME_HINT.equals(key)) {
-			return "Optional short name or description for the recording.";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Opens the Playwright Sockets remote browser, navigates to a URL, and starts a recording that can be saved to the current Playground room.")
+				.key(START_URL, "URL to open. Bare hostnames such as google.com are prefixed with https://.")
+				.key(RECORDING_NAME_HINT, "Optional short name or description for the recording.");
 	}
 }

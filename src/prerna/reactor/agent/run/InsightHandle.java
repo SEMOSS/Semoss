@@ -38,6 +38,7 @@ import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
+import prerna.security.SessionIds;
 
 /**
  * A snapshot of the request context an agent run was submitted from, taken so
@@ -80,8 +81,11 @@ record InsightHandle(Insight insight, String insightId, String sessionId, String
 
 	/** Captures a server-created execution Insight whose User this handle owns. */
 	static InsightHandle capture(String runId, Insight source, boolean ownsUser) {
+		// A fresh insight with the submitter's user, base URL and project; the caller's
+		// insight stays its own
 		Insight clone = new Insight();
 		User user = source.getUser();
+		// The insight's user, or the user signed in on this thread when it has none
 		if (user == null) {
 			user = ThreadStore.getUser();
 		}
@@ -89,12 +93,13 @@ record InsightHandle(Insight insight, String insightId, String sessionId, String
 		clone.setBaseURL(source.getBaseURL());
 		clone.setProjectId(source.getProjectId());
 		clone.setContextProjectId(source.getContextProjectId());
+		// Registered in the InsightStore under its own id, which the run's thread
+		// names; release() takes it out
 		String insightId = InsightStore.getInstance().put(clone);
+		// This thread's logging context, with the run's ids added
 		Map<String, String> log4jContextMap = captureLog4jContext(runId, user);
+		// The request's session, route and server, read from this thread
 		String sessionId = ThreadStore.getSessionId();
-		if (sessionId == null || sessionId.trim().isEmpty()) {
-			sessionId = log4jContextMap.get(SemossLogUtils.SESSION_ID);
-		}
 		return new InsightHandle(clone, insightId, sessionId, ThreadStore.getRouteId(), ThreadStore.getLocalHostname(),
 				ThreadStore.getLocalProtocol(), ThreadStore.getLocalPort(), log4jContextMap, ownsUser,
 				new AtomicBoolean());
@@ -102,11 +107,15 @@ record InsightHandle(Insight insight, String insightId, String sessionId, String
 
 	/** Replays the snapshot onto the calling thread, which is the run's thread. */
 	void seedThreadStore(String runId) {
+		// The run id is the thread's job id
 		ThreadStore.setJobId(runId);
+		// The registered insight copy and its user, which the harness and its tools
+		// read
 		ThreadStore.setInsightId(insightId);
 		if (insight != null) {
 			ThreadStore.setUser(insight.getUser());
 		}
+		// The submitting request's session, route and server
 		ThreadStore.setSessionId(sessionId);
 		ThreadStore.setRouteId(routeId);
 		ThreadStore.setLocalHostname(localHostname);
@@ -116,25 +125,38 @@ record InsightHandle(Insight insight, String insightId, String sessionId, String
 
 	/** Unregisters the insight copy. Safe to call more than once. */
 	void release() {
+		// Only the first call does the work
 		if (!released.compareAndSet(false, true)) {
 			return;
 		}
+		// The insight copy leaves the InsightStore
 		if (insightId != null) {
 			InsightStore.getInstance().remove(insightId);
 		}
+		// A user the server built for this run gives back the memory counted for it
+		// when it was built
 		if (ownsUser && insight != null && insight.getUser() != null) {
 			insight.getUser().removeUserMemory();
 		}
 	}
 
+	/**
+	 * The calling thread's logging context, with the run id as the request id, the
+	 * hashed session id, and the user's id, name and login type added where the
+	 * context has none.
+	 */
 	private static Map<String, String> captureLog4jContext(String runId, User user) {
+		// The thread's own entries come first; the ones below fill only missing or
+		// blank keys
 		Map<String, String> context = new HashMap<>(ThreadContext.getImmutableContext());
 		putIfBlank(context, SemossLogUtils.REQUEST_ID, runId);
-		putIfBlank(context, SemossLogUtils.SESSION_ID, ThreadStore.getSessionId());
+		putIfBlank(context, SemossLogUtils.SESSION_ID, SessionIds.hash(ThreadStore.getSessionId()));
 
+		// The user's primary login gives the id, the name and the login type
 		if (user != null && user.getPrimaryLoginToken() != null) {
 			var token = user.getPrimaryLoginToken();
 			putIfBlank(context, SemossLogUtils.USER_ID, token.getId());
+			// The name is the first one given: display name, name, username, email
 			String userName = token.getResolvedDisplayName();
 			if (userName == null || userName.trim().isEmpty()) {
 				userName = token.getName();
@@ -153,6 +175,10 @@ record InsightHandle(Insight insight, String insightId, String sessionId, String
 		return context;
 	}
 
+	/**
+	 * Puts {@code value} under {@code key} when the value has text and the context
+	 * has none there yet.
+	 */
 	private static void putIfBlank(Map<String, String> context, String key, String value) {
 		if (value == null || value.trim().isEmpty()) {
 			return;

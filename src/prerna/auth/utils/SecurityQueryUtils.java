@@ -28,9 +28,13 @@
 package prerna.auth.utils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -57,7 +61,8 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	private static final Logger classLogger = LogManager.getLogger(SecurityQueryUtils.class);
 
 	/**
-	 * Try to reconcile and get the engine id
+	 * This method is deprecated. Please do not use and expect an engineId for input
+	 * in your method.
 	 * 
 	 * @return
 	 */
@@ -66,13 +71,8 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> ids = new ArrayList<String>();
 
-//		String userFilters = getUserFilters(user);
-//		String query = "SELECT DISTINCT ENGINEPERMISSION.ENGINEID "
-//				+ "FROM ENGINEPERMISSION INNER JOIN ENGINE ON ENGINE.ENGINEID=ENGINEPERMISSION.ENGINEID "
-//				+ "WHERE ENGINE.ENGINENAME='" + potentialId + "' AND ENGINEPERMISSION.USERID IN " + userFilters;
-//		
-//		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, query);
-
+		// First look for engines with this name or display name that one of the
+		// user's login ids has a grant on
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
 		OrQueryFilter nameOrDisplayFilter1 = new OrQueryFilter();
@@ -85,9 +85,8 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		qs.addRelation("ENGINE", "ENGINEPERMISSION", "inner.join");
 
 		ids = QueryExecutionUtility.flushToListString(securityDb, qs);
+		// Otherwise look among the public engines with that name or display name
 		if (ids.isEmpty()) {
-//			query = "SELECT DISTINCT ENGINE.ENGINEID FROM ENGINE WHERE ENGINE.ENGINENAME='" + potentialId + "' AND ENGINE.GLOBAL=TRUE";
-
 			qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
 			OrQueryFilter nameOrDisplayFilter2 = new OrQueryFilter();
@@ -102,6 +101,8 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 			ids = QueryExecutionUtility.flushToListString(securityDb, qs);
 		}
 
+		// One match gives its id, several are refused, and no match returns the
+		// input as given
 		if (ids.size() == 1) {
 			potentialId = ids.get(0);
 		} else if (ids.size() > 1) {
@@ -130,20 +131,13 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		return results.get(0);
 	}
 
-	//////////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////////
-
+	/**
+	 * 
+	 * @param projectId
+	 * @return
+	 */
 	public static SemossDate getLastModifiedDateForInsightInProject(String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-//		String query = "SELECT DISTINCT INSIGHT.LASTMODIFIEDON "
-//				+ "FROM INSIGHT "
-//				+ "WHERE INSIGHT.PROJECTID='" + projectId + "'"
-//				+ "ORDER BY INSIGHT.LASTMODIFIEDON DESC LIMIT 1"
-//				;
-//		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, query);
-
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("INSIGHT__LASTMODIFIEDON"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__PROJECTID", "==", projectId));
@@ -167,10 +161,6 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		return date;
 	}
 
-	///////////////////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////////////////
-	///////////////////////////////////////////////////////////////////////////////////
-
 	/*
 	 * Querying user data
 	 */
@@ -184,10 +174,6 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	 */
 	public static Map<String, Map<String, Object>> getUserInfo(List<String> userIds) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-//		String query = "SELECT DISTINCT ID, NAME, USERNAME, EMAIL, TYPE, ADMIN FROM SMSS_USER ";
-//		String userFilter = createFilter(userIds);
-//		query += " WHERE ID " + userFilter + ";";
-//		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, query);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
@@ -257,12 +243,6 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		return userCount;
 	}
 
-	//////////////////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////////////////
-	//////////////////////////////////////////////////////////////////////////////
-
 	/**
 	 * Determine if the user has publisher rights
 	 * 
@@ -271,21 +251,19 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean userIsPublisher(User user) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-//		String userFilters = getUserFilters(user);
-//		String query = "SELECT * FROM SMSS_USER WHERE PUBLISHER=TRUE AND ID IN " + userFilters + " LIMIT 1;";
-//		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, query);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__PUBLISHER", "==", "TRUE"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
+		boolean publisher = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
+			publisher = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user has publisher access.", e);
 		}
 
-		return false;
+		return publisher;
 	}
 
 	/**
@@ -302,13 +280,14 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 				SimpleQueryFilter.makeColToValFilter("SMSS_USER__EXPORTER", "==", true, PixelDataType.BOOLEAN));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
 
+		boolean exporter = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
+			exporter = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user has exporter access.", e);
 		}
 
-		return false;
+		return exporter;
 	}
 
 	/**
@@ -333,6 +312,9 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "?like", searchTerm));
 		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__USERNAME", "?like", searchTerm));
 		qs.addExplicitFilter(orFilter);
+		// a stable order, so the pages callers cut from the list do not overlap
+		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__NAME"));
+		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
@@ -350,19 +332,18 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean checkUserExist(String userId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-//		String query = "SELECT * FROM SMSS_USER WHERE ID='" + RdbmsQueryBuilder.escapeForSQLStatement(userId) + "'";
-//		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, query);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId));
+		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
+			exists = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user exists.", e);
 		}
 
-		return false;
+		return exists;
 	}
 
 	/**
@@ -374,37 +355,89 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean checkUserExist(String username, String email) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-//		String query = "SELECT * FROM SMSS_USER WHERE USERNAME='" + RdbmsQueryBuilder.escapeForSQLStatement(username) + 
-//				"' OR EMAIL='" + RdbmsQueryBuilder.escapeForSQLStatement(email) + "'";
-//		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, query);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__USERNAME", "==", username));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "==", email));
 
+		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
+			exists = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user exists.", e);
 		}
 
-		return false;
+		return exists;
 	}
 
+	/**
+	 * Find which of the given ids and emails already belong to users in the
+	 * security database. An email matches a user whose email is that address, or
+	 * whose id is that address.
+	 * 
+	 * @param ids    user ids
+	 * @param emails lower case email addresses
+	 * @return the matched ids, as stored and in lower case, and the matched emails
+	 *         in lower case
+	 */
+	public static Set<String> findExistingUserIdsAndEmails(Collection<String> ids, Collection<String> emails) {
+		Set<String> found = new HashSet<>();
+		Set<String> idValues = new HashSet<>(ids);
+		idValues.addAll(emails);
+		if (idValues.isEmpty()) {
+			return found;
+		}
+
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		SelectQueryStruct qs = new SelectQueryStruct();
+		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
+		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
+		OrQueryFilter orFilter = new OrQueryFilter();
+		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", new ArrayList<>(idValues)));
+		if (!emails.isEmpty()) {
+			orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "==", new ArrayList<>(emails)));
+		}
+		qs.addExplicitFilter(orFilter);
+
+		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
+			while (wrapper.hasNext()) {
+				Object[] values = wrapper.next().getValues();
+				if (values[0] != null) {
+					String id = values[0].toString();
+					found.add(id);
+					found.add(id.toLowerCase(Locale.ROOT));
+				}
+				if (values[1] != null) {
+					found.add(values[1].toString().toLowerCase(Locale.ROOT));
+				}
+			}
+		} catch (Exception e) {
+			classLogger.error("Unable to look up which users already exist.", e);
+		}
+
+		return found;
+	}
+
+	/**
+	 * 
+	 * @param email
+	 * @return
+	 */
 	public static boolean checkUserEmailExist(String email) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "==", email));
 
+		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
+			exists = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the user email exists.", e);
 		}
 
-		return false;
+		return exists;
 	}
 
 	/**
@@ -434,6 +467,10 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		return rows.isEmpty() ? null : rows.getFirst();
 	}
 
+	/**
+	 * 
+	 * @return
+	 */
 	private static SelectQueryStruct unlockedUserQuery() {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
@@ -441,6 +478,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
+		// LOCKED false or null both count as unlocked
 		List<Boolean> unlocked = new ArrayList<>();
 		unlocked.add(false);
 		unlocked.add(null);
@@ -448,19 +486,25 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		return qs;
 	}
 
+	/**
+	 * 
+	 * @param username
+	 * @return
+	 */
 	public static boolean checkUsernameExist(String username) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__USERNAME", "==", username));
 
+		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			return wrapper.hasNext();
+			exists = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Unable to verify whether the username exists.", e);
 		}
 
-		return false;
+		return exists;
 	}
 
 	/**
@@ -471,8 +515,6 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	 */
 	public static Boolean isUserType(String userId, AuthProvider type) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-//		String query = "SELECT NAME FROM SMSS_USER WHERE ID='" + RdbmsQueryBuilder.escapeForSQLStatement(userId) + "' AND TYPE = '"+ type + "';";
-//		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, query);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
@@ -507,6 +549,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		if (!ret.isEmpty()) {
 			return ret.get(0);
 		}
+		// No such account: one null for each selected column
 		return new Object[qs.getSelectors().size()];
 	}
 
@@ -538,6 +581,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		SelectQueryStruct securityQs = new SelectQueryStruct();
 		securityQs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		securityQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userIds));
+		// LOCKED false or null both count as unlocked
 		List<Boolean> falseFilter = new ArrayList<>();
 		falseFilter.add(false);
 		falseFilter.add(null);

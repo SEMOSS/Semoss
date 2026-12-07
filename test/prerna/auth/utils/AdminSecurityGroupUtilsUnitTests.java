@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
@@ -49,8 +50,14 @@ import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.date.SemossDate;
+import prerna.auth.access.ModelUsageLimit;
+import prerna.auth.access.ModelUsageLimitKey;
+import prerna.auth.access.ModelUsageLimitRule;
+import prerna.auth.access.ModelUsageLimitRule.Counts;
+import prerna.auth.access.ModelUsageLimitRule.Metric;
+import prerna.auth.access.ModelUsageLimitRule.Window;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
 public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
@@ -82,6 +89,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	///
 	/// getInstance
 	///
+
 	@Test
 	void testGetInstance_userNull() {
 		assertNull(AdminSecurityGroupUtils.getInstance(null));
@@ -204,17 +212,19 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertNull(SecurityGroupProjectUtils.getGroupProjectPermission("gid", "reg", "pid1"));
 	}
 
-	///
-	/// editGroupAndPropogate
-	/// deprecated so only supporting exception thrown
-	///
-
 	@Test
-	void testEditGroupAndPropogate_groupDoesNotExist() {
-		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> {
-			instance.editGroupAndPropagate(adminUser, "cur", "type", "new", "newType", "newDesc");
-		});
-		assertEquals("Group cur does not exist", ex.getMessage());
+	void testDeleteGroupAndPropagate_removesModelUsageLimits() throws Exception {
+		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
+		instance.addGroup(adminUser, "other", "CUSTOM", "desc");
+		saveLimit(ModelUsageLimitKey.team("eid1", "gid", "CUSTOM"), ModelUsageLimit.unlimited());
+		saveLimit(ModelUsageLimitKey.teamTotal("gid", "CUSTOM"), sharedTokensADay(1000));
+		saveLimit(ModelUsageLimitKey.team("eid1", "other", "CUSTOM"), ModelUsageLimit.unlimited());
+
+		instance.deleteGroupAndPropagate("gid", "CUSTOM");
+
+		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.team("eid1", "gid", "CUSTOM")));
+		assertNull(SecurityModelUsageLimitUtils.getTeamTotal("gid", "CUSTOM"));
+		assertNotNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.team("eid1", "other", "CUSTOM")));
 	}
 
 	///
@@ -272,6 +282,32 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertEquals("newGroupId", userCustomGroups.getFirst());
 	}
 
+	@Test
+	void testEditGroupDetailsAndPropagate_movesModelUsageLimits() throws Exception {
+		instance.addGroup(adminUser, "oldGroupId", "CUSTOM", "desc");
+		saveLimit(ModelUsageLimitKey.team("eid1", "oldGroupId", "CUSTOM"), ModelUsageLimit.unlimited());
+		saveLimit(ModelUsageLimitKey.teamTotal("oldGroupId", "CUSTOM"), sharedTokensADay(1000));
+
+		instance.editGroupDetailsAndPropagate(adminUser, "oldGroupId", "CUSTOM", "newGroupId", "newDesc");
+
+		assertNull(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.team("eid1", "oldGroupId", "CUSTOM")));
+		assertNull(SecurityModelUsageLimitUtils.getTeamTotal("oldGroupId", "CUSTOM"));
+		assertTrue(SecurityModelUsageLimitUtils.getLimit(ModelUsageLimitKey.team("eid1", "newGroupId", "CUSTOM"))
+				.isUnlimited());
+		assertNotNull(SecurityModelUsageLimitUtils.getTeamTotal("newGroupId", "CUSTOM"));
+	}
+
+	private static void saveLimit(ModelUsageLimitKey key, ModelUsageLimit limit) throws Exception {
+		QueryExecutionUtility.write(SystemEngineRegistry.getSecurityDb(), connection -> {
+			SecurityModelUsageLimitUtils.setLimit(connection, key, limit, null);
+			return null;
+		});
+	}
+
+	private static ModelUsageLimit sharedTokensADay(long amount) {
+		return ModelUsageLimit.of(List.of(new ModelUsageLimitRule(Metric.TOKENS, amount, Window.DAY, Counts.SHARED)));
+	}
+
 	///
 	/// addUserToGroup
 	///
@@ -319,8 +355,10 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		Map<String, Object> groupMember = groupMembers.get(0);
 		assertEquals("adminname", groupMember.get("name"));
 
-		SemossDate ed = (SemossDate) groupMember.get("enddate");
-		LocalDateTime eldt = ed.getLocalDateTime();
+		// the member list does not return the end date, so it is read from the table
+		Object ed = UnitTestGroupTables.queryValue(securityDb,
+				"SELECT ENDDATE FROM CUSTOMGROUPASSIGNMENT WHERE GROUPID=? AND USERID=?", "gid", "adminid");
+		LocalDateTime eldt = ed instanceof Timestamp ? ((Timestamp) ed).toLocalDateTime() : (LocalDateTime) ed;
 
 		// assert end date is 2 days later as specified
 		assertTrue(LocalDateTime.now().plusDays(1).isBefore(eldt));
@@ -544,49 +582,6 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	///
-	/// getNumNonMembersInGroup
-	///
-
-	@Test
-	void testGetNumNonMembersInGroup_groupDoesNotExist() {
-		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-				() -> instance.getNumNonMembersInGroup("gid", null));
-		assertEquals("Group gid with type custom does not exist", ex.getMessage());
-	}
-
-	@Test
-	void testGetNumNonMembersInGroup_NoSearchTerm() throws Exception {
-		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
-
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		instance.addUserToGroup(adminUser, "gid", "adminid", "NATIVE", endDate);
-
-		UnitTestSecurityAuthUtils.createUser("b2", false);
-		UnitTestSecurityAuthUtils.createUser("c3", false);
-		UnitTestSecurityAuthUtils.createUser("d4", false);
-
-		long nonGroupMembers = instance.getNumNonMembersInGroup("gid", null);
-
-		assertEquals(3, nonGroupMembers);
-	}
-
-	@Test
-	void testGetNumNonMembersInGroup_search() throws Exception {
-		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
-
-		String endDate = ZonedDateTime.now().plusDays(2).toString();
-		instance.addUserToGroup(adminUser, "gid", "adminid", "NATIVE", endDate);
-
-		UnitTestSecurityAuthUtils.createUser("b2", false);
-		UnitTestSecurityAuthUtils.createUser("c3", false);
-		UnitTestSecurityAuthUtils.createUser("d4", false);
-
-		long nonMembers = instance.getNumNonMembersInGroup("gid", "b2");
-
-		assertEquals(1, nonMembers);
-	}
-
-	///
 	/// addGroupProjectPermission
 	///
 
@@ -678,7 +673,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	@Test
 	void testGetProjectsForGroup_groupDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> instance.getProjectsForGroup("nope", "CUSTOM", null, 0, 0, false));
+				() -> instance.getProjectsForGroup("nope", "CUSTOM", null, 0, 0, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
@@ -699,7 +694,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid2", 1, null);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid3", 1, null);
 
-		List<Map<String, Object>> values = instance.getProjectsForGroup("gid", "CUSTOM", "pid", 1, 1, false);
+		List<Map<String, Object>> values = instance.getProjectsForGroup("gid", "CUSTOM", "pid", 1, 1, null);
 
 		// make sure that the only value we get back is the one for the group id, that
 		// starts with pid,
@@ -710,17 +705,20 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testGetProjectsForGroup_onlyApps() throws Exception {
+	void testGetProjectsForGroup_projectTypes() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
+		UnitTestSecurityAuthUtils.createProjectOfType("pid1", "pname1", "CODE", adminUser);
+		UnitTestSecurityAuthUtils.createProjectOfType("pid2", "pname2", "BLOCKS", adminUser);
 
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
+		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid2", 1, null);
 
-		List<Map<String, Object>> values = instance.getProjectsForGroup("gid", "CUSTOM", null, 0, 0, true);
+		List<Map<String, Object>> values = instance.getProjectsForGroup("gid", "CUSTOM", null, 0, 0, List.of("CODE"));
+		assertEquals(1, values.size());
+		assertEquals("pid1", values.getFirst().get("project_id"));
 
-		// only apps being true filters out only value
-		assertEquals(0, values.size());
+		assertEquals(2, instance.getProjectsForGroup("gid", "CUSTOM", null, 0, 0, null).size());
 	}
 
 	///
@@ -730,7 +728,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	@Test
 	void testGetNumProjectsForGroup_groupDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> instance.getNumProjectsForGroup("nope", "CUSTOM", null, false));
+				() -> instance.getNumProjectsForGroup("nope", "CUSTOM", null, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
@@ -751,24 +749,24 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid2", 1, null);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid3", 1, null);
 
-		long count = instance.getNumProjectsForGroup("gid", "CUSTOM", "pid", false);
+		long count = instance.getNumProjectsForGroup("gid", "CUSTOM", "pid", null);
 
 		// make sure its 3, pid1, pid2, pid3 are correct
 		assertEquals(3, count);
 	}
 
 	@Test
-	void testGetNumProjectsForGroup_onlyApps() throws Exception {
+	void testGetNumProjectsForGroup_projectTypes() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
+		UnitTestSecurityAuthUtils.createProjectOfType("pid1", "pname1", "CODE", adminUser);
+		UnitTestSecurityAuthUtils.createProjectOfType("pid2", "pname2", "BLOCKS", adminUser);
 
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
+		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid2", 1, null);
 
-		long count = instance.getNumProjectsForGroup("gid", "CUSTOM", null, true);
-
-		// only apps being true filters out only value
-		assertEquals(0, count);
+		assertEquals(1, instance.getNumProjectsForGroup("gid", "CUSTOM", null, List.of("BLOCKS")));
+		assertEquals(2, instance.getNumProjectsForGroup("gid", "CUSTOM", null, null));
 	}
 
 	///
@@ -777,7 +775,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	@Test
 	void testGetAvailableProjectsFroGroup_groupDoesNotExist() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> instance.getAvailableProjectsForGroup("nope", "CUSTOM", null, 0, 0, false));
+				() -> instance.getAvailableProjectsForGroup("nope", "CUSTOM", null, 0, 0, null));
 		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
 	}
 
@@ -795,7 +793,7 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		instance.addGroupProjectPermission(adminUser, "gid2", "CUSTOM", "pid", 1, null);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
 
-		List<Map<String, Object>> values = instance.getAvailableProjectsForGroup("gid", "CUSTOM", "pid", 0, 0, false);
+		List<Map<String, Object>> values = instance.getAvailableProjectsForGroup("gid", "CUSTOM", "pid", 0, 0, null);
 
 		// filter out pid1 and projectid1, limit to one and offset to 1 to pid3.
 		assertEquals(3, values.size());
@@ -807,69 +805,27 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertEquals("pid3", map3.get("project_id"));
 
 		// limit and offset check
-		values = instance.getAvailableProjectsForGroup("gid", "CUSTOM", "pid", 1, 1, false);
+		values = instance.getAvailableProjectsForGroup("gid", "CUSTOM", "pid", 1, 1, null);
 		assertEquals(1, values.size());
 		map = values.getFirst();
 		assertEquals("pid2", map.get("project_id"));
 	}
 
 	@Test
-	void testGetAvailableProjectsForGroup_onlyApps() throws Exception {
+	void testGetAvailableProjectsForGroup_projectTypes() throws Exception {
 		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
 
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
-		UnitTestSecurityAuthUtils.createProject("pid2", "pname2", adminUser, true);
-
-		List<Map<String, Object>> values = instance.getAvailableProjectsForGroup("gid", "CUSTOM", null, 0, 0, true);
-
-		// only apps being true filters out only value
-		assertEquals(1, values.size());
-		Map<String, Object> map = values.getFirst();
-		assertEquals("pid2", map.get("project_id"));
-	}
-
-	///
-	/// getNumAvailableProjectsForGroup
-	///
-
-	@Test
-	void testGetNumAvailableProjectsFroGroup_groupDoesNotExist() {
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> instance.getNumAvailableProjectsForGroup("nope", "CUSTOM", null, false));
-		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
-	}
-
-	@Test
-	void testNumGetAvailableProjectsForGroup_searchLimitAndOffset() throws Exception {
-		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
-		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
-
-		UnitTestSecurityAuthUtils.createProject("pid", "pname", adminUser);
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
-		UnitTestSecurityAuthUtils.createProject("projectid1", "projectname1", adminUser);
-		UnitTestSecurityAuthUtils.createProject("pid2", "pname2", adminUser);
-		UnitTestSecurityAuthUtils.createProject("pid3", "pname3", adminUser);
-
-		instance.addGroupProjectPermission(adminUser, "gid2", "CUSTOM", "pid", 1, null);
+		UnitTestSecurityAuthUtils.createProjectOfType("pid1", "pname1", "CODE", adminUser);
+		UnitTestSecurityAuthUtils.createProjectOfType("pid2", "pname2", "CODE", adminUser);
+		UnitTestSecurityAuthUtils.createProjectOfType("pid3", "pname3", "BLOCKS", adminUser);
 		instance.addGroupProjectPermission(adminUser, "gid", "CUSTOM", "pid1", 1, null);
 
-		long count = instance.getNumAvailableProjectsForGroup("gid", "CUSTOM", "pid", false);
+		List<Map<String, Object>> values = instance.getAvailableProjectsForGroup("gid", "CUSTOM", null, 0, 0,
+				List.of("BLOCKS"));
+		assertEquals(1, values.size());
+		assertEquals("pid3", values.getFirst().get("project_id"));
 
-		// filter out pid1 and projectid1
-		assertEquals(3, count);
-	}
-
-	@Test
-	void testGetNumAvailableProjectsForGroup_onlyApps() throws Exception {
-		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
-
-		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", adminUser);
-		UnitTestSecurityAuthUtils.createProject("pid2", "pname2", adminUser, true);
-
-		long count = instance.getNumAvailableProjectsForGroup("gid", "CUSTOM", null, true);
-
-		// only apps being true filters out only value
-		assertEquals(1, count);
+		assertEquals(2, instance.getAvailableProjectsForGroup("gid", "CUSTOM", null, 0, 0, null).size());
 	}
 
 	///
@@ -1079,37 +1035,6 @@ public class AdminSecurityGroupUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		assertEquals(1, values.size());
 		map = values.getFirst();
 		assertEquals("eid2", map.get("engine_id"));
-	}
-
-	///
-	/// getNumAvailableEnginesForGroup
-	///
-
-	@Test
-	void testGetNumAvailableEnginesForGroup_groupDoesNotExist() {
-		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> instance.getNumAvailableEnginesForGroup("nope", "CUSTOM", null));
-		assertEquals("Group nope with type CUSTOM does not exist", e.getMessage());
-	}
-
-	@Test
-	void testNumGetAvailableEnginesForGroup_searchLimitAndOffset() throws Exception {
-		instance.addGroup(adminUser, "gid", "CUSTOM", "desc");
-		instance.addGroup(adminUser, "gid2", "CUSTOM", "desc");
-
-		UnitTestSecurityAuthUtils.createEngine("eid", "ename", adminUser);
-		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", adminUser);
-		UnitTestSecurityAuthUtils.createEngine("foobar", "foobarname1", adminUser);
-		UnitTestSecurityAuthUtils.createEngine("eid2", "ename2", adminUser);
-		UnitTestSecurityAuthUtils.createEngine("eid3", "ename3", adminUser);
-
-		instance.addGroupEnginePermission(adminUser, "gid2", "CUSTOM", "eid", 1, null);
-		instance.addGroupEnginePermission(adminUser, "gid", "CUSTOM", "eid1", 1, null);
-
-		long count = instance.getNumAvailableEnginesForGroup("gid", "CUSTOM", "eid");
-
-		// filter out eid1 and engineid1
-		assertEquals(3, count);
 	}
 
 	///

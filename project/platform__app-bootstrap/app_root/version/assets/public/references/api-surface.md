@@ -47,8 +47,9 @@ treating `null` as "not logged in".
 
 `initialize` options:
 
-- `app` - project id to bind with `SetContext`. Overridden by `Env.APP` when the `semoss-env`
-  tag is present, so in a published build this is redundant.
+- `app` - project id to bind with `LoadApp`. Overridden by `Env.APP` when the `semoss-env`
+  tag is present, so in a published build this is redundant. `LoadApp` answers with
+  `{ message, dependencies }`, and `dependencies` goes into `Env.DEPENDENCIES`.
 - `python` - `{ type: "script", script, alias }` or `{ type: "file", path, alias }`, preloaded
   into the insight. Alias defaults to `smss` with a console warning if omitted.
 - `disableRoom` - skip `SetRoomForInsight` when running as an MCP tool in a room.
@@ -124,8 +125,13 @@ discriminated by `stream_type`:
 ## Env
 
 Getters for `APP`, `MODULE`, `ACCESS_KEY`, `SECRET_KEY`, `BEARER_TOKEN`, `BEARER_PROVIDER`,
-`CSRF`, `TOOL`, plus `Env.update(partial)`. It is a module singleton, so `Env.update` at module
-scope in one file is visible everywhere.
+`CSRF`, `TOOL`, `DEPENDENCIES`, plus `Env.update(partial)`. It is a module singleton, so
+`Env.update` at module scope in one file is visible everywhere.
+
+`Env.DEPENDENCIES` is a `Record<string, string>` of the app's named dependencies: each name its
+owner gave a dependency, mapped to that engine or project's id. `initialize()` fills it from the
+`dependencies` key of `LoadApp`'s output when the insight's app is `Env.APP`. It is `{}` before
+that, and a dependency with no name has no entry.
 
 `Env.TOOL` is populated by a window `message` listener the SDK installs on import, in response to
 a `SMSS_INIT_TOOL` post from the playground host. Typed as `MCPToolRequest`.

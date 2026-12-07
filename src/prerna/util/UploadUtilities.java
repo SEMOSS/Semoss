@@ -80,6 +80,7 @@ import prerna.om.MosfetFile;
 import prerna.poi.main.FormUtility;
 import prerna.poi.main.helper.CSVFileHelper;
 import prerna.poi.main.helper.FileHelperUtil;
+import prerna.security.SecretRedactor;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.git.GitUtils;
 import prerna.util.gson.GsonUtility;
@@ -103,12 +104,6 @@ public final class UploadUtilities {
 	public static final String GRID_DELTA_INSIGHT_NAME = "Grid Delta";
 	public static final String GRID_DELTA_LAYOUT = "Grid";
 
-	public static final String AUDIT_MODIFICATION_VIEW_INSIGHT_NAME = "What are the modifications made to specific column(s)?";
-	public static final String AUDIT_MODIFICATION_VIEW_LAYOUT = "Bar";
-
-	public static final String AUDIT_TIMELINE_INSIGHT_NAME = "What are the modifications made to the specific column(s) over time?";
-	public static final String AUDIT_TIMELINE_LAYOUT = "Line";
-
 	public static final String INSERT_FORM_LAYOUT = "form-builder";
 	public static final String UPDATE_FORM_LAYOUT = "form-builder";
 
@@ -116,6 +111,14 @@ public final class UploadUtilities {
 	public static final String RECIPE_ID_KEY = "recipe";
 	public static final String INSIGHT_NAME_KEY = "insightName";
 	public static final String SCHEMA_NAME_KEY = "schemaName";
+
+	/**
+	 * The engine details key reserved for the name an engine is cataloged under,
+	 * for every engine type. Import forms send the catalog name under this key, and
+	 * create reactors take the name from their own reactor key, so the smss writers
+	 * drop it from the details and no engine reads a setting by this name.
+	 */
+	public static final String CATALOG_NAME_KEY = "CATALOG_NAME";
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
@@ -175,6 +178,7 @@ public final class UploadUtilities {
 	public static void removeEngineFromDIHelper(String engineIdToRemove) {
 		removeEngineExcludingSMSSFromDIHelper(engineIdToRemove);
 		DIHelper.getInstance().removeEngineProperty(engineIdToRemove + "_" + Constants.STORE);
+		SecretRedactor.forgetSecrets(engineIdToRemove);
 	}
 
 	/**
@@ -199,6 +203,7 @@ public final class UploadUtilities {
 	 * @param projectIdToRemove
 	 */
 	public static void removeProjectFromDIHelper(String projectIdToRemove) {
+		SecretRedactor.forgetSecrets(projectIdToRemove);
 		DIHelper.getInstance().removeProjectProperty(projectIdToRemove + "_" + Constants.STORE);
 		DIHelper.getInstance().removeProjectProperty(projectIdToRemove);
 		String projectIds = (String) DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
@@ -257,22 +262,36 @@ public final class UploadUtilities {
 	 * @throws Exception
 	 */
 	public static void updateMetadata(String databaseId, User user) throws Exception {
-		Utility.synchronizeEngineMetadata(databaseId);
+		InternalUtility.synchronizeEngineMetadata(databaseId);
 		SecurityEngineUtils.addEngine(databaseId, false, user);
 	}
 
 	/**
-	 * Validate the engine name Does validation that: 1) The input is not null/empty
-	 * 2) That the database folder doesn't exist in the file directory
-	 * 
-	 * @param engineName
-	 * @throws IOException
+	 * Checks the name and id of an engine about to be made, before anything is
+	 * written: the name follows {@link Utility#validateName(String)}, the rule
+	 * every new engine's name follows whatever its type, the id is a single safe
+	 * folder name, and no engine folder has the same name.
+	 *
+	 * @param engineType the engine's type, which picks its base folder
+	 * @param user       the user making the engine
+	 * @param engineName the engine's name
+	 * @param engineId   the engine's id
+	 * @throws IllegalArgumentException when the name or the id is not valid
+	 * @throws IOException              when the engine's folder already exists
 	 */
 	public static void validateEngine(IEngine.CATALOG_TYPE engineType, User user, String engineName, String engineId)
 			throws IOException {
 		if (engineName == null || engineName.isEmpty()) {
 			throw new IllegalArgumentException("Need to provide a name for the database");
 		}
+		if (!Utility.validateName(engineName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
+		}
+		// both become the engine folder and file names,
+		// so check them before anything is written
+		Utility.requireSafePathSegment(engineName, "engine name");
+		Utility.requireSafePathSegment(engineId, "engine id");
 
 		// need to make sure engine folder doesn't already exist
 		String engineLocation = EngineUtility.getSpecificEngineBaseFolder(engineType, engineId, engineName);
@@ -637,7 +656,7 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", jnlName);
+								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -666,7 +685,7 @@ public final class UploadUtilities {
 						String currentLine;
 						while ((currentLine = bufferedReader.readLine()) != null) {
 							if (currentLine.contains("@FileName@")) {
-								currentLine = currentLine.replace("@FileName@", jnlName);
+								currentLine = currentLine.replace("@FileName@", Utility.escapePropertyValue(jnlName));
 							}
 							bufferedWriter.write(currentLine + newLine);
 						}
@@ -1137,6 +1156,7 @@ public final class UploadUtilities {
 	public static File createTemporaryExternalRdbmsSmss(String databaseId, String databaseName, File owlFile,
 			String dbClassName, RdbmsTypeEnum dbType, String connectionUrl, Map<String, Object> connectionDetails,
 			Map<String, Object> jdbcPropertiesMap) throws IOException {
+		removeCatalogName(connectionDetails);
 
 		ISecrets secretStore = SecretsFactory.getSecretConnector();
 
@@ -1440,6 +1460,7 @@ public final class UploadUtilities {
 			bufferedWriter.write(newLine);
 
 			if (properties != null) {
+				removeCatalogName(properties);
 				if (secretStore != null) {
 					properties.put(Constants.ENGINE, engineId);
 					properties.put(Constants.ENGINE_ALIAS, engineName);
@@ -1473,44 +1494,19 @@ public final class UploadUtilities {
 		return engineTempSmss;
 	}
 
-	static String escapeSmssPropertyValue(Object value) {
-		if (value == null) {
-			return "";
-		}
-
-		String stringValue = value.toString();
-		StringBuilder escapedValue = new StringBuilder(stringValue.length());
-		for (int i = 0; i < stringValue.length(); i++) {
-			char character = stringValue.charAt(i);
-			switch (character) {
-			case '\\':
-				escapedValue.append("\\\\");
-				break;
-			case '\t':
-				escapedValue.append("\\t");
-				break;
-			case '\r':
-				escapedValue.append("\\r");
-				break;
-			case '\n':
-				escapedValue.append("\\n");
-				break;
-			case '\f':
-				escapedValue.append("\\f");
-				break;
-			default:
-				if (character < 0x20 || character > 0x7e) {
-					escapedValue.append(String.format("\\u%04x", (int) character));
-				} else {
-					escapedValue.append(character);
-				}
-			}
-		}
-		return escapedValue.toString();
+	/**
+	 * Remove the reserved catalog name key, in any case, from engine details before
+	 * they are written to an smss file or the secret store. See
+	 * {@link #CATALOG_NAME_KEY}.
+	 *
+	 * @param details the engine details sent by the caller
+	 */
+	static void removeCatalogName(Map<String, Object> details) {
+		details.keySet().removeIf(CATALOG_NAME_KEY::equalsIgnoreCase);
 	}
 
 	private static void writeSmssProperty(BufferedWriter bufferedWriter, String key, Object value) throws IOException {
-		bufferedWriter.write(key + "\t" + escapeSmssPropertyValue(value) + "\n");
+		bufferedWriter.write(key + "\t" + Utility.escapePropertyValue(value) + "\n");
 	}
 
 	/**
@@ -1522,8 +1518,15 @@ public final class UploadUtilities {
 	 * @return
 	 */
 	private static String getEngineTempSmssLoc(IEngine.CATALOG_TYPE engineType, String engineId, String engineName) {
-		return EngineUtility.getLocalEngineBaseDirectory(engineType) + "/"
-				+ SmssUtilities.getUniqueName(engineName, engineId) + ".temp";
+		// the id and name come from callers and remote APIs, so the file has to stay
+		// in the engine folder; each is checked on its own, since the unique name
+		// normalizes away segments such as ..
+		Utility.requireSafePathSegment(engineId, "engine id");
+		if (engineName != null) {
+			Utility.requireSafePathSegment(engineName, "engine name");
+		}
+		return Utility.childPath(EngineUtility.getLocalEngineBaseDirectory(engineType),
+				SmssUtilities.getUniqueName(engineName, engineId) + ".temp", "engine name");
 	}
 
 	/**
@@ -1751,126 +1754,6 @@ public final class UploadUtilities {
 			return retMap;
 		} catch (Exception e) {
 			classLogger.error("Failed to add grid delta insight for database {}: {}", databaseName, e.getMessage(), e);
-		}
-		return null;
-	}
-
-	/**
-	 * Add the insight to check the modifications made to a column from audit db
-	 * 
-	 * @param databaseId
-	 * @param insightEngine
-	 */
-	public static Map<String, Object> addAuditModificationView(String projectId, String projectName, String databaseId,
-			String databaseName, IRDBMSEngine insightEngine) {
-		InsightAdministrator admin = new InsightAdministrator(insightEngine);
-		String jsonLoc = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER) + DIR_SEPARATOR
-				+ "AuditModificationView.json";
-		File jsonFile = new File(jsonLoc);
-		if (jsonFile.exists()) {
-			String newPixel = "META | AddPanel(0); META | Panel ( 0 ) | SetPanelView ( \"param\" , \"<encode> {\"json\":";
-			try {
-				newPixel += new String(Files.readAllBytes(jsonFile.toPath())).replaceAll("\n|\r|\t", "")
-						.replace("<<ENGINE>>", databaseId)
-						.replace("<<INSIGHT_NAME>>", AUDIT_MODIFICATION_VIEW_INSIGHT_NAME);
-				newPixel += "} </encode>\" ) ;";
-				List<String> pixelRecipeToSave = new ArrayList<>();
-				pixelRecipeToSave.add(newPixel);
-				String insightName = getInsightName(databaseName, AUDIT_MODIFICATION_VIEW_INSIGHT_NAME);
-				boolean global = true;
-				boolean cacheable = Utility.getApplicationCacheInsight();
-				int cacheMinutes = Utility.getApplicationCacheInsightMinutes();
-				boolean cacheEncrypt = Utility.getApplicationCacheEncrypt();
-				String cacheCron = Utility.getApplicationCacheCron();
-				ZonedDateTime cachedOn = null;
-				String description = null;
-				List<String> tags = null;
-				String schemaName = SecurityInsightUtils.makeInsightSchemaNameUnique(projectId, insightName);
-
-				String insightId = admin.addInsight(insightName, AUDIT_MODIFICATION_VIEW_LAYOUT, pixelRecipeToSave,
-						global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
-				// write recipe to file
-				MosfetSyncHelper.makeMosfitFile(projectId, projectName, insightId, insightName,
-						AUDIT_MODIFICATION_VIEW_LAYOUT, pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron,
-						cachedOn, cacheEncrypt, description, tags, schemaName);
-				// add the insight to git
-				String gitFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
-				List<String> files = new ArrayList<>();
-				files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
-				GitRepoUtils.addSpecificFiles(gitFolder, files);
-				GitRepoUtils.commitAddedFiles(gitFolder,
-						GitUtils.getDateMessage("Saved " + insightName + " insight on"));
-
-				Map<String, Object> retMap = new HashMap<>();
-				retMap.put(INSIGHT_ID_KEY, insightId);
-				retMap.put(RECIPE_ID_KEY, pixelRecipeToSave);
-				retMap.put(INSIGHT_NAME_KEY, insightName);
-				retMap.put(SCHEMA_NAME_KEY, schemaName);
-				return retMap;
-			} catch (Exception e) {
-				classLogger.error("Failed to add audit modification view insight for database {}: {}", databaseName,
-						e.getMessage(), e);
-			}
-		}
-		return null;
-	}
-
-	/**
-	 * Add the insight to check the modifications made to a column over time from
-	 * audit database
-	 * 
-	 * @param databaseId
-	 * @param insightEngine
-	 */
-	public static Map<String, Object> addAuditTimelineView(String projectId, String projectName, String databaseId,
-			String databaseName, IRDBMSEngine insightEngine) {
-		InsightAdministrator admin = new InsightAdministrator(insightEngine);
-		String jsonLoc = DIHelper.getInstance().getProperty(Constants.BASE_FOLDER) + DIR_SEPARATOR
-				+ "AuditTimelineView.json";
-		File jsonFile = new File(jsonLoc);
-		if (jsonFile.exists()) {
-			String newPixel = "META | AddPanel(0); META | Panel ( 0 ) | SetPanelView ( \"param\" , \"<encode> {\"json\":";
-			try {
-				newPixel += new String(Files.readAllBytes(jsonFile.toPath())).replaceAll("\n|\r|\t", "")
-						.replace("<<ENGINE>>", databaseId).replace("<<INSIGHT_NAME>>", AUDIT_TIMELINE_INSIGHT_NAME);
-				newPixel += "} </encode>\" ) ;";
-				List<String> pixelRecipeToSave = new ArrayList<>();
-				pixelRecipeToSave.add(newPixel);
-				String insightName = getInsightName(databaseName, AUDIT_TIMELINE_INSIGHT_NAME);
-				boolean global = true;
-				boolean cacheable = Utility.getApplicationCacheInsight();
-				int cacheMinutes = Utility.getApplicationCacheInsightMinutes();
-				boolean cacheEncrypt = Utility.getApplicationCacheEncrypt();
-				String cacheCron = Utility.getApplicationCacheCron();
-				ZonedDateTime cachedOn = null;
-				String description = null;
-				List<String> tags = null;
-				String schemaName = SecurityInsightUtils.makeInsightSchemaNameUnique(projectId, insightName);
-
-				String insightId = admin.addInsight(insightName, AUDIT_TIMELINE_LAYOUT, pixelRecipeToSave, global,
-						cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt, schemaName);
-				// write recipe to file
-				MosfetSyncHelper.makeMosfitFile(projectId, projectName, insightId, insightName, AUDIT_TIMELINE_LAYOUT,
-						pixelRecipeToSave, global, cacheable, cacheMinutes, cacheCron, cachedOn, cacheEncrypt,
-						description, tags, schemaName);
-				// add the insight to git
-				String gitFolder = AssetUtility.getProjectVersionFolder(projectName, projectId);
-				List<String> files = new ArrayList<>();
-				files.add(insightId + "/" + MosfetFile.RECIPE_FILE);
-				GitRepoUtils.addSpecificFiles(gitFolder, files);
-				GitRepoUtils.commitAddedFiles(gitFolder,
-						GitUtils.getDateMessage("Saved " + insightName + " insight on"));
-
-				Map<String, Object> retMap = new HashMap<>();
-				retMap.put(INSIGHT_ID_KEY, insightId);
-				retMap.put(RECIPE_ID_KEY, pixelRecipeToSave);
-				retMap.put(INSIGHT_NAME_KEY, insightName);
-				retMap.put(SCHEMA_NAME_KEY, schemaName);
-				return retMap;
-			} catch (Exception e) {
-				classLogger.error("Failed to add audit timeline view insight for database {}: {}", databaseName,
-						e.getMessage(), e);
-			}
 		}
 		return null;
 	}

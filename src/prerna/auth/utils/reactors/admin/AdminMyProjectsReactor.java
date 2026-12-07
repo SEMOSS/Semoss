@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils.reactors.admin;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -35,12 +34,15 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -51,19 +53,26 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AdminMyProjectsReactor.class);
 
+	private static final String PERMISSION_USER = "permissionUser";
+	private static final String PERMISSION_USER_TYPE = "permissionUserType";
+	private static final String EFFECTIVE_PERMISSIONS = "effectivePermissions";
+	private static final String CREATED_BY = "createdBy";
+	private static final String CREATED_BY_ME = "createdByMe";
+
 	public AdminMyProjectsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILTER_WORD.getKey(), ReactorKeysEnum.LIMIT.getKey(),
 				ReactorKeysEnum.OFFSET.getKey(), ReactorKeysEnum.PROJECT.getKey(),
 				ReactorKeysEnum.PROJECT_TYPE.getKey(), ReactorKeysEnum.META_KEYS.getKey(),
 				ReactorKeysEnum.META_FILTERS.getKey(), ReactorKeysEnum.NO_META.getKey(),
-				ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), ReactorKeysEnum.SORT.getKey() };
+				ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), ReactorKeysEnum.SORT.getKey(), PERMISSION_USER,
+				PERMISSION_USER_TYPE, EFFECTIVE_PERMISSIONS, CREATED_BY, CREATED_BY_ME };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		// add creator, upvotes, total views
 		// sort by name, date created, views, upvotes, trending
-		User user = this.insight.getUser();
+		User user = requireUser();
 		SecurityAdminUtils adminUtils = SecurityAdminUtils.getInstance(user);
 		if (adminUtils == null) {
 			throw new IllegalArgumentException("User must be an admin to perform this function");
@@ -81,11 +90,24 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 		Boolean includeUserT = Boolean
 				.parseBoolean(this.keyValue.get(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey()));
 		Map<String, Object> projectMetadataFilter = getMetaMap();
+		String permissionUser = getString(PERMISSION_USER);
+		String permissionUserType = getString(PERMISSION_USER_TYPE);
+		List<Integer> effectivePermissions = getListInteger(EFFECTIVE_PERMISSIONS);
+		GenRowStruct createdByGrs = getGenRowStruct(CREATED_BY);
+		List<Pair<String, String>> createdBy = AbstractSecurityUtils
+				.getCreatorPairs(createdByGrs == null ? null : createdByGrs.getAllValues());
+		// createdByMe adds every login of the caller's session to the creators
+		if (getBoolean(CREATED_BY_ME, false)) {
+			createdBy.addAll(User.getUserIdAndType(user));
+		}
 
 		List<Map<String, Object>> projectInfo = adminUtils.getAllProjectSettings(projectIdFilters, projectTypeFilters,
-				projectMetadataFilter, searchTerm, limit, offset, sortFields);
+				projectMetadataFilter, searchTerm, limit, offset, sortFields, permissionUser, permissionUserType,
+				effectivePermissions, createdBy);
 
 		if (!projectInfo.isEmpty() && (!noMeta || includeUserT)) {
+			// Each project's place in the page, so the rows read by project id below
+			// are added to the right map
 			Map<String, Integer> index = new HashMap<>(projectInfo.size());
 			int size = projectInfo.size();
 			// now we want to add most executed insights
@@ -97,9 +119,10 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 			}
 
 			if (!noMeta) {
-				IRawSelectWrapper wrapper = null;
-				try {
-					wrapper = SecurityProjectUtils.getProjectMetadataWrapper(index.keySet(), getMetaKeys(), true);
+				// The metadata of every project on the page in one query, without
+				// markdown
+				try (IRawSelectWrapper wrapper = SecurityProjectUtils.getProjectMetadataWrapper(index.keySet(),
+						getMetaKeys(), true)) {
 					while (wrapper.hasNext()) {
 						Object[] data = wrapper.next().getValues();
 						String projectId = (String) data[0];
@@ -130,15 +153,6 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 					}
 				} catch (Exception e) {
 					classLogger.error("Failed to attach project metadata values to the admin project list response", e);
-				} finally {
-					if (wrapper != null) {
-						try {
-							wrapper.close();
-						} catch (IOException e) {
-							classLogger.error(
-									"Failed to close metadata wrapper while building admin project list response", e);
-						}
-					}
 				}
 			}
 //			if(includeUserT) {
@@ -240,12 +254,34 @@ public class AdminMyProjectsReactor extends AbstractReactor {
 	}
 
 	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.SORT.getKey())) {
-			return "The sort is a map with key and direction. Supported keys are 'PROJECTNAME', 'DATECREATED', and 'DATELASTEDITED' (or 'DATE_LAST_EDITED').";
-		} else if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
-			return "This is an optional project filter";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Admin Only: Returns every project on the server, filtered by id, type, search text, metadata, creator or a user's permission level, and sorted by name unless sort says otherwise. Each project carries its metadata unless noMeta is true.")
+				.key(ReactorKeysEnum.LIMIT, key -> key.type(Integer.class))
+				.key(ReactorKeysEnum.META_FILTERS, key -> key.type(Map.class))
+				.key(ReactorKeysEnum.META_KEYS, key -> key.list(String.class))
+				.key(ReactorKeysEnum.NO_META, key -> key.type(Boolean.class))
+				.key(ReactorKeysEnum.OFFSET, key -> key.type(Integer.class))
+				.key(ReactorKeysEnum.PROJECT_TYPE,
+						key -> key.list(String.class).description("Keeps only the projects of these types."))
+				.key(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY, key -> key.type(Boolean.class))
+				.key(ReactorKeysEnum.PROJECT,
+						key -> key.list(String.class).description("This is an optional project filter"))
+				.key(ReactorKeysEnum.SORT, key -> key.type(Map.class).description(
+						"The sort is a map with key and direction. Supported keys are 'PROJECTNAME', 'DATECREATED', and 'DATELASTEDITED' (or 'DATE_LAST_EDITED')."))
+				.key(PERMISSION_USER, "The login id of the user whose permission effectivePermissions checks.")
+				.key(PERMISSION_USER_TYPE,
+						"The login type of permissionUser, such as NATIVE or MICROSOFT. Without "
+								+ "it, the id alone is matched.")
+				.key(EFFECTIVE_PERMISSIONS, key -> key.list(Integer.class).description(
+						"""
+								Keep only the resources on which permissionUser holds one of these levels: 1 (owner), 2 (edit), \
+								or 3 (read only). Counts that user's direct grants and their custom groups' grants; identity \
+								provider groups are known only while the user is signed in, so they are not counted."""))
+				.key(CREATED_BY, key -> key.list(Map.class).description("""
+						Keep only the resources created by one of these creators. Each is a map with the creator's \
+						login "id" and login "type", such as {"id": "abc", "type": "MICROSOFT"}; both must match."""))
+				.key(CREATED_BY_ME, key -> key.type(Boolean.class).description(
+						"When true, keep only the resources the calling user created, under any login in their session."));
 	}
 }

@@ -27,27 +27,22 @@
  *******************************************************************************/
 package prerna.reactor.agent.mcp;
 
-import java.io.IOException;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.cluster.util.ClusterUtil;
 import prerna.project.api.IProject;
+import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Points a project's MCP at an external/remote MCP server instead of the tools
@@ -57,33 +52,21 @@ import prerna.util.Utility;
  */
 public class SetRemoteMCPReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(SetRemoteMCPReactor.class);
-
-	// only this reactor speaks these keys, so they are not in ReactorKeysEnum
-	private static final String MCP_ENDPOINT_KEY = "mcpEndpoint";
-	private static final String MCP_AUTH_SCHEME_KEY = "mcpAuthScheme";
-	private static final String MCP_AUTH_TOKEN_KEY = "mcpAuthToken";
-
 	public SetRemoteMCPReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), MCP_ENDPOINT_KEY, MCP_AUTH_SCHEME_KEY,
-				MCP_AUTH_TOKEN_KEY };
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.MCP_ENDPOINT.getKey(),
+				ReactorKeysEnum.MCP_AUTH_SCHEME.getKey(), ReactorKeysEnum.MCP_AUTH_TOKEN.getKey() };
 		this.keyRequired = new int[] { 1, 1, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-
 		User user = this.insight.getUser();
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
-		}
 
 		String projectId = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
 		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
 			throw new IllegalArgumentException("Must input a project id");
 		}
-		projectId = SecurityProjectUtils.testUserProjectIdForAlias(user, projectId);
 		if (!SecurityProjectUtils.userIsOwner(user, projectId)) {
 			throw new IllegalArgumentException("Project " + projectId
 					+ " does not exist or user does not have permissions to set the remote MCP. User must be the owner to perform this function.");
@@ -94,9 +77,13 @@ public class SetRemoteMCPReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Could not find project " + projectId);
 		}
 
-		String endpoint = trimToNull(this.keyValue.get(MCP_ENDPOINT_KEY));
-		String authScheme = trimToNull(this.keyValue.get(MCP_AUTH_SCHEME_KEY));
-		String authToken = trimToNull(this.keyValue.get(MCP_AUTH_TOKEN_KEY));
+		String endpoint = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MCP_ENDPOINT.getKey()));
+		String authScheme = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MCP_AUTH_SCHEME.getKey()));
+		String authToken = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MCP_AUTH_TOKEN.getKey()));
+		// When only admins can point a project at an external MCP server, an owner
+		// who is not an admin can clear or keep the current endpoint but not set a
+		// different one
+		ProjectRemoteMCP.requireUserCanSet(user, endpoint, project.getRemoteMCPEndpoint());
 
 		Properties smssProp = project.getSmssProp();
 		String existingToken = smssProp == null ? null : smssProp.getProperty(IProject.MCP_AUTH_TOKEN);
@@ -104,48 +91,21 @@ public class SetRemoteMCPReactor extends AbstractReactor {
 		// the FE renders the stored token as a mask so the secret is never shipped to
 		// the client; getting it back means the user did not retype it
 		if (Constants.SENSITIVE_INFO_MASK.equals(authToken)) {
-			authToken = trimToNull(existingToken);
+			authToken = ValueUtils.trimToNull(existingToken);
 		}
 
-		Map<String, String> smssUpdates = new HashMap<>();
-		String successMessage;
-		if (endpoint == null) {
-			// blanking the endpoint disconnects and falls back to the project's own MCP
-			smssUpdates.put(IProject.MCP_ENDPOINT, "");
-			smssUpdates.put(IProject.MCP_AUTH_SCHEME, "");
-			smssUpdates.put(IProject.MCP_AUTH_TOKEN, "");
-			successMessage = "Successfully removed the remote MCP for the project";
-		} else {
-			validateEndpoint(endpoint);
-			smssUpdates.put(IProject.MCP_ENDPOINT, endpoint);
-			smssUpdates.put(IProject.MCP_AUTH_SCHEME, authScheme == null ? "" : authScheme);
-			smssUpdates.put(IProject.MCP_AUTH_TOKEN, authToken == null ? "" : authToken);
-			successMessage = "Successfully set the remote MCP for the project";
-		}
-
-		String smssFilePath = project.getSmssFilePath();
-		try {
-			Utility.changePropertiesFileValue(smssFilePath, smssUpdates, false);
-		} catch (IOException e) {
-			classLogger.error("Error occurred updating the project smss file for the remote MCP", e);
-			throw new IllegalArgumentException(
-					"Error occurred updating the project smss file for the remote MCP. Detailed error = "
-							+ e.getMessage());
-		}
-
-		// keep the in-memory project in sync and drop the cached MCP handler so the
-		// next MCP call is built against the new endpoint
-		if (smssProp != null) {
-			smssUpdates.forEach(smssProp::setProperty);
-		}
-		project.resetMCP();
-		ClusterUtil.pushProjectSmss(projectId);
+		// a blank endpoint disconnects and falls back to the project's own MCP
+		ProjectRemoteMCP.save(project, endpoint, authScheme, authToken);
+		String successMessage = endpoint == null ? "Successfully removed the remote MCP for the project"
+				: "Successfully set the remote MCP for the project";
 
 		Map<String, Object> retMap = new HashMap<>();
 		retMap.put("project_id", projectId);
 		retMap.put("project_remote_mcp", endpoint != null);
 		retMap.put("project_remote_mcp_endpoint", endpoint == null ? "" : endpoint);
 		retMap.put("project_remote_mcp_auth_scheme", authScheme == null ? "" : authScheme);
+		// A stored token comes back as the mask, never the secret, and only while
+		// an endpoint is set
 		retMap.put("project_remote_mcp_auth_token",
 				(endpoint != null && authToken != null) ? Constants.SENSITIVE_INFO_MASK : "");
 
@@ -154,68 +114,37 @@ public class SetRemoteMCPReactor extends AbstractReactor {
 		return noun;
 	}
 
-	/**
-	 * Rejects anything that is not an absolute http/https url so a bad value cannot
-	 * be written into the smss and break every later MCP call.
-	 */
-	private void validateEndpoint(String endpoint) {
-		URI uri = null;
-		try {
-			uri = new URI(endpoint);
-		} catch (URISyntaxException e) {
-			throw new IllegalArgumentException("The remote MCP endpoint is not a valid url: " + endpoint);
-		}
-		String scheme = uri.getScheme();
-		if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https"))) {
-			throw new IllegalArgumentException("The remote MCP endpoint must be an absolute http or https url");
-		}
-		if (uri.getHost() == null || uri.getHost().isBlank()) {
-			throw new IllegalArgumentException("The remote MCP endpoint must include a host");
-		}
-	}
-
-	private static String trimToNull(String value) {
-		if (value == null) {
-			return null;
-		}
-		String trimmed = value.trim();
-		return trimmed.isEmpty() ? null : trimmed;
-	}
-
 	@Override
-	public String getReactorDescription() {
-		return """
-				Points a project's MCP at an external/remote MCP server rather than the tools generated inside the project.
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description(
+						"""
+								Points a project's MCP at an external/remote MCP server rather than the tools generated inside the project.
 
-				Access: the caller must be the owner of the project.
+								Access: the caller must be the owner of the project. When only admins can point a project at an \
+								external MCP server (ADMIN_ONLY_PROJECT_EXTERNAL_MCP), an owner who is not an admin can clear the \
+								endpoint, or keep the one the project has and change its credential, but cannot set a new endpoint.
 
-				The endpoint and optional credential are written to the project smss (MCP_ENDPOINT, MCP_AUTH_SCHEME, \
-				MCP_AUTH_TOKEN), the cached MCP handler is dropped so the next call uses the new endpoint, and the smss \
-				is pushed to the cluster.
+								The endpoint and optional credential are written to the project smss (MCP_ENDPOINT, MCP_AUTH_SCHEME, \
+								MCP_AUTH_TOKEN), the cached MCP handler is dropped so the next call uses the new endpoint, and the smss \
+								is pushed to the cluster.
 
-				Passing an empty mcpEndpoint clears all three properties, which disconnects the remote MCP and reverts \
-				the project to serving its own generated tools.
+								Passing an empty mcpEndpoint clears all three properties, which disconnects the remote MCP and reverts \
+								the project to serving its own generated tools.
 
-				Because ProjectInfo returns the stored token as a mask rather than the secret, sending that same mask \
-				value back as mcpAuthToken leaves the existing token untouched.
+								Because ProjectInfo returns the stored token as a mask rather than the secret, sending that same mask \
+								value back as mcpAuthToken leaves the existing token untouched.
 
-				Returns a map of project_id, project_remote_mcp, project_remote_mcp_endpoint, \
-				project_remote_mcp_auth_scheme, and project_remote_mcp_auth_token (masked, never the secret).
-				""";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (ReactorKeysEnum.PROJECT.getKey().equals(key)) {
-			return "Id of the project to set the remote MCP on";
-		} else if (MCP_ENDPOINT_KEY.equals(key)) {
-			return "The http/https url of the remote MCP server; pass empty to disconnect the remote MCP";
-		} else if (MCP_AUTH_SCHEME_KEY.equals(key)) {
-			return "Optional authentication scheme for the remote MCP, such as Bearer or Basic; defaults to Bearer when a token is provided";
-		} else if (MCP_AUTH_TOKEN_KEY.equals(key)) {
-			return "Optional credential for the remote MCP; pass the masked value returned by ProjectInfo to leave the stored token unchanged";
-		}
-		return super.getDescriptionForKey(key);
+								Returns a map of project_id, project_remote_mcp, project_remote_mcp_endpoint, \
+								project_remote_mcp_auth_scheme, and project_remote_mcp_auth_token (masked, never the secret).
+								""")
+				.key(ReactorKeysEnum.PROJECT, "Id of the project to set the remote MCP on")
+				.key(ReactorKeysEnum.MCP_ENDPOINT,
+						"The http/https url of the remote MCP server; pass empty to disconnect the remote MCP")
+				.key(ReactorKeysEnum.MCP_AUTH_SCHEME,
+						"Optional authentication scheme for the remote MCP, such as Bearer or Basic; defaults to Bearer when a token is provided")
+				.key(ReactorKeysEnum.MCP_AUTH_TOKEN,
+						"Optional credential for the remote MCP; pass the masked value returned by ProjectInfo to leave the stored token unchanged");
 	}
 
 }
