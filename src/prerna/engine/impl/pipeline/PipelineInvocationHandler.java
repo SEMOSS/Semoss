@@ -251,8 +251,9 @@ public class PipelineInvocationHandler implements InvocationHandler {
 	private void recordModelFailure(Method method, Object[] args, Throwable failure) {
 		if (this.catalogType == IEngine.CATALOG_TYPE.MODEL
 				&& java.util.Set.of("ask", "askRoom", "embeddings", "imageEmbeddings", "instruct").contains(method.getName())) {
-			prerna.engine.logging.ProjectErrorStore.recordModel(contextInsight(args), ThreadStore.getUser(),
-					this.engineId, method.getName(), failure);
+			Insight insight = contextInsight(args);
+			prerna.engine.logging.ProjectErrorStore.recordModel(insight, ThreadStore.getUser(),
+					this.engineId, method.getName(), roomId(args, insight), failure);
 		}
 	}
 
