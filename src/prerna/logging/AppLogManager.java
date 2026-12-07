@@ -34,6 +34,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.core.Filter;
@@ -50,7 +51,9 @@ import org.apache.logging.log4j.core.appender.rolling.action.IfAccumulatedFileCo
 import org.apache.logging.log4j.core.appender.rolling.action.IfFileName;
 import org.apache.logging.log4j.core.appender.rolling.action.PathCondition;
 import org.apache.logging.log4j.core.appender.rolling.action.PathSortByModificationTime;
+import org.apache.logging.log4j.core.config.AppenderRef;
 import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.filter.AbstractFilter;
 import org.apache.logging.log4j.core.layout.PatternLayout;
 
@@ -263,6 +266,8 @@ public final class AppLogManager {
 		}
 		config.addAppender(appender);
 
+		allowRootInfo(config);
+
 		// Attach to the same loggers used in log4j2.xml
 		for (String loggerName : TARGET_LOGGERS) {
 			config.getLoggerConfig(loggerName).addAppender(appender, null, null);
@@ -270,6 +275,40 @@ public final class AppLogManager {
 		ctx.updateLoggers();
 
 		classLogger.info("Registered per-project log appender for '{}' -> {}", projectId, logFile);
+	}
+
+	/**
+	 * App loggers fall through to the root logger, whose level is WARN (or ERROR
+	 * when log4j2.xml was not loaded), which would drop app INFO lines before any
+	 * appender sees them. Lower the root level to INFO and keep every existing root
+	 * appender at its previous threshold so other outputs are unchanged.
+	 */
+	private static void allowRootInfo(Configuration config) {
+		LoggerConfig root = config.getRootLogger();
+		Level original = root.getLevel();
+		if (original == null || original.isLessSpecificThan(Level.INFO)) {
+			return;
+		}
+		List<AppenderRef> refs = root.getAppenderRefs();
+		for (String name : new ArrayList<>(root.getAppenders().keySet())) {
+			if (name.startsWith("AppFile-")) {
+				continue;
+			}
+			Level threshold = original;
+			Filter refFilter = null;
+			for (AppenderRef ref : refs) {
+				if (name.equals(ref.getRef())) {
+					if (ref.getLevel() != null) {
+						threshold = ref.getLevel();
+					}
+					refFilter = ref.getFilter();
+				}
+			}
+			var existing = root.getAppenders().get(name);
+			root.removeAppender(name);
+			root.addAppender(existing, threshold, refFilter);
+		}
+		root.setLevel(Level.INFO);
 	}
 
 	private static String getLogDirectory() {
@@ -315,9 +354,18 @@ public final class AppLogManager {
 	}
 
 	static boolean shouldCaptureEvent(String projectId, String eventProjectId, String loggerName) {
+		return shouldCaptureEvent(projectId, eventProjectId, loggerName, null);
+	}
+
+	/**
+	 * Application loggers are always captured. Framework loggers are captured
+	 * only at WARN or above, so a failure in any app (a throwing reactor, for
+	 * example) shows up without custom logging while framework INFO chatter stays out.
+	 */
+	static boolean shouldCaptureEvent(String projectId, String eventProjectId, String loggerName, Level level) {
 		return isEnabled()
 				&& projectId.equals(eventProjectId)
-				&& isApplicationLogger(loggerName);
+				&& (isApplicationLogger(loggerName) || (level != null && level.isMoreSpecificThan(Level.WARN)));
 	}
 
 	private static final class ProjectAppLogFilter extends AbstractFilter {
@@ -332,7 +380,7 @@ public final class AppLogManager {
 		@Override
 		public Result filter(LogEvent event) {
 			String eventProjectId = event.getContextData().getValue("projectId");
-			return shouldCaptureEvent(projectId, eventProjectId, event.getLoggerName())
+			return shouldCaptureEvent(projectId, eventProjectId, event.getLoggerName(), event.getLevel())
 					? Result.ACCEPT
 					: Result.DENY;
 		}
