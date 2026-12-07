@@ -72,6 +72,8 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
 import prerna.security.SecretRedactor;
+import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.usertracking.AuditSanitizer;
 import prerna.reactor.ReactorFactory.UnknownReactorException;
 import prerna.tcp.client.ResponseTimeoutException;
 import prerna.util.QueryExecutionUtility;
@@ -87,6 +89,7 @@ public final class ProjectErrorStore {
 	private static final DateTimeFormatter EVENT_TIME = new DateTimeFormatterBuilder().appendInstant(3).toFormatter();
 	private static final int PAGE_SIZE = 25;
 	private static final int MAX_TRACE = 32768;
+	private static final int MAX_PAYLOAD = 32768;
 	private static final int MAX_PAGE = 1000;
 	private static final AtomicLong DROPPED = new AtomicLong();
 	private static final ThreadPoolExecutor WRITER = new ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS,
@@ -98,6 +101,7 @@ public final class ProjectErrorStore {
 	}
 
 	private record ErrorType(Category category, String exception) {}
+	private record Payload(String text, boolean truncated) {}
 	private record Filter(String where, List<String> values) {}
 
 	private ProjectErrorStore() {}
@@ -126,6 +130,12 @@ public final class ProjectErrorStore {
 	/** Includes an explicit room argument even when a model call has no Insight argument. */
 	public static void recordModel(Insight insight, User caller, String engineId, String operation,
 			String roomId, Throwable failure) {
+		recordModel(insight, caller, engineId, operation, roomId, failure, null, "UNAVAILABLE");
+	}
+
+	/** Records a model failure with a request snapshot taken under the engine's tracking policy. */
+	public static void recordModel(Insight insight, User caller, String engineId, String operation,
+			String roomId, Throwable failure, String request, String payloadStatus) {
 		try {
 			var recorded = MODEL_FAILURES.get();
 			var causes = new IdentityHashMap<Throwable, Boolean>();
@@ -163,7 +173,9 @@ public final class ProjectErrorStore {
 			// App errors are recorded at the Pixel boundary. Keep attempts scoped to
 			// the engine so a recovered router attempt does not become an app failure.
 			enqueue(insight, insight == null ? caller : insight.getUser(), null, engineId, operation, type,
-					"ATTEMPT_FAILED", status, reason, roomId, failure);
+					"ATTEMPT_FAILED", status, reason, roomId, failure,
+					"CAPTURED".equals(payloadStatus) ? request : null,
+					"NOT_TRACKED".equals(payloadStatus) ? null : modelResponseValue(failure), payloadStatus);
 		} catch (RuntimeException e) {
 			reportDrop(e);
 		}
@@ -196,7 +208,7 @@ public final class ProjectErrorStore {
 		case "TypeError", "RangeError", "ReferenceError", "SyntaxError", "Error", "UnhandledRejection", "ResourceError" -> type;
 		default -> throw new IllegalArgumentException("Unsupported browser error type.");
 		};
-		return enqueue(insight, insight.getUser(), project, null, "Browser", new ErrorType(Category.BROWSER, safeType), "BROWSER", "", "", null, null);
+		return enqueue(insight, insight.getUser(), project, null, "Browser", new ErrorType(Category.BROWSER, safeType), "BROWSER", "", "", null, null, null, null, "UNAVAILABLE");
 	}
 
 	private static void record(Insight insight, String operation, String pixel, Throwable failure, Object returnedError,
@@ -213,14 +225,14 @@ public final class ProjectErrorStore {
 				return;
 			}
 			ErrorType error = classify(failure, returnedError, override);
-			// Only store an operation identifier. Pixel text, arguments and error payloads
-			// may contain credentials or project data.
+			// Operation names remain searchable metadata; diagnostic payloads are redacted and bounded below.
 			if (failure instanceof UnknownReactorException unknown) {
 				operation = unknown.getKeyword();
 			}
 			Matcher fallback = CALL.matcher(pixel == null ? "" : pixel.stripLeading());
 			String name = identifier(operation) ? operation : fallback.lookingAt() ? fallback.group(1) : "Pixel";
-			enqueue(insight, insight.getUser(), project, null, name, error, stopped ? "STOPPED" : "ERROR", "", "", null, failure);
+			enqueue(insight, insight.getUser(), project, null, name, error, stopped ? "STOPPED" : "ERROR", "", "", null, failure,
+					pixel, returnedError != null ? returnedError : responseValue(failure), "CAPTURED");
 		} catch (RuntimeException e) {
 			reportDrop(e);
 		}
@@ -292,7 +304,8 @@ public final class ProjectErrorStore {
 	}
 
 	private static boolean enqueue(Insight insight, User user, String project, String engineId, String operation,
-			ErrorType type, String outcome, String providerStatus, String providerReason, String explicitRoomId, Throwable failure) {
+			ErrorType type, String outcome, String providerStatus, String providerReason, String explicitRoomId, Throwable failure,
+			Object request, Object response, String payloadStatus) {
 		IRDBMSEngine db = database();
 		if (db == null || (project != null && project.length() > 255) || (engineId != null && engineId.length() > 255)) {
 			return false;
@@ -317,6 +330,8 @@ public final class ProjectErrorStore {
 			failure.printStackTrace(new PrintWriter(trace));
 		}
 		String stackTrace = SecretRedactor.redactError(trace.text());
+		Payload requestPayload = payload(request);
+		Payload responsePayload = payload(response);
 		String id = UUID.randomUUID().toString();
 		Instant now = Instant.now();
 		String day = now.atOffset(ZoneOffset.UTC).toLocalDate().toString();
@@ -329,8 +344,9 @@ public final class ProjectErrorStore {
 							INSERT INTO PROJECT_ERROR_EVENT
 								(EVENT_ID, PROJECT_ID, OCCURRED_AT, ERROR_DAY, OPERATION_NAME, ERROR_CATEGORY,
 								 ERROR_TYPE, OUTCOME, REQUEST_ID, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL, ENGINE_ID, PROVIDER_STATUS, PROVIDER_REASON,
-								 APP_ID, ROOM_ID, INSIGHT_ID, SESSION_ID, STACK_TRACE, TRACE_TRUNCATED)
-							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+								 APP_ID, ROOM_ID, INSIGHT_ID, SESSION_ID, STACK_TRACE, TRACE_TRUNCATED,
+								 REQUEST_TEXT, RESPONSE_TEXT, REQUEST_TRUNCATED, RESPONSE_TRUNCATED, PAYLOAD_STATUS)
+							VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 							""", ps -> {
 						ps.setQueryTimeout(3);
 						ps.setString(1, id);
@@ -355,6 +371,11 @@ public final class ProjectErrorStore {
 						ps.setString(20, sessionId);
 						ps.setString(21, stackTrace);
 						ps.setInt(22, trace.truncated ? 1 : 0);
+						ps.setString(23, requestPayload.text());
+						ps.setString(24, responsePayload.text());
+						ps.setInt(25, requestPayload.truncated() ? 1 : 0);
+						ps.setInt(26, responsePayload.truncated() ? 1 : 0);
+						ps.setString(27, payloadStatus);
 					});
 				} catch (Exception e) {
 					reportDrop(e);
@@ -364,6 +385,54 @@ public final class ProjectErrorStore {
 		} catch (RejectedExecutionException e) {
 			reportDrop(e);
 			return false;
+		}
+	}
+
+	private static Object modelResponseValue(Throwable failure) {
+		var seen = new IdentityHashMap<Throwable, Boolean>();
+		Throwable cause = failure;
+		while (cause != null && seen.size() < 8 && seen.put(cause, Boolean.TRUE) == null) {
+			if (cause instanceof SemossModelEngineException model && model.getErrorResponse() != null) {
+				return model.getErrorResponse().toMap();
+			}
+			cause = cause.getCause();
+		}
+		return responseValue(failure);
+	}
+
+	private static Object responseValue(Throwable failure) {
+		if (failure == null) return null;
+		if (failure instanceof SemossPixelException pixel && pixel.getNoun() != null) {
+			return pixel.getNoun().getValue();
+		}
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("type", simpleName(failure));
+		result.put("message", failure.getMessage());
+		List<Map<String, Object>> causes = new ArrayList<>();
+		var seen = new IdentityHashMap<Throwable, Boolean>();
+		seen.put(failure, Boolean.TRUE);
+		Throwable cause = failure.getCause();
+		while (cause != null && seen.size() < 8 && seen.put(cause, Boolean.TRUE) == null) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("type", simpleName(cause));
+			item.put("message", cause.getMessage());
+			causes.add(item);
+			cause = cause.getCause();
+		}
+		if (!causes.isEmpty()) result.put("causes", causes);
+		return result;
+	}
+
+	private static Payload payload(Object value) {
+		if (value == null) return new Payload("", false);
+		try {
+			String text = value instanceof String string ? string : AuditSanitizer.toSanitizedJson(value);
+			// Redact before cutting so a secret spanning the cut cannot leave a visible prefix.
+			text = Objects.toString(SecretRedactor.redactError(text), "");
+			return new Payload(text.substring(0, Math.min(text.length(), MAX_PAYLOAD)), text.length() > MAX_PAYLOAD);
+		} catch (RuntimeException failure) {
+			LOG.debug("Unable to capture error payload ({})", failure.getClass().getSimpleName());
+			return new Payload("", false);
 		}
 	}
 
@@ -422,7 +491,7 @@ public final class ProjectErrorStore {
 		if (db == null) {
 			throw new IllegalStateException("Error storage is unavailable.");
 		}
-		String sql = "SELECT COALESCE(APP_ID, PROJECT_ID) AS APP_ID, ROOM_ID, INSIGHT_ID, SESSION_ID, STACK_TRACE, TRACE_TRUNCATED FROM PROJECT_ERROR_EVENT WHERE "
+		String sql = "SELECT COALESCE(APP_ID, PROJECT_ID) AS APP_ID, ROOM_ID, INSIGHT_ID, STACK_TRACE, TRACE_TRUNCATED, REQUEST_TEXT, RESPONSE_TEXT, REQUEST_TRUNCATED, RESPONSE_TRUNCATED, PAYLOAD_STATUS FROM PROJECT_ERROR_EVENT WHERE "
 				+ (engine ? "ENGINE_ID" : "PROJECT_ID") + " = ? AND EVENT_ID = ?";
 		var rows = QueryExecutionUtility.queryList(db, sql, ps -> {
 			ps.setQueryTimeout(5);
@@ -432,11 +501,15 @@ public final class ProjectErrorStore {
 			Map<String, Object> detail = new LinkedHashMap<>();
 			detail.put("id", eventId);
 			for (String[] field : List.of(new String[]{"appId", "APP_ID"}, new String[]{"roomId", "ROOM_ID"},
-					new String[]{"insightId", "INSIGHT_ID"}, new String[]{"sessionId", "SESSION_ID"},
+					new String[]{"insightId", "INSIGHT_ID"},
+					new String[]{"requestText", "REQUEST_TEXT"}, new String[]{"responseText", "RESPONSE_TEXT"},
 					new String[]{"stackTrace", "STACK_TRACE"})) {
 				detail.put(field[0], Objects.toString(rs.getString(field[1]), ""));
 			}
 			detail.put("stackTraceTruncated", rs.getInt("TRACE_TRUNCATED") == 1);
+			detail.put("requestTruncated", rs.getInt("REQUEST_TRUNCATED") == 1);
+			detail.put("responseTruncated", rs.getInt("RESPONSE_TRUNCATED") == 1);
+			detail.put("payloadStatus", Objects.toString(rs.getString("PAYLOAD_STATUS"), "LEGACY"));
 			return detail;
 		});
 		if (rows.isEmpty()) {
