@@ -866,15 +866,18 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Retrieves the Microsoft Graph subscriptions held for one user.
+	 * Retrieves the Microsoft Graph subscriptions held for one login.
 	 *
-	 * @param userId the user to look for
-	 * @return their subscriptions, empty when they have none
+	 * @param userId       the login's user id
+	 * @param userProvider the login type, such as {@code MICROSOFT}
+	 * @return its subscriptions, empty when it has none
 	 */
-	public static List<Map<String, Object>> getMicrosoftGraphSubscriptionsByUser(String userId) {
+	public static List<Map<String, Object>> getMicrosoftGraphSubscriptionsByUser(String userId, String userProvider) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = buildMicrosoftGraphSubscriptionSelect();
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MS_GRAPH_SUBSCRIPTION__USER_ID", "==", userId));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("MS_GRAPH_SUBSCRIPTION__USER_PROVIDER", "==", userProvider));
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
 

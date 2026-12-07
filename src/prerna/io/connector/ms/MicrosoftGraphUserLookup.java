@@ -374,10 +374,12 @@ public class MicrosoftGraphUserLookup {
 	}
 
 	/**
-	 * Adds the users in a permission request that are not in the security database
-	 * yet, as Microsoft users, so the permissions can be granted to them. Each
-	 * entry carries {@code userid}, the way the add permission endpoints receive
-	 * it; the users' details are read from the directory.
+	 * Adds the users in a permission request that have no Microsoft account in the
+	 * security database yet, as Microsoft users, so the permissions can be granted
+	 * to them. Each entry carries {@code userid}, and {@code type} when the request
+	 * names the login type, the way the add permission endpoints receive them; an
+	 * entry under another login type is not a directory user and is skipped. The
+	 * users' details are read from the directory.
 	 *
 	 * @param user            the signed in user making the request
 	 * @param userPermissions the permission request entries
@@ -395,6 +397,10 @@ public class MicrosoftGraphUserLookup {
 		}
 		int added = 0;
 		for (Map<String, ?> entry : userPermissions) {
+			String type = ValueUtils.trimToNull(entry.get(Constants.MAP_USER_TYPE));
+			if (type != null && !AuthProvider.MICROSOFT.getLabel().equals(AuthProvider.getProviderLabel(type))) {
+				continue;
+			}
 			if (addMissingUser(user, ValueUtils.trimToNull(entry.get(Constants.MAP_USERID)))) {
 				added++;
 			}
@@ -404,14 +410,14 @@ public class MicrosoftGraphUserLookup {
 
 	/**
 	 * Adds a directory user to the security database as a Microsoft user when they
-	 * are not in it yet, with the name, email and username the directory holds for
-	 * them.
+	 * have no Microsoft account in it yet, with the name, email and username the
+	 * directory holds for them.
 	 *
 	 * @param user   the signed in user adding them
 	 * @param userId the directory user's id
 	 * @return true when the user was added, including a user who was waiting under
-	 *         an admin added row keyed by their email; false when they were already
-	 *         in the security database
+	 *         an admin added row keyed by their email; false when they already had
+	 *         a Microsoft account
 	 * @throws IllegalArgumentException when the directory has no user with that id,
 	 *                                  the lookup fails, or the user could not be
 	 *                                  added
@@ -420,7 +426,7 @@ public class MicrosoftGraphUserLookup {
 	 */
 	public static boolean addMissingUser(User user, String userId) throws IllegalAccessException {
 		String id = ValueUtils.trimToNull(userId);
-		if (id == null || SecurityQueryUtils.checkUserExist(id)) {
+		if (id == null || SecurityQueryUtils.loginExists(id, AuthProvider.MICROSOFT.getLabel())) {
 			return false;
 		}
 
@@ -447,7 +453,7 @@ public class MicrosoftGraphUserLookup {
 		// addOAuthUser returns false when it adopts a row an admin added under
 		// the user's email, so check the outcome rather than the return value
 		SecurityUpdateUtils.addOAuthUser(token);
-		if (SecurityQueryUtils.checkUserExist(id)) {
+		if (SecurityQueryUtils.loginExists(id, AuthProvider.MICROSOFT.getLabel())) {
 			return true;
 		}
 		classLogger.warn("Could not add directory user {} to the security database", id);

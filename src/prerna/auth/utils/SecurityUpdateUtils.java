@@ -102,7 +102,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	private static final String INSERT_OAUTH_USER = "INSERT INTO SMSS_USER (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, "
 			+ "PUBLISHER, EXPORTER, DATECREATED, LASTLOGIN) VALUES (?,?,?,?,?,?,?,?,?,?)";
 	/** Finds a user id, whatever its login type */
-	private static final String FIND_USER_ID = "SELECT ID FROM SMSS_USER WHERE ID=?";
+	private static final String FIND_LOGIN = "SELECT ID FROM SMSS_USER WHERE ID=? AND (TYPE=? OR TYPE IS NULL OR TYPE='')";
 
 	/**
 	 * Only used for static references
@@ -119,13 +119,14 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * the first time they sign in: the row gets the id, login type, name, username,
 	 * email and last login they sign in with, and the permissions and model usage
 	 * limits the admin set move to their id and login type, all in one transaction.
-	 * Anyone else is added in one transaction, unless they exist already or the
-	 * user limit is reached.
+	 * Anyone else is added in one transaction, unless their id already has an
+	 * account under the same login type or the user limit is reached. The same id
+	 * under another login type is another person and gets its own account.
 	 *
 	 * @param newUser the person's access token; the email is lower cased
 	 * @return true when the person is added, false when they took over a row an
-	 *         admin added, exist already, or cannot be saved, in which case nothing
-	 *         is saved
+	 *         admin added, their login exists already, or cannot be saved, in which
+	 *         case nothing is saved
 	 * @throws IllegalArgumentException when the token has no id
 	 */
 	public static boolean addOAuthUser(AccessToken newUser) throws IllegalArgumentException {
@@ -153,10 +154,11 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 			}
 
 			// not added by admin
-			// lets see if he exists or not
-			boolean userExists = SecurityQueryUtils.checkUserExist(newUser.getId());
+			// see if this login already has an account
+			String loginType = newUser.getProvider().toString();
+			boolean userExists = SecurityQueryUtils.loginExists(newUser.getId(), loginType);
 			if (userExists) {
-				classLogger.info("User {} already exists", newUser.getId());
+				classLogger.info("User {} with login type {} already exists", newUser.getId(), loginType);
 				return false;
 			}
 
@@ -186,7 +188,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 				// lock, so 2 threads cannot add the same user
 				java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
 				return QueryExecutionUtility.write(securityDb, connection -> {
-					if (userIdExists(connection, newUser.getId())) {
+					if (loginExists(connection, newUser.getId(), loginType)) {
 						return false;
 					}
 					QueryExecutionUtility.executeUpdate(connection, INSERT_OAUTH_USER, ps -> {
@@ -195,7 +197,7 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 						queryUtil.setNullableString(ps, parameterIndex++, newUser.getName());
 						queryUtil.setNullableString(ps, parameterIndex++, newUser.getUsername());
 						queryUtil.setNullableString(ps, parameterIndex++, newUser.getEmail());
-						ps.setString(parameterIndex++, newUser.getProvider().toString());
+						ps.setString(parameterIndex++, loginType);
 						// we never add ADMIN this way
 						ps.setBoolean(parameterIndex++, false);
 						// When admins grant publisher or exporter rights, a new user starts
@@ -270,17 +272,21 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Whether the security database has a row with this user id, read in the
-	 * caller's transaction.
+	 * Whether the security database has an account for this id and login type, read
+	 * in the caller's transaction: one with the login type, or one with no login
+	 * type, which holds for the id under any login type.
 	 *
 	 * @param connection the connection of the caller's transaction
 	 * @param userId     the user id
-	 * @return whether a row has the id, whatever its login type
+	 * @param userType   the login type, such as {@code MICROSOFT}
+	 * @return whether the login has an account
 	 * @throws Exception when the query fails
 	 */
-	private static boolean userIdExists(Connection connection, String userId) throws Exception {
-		return QueryExecutionUtility.queryOne(connection, FIND_USER_ID, ps -> ps.setString(1, userId),
-				rs -> rs.getString(1)) != null;
+	private static boolean loginExists(Connection connection, String userId, String userType) throws Exception {
+		return QueryExecutionUtility.queryOne(connection, FIND_LOGIN, ps -> {
+			ps.setString(1, userId);
+			ps.setString(2, userType);
+		}, rs -> rs.getString(1)) != null;
 	}
 
 	/**
@@ -558,20 +564,23 @@ public class SecurityUpdateUtils extends AbstractSecurityUtils {
 	 * @param name
 	 * @param email
 	 * @param password
-	 * @param type
+	 * @param type            the login type, such as {@code NATIVE}; null treats an
+	 *                        account under any login type with the id as this
+	 *                        person
 	 * @param admin
 	 * @param publisher
 	 * @param exporter
 	 * @param modelUsageLimit the person's model usage limit across all models, or
 	 *                        null for no limit defined
-	 * @return
+	 * @return true when the person is added, false when an account has their id and
+	 *         login type already
 	 * @throws IllegalArgumentException when the limit is not valid
 	 */
 	public static boolean registerUser(String id, String name, String email, String password, String type, String phone,
 			String phoneextension, String countrycode, boolean admin, boolean publisher, boolean exporter,
 			ModelUsageLimit modelUsageLimit) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		boolean isExistingUser = SecurityQueryUtils.checkUserExist(id);
+		boolean isExistingUser = SecurityQueryUtils.loginExists(id, type);
 		if (isExistingUser) {
 			return false;
 		}

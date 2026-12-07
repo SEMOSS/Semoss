@@ -129,7 +129,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("testid"));
+		assertFalse(SecurityQueryUtils.loginExists("testid", AuthProvider.NATIVE.getLabel()));
 		assertTrue(storedPasswords("testid").isEmpty());
 	}
 
@@ -139,8 +139,8 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 
 		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
 
-		assertTrue(SecurityQueryUtils.checkUserExist("jdoe"));
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe@test.com"));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe@test.com", null));
 		assertEquals(List.of("jdoe"), engineUserIds("engine1"));
 		assertEquals(1, storedPasswords("jdoe").size());
 	}
@@ -156,7 +156,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe"));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
 		assertEquals("ADMIN_ADDED_USER",
 				QueryExecutionUtility.queryOne(securityDb, "SELECT NAME FROM SMSS_USER WHERE ID=?",
 						ps -> ps.setString(1, "jdoe@test.com"), rs -> rs.getString(1)));

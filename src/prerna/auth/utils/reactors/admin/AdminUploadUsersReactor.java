@@ -78,8 +78,11 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 	static final String USERNAME_KEY = "USERNAME";
 	static final String ADMIN_KEY = "ADMIN";
 	static final String PUBLISHER_KEY = "PUBLISHER";
-	/** Finds a user id, whatever its login type */
-	private static final String FIND_USER_ID = "SELECT ID FROM SMSS_USER WHERE ID=?";
+	/**
+	 * Finds the account of a user id and login type, or of the id with no login
+	 * type
+	 */
+	private static final String FIND_LOGIN = "SELECT ID FROM SMSS_USER WHERE ID=? AND (TYPE=? OR TYPE IS NULL OR TYPE='')";
 
 	private static String insertQuery = null;
 	private static Map<String, Integer> psIndex = new HashMap<>();
@@ -275,23 +278,24 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 				if (id == null || id.isEmpty()) {
 					throw new IllegalArgumentException("Must have the id for the user defined - check row " + counter);
 				}
-				// check if the ID already exists
-				if (userIdExists(connection, id)) {
-					logger.info("User id = {} alraedy exists - skipping record for upload", id);
-					continue;
-				}
-
 				if (type == null || type.isEmpty()) {
 					throw new IllegalArgumentException(
 							"Must have the type of login for the user defined - check row " + counter);
+				}
+				// A login type that is not an AuthProvider name fails the whole import
+				AuthProvider provider = AuthProvider.valueOf(type.trim().toUpperCase());
+				// a login that already has an account is skipped; the same id under another
+				// login type is another person
+				if (loginExists(connection, id, provider.toString())) {
+					logger.info("User id = {} with login type {} already exists - skipping record for upload", id,
+							provider);
+					continue;
 				}
 				// if adding this user goes over the limit - throw an error; the users added
 				// from this file so far count toward it
 				if (userLimit > 0 && currentUserCount + counter + 1 > userLimit) {
 					throw new SemossPixelException("User Limit exceeded the max value of " + userLimit);
 				}
-				// A login type that is not an AuthProvider name fails the whole import
-				AuthProvider provider = AuthProvider.valueOf(type.trim().toUpperCase());
 				// these 2 are required
 				ps.setString(psIndex.get(TYPE_KEY), provider.toString());
 				ps.setString(psIndex.get(ID_KEY), id);
@@ -331,16 +335,21 @@ public class AdminUploadUsersReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Whether an account has this user id, read in the caller's transaction.
+	 * Whether a login has an account, read in the caller's transaction: one with
+	 * its id and login type, or one with its id and no login type, which holds for
+	 * the id under any login type.
 	 *
 	 * @param connection the connection of the caller's transaction
 	 * @param userId     the user id
-	 * @return whether a row of SMSS_USER has the id, whatever its login type
+	 * @param userType   the login type, such as {@code NATIVE}
+	 * @return whether the login has an account
 	 * @throws Exception when the query fails
 	 */
-	private static boolean userIdExists(Connection connection, String userId) throws Exception {
-		return QueryExecutionUtility.queryOne(connection, FIND_USER_ID, ps -> ps.setString(1, userId),
-				rs -> rs.getString(1)) != null;
+	private static boolean loginExists(Connection connection, String userId, String userType) throws Exception {
+		return QueryExecutionUtility.queryOne(connection, FIND_LOGIN, ps -> {
+			ps.setString(1, userId);
+			ps.setString(2, userType);
+		}, rs -> rs.getString(1)) != null;
 	}
 
 }

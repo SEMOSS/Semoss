@@ -28,6 +28,7 @@
 package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -171,8 +172,11 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void testCheckUserExistById() throws Exception {
-		assertTrue(SecurityQueryUtils.checkUserExist(testUserId));
+	void testLoginExists() throws Exception {
+		assertTrue(SecurityQueryUtils.loginExists(testUserId, AuthProvider.NATIVE.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists(testUserId, null));
+		// the same id under another login type is another person
+		assertFalse(SecurityQueryUtils.loginExists(testUserId, AuthProvider.MICROSOFT.getLabel()));
 	}
 
 	@Test

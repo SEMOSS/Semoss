@@ -35,7 +35,6 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -713,8 +712,9 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 							NotificationConstants.Type.REQUEST_APPROVAL, engineType,
 							NotificationConstants.Priority.MEDIUM, null, request.get("permission"),
 							NotificationConstants.DisplaySurface.BELL);
-					EmailUtility.sendAccessRequestApprovalEmailNotification(user, request.get("userid"), engineId,
-							request.get("permission"), EmailUtility.RESOURCE_TYPE.ENGINE);
+					EmailUtility.sendAccessRequestApprovalEmailNotification(user, request.get("userid"),
+							request.get("type"), engineId, request.get("permission"),
+							EmailUtility.RESOURCE_TYPE.ENGINE);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell {} their request for engine {} was approved",
 							request.get("userid"), engineId, e);

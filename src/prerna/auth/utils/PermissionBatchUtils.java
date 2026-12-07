@@ -2220,9 +2220,7 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	private static void validatePersonHasAccount(PermissionChangeValidation validation) {
 		String subjectId = validation.getSubjectId();
 		String subjectType = validation.getSubjectType();
-		boolean hasAccount = subjectType == null ? SecurityQueryUtils.checkUserExist(subjectId)
-				: AdminSecurityGroupUtils.getUncheckedInstance().userExists(subjectId, subjectType);
-		if (hasAccount) {
+		if (SecurityQueryUtils.loginExists(subjectId, subjectType)) {
 			return;
 		}
 		if (AuthProvider.MICROSOFT.getLabel().equals(subjectType) && MicrosoftGraphUserLookup.isEnabled()) {

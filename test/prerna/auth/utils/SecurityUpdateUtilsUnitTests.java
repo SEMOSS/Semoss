@@ -137,7 +137,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertTrue(SecurityUpdateUtils.addOAuthUser(at));
 
 		// assert user exists
-		assertTrue(SecurityQueryUtils.checkUserExist("admin1id"));
+		assertTrue(SecurityQueryUtils.loginExists("admin1id", AuthProvider.NATIVE.getLabel()));
 
 		// verify user is not admin. Cannot add an admin via this way
 		User user = new User();
@@ -268,7 +268,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 		assertThrows(IllegalArgumentException.class,
 				() -> SecurityUpdateUtils.registerUser("limitedid", "limitedname", "limited@test.com", "Test123!",
 						AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, shared));
-		assertFalse(SecurityQueryUtils.checkUserExist("limitedid"));
+		assertFalse(SecurityQueryUtils.loginExists("limitedid", null));
 	}
 
 	@Test
@@ -324,7 +324,7 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_PERMISSION_MOVE");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe-google-id"));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe-google-id", AuthProvider.GOOGLE.getLabel()));
 		assertEquals("ADMIN_ADDED_USER",
 				QueryExecutionUtility.queryOne(securityDb, "SELECT NAME FROM SMSS_USER WHERE ID=?",
 						ps -> ps.setString(1, "jdoe@test.com"), rs -> rs.getString(1)));
@@ -334,8 +334,8 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		// with the move allowed, the row and the permissions move together
 		assertFalse(SecurityUpdateUtils.addOAuthUser(googleSignIn("jdoe-google-id", "jdoe@test.com")));
-		assertTrue(SecurityQueryUtils.checkUserExist("jdoe-google-id"));
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe@test.com"));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe-google-id", AuthProvider.GOOGLE.getLabel()));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe@test.com", null));
 		assertEquals(List.of("jdoe-google-id"),
 				QueryExecutionUtility.queryList(securityDb, "SELECT USERID FROM ENGINEPERMISSION WHERE ENGINEID=?",
 						ps -> ps.setString(1, "engine1"), rs -> rs.getString(1)));
@@ -350,12 +350,38 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_USER");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe-google-id"));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe-google-id", AuthProvider.GOOGLE.getLabel()));
 	}
 
 	/**
 	 * A first sign in with Google.
 	 */
+	@Test
+	void addOAuthUser_sameIdUnderAnotherLoginTypeGetsItsOwnAccount() throws Exception {
+		assertTrue(SecurityUpdateUtils.addOAuthUser(googleSignIn("jdoe-id", "jdoe@gmail.test")));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe-id", AuthProvider.MICROSOFT.getLabel()));
+
+		AccessToken microsoft = googleSignIn("jdoe-id", "jdoe@outlook.test");
+		microsoft.setProvider(AuthProvider.MICROSOFT);
+		assertTrue(SecurityUpdateUtils.addOAuthUser(microsoft));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe-id", AuthProvider.GOOGLE.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe-id", AuthProvider.MICROSOFT.getLabel()));
+
+		// signing in again with either login adds nothing
+		assertFalse(SecurityUpdateUtils.addOAuthUser(googleSignIn("jdoe-id", "jdoe@gmail.test")));
+		assertEquals(2, QueryExecutionUtility.queryOne(securityDb, "SELECT COUNT(*) FROM SMSS_USER WHERE ID=?",
+				ps -> ps.setString(1, "jdoe-id"), rs -> rs.getInt(1)));
+	}
+
+	@Test
+	void loginExists_accountWithNoLoginTypeHoldsForAnyLoginType() {
+		assertTrue(SecurityUpdateUtils.registerUser("first-admin", null, null, null, null, null, null, null, true, true,
+				true, null));
+		assertTrue(SecurityQueryUtils.loginExists("first-admin", AuthProvider.MICROSOFT.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists("first-admin", null));
+		assertFalse(SecurityQueryUtils.loginExists("someone-else", AuthProvider.MICROSOFT.getLabel()));
+	}
+
 	private static AccessToken googleSignIn(String id, String email) {
 		AccessToken at = new AccessToken();
 		at.setProvider(AuthProvider.GOOGLE);

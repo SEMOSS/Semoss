@@ -481,6 +481,13 @@ any of their logins by id and login type together, and keeps the row. Asking
 again marks the waiting request `OLD` and adds the new one, so a user has at
 most one waiting request on each project or engine.
 
+A person's account in `SMSS_USER` is kept for one login too: an id that
+signs in with two login types has two accounts, and admin, publisher and
+exporter rights are read from the account of each signed in login
+(`AbstractSecurityUtils.getUserAccountsFilter`). An account an admin registers
+with no login type keeps an empty type until the person first signs in, and
+holds for its id under any login type until then.
+
 Admin mode is proven only by holding `SecurityAdminUtils` or
 `AdminSecurityGroupUtils` from their `getInstance(user)`, which returns null
 for anyone who is not an admin. The admin entry points take those utilities,

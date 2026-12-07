@@ -67,6 +67,7 @@ import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class NotificationDbUtils {
 
@@ -646,20 +647,24 @@ public class NotificationDbUtils {
 		if (notificationList == null || notificationList.isEmpty()) {
 			return;
 		}
-		Set<String> userIds = new HashSet<>();
+		Set<Pair<String, String>> affectedUsers = new HashSet<>();
 		Set<String> catalogIds = new HashSet<>();
 		for (Map<String, Object> row : notificationList) {
-			if (row.get("recipient_user_id") != null) {
-				userIds.add(String.valueOf(row.get("recipient_user_id")));
-			}
-			if (row.get("notification_createdby") != null) {
-				userIds.add(String.valueOf(row.get("notification_createdby")));
+			Pair<String, String> affectedUser = affectedUserOf(row);
+			if (affectedUser != null) {
+				affectedUsers.add(affectedUser);
 			}
 			if (row.get("catalog_id") != null) {
 				catalogIds.add(String.valueOf(row.get("catalog_id")));
 			}
 		}
-		Map<String, String> userIdToNameMap = SecurityUserUtils.getUserNamesByIds(userIds);
+		// the names are for display, so a failed lookup shows each person as unknown
+		Map<Pair<String, String>, String[]> affectedUserNames = new HashMap<>();
+		try {
+			affectedUserNames = SecurityUserUtils.getNamesAndEmails(affectedUsers);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not read the names of the people the notifications are about", e);
+		}
 		Map<String, String> projectIdToNameMap = SecurityProjectUtils.getProjectNamesByIds(catalogIds);
 		Map<String, String> engineIdToNameMap = SecurityEngineUtils.getEngineNamesByIds(catalogIds);
 
@@ -667,9 +672,9 @@ public class NotificationDbUtils {
 			String catalogId = row.get("catalog_id") == null ? null : String.valueOf(row.get("catalog_id"));
 			String notificationSource = row.get("notification_source") == null ? null
 					: String.valueOf(row.get("notification_source"));
-			Object affectedUserId = row.get("recipient_user_id");
-			row.put("recipient_user_name", affectedUserId == null ? "Unknown User"
-					: userIdToNameMap.getOrDefault(affectedUserId, "Unknown User"));
+			String[] affectedUserName = affectedUserNames.get(affectedUserOf(row));
+			row.put("recipient_user_name",
+					affectedUserName == null || affectedUserName[0] == null ? "Unknown User" : affectedUserName[0]);
 
 			String projectName = catalogId == null ? null : projectIdToNameMap.get(catalogId);
 			String engineName = catalogId == null ? null : engineIdToNameMap.get(catalogId);
@@ -679,6 +684,18 @@ public class NotificationDbUtils {
 				row.put("catalog_name", engineName != null && !engineName.isEmpty() ? engineName : projectName);
 			}
 		}
+	}
+
+	/**
+	 * The person a notification row is about, as their user id and login type.
+	 *
+	 * @param row the notification row
+	 * @return the person, the type null when the row has none; null when the row
+	 *         names no one
+	 */
+	private static Pair<String, String> affectedUserOf(Map<String, Object> row) {
+		String id = ValueUtils.trimToNull(row.get("recipient_user_id"));
+		return id == null ? null : Pair.with(id, ValueUtils.trimToNull(row.get("notification_usertype")));
 	}
 
 	private static List<String> fetchVisibleNotificationIds(List<Pair<String, String>> recipientPairs,

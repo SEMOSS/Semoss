@@ -3826,8 +3826,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 							NotificationConstants.Type.REQUEST_APPROVAL, NotificationConstants.APP_CATALOG,
 							NotificationConstants.Priority.MEDIUM, null, request.get("permission"),
 							NotificationConstants.DisplaySurface.BELL);
-					EmailUtility.sendAccessRequestApprovalEmailNotification(user, request.get("userid"), projectId,
-							request.get("permission"), EmailUtility.RESOURCE_TYPE.PROJECT);
+					EmailUtility.sendAccessRequestApprovalEmailNotification(user, request.get("userid"),
+							request.get("type"), projectId, request.get("permission"),
+							EmailUtility.RESOURCE_TYPE.PROJECT);
 				} catch (Exception e) {
 					classLogger.warn("Could not tell {} their request for project {} was approved",
 							request.get("userid"), projectId, e);

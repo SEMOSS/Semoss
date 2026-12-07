@@ -3400,6 +3400,54 @@ public abstract class AbstractSecurityUtils {
 	}
 
 	/**
+	 * Keeps the SMSS_USER rows of one login: the account with its id and login
+	 * type, or an account with its id and no login type. An account an admin
+	 * registers with no login type stores an empty type until the person first
+	 * signs in, and holds for their id under any login type until then.
+	 *
+	 * @param userId   the login's user id
+	 * @param userType the login type, such as {@code NATIVE}; null matches the id
+	 *                 under any login type
+	 * @return the filter
+	 */
+	static IQueryFilter getLoginAccountFilter(String userId, String userType) {
+		SimpleQueryFilter id = SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId);
+		if (userType == null) {
+			return id;
+		}
+		OrQueryFilter type = new OrQueryFilter();
+		type.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", userType));
+		type.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", null, PixelDataType.NULL_VALUE));
+		type.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", ""));
+		AndQueryFilter account = new AndQueryFilter();
+		account.addFilter(id);
+		account.addFilter(type);
+		return account;
+	}
+
+	/**
+	 * Keeps the SMSS_USER rows of any of the user's logins, each matched as
+	 * {@link #getLoginAccountFilter(String, String)} matches it.
+	 *
+	 * @param user the user; their logins come from the session
+	 * @return the filter, which matches no rows when the user has no logins
+	 */
+	static IQueryFilter getUserAccountsFilter(User user) {
+		OrQueryFilter anyLogin = new OrQueryFilter();
+		if (user != null) {
+			for (AuthProvider login : user.getLogins()) {
+				anyLogin.addFilter(getLoginAccountFilter(user.getAccessToken(login).getId(), login.getLabel()));
+			}
+		}
+		if (anyLogin.isEmpty()) {
+			// No logins must never become an unrestricted query.
+			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
+					new NounMetadata(0, PixelDataType.CONST_INT));
+		}
+		return anyLogin;
+	}
+
+	/**
 	 * Keep the rows of a person permission table that grant any of the user's
 	 * logins: a row whose id and login type match one of them, or whose id matches
 	 * and which has no login type, since a grant with no login type holds on each

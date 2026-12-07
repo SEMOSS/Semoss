@@ -1777,8 +1777,8 @@ public class SecurityEngineUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 			notifications.verify(() -> NotificationDbUtils.createNotification(eq(user), eq("secondid"), eq("NATIVE"),
 					eq("testId"), eq(NotificationConstants.Type.REQUEST_APPROVAL), eq("database"), any(), isNull(),
 					eq("EDIT"), any()), times(1));
-			emails.verify(() -> EmailUtility.sendAccessRequestApprovalEmailNotification(user, "secondid", "testId",
-					"EDIT", EmailUtility.RESOURCE_TYPE.ENGINE), times(1));
+			emails.verify(() -> EmailUtility.sendAccessRequestApprovalEmailNotification(user, "secondid", "NATIVE",
+					"testId", "EDIT", EmailUtility.RESOURCE_TYPE.ENGINE), times(1));
 		}
 	}
 

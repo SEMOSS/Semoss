@@ -2565,7 +2565,7 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 			notifications.verify(() -> NotificationDbUtils.createNotification(eq(user), eq("secondid"), eq("NATIVE"),
 					eq("testProjectId"), eq(NotificationConstants.Type.REQUEST_APPROVAL),
 					eq(NotificationConstants.APP_CATALOG), any(), isNull(), eq("EDIT"), any()), times(1));
-			emails.verify(() -> EmailUtility.sendAccessRequestApprovalEmailNotification(user, "secondid",
+			emails.verify(() -> EmailUtility.sendAccessRequestApprovalEmailNotification(user, "secondid", "NATIVE",
 					"testProjectId", "EDIT", EmailUtility.RESOURCE_TYPE.PROJECT), times(1));
 		}
 	}

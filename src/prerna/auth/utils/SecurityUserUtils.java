@@ -445,27 +445,15 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the userName and user email by using userId
-	 * 
-	 * @param userId
-	 * @return userType
-	 */
-	public static List<Map<String, Object>> getUserNameEmailByUserId(String userId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "userName"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "userEmail"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
 	 * The name and email of each user, by id and login type. A user's name falls
-	 * back to their username when they have none.
+	 * back to their username when they have none. A user with a login type is the
+	 * account with that id and type, or else the account with the id and no login
+	 * type. A user with no login type is the account with the id, the first one
+	 * read when the id has several.
 	 *
-	 * @param users each user's id and login type
-	 * @return each user's name and email, in that order, keyed by the user; a user
-	 *         with no login is left out
+	 * @param users each user's id and login type, the type null when not known
+	 * @return each user's name and email, in that order, keyed by the user as
+	 *         given; a user with no account is left out
 	 */
 	public static Map<Pair<String, String>, String[]> getNamesAndEmails(Collection<Pair<String, String>> users) {
 		Map<Pair<String, String>, String[]> found = new HashMap<>();
@@ -478,8 +466,8 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			ids.add(user.getValue0());
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// Look the ids up 500 at a time, then keep only the rows whose id and type
-		// pair was asked for, since one id can have rows for several login types
+		// Look the ids up 500 at a time, then match each row to the users asked for,
+		// since one id can have rows for several login types
 		for (List<String> batch : Lists.partition(new ArrayList<>(ids), 500)) {
 			SelectQueryStruct qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
@@ -492,10 +480,27 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 				for (String[] row : QueryExecutionUtility.queryList(securityDb, qs,
 						rs -> new String[] { rs.getString("ID"), rs.getString("TYPE"), rs.getString("NAME"),
 								rs.getString("USERNAME"), rs.getString("EMAIL") })) {
-					Pair<String, String> user = Pair.with(row[0], row[1]);
-					if (wanted.contains(user)) {
-						String name = row[2] != null && !row[2].isBlank() ? row[2] : row[3];
-						found.put(user, new String[] { name, row[4] });
+					String id = row[0];
+					String type = ValueUtils.trimToNull(row[1]);
+					String name = row[2] != null && !row[2].isBlank() ? row[2] : row[3];
+					String[] nameAndEmail = new String[] { name, row[4] };
+					if (type == null) {
+						// an account with no login type stands for its id under any login type,
+						// unless the id's account with that type is read
+						for (Pair<String, String> user : wanted) {
+							if (id.equals(user.getValue0())) {
+								found.putIfAbsent(user, nameAndEmail);
+							}
+						}
+						continue;
+					}
+					Pair<String, String> exact = Pair.with(id, type);
+					if (wanted.contains(exact)) {
+						found.put(exact, nameAndEmail);
+					}
+					Pair<String, String> untyped = Pair.with(id, null);
+					if (wanted.contains(untyped)) {
+						found.putIfAbsent(untyped, nameAndEmail);
 					}
 				}
 			} catch (Exception e) {
@@ -503,32 +508,6 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			}
 		}
 		return found;
-	}
-
-	/**
-	 * 
-	 * @param userIds
-	 * @return
-	 */
-	public static Map<String, String> getUserNamesByIds(Collection<String> userIds) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Map<String, String> userMap = new HashMap<>();
-		if (userIds == null || userIds.isEmpty()) {
-			return userMap;
-		}
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userIds));
-
-		List<Map<String, Object>> resultList = QueryExecutionUtility.flushRsToMap(securityDb, qs);
-		if (resultList != null) {
-			for (Map<String, Object> row : resultList) {
-				userMap.put(String.valueOf(row.get("id")), String.valueOf(row.get("name")));
-			}
-		}
-		return userMap;
 	}
 
 	/**

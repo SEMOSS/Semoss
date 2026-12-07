@@ -467,6 +467,27 @@ public class AdminUploadUsersReactorUnitTests {
 		assertEquals("Original", user("existing-user").get("NAME"));
 	}
 
+	@Test
+	void testLoadExcelFileSameIdUnderAnotherLoginTypeIsImported() throws Exception {
+		try (PreparedStatement ps = connection
+				.prepareStatement("INSERT INTO SMSS_USER (ID, NAME, TYPE) VALUES (?,?,?)")) {
+			ps.setString(1, "existing-user");
+			ps.setString(2, "Original");
+			ps.setString(3, "NATIVE");
+			ps.executeUpdate();
+		}
+		Object[] row = { "John", "john@test.com", "MICROSOFT", "existing-user", null, null, "jdoe", "false", "false" };
+		ExcelSheetFileIterator it = mockIterator(VALID_HEADERS, row);
+
+		try (MockedStatic<Utility> util = Mockito.mockStatic(Utility.class)) {
+			util.when(() -> Utility.getDIHelperProperty(Constants.MAX_USER_LIMIT)).thenReturn(null);
+
+			invokeLoadExcelFile(it);
+		}
+
+		assertEquals(List.of("existing-user", "existing-user"), userIds());
+	}
+
 	// --- loadExcelFile: type validation ---
 
 	@Test

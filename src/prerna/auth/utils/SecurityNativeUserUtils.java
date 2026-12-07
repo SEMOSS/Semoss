@@ -396,17 +396,18 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 		});
 	}
 
+	/**
+	 * The name of the native user with this id.
+	 *
+	 * @param userId the native user's id
+	 * @return the name, or null when no native user has the id
+	 */
 	static String getUsernameByUserId(String userId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		/*
-		 * String query = "SELECT NAME FROM USER WHERE ID = '?1'"; query =
-		 * query.replace("?1", userId); IRawSelectWrapper wrapper =
-		 * WrapperManager.getInstance().getRawWrapper(securityDb, query);
-		 */
-
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector(NAME_COL));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", userId));
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", AuthProvider.NATIVE.getLabel()));
 		String username = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {

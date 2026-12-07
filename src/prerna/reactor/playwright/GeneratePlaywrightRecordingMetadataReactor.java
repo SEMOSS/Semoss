@@ -139,8 +139,7 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 		}
 		RemoteBrowserSession session = RemoteBrowserSessionManager.getInstance().getSession(sessionId)
 				.orElseThrow(() -> new IllegalArgumentException("Remote browser session was not found"));
-		String userId = this.insight.getUser().getPrimaryLoginToken().getId();
-		if (!userId.equals(session.getUserId())) {
+		if (!session.isOwnedBy(this.insight.getUser())) {
 			throw new IllegalArgumentException("Remote browser session does not belong to the current user");
 		}
 		return session;
