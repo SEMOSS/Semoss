@@ -76,6 +76,7 @@ Documentation for the SEMOSS core runtime, agents and harnesses, engine integrat
 - [Use the NounStore](how-to-guides/using_the_nounstore_effectively.md)
 - [Advanced Pixel scripting](how-to-guides/advanced_pixel_scripting.md)
 - [TypeSafe / Jev models](how-to-guides/using_typesafe_jev.md)
+- [Authenticate with an access key and secret key](how-to-guides/authenticating_with_access_keys.md): sign in from an external service and run a test command with curl, Python, or Java.
 
 ## Python integration
 
