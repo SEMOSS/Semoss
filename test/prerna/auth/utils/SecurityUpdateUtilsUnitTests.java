@@ -369,8 +369,9 @@ public class SecurityUpdateUtilsUnitTests extends AbstractSecurityUtilsUnitTests
 
 		// signing in again with either login adds nothing
 		assertFalse(SecurityUpdateUtils.addOAuthUser(googleSignIn("jdoe-id", "jdoe@gmail.test")));
-		assertEquals(2, QueryExecutionUtility.queryOne(securityDb, "SELECT COUNT(*) FROM SMSS_USER WHERE ID=?",
-				ps -> ps.setString(1, "jdoe-id"), rs -> rs.getInt(1)));
+		int accounts = QueryExecutionUtility.queryOne(securityDb, "SELECT COUNT(*) FROM SMSS_USER WHERE ID=?",
+				ps -> ps.setString(1, "jdoe-id"), rs -> rs.getInt(1));
+		assertEquals(2, accounts);
 	}
 
 	@Test

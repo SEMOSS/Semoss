@@ -198,7 +198,9 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 
 			schema.verify(() -> AbstractOwlCreator.syncSchema(eq(engine), eq(conn), anyList()), times(2));
 			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), anyList()), times(2));
-			verify(conn, times(2)).commit();
+			// each init commits its schema changes before the login type fill, the fill
+			// commits its own write, and init commits once more at the end
+			verify(conn, times(6)).commit();
 			connUtil.verify(() -> ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, null, null), times(2));
 		}
 	}

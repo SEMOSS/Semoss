@@ -501,7 +501,11 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		UnitTestSecurityAuthUtils.createUser("shared", false);
 		registerMicrosoftLogin("sharedid");
 		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
-		SecurityEngineUtils.addEngineUser(adminUser, "sharedid", null, "engine1", "EDIT", null, null);
+		UnitTestSecurityAuthUtils.createEngine("engine2", "Engine Two", adminUser);
+		UnitTestSecurityAuthUtils.createEngine("engine3", "Engine Three", adminUser);
+		SecurityEngineUtils.addEngineUser(adminUser, "sharedid", "MICROSOFT", "engine1", "EDIT", null, null);
+		grantWithNoLoginType("sharedid", "engine2", AccessPermissionEnum.READ_ONLY);
+		SecurityEngineUtils.addEngineUser(adminUser, "sharedid", "NATIVE", "engine3", "EDIT", null, null);
 
 		instance.deleteUser("sharedid", "NATIVE");
 
@@ -509,18 +513,35 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertEquals(1, remaining.size());
 		assertEquals("MICROSOFT", remaining.get(0).get("type"));
 		assertEquals(AccessPermissionEnum.EDIT.getId(),
-				SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine1"));
+				SecurityEngineUtils.getUserEnginePermission("sharedid", "MICROSOFT", "engine1"));
+		assertEquals(AccessPermissionEnum.READ_ONLY.getId(),
+				SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine2"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine3"));
 
 		instance.deleteUser("sharedid", "MICROSOFT");
 
 		assertTrue(instance.getAllUsers("shared", 10, 0).isEmpty());
 		assertNull(SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine1"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("sharedid", null, "engine2"));
 	}
 
 	/**
-	 * Adds a Microsoft login for an id that already has a native login. The
-	 * register methods check whether a user exists by the id alone, so the row is
-	 * inserted directly.
+	 * Stores a grant on an engine with no login type, which matches its id under
+	 * any login type.
+	 */
+	private void grantWithNoLoginType(String userId, String engineId, AccessPermissionEnum permission)
+			throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID) VALUES (?,?,?)", ps -> {
+					ps.setString(1, userId);
+					ps.setInt(2, permission.getId());
+					ps.setString(3, engineId);
+				});
+	}
+
+	/**
+	 * Adds a Microsoft login for an id that already has a native login, by
+	 * inserting its SMSS_USER row.
 	 */
 	private void registerMicrosoftLogin(String id) throws Exception {
 		QueryExecutionUtility.executeUpdate(securityDb,
