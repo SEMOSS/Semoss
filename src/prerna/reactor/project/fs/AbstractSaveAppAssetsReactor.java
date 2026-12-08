@@ -48,6 +48,7 @@ import prerna.util.FileSystemUtil;
 import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.smssjson.SmssJsonSync;
 
 public abstract class AbstractSaveAppAssetsReactor extends AbstractReactor {
 
@@ -111,7 +112,10 @@ public abstract class AbstractSaveAppAssetsReactor extends AbstractReactor {
 		// handle synchronization to the cloud
 		ClusterUtil.pushProjectFolder(project, assetFolder);
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(savedAssets);
+		NounMetadata output = FileSystemUtil.savedAssetsAsNounMetadata(savedAssets);
+		// smss.json is the source of truth: a change to it reaches the catalog
+		SmssJsonSync.assetsChanged(user, projectId, savedPaths).addTo(output);
+		return output;
 	}
 
 	/**

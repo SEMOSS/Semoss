@@ -48,6 +48,7 @@ import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.ZipUtils;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class UnzipEngineAssetFileReactor extends AbstractReactor {
 
@@ -109,7 +110,10 @@ public class UnzipEngineAssetFileReactor extends AbstractReactor {
 		// handle synchronization to the cloud
 		ClusterUtil.pushEngineFolder(engine, zipFile.getParent());
 
-		return FileSystemUtil.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
+		NounMetadata output = FileSystemUtil.savedAssetsAsNounMetadata(FileSystemUtil.unzippedAssets(fileRelativePath, extractedNames));
+		// smss.json is the source of truth: a change to it reaches the catalog
+		SmssJsonSync.assetsChanged(user, engineId, null).addTo(output);
+		return output;
 	}
 
 	@Override

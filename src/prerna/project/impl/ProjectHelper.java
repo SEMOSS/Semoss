@@ -90,6 +90,8 @@ import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
+import prerna.util.smssjson.SmssJson;
+import prerna.util.smssjson.SmssJsonSync;
 
 public final class ProjectHelper {
 
@@ -292,6 +294,8 @@ public final class ProjectHelper {
 			if (user != null) {
 				SecurityProjectUtils.addProjectOwner(user, projectId);
 			}
+			// every project keeps an smss.json, the source of truth for its catalog settings
+			SmssJsonSync.loaded(project);
 
 			if (ClusterUtil.IS_CLUSTER) {
 				logger.info("Syncing project for cloud backup");
@@ -797,7 +801,15 @@ public final class ProjectHelper {
 				.onUnmappableCharacter(CodingErrorAction.REPLACE);
 
 		try (Stream<Path> stream = Files.walk(Paths.get(folderPath))) {
+			Path root = Paths.get(folderPath);
 			stream.filter(Files::isRegularFile).filter(path -> {
+				// smss.json names the project's dependencies on purpose; they are manual
+				// dependencies, not references found in code. It sits at the top of the
+				// assets folder, whether the scan starts there or at the project folder
+				if (SmssJson.FILE_NAME.equals(path.getFileName().toString()) && (path.getParent().equals(root)
+						|| Constants.ASSETS_FOLDER.equals(path.getParent().getFileName().toString()))) {
+					return false;
+				}
 				String fileName = path.getFileName().toString().toLowerCase();
 				for (String extension : DEPENDENCIES_FILE_EXTENSIONS) {
 					if (fileName.endsWith(extension)) {
@@ -920,6 +932,7 @@ public final class ProjectHelper {
 		Map<String, Object> metadata = new HashMap<>();
 		metadata.put("tag", ModelInferenceLogsUtils.WORKSPACE_PROJECT_TAG);
 		SecurityProjectUtils.updateProjectMetadata(user, projectId, metadata);
+		SmssJsonSync.catalogChanged(user, projectId);
 		return project;
 	}
 
@@ -944,6 +957,7 @@ public final class ProjectHelper {
 		Map<String, Object> metadata = new HashMap<>();
 		metadata.put("tag", SKILL_PROJECT_TAG);
 		SecurityProjectUtils.updateProjectMetadata(user, projectId, metadata);
+		SmssJsonSync.catalogChanged(user, projectId);
 		return project;
 	}
 

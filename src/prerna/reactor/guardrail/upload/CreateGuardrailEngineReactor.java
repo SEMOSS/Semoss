@@ -61,6 +61,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreateGuardrailEngineReactor extends AbstractReactor {
 
@@ -165,6 +166,10 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 			SecurityEngineUtils.addEngineOwner(user, guardrailId);
 
 			ClusterUtil.pushEngine(guardrailId);
+
+			// every engine keeps an smss.json, the source of truth for its catalog settings
+
+			SmssJsonSync.loaded(user, guardrailId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.GUARDRAIL_CREATE, AuditTargetType.GUARDRAIL,
 					guardrailId, guardrailName,
 					Map.of("global", global, "guardrailType", guardrailType.getGuardrailName()));

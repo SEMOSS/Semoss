@@ -64,6 +64,7 @@ import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 
@@ -217,6 +218,10 @@ public class CreateVectorDatabaseEngineReactor extends AbstractReactor {
 			SecurityEngineUtils.addEngineOwner(user, vectorDbId);
 
 			ClusterUtil.pushEngine(vectorDbId);
+
+			// every engine keeps an smss.json, the source of truth for its catalog settings
+
+			SmssJsonSync.loaded(user, vectorDbId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.VECTOR_CREATE, AuditTargetType.VECTOR,
 					vectorDbId, vectorDbName,
 					Map.of("global", global, "vectorType", vectorDbType.getVectorDatabaseName()));

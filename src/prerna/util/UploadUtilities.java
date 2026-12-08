@@ -88,6 +88,7 @@ import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.H2QueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SQLiteQueryUtil;
+import prerna.util.smssjson.SmssJsonSync;
 
 public final class UploadUtilities {
 
@@ -264,6 +265,8 @@ public final class UploadUtilities {
 	public static void updateMetadata(String databaseId, User user) throws Exception {
 		InternalUtility.synchronizeEngineMetadata(databaseId);
 		SecurityEngineUtils.addEngine(databaseId, false, user);
+		// every engine keeps an smss.json, the source of truth for its catalog settings
+		SmssJsonSync.loaded(user, databaseId);
 	}
 
 	/**

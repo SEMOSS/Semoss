@@ -59,6 +59,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreateStorageEngineReactor extends AbstractReactor {
 
@@ -161,6 +162,10 @@ public class CreateStorageEngineReactor extends AbstractReactor {
 			SecurityEngineUtils.addEngineOwner(user, storageId);
 
 			ClusterUtil.pushEngine(storageId);
+
+			// every engine keeps an smss.json, the source of truth for its catalog settings
+
+			SmssJsonSync.loaded(user, storageId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.STORAGE_CREATE, AuditTargetType.STORAGE,
 					storageId, storageName, Map.of("global", global, "storageType", storageType.getStorageName()));
 		} catch (Exception e) {

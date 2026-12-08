@@ -1013,11 +1013,27 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean setProjectDisplayName(User user, String projectId, String newDisplayName)
 			throws IllegalAccessException {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (!SecurityUserProjectUtils.userIsOwner(user, projectId)) {
 			throw new IllegalAccessException(
 					"The user doesn't have the permission to change the project display name. Only the owner can perform this action.");
 		}
+		writeProjectDisplayName(user, projectId, newDisplayName);
+		return true;
+	}
+
+	/**
+	 * Writes the display name of a project without checking who may change it, for
+	 * a caller that has already checked, such as smss.json, whose name the
+	 * project's owner or the platform set.
+	 *
+	 * @param user           who changed it, for the audit trail, or null for the
+	 *                       platform's own work
+	 * @param projectId      the project
+	 * @param newDisplayName the new display name
+	 * @throws IllegalArgumentException when the name is blank or cannot be saved
+	 */
+	public static void writeProjectDisplayName(User user, String projectId, String newDisplayName) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (newDisplayName == null || newDisplayName.trim().isEmpty()) {
 			throw new IllegalArgumentException("Display name cannot be null or blank.");
 		}
@@ -1036,7 +1052,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 
 		UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_DISPLAY_NAME_UPDATE, projectId,
 				newDisplayName, Map.of("field", "displayName", "displayName", newDisplayName));
-		return true;
 	}
 
 	/**

@@ -114,6 +114,7 @@ public abstract class AbstractGitCheckoutReactor extends AbstractGitWorktreeReac
 		}
 
 		handle.pushToCluster();
+		handle.applySmssJson();
 
 		ObjectId headCommitId = repo.resolve(Constants.HEAD);
 		Map<String, Object> resultMap = new LinkedHashMap<>();

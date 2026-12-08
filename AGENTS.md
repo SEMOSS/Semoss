@@ -65,3 +65,23 @@ public ReactorDefinition getReactorDefinition() {
 - **Migrating.** Those three methods are deprecated. New code does not override them, and a
   change that touches a reactor still overriding them moves the values into
   `getReactorDefinition()`, as each method's javadoc shows, and deletes the old methods.
+
+## smss.json is the source of truth for an item's catalog settings
+
+Every engine and project has `app_root/version/assets/smss.json`, JSON that Gson reads leniently,
+so comments are allowed. It holds `name` (the display name), `description`, `dependencies`
+(alias to engine or project id, or `{ "id", "description" }`) and `metadata` (every other
+metadata key). Members this version does not read, such as `environments`, are kept as they are.
+`prerna.util.smssjson.SmssJsonSync` keeps the file and the security database the same:
+
+- **The file wins.** Saving, unzipping, restoring or syncing the file from git applies it to the
+  catalog. Loading an item does too, and gives an item without a file one. A field the file
+  leaves out keeps its catalog value. What cannot apply, such as an id the user cannot view or a
+  rename by someone who is not an owner, comes back as warnings, and the save still succeeds.
+- **Catalog edits write the file.** A change that sets an item's display name, metadata or manual
+  dependencies calls `SmssJsonSync.catalogChanged`, which writes the file again from the catalog.
+  Members it does not hold stay, and so do entries that could not apply, such as a dependency on an
+  id the user cannot view; comments do not. New code that writes these fields calls it too,
+  or the next load sets the old value back.
+- **New ways to change an item's files** call `SmssJsonSync.assetsChanged` with the changed paths,
+  or null when they are not known.

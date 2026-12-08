@@ -54,6 +54,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class ProjectCommitRestoreReactor extends AbstractReactor {
 
@@ -197,6 +198,9 @@ public class ProjectCommitRestoreReactor extends AbstractReactor {
 			ClusterUtil.pushProjectFolder(project, versionFolder);
 		}
 
+		// smss.json is the source of truth, so the catalog takes the restored one
+		SmssJsonSync.Result smssJson = SmssJsonSync.assetsChanged(user, projectId, null);
+
 		NounMetadata buildResult = rebuildRestoredApp(project);
 		if (buildResult != null && (buildResult.getOpType().contains(PixelOperationType.ERROR)
 				|| buildResult.getOpType().contains(PixelOperationType.WARNING))) {
@@ -204,7 +208,7 @@ public class ProjectCommitRestoreReactor extends AbstractReactor {
 					+ buildResult.getValue());
 		}
 
-		return new NounMetadata(true, PixelDataType.BOOLEAN);
+		return smssJson.addTo(new NounMetadata(true, PixelDataType.BOOLEAN));
 	}
 
 	/**

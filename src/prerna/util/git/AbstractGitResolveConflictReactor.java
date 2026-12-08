@@ -100,6 +100,7 @@ public abstract class AbstractGitResolveConflictReactor extends AbstractGitWorkt
 				this.content);
 
 		handle.pushToCluster();
+		handle.applySmssJson();
 
 		Map<String, Object> resultMap = new LinkedHashMap<>();
 		resultMap.put("path", safePath);

@@ -67,6 +67,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 
@@ -163,6 +164,10 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 			SecurityEngineUtils.addEngineOwner(user, functionId);
 
 			ClusterUtil.pushEngine(functionId);
+
+			// every engine keeps an smss.json, the source of truth for its catalog settings
+
+			SmssJsonSync.loaded(user, functionId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.FUNCTION_CREATE, AuditTargetType.FUNCTION,
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {

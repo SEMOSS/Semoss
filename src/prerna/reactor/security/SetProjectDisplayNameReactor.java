@@ -44,6 +44,7 @@ import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class SetProjectDisplayNameReactor extends AbstractReactor {
 
@@ -84,6 +85,8 @@ public class SetProjectDisplayNameReactor extends AbstractReactor {
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
 		noun.addAdditionalReturn(
 				NounMetadata.getSuccessNounMessage("Successfully set the display name for the project"));
+		// smss.json is the source of truth, so it takes the change too
+		SmssJsonSync.catalogChanged(this.insight.getUser(), projectId).addTo(noun);
 		return noun;
 	}
 

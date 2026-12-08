@@ -30,6 +30,7 @@ package prerna.util.git;
 import prerna.auth.User;
 import prerna.cluster.util.ClusterUtil;
 import prerna.om.ThreadStore;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * A resolved engine or project: its id, the version folder holding the git
@@ -55,6 +56,15 @@ public final class GitTargetHandle {
 
 	public String getVersionFolder() {
 		return this.versionFolder;
+	}
+
+	/**
+	 * Applies the item's smss.json to the catalog after git changed its files, such
+	 * as a checkout or a merge, since another branch can hold a different one.
+	 * smss.json is the source of truth, so the catalog follows the files.
+	 */
+	public void applySmssJson() {
+		SmssJsonSync.assetsChanged(ThreadStore.getUser(), this.id, null);
 	}
 
 	/**

@@ -41,6 +41,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -470,6 +471,97 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 						ps.setBoolean(2, false);
 					});
 			insert(connection, user, catalogId, normalizedCatalogType, manual);
+		});
+	}
+
+	/**
+	 * Brings the manual dependencies of a catalog item to the ones given, as
+	 * smss.json lists them, keeping the automatic ones. Unlike
+	 * {@link #setManualDependencies}, a row whose dependency stays keeps who added
+	 * it and when, and only its name and description change, because smss.json is
+	 * applied again whenever it is saved or loaded.
+	 *
+	 * @param user         who changed the file, or null for the platform's own
+	 *                     work, such as loading the item; null skips the editor
+	 *                     check, so the caller must only pass dependencies the
+	 *                     item already has or that someone who could set them
+	 *                     wrote
+	 * @param catalogId    the engine id or project id
+	 * @param catalogType  its engine type or project type
+	 * @param dependencies the manual dependencies; an empty list removes them all
+	 * @throws IllegalArgumentException when the user cannot edit the item, or two
+	 *                                  have the same name
+	 * @throws IllegalStateException    when they cannot be saved; nothing is
+	 *                                  changed
+	 */
+	public static void replaceManualDependencies(User user, String catalogId, String catalogType,
+			Collection<Dependency> dependencies) {
+		String normalizedCatalogType = CatalogTypes.normalize(catalogType);
+		if (user != null) {
+			requireEditor(user, catalogId, normalizedCatalogType);
+		}
+		List<Dependency> wanted = new ArrayList<>();
+		for (Dependency dependency : withoutSelfAndRepeats(catalogId, dependencies)) {
+			wanted.add(
+					Dependency.manual(dependency.id(), dependency.type(), dependency.name(), dependency.description()));
+		}
+		checkUniqueNames(wanted);
+		Map<String, Dependency> existingById = new LinkedHashMap<>();
+		for (Dependency existing : getManualDependencies(catalogId)) {
+			existingById.putIfAbsent(existing.id(), existing);
+		}
+		Map<String, Dependency> wantedById = new LinkedHashMap<>();
+		for (Dependency dependency : wanted) {
+			wantedById.put(dependency.id(), dependency);
+		}
+		List<String> removed = new ArrayList<>();
+		List<Dependency> changed = new ArrayList<>();
+		List<Dependency> added = new ArrayList<>();
+		for (Dependency existing : existingById.values()) {
+			Dependency dependency = wantedById.get(existing.id());
+			if (dependency == null) {
+				removed.add(existing.id());
+			} else if (!Objects.equals(existing.name(), dependency.name())
+					|| !Objects.equals(existing.description(), dependency.description())) {
+				changed.add(dependency);
+			}
+		}
+		for (Dependency dependency : wanted) {
+			if (!existingById.containsKey(dependency.id())) {
+				added.add(dependency);
+			}
+		}
+		if (removed.isEmpty() && changed.isEmpty() && added.isEmpty()) {
+			return;
+		}
+		inTransaction(catalogId, "set the dependencies of", connection -> {
+			QueryExecutionUtility.executeBatch(connection,
+					"DELETE FROM " + TABLE + " WHERE CATALOGID=? AND DEPENDENCYID=? AND " + MANUAL_ROWS, removed,
+					(ps, id) -> {
+						ps.setString(1, catalogId);
+						ps.setString(2, id);
+						ps.setBoolean(3, false);
+					});
+			// A name moves from one row to another as a rename, so the names are cleared
+			// before they are set again, and the unique check never sees two rows with one
+			// name
+			QueryExecutionUtility.executeBatch(connection,
+					"UPDATE " + TABLE + " SET NAME=NULL WHERE CATALOGID=? AND DEPENDENCYID=? AND " + MANUAL_ROWS,
+					changed, (ps, dependency) -> {
+						ps.setString(1, catalogId);
+						ps.setString(2, dependency.id());
+						ps.setBoolean(3, false);
+					});
+			QueryExecutionUtility.executeBatch(connection, "UPDATE " + TABLE
+					+ " SET NAME=?, DESCRIPTION=? WHERE CATALOGID=? AND DEPENDENCYID=? AND " + MANUAL_ROWS, changed,
+					(ps, dependency) -> {
+						ps.setString(1, dependency.name());
+						ps.setString(2, dependency.description());
+						ps.setString(3, catalogId);
+						ps.setString(4, dependency.id());
+						ps.setBoolean(5, false);
+					});
+			insert(connection, user, catalogId, normalizedCatalogType, added);
 		});
 	}
 
@@ -1040,6 +1132,40 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			}
 		}
 		return named;
+	}
+
+	/**
+	 * The manual dependencies of a catalog item, rows from before IS_AUTOMATIC
+	 * included, each with its type, name and description, oldest first. smss.json
+	 * lists these, so a dependency without a name is here too.
+	 *
+	 * @param catalogId the engine id or project id
+	 * @return the dependencies; a dependency whose type is no longer known is left
+	 *         out
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	public static List<Dependency> getManualDependencies(String catalogId) {
+		List<Object[]> rows;
+		try {
+			rows = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
+					"SELECT DEPENDENCYID, DEPENDENCYTYPE, NAME, DESCRIPTION FROM " + TABLE + " WHERE CATALOGID=? AND "
+							+ MANUAL_ROWS + " ORDER BY DATEADDED",
+					ps -> {
+						ps.setString(1, catalogId);
+						ps.setBoolean(2, false);
+					}, rs -> new Object[] { rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4) });
+		} catch (Exception e) {
+			throw new IllegalStateException("Unable to read the manual dependencies of " + catalogId, e);
+		}
+		List<Dependency> dependencies = new ArrayList<>();
+		for (Object[] row : rows) {
+			String type = CatalogTypes.normalizeOrNull((String) row[1]);
+			if (row[0] == null || type == null) {
+				continue;
+			}
+			dependencies.add(Dependency.manual((String) row[0], type, (String) row[2], (String) row[3]));
+		}
+		return dependencies;
 	}
 
 	private static void walkDependencies(String catalogId, boolean subdependencies, Set<String> visited,
