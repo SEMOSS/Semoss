@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
@@ -172,11 +173,11 @@ public class ListSkillsReactor extends AbstractReactor {
 		}
 
 		if (roomId != null) {
-			String userId = resolveUserId(user);
-			if (userId == null) {
+			Pair<String, String> userIdAndType = resolveUserIdAndType(user);
+			if (userIdAndType == null) {
 				throw new IllegalArgumentException("Listing skills by roomId requires an authenticated user.");
 			}
-			Room room = ModelInferenceLogsUtils.getRoomById(roomId, userId);
+			Room room = ModelInferenceLogsUtils.getRoomById(roomId, userIdAndType);
 			if (room == null) {
 				throw new IllegalArgumentException("Room '" + roomId + "' not found or not accessible.");
 			}
@@ -205,12 +206,19 @@ public class ListSkillsReactor extends AbstractReactor {
 		return out;
 	}
 
-	private static String resolveUserId(User user) {
-		if (user == null || user.getLogins() == null || user.getLogins().isEmpty()) {
+	/**
+	 * Reads the id and login type of the user's primary login, the user a room is
+	 * read for.
+	 *
+	 * @param user the user, or null
+	 * @return the id and login type, or null when there is no signed in user
+	 */
+	private static Pair<String, String> resolveUserIdAndType(User user) {
+		AuthProvider login = user == null ? null : user.getPrimaryLogin();
+		if (login == null || user.getAccessToken(login) == null) {
 			return null;
 		}
-		AuthProvider login = user.getLogins().get(0);
-		return user.getAccessToken(login) == null ? null : user.getAccessToken(login).getId();
+		return Pair.with(user.getAccessToken(login).getId(), login.getLabel());
 	}
 
 	@Override

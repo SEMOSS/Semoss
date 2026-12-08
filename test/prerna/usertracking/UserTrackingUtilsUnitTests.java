@@ -39,6 +39,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
@@ -105,9 +106,11 @@ class UserTrackingUtilsUnitTests {
 					"INSERT INTO ENGINE_USES VALUES ('engine','i1','p1'),('engine','i2','p1'),('engine','i3','p2')",
 					"CREATE TABLE ENGINE_VIEWS (ENGINEID VARCHAR)",
 					"CREATE TABLE USER_CATALOG_VOTES (ENGINEID VARCHAR)",
-					"CREATE TABLE INSIGHT_OPENS (INSIGHTID VARCHAR, USERID VARCHAR, OPENED_ON TIMESTAMP, ORIGIN VARCHAR)");
-			UserTrackingUtils.trackInsightOpen("i1", "u", "origin");
+					"CREATE TABLE INSIGHT_OPENS (INSIGHTID VARCHAR, USERID VARCHAR, TYPE VARCHAR, OPENED_ON TIMESTAMP, ORIGIN VARCHAR)");
+			UserTrackingUtils.trackInsightOpen("i1", Pair.with("u", "NATIVE"), "origin");
 			assertEquals(1, db.count("INSIGHT_OPENS"));
+			// the open keeps who opened it, their id and login type
+			assertEquals("NATIVE", db.value("SELECT TYPE FROM INSIGHT_OPENS WHERE USERID = 'u'"));
 			UserTrackingUtils.deleteInsight("p1", "i1");
 			assertEquals(2, db.count("ENGINE_USES"));
 			UserTrackingUtils.deleteProject("p1");

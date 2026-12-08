@@ -116,11 +116,12 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("ATTACHMENTS", CLOB_DATATYPE_NAME),
 				Pair.with("IS_HTML", BOOLEAN_DATATYPE_NAME)));
 
-		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user,
-		// when and the ORIGIN the open came from
+		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user
+		// (USERID and TYPE, their id and login type), when and the ORIGIN the open came from
 		addTable("INSIGHT_OPENS", Arrays.asList(
 				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("OPENED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ORIGIN", "VARCHAR(2000)")));
 
@@ -205,13 +206,15 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 
 	/**
 	 * Indexes that keep the admin audit queries (newest first, filtered by actor,
-	 * target, or resource) from scanning the whole table.
+	 * target, or resource) and the login type fill of a user's insight opens from
+	 * scanning the whole table.
 	 *
-	 * @return audit table indexes
+	 * @return the audit and insight open indexes
 	 */
 	public static List<OwlIndex> getIndexes() {
 		String table = UserAuditTrailUtils.TABLE;
-		return List.of(OwlIndex.of("USER_AUDIT_EVENTS_SEQUENCE_INDEX", table, "AUDIT_SEQUENCE"),
+		return List.of(OwlIndex.of("INSIGHT_OPENS_USER_INDEX", "INSIGHT_OPENS", "USERID", "TYPE"),
+				OwlIndex.of("USER_AUDIT_EVENTS_SEQUENCE_INDEX", table, "AUDIT_SEQUENCE"),
 				OwlIndex.of("USER_AUDIT_EVENTS_TIME_INDEX", table, "EVENT_TIME", "EVENT_ID"),
 				OwlIndex.of("USER_AUDIT_EVENTS_TYPE_INDEX", table, "EVENT_TYPE"),
 				OwlIndex.of("USER_AUDIT_EVENTS_ACTOR_INDEX", table, "ACTOR_USER_ID"),

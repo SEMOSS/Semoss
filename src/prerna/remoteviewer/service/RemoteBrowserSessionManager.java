@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.gson.Gson;
 import com.microsoft.playwright.Browser;
@@ -51,6 +52,7 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.ScreenshotType;
 import com.microsoft.playwright.options.WaitUntilState;
 
+import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.reactor.playwright.PlaywrightBrowserProvider;
 import prerna.reactor.playwright.PlaywrightSession;
@@ -78,8 +80,11 @@ public class RemoteBrowserSessionManager {
 	/** All active sessions keyed by sessionId. */
 	private final Map<String, RemoteBrowserSession> sessions = new ConcurrentHashMap<>();
 
-	/** Canonical remote PlaywrightSession id per logged-in user. */
-	private final Map<String, String> userRemoteSessionIds = new ConcurrentHashMap<>();
+	/**
+	 * Canonical remote PlaywrightSession id per logged-in user, keyed by their
+	 * primary login's user id and login type.
+	 */
+	private final Map<Pair<String, String>, String> userRemoteSessionIds = new ConcurrentHashMap<>();
 
 	/**
 	 * Background event loop: drains the event queue and (when a viewer is
@@ -139,14 +144,17 @@ public class RemoteBrowserSessionManager {
 	 * @return the active viewer/control {@link RemoteBrowserSession}
 	 */
 	public RemoteBrowserSession createSession(User user, String url, int width, int height) {
-		String userId = user.getPrimaryLoginToken().getId();
+		AccessToken login = user.getPrimaryLoginToken();
+		String userId = login.getId();
+		String userType = login.getProvider().getLabel();
+		Pair<String, String> owner = Pair.with(userId, userType);
 		String requestedUrl = url == null ? "" : url.trim();
 		boolean hasRequestedUrl = !requestedUrl.isBlank();
 		if (hasRequestedUrl) {
 			RemoteBrowserUrlSafetyValidator.validate(requestedUrl);
 		}
 
-		String sessionId = userRemoteSessionIds.get(userId);
+		String sessionId = userRemoteSessionIds.get(owner);
 		PlaywrightSession playwrightSession = null;
 		if (sessionId != null) {
 			try {
@@ -154,7 +162,7 @@ public class RemoteBrowserSessionManager {
 			} catch (IllegalArgumentException e) {
 				classLogger.debug("User remote Playwright session {} was not found/reusable: {}", sessionId,
 						e.getMessage());
-				userRemoteSessionIds.remove(userId, sessionId);
+				userRemoteSessionIds.remove(owner, sessionId);
 				sessionId = null;
 			}
 		}
@@ -179,8 +187,7 @@ public class RemoteBrowserSessionManager {
 		}
 
 		if (playwrightSession == null) {
-			long userCount = sessions.values().stream().filter(s -> !s.isClosed() && userId.equals(s.getUserId()))
-					.count();
+			long userCount = sessions.values().stream().filter(s -> !s.isClosed() && s.isOwnedBy(user)).count();
 			if (userCount >= maxSessionsPerUser) {
 				throw new IllegalStateException(
 						"Maximum concurrent sessions (" + maxSessionsPerUser + ") reached for this user");
@@ -198,7 +205,7 @@ public class RemoteBrowserSessionManager {
 
 			sessionId = UUID.randomUUID().toString();
 			playwrightSession = PlaywrightSession.forRemoteViewer(user, sessionId, context, page);
-			userRemoteSessionIds.put(userId, sessionId);
+			userRemoteSessionIds.put(owner, sessionId);
 			if (!hasRequestedUrl) {
 				requestedUrl = DEFAULT_START_URL;
 				hasRequestedUrl = true;
@@ -219,7 +226,7 @@ public class RemoteBrowserSessionManager {
 			}
 		}
 
-		RemoteBrowserSession session = new RemoteBrowserSession(sessionId, userId, playwrightSession, vpWidth,
+		RemoteBrowserSession session = new RemoteBrowserSession(sessionId, userId, userType, playwrightSession, vpWidth,
 				vpHeight);
 
 		// Store before navigating so the session is findable immediately

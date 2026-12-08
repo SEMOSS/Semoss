@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
@@ -85,6 +86,7 @@ import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemDefaultEngines;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public abstract class AbstractSecurityUtils {
@@ -94,7 +96,6 @@ public abstract class AbstractSecurityUtils {
 	@Deprecated
 	static boolean adminSetPublisher = false;
 	static boolean adminSetExporter = false;
-	static String ADMIN_ADDED_USER = "ADMIN_ADDED_USER";
 
 	static boolean adminOnlyInsightSetPublic = false;
 	static boolean adminOnlyInsightAddAccess = false;
@@ -133,6 +134,8 @@ public abstract class AbstractSecurityUtils {
 		initialize();
 		// this is to update the bad naming in the security db for type values
 		updateUserTypeEnum();
+		// the Microsoft background credentials saved with no login type take MICROSOFT
+		SecurityExternalConnectorsUtils.fillMicrosoftGraphCredentialLoginTypes();
 
 		// The local property may hold a Boolean or text, and either form of true
 		// turns the setting on
@@ -600,11 +603,11 @@ public abstract class AbstractSecurityUtils {
 			}
 
 			// ENGINEPERMISSION
-			colNames = new String[] { "USERID", "PERMISSION", "ENGINEID", "PERMISSIONGRANTEDBY",
+			colNames = new String[] { "USERID", "TYPE", "PERMISSION", "ENGINEID", "PERMISSIONGRANTEDBY",
 					"PERMISSIONGRANTEDBYTYPE", "DATEADDED", "ENDDATE" };
-			types = new String[] { VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			defaultValues = new Object[] { null, null, null, null, null, null, null };
+			types = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_255,
+					VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
+			defaultValues = new Object[] { null, null, null, null, null, null, null, null };
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExistsWithDefaults("ENGINEPERMISSION", colNames, types,
 						defaultValues);
@@ -933,11 +936,11 @@ public abstract class AbstractSecurityUtils {
 			// Read before the create below: an existing table gets its column checks,
 			// and a new one is filled from ENGINEPERMISSION
 			boolean projectPermissionExists = queryUtil.tableExists(conn, "PROJECTPERMISSION", database, schema);
-			colNames = new String[] { "USERID", "PERMISSION", "PROJECTID", "PERMISSIONGRANTEDBY",
+			colNames = new String[] { "USERID", "TYPE", "PERMISSION", "PROJECTID", "PERMISSIONGRANTEDBY",
 					"PERMISSIONGRANTEDBYTYPE", "DATEADDED", "ENDDATE" };
-			types = new String[] { VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			defaultValues = new Object[] { null, null, null, null, null, null, null };
+			types = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_255,
+					VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
+			defaultValues = new Object[] { null, null, null, null, null, null, null, null };
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExistsWithDefaults("PROJECTPERMISSION", colNames, types,
 						defaultValues);
@@ -992,18 +995,20 @@ public abstract class AbstractSecurityUtils {
 				}
 			} else {
 				// copy over engine permission to project permission for legacy installations,
-				// in one transaction
-				String[] permissionColNames = colNames;
-				String[] permissionTypes = types;
+				// in one transaction: each grant's user id, login type and level, on the
+				// project of the same id
+				String[] permissionColNames = new String[] { "USERID", "TYPE", "PERMISSION", "PROJECTID" };
+				String[] permissionTypes = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
+						VARCHAR_255 };
 				try {
 					QueryExecutionUtility.write(securityDb, connection -> {
 						List<Object[]> grants = QueryExecutionUtility.queryList(connection,
-								"select userid, permission, engineid from enginepermission",
-								QueryExecutionUtility.NO_PARAMETERS,
-								rs -> new Object[] { rs.getObject(1), rs.getObject(2), rs.getObject(3) });
+								"select userid, type, permission, engineid from enginepermission",
+								QueryExecutionUtility.NO_PARAMETERS, rs -> new Object[] { rs.getObject(1),
+										rs.getObject(2), rs.getObject(3), rs.getObject(4) });
 						for (Object[] values : grants) {
 							// if the project exists - we will insert it
-							if (newProjectsAutoAdded.contains(values[2])) {
+							if (newProjectsAutoAdded.contains(values[3])) {
 								// insert into project permission table
 								insertRows(connection, queryUtil, "PROJECTPERMISSION", permissionColNames,
 										permissionTypes, values);
@@ -1301,10 +1306,10 @@ public abstract class AbstractSecurityUtils {
 			}
 
 			// USERINSIGHTPERMISSION
-			colNames = new String[] { "USERID", "PROJECTID", "INSIGHTID", "PERMISSION", "PERMISSIONGRANTEDBY",
+			colNames = new String[] { "USERID", "TYPE", "PROJECTID", "INSIGHTID", "PERMISSION", "PERMISSIONGRANTEDBY",
 					"PERMISSIONGRANTEDBYTYPE", "DATEADDED", "ENDDATE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255,
-					VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
+			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
+					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
 			defaultValues = null;
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExists("USERINSIGHTPERMISSION", colNames, types);
@@ -1580,11 +1585,12 @@ public abstract class AbstractSecurityUtils {
 			// SMSS_USER
 			colNames = new String[] { "NAME", "EMAIL", "TYPE", "ID", "PASSWORD", "SALT", "USERNAME", "ADMIN",
 					"PUBLISHER", "EXPORTER", "DATECREATED", "LASTLOGIN", "LASTPASSWORDRESET", "LOCKED", "PHONE",
-					"PHONEEXTENSION", "COUNTRYCODE" };
+					"PHONEEXTENSION", "COUNTRYCODE", "CREATEDBY", "CREATEDBYTYPE", "AWAITINGFIRSTLOGIN", "FIRSTLOGIN" };
 			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
 					VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
 					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, VARCHAR_255 };
+					VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME,
+					TIMESTAMP_DATATYPE_NAME };
 			// TEMPORARY CHECK! - 2021-01-17 this table used to be USER
 			// but some rdbms types (postgres) does not allow it
 			// so i am going ahead and moving over user to smss_user
@@ -1625,9 +1631,10 @@ public abstract class AbstractSecurityUtils {
 				moveModelUsageLimitColumns(securityDb, conn, "SMSS_USER", smssUserCols, allowIfExistsIndexs, database,
 						schema);
 			}
-			// a person's limit on a model is kept with their login type, though
-			// ENGINEPERMISSION keeps only the user id; the limits kept with none get it
-			// from SMSS_USER where the user id has one login
+			// every account says whether it awaits its first sign in
+			SecurityUpdateUtils.fillAwaitingFirstLogin(securityDb);
+			// a person's limit on a model is kept with their login type; the limits kept
+			// with none get it from SMSS_USER where the user id has one login
 			SecurityModelUsageLimitUtils.fillDirectLimitLoginTypes(securityDb);
 			if (allowIfExistsIndexs) {
 				String sql = queryUtil.createIndexIfNotExists("SMSS_USER_ID_INDEX", "SMSS_USER", "ID");
@@ -2569,9 +2576,9 @@ public abstract class AbstractSecurityUtils {
 			}
 
 			// Delegated credentials for opted-in background work, independent of webhooks.
-			colNames = new String[] { "USER_ID", "USER_EMAIL", "ACCESS_TOKEN", "REFRESH_TOKEN", "TOKEN_EXPIRATION",
-					"CREATED_ON", "UPDATED_ON" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME,
+			colNames = new String[] { "USER_ID", "USER_TYPE", "USER_EMAIL", "ACCESS_TOKEN", "REFRESH_TOKEN",
+					"TOKEN_EXPIRATION", "CREATED_ON", "UPDATED_ON" };
+			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME,
 					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
 			if (allowIfExistsTable) {
 				securityDb.insertData(queryUtil.createTableIfNotExists("MS_GRAPH_CREDENTIAL", colNames, types));
@@ -2750,7 +2757,7 @@ public abstract class AbstractSecurityUtils {
 		allValues.put("CUSTOMGROUPASSIGNMENT", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("ENGINE", new String[] { "CREATEDBYTYPE" });
 		allValues.put("ENGINEACCESSREQUEST", new String[] { "REQUEST_TYPE", "APPROVER_TYPE", "SUBMITTED_BY_TYPE" });
-		allValues.put("ENGINEPERMISSION", new String[] { "PERMISSIONGRANTEDBYTYPE" });
+		allValues.put("ENGINEPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPENGINEPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("GROUPMANAGERS", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put("ENGINE2ENGINEPERMISSION", new String[] { "PERMISSIONGRANTEDBYTYPE" });
@@ -2761,12 +2768,13 @@ public abstract class AbstractSecurityUtils {
 		allValues.put("PASSWORD_RESET", new String[] { "TYPE" });
 		allValues.put("PROJECT", new String[] { "CREATEDBYTYPE", "PORTALPUBLISHEDTYPE", "REACTORSCOMPILEDTYPE" });
 		allValues.put("PROJECTACCESSREQUEST", new String[] { "REQUEST_TYPE", "APPROVER_TYPE", "SUBMITTED_BY_TYPE" });
+		allValues.put("PROJECTPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 		allValues.put(SecurityCatalogDependencyUtils.TABLE, new String[] { "TYPE" });
 		allValues.put("SESSION_SHARE", new String[] { "TYPE" });
 		allValues.put("SMSS_GROUP", new String[] { "TYPE", "USERIDTYPE" });
 		allValues.put("SMSS_USER", new String[] { "TYPE" });
 		allValues.put("SMSS_USER_ACCESS_KEYS", new String[] { "TYPE" });
-		allValues.put("USERINSIGHTPERMISSION", new String[] { "PERMISSIONGRANTEDBYTYPE" });
+		allValues.put("USERINSIGHTPERMISSION", new String[] { "TYPE", "PERMISSIONGRANTEDBYTYPE" });
 
 		// Use the same aliases as request parsing, including the legacy Microsoft
 		// prefix.
@@ -3374,6 +3382,192 @@ public abstract class AbstractSecurityUtils {
 					new NounMetadata(0, PixelDataType.CONST_INT));
 		}
 		return anyLogin;
+	}
+
+	/**
+	 * Keeps the SMSS_USER rows of one login: the account with its id and login
+	 * type, or an account with its id and no login type. The first admin's account,
+	 * registered with the id alone, stores an empty type until they first sign in,
+	 * and holds for their id under any login type until then.
+	 *
+	 * @param userId   the login's user id
+	 * @param userType the login type, such as {@code NATIVE}; null matches the id
+	 *                 under any login type
+	 * @return the filter
+	 */
+	static IQueryFilter getLoginAccountFilter(String userId, String userType) {
+		SimpleQueryFilter id = SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId);
+		if (userType == null) {
+			return id;
+		}
+		OrQueryFilter type = new OrQueryFilter();
+		type.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", userType));
+		type.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", null, PixelDataType.NULL_VALUE));
+		type.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", ""));
+		AndQueryFilter account = new AndQueryFilter();
+		account.addFilter(id);
+		account.addFilter(type);
+		return account;
+	}
+
+	/**
+	 * Keeps the SMSS_USER rows of any of the user's logins, each matched as
+	 * {@link #getLoginAccountFilter(String, String)} matches it.
+	 *
+	 * @param user the user; their logins come from the session
+	 * @return the filter, which matches no rows when the user has no logins
+	 */
+	static IQueryFilter getUserAccountsFilter(User user) {
+		OrQueryFilter anyLogin = new OrQueryFilter();
+		if (user != null) {
+			for (AuthProvider login : user.getLogins()) {
+				anyLogin.addFilter(getLoginAccountFilter(user.getAccessToken(login).getId(), login.getLabel()));
+			}
+		}
+		if (anyLogin.isEmpty()) {
+			// No logins must never become an unrestricted query.
+			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
+					new NounMetadata(0, PixelDataType.CONST_INT));
+		}
+		return anyLogin;
+	}
+
+	/**
+	 * Keep the rows of a person permission table that grant any of the user's
+	 * logins: a row whose id and login type match one of them.
+	 *
+	 * @param user            the user; their logins come from the session
+	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
+	 *                        USERINSIGHTPERMISSION
+	 * @return the filter, which matches no rows when the user has no logins
+	 */
+	static IQueryFilter getUserGrantsFilter(User user, String permissionTable) {
+		List<Pair<String, String>> logins = new ArrayList<>();
+		if (user != null) {
+			for (AuthProvider login : user.getLogins()) {
+				logins.add(Pair.with(Utility.inputSQLSanitizer(user.getAccessToken(login).getId()), login.getLabel()));
+			}
+		}
+		return getLoginsGrantsFilter(permissionTable, logins);
+	}
+
+	/**
+	 * Keep the rows of a person permission table that grant any of the given
+	 * logins, each as {@link #getLoginGrantsFilter} keeps them.
+	 *
+	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
+	 *                        USERINSIGHTPERMISSION
+	 * @param logins          the logins, each its id and its login type; a null
+	 *                        type matches the id under any type
+	 * @return the filter, which matches no rows when there are no logins
+	 */
+	static IQueryFilter getLoginsGrantsFilter(String permissionTable, Collection<Pair<String, String>> logins) {
+		OrQueryFilter anyLogin = new OrQueryFilter();
+		for (Pair<String, String> login : logins) {
+			anyLogin.addFilter(getLoginGrantsFilter(permissionTable, login.getValue0(), login.getValue1()));
+		}
+		if (anyLogin.isEmpty()) {
+			// No logins must never become an unrestricted query.
+			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
+					new NounMetadata(0, PixelDataType.CONST_INT));
+		}
+		return anyLogin;
+	}
+
+	/**
+	 * Reads the level each login holds from rows of a person permission table. A
+	 * row is a login's when it has the login's id and its login type; a login given
+	 * with no type takes the rows of its id under any type. When several rows are a
+	 * login's, the highest level is kept.
+	 *
+	 * @param logins the logins, each its id and its login type
+	 * @param rows   rows of USERID, TYPE and PERMISSION, in that order
+	 * @return each login's level id, for the logins with a row
+	 * @throws Exception when the rows cannot be read
+	 */
+	static Map<Pair<String, String>, Integer> readLevelsOfLogins(Collection<Pair<String, String>> logins,
+			IRawSelectWrapper rows) throws Exception {
+		Map<Pair<String, String>, Integer> levels = new HashMap<>();
+		while (rows.hasNext()) {
+			Object[] row = rows.next().getValues();
+			String rowId = ValueUtils.toStringOrNull(row[0]);
+			String rowType = ValueUtils.toStringOrNull(row[1]);
+			Integer level = row[2] instanceof Number number ? Integer.valueOf(number.intValue()) : null;
+			for (Pair<String, String> login : logins) {
+				boolean isLogins = login.getValue0().equals(rowId)
+						&& (login.getValue1() == null || login.getValue1().equals(rowType));
+				// a lower level id is a higher level
+				if (isLogins && (!levels.containsKey(login)
+						|| (level != null && (levels.get(login) == null || level < levels.get(login))))) {
+					levels.put(login, level);
+				}
+			}
+		}
+		return levels;
+	}
+
+	/**
+	 * Keep the rows of a person permission table that grant one login: the rows
+	 * with its id and its login type. With no login type given, every row of the id
+	 * is kept.
+	 *
+	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
+	 *                        USERINSIGHTPERMISSION
+	 * @param userId          the login's id
+	 * @param userType        the login's type, such as {@code NATIVE}; null matches
+	 *                        the id under any type
+	 * @return the filter
+	 */
+	static IQueryFilter getLoginGrantsFilter(String permissionTable, String userId, String userType) {
+		SimpleQueryFilter id = SimpleQueryFilter.makeColToValFilter(permissionTable + "__USERID", "==", userId);
+		if (userType == null) {
+			return id;
+		}
+		AndQueryFilter login = new AndQueryFilter();
+		login.addFilter(id);
+		login.addFilter(SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", userType));
+		return login;
+	}
+
+	/**
+	 * Keep the SMSS_USER logins that hold none of the grants a query over a person
+	 * permission table selects, such as the rows of one engine that give a level. A
+	 * row grants a login when it has the login's id and its login type. The login
+	 * types the grants hold are read first, so the filter has one subquery for each
+	 * of them.
+	 *
+	 * @param securityDb      the security database
+	 * @param permissionTable ENGINEPERMISSION, PROJECTPERMISSION or
+	 *                        USERINSIGHTPERMISSION
+	 * @param grants          makes a new query over the permission table that has
+	 *                        the filters picking the grants and no selectors
+	 * @return the filter, on SMSS_USER__ID and SMSS_USER__TYPE
+	 */
+	static IQueryFilter getLoginsWithoutGrantFilter(IRDBMSEngine securityDb, String permissionTable,
+			Supplier<SelectQueryStruct> grants) {
+		AndQueryFilter noGrant = new AndQueryFilter();
+		// A row grants only the login of its type; a row still waiting for its type,
+		// as the first admin's do until their first sign in, grants none
+		SelectQueryStruct typesQs = grants.get();
+		typesQs.setDistinct(true);
+		typesQs.addSelector(new QueryColumnSelector(permissionTable + "__TYPE"));
+		typesQs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "!=", null, PixelDataType.NULL_VALUE));
+		for (String type : QueryExecutionUtility.flushToListString(securityDb, typesQs)) {
+			SelectQueryStruct typed = grants.get();
+			typed.addSelector(new QueryColumnSelector(permissionTable + "__USERID"));
+			typed.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(permissionTable + "__TYPE", "==", type));
+			OrQueryFilter otherTypeOrNoGrant = new OrQueryFilter();
+			otherTypeOrNoGrant.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "!=", type));
+			otherTypeOrNoGrant.addFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", typed));
+			noGrant.addFilter(otherTypeOrNoGrant);
+		}
+		if (noGrant.isEmpty()) {
+			// No grants, so every login holds none
+			return new SimpleQueryFilter(new NounMetadata(1, PixelDataType.CONST_INT), "==",
+					new NounMetadata(1, PixelDataType.CONST_INT));
+		}
+		return noGrant;
 	}
 
 	/**

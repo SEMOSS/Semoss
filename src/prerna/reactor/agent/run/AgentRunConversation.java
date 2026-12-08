@@ -171,7 +171,7 @@ public final class AgentRunConversation {
 			return;
 		}
 		// The run the same user started in the room just before this one
-		String previousRunId = AgentRunStore.getPreviousRunId(next.roomId(), next.userId(), next.runId());
+		String previousRunId = AgentRunStore.getPreviousRunId(next.roomId(), next.userIdAndType(), next.runId());
 		// The save checks that run itself: one that completed, or whose turn is
 		// already saved, is left as it is
 		if (previousRunId != null) {
@@ -248,7 +248,7 @@ public final class AgentRunConversation {
 	private static boolean saveLocked(AgentRunRecord run, String text) {
 		String runId = run.runId();
 		// The room as saved, read again now that this save holds its lock
-		Room room = ModelInferenceLogsUtils.getRoomById(run.roomId(), run.userId());
+		Room room = ModelInferenceLogsUtils.getRoomById(run.roomId(), run.userIdAndType());
 		// A room with no saved row has nowhere to keep the turn
 		if (room == null) {
 			logger.info("AgentRunConversation: room={} of runId={} has no saved row; nothing to save", run.roomId(),
@@ -302,7 +302,7 @@ public final class AgentRunConversation {
 			room.getMessages().add(buildStoppedReply(room, run, last.getMessageId(), partialText));
 		}
 		// One write saves the question, the results and the reply together
-		if (!RoomMessageStore.persist(room, run.userId())) {
+		if (!RoomMessageStore.persist(room, run.userIdAndType())) {
 			logger.warn("AgentRunConversation: room={} was not updated for runId={}", room.getId(), runId);
 			return false;
 		}
@@ -363,7 +363,7 @@ public final class AgentRunConversation {
 	 */
 	private static boolean laterRunWrote(Room room, AgentRunRecord run) {
 		// Runs the same user started in the room since this one started
-		Set<String> laterRunIds = AgentRunStore.getLaterRunIds(run.roomId(), run.userId(), run.runId());
+		Set<String> laterRunIds = AgentRunStore.getLaterRunIds(run.roomId(), run.userIdAndType(), run.runId());
 		if (laterRunIds.isEmpty()) {
 			return false;
 		}

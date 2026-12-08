@@ -104,6 +104,7 @@ public final class SchedulerConstants {
 	public static final String TRIGGER_STATE = "TRIGGER_STATE";
 	public static final String TRIGGER_TYPE = "TRIGGER_TYPE";
 	public static final String USER_ID = "USER_ID";
+	public static final String USER_TYPE = "USER_TYPE";
 	public static final String PIXEL_RECIPE = "PIXEL_RECIPE";
 	public static final String PIXEL_RECIPE_PARAMETERS = "PIXEL_RECIPE_PARAMETERS";
 	public static final String EXECUTION_START = "EXECUTION_START";
