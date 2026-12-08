@@ -74,6 +74,13 @@ public final class RoomMessageStore {
 	/** Logs failures of the Redis copy and broken parent links on load. */
 	private static final Logger classLogger = LogManager.getLogger(RoomMessageStore.class);
 
+	/**
+	 * Ornament on a request that cuts the provider's context: while it is the
+	 * branch's latest ordinary request, the provider sees no message before it. The
+	 * agent harness sets it on the question of a focused presentation edit.
+	 */
+	public static final String PPTX_EDIT_CONTEXT_START = "semossPptxEditContextStart";
+
 	/** Setting for how long a Redis room lock lasts unless renewed, in ms. */
 	private static final String LOCK_TTL_MS = "ROOM_MESSAGE_STORE_LOCK_TTL_MS";
 	/** Setting for how long a take waits for a busy room lock, in ms. */
@@ -274,13 +281,6 @@ public final class RoomMessageStore {
 		// Cut to the provider's context, then serialized with image data inline
 		return MessageUtils.toJsonArrayWithImageData(providerContext(messages));
 	}
-
-	/**
-	 * Ornament on a request that cuts the provider's context: while it is the
-	 * branch's latest ordinary request, the provider sees no message before it. The
-	 * agent harness sets it on the question of a focused presentation edit.
-	 */
-	public static final String PPTX_EDIT_CONTEXT_START = "semossPptxEditContextStart";
 
 	/**
 	 * Filter only the provider view. Stored messages and their parent links remain

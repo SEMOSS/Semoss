@@ -97,8 +97,8 @@ public final class AgentRunContext {
 	/**
 	 * When {@code true}, the harness skips the initial model ask and picks up from
 	 * the latest message in the room. Set when resuming a run that was paused on
-	 * {@code SMSS_MCP_EXECUTION=ask} tools — the tool results have already been
-	 * written to the room by {@code RunMCPToolReactor}.
+	 * {@code SMSS_MCP_EXECUTION=ask} tools, whose results
+	 * {@code AgentToolDecisionHandler} has already written to the room.
 	 */
 	private final boolean resumeMode;
 
@@ -213,8 +213,10 @@ public final class AgentRunContext {
 	}
 
 	/**
-	 * @return {@code true} when this is a resumed run — the harness should skip the
-	 *         initial model ask and continue from the room's latest message.
+	 * Whether this is a resumed run, so the harness skips the initial model ask and
+	 * continues from the room's latest message.
+	 *
+	 * @return {@code true} for a resumed run
 	 */
 	public boolean isResumeMode() {
 		return resumeMode;
