@@ -54,11 +54,14 @@ RUN groupadd -g 10001 sandbox && useradd -u 10001 -g 10001 -m -s /bin/bash sandb
 COPY . /opt/semosshome/py/
 
 # setup() appends to insight/log.txt; grants-* are the policy's ro/rw drop points.
-# Only the writable subtrees of /opt/semosshome are owned by uid 10001; py/ stays read-only.
+# py/ stays root-owned and read-only. The home is root's too, writable by the sandbox group so
+# folders can be made under it, and sticky so the sandbox user cannot rename or replace py/.
 RUN mkdir -p /opt/semosshome/insight /opt/semosshome/project /opt/semosshome/room /opt/semosshome/user /opt/semosshome/InsightCache /opt/grants-rw /opt/grants-ro \
  && touch /opt/semosshome/insight/log.txt \
  && chown -R root:root /opt/semosshome/py \
  && chmod -R a-w /opt/semosshome/py \
+ && chown root:10001 /opt/semosshome \
+ && chmod 1775 /opt/semosshome \
  && chown -R 10001:10001 /opt/semosshome/insight /opt/semosshome/project /opt/semosshome/room /opt/semosshome/user /opt/semosshome/InsightCache /opt/grants-rw /opt/grants-ro \
  && chmod 755 /opt/grants-rw /opt/grants-ro
 

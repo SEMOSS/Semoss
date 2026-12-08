@@ -45,6 +45,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
@@ -551,19 +552,84 @@ class SymlinkHelperUnitTests {
 	}
 
 	@Test
-	void openShellPolicyKeepsPyReadOnlyAndNotUnderReadWriteParent() throws IOException {
-		try (var in = SymlinkHelper.class.getResourceAsStream("/prerna/util/openshell/sandbox-policy.yaml")) {
-			assertTrue(in != null, "bundled sandbox-policy.yaml missing");
-			String yaml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-			int roIdx = yaml.indexOf("read_only:");
-			int rwIdx = yaml.indexOf("read_write:");
-			assertTrue(roIdx >= 0 && rwIdx > roIdx, "expected read_only before read_write in policy");
-			String roSection = yaml.substring(roIdx, rwIdx);
-			String rwSection = yaml.substring(rwIdx);
-			assertTrue(roSection.contains("- /opt/semosshome/py"), "py/ must be listed under read_only");
-			assertFalse(rwSection.lines().anyMatch(l -> l.trim().equals("- /opt/semosshome")),
-					"/opt/semosshome must not be listed wholesale under read_write (Landlock is additive)");
-			assertTrue(rwSection.contains("- /opt/semosshome/insight"), "insight/ must remain read_write");
+	void aPythonFolderThatIsALinkIsCopiedAndCopiedAgainWhenItChanges() throws IOException {
+		Path root = this.folder.toRealPath();
+		Path base = Files.createDirectories(root.resolve("semosshome-linked-py"));
+		Path checkout = Files.createDirectories(root.resolve("checkout/py"));
+		write(checkout.resolve("semoss.py"));
+		write(root.resolve("elsewhere/shared_package/module.py"));
+		Files.createSymbolicLink(checkout.resolve("shared_package"), root.resolve("elsewhere/shared_package"));
+		Files.createSymbolicLink(checkout.resolve("dangling"), root.resolve("nothing-here"));
+		Path pyFolder = Files.createSymbolicLink(base.resolve(Constants.PY_BASE_FOLDER), checkout);
+		Path chroot = root.resolve("chroot-linked-py");
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR, base.resolve("InsightCache").toString());
+		DIHelper.getInstance().setCoreProp(settings);
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class)) {
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), new User());
+			Path chrootPy = chroot.resolve(pyFolder.toString().substring(1));
+
+			assertFalse(Files.isSymbolicLink(chrootPy), "py/ must not be a link in the chroot");
+			assertTrue(Files.isRegularFile(chrootPy.resolve("semoss.py")), "a linked py/ was not copied");
+			assertTrue(Files.isRegularFile(chrootPy.resolve("shared_package/module.py"), LinkOption.NOFOLLOW_LINKS),
+					"a linked package was not copied");
+			assertFalse(Files.exists(chrootPy.resolve("dangling"), LinkOption.NOFOLLOW_LINKS));
+
+			write(checkout.resolve("added.py"));
+			Files.delete(checkout.resolve("semoss.py"));
+			assertTrue(helper.symlinkFolder(pyFolder.toString()));
+
+			assertTrue(Files.isRegularFile(chrootPy.resolve("added.py")), "the copy was not brought up to date");
+			assertFalse(Files.exists(chrootPy.resolve("semoss.py")), "a removed file stayed in the copy");
+			assertFalse(Files.getPosixFilePermissions(chrootPy).contains(PosixFilePermission.OWNER_WRITE));
+
+			helper.removeChrootFolder();
+			assertFalse(Files.exists(chroot));
+			assertTrue(Files.isRegularFile(checkout.resolve("added.py")), "the host py/ was touched");
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+		}
+	}
+
+	@Test
+	void foldersSandboxedCodeMadeUnreadableDoNotStopTheCleanup() throws IOException {
+		Path root = this.folder.toRealPath();
+		Path base = Files.createDirectories(root.resolve("semosshome-locked"));
+		Files.createDirectories(base.resolve(Constants.PY_BASE_FOLDER));
+		Path nonoRoot = Files.createDirectories(root.resolve("nono-root-locked"));
+		Path chroot = root.resolve("user-session-locked");
+		Path outside = Files.createDirectories(root.resolve("host-folder"));
+		write(outside.resolve("keep.txt"));
+		Files.setPosixFilePermissions(outside, PosixFilePermissions.fromString("r-xr-xr-x"));
+		Properties saved = DIHelper.getInstance().getCoreProp();
+		Properties settings = new Properties();
+		settings.setProperty(Constants.BASE_FOLDER, base.toString());
+		settings.setProperty(Constants.INSIGHT_CACHE_DIR, base.resolve("InsightCache").toString());
+		settings.setProperty(Constants.SANDBOX_MODE, "NONO");
+		settings.setProperty("NONO_ROOT_DIR", nonoRoot.toString());
+		DIHelper.getInstance().setCoreProp(settings);
+		try (MockedStatic<ChrootTemplate> template = Mockito.mockStatic(ChrootTemplate.class)) {
+			SymlinkHelper helper = new SymlinkHelper(chroot.toString(), new User());
+			Path userNonoRoot = NonoWorkspace.rootForUser(nonoRoot.toString(), chroot.toString());
+			for (Path top : List.of(userNonoRoot.resolve("rw"), chroot.resolve("tmp"))) {
+				write(top.resolve("locked/inner/file.txt"));
+				Files.createSymbolicLink(top.resolve("link-out"), outside);
+				Files.setPosixFilePermissions(top.resolve("locked/inner"), PosixFilePermissions.fromString("---------"));
+				Files.setPosixFilePermissions(top.resolve("locked"), PosixFilePermissions.fromString("---------"));
+			}
+
+			helper.removeChrootFolder();
+
+			assertFalse(Files.exists(userNonoRoot), "the nono workspace was left behind");
+			assertFalse(Files.exists(chroot), "the chroot folder was left behind");
+			assertTrue(Files.isRegularFile(outside.resolve("keep.txt")), "a link was followed");
+			assertEquals(PosixFilePermissions.fromString("r-xr-xr-x"), Files.getPosixFilePermissions(outside),
+					"the permissions of a link's target were changed");
+		} finally {
+			DIHelper.getInstance().setCoreProp(saved);
+			Files.setPosixFilePermissions(outside, PosixFilePermissions.fromString("rwxr-xr-x"));
 		}
 	}
 

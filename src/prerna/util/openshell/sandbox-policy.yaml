@@ -18,17 +18,13 @@ filesystem_policy:
     # process inspection (ps, /proc scans, pid-based kill) fails without it
     - /proc
     - /dev/urandom
-    # worker runtime code: baked into the image, read-only so user code cannot tamper with it
-    - /opt/semosshome/py
   read_write:
     - /sandbox
     - /tmp
-    # writable subtrees of the image's home (never /opt/semosshome itself, which holds py/)
-    - /opt/semosshome/insight
-    - /opt/semosshome/project
-    - /opt/semosshome/room
-    - /opt/semosshome/user
-    - /opt/semosshome/InsightCache
+    # the image's own home: insight, project, room and the other folders sent into the sandbox.
+    # The worker code in py/ is protected by the image (root-owned, no write bits), not here:
+    # rules only add access, so a read_only entry under this one would change nothing
+    - /opt/semosshome
     # where the platform's home is made, for projects, rooms and user assets; on a server
     # the home is /opt/semosshome itself and the line is dropped
     - ${SEMOSS_HOME_ROOT}
