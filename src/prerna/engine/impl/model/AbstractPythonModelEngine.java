@@ -59,6 +59,7 @@ import prerna.engine.impl.model.responses.BatchStatusResponse;
 import prerna.engine.impl.model.responses.BatchSubmissionResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.responses.MultiModalEmbeddingsModelEngineResponse;
+import prerna.engine.impl.model.runai.RunaiModelGuard;
 import prerna.engine.impl.model.serving.ServedModelGuard;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageReport;
@@ -97,6 +98,9 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	// string substitute vars
 	protected Map<String, String> vars = new HashMap<>();
+
+	/** Last Run:ai OAuth2 token pushed to the Python client for RUNAI_AUTH_REQUIRED engines */
+	private volatile String lastRunaiAuthToken = null;
 
 	@Override
 	public void open(String smssFilePath) throws Exception {
@@ -220,6 +224,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 			// run a prefix command
 			setPrefix();
+			this.lastRunaiAuthToken = null;
 		} catch (Exception e) {
 			classLogger.error("Failed to initialize the python process for engine: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -291,6 +296,38 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		// Under the wrapper's create lock, a missing or disconnected client is shut
 		// down and startServer starts the process; -1 leaves the port to it
 		this.cpw.getOrStartSocketClient(() -> startServer(-1));
+		syncRunaiAuthToken();
+	}
+
+	/**
+	 * For model engines pointing at a Run:ai serving endpoint that requires Run:ai
+	 * Bearer authentication ({@code RUNAI_AUTH_REQUIRED=true}), keep the Python
+	 * OpenAI client's {@code api_key} synchronized with the cached OAuth2 token so
+	 * hourly token rotation never breaks inference calls or logs secrets.
+	 */
+	private void syncRunaiAuthToken() {
+		if (!RunaiModelGuard.isRunaiAuthRequired(this.smssProp) || this.pyTranslator == null || this.varName == null) {
+			return;
+		}
+		String token;
+		try {
+			token = RunaiModelGuard.currentAccessToken();
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not refresh Run:ai Bearer token for model engine {}: {}", this.engineId,
+					e.getMessage());
+			return;
+		}
+		if (token == null || token.isBlank() || token.equals(this.lastRunaiAuthToken)) {
+			return;
+		}
+		String pyToken = PyUtils.determineStringType(token);
+		String updateScript = "if hasattr(" + this.varName + ", 'client') and hasattr(" + this.varName
+				+ ".client, 'api_key'): " + this.varName + ".client.api_key = " + pyToken + "\n"
+				+ "if hasattr(" + this.varName + ", 'endpoint_tokenizer') and " + this.varName
+				+ ".endpoint_tokenizer is not None and hasattr(" + this.varName + ".endpoint_tokenizer, 'api_key'): "
+				+ this.varName + ".endpoint_tokenizer.api_key = " + pyToken;
+		this.pyTranslator.runEmptyPyNoCancelTrace(updateScript);
+		this.lastRunaiAuthToken = token;
 	}
 
 	/**

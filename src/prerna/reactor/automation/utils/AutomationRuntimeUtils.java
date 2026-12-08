@@ -53,6 +53,7 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
 import prerna.reactor.automation.AutomationConstants;
+import prerna.sablecc2.PixelUtility;
 
 /**
  * Shared static utilities for the automation execution engine.
@@ -127,6 +128,18 @@ public final class AutomationRuntimeUtils {
 	 */
 	public static String toRuntimeJson(Object value) {
 		return GSON.toJson(value);
+	}
+
+	/**
+	 * Writes a runtime value as pixel text that a reactor reads back unchanged,
+	 * with the same null map entries and date formats as
+	 * {@link #toRuntimeJson(Object)}.
+	 *
+	 * @param value the value
+	 * @return the pixel text for the value
+	 */
+	public static String toPixelJson(Object value) {
+		return PixelUtility.toPixelJson(GSON.toJsonTree(value));
 	}
 
 	// -- Reactor payload decoding

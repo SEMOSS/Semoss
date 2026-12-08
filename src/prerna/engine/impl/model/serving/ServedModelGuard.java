@@ -33,6 +33,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
+import prerna.engine.impl.model.runai.RunaiModelGuard;
 
 /**
  * Explains a failed ask to the engine of a served model, one whose properties
@@ -72,10 +73,16 @@ public final class ServedModelGuard {
 	 *         or not where the engine calls it; otherwise the error as it was
 	 */
 	public static AskErrorModelEngineResponse explain(Properties engine, AskErrorModelEngineResponse error) {
-		if (engine == null || engine.getProperty(SERVED_MODEL_PROPERTY) == null) {
+		if (engine == null) {
 			return error;
 		}
-		return explain(engine, error, ServedModelGuard::lookUp);
+		if (engine.getProperty(SERVED_MODEL_PROPERTY) != null) {
+			return explain(engine, error, ServedModelGuard::lookUp);
+		}
+		if (RunaiModelGuard.isLinked(engine)) {
+			return RunaiModelGuard.explain(engine, error);
+		}
+		return error;
 	}
 
 	static AskErrorModelEngineResponse explain(Properties engine, AskErrorModelEngineResponse error, Lookup lookup) {
