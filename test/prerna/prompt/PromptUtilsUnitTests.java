@@ -55,9 +55,12 @@ import org.junit.jupiter.api.Test;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.JdbcTestDatabase;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 class PromptUtilsUnitTests {
 
@@ -134,13 +137,13 @@ class PromptUtilsUnitTests {
 	void promptVersionsPreserveContextAndDeleteAllOwnedRows() throws Exception {
 		try (var db = new JdbcTestDatabase();
 				var queries = mockStatic(QueryExecutionUtility.class, CALLS_REAL_METHODS);
-				var wrappers = mockStatic(prerna.rdf.engine.wrappers.WrapperManager.class)) {
+				var wrappers = mockStatic(WrapperManager.class)) {
 			db.execute(
 					"CREATE TABLE PROMPT (ID VARCHAR, TITLE VARCHAR, CONTEXT CLOB, VERSION INT, INTENT VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, DATE_CREATED TIMESTAMP, IS_LATEST BOOLEAN, GLOBAL BOOLEAN)",
 					"CREATE TABLE PROMPTMETA (PROMPT_ID VARCHAR, METAKEY VARCHAR, METAVALUE VARCHAR, METAORDER INT)");
-			var manager = mock(prerna.rdf.engine.wrappers.WrapperManager.class);
-			var rows = mock(prerna.engine.api.IRawSelectWrapper.class);
-			wrappers.when(prerna.rdf.engine.wrappers.WrapperManager::getInstance).thenReturn(manager);
+			var manager = mock(WrapperManager.class);
+			var rows = mock(IRawSelectWrapper.class);
+			wrappers.when(WrapperManager::getInstance).thenReturn(manager);
 			when(manager.getRawWrapper(eq(db.engine), any(SelectQueryStruct.class))).thenReturn(rows);
 			User user = signedIn("owner");
 			queries.when(() -> QueryExecutionUtility.flushRsToMap(eq(db.engine), any(SelectQueryStruct.class)))
@@ -161,6 +164,35 @@ class PromptUtilsUnitTests {
 			assertEquals(id, PromptUtils.deletePrompt(id, user));
 			assertEquals(0, db.count("PROMPT"));
 			assertEquals(0, db.count("PROMPTMETA"));
+		}
+	}
+
+	@Test
+	void aNewPromptIsSavedWithItsTagsAndMetadataOrNotAtAll() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute(
+					"CREATE TABLE PROMPT (ID VARCHAR, TITLE VARCHAR, CONTEXT CLOB, VERSION INT, INTENT VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, DATE_CREATED TIMESTAMP, IS_LATEST BOOLEAN, GLOBAL BOOLEAN)",
+					"CREATE TABLE PROMPTMETA (PROMPT_ID VARCHAR, METAKEY VARCHAR, METAVALUE VARCHAR CHECK (METAVALUE <> 'reject'), METAORDER INT)");
+			User user = signedIn("owner");
+			Map<String, Object> details = new HashMap<>(Map.of("title", "title", "context", "context", "tags",
+					List.of("reject"), "metaMap", new HashMap<>(Map.of("domain", List.of("finance")))));
+
+			// a tag the database refuses rolls back the prompt row and its metadata
+			db.manual();
+			assertThrows(IllegalArgumentException.class, () -> PromptUtils.addPrompt(details, user));
+			assertEquals(0, db.count("PROMPT"));
+			assertEquals(0, db.count("PROMPTMETA"));
+			verify(db.connection).rollback();
+			verify(db.connection, never()).commit();
+
+			details.put("tags", List.of("ok"));
+			String id = PromptUtils.addPrompt(details, user);
+			assertEquals(id, db.value("SELECT ID FROM PROMPT"));
+			assertEquals("ok", db.value("SELECT METAVALUE FROM PROMPTMETA WHERE METAKEY='tag'"));
+			assertEquals("finance", db.value("SELECT METAVALUE FROM PROMPTMETA WHERE METAKEY='domain'"));
+			verify(db.connection).commit();
+			// a prompt and its metadata are saved on the prompt database alone
+			db.registry.verify(SystemEngineRegistry::getSecurityDb, never());
 		}
 	}
 

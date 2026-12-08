@@ -29,11 +29,15 @@ package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -47,6 +51,8 @@ import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AuthProvider;
@@ -400,6 +406,30 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	}
 
 	@Test
+	void testEditUser_savesANewPasswordWithItsHistoryOrNeither() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
+		String passwordBefore = storedPassword("testuserid");
+		List<String> historyBefore = passwordHistory("testuserid");
+
+		Map<String, Object> userInfo = testUserInfo();
+		userInfo.put("password", "Changed123!");
+		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY", "INSERT", "PASSWORD_HISTORY");
+		try {
+			// the history entry is saved in the same transaction as the user row
+			assertThrows(IllegalArgumentException.class, () -> instance.editUser(userInfo));
+		} finally {
+			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY");
+		}
+		assertEquals(passwordBefore, storedPassword("testuserid"));
+		assertEquals(historyBefore, passwordHistory("testuserid"));
+
+		assertTrue(instance.editUser(userInfo));
+		String passwordAfter = storedPassword("testuserid");
+		assertNotEquals(passwordBefore, passwordAfter);
+		assertEquals(passwordAfter, passwordHistory("testuserid").getLast());
+	}
+
+	@Test
 	void testEditUser_makePublisher() {
 		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
 
@@ -483,6 +513,28 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 				.getRules().size());
 	}
 
+	/**
+	 * The hashed password saved on a native login.
+	 */
+	private String storedPassword(String userId) throws Exception {
+		return QueryExecutionUtility.queryOne(securityDb, "SELECT PASSWORD FROM SMSS_USER WHERE ID=? AND TYPE=?",
+				ps -> {
+					ps.setString(1, userId);
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+				}, rs -> rs.getString(1));
+	}
+
+	/**
+	 * The hashed passwords in a native login's password history, the oldest first.
+	 */
+	private List<String> passwordHistory(String userId) throws Exception {
+		return QueryExecutionUtility.queryList(securityDb,
+				"SELECT PASSWORD FROM PASSWORD_HISTORY WHERE USERID=? AND TYPE=? ORDER BY DATE_ADDED", ps -> {
+					ps.setString(1, userId);
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+				}, rs -> rs.getString(1));
+	}
+
 	private static Map<String, Object> testUserInfo() {
 		Map<String, Object> userInfo = new HashMap<>();
 		userInfo.put("id", "testuserid");
@@ -520,6 +572,26 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertThrows(IllegalArgumentException.class, () -> instance.deleteUser("todeleteid", null));
 		assertThrows(IllegalArgumentException.class, () -> instance.deleteUser("todeleteid", " "));
 		assertEquals(1, instance.getAllUsers("todelete", 10, 0).size());
+	}
+
+	@Test
+	void testDeleteUser_deletesNothingWhenAPartFails() throws Exception {
+		UnitTestSecurityAuthUtils.createUser("keep", false);
+		UnitTestSecurityAuthUtils.createEngine("engine1", "Engine One", adminUser);
+		SecurityEngineUtils.addEngineUser(adminUser, "keepid", "NATIVE", "engine1", "EDIT", null, null);
+
+		// the limits are deleted last, after every table's rows
+		try (MockedStatic<SecurityModelUsageLimitUtils> limits = Mockito.mockStatic(SecurityModelUsageLimitUtils.class,
+				Mockito.CALLS_REAL_METHODS)) {
+			limits.when(() -> SecurityModelUsageLimitUtils.deleteDirectLimitsWithoutGrant(any(Connection.class),
+					eq("keepid"))).thenThrow(new SQLException("limits"));
+
+			assertFalse(instance.deleteUser("keepid", "NATIVE"));
+		}
+
+		assertEquals(1, instance.getAllUsers("keep", 10, 0).size());
+		assertEquals(AccessPermissionEnum.EDIT.getId(),
+				SecurityEngineUtils.getUserEnginePermission("keepid", "NATIVE", "engine1"));
 	}
 
 	@Test

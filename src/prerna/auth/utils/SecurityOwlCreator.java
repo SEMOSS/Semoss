@@ -698,12 +698,13 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255)));
 
-		// a permission an engine gives an app or another engine, one row per engine and grantee,
-		// kept unique by an index. ENGINEID and ENGINETYPE are the engine giving it and its catalog
-		// type; GRANTEEENGINEID and GRANTEEENGINETYPE are the grantee, PROJECT for an app or else
-		// the other engine's catalog type. The level is READ_ONLY or EDIT, with who gave it, when
-		// and when it ends. The app's custom reactors, or the other engine's own code, use it in
-		// place of the signed in user's permission, read through
+		// a permission an engine gives an app or another engine, one row per ENGINEID,
+		// GRANTEEENGINEID and GRANTEEENGINETYPE, which ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE
+		// keeps. ENGINEID and ENGINETYPE are the engine giving it and its catalog type;
+		// GRANTEEENGINEID and GRANTEEENGINETYPE are the grantee, PROJECT for an app or else the
+		// other engine's catalog type. The level is READ_ONLY or EDIT, with who gave it, when and
+		// when it ends. The app's custom reactors, or the other engine's own code, use it in place
+		// of the signed in user's permission, read through
 		// SecurityEngineAccessUtils.getGranteePermission. On a model it can carry a usage limit in
 		// MODELUSAGELIMIT (LIMITTYPE ENGINE). Only the engine's owners, and admin mode, change it
 		addTable("ENGINE2ENGINEPERMISSION", Arrays.asList(
@@ -823,10 +824,10 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 
 		// the Microsoft sign in a person saves so Collaboration can read their mailbox while they
 		// are signed out: one row per Microsoft login (USER_ID, and USER_TYPE, its login type,
-		// MICROSOFT), with their email, the access and refresh tokens and when the access token
-		// ends. Through MicrosoftGraphCredentialStore, saving background access writes it and
-		// routines, syncs and the new mail webhook read and renew it; forgetting background
-		// access removes it
+		// MICROSOFT), which IX_MSGC_USER_UNIQUE keeps on USER_ID, with their email, the access
+		// and refresh tokens and when the access token ends. Through
+		// MicrosoftGraphCredentialStore, saving background access writes it and routines, syncs
+		// and the new mail webhook read and renew it; forgetting background access removes it
 		addTable("MS_GRAPH_CREDENTIAL", Arrays.asList(
 				Pair.with("USER_ID", VARCHAR_255),
 				Pair.with("USER_TYPE", VARCHAR_255),
@@ -836,7 +837,6 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("TOKEN_EXPIRATION", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_ON", TIMESTAMP_DATATYPE_NAME)));
-		// one credential row per USER_ID
 		addIndex(OwlIndex.unique("IX_MSGC_USER_UNIQUE", "MS_GRAPH_CREDENTIAL", "USER_ID"));
 
 		// one row per Microsoft Graph change notification subscription: the id Microsoft gave it,

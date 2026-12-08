@@ -166,7 +166,8 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 		// AttachSkillToWorkspaceReactor. AgentConfigLoader builds each run's configuration from it:
 		// the prompt is CONFIG_JSON.system_prompt, or SYSTEM_PROMPT when that is empty, and the MCPs
 		// combine the WORKSPACE_RESOURCE rows, CONFIG_JSON.mcps and the room's options. A room runs
-		// as an agent through ROOM.WORKSPACE_ID
+		// as an agent through ROOM.WORKSPACE_ID. WORKSPACE_WORKSPACE_ID_UNIQUE refuses a second row
+		// of an agent, such as two servers seeding a system agent at once
 		addTable("WORKSPACE", Arrays.asList(
 				Pair.with("WORKSPACE_ID", VARCHAR_255),
 				Pair.with("OWNER", VARCHAR_255),
@@ -178,18 +179,21 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("IS_ACTIVE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("DATE_CREATED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("DATE_UPDATED", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.unique("WORKSPACE_WORKSPACE_ID_UNIQUE", "WORKSPACE", "WORKSPACE_ID"));
 
-		// a resource attached to an agent, one row per WORKSPACE_ID and RESOURCE_ID: an engine
-		// (RESOURCE_TYPE its engine type, RESOURCE_SUBTYPE its subtype), a project (PROJECT, with
-		// the project type), a saved prompt (PROMPT) or a skill (SKILL, with any pinned version in
-		// RESOURCE_SUBTYPE). AgentConfigLoader reads the engine and project rows as the agent's
-		// MCPs
+		// a resource attached to an agent, one row per WORKSPACE_ID, RESOURCE_ID and RESOURCE_TYPE,
+		// which WORKSPACE_RESOURCE_UNIQUE keeps: an engine (RESOURCE_TYPE its engine type,
+		// RESOURCE_SUBTYPE its subtype), a project (PROJECT, with the project type), a saved prompt
+		// (PROMPT) or a skill (SKILL, with any pinned version in RESOURCE_SUBTYPE). AgentConfigLoader
+		// reads the engine and project rows as the agent's MCPs
 		addTable("WORKSPACE_RESOURCE", Arrays.asList(
 				Pair.with("WORKSPACE_RESOURCE_ID", VARCHAR_255),
 				Pair.with("WORKSPACE_ID", VARCHAR_255),
 				Pair.with("RESOURCE_ID", VARCHAR_255),
 				Pair.with("RESOURCE_TYPE", VARCHAR_255),
 				Pair.with("RESOURCE_SUBTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.unique("WORKSPACE_RESOURCE_UNIQUE", "WORKSPACE_RESOURCE", "WORKSPACE_ID", "RESOURCE_ID",
+				"RESOURCE_TYPE"));
 
 		// one row per agent run, the durable record AgentRunStore keeps: the room, agent
 		// (WORKSPACE_ID), model and HARNESS_TYPE it runs with, PARENT_RUN_ID when it is a subagent

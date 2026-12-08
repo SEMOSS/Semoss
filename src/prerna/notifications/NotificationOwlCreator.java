@@ -58,7 +58,9 @@ public class NotificationOwlCreator extends AbstractOwlCreator {
 		// TOAST or BANNER), who or what sent it (SOURCE_TYPE, SOURCE_ID), what it opens
 		// (TARGET_TYPE, such as ROUTE, APP or ROOM, with TARGET_ID), METADATA_JSON, the login that
 		// made it (CREATED_BY and CREATED_BY_TYPE, its user id and login type) and when. A user sees
-		// the notifications whose audience includes them, newest first
+		// the notifications whose audience includes them, newest first. A caller can choose the id
+		// to find its notification again, and NOTIFICATION_EVENT_NOTIFICATION_ID_UNIQUE keeps one
+		// notification per id when two sends of it are saved at once
 		addTable("NOTIFICATION_EVENT", Arrays.asList(
 				Pair.with("NOTIFICATION_ID", "VARCHAR(50)"),
 				Pair.with("TYPE", "VARCHAR(50)"),
@@ -79,9 +81,16 @@ public class NotificationOwlCreator extends AbstractOwlCreator {
 				Pair.with("CREATED_BY", VARCHAR_255),
 				Pair.with("CREATED_BY_TYPE", "VARCHAR(50)"),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.unique("NOTIFICATION_EVENT_NOTIFICATION_ID_UNIQUE", "NOTIFICATION_EVENT", "NOTIFICATION_ID"));
+		addIndex(OwlIndex.of("NOTIFICATION_EVENT_SCOPE_INDEX", "NOTIFICATION_EVENT", "SCOPE_TYPE", "SCOPE_ID"));
+		addIndex(OwlIndex.of("NOTIFICATION_EVENT_AUDIENCE_INDEX", "NOTIFICATION_EVENT", "AUDIENCE_TYPE", "AUDIENCE_ID"));
+		addIndex(OwlIndex.of("NOTIFICATION_EVENT_TARGET_INDEX", "NOTIFICATION_EVENT", "TARGET_TYPE", "TARGET_ID"));
+
 		// one user's state of a notification: one row per NOTIFICATION_ID, USER_ID and USER_TYPE,
-		// added the first time the user reads or dismisses it, with when. A notification with no
-		// row here is unread, and a dismissed one leaves the user's inbox
+		// which NOTIFICATION_USER_STATE_NOTIFICATION_USER_UNIQUE keeps when a read and a dismiss of
+		// one notification are saved at once. The row is added the first time the user reads or
+		// dismisses it, with when. A notification with no row here is unread, and a dismissed one
+		// leaves the user's inbox
 		addTable("NOTIFICATION_USER_STATE", Arrays.asList(
 				Pair.with("NOTIFICATION_ID", "VARCHAR(50)"),
 				Pair.with("USER_ID", VARCHAR_255),
@@ -90,6 +99,9 @@ public class NotificationOwlCreator extends AbstractOwlCreator {
 				Pair.with("READ_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("IS_DISMISSED", BOOLEAN_DATATYPE_NAME),
 				Pair.with("DISMISSED_AT", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.unique("NOTIFICATION_USER_STATE_NOTIFICATION_USER_UNIQUE", "NOTIFICATION_USER_STATE",
+				"NOTIFICATION_ID", "USER_ID", "USER_TYPE"));
+		addIndex(OwlIndex.of("NOTIFICATION_USER_STATE_USER_INDEX", "NOTIFICATION_USER_STATE", "USER_ID", "USER_TYPE"));
 		// @formatter:on
 	}
 }

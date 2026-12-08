@@ -1033,11 +1033,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Update user information. The person's all-models default is
 	 * {@code model_usage_limit}, as a map or as JSON text, and null or blank for no
-	 * limit defined. Without the key, the default is kept as it is.
+	 * limit defined. Without the key, the default is kept as it is. The user row,
+	 * the default and a new password's entry in the password history are saved in
+	 * one write.
 	 * 
 	 * @param userInfo the person's {@code id}, {@code type} and the values to save
 	 * @return true
-	 * @throws IllegalArgumentException when a value is not valid
+	 * @throws IllegalArgumentException when a value is not valid, or when the write
+	 *                                  fails and nothing is saved
 	 */
 	public boolean editUser(Map<String, Object> userInfo) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1187,6 +1190,9 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		ModelUsageLimit allModelsBefore = changeAllModelsDefault ? SecurityModelUsageLimitUtils.getLimit(allModelsKey)
 				: null;
 		try {
+			// read before the write, since the password rules can be loaded from the
+			// database
+			int passReuseCount = updatePassword ? PasswordRequirements.getInstance().getPassReuseCount() : 0;
 			Boolean boundAdminValue = adminValue;
 			Boolean boundPublisherValue = publisherValue;
 			Boolean boundExporterValue = exporterValue;
@@ -1220,10 +1226,15 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					editUserPs.setString(i++, userId);
 					editUserPs.setString(i++, type);
 				});
-				// The default is saved in the same transaction, and only when a user row
-				// with this id and type was updated
+				// The default and the new password's history entry, which the reuse rule
+				// checks, are saved in the same transaction, and only when a user row with
+				// this id and type was updated
 				if (updated > 0 && changeAllModelsDefault) {
 					SecurityModelUsageLimitUtils.setLimit(connection, allModelsKey, allModelsDefault, null);
+				}
+				if (updated > 0 && updatePassword) {
+					SecurityNativeUserUtils.storeUserPassword(connection, userId, type, boundNewHashPass, boundNewSalt,
+							Utility.getCurrentSqlTimestampUTC(), passReuseCount);
 				}
 				return null;
 			});
@@ -1238,19 +1249,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					SecurityModelUsageLimitUtils.getLimit(allModelsKey));
 		}
 
-		/**
-		 * HMM what to do about this one should i update?
-		 */
-		if (updatePassword) {
-			// The new password also goes into the password history the reuse rule
-			// checks; a failure there is logged and the edit stands
-			java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-			try {
-				SecurityNativeUserUtils.storeUserPassword(userId, type, newHashPass, newSalt, timestamp);
-			} catch (Exception e) {
-				classLogger.error("Failed to update user account information in the security database", e);
-			}
-		}
 		auditEditUser(userId, type, auditBefore, getUserAuditSnapshot(userId, type), updatePassword);
 		return true;
 	}
@@ -1362,10 +1360,13 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Delete a user, an id and a login type, and all its relationships, including
 	 * their model usage limits: the ones on their grants and their all-models
 	 * default. The login's own engine, project and insight permissions go with it.
-	 * 
+	 * Every table's rows and the limits are deleted in one write, so a failure
+	 * deletes none of them, and the delete is audited only once it is saved.
+	 *
 	 * @param userIdToDelete   the user's id
 	 * @param userTypeToDelete the user's login type
-	 * @return true once the user is deleted
+	 * @return true once the user is deleted; false when the write failed (error
+	 *         logged) and nothing was deleted
 	 * @throws IllegalArgumentException when the id or the type is missing
 	 */
 	public boolean deleteUser(String userIdToDelete, String userTypeToDelete) {
@@ -1376,37 +1377,28 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("The login type cannot be null or empty");
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		{
-			String[] deleteQueries = new String[] { "DELETE FROM ENGINEPERMISSION WHERE USERID=? AND TYPE=?",
-					"DELETE FROM PROJECTPERMISSION WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERINSIGHTPERMISSION WHERE USERID=? AND TYPE=?",
-					"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERMETA WHERE USERID=? AND TYPE=?", "DELETE FROM SMSS_USER WHERE ID=? AND TYPE=?",
-					"DELETE FROM CUSTOMGROUPASSIGNMENT WHERE USERID=? AND TYPE=?",
-					"DELETE FROM GROUPMANAGERS WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERENGINEPREFERENCE WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERPROJECTPREFERENCE WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERINSIGHTPREFERENCE WHERE USERID=? AND TYPE=?",
-					"DELETE FROM ENGINEACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?",
-					"DELETE FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?", };
-			for (String query : deleteQueries) {
-				try {
-					String boundQuery = query;
-					QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+		String[] deleteQueries = new String[] { "DELETE FROM ENGINEPERMISSION WHERE USERID=? AND TYPE=?",
+				"DELETE FROM PROJECTPERMISSION WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERINSIGHTPERMISSION WHERE USERID=? AND TYPE=?",
+				"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERMETA WHERE USERID=? AND TYPE=?", "DELETE FROM SMSS_USER WHERE ID=? AND TYPE=?",
+				"DELETE FROM CUSTOMGROUPASSIGNMENT WHERE USERID=? AND TYPE=?",
+				"DELETE FROM GROUPMANAGERS WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERENGINEPREFERENCE WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERPROJECTPREFERENCE WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERINSIGHTPREFERENCE WHERE USERID=? AND TYPE=?",
+				"DELETE FROM ENGINEACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?",
+				"DELETE FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?", };
+		try {
+			QueryExecutionUtility.write(securityDb, connection -> {
+				for (String query : deleteQueries) {
+					QueryExecutionUtility.executeUpdate(connection, query, ps -> {
 						int parameterIndex = 1;
 						ps.setString(parameterIndex++, userIdToDelete);
 						ps.setString(parameterIndex++, userTypeToDelete);
 					});
-				} catch (RuntimeException e) {
-					throw e;
-				} catch (Exception e) {
-					classLogger.error("Failed to delete user records from the security database", e);
 				}
-			}
-		}
-		// the model usage limits, now that the person's grants are gone
-		try {
-			QueryExecutionUtility.write(securityDb, connection -> {
+				// the model usage limits, now that the person's grants are gone
 				SecurityModelUsageLimitUtils.deleteAllModelsDefault(connection, userIdToDelete, userTypeToDelete);
 				SecurityModelUsageLimitUtils.deleteDirectLimitsWithoutGrant(connection, userIdToDelete);
 				return null;
@@ -1414,35 +1406,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to delete user records from the security database", e);
+			classLogger.error("Failed to delete user {} of login type {} from the security database",
+					Utility.cleanLogString(userIdToDelete), Utility.cleanLogString(userTypeToDelete), e);
+			return false;
 		} finally {
-			// the person's grants and team memberships are gone even when the limits are
-			// not, so the cached limits are read again
+			// The cached limits are read again after the write, which can save the delete
+			// and still fail releasing its connection
 			SecurityModelUsageLimitUtils.markChanged();
 		}
-//		{
-//			String[] deleteQueries = new String[] {
-//					"DELETE FROM SMSS_USER WHERE ID=? AND TYPE=?",
-//					"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE ID=? AND TYPE=?"
-//			};
-//			for(String query : deleteQueries) {
-//				PreparedStatement ps = null;
-//				try {
-//					ps = securityDb.getPreparedStatement(query);
-//					int parameterIndex = 1;
-//					ps.setString(parameterIndex++, userToDelete);
-//					ps.setString(parameterIndex++, type);
-//					ps.execute();
-//					if(!ps.getConnection().getAutoCommit()) {
-//						ps.getConnection().commit();
-//					}
-//				} catch (SQLException e) {
-//					logger.error("Failed to delete user records from the security database", e);
-//				} finally {
-//					ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
-//				}
-//			}
-//		}
 		auditUserAdmin(null, AuditEventType.USER_DELETE, userIdToDelete, userTypeToDelete, null, null, null);
 		return true;
 	}

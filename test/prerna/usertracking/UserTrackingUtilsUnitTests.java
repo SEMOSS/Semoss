@@ -32,12 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+
+import java.sql.SQLException;
 
 import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
@@ -165,5 +170,43 @@ class UserTrackingUtilsUnitTests {
 			verify(tracker).registerLogout(sessionHash);
 			verify(tracker, never()).registerLogin(eq(sessionId), any(), any(), any());
 		}
+	}
+
+	@Test
+	void aUniqueKeyThatFailsHoldsBackNoPlainIndexAndTheNextStartCreatesIt() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute("CREATE TABLE ENGINE_VIEWS (ENGINEID VARCHAR, DATE DATE, VIEWS INT)",
+					"CREATE TABLE INSIGHT_OPENS (USERID VARCHAR, TYPE VARCHAR)",
+					"CREATE TABLE " + UserAuditTrailUtils.TABLE
+							+ " (AUDIT_SEQUENCE BIGINT, EVENT_TIME TIMESTAMP, EVENT_ID VARCHAR, EVENT_TYPE VARCHAR, ACTOR_USER_ID VARCHAR, SUBJECT_USER_ID VARCHAR, TARGET_ID VARCHAR, PROJECT_ID VARCHAR, ENGINE_ID VARCHAR)",
+					"INSERT INTO ENGINE_VIEWS VALUES ('engine', DATE '2026-12-01', 2), ('engine', DATE '2026-12-01', 3), (NULL, DATE '2026-12-01', 1)",
+					"CREATE TABLE USER_CATALOG_VOTES (USERID VARCHAR, TYPE VARCHAR, ENGINEID VARCHAR, VOTE INT, LAST_MODIFIED TIMESTAMP)",
+					"INSERT INTO USER_CATALOG_VOTES VALUES ('u', 'NATIVE', 'engine', 1, TIMESTAMP '2026-12-01 00:00:00'), ('u', 'NATIVE', 'engine', -1, TIMESTAMP '2026-12-02 00:00:00')");
+			UserTrackingOwlCreator owlCreator = new UserTrackingOwlCreator(db.engine.getQueryUtil());
+			// the database refuses the unique keys
+			doThrow(new SQLException("refused")).when(db.connection)
+					.prepareStatement(startsWith("CREATE UNIQUE INDEX"));
+
+			assertDoesNotThrow(() -> UserTrackingUtils.syncIndexes(db.engine, owlCreator));
+			// the plain indexes come first and the rows are cleared before the key
+			assertEquals(9, indexCount(db,
+					"INDEX_NAME = 'INSIGHT_OPENS_USER_INDEX' OR INDEX_NAME LIKE 'USER_AUDIT_EVENTS_%_INDEX'"));
+			assertEquals(0, indexCount(db,
+					"INDEX_NAME IN ('ENGINE_VIEWS_ENGINE_DATE_UNIQUE', 'USER_CATALOG_VOTES_USER_ENGINE_UNIQUE')"));
+			assertEquals(1, db.count("ENGINE_VIEWS"));
+			assertEquals(5, db.value("SELECT VIEWS FROM ENGINE_VIEWS"));
+			assertEquals(1, db.count("USER_CATALOG_VOTES"));
+			assertEquals(-1, db.value("SELECT VOTE FROM USER_CATALOG_VOTES"));
+
+			// the next start creates the keys
+			doCallRealMethod().when(db.connection).prepareStatement(startsWith("CREATE UNIQUE INDEX"));
+			UserTrackingUtils.syncIndexes(db.engine, owlCreator);
+			assertEquals(2, indexCount(db,
+					"INDEX_NAME IN ('ENGINE_VIEWS_ENGINE_DATE_UNIQUE', 'USER_CATALOG_VOTES_USER_ENGINE_UNIQUE')"));
+		}
+	}
+
+	private static int indexCount(JdbcTestDatabase db, String condition) throws Exception {
+		return ((Number) db.value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE " + condition)).intValue();
 	}
 }

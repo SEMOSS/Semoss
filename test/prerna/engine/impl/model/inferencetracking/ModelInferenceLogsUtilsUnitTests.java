@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -104,6 +103,7 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
@@ -172,7 +172,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	@Test
 	void initModelInferenceLogsDatabase() throws Exception {
 		try (MockedStatic<AbstractOwlCreator> schema = Mockito.mockStatic(AbstractOwlCreator.class);
-				MockedStatic<ConnectionUtils> connUtil = Mockito.mockStatic(ConnectionUtils.class,
+				MockedStatic<QueryExecutionUtility> jdbc = Mockito.mockStatic(QueryExecutionUtility.class,
 						Mockito.CALLS_REAL_METHODS)) {
 			when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 			when(engine.getOWLEngineFactory()).thenReturn(owlFactory);
@@ -197,11 +197,56 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
 
 			schema.verify(() -> AbstractOwlCreator.syncSchema(eq(engine), eq(conn), anyList()), times(2));
-			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), anyList()), times(2));
-			// each init commits its schema changes before the login type fill, the fill
-			// commits its own write, and init commits once more at the end
-			verify(conn, times(6)).commit();
-			connUtil.verify(() -> ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, null, null), times(2));
+			// each init syncs its own index list, then the plain indexes the OWL creator
+			// declares, of which it has none
+			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), anyList()), times(4));
+			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), eq(List.of())), times(2));
+			// each init commits its four stages one after another, and the login type fill
+			// commits its own write. The OWL index sync then commits its plain index and
+			// keyless row stages; the mock connection gives its duplicate read no result
+			// set, so that stage fails, which is logged, and the init goes on
+			verify(conn, times(14)).commit();
+			// each init runs its stages, then the OWL index sync's, in order on one
+			// connection
+			jdbc.verify(() -> QueryExecutionUtility.writeInStages(eq(engine), any(JdbcStage[].class)), times(4));
+			// no table exists, so the sync creates each with every column and neither id
+			// is backfilled
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''");
+		}
+	}
+
+	@Test
+	void backfillsOnlyTheColumnsAnExistingTableLacksBeforeTheSync() throws Exception {
+		try (MockedStatic<AbstractOwlCreator> schema = Mockito.mockStatic(AbstractOwlCreator.class)) {
+			when(engine.getOWLEngineFactory()).thenReturn(owlFactory);
+			when(owlFactory.getWriteOWL()).thenReturn(owlEngine);
+			when(conn.createStatement()).thenReturn(stmt);
+			when(conn.getAutoCommit()).thenReturn(false);
+			// ROOM has MODEL_ID but not ROOM_ID; MESSAGE does not exist yet
+			when(absQueryUtil.tableExists(eq(conn), eq("ROOM"), any(), any())).thenReturn(true);
+			when(absQueryUtil.getTableColumns(eq(conn), eq("ROOM"), any(), any()))
+					.thenReturn(List.of("INSIGHT_ID", "AGENT_ID", "MODEL_ID"));
+			when(absQueryUtil.tableExists(eq(conn), eq("MESSAGE"), any(), any())).thenReturn(false);
+
+			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
+
+			verify(stmt).execute("ALTER TABLE MESSAGE DROP CONSTRAINT MESSAGE_INSIGHT_ID_ROOM_INSIGHT_ID_KEY");
+			verify(stmt).executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
+			verify(stmt).executeUpdate("UPDATE MESSAGE SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''");
+
+			// a table whose columns cannot be read is listed with none, and is not
+			// backfilled
+			Mockito.clearInvocations(stmt);
+			when(absQueryUtil.getTableColumns(eq(conn), eq("ROOM"), any(), any())).thenReturn(List.of());
+			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
+			verify(stmt, never()).execute("ALTER TABLE ROOM DROP CONSTRAINT ROOM_KEY");
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
 		}
 	}
 
@@ -779,104 +824,6 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	}
 
 	@Test
-	void createNewWorkspaceEntry() throws Exception {
-		Map<String, String> map = new HashMap<>();
-		map.put("workspace_resource_id", "workspace_resource_id_value");
-		map.put("workspace_id", "workspace_id_value");
-		map.put("resource_id", "resource_id_value");
-		map.put("resource_type", "resource_type_value");
-		map.put("resource_subtype", "resource_subtype_value");
-		List<Map<String, String>> resources = new ArrayList<>();
-		resources.add(map);
-
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE (WORKSPACE_ID, NAME, DESCRIPTION, SYSTEM_PROMPT, OWNER, OWNER_TYPE, IS_ACTIVE, DATE_CREATED, DATE_UPDATED) VALUES (?,?,?,?,?,?,?,?,?)"))
-				.thenReturn(ps);
-
-		when(engine.getQueryUtil()).thenReturn(absQueryUtil);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)"))
-				.thenReturn(ps);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.createNewWorkspaceEntry("workspaceId", USER, "workspaceName",
-						"workspaceDescription", "systemPrompt", resources));
-		assertEquals("Error creating workspace: null", e.getMessage());
-
-		ModelInferenceLogsUtils.createNewWorkspaceEntry("workspaceId", USER, "workspaceName", "workspaceDescription",
-				"systemPrompt", null);
-		ModelInferenceLogsUtils.createNewWorkspaceEntry("workspaceId", USER, "workspaceName", "workspaceDescription",
-				"systemPrompt", resources);
-
-		verify(engine, times(3)).getConnection();
-		verify(conn, times(4)).prepareStatement(anyString());
-		verify(ps, times(17)).setString(anyInt(), anyString());
-		verify(ps, times(3)).setBoolean(anyInt(), anyBoolean());
-		verify(ps, times(6)).setTimestamp(anyInt(), any(Timestamp.class));
-		verify(ps, times(3)).executeUpdate();
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn, times(2)).commit();
-		verify(ps, times(1)).executeBatch();
-		verify(conn).rollback();
-	}
-
-	@Test
-	void updateWorkspaceEntry() throws Exception {
-		Map<String, String> map = new HashMap<>();
-		map.put("workspace_resource_id", "workspace_resource_id_value");
-		map.put("workspace_id", "workspace_id_value");
-		map.put("resource_id", "resource_id_value");
-		map.put("resource_type", "resource_type_value");
-		map.put("resource_subtype", "resource_subtype_value");
-		List<Map<String, String>> resources = new ArrayList<>();
-		resources.add(map);
-
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement(
-				"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, IS_ACTIVE = ?, DATE_UPDATED = ? WHERE WORKSPACE_ID = ?"))
-				.thenReturn(ps);
-
-		when(engine.getQueryUtil()).thenReturn(absQueryUtil);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		when(conn.prepareStatement("DELETE FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ?")).thenReturn(ps);
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)"))
-				.thenReturn(ps);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.updateWorkspaceEntry("workspaceId", "workspaceName",
-						"workspaceDescription", "systemPrompt", true, resources));
-		assertEquals("Error updating workspace: null", e.getMessage());
-
-		ModelInferenceLogsUtils.updateWorkspaceEntry("workspaceId", "workspaceName", "workspaceDescription",
-				"systemPrompt", true, null);
-		ModelInferenceLogsUtils.updateWorkspaceEntry("workspaceId", "workspaceName", "workspaceDescription",
-				"systemPrompt", true, resources);
-
-		verify(engine, times(3)).getConnection();
-		verify(engine, atLeastOnce()).getQueryUtil();
-
-		verify(absQueryUtil, times(6)).setNullableLargeText(eq(ps), anyInt(), anyString());
-
-		verify(conn, times(6)).prepareStatement(anyString());
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn, times(2)).commit();
-
-		verify(ps, times(13)).setString(anyInt(), anyString());
-		verify(ps, times(3)).setBoolean(anyInt(), anyBoolean());
-		verify(ps, times(3)).setTimestamp(anyInt(), any(Timestamp.class));
-		verify(ps, times(5)).executeUpdate();
-		verify(ps).executeBatch();
-		verify(conn).rollback();
-	}
-
-	@Test
 	void deleteWorkspaceEntry() throws Exception {
 		when(engine.getConnection()).thenReturn(conn);
 		when(conn.prepareStatement(anyString())).thenReturn(ps);
@@ -1110,52 +1057,5 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	private static List<SimpleQueryFilter> filtersOn(SelectQueryStruct query, String column) {
 		return query.getExplicitFilters().getAllSimpleQueryFilters().stream()
 				.filter(filter -> filter.getAllQueryStructNames().contains(column)).toList();
-	}
-
-	@Test
-	void createNewWorkspaceResource() throws Exception {
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)"))
-				.thenReturn(ps);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.createNewWorkspaceResource("workspaceResourceId", "workspaceId",
-						"resourceId", "resourceType", "resourceSubType"));
-		assertEquals("Error creating workspace resource: null", e.getMessage());
-
-		ModelInferenceLogsUtils.createNewWorkspaceResource("workspaceResourceId", "workspaceId", "resourceId",
-				"resourceType", "resourceSubType");
-
-		verify(engine, times(2)).getConnection();
-		verify(conn, times(2)).prepareStatement(anyString());
-		verify(ps, times(10)).setString(anyInt(), anyString());
-		verify(ps, times(2)).executeUpdate();
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn).commit();
-	}
-
-	@Test
-	void doSetWorkspaceToInactive() throws Exception {
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement("UPDATE WORKSPACE SET IS_ACTIVE = ? WHERE WORKSPACE_ID = ?")).thenReturn(ps);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.doSetWorkspaceToInactive("workspaceId"));
-		assertEquals("Error deactivating workspace: null", e.getMessage());
-
-		ModelInferenceLogsUtils.doSetWorkspaceToInactive("workspaceId");
-
-		verify(engine, times(2)).getConnection();
-		verify(conn, times(2)).prepareStatement(anyString());
-		verify(ps, times(2)).setBoolean(anyInt(), anyBoolean());
-		verify(ps, times(2)).setString(anyInt(), anyString());
-		verify(ps, times(2)).executeUpdate();
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn).commit();
 	}
 }

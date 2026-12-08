@@ -396,13 +396,16 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 	 * one.</li>
 	 * <li>If any did, the batches are checked again.</li>
 	 * <li>Who the rows say gave the access, and when.</li>
-	 * <li>Every change is saved in one transaction ({@link #writeChange}).</li>
+	 * <li>Every change is saved in one transaction ({@link #writeChange}). When a
+	 * unique key refuses a row, the batches are checked again
+	 * ({@link #writeFailureToThrow}).</li>
 	 * <li>People are notified, and the counts are returned.</li>
 	 * </ol>
 	 *
 	 * @return how many targets and changes were saved
 	 * @throws PermissionBatchException when any change cannot be made, with every
-	 *                                  problem
+	 *                                  problem, including one another save made
+	 *                                  between the check and the save
 	 * @throws IllegalAccessException   when a person picked from the Microsoft
 	 *                                  directory cannot be looked up
 	 * @throws Exception                when the save fails, after rolling it back
@@ -469,19 +472,23 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		// Step 5: save. Every change of every batch, and the access requests the
 		// batches approve, are written in one transaction, so either all of them are
 		// saved or none is. Only connection based helpers run inside, so nothing
-		// commits on its own.
+		// commits on its own. A failure is thrown as writeFailureToThrow says.
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		QueryExecutionUtility.write(securityDb, conn -> {
-			for (PermissionBatchValidation validation : toSave) {
-				for (PermissionChangeValidation change : validation.getChanges()) {
-					writeChange(conn, validation.getTarget(), change, grantor, now, options);
+		try {
+			QueryExecutionUtility.write(securityDb, conn -> {
+				for (PermissionBatchValidation validation : toSave) {
+					for (PermissionChangeValidation change : validation.getChanges()) {
+						writeChange(conn, validation.getTarget(), change, grantor, now, options);
+					}
 				}
-			}
-			if (options.getApprovedRequests() != null) {
-				markApproved(conn, options.getApprovedTarget(), options.getApprovedRequests(), grantor, now);
-			}
-			return null;
-		});
+				if (options.getApprovedRequests() != null) {
+					markApproved(conn, options.getApprovedTarget(), options.getApprovedRequests(), grantor, now);
+				}
+				return null;
+			});
+		} catch (Exception e) {
+			throw writeFailureToThrow(user, batches, options, e);
+		}
 		// a grant or a team membership decides which usage limit applies to a person,
 		// so the limits cached on this server are read again. This runs after the
 		// commit, not inside it, or another thread could read the rows before the
@@ -505,6 +512,46 @@ final class PermissionBatchUtils extends AbstractSecurityUtils {
 		result.put("targets", toSave.size());
 		result.put("changes", changeCount);
 		return result;
+	}
+
+	/**
+	 * The exception a save throws when its write fails. A unique key that refuses a
+	 * row means another save made the same change between this save's check and its
+	 * write, such as two owners giving an app access to one engine at once. The
+	 * batches are then checked again against the rows that save left, and the
+	 * problems found, such as {@code ALREADY_HAS_ACCESS}, are thrown as a
+	 * {@link PermissionBatchException}, as they would be had this save started
+	 * after the other. Any other failure, or a check that finds no problem or fails
+	 * itself, is returned as it is.
+	 *
+	 * @param user    the user making the changes
+	 * @param batches the changes, grouped by what they change
+	 * @param options how the changes are checked and saved
+	 * @param failure the write's failure, after it was rolled back
+	 * @return the problems the second check found, or the failure
+	 */
+	private static Exception writeFailureToThrow(User user, List<PermissionBatch> batches,
+			PermissionBatchOptions options, Exception failure) {
+		if (!QueryExecutionUtility.isDuplicateKey(failure)) {
+			return failure;
+		}
+		List<PermissionProblem> problems = new ArrayList<>();
+		try {
+			for (PermissionBatchValidation validation : validateBatches(user, batches, options)) {
+				problems.addAll(validation.problems());
+			}
+		} catch (RuntimeException recheck) {
+			failure.addSuppressed(recheck);
+			return failure;
+		}
+		if (problems.isEmpty()) {
+			return failure;
+		}
+		classLogger.info("A unique key refused the permission batch of {}; another save made the same change first",
+				User.getSingleLogginName(user));
+		PermissionBatchException refused = new PermissionBatchException(describeProblems(problems), problems);
+		refused.initCause(failure);
+		return refused;
 	}
 
 	/**

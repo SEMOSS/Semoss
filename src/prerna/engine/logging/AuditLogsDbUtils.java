@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.engine.logging;
 
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.format.DateTimeFormatter;
@@ -53,16 +52,14 @@ import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
-import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class AuditLogsDbUtils {
-
-	private static final Logger classLogger = LogManager.getLogger(AuditLogsDbUtils.class);
 
 	/**
 	 * Sentinel roomId value meaning "only logs where ROOM_ID IS NULL" (activity not
@@ -102,31 +99,25 @@ public class AuditLogsDbUtils {
 			owlCreator.remakeOwl(auditLogsDb);
 		}
 
-		Connection conn = null;
-		try {
-			conn = auditLogsDb.getConnection();
+		QueryExecutionUtility.writeInStages(auditLogsDb,
+				new JdbcStage("tables", "Creating the audit log tables, columns and indexes", conn -> {
+					// create the tables and columns from the OWL creator schema
+					AbstractOwlCreator.syncSchema(auditLogsDb, conn, owlCreator.getDBSchema());
 
-			// create the tables and columns from the OWL creator schema
-			AbstractOwlCreator.syncSchema(auditLogsDb, conn, owlCreator.getDBSchema());
-
-			// create the indexes on the tables; the LOG_ID indexes let the appenders find
-			// the rows a write stored before it failed, so a retry never stores a row twice
-			AbstractOwlCreator.syncIndexes(auditLogsDb, conn,
-					List.of(OwlIndex.of("AUDIT_LOGS__LOG_ID_INDEX", "AUDIT_LOGS", "LOG_ID"),
-							OwlIndex.of("SERVER_LOGS__LOG_ID_INDEX", "SERVER_LOGS", "LOG_ID"),
-							OwlIndex.of("AUDIT_LOGS__REQUEST_ID_INDEX", "AUDIT_LOGS", "REQUEST_ID"),
-							OwlIndex.of("AUDIT_LOGS__PROJECT_TS_INDEX", "AUDIT_LOGS", "PROJECT_ID", "LOG_TIMESTAMP"),
-							OwlIndex.of("AUDIT_LOGS__USER_TS_INDEX", "AUDIT_LOGS", "USER_ID", "LOG_TIMESTAMP"),
-							OwlIndex.of("AUDIT_LOGS__ENGINE_TS_INDEX", "AUDIT_LOGS", "ENGINE_ID", "LOG_TIMESTAMP"),
-							OwlIndex.of("AUDIT_LOGS__SESSION_ID_INDEX", "AUDIT_LOGS", "SESSION_ID"),
-							OwlIndex.of("AUDIT_LOGS__ROOM_ID_INDEX", "AUDIT_LOGS", "ROOM_ID")));
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(auditLogsDb, conn, null, null);
-		}
+					// create the indexes on the tables; the LOG_ID indexes let the appenders find
+					// the rows a write stored before it failed, so a retry never stores a row twice
+					AbstractOwlCreator.syncIndexes(auditLogsDb, conn,
+							List.of(OwlIndex.of("AUDIT_LOGS__LOG_ID_INDEX", "AUDIT_LOGS", "LOG_ID"),
+									OwlIndex.of("SERVER_LOGS__LOG_ID_INDEX", "SERVER_LOGS", "LOG_ID"),
+									OwlIndex.of("AUDIT_LOGS__REQUEST_ID_INDEX", "AUDIT_LOGS", "REQUEST_ID"),
+									OwlIndex.of("AUDIT_LOGS__PROJECT_TS_INDEX", "AUDIT_LOGS", "PROJECT_ID",
+											"LOG_TIMESTAMP"),
+									OwlIndex.of("AUDIT_LOGS__USER_TS_INDEX", "AUDIT_LOGS", "USER_ID", "LOG_TIMESTAMP"),
+									OwlIndex.of("AUDIT_LOGS__ENGINE_TS_INDEX", "AUDIT_LOGS", "ENGINE_ID",
+											"LOG_TIMESTAMP"),
+									OwlIndex.of("AUDIT_LOGS__SESSION_ID_INDEX", "AUDIT_LOGS", "SESSION_ID"),
+									OwlIndex.of("AUDIT_LOGS__ROOM_ID_INDEX", "AUDIT_LOGS", "ROOM_ID")));
+				}));
 	}
 
 	/**

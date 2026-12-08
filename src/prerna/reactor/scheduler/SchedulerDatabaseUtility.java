@@ -158,6 +158,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -336,34 +337,37 @@ public class SchedulerDatabaseUtility {
 	 * <p>
 	 * Each DDL statement runs and commits on its own through the engine, with no
 	 * transaction across statements, since several dialects commit DDL implicitly.
-	 * The metadata lookups share one connection held for the call.
+	 * The metadata lookups share one connection, and the work runs on it in three
+	 * stages through {@link QueryExecutionUtility#writeInStages}, each logged as it
+	 * starts and committed when it finishes: the tables, the login type fill, then
+	 * the constraints.
 	 *
-	 * @throws SQLException when the lookup connection cannot be acquired, committed
-	 *                      or released
+	 * @throws Exception when a stage fails, or the lookup connection cannot be
+	 *                   acquired, committed or released
 	 */
-	public static void initialize() throws SQLException {
+	public static void initialize() throws Exception {
 		IRDBMSEngine schedulerDb = SystemEngineRegistry.getSchedulerDb();
 		String database = schedulerDb.getDatabase();
 		String schema = schedulerDb.getSchema();
-		Connection conn = schedulerDb.getConnection();
-		try {
+		// the Quartz and SMSS tables, with the Quartz integer columns repaired
+		JdbcStage.Work tables = conn -> {
 			createQuartzTables(conn, database, schema);
 			repairQuartzIntegerColumns(conn, database, schema);
 			createSemossTables(conn, database, schema);
-			// the jobs kept with no owner login type take the type of their id's oldest
-			// login
-			LoginTypeFill.fillFromOldestLogin(schedulerDb, SMSS_JOB_RECIPES, USER_ID, USER_TYPE);
+		};
+		// the jobs kept with no owner login type take the type of their id's oldest
+		// login
+		JdbcStage.Work loginTypes = conn -> LoginTypeFill.fillFromOldestLogin(schedulerDb, SMSS_JOB_RECIPES, USER_ID,
+				USER_TYPE);
+		// the Quartz primary and foreign keys
+		JdbcStage.Work constraints = conn -> {
 			addConstraints(QUARTZ_PRIMARY_KEYS, conn, database, schema);
 			addConstraints(QUARTZ_FOREIGN_KEYS, conn, database, schema);
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			if (schedulerDb.isConnectionPooling()) {
-				conn.close();
-			}
-		}
+		};
+		QueryExecutionUtility.writeInStages(schedulerDb,
+				new JdbcStage("tables", "Creating the Quartz and SMSS scheduler tables", tables),
+				new JdbcStage("login types", "Filling the owner login types of jobs stored without one", loginTypes),
+				new JdbcStage("constraints", "Adding the Quartz primary and foreign keys", constraints));
 	}
 
 	/**

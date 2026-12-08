@@ -343,19 +343,15 @@ public final class PromptUtils {
 	 * Collection<String>> (optional)
 	 * 
 	 * <p>
-	 * The prompt row is written as described in
-	 * {@link #insertPrompt(Map, Pair, String, boolean)}, with the user's primary
-	 * login as its creator. The tags and metadata are written after it, in a
-	 * separate stage: any meta key missing from PROMPTMETAKEYS is first copied from
-	 * the security database's USERMETAKEYS, which spans two databases, then the
-	 * PROMPTMETA rows are inserted in one write. A failure in that stage is logged
-	 * and leaves the prompt without its tags and metadata.
+	 * The prompt row, with the user's primary login as its creator, and its tags
+	 * and metadata are saved together, as described in
+	 * {@link #savePromptVersion(Map, Pair, String, boolean, List, Map)}.
 	 * 
 	 * @param promptDetails Map containing all prompt information
 	 * @param user          The user creating the prompt
 	 * @return The UUID of the newly created prompt
-	 * @throws IllegalArgumentException if validation fails or the prompt row cannot
-	 *                                  be written
+	 * @throws IllegalArgumentException if validation fails or the prompt cannot be
+	 *                                  saved; nothing is saved
 	 */
 	public static String addPrompt(Map<String, Object> promptDetails, User user) {
 		Pair<String, String> creator = User.getPrimaryUserIdAndTypePair(user);
@@ -371,8 +367,7 @@ public final class PromptUtils {
 
 		promptDetailsValidation(promptDetails);
 
-		insertPrompt(promptDetails, creator, promptId, false);
-		insertTagsAndMeta(tags, userSelectedMeta, promptId);
+		savePromptVersion(promptDetails, creator, promptId, false, tags, userSelectedMeta);
 
 		return promptId;
 	}
@@ -386,19 +381,18 @@ public final class PromptUtils {
 	 * Map<String, Collection<String>> (optional)
 	 * 
 	 * <p>
-	 * The new version is written as described in
-	 * {@link #insertPrompt(Map, Pair, String, boolean)}, with the user's primary
-	 * login as its creator, so the prompt keeps exactly one latest version whether
-	 * the write succeeds or fails. The tags and metadata are replaced after it by
-	 * {@link #updatePromptTags(String, Map, List)}, a separate stage that spans the
-	 * security and prompt databases; a failure there is logged and leaves the new
-	 * version with the previous tags and metadata.
+	 * The new version, with the user's primary login as its creator, and the
+	 * replaced tags and metadata are saved together, as described in
+	 * {@link #savePromptVersion(Map, Pair, String, boolean, List, Map)}, so the
+	 * prompt keeps exactly one latest version, with its own tags and metadata,
+	 * whether the write succeeds or fails.
 	 * 
 	 * @param promptDetails Map containing updated prompt information, must include
 	 *                      "id"
 	 * @param user          The user updating the prompt, used for authorization
 	 * @throws IllegalArgumentException if validation fails, user lacks permissions,
-	 *                                  or the new version cannot be written
+	 *                                  or the new version cannot be saved; nothing
+	 *                                  is saved
 	 */
 	public static void editPrompt(Map<String, Object> promptDetails, User user) {
 		Pair<String, String> creator = User.getPrimaryUserIdAndTypePair(user);
@@ -418,8 +412,7 @@ public final class PromptUtils {
 		validatePromptUpdateAuthorization(promptId, user);
 
 		promptDetailsValidation(promptDetails);
-		insertPrompt(promptDetails, creator, promptId, true);
-		updatePromptTags(promptId, userSelectedMeta, tags);
+		savePromptVersion(promptDetails, creator, promptId, true, tags, userSelectedMeta);
 	}
 
 	/**
@@ -485,36 +478,22 @@ public final class PromptUtils {
 	}
 
 	/**
-	 * Replaces all metadata for a prompt with new tags and metadata values.
-	 * 
-	 * <p>
-	 * Any meta key missing from PROMPTMETAKEYS is first copied from the security
-	 * database's USERMETAKEYS, one key at a time, as described in
-	 * {@link #ensureUserMetaKeyExistsInPromptMetaKeys(String)}. That import spans
-	 * two databases and stays a separate stage. The PROMPTMETA delete and inserts
-	 * then run in one write on the shared executor; a failure there is logged and
-	 * leaves the previous metadata.
-	 * 
+	 * Replaces all metadata for a prompt with new tags and metadata values, in one
+	 * write on the prompt database, as
+	 * {@link #replaceTagsAndMeta(Connection, AbstractSqlQueryUtil, List, Map, String)}
+	 * describes. A failure is logged and leaves the previous metadata.
+	 *
 	 * @param promptId         The ID of the prompt to update metadata for
 	 * @param userSelectedMeta Map of metadata keys to collections of values
-	 * @param tags             List of tag values to associate with the prompt
+	 * @param tags             List of tag values to associate with the prompt, or
+	 *                         null for none
 	 */
 	public static void updatePromptTags(String promptId, Map<String, Collection<String>> userSelectedMeta,
 			List<String> tags) {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		boolean insertMetadata = tags != null && !tags.isEmpty();
-		if (insertMetadata) {
-			for (String metaKey : userSelectedMeta.keySet()) {
-				ensureUserMetaKeyExistsInPromptMetaKeys(metaKey);
-			}
-		}
-		String deleteQ = "DELETE FROM PROMPTMETA WHERE PROMPT_ID=?";
 		try {
 			QueryExecutionUtility.write(promptDb, connection -> {
-				QueryExecutionUtility.executeUpdate(connection, deleteQ, statement -> statement.setString(1, promptId));
-				if (insertMetadata) {
-					insertTagsAndMeta(connection, promptDb.getQueryUtil(), tags, userSelectedMeta, promptId);
-				}
+				replaceTagsAndMeta(connection, promptDb.getQueryUtil(), tags, userSelectedMeta, promptId);
 				return null;
 			});
 		} catch (Exception ex) {
@@ -717,48 +696,36 @@ public final class PromptUtils {
 	}
 
 	/**
-	 * Inserts tags and metadata entries into the PROMPTMETA table. Tags are stored
-	 * with METAKEY="tag", other metadata uses the actual metakey.
-	 * 
-	 * <p>
-	 * Missing meta keys are imported from the security database first, in a
-	 * separate stage, as described in
-	 * {@link #ensureUserMetaKeyExistsInPromptMetaKeys(String)}. The PROMPTMETA rows
-	 * are then inserted in one write; a failure there is logged and inserts no
-	 * rows.
-	 * 
-	 * @param tags             List of tag values to insert (stored with
-	 *                         METAKEY="tag")
-	 * @param userSelectedMeta Map of metadata keys to collections of values
-	 * @param promptId         The ID of the prompt to associate metadata with
+	 * Replaces a prompt's tags and metadata inside the caller's transaction: the
+	 * prompt's PROMPTMETA rows are deleted and the tags and metadata inserted.
+	 *
+	 * @param connection       connection whose transaction the caller owns
+	 * @param queryUtil        dialect of the prompt database
+	 * @param tags             the tags, or null for none
+	 * @param userSelectedMeta the metadata values by meta key
+	 * @param promptId         the prompt
+	 * @throws Exception when a statement fails
 	 */
-	private static void insertTagsAndMeta(List<String> tags, Map<String, Collection<String>> userSelectedMeta,
-			String promptId) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		// First ensure all metakeys exist in PROMPTMETAKEYS
-		for (String metaKey : userSelectedMeta.keySet()) {
-			ensureUserMetaKeyExistsInPromptMetaKeys(metaKey);
-		}
-
-		// now we do the new insert with the order of the tags
-
-		try {
-			QueryExecutionUtility.write(promptDb, connection -> {
-				insertTagsAndMeta(connection, promptDb.getQueryUtil(), tags, userSelectedMeta, promptId);
-				return null;
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to insert prompt tags/metadata for prompt ID '{}'.", promptId, e);
-		}
+	private static void replaceTagsAndMeta(Connection connection, AbstractSqlQueryUtil queryUtil, List<String> tags,
+			Map<String, Collection<String>> userSelectedMeta, String promptId) throws Exception {
+		QueryExecutionUtility.executeUpdate(connection, "DELETE FROM PROMPTMETA WHERE PROMPT_ID=?",
+				ps -> ps.setString(1, promptId));
+		insertTagsAndMeta(connection, queryUtil, tags, userSelectedMeta, promptId);
 	}
 
+	/**
+	 * Inserts tags and metadata entries into the PROMPTMETA table inside the
+	 * caller's transaction. Tags are stored with METAKEY="tag", other metadata uses
+	 * the actual metakey.
+	 */
 	private static void insertTagsAndMeta(Connection connection, AbstractSqlQueryUtil queryUtil, List<String> tags,
 			Map<String, Collection<String>> userSelectedMeta, String promptId) throws SQLException {
 		String promptMetaQuery = queryUtil.createInsertPreparedStatementString("PROMPTMETA",
 				new String[] { "PROMPT_ID", "METAKEY", "METAVALUE", "METAORDER" });
+		List<String> tagValues = tags == null ? List.of() : tags;
 		try (PreparedStatement ps = connection.prepareStatement(promptMetaQuery)) {
 			int i = 0;
-			for (String tag : tags) {
+			for (String tag : tagValues) {
 				int parameterIndex = 1;
 				ps.setString(parameterIndex++, promptId);
 				ps.setString(parameterIndex++, "tag");
@@ -785,99 +752,49 @@ public final class PromptUtils {
 	}
 
 	/**
-	 * Ensures that a metakey exists in PROMPTMETAKEYS table. If it doesn't exist,
-	 * copies it from security.USERMETAKEYS table.
-	 * 
-	 * <p>
-	 * The import spans the security and prompt databases, so it is staged: the
-	 * PROMPTMETAKEYS lookup, the USERMETAKEYS read and the PROMPTMETAKEYS insert
-	 * are separate operations. A failed step is logged and leaves the key missing;
-	 * the caller still writes its metadata rows.
-	 * 
-	 * @param metaKey The metakey to ensure exists
+	 * Saves a version of a prompt with its tags and metadata in one write on the
+	 * prompt database: the write inserts the version as
+	 * {@link #insertPrompt(Connection, AbstractSqlQueryUtil, Map, Pair, String, boolean)}
+	 * does and replaces the tags and metadata as
+	 * {@link #replaceTagsAndMeta(Connection, AbstractSqlQueryUtil, List, Map, String)}
+	 * does. A failure in any step rolls back the whole write.
+	 *
+	 * @param promptDetails    Map containing prompt information (title, context,
+	 *                         intent, global)
+	 * @param creator          The id and login type of the login saving this
+	 *                         version
+	 * @param promptId         The UUID for the prompt
+	 * @param replaceLatest    true to mark the prompt's current versions as no
+	 *                         longer latest before inserting
+	 * @param tags             the tags, or null for none
+	 * @param userSelectedMeta the metadata values by meta key
+	 * @throws IllegalArgumentException if the write fails
 	 */
-	private static void ensureUserMetaKeyExistsInPromptMetaKeys(String metaKey) {
-		if (!metaKeyExistsInPromptMetaKeys(metaKey)) {
-			copyMetaKeyFromUserMetaKeys(metaKey);
-		}
-	}
-
-	/**
-	 * Checks if a metakey exists in the PROMPTMETAKEYS table.
-	 * 
-	 * @param metaKey The metakey to check for
-	 * @return true if the metakey exists in PROMPTMETAKEYS, false otherwise
-	 */
-	private static boolean metaKeyExistsInPromptMetaKeys(String metaKey) {
+	private static void savePromptVersion(Map<String, Object> promptDetails, Pair<String, String> creator,
+			String promptId, boolean replaceLatest, List<String> tags,
+			Map<String, Collection<String>> userSelectedMeta) {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROMPTMETAKEYS__METAKEY"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROMPTMETAKEYS__METAKEY", "==", metaKey));
-
+		AbstractSqlQueryUtil queryUtil = promptDb.getQueryUtil();
 		try {
-			List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(promptDb, qs);
-			return !results.isEmpty();
+			QueryExecutionUtility.write(promptDb, connection -> {
+				insertPrompt(connection, queryUtil, promptDetails, creator, promptId, replaceLatest);
+				replaceTagsAndMeta(connection, queryUtil, tags, userSelectedMeta, promptId);
+				return null;
+			});
 		} catch (Exception e) {
-			classLogger.error("Failed to verify metakey '{}' in PROMPTMETAKEYS.", metaKey, e);
-			return false;
+			classLogger.error("Failed to save prompt ID '{}'.", promptId, e);
+			throw new IllegalArgumentException(e.getMessage(), e);
 		}
 	}
 
 	/**
-	 * Copies a metakey from the security database USERMETAKEYS table to
-	 * PROMPTMETAKEYS. Copies METAKEY, SINGLEMULTI, DISPLAYOPTIONS, and
-	 * DEFAULTVALUES.
+	 * Writes a version of a prompt into the PROMPT table inside the caller's
+	 * transaction. When replacing, the prompt's current versions are first marked
+	 * as no longer latest; then the next version number is read and the new row is
+	 * inserted as the latest version.
 	 * 
-	 * @param metaKey The metakey to copy from USERMETAKEYS to PROMPTMETAKEYS
-	 */
-	private static void copyMetaKeyFromUserMetaKeys(String metaKey) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		// Get the security database
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		// Query USERMETAKEYS for the metakey
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__METAKEY"));
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__SINGLEMULTI"));
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__DISPLAYOPTIONS"));
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__DEFAULTVALUES"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERMETAKEYS__METAKEY", "==", metaKey));
-
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			if (wrapper.hasNext()) {
-				Object[] values = wrapper.next().getValues();
-				String fetchedMetaKey = (String) values[0];
-				String singleMulti = (String) values[1];
-				String displayOptions = (String) values[2];
-				String defaultValues = (String) values[3];
-
-				// Insert into PROMPTMETAKEYS (excluding DISPLAYORDER)
-				String insertQuery = promptDb.getQueryUtil().createInsertPreparedStatementString("PROMPTMETAKEYS",
-						new String[] { "METAKEY", "SINGLEMULTI", "DISPLAYOPTIONS", "DEFAULTVALUES" });
-				try {
-					QueryExecutionUtility.executeUpdate(promptDb, insertQuery, ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, fetchedMetaKey);
-						ps.setString(parameterIndex++, singleMulti);
-						ps.setString(parameterIndex++, displayOptions);
-						ps.setString(parameterIndex++, defaultValues);
-					});
-				} catch (Exception e) {
-					classLogger.error("Failed to copy metakey '{}' into PROMPTMETAKEYS.", metaKey, e);
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to read USERMETAKEYS for metakey '{}'.", metaKey, e);
-		}
-	}
-
-	/**
-	 * Writes a version of a prompt into the PROMPT table in one write on the shared
-	 * executor. When replacing, the prompt's current versions are first marked as
-	 * no longer latest; then the next version number is read and the new row is
-	 * inserted as the latest version. A failure in any step rolls back the whole
-	 * write.
-	 * 
+	 * @param connection    connection whose transaction the caller owns
+	 * @param queryUtil     dialect of the prompt database
 	 * @param promptDetails Map containing prompt information (title, context,
 	 *                      intent, global)
 	 * @param creator       The id and login type of the login saving this version
@@ -885,46 +802,37 @@ public final class PromptUtils {
 	 *                      reused for updates)
 	 * @param replaceLatest true to mark the prompt's current versions as no longer
 	 *                      latest before inserting
-	 * @throws IllegalArgumentException if the write fails
+	 * @throws Exception if a statement fails
 	 */
-	private static void insertPrompt(Map<String, Object> promptDetails, Pair<String, String> creator, String promptId,
-			boolean replaceLatest) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		AbstractSqlQueryUtil queryUtil = promptDb.getQueryUtil();
-		try {
-			QueryExecutionUtility.write(promptDb, connection -> {
-				if (replaceLatest) {
-					String latestQuery = queryUtil.createUpdatePreparedStatementString("PROMPT",
-							new String[] { "IS_LATEST" }, new String[] { "ID" });
-					QueryExecutionUtility.executeUpdate(connection, latestQuery, ps -> {
-						int i = 1;
-						ps.setBoolean(i++, false);
-						ps.setString(i++, promptId);
-					});
-				}
-				int version = getVersionNumber(connection, promptId);
-				QueryExecutionUtility.executeUpdate(connection, INSERT_PROMPT_QUERY, promptPS -> {
-					int index = 1;
-					promptPS.setString(index++, promptId);
-					promptPS.setString(index++, (String) promptDetails.get("title"));
-					queryUtil.setNullableLargeText(promptPS, index++, (String) promptDetails.get("context"));
-					// Get version of existing prompt
-					promptPS.setInt(index++, version);
-					promptPS.setString(index++, (String) promptDetails.get("intent"));
-					promptPS.setString(index++, creator.getValue0());
-					promptPS.setString(index++, creator.getValue1());
-					promptPS.setTimestamp(index++, java.sql.Timestamp.valueOf(LocalDateTime.now()));
-					promptPS.setBoolean(index++, true);
-					// Set GLOBAL value, default to false if not provided
-					Boolean global = (Boolean) promptDetails.get("global");
-					promptPS.setBoolean(index++, global != null ? global : false);
-				});
-				return null;
+	private static void insertPrompt(Connection connection, AbstractSqlQueryUtil queryUtil,
+			Map<String, Object> promptDetails, Pair<String, String> creator, String promptId, boolean replaceLatest)
+			throws Exception {
+		if (replaceLatest) {
+			String latestQuery = queryUtil.createUpdatePreparedStatementString("PROMPT", new String[] { "IS_LATEST" },
+					new String[] { "ID" });
+			QueryExecutionUtility.executeUpdate(connection, latestQuery, ps -> {
+				int i = 1;
+				ps.setBoolean(i++, false);
+				ps.setString(i++, promptId);
 			});
-		} catch (Exception e) {
-			classLogger.error("Failed to insert prompt record for prompt ID '{}'.", promptId, e);
-			throw new IllegalArgumentException(e.getMessage());
 		}
+		int version = getVersionNumber(connection, promptId);
+		QueryExecutionUtility.executeUpdate(connection, INSERT_PROMPT_QUERY, promptPS -> {
+			int index = 1;
+			promptPS.setString(index++, promptId);
+			promptPS.setString(index++, (String) promptDetails.get("title"));
+			queryUtil.setNullableLargeText(promptPS, index++, (String) promptDetails.get("context"));
+			// Get version of existing prompt
+			promptPS.setInt(index++, version);
+			promptPS.setString(index++, (String) promptDetails.get("intent"));
+			promptPS.setString(index++, creator.getValue0());
+			promptPS.setString(index++, creator.getValue1());
+			promptPS.setTimestamp(index++, java.sql.Timestamp.valueOf(LocalDateTime.now()));
+			promptPS.setBoolean(index++, true);
+			// Set GLOBAL value, default to false if not provided
+			Boolean global = (Boolean) promptDetails.get("global");
+			promptPS.setBoolean(index++, global != null ? global : false);
+		});
 	}
 
 	/**

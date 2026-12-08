@@ -92,8 +92,8 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.SessionIds;
-import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
@@ -114,6 +114,9 @@ public class ModelInferenceLogsUtils {
 	private static final String AGENT_TABLE_NAME = "AGENT__";
 	private static final String ROOM_TABLE_NAME = "ROOM__";
 	private static final String FEEDBACK_TABLE_NAME = "FEEDBACK__";
+
+	// WORKSPACE_RESOURCE.RESOURCE_TYPE of a skill attached to a workspace
+	private static final String SKILL_RESOURCE_TYPE = "SKILL";
 
 	// A room with no login type takes the one its own model calls, or its own agent
 	// runs, were logged with, when they agree on one
@@ -146,7 +149,51 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
+	 * Which of ROOM_ID and MODEL_ID an existing ROOM or MESSAGE table lacks before
+	 * the schema sync, which adds them.
+	 *
+	 * @param roomId  whether ROOM or MESSAGE lacks ROOM_ID
+	 * @param modelId whether ROOM or MESSAGE lacks MODEL_ID
+	 */
+	private record MissingIdColumns(boolean roomId, boolean modelId) {
+	}
+
+	/**
+	 * A workspace resource by the resource id and type a workspace lists it under.
+	 *
+	 * @param resourceId   the resource identifier
+	 * @param resourceType the resource type, such as PROJECT or SKILL
+	 */
+	private record ResourceKey(String resourceId, String resourceType) {
+	}
+
+	/**
+	 * A skill's attachment to a workspace, as
+	 * {@link ModelInferenceLogsUtils#attachSkillToWorkspace(String, String, String)}
+	 * saved or found it.
+	 *
+	 * @param workspaceResourceId the skill's WORKSPACE_RESOURCE row
+	 * @param created             true when the row was inserted, false when the
+	 *                            skill was already attached
+	 */
+	public record SkillAttachment(String workspaceResourceId, boolean created) {
+	}
+
+	/**
 	 * Initializes and migrates the model-inference logging database schema.
+	 *
+	 * <p>
+	 * The stages run in order on one connection through
+	 * {@link QueryExecutionUtility#writeInStages}, each logged as it starts and
+	 * committed before the next runs: the tables and columns, then the id
+	 * backfills, then the indexes, then the login type fill. The schema statements
+	 * run one at a time, since several dialects commit DDL implicitly, and each
+	 * backfill runs in a write of its own. A ROOM or MESSAGE table that exists
+	 * without ROOM_ID or MODEL_ID before the sync gets the column from it, and the
+	 * column's values are then filled from INSIGHT_ID or AGENT_ID. The indexes the
+	 * OWL creator declares follow, as
+	 * {@link #syncOwlIndexes(IRDBMSEngine, ModelInferenceLogsOwlCreator)}
+	 * describes.
 	 *
 	 * @throws Exception if schema bootstrap or migration fails
 	 */
@@ -157,60 +204,92 @@ public class ModelInferenceLogsUtils {
 		if (modelInfCreator.needsRemake(modelInferenceLogsDb)) {
 			modelInfCreator.remakeOwl(modelInferenceLogsDb);
 		}
+		List<Pair<String, List<Pair<String, String>>>> dbSchema = modelInfCreator.getDBSchema();
 
-		Connection conn = null;
-		try {
-			conn = modelInferenceLogsDb.getConnection();
-			executeInitModelInferenceDatabase(modelInferenceLogsDb, conn, modelInfCreator.getDBSchema());
-			if (!conn.getAutoCommit()) {
-				conn.commit();
+		// The sync adds each declared column an existing table lacks, so a column
+		// missing before it is one the sync adds
+		MissingIdColumns missing = QueryExecutionUtility.read(modelInferenceLogsDb,
+				conn -> new MissingIdColumns(
+						existingTableLacksColumn(modelInferenceLogsDb, conn, "ROOM", "ROOM_ID")
+								|| existingTableLacksColumn(modelInferenceLogsDb, conn, "MESSAGE", "ROOM_ID"),
+						existingTableLacksColumn(modelInferenceLogsDb, conn, "ROOM", "MODEL_ID")
+								|| existingTableLacksColumn(modelInferenceLogsDb, conn, "MESSAGE", "MODEL_ID")));
+
+		// the tables and columns the OWL creator schema declares; the old INSIGHT_ID
+		// keys of ROOM and MESSAGE go when the sync adds ROOM_ID
+		JdbcStage.Work tables = conn -> {
+			AbstractOwlCreator.syncSchema(modelInferenceLogsDb, conn, dbSchema);
+			if (missing.roomId()) {
+				dropRoomMessageConstraints(conn);
 			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(modelInferenceLogsDb, conn, null, null);
+		};
+		// the id columns the sync added are filled from the columns they replace
+		JdbcStage.Work idBackfills = conn -> {
+			if (missing.roomId()) {
+				migrateRoomAndMessageIds(modelInferenceLogsDb);
+			}
+			if (missing.modelId()) {
+				migrateAgentAndModelIds(modelInferenceLogsDb);
+			}
+		};
+		// the indexes the login type fill reads through
+		JdbcStage.Work indexes = conn -> syncIndexes(modelInferenceLogsDb, conn);
+		// the rows stored before their table kept the login type get one
+		JdbcStage.Work loginTypes = conn -> fillLoginTypes(modelInferenceLogsDb);
+		QueryExecutionUtility.writeInStages(modelInferenceLogsDb,
+				new JdbcStage("tables", "Creating the model inference tables and columns", tables),
+				new JdbcStage("id backfills", "Filling the ROOM_ID and MODEL_ID columns the sync added", idBackfills),
+				new JdbcStage("indexes", "Creating the model inference indexes", indexes),
+				new JdbcStage("login types",
+						"Filling the login types of rooms, agent runs and actions, workspaces and agents stored without one",
+						loginTypes));
+		syncOwlIndexes(modelInferenceLogsDb, modelInfCreator);
+	}
+
+	/**
+	 * Creates the indexes {@link ModelInferenceLogsOwlCreator} declares, the
+	 * WORKSPACE and WORKSPACE_RESOURCE unique keys among them: one WORKSPACE row
+	 * per WORKSPACE_ID, and one WORKSPACE_RESOURCE row per WORKSPACE_ID,
+	 * RESOURCE_ID and RESOURCE_TYPE. Two servers seeding a system agent at once, or
+	 * two saves of one resource, then save one row, and the other save runs again
+	 * on it ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}). The stages
+	 * run on one connection, each committed before the next: the plain indexes
+	 * first, so nothing after them holds them back, then the rows the unique keys
+	 * refuse are cleared, the unique keys are created, and the plain WORKSPACE_ID
+	 * index is dropped, as {@link WorkspaceUniqueKeyMigration} describes. A failure
+	 * stops the stages after it, is logged and startup continues; the next start
+	 * runs the stages again.
+	 *
+	 * @param engine     the model inference logs database
+	 * @param owlCreator the creator that declares the indexes
+	 */
+	@SuppressWarnings("deprecation")
+	static void syncOwlIndexes(IRDBMSEngine engine, ModelInferenceLogsOwlCreator owlCreator) {
+		try {
+			QueryExecutionUtility.writeInStages(engine,
+					new JdbcStage("owl indexes", "Creating the plain indexes ModelInferenceLogsOwlCreator declares",
+							conn -> owlCreator.syncPlainIndexes(engine, conn)),
+					WorkspaceUniqueKeyMigration.removeKeylessRows(),
+					WorkspaceUniqueKeyMigration.removeDuplicates(engine),
+					new JdbcStage("unique keys", "Creating the unique keys ModelInferenceLogsOwlCreator declares",
+							conn -> owlCreator.syncUniqueIndexes(engine, conn)),
+					WorkspaceUniqueKeyMigration.dropWorkspaceIdIndex(engine));
+		} catch (Exception e) {
+			classLogger.warn(
+					"Unable to create the indexes ModelInferenceLogsOwlCreator declares; the next start tries again",
+					e);
 		}
 	}
 
 	/**
-	 * Creates missing tables/columns and applies index/migration updates for the
-	 * model-inference logging schema.
+	 * Creates each index of the model-inference logging tables that does not exist
+	 * yet, on the caller's connection.
 	 *
-	 * <p>
-	 * The DDL runs one statement at a time on the caller's connection, with no
-	 * transaction across statements, since several dialects commit DDL implicitly.
-	 * Each data migration stage runs in its own write on the shared executor, after
-	 * the schema changes before it are committed, so the stage is atomic.
-	 *
-	 * @param engine   model-inference logs engine
-	 * @param conn     database connection
-	 * @param dbSchema table and column metadata to apply
-	 * @throws SQLException if DDL execution fails
+	 * @param engine model-inference logs engine
+	 * @param conn   database connection
+	 * @throws SQLException if an index cannot be created
 	 */
-	private static void executeInitModelInferenceDatabase(IRDBMSEngine engine, Connection conn,
-			List<Pair<String, List<Pair<String, String>>>> dbSchema) throws SQLException {
-		boolean roomIdColumnWasAdded = false;
-		boolean modelIdColumnWasAdded = false;
-
-		// create the tables and columns from the OWL creator schema
-		AbstractOwlCreator.syncSchema(engine, conn, dbSchema);
-
-		// was roomId just added
-		if (roomIdColumnWasAdded) {
-			dropRoomMessageConstraints(conn);
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-			migrateRoomAndMessageIds(engine);
-		}
-
-		// was modelId just added
-		if (modelIdColumnWasAdded) {
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-			migrateAgentAndModelIds(engine);
-		}
-
-		// create the indexes on the tables
+	private static void syncIndexes(IRDBMSEngine engine, Connection conn) throws SQLException {
 		AbstractOwlCreator.syncIndexes(engine, conn, List.of(
 				OwlIndex.of("MESSAGE_INSIGHT_ID_INDEX", "MESSAGE", "INSIGHT_ID"),
 				OwlIndex.of("MESSAGE_ROOM_ID_INDEX", "MESSAGE", "ROOM_ID"),
@@ -240,7 +319,6 @@ public class ModelInferenceLogsUtils {
 						"TOOL_NAME", "DATE_CREATED"),
 				// the playground room list sorts by last activity
 				OwlIndex.of("ROOM_USER_PROJECT_UPDATED_INDEX", "ROOM", "USER_ID", "PROJECT_ID", "UPDATED_AT"),
-				OwlIndex.of("WORKSPACE_WORKSPACE_ID_INDEX", "WORKSPACE", "WORKSPACE_ID"),
 				// hit limits count a room's hits, a user's hits in a window, and check a
 				// user's lock on every call to an engine that has limits
 				OwlIndex.of("GUARDRAIL_HIT_ENGINE_ROOM_INDEX", "GUARDRAIL_HIT", "ENGINE_ID", "ROOM_ID"),
@@ -248,13 +326,6 @@ public class ModelInferenceLogsUtils {
 						"DATE_CREATED"),
 				OwlIndex.of("GUARDRAIL_LOCK_ENGINE_USER_INDEX", "GUARDRAIL_LOCK", "ENGINE_ID", "USER_ID",
 						"LOCKED_UNTIL")));
-
-		// the rows stored before their table kept the login type get one, after the
-		// indexes the fill reads through
-		if (!conn.getAutoCommit()) {
-			conn.commit();
-		}
-		fillLoginTypes(engine);
 	}
 
 	/**
@@ -379,22 +450,48 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * Drops legacy ROOM/MESSAGE constraints when ROOM_ID migration requires a
-	 * constraint reset.
+	 * Whether a table that exists lacks a column, as the database lists the table's
+	 * columns. A table that does not exist yet does not count, since the sync
+	 * creates it with every column, and neither does a table whose columns cannot
+	 * be read, which the database lists as none.
 	 *
-	 * @param conn database connection
+	 * @param engine model-inference logs engine
+	 * @param conn   database connection
+	 * @param table  the table
+	 * @param column the column, upper case
+	 * @return true when the table exists, its columns were read, and the column is
+	 *         not among them
+	 */
+	private static boolean existingTableLacksColumn(IRDBMSEngine engine, Connection conn, String table, String column) {
+		AbstractSqlQueryUtil queryUtil = engine.getQueryUtil();
+		String database = engine.getDatabase();
+		String schema = engine.getSchema();
+		if (!queryUtil.tableExists(conn, table, database, schema)) {
+			return false;
+		}
+		// the query util lists the column names upper case
+		List<String> columns = queryUtil.getTableColumns(conn, table, database, schema);
+		return !columns.isEmpty() && !columns.contains(column);
+	}
+
+	/**
+	 * Drops legacy ROOM/MESSAGE constraints when ROOM_ID migration requires a
+	 * constraint reset. A drop that fails, such as one of a constraint that does
+	 * not exist, is undone alone, so the stage's transaction goes on.
+	 *
+	 * @param conn connection whose transaction the stage owns
 	 */
 	private static void dropRoomMessageConstraints(Connection conn) {
 		String dropMessageFK = "ALTER TABLE MESSAGE DROP CONSTRAINT MESSAGE_INSIGHT_ID_ROOM_INSIGHT_ID_KEY";
 		String dropRoomPK = "ALTER TABLE ROOM DROP CONSTRAINT ROOM_KEY";
 		try {
-			executeSql(conn, dropMessageFK);
-		} catch (SQLException ex) {
+			QueryExecutionUtility.runUndoingOnFailure(conn, c -> executeSql(c, dropMessageFK));
+		} catch (Exception ex) {
 			classLogger.warn("Tried to drop MESSAGE_INSIGHT_ID_ROOM_INSIGHT_ID_KEY but it probably does not exist", ex);
 		}
 		try {
-			executeSql(conn, dropRoomPK);
-		} catch (SQLException ex) {
+			QueryExecutionUtility.runUndoingOnFailure(conn, c -> executeSql(c, dropRoomPK));
+		} catch (Exception ex) {
 			classLogger.warn("Tried to drop ROOM_KEY but it probably does not exist", ex);
 		}
 	}
@@ -2827,10 +2924,35 @@ public class ModelInferenceLogsUtils {
 	/* -------- WORKSPACE PIECES ------- */
 
 	/**
+	 * The resources with each resource id and type once, the first listed kept, so
+	 * a resource listed twice saves one WORKSPACE_RESOURCE row.
+	 *
+	 * @param resources the resources, each with resource_id and resource_type, or
+	 *                  null for none
+	 * @return the distinct resources, in the order listed
+	 */
+	private static List<Map<String, String>> distinctResources(List<Map<String, String>> resources) {
+		if (resources == null) {
+			return List.of();
+		}
+		Set<ResourceKey> listed = new HashSet<>();
+		List<Map<String, String>> distinct = new ArrayList<>();
+		for (Map<String, String> resource : resources) {
+			if (listed.add(new ResourceKey(resource.get("resource_id"), resource.get("resource_type")))) {
+				distinct.add(resource);
+			}
+		}
+		return distinct;
+	}
+
+	/**
 	 * Imports an agent definition and replaces its complete resource set
 	 * atomically. Existing owners, creation dates, and room links survive an
 	 * authorized replacement. New workspaces belong to the importing user and
-	 * receive fresh timestamps.
+	 * receive fresh timestamps. A resource listed twice is saved once. When another
+	 * save inserts the workspace or one of its resources first, the unique key
+	 * refuses this write's row and the write runs again on the saved one
+	 * ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}).
 	 *
 	 * @param owner the importing user's id and login type, the owner of a new
 	 *              workspace
@@ -2839,8 +2961,9 @@ public class ModelInferenceLogsUtils {
 			String description, String systemPrompt, boolean active, String configJson,
 			List<Map<String, String>> resources, boolean replace) throws SQLException {
 		IRDBMSEngine database = SystemEngineRegistry.getModelInferenceLogsDb();
+		List<Map<String, String>> distinct = distinctResources(resources);
 		try {
-			QueryExecutionUtility.write(database, connection -> {
+			QueryExecutionUtility.writeRetryingOnDuplicateKey(database, connection -> {
 				boolean exists;
 				try (PreparedStatement statement = connection
 						.prepareStatement("SELECT WORKSPACE_ID FROM WORKSPACE WHERE WORKSPACE_ID = ?")) {
@@ -2874,7 +2997,7 @@ public class ModelInferenceLogsUtils {
 						statement -> statement.setString(1, workspaceId));
 				QueryExecutionUtility.executeBatch(connection,
 						"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
-						resources, (statement, resource) -> {
+						distinct, (statement, resource) -> {
 							statement.setString(1, resource.get("workspace_resource_id"));
 							statement.setString(2, workspaceId);
 							statement.setString(3, resource.get("resource_id"));
@@ -2889,7 +3012,9 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * Creates a workspace record and optional workspace-resource rows.
+	 * Creates a workspace record, its {@code CONFIG_JSON} and its optional
+	 * workspace-resource rows in one write; a resource listed twice is saved once.
+	 * A failure in any step rolls back the whole write.
 	 *
 	 * @param workspaceId          workspace identifier
 	 * @param owner                the owner's user id and login type
@@ -2897,43 +3022,53 @@ public class ModelInferenceLogsUtils {
 	 * @param workspaceDescription workspace description payload
 	 * @param systemPrompt         workspace system prompt payload
 	 * @param resources            optional workspace resources
-	 * @throws Exception if creation fails
+	 * @param configJsonChange     builds the workspace's {@code CONFIG_JSON} from
+	 *                             {@code null}, since a new workspace has none
+	 *                             stored; a {@code null} change or result leaves
+	 *                             the column empty
+	 * @throws Exception if creation fails; nothing is saved
 	 */
 	public static void createNewWorkspaceEntry(String workspaceId, Pair<String, String> owner, String workspaceName,
-			String workspaceDescription, String systemPrompt, List<Map<String, String>> resources) throws Exception {
+			String workspaceDescription, String systemPrompt, List<Map<String, String>> resources,
+			UnaryOperator<JSONObject> configJsonChange) throws Exception {
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
+		AbstractSqlQueryUtil queryUtil = modelInferenceLogsDb.getQueryUtil();
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
 
+		List<Map<String, String>> distinct = distinctResources(resources);
+
 		try {
+			JSONObject configJson = configJsonChange == null ? null : configJsonChange.apply(null);
+			String serializedConfig = configJson == null ? null : configJson.toString();
 			QueryExecutionUtility.write(modelInferenceLogsDb, con -> {
 				QueryExecutionUtility.executeUpdate(con,
-						"INSERT INTO WORKSPACE (WORKSPACE_ID, NAME, DESCRIPTION, SYSTEM_PROMPT, OWNER, OWNER_TYPE, IS_ACTIVE, DATE_CREATED, DATE_UPDATED) VALUES (?,?,?,?,?,?,?,?,?)",
+						"INSERT INTO WORKSPACE (WORKSPACE_ID, NAME, DESCRIPTION, SYSTEM_PROMPT, CONFIG_JSON, OWNER, OWNER_TYPE, IS_ACTIVE, DATE_CREATED, DATE_UPDATED) VALUES (?,?,?,?,?,?,?,?,?,?)",
 						ps -> {
 							int index = 1;
 							ps.setString(index++, workspaceId);
 							ps.setString(index++, workspaceName);
-							modelInferenceLogsDb.getQueryUtil().setNullableLargeText(ps, index++, workspaceDescription);
-							modelInferenceLogsDb.getQueryUtil().setNullableLargeText(ps, index++, systemPrompt);
+							queryUtil.setNullableLargeText(ps, index++, workspaceDescription);
+							queryUtil.setNullableLargeText(ps, index++, systemPrompt);
+							queryUtil.setNullableLargeText(ps, index++, serializedConfig);
 							ps.setString(index++, owner.getValue0());
-							modelInferenceLogsDb.getQueryUtil().setNullableString(ps, index++, owner.getValue1());
+							queryUtil.setNullableString(ps, index++, owner.getValue1());
 							ps.setBoolean(index++, true);
 							ps.setTimestamp(index++, now);
 							ps.setTimestamp(index++, now);
 						});
 
-				if (resources == null || resources.isEmpty()) {
-					return null;
+				if (!distinct.isEmpty()) {
+					QueryExecutionUtility.executeBatch(con,
+							"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
+							distinct, (ps, res) -> {
+								int index = 1;
+								ps.setString(index++, res.get("workspace_resource_id"));
+								ps.setString(index++, res.get("workspace_id"));
+								ps.setString(index++, res.get("resource_id"));
+								ps.setString(index++, res.get("resource_type"));
+								ps.setString(index++, res.get("resource_subtype"));
+							});
 				}
-				QueryExecutionUtility.executeBatch(con,
-						"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
-						resources, (ps, res) -> {
-							int index = 1;
-							ps.setString(index++, res.get("workspace_resource_id"));
-							ps.setString(index++, res.get("workspace_id"));
-							ps.setString(index++, res.get("resource_id"));
-							ps.setString(index++, res.get("resource_type"));
-							ps.setString(index++, res.get("resource_subtype"));
-						});
 				return null;
 			});
 		} catch (Exception e) {
@@ -2944,8 +3079,143 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * Updates a workspace record and replaces <b>all</b> of its resource
-	 * associations - MCP engines/projects, prompts, and skills alike.
+	 * Creates or updates a workspace from its complete definition in one write.
+	 *
+	 * <p>
+	 * A missing WORKSPACE row is inserted, active and owned by {@code owner}. An
+	 * existing row gets the name, description, system prompt and CONFIG_JSON, and
+	 * keeps its owner, active state and creation date. The workspace's resources of
+	 * the {@code managedResourceTypes} are then made exactly {@code resources}: a
+	 * listed resource the workspace lacks is inserted, a listed resource it has
+	 * keeps its row, and a row of a managed type that is not listed is deleted and
+	 * logged. Resources of other types are left untouched. A failure in any step
+	 * rolls back the whole write. When another server saves the workspace or one of
+	 * its resources first, such as a system agent seeded by two servers starting at
+	 * once, the unique key refuses this write's row and the write runs again on the
+	 * saved one ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}).
+	 *
+	 * @param workspaceId          workspace identifier
+	 * @param owner                the owner's user id and login type, stored only
+	 *                             when the workspace is created
+	 * @param name                 workspace display name
+	 * @param description          workspace description payload
+	 * @param systemPrompt         workspace system prompt payload
+	 * @param configJson           the CONFIG_JSON to store, or {@code null} to
+	 *                             clear it
+	 * @param resources            the resources of the managed types, each with
+	 *                             workspace_resource_id, resource_id, resource_type
+	 *                             and resource_subtype
+	 * @param managedResourceTypes the resource types {@code resources} lists
+	 *                             completely
+	 * @return {@code true} when the workspace was created, {@code false} when it
+	 *         was updated
+	 * @throws SQLException if the write fails; nothing is saved
+	 */
+	public static boolean saveWorkspace(String workspaceId, Pair<String, String> owner, String name, String description,
+			String systemPrompt, JSONObject configJson, List<Map<String, String>> resources,
+			Set<String> managedResourceTypes) throws SQLException {
+		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
+		AbstractSqlQueryUtil queryUtil = modelInferenceLogsDb.getQueryUtil();
+		String serializedConfig = configJson == null ? null : configJson.toString();
+		Set<ResourceKey> listed = new HashSet<>();
+		for (Map<String, String> resource : resources) {
+			listed.add(new ResourceKey(resource.get("resource_id"), resource.get("resource_type")));
+		}
+		try {
+			return QueryExecutionUtility.writeRetryingOnDuplicateKey(modelInferenceLogsDb, connection -> {
+				Timestamp now = Utility.getCurrentSqlTimestampUTC();
+				boolean created = !Boolean.TRUE.equals(
+						QueryExecutionUtility.queryOne(connection, "SELECT 1 FROM WORKSPACE WHERE WORKSPACE_ID = ?",
+								ps -> ps.setString(1, workspaceId), rs -> true));
+				if (created) {
+					QueryExecutionUtility.executeUpdate(connection,
+							"INSERT INTO WORKSPACE (WORKSPACE_ID, NAME, DESCRIPTION, SYSTEM_PROMPT, CONFIG_JSON, OWNER, OWNER_TYPE, IS_ACTIVE, DATE_CREATED, DATE_UPDATED) VALUES (?,?,?,?,?,?,?,?,?,?)",
+							ps -> {
+								int index = 1;
+								ps.setString(index++, workspaceId);
+								ps.setString(index++, name);
+								queryUtil.setNullableLargeText(ps, index++, description);
+								queryUtil.setNullableLargeText(ps, index++, systemPrompt);
+								queryUtil.setNullableLargeText(ps, index++, serializedConfig);
+								queryUtil.setNullableString(ps, index++, owner.getValue0());
+								queryUtil.setNullableString(ps, index++, owner.getValue1());
+								ps.setBoolean(index++, true);
+								ps.setTimestamp(index++, now);
+								ps.setTimestamp(index++, now);
+							});
+				} else {
+					QueryExecutionUtility.executeUpdate(connection,
+							"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, CONFIG_JSON = ?, DATE_UPDATED = ? WHERE WORKSPACE_ID = ?",
+							ps -> {
+								int index = 1;
+								ps.setString(index++, name);
+								queryUtil.setNullableLargeText(ps, index++, description);
+								queryUtil.setNullableLargeText(ps, index++, systemPrompt);
+								queryUtil.setNullableLargeText(ps, index++, serializedConfig);
+								ps.setTimestamp(index++, now);
+								ps.setString(index++, workspaceId);
+							});
+				}
+
+				Set<ResourceKey> saved = new HashSet<>(QueryExecutionUtility.queryList(connection,
+						"SELECT RESOURCE_ID, RESOURCE_TYPE FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ?",
+						ps -> ps.setString(1, workspaceId), rs -> new ResourceKey(rs.getString(1), rs.getString(2))));
+				List<Map<String, String>> missing = new ArrayList<>();
+				for (Map<String, String> resource : resources) {
+					ResourceKey key = new ResourceKey(resource.get("resource_id"), resource.get("resource_type"));
+					// a resource listed twice is inserted once
+					if (saved.add(key)) {
+						missing.add(resource);
+					}
+				}
+				// a row with no resource id names nothing to remove
+				List<ResourceKey> unlisted = new ArrayList<>();
+				for (ResourceKey key : saved) {
+					if (key.resourceId() != null && managedResourceTypes.contains(key.resourceType())
+							&& !listed.contains(key)) {
+						unlisted.add(key);
+					}
+				}
+
+				if (!missing.isEmpty()) {
+					QueryExecutionUtility.executeBatch(connection,
+							"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
+							missing, (ps, resource) -> {
+								int index = 1;
+								ps.setString(index++, resource.get("workspace_resource_id"));
+								ps.setString(index++, workspaceId);
+								ps.setString(index++, resource.get("resource_id"));
+								ps.setString(index++, resource.get("resource_type"));
+								ps.setString(index++, resource.get("resource_subtype"));
+							});
+				}
+				if (!unlisted.isEmpty()) {
+					QueryExecutionUtility.executeBatch(connection,
+							"DELETE FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ? AND RESOURCE_ID = ? AND RESOURCE_TYPE = ?",
+							unlisted, (ps, key) -> {
+								ps.setString(1, workspaceId);
+								ps.setString(2, key.resourceId());
+								ps.setString(3, key.resourceType());
+							});
+				}
+				for (ResourceKey key : unlisted) {
+					classLogger.info(
+							"Removing {} resource '{}' from workspace '{}'; its definition no longer lists it.",
+							key.resourceType(), key.resourceId(), workspaceId);
+				}
+				return created;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to save workspace '{}' and its resources.", workspaceId, e);
+			throw new SQLException("Failed to save workspace " + workspaceId + ": " + e.getMessage(), e);
+		}
+	}
+
+	/**
+	 * Updates a workspace record and its {@code CONFIG_JSON}, and replaces
+	 * <b>all</b> of its resource associations - MCP engines/projects, prompts, and
+	 * skills alike - in one write. A failure in any step rolls back the whole
+	 * write.
 	 * <p>
 	 * The supplied {@code resources} list is treated as the complete desired set:
 	 * every existing {@code WORKSPACE_RESOURCE} row for the workspace is deleted
@@ -2953,7 +3223,10 @@ public class ModelInferenceLogsUtils {
 	 * therefore pass the full resource set (including any skills to keep); a
 	 * resource omitted from the list is detached. (Incremental skill attach/detach
 	 * without a full rewrite is available via {@code AttachSkillToWorkspaceReactor}
-	 * / {@code DetachSkillFromWorkspaceReactor}.)
+	 * / {@code DetachSkillFromWorkspaceReactor}.) A resource listed twice is saved
+	 * once. When another save of the workspace inserts one of the resources first,
+	 * the unique key refuses this write's row and the write runs again, replacing
+	 * that save's rows ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}).
 	 *
 	 * @param workspaceId          workspace identifier
 	 * @param workspaceName        workspace display name
@@ -2962,26 +3235,36 @@ public class ModelInferenceLogsUtils {
 	 * @param isActive             active state
 	 * @param resources            complete replacement resource list (engines,
 	 *                             projects, prompts, and skills)
-	 * @throws Exception if update fails
+	 * @param configJsonChange     builds the new {@code CONFIG_JSON} from the
+	 *                             stored one, read in the same write; a
+	 *                             {@code null} change or result leaves the column
+	 *                             untouched
+	 * @throws Exception if update fails; nothing is saved
 	 */
 	public static void updateWorkspaceEntry(String workspaceId, String workspaceName, String workspaceDescription,
-			String systemPrompt, boolean isActive, List<Map<String, String>> resources) throws Exception {
+			String systemPrompt, boolean isActive, List<Map<String, String>> resources,
+			UnaryOperator<JSONObject> configJsonChange) throws Exception {
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
+		AbstractSqlQueryUtil queryUtil = modelInferenceLogsDb.getQueryUtil();
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
+		List<Map<String, String>> distinct = distinctResources(resources);
 
 		try {
-			QueryExecutionUtility.write(modelInferenceLogsDb, con -> {
+			QueryExecutionUtility.writeRetryingOnDuplicateKey(modelInferenceLogsDb, con -> {
 				QueryExecutionUtility.executeUpdate(con,
 						"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, IS_ACTIVE = ?, DATE_UPDATED = ? WHERE WORKSPACE_ID = ?",
 						ps -> {
 							int index = 1;
 							ps.setString(index++, workspaceName);
-							modelInferenceLogsDb.getQueryUtil().setNullableLargeText(ps, index++, workspaceDescription);
-							modelInferenceLogsDb.getQueryUtil().setNullableLargeText(ps, index++, systemPrompt);
+							queryUtil.setNullableLargeText(ps, index++, workspaceDescription);
+							queryUtil.setNullableLargeText(ps, index++, systemPrompt);
 							ps.setBoolean(index++, isActive);
 							ps.setTimestamp(index++, now);
 							ps.setString(index++, workspaceId);
 						});
+				if (configJsonChange != null) {
+					changeWorkspaceConfigJson(con, queryUtil, workspaceId, configJsonChange);
+				}
 
 				QueryExecutionUtility.executeUpdate(con, "DELETE FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ?",
 						ps -> {
@@ -2989,19 +3272,18 @@ public class ModelInferenceLogsUtils {
 							ps.setString(index++, workspaceId);
 						});
 
-				if (resources == null || resources.isEmpty()) {
-					return null;
+				if (!distinct.isEmpty()) {
+					QueryExecutionUtility.executeBatch(con,
+							"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
+							distinct, (ps, res) -> {
+								int index = 1;
+								ps.setString(index++, res.get("workspace_resource_id"));
+								ps.setString(index++, res.get("workspace_id"));
+								ps.setString(index++, res.get("resource_id"));
+								ps.setString(index++, res.get("resource_type"));
+								ps.setString(index++, res.get("resource_subtype"));
+							});
 				}
-				QueryExecutionUtility.executeBatch(con,
-						"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
-						resources, (ps, res) -> {
-							int index = 1;
-							ps.setString(index++, res.get("workspace_resource_id"));
-							ps.setString(index++, res.get("workspace_id"));
-							ps.setString(index++, res.get("resource_id"));
-							ps.setString(index++, res.get("resource_type"));
-							ps.setString(index++, res.get("resource_subtype"));
-						});
 				return null;
 			});
 		} catch (Exception e) {
@@ -3145,32 +3427,6 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * Writes {@code WORKSPACE.CONFIG_JSON} for a workspace. Pass {@code null} to
-	 * clear the column.
-	 *
-	 * @param workspaceId workspace identifier
-	 * @param configJson  parsed JSON to persist, or {@code null} to clear
-	 * @throws SQLException if the update fails
-	 */
-	public static void updateWorkspaceConfigJson(String workspaceId, JSONObject configJson) throws SQLException {
-		if (workspaceId == null || workspaceId.isEmpty()) {
-			throw new IllegalArgumentException("workspaceId is required");
-		}
-		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		String serialized = configJson == null ? null : configJson.toString();
-
-		try {
-			QueryExecutionUtility.write(modelInferenceLogsDb, connection -> {
-				updateWorkspaceConfigJson(connection, modelInferenceLogsDb.getQueryUtil(), workspaceId, serialized);
-				return null;
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to update CONFIG_JSON for workspaceId '{}'.", workspaceId, e);
-			throw new SQLException("Failed to update workspace CONFIG_JSON: " + e.getMessage(), e);
-		}
-	}
-
-	/**
 	 * Writes {@code WORKSPACE.CONFIG_JSON} and DATE_UPDATED for a workspace inside
 	 * the caller's transaction. Closes only the statement it creates.
 	 *
@@ -3210,188 +3466,206 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * Reads, changes and writes back {@code WORKSPACE.CONFIG_JSON} in one write on
-	 * the shared executor, so the change is applied to the value it read. The
+	 * Reads, changes and writes back {@code WORKSPACE.CONFIG_JSON} inside the
+	 * caller's transaction, so the change is applied to the value it read. The
 	 * change returns the JSON to store, or {@code null} to leave the column
 	 * untouched.
 	 *
+	 * @param connection  connection whose transaction the caller owns
+	 * @param queryUtil   dialect of the model inference logs database
 	 * @param workspaceId workspace identifier
 	 * @param change      builds the new config from the current one, which is
 	 *                    {@code null} when missing, blank or unparseable
-	 * @throws SQLException if the read or the write fails; nothing is changed
+	 * @throws Exception if the read or the write fails
 	 */
-	private static void changeWorkspaceConfigJson(String workspaceId, UnaryOperator<JSONObject> change)
-			throws SQLException {
-		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		try {
-			QueryExecutionUtility.write(modelInferenceLogsDb, connection -> {
-				JSONObject updated = change.apply(readWorkspaceConfigJson(connection, workspaceId));
-				if (updated != null) {
-					updateWorkspaceConfigJson(connection, modelInferenceLogsDb.getQueryUtil(), workspaceId,
-							updated.toString());
-				}
-				return null;
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to update CONFIG_JSON for workspaceId '{}'.", workspaceId, e);
-			throw new SQLException("Failed to update workspace CONFIG_JSON: " + e.getMessage(), e);
+	private static void changeWorkspaceConfigJson(Connection connection, AbstractSqlQueryUtil queryUtil,
+			String workspaceId, UnaryOperator<JSONObject> change) throws Exception {
+		JSONObject updated = change.apply(readWorkspaceConfigJson(connection, workspaceId));
+		if (updated != null) {
+			updateWorkspaceConfigJson(connection, queryUtil, workspaceId, updated.toString());
 		}
 	}
 
 	/**
-	 * Updates only the core {@code WORKSPACE} display columns (NAME, DESCRIPTION,
-	 * SYSTEM_PROMPT) plus DATE_UPDATED. Leaves IS_ACTIVE, CONFIG_JSON, and the
-	 * WORKSPACE_RESOURCE rows untouched - unlike
-	 * {@link #updateWorkspaceEntry(String, String, String, String, boolean, List)},
-	 * which replaces the full resource set.
+	 * Attaches a skill to a workspace in one write: the skill's
+	 * {@code WORKSPACE_RESOURCE} row is inserted when the workspace has none, and
+	 * the skill is added to {@code WORKSPACE.CONFIG_JSON.skills[]}, which mirrors
+	 * those rows, as {@link #configWithSkill(JSONObject, String, String)}
+	 * describes. Attaching a skill the workspace already has saves no new row, and
+	 * when another attach saves the skill's row first, the unique key refuses this
+	 * write's row and the write runs again on the saved one
+	 * ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}). A failure in any
+	 * step rolls back the whole write.
 	 *
-	 * <p>
-	 * Used by {@code SystemAgentSeeder} to self-heal the legacy display columns on
-	 * every boot the same way
-	 * {@link #updateWorkspaceConfigJson(String, JSONObject)} self-heals the config
-	 * mirror. The legacy SYSTEM_PROMPT column is what GetWorkspace/ListWorkspaces
-	 * surface to the FE, so it must track the seeded prompt or the UI shows a stale
-	 * value after the constant changes.
-	 *
-	 * @param workspaceId  workspace identifier
-	 * @param name         workspace display name
-	 * @param description  workspace description payload
-	 * @param systemPrompt workspace system prompt payload
-	 * @throws SQLException if the update fails
+	 * @param workspaceId   workspace identifier
+	 * @param skillId       skill identifier to attach
+	 * @param pinnedVersion optional pinned version, saved as a new row's
+	 *                      RESOURCE_SUBTYPE and the mirror entry's
+	 *                      {@code pinned_version}; omitted when null/empty
+	 * @return the skill's resource row and whether it was inserted
+	 * @throws SQLException if the write fails; nothing is saved
 	 */
-	public static void updateWorkspaceCoreFields(String workspaceId, String name, String description,
-			String systemPrompt) throws SQLException {
+	public static SkillAttachment attachSkillToWorkspace(String workspaceId, String skillId, String pinnedVersion)
+			throws SQLException {
 		if (workspaceId == null || workspaceId.isEmpty()) {
 			throw new IllegalArgumentException("workspaceId is required");
 		}
+		if (skillId == null || skillId.isEmpty()) {
+			throw new IllegalArgumentException("skillId is required");
+		}
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		Timestamp now = Utility.getCurrentSqlTimestampUTC();
-
 		try {
-			QueryExecutionUtility.executeUpdate(modelInferenceLogsDb,
-					"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, DATE_UPDATED = ? WHERE WORKSPACE_ID = ?",
-					ps -> {
-						int index = 1;
-						ps.setString(index++, name);
-						modelInferenceLogsDb.getQueryUtil().setNullableLargeText(ps, index++, description);
-						modelInferenceLogsDb.getQueryUtil().setNullableLargeText(ps, index++, systemPrompt);
-						ps.setTimestamp(index++, now);
-						ps.setString(index++, workspaceId);
-					});
+			return QueryExecutionUtility.writeRetryingOnDuplicateKey(modelInferenceLogsDb, connection -> {
+				String existingId = QueryExecutionUtility.queryOne(connection,
+						"SELECT WORKSPACE_RESOURCE_ID FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ? AND RESOURCE_ID = ? AND RESOURCE_TYPE = ?",
+						ps -> {
+							ps.setString(1, workspaceId);
+							ps.setString(2, skillId);
+							ps.setString(3, SKILL_RESOURCE_TYPE);
+						}, rs -> rs.getString(1));
+				SkillAttachment attachment = existingId != null ? new SkillAttachment(existingId, false)
+						: new SkillAttachment(GUID.v7().toString(), true);
+				if (attachment.created()) {
+					QueryExecutionUtility.executeUpdate(connection,
+							"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
+							ps -> {
+								ps.setString(1, attachment.workspaceResourceId());
+								ps.setString(2, workspaceId);
+								ps.setString(3, skillId);
+								ps.setString(4, SKILL_RESOURCE_TYPE);
+								ps.setString(5,
+										pinnedVersion == null || pinnedVersion.isEmpty() ? null : pinnedVersion);
+							});
+				}
+				changeWorkspaceConfigJson(connection, modelInferenceLogsDb.getQueryUtil(), workspaceId,
+						cfg -> configWithSkill(cfg, skillId, pinnedVersion));
+				return attachment;
+			});
 		} catch (Exception e) {
-			classLogger.error("Failed to update core fields for workspaceId '{}'.", workspaceId, e);
-			throw new SQLException("Failed to update workspace core fields: " + e.getMessage(), e);
+			classLogger.error("Failed to attach skill '{}' to workspace '{}'.", skillId, workspaceId, e);
+			throw new SQLException("Failed to attach skill " + skillId + ": " + e.getMessage(), e);
 		}
 	}
 
 	/**
-	 * Adds a skill reference to {@code WORKSPACE.CONFIG_JSON.skills[]}, mirroring
-	 * the authoritative {@code WORKSPACE_RESOURCE} row so the two stores stay in
-	 * sync - the same dual-write pattern MCPs use
-	 * ({@code EditWorkspaceReactor.mirrorCoreFieldsIntoConfigJson}). Idempotent: a
-	 * skill already present (matched by {@code skill_id}) is left untouched and no
-	 * write is issued.
+	 * Detaches a skill from a workspace in one write: the skill's
+	 * {@code WORKSPACE_RESOURCE} rows are deleted and the skill is removed from
+	 * {@code WORKSPACE.CONFIG_JSON.skills[]}, as
+	 * {@link #configWithoutSkill(JSONObject, String)} describes. The mirror is
+	 * cleared even when the workspace has no row for the skill. A failure in any
+	 * step rolls back the whole write.
+	 *
+	 * @param workspaceId workspace identifier
+	 * @param skillId     skill identifier to detach
+	 * @return the number of resource rows deleted
+	 * @throws SQLException if the write fails; nothing is changed
+	 */
+	public static int detachSkillFromWorkspace(String workspaceId, String skillId) throws SQLException {
+		if (workspaceId == null || workspaceId.isEmpty()) {
+			throw new IllegalArgumentException("workspaceId is required");
+		}
+		if (skillId == null || skillId.isEmpty()) {
+			throw new IllegalArgumentException("skillId is required");
+		}
+		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
+		try {
+			return QueryExecutionUtility.write(modelInferenceLogsDb, connection -> {
+				int deleted = QueryExecutionUtility.executeUpdate(connection,
+						"DELETE FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ? AND RESOURCE_ID = ? AND RESOURCE_TYPE = ?",
+						ps -> {
+							ps.setString(1, workspaceId);
+							ps.setString(2, skillId);
+							ps.setString(3, SKILL_RESOURCE_TYPE);
+						});
+				changeWorkspaceConfigJson(connection, modelInferenceLogsDb.getQueryUtil(), workspaceId,
+						cfg -> configWithoutSkill(cfg, skillId));
+				return deleted;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to detach skill '{}' from workspace '{}'.", skillId, workspaceId, e);
+			throw new SQLException("Failed to detach skill " + skillId + ": " + e.getMessage(), e);
+		}
+	}
+
+	/**
+	 * Adds a skill reference to a workspace config's {@code skills[]}, the mirror
+	 * of the workspace's SKILL rows in {@code WORKSPACE_RESOURCE}, the same
+	 * dual-write pattern MCPs use
+	 * ({@code AbstractWorkspaceReactor.configJsonWithCoreFields}). A skill already
+	 * present (matched by {@code skill_id}) is left untouched.
 	 *
 	 * <p>
 	 * The entry shape matches what {@code AgentConfigLoader.resolveSkills} reads:
 	 * {@code { "skill_id": <id>, "pinned_version": <optional> }}. Note the key is
 	 * {@code skill_id} - NOT {@code id} as the MCP mirror uses.
 	 *
-	 * <p>
-	 * The config is read, changed and written back in one write on the shared
-	 * executor; a failed read changes nothing. The {@code WORKSPACE_RESOURCE} row
-	 * this mirrors is written by its caller in a separate operation, so the two
-	 * stores are kept in step by the caller, not by one transaction.
-	 *
-	 * @param workspaceId   workspace identifier
+	 * @param cfg           the stored config, or {@code null} when missing, blank
+	 *                      or unparseable
 	 * @param skillId       skill identifier to add
 	 * @param pinnedVersion optional pinned version; the key is omitted when
 	 *                      null/empty
-	 * @throws SQLException if the CONFIG_JSON read or write fails
+	 * @return the config to store, or {@code null} when the skill is already
+	 *         present and nothing needs writing
 	 */
-	public static void addSkillToWorkspaceConfigJson(String workspaceId, String skillId, String pinnedVersion)
-			throws SQLException {
-		if (workspaceId == null || workspaceId.isEmpty()) {
-			throw new IllegalArgumentException("workspaceId is required");
+	private static JSONObject configWithSkill(JSONObject cfg, String skillId, String pinnedVersion) {
+		JSONObject config = cfg;
+		if (config == null) {
+			config = new JSONObject();
+			config.put("schema_version", 1);
 		}
-		if (skillId == null || skillId.isEmpty()) {
-			throw new IllegalArgumentException("skillId is required");
+		JSONArray skills = config.optJSONArray("skills");
+		if (skills == null) {
+			skills = new JSONArray();
 		}
-		changeWorkspaceConfigJson(workspaceId, cfg -> {
-			if (cfg == null) {
-				cfg = new JSONObject();
-				cfg.put("schema_version", 1);
+		for (int i = 0; i < skills.length(); i++) {
+			JSONObject s = skills.optJSONObject(i);
+			if (s != null && skillId.equals(s.optString("skill_id", null))) {
+				return null;
 			}
-			JSONArray skills = cfg.optJSONArray("skills");
-			if (skills == null) {
-				skills = new JSONArray();
-			}
-			// Dedup by skill_id - keep the mirror idempotent like the attach reactor
-			// itself.
-			for (int i = 0; i < skills.length(); i++) {
-				JSONObject s = skills.optJSONObject(i);
-				if (s != null && skillId.equals(s.optString("skill_id", null))) {
-					return null;
-				}
-			}
-			JSONObject entry = new JSONObject();
-			entry.put("skill_id", skillId);
-			if (pinnedVersion != null && !pinnedVersion.isEmpty()) {
-				entry.put("pinned_version", pinnedVersion);
-			}
-			skills.put(entry);
-			cfg.put("skills", skills);
-			return cfg;
-		});
+		}
+		JSONObject entry = new JSONObject();
+		entry.put("skill_id", skillId);
+		if (pinnedVersion != null && !pinnedVersion.isEmpty()) {
+			entry.put("pinned_version", pinnedVersion);
+		}
+		skills.put(entry);
+		config.put("skills", skills);
+		return config;
 	}
 
 	/**
-	 * Removes a skill reference from {@code WORKSPACE.CONFIG_JSON.skills[]},
-	 * mirroring deletion of the {@code WORKSPACE_RESOURCE} row. No-op (no write)
-	 * when the workspace has no CONFIG_JSON, no {@code skills} array, or the skill
-	 * is not present.
+	 * Removes a skill reference from a workspace config's {@code skills[]}.
 	 *
-	 * <p>
-	 * The config is read, changed and written back in one write on the shared
-	 * executor; a failed read changes nothing. The {@code WORKSPACE_RESOURCE} row
-	 * this mirrors is deleted by its caller in a separate operation, so the two
-	 * stores are kept in step by the caller, not by one transaction.
-	 *
-	 * @param workspaceId workspace identifier
-	 * @param skillId     skill identifier to remove
-	 * @throws SQLException if the CONFIG_JSON read or write fails
+	 * @param cfg     the stored config, or {@code null} when missing, blank or
+	 *                unparseable
+	 * @param skillId skill identifier to remove
+	 * @return the config to store, or {@code null} when the config, its
+	 *         {@code skills} array or the skill is missing and nothing needs
+	 *         writing
 	 */
-	public static void removeSkillFromWorkspaceConfigJson(String workspaceId, String skillId) throws SQLException {
-		if (workspaceId == null || workspaceId.isEmpty()) {
-			throw new IllegalArgumentException("workspaceId is required");
+	private static JSONObject configWithoutSkill(JSONObject cfg, String skillId) {
+		if (cfg == null) {
+			return null;
 		}
-		if (skillId == null || skillId.isEmpty()) {
-			throw new IllegalArgumentException("skillId is required");
+		JSONArray skills = cfg.optJSONArray("skills");
+		if (skills == null || skills.length() == 0) {
+			return null;
 		}
-		changeWorkspaceConfigJson(workspaceId, cfg -> {
-			if (cfg == null) {
-				return null;
+		JSONArray kept = new JSONArray();
+		boolean removed = false;
+		for (int i = 0; i < skills.length(); i++) {
+			JSONObject s = skills.optJSONObject(i);
+			if (s != null && skillId.equals(s.optString("skill_id", null))) {
+				removed = true;
+				continue;
 			}
-			JSONArray skills = cfg.optJSONArray("skills");
-			if (skills == null || skills.length() == 0) {
-				return null;
-			}
-			JSONArray kept = new JSONArray();
-			boolean removed = false;
-			for (int i = 0; i < skills.length(); i++) {
-				JSONObject s = skills.optJSONObject(i);
-				if (s != null && skillId.equals(s.optString("skill_id", null))) {
-					removed = true;
-					continue;
-				}
-				kept.put(skills.get(i));
-			}
-			if (!removed) {
-				return null;
-			}
-			cfg.put("skills", kept);
-			return cfg;
-		});
+			kept.put(skills.get(i));
+		}
+		if (!removed) {
+			return null;
+		}
+		cfg.put("skills", kept);
+		return cfg;
 	}
 
 	/**
@@ -3775,103 +4049,6 @@ public class ModelInferenceLogsUtils {
 	}
 
 	/**
-	 * Creates one workspace-resource association row.
-	 *
-	 * @param workspaceResourceId workspace-resource identifier
-	 * @param workspaceId         workspace identifier
-	 * @param resourceId          resource identifier
-	 * @param resourceType        resource type
-	 * @param resourceSubType     resource subtype
-	 * @throws Exception if insert fails
-	 */
-	public static void createNewWorkspaceResource(String workspaceResourceId, String workspaceId, String resourceId,
-			String resourceType, String resourceSubType) throws Exception {
-		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		try {
-			QueryExecutionUtility.executeUpdate(modelInferenceLogsDb,
-					"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)",
-					ps -> {
-						int index = 1;
-						ps.setString(index++, workspaceResourceId);
-						ps.setString(index++, workspaceId);
-						ps.setString(index++, resourceId);
-						ps.setString(index++, resourceType);
-						ps.setString(index++, resourceSubType);
-					});
-		} catch (Exception e) {
-			classLogger.error("Failed to create workspace resource '{}' for workspaceId '{}'.", workspaceResourceId,
-					workspaceId, e);
-			throw new IllegalArgumentException("Error creating workspace resource: " + e.getMessage(), e);
-		}
-	}
-
-	/**
-	 * Returns the workspace-resource row matching the (workspaceId, resourceId,
-	 * resourceType) tuple, or {@code null} when no row exists. Used by the skill
-	 * attach reactor to detect already-attached skills before issuing an insert.
-	 *
-	 * @param workspaceId  workspace identifier
-	 * @param resourceId   resource identifier (e.g. SKILL_ID)
-	 * @param resourceType resource type discriminator (e.g. "SKILL")
-	 * @return row with keys {@code workspace_resource_id, workspace_id,
-	 *         resource_id, resource_type, resource_subtype}, or {@code null}
-	 */
-	public static Map<String, Object> findWorkspaceResource(String workspaceId, String resourceId,
-			String resourceType) {
-		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		try {
-			return QueryExecutionUtility.queryOne(modelInferenceLogsDb,
-					"SELECT WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE "
-							+ "FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ? AND RESOURCE_ID = ? AND RESOURCE_TYPE = ?",
-					ps -> {
-						ps.setString(1, workspaceId);
-						ps.setString(2, resourceId);
-						ps.setString(3, resourceType);
-					}, rs -> {
-						Map<String, Object> row = new HashMap<>();
-						row.put("workspace_resource_id", rs.getString(1));
-						row.put("workspace_id", rs.getString(2));
-						row.put("resource_id", rs.getString(3));
-						row.put("resource_type", rs.getString(4));
-						row.put("resource_subtype", rs.getString(5));
-						return row;
-					});
-		} catch (Exception e) {
-			classLogger.error(
-					"Failed to look up workspace resource for workspaceId '{}', resourceId '{}', resourceType '{}'.",
-					workspaceId, resourceId, resourceType, e);
-		}
-		return null;
-	}
-
-	/**
-	 * Deletes the workspace-resource row(s) matching the (workspaceId, resourceId,
-	 * resourceType) tuple. No-op when no row exists.
-	 *
-	 * @param workspaceId  workspace identifier
-	 * @param resourceId   resource identifier (e.g. SKILL_ID)
-	 * @param resourceType resource type discriminator (e.g. "SKILL")
-	 * @return number of rows deleted
-	 */
-	public static int deleteWorkspaceResource(String workspaceId, String resourceId, String resourceType) {
-		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		try {
-			return QueryExecutionUtility.executeUpdate(modelInferenceLogsDb,
-					"DELETE FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ? AND RESOURCE_ID = ? AND RESOURCE_TYPE = ?",
-					ps -> {
-						ps.setString(1, workspaceId);
-						ps.setString(2, resourceId);
-						ps.setString(3, resourceType);
-					});
-		} catch (Exception e) {
-			classLogger.error(
-					"Failed to delete workspace resource for workspaceId '{}', resourceId '{}', resourceType '{}'.",
-					workspaceId, resourceId, resourceType, e);
-			throw new IllegalArgumentException("Error deleting workspace resource: " + e.getMessage(), e);
-		}
-	}
-
-	/**
 	 * Fetches workspace resources with optional type/subtype filters.
 	 *
 	 * @param workspaceId     workspace identifier
@@ -3913,44 +4090,6 @@ public class ModelInferenceLogsUtils {
 					"Failed to fetch workspace resources for workspaceId '{}', resourceType '{}', resourceSubType '{}'.",
 					workspaceId, resourceType, resourceSubType, e);
 			throw new IllegalArgumentException("Error fetching workspace resources: " + e.getMessage(), e);
-		}
-	}
-
-	/**
-	 * Marks a workspace as inactive.
-	 *
-	 * @param workspaceId workspace identifier
-	 */
-	public static void doSetWorkspaceToInactive(String workspaceId) {
-		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		try {
-			QueryExecutionUtility.executeUpdate(modelInferenceLogsDb,
-					"UPDATE WORKSPACE SET IS_ACTIVE = ? WHERE WORKSPACE_ID = ?", ps -> {
-						ps.setBoolean(1, false);
-						ps.setString(2, workspaceId);
-					});
-		} catch (Exception e) {
-			classLogger.error("Failed to set workspace inactive for workspaceId '{}'.", workspaceId, e);
-			throw new IllegalArgumentException("Error deactivating workspace: " + e.getMessage(), e);
-		}
-	}
-
-	/**
-	 * Marks a workspace as active.
-	 *
-	 * @param workspaceId workspace identifier
-	 */
-	public static void doSetWorksapceToActive(String workspaceId) {
-		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		try {
-			QueryExecutionUtility.executeUpdate(modelInferenceLogsDb,
-					"UPDATE WORKSPACE SET IS_ACTIVE = ? WHERE WORKSPACE_ID = ?", ps -> {
-						ps.setBoolean(1, true);
-						ps.setString(2, workspaceId);
-					});
-		} catch (Exception e) {
-			classLogger.error("Failed to set workspace active for workspaceId '{}'.", workspaceId, e);
-			throw new IllegalArgumentException("Error deactivating workspace: " + e.getMessage(), e);
 		}
 	}
 
@@ -4387,21 +4526,19 @@ public class ModelInferenceLogsUtils {
 	 *
 	 * <p>
 	 * Attach writes the WORKSPACE_RESOURCE row AND the CONFIG_JSON.skills[] mirror
-	 * (see {@code AttachSkillToWorkspaceReactor}); delete must clear BOTH. Skipping
-	 * the mirror leaves a dangling skill id that
+	 * (see {@link #attachSkillToWorkspace(String, String, String)}); delete must
+	 * clear BOTH. Skipping the mirror leaves a dangling skill id that
 	 * {@code AgentConfigLoader.resolveSkills} still returns, so the run-time
 	 * {@code SkillStager} fails it every run.
 	 *
 	 * <p>
-	 * The referencing workspaces are read and the rows deleted in one write on the
-	 * shared executor. The mirror is scrubbed after that write commits, one
-	 * workspace at a time through
-	 * {@link #removeSkillFromWorkspaceConfigJson(String, String)}; a scrub that
-	 * fails is logged and the remaining workspaces are still scrubbed.
+	 * The referencing workspaces are read, the rows deleted and each workspace's
+	 * mirror scrubbed in one write, as
+	 * {@link #configWithoutSkill(JSONObject, String)} describes. A config that
+	 * cannot be parsed is left as it is.
 	 *
 	 * @param projectId skill project identifier
-	 * @throws IllegalArgumentException if the rows cannot be deleted; no mirror is
-	 *                                  scrubbed then
+	 * @throws IllegalArgumentException if the write fails; nothing is changed
 	 */
 	public static void detachSkillFromAllWorkspaces(String projectId) {
 		if (!SystemEngineRegistry.isModelInferenceLogsDbLoaded()) {
@@ -4410,44 +4547,30 @@ public class ModelInferenceLogsUtils {
 			return;
 		}
 		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
-		List<String> affectedWorkspaceIds;
 		try {
-			affectedWorkspaceIds = QueryExecutionUtility.write(modelInferenceLogsDb, con -> {
-				List<String> workspaceIds = new ArrayList<>();
-				try (PreparedStatement sel = con.prepareStatement(
-						"SELECT DISTINCT WORKSPACE_ID FROM WORKSPACE_RESOURCE WHERE RESOURCE_TYPE = ? AND RESOURCE_ID = ?")) {
-					sel.setString(1, "SKILL");
-					sel.setString(2, projectId);
-					try (ResultSet rs = sel.executeQuery()) {
-						while (rs.next()) {
-							String wsId = rs.getString(1);
-							if (wsId != null && !wsId.trim().isEmpty()) {
-								workspaceIds.add(wsId);
-							}
-						}
+			QueryExecutionUtility.write(modelInferenceLogsDb, connection -> {
+				List<String> workspaceIds = QueryExecutionUtility.queryList(connection,
+						"SELECT DISTINCT WORKSPACE_ID FROM WORKSPACE_RESOURCE WHERE RESOURCE_TYPE = ? AND RESOURCE_ID = ?",
+						ps -> {
+							ps.setString(1, SKILL_RESOURCE_TYPE);
+							ps.setString(2, projectId);
+						}, rs -> rs.getString(1));
+				QueryExecutionUtility.executeUpdate(connection,
+						"DELETE FROM WORKSPACE_RESOURCE WHERE RESOURCE_TYPE = ? AND RESOURCE_ID = ?", ps -> {
+							ps.setString(1, SKILL_RESOURCE_TYPE);
+							ps.setString(2, projectId);
+						});
+				for (String workspaceId : workspaceIds) {
+					if (workspaceId != null && !workspaceId.trim().isEmpty()) {
+						changeWorkspaceConfigJson(connection, modelInferenceLogsDb.getQueryUtil(), workspaceId,
+								cfg -> configWithoutSkill(cfg, projectId));
 					}
 				}
-				try (PreparedStatement ps = con.prepareStatement(
-						"DELETE FROM WORKSPACE_RESOURCE WHERE RESOURCE_TYPE = ? AND RESOURCE_ID = ?")) {
-					ps.setString(1, "SKILL");
-					ps.setString(2, projectId);
-					ps.execute();
-				}
-				return workspaceIds;
+				return null;
 			});
 		} catch (Exception e) {
 			classLogger.error("Failed to detach skill '{}' from workspaces.", projectId, e);
 			throw new IllegalArgumentException("Error detaching skill from workspaces: " + e.getMessage(), e);
-		}
-
-		for (String workspaceId : affectedWorkspaceIds) {
-			try {
-				removeSkillFromWorkspaceConfigJson(workspaceId, projectId);
-			} catch (Exception e) {
-				classLogger.warn(
-						"Detached skill '{}' but failed to scrub it from CONFIG_JSON.skills[] for workspace '{}': {}",
-						projectId, workspaceId, e.getMessage());
-			}
 		}
 	}
 

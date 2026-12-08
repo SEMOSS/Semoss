@@ -270,8 +270,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		SecurityNativeUserUtils.addNativeUser(newUser, "Test123!");
 
 		Timestamp ts = Timestamp.valueOf(LocalDateTime.now());
-		SecurityNativeUserUtils.storeUserPassword(newUser.getId(), newUser.getProvider().toString(), "hashed", "salt",
-				ts);
+		storePassword(newUser.getId(), newUser.getProvider().toString(), "hashed", "salt", ts);
 	}
 
 	@Test
@@ -286,8 +285,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			// each newer than the password the user was added with
 			for (int i = 0; i < 5; i++) {
 				Timestamp ts = Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, i));
-				SecurityNativeUserUtils.storeUserPassword(newUser.getId(), newUser.getProvider().toString(),
-						"hashed" + i, "salt", ts);
+				storePassword(newUser.getId(), newUser.getProvider().toString(), "hashed" + i, "salt", ts);
 			}
 
 			// the newest three are kept
@@ -311,10 +309,8 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY_DELETE", "DELETE", "PASSWORD_HISTORY");
 			try {
 				// the older password is deleted after the new one is stored
-				assertThrows(SQLException.class,
-						() -> SecurityNativeUserUtils.storeUserPassword(newUser.getId(),
-								newUser.getProvider().toString(), "hashed", "salt",
-								Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, 0))));
+				assertThrows(SQLException.class, () -> storePassword(newUser.getId(), newUser.getProvider().toString(),
+						"hashed", "salt", Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, 0))));
 			} finally {
 				UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY_DELETE");
 			}
@@ -323,6 +319,28 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		} finally {
 			requirements.setPassReuseCount(reuseCount);
 		}
+	}
+
+	/**
+	 * Stores a password in the user's history in one write, with the password reuse
+	 * rule read first, as a password change does.
+	 *
+	 * @param userId       the user id
+	 * @param type         the user's login type
+	 * @param hashPassword the hashed password
+	 * @param salt         the password's salt
+	 * @param timestamp    when the password was set
+	 * @throws Exception when the history cannot be saved, in which case nothing is
+	 *                   saved
+	 */
+	private void storePassword(String userId, String type, String hashPassword, String salt, Timestamp timestamp)
+			throws Exception {
+		int passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
+		QueryExecutionUtility.write(securityDb, connection -> {
+			SecurityNativeUserUtils.storeUserPassword(connection, userId, type, hashPassword, salt, timestamp,
+					passReuseCount);
+			return null;
+		});
 	}
 
 	/**
@@ -534,7 +552,7 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			AccessToken newUser = UnitTestSecurityAuthUtils.createAccessToken("test");
 			assertTrue(SecurityNativeUserUtils.addNativeUser(newUser, "Test123!"));
 			String salt = AbstractSecurityUtils.generateSalt();
-			SecurityNativeUserUtils.storeUserPassword(newUser.getId(), newUser.getProvider().toString(),
+			storePassword(newUser.getId(), newUser.getProvider().toString(),
 					AbstractSecurityUtils.hash("Other123!", salt), salt,
 					Timestamp.valueOf(LocalDateTime.of(2100, 1, 1, 0, 0)));
 

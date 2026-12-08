@@ -62,7 +62,7 @@ With the integration of GenAI capabilities, managing prompts effectively is cruc
         *   `METAKEY` (VARCHAR) — The metadata category (e.g., `"tag"`, `"department"`, `"region"`)
         *   `METAVALUE` (VARCHAR) — The metadata value
         *   `METAORDER` (INTEGER) — Ordering within a given metakey
-    *   `PROMPTMETAKEYS`: Registry of available metadata keys, synced from the security database's `USERMETAKEYS` table on first use. Stores display configuration for each metakey.
+    *   `PROMPTMETAKEYS`: Registry of the metadata keys a prompt can have (markdown, description, tag, domain, data classification and data restrictions), with the display configuration of each.
         *   `METAKEY` (VARCHAR) — The metadata key name
         *   `SINGLEMULTI` (VARCHAR) — Whether the key accepts single or multiple values
         *   `DISPLAYORDER` (INTEGER) — Display ordering
