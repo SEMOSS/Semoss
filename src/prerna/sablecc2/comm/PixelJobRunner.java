@@ -38,6 +38,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 
+import prerna.auth.User;
+import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.PixelRunner;
@@ -94,6 +96,12 @@ public class PixelJobRunner implements Runnable {
 		String projectId = insight.getContextProjectId();
 		if (projectId != null && !projectId.isBlank()) {
 			enrichedContextMap.put("projectId", projectId);
+		}
+		// Websocket-submitted pixels do not pass through the servlet filter that sets
+		// the user in the log context, so take it from the insight's signed-in user.
+		User logUser = insight.getUser();
+		if (logUser != null && logUser.getPrimaryLoginToken() != null) {
+			enrichedContextMap.put(SemossLogUtils.USER_ID, logUser.getPrimaryLoginToken().getId());
 		}
 		try (var ctx = CloseableThreadContext.putAll(enrichedContextMap)) {
 			// set ThreadStore
