@@ -237,15 +237,6 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 	 */
 	static int getMaxUserProjectPermission(User user, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// String userFilters = getUserFilters(user);
-		// // query the database
-		// String query = "SELECT DISTINCT ENGINEPERMISSION.PERMISSION FROM
-		// ENGINEPERMISSION "
-		// + "WHERE ENGINEID='" + engineId + "' AND USERID IN " + userFilters + " ORDER
-		// BY PERMISSION";
-		// IRawSelectWrapper wrapper =
-		// WrapperManager.getInstance().getRawWrapper(securityDb, query);
-
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));

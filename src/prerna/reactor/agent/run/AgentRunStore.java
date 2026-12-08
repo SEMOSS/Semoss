@@ -102,7 +102,9 @@ public final class AgentRunStore {
 	 * The FROM clause of the run reads: each run, with its room left joined, so a
 	 * run whose room has no row is still read.
 	 */
-	// Rooms are keyed per user, so the name join must match on both columns.
+	// A room id names one room, since a ROOM row is added only when no row has
+	// its id, so the join needs no login type. It also matches the user id, so a
+	// run never reads another person's room.
 	private static final String ACTIVITY_LOG_FROM = "FROM AGENT_RUN ar "
 			+ "LEFT JOIN ROOM r ON ar.ROOM_ID = r.ROOM_ID AND ar.USER_ID = r.USER_ID";
 
@@ -120,6 +122,14 @@ public final class AgentRunStore {
 	 * subagent run
 	 */
 	private static final String ROOM_ROOT_RUN_CONDITION = "ar.ROOM_ID IS NOT NULL AND ar.PARENT_RUN_ID IS NULL";
+	/**
+	 * Joins a child run, aliased {@code child}, to the run that started it, aliased
+	 * {@code parent}: the parent's run id, and the same user id and login type. Two
+	 * runs with no login type match on the id.
+	 */
+	private static final String CHILD_OF_PARENT_JOIN = "child.PARENT_RUN_ID = parent.RUN_ID "
+			+ "AND child.USER_ID = parent.USER_ID AND (child.USER_TYPE = parent.USER_TYPE "
+			+ "OR (child.USER_TYPE IS NULL AND parent.USER_TYPE IS NULL))";
 
 	/**
 	 * One row per room and user for a list of rooms with agent runs: its agent, its
@@ -436,8 +446,8 @@ public final class AgentRunStore {
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__COMPLETED_AT", "completedAt"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_ID", "userId"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_TYPE", "userType"));
-			// The room's name, through a left join on the room id and the user id, since
-			// rooms are keyed per user; a run with no room row is still read
+			// The room's name, through a left join on the room id and the user id, as in
+			// ACTIVITY_LOG_FROM; a run with no room row is still read
 			qs.addRelation("AGENT_RUN__ROOM_ID", "ROOM__ROOM_ID", "left.outer.join");
 			qs.addRelation("AGENT_RUN__USER_ID", "ROOM__USER_ID", "left.outer.join");
 			// Matched by the run id alone, with no user condition
@@ -1167,9 +1177,8 @@ public final class AgentRunStore {
 					"SELECT child.RUN_ID AS CHILD_RUN_ID, child.PARENT_RUN_ID, child.STATUS, child.FINAL_OUTPUT, "
 							+ "child.ERROR_MESSAGE, child.REQUEST_JSON, child.USER_ID, child.USER_TYPE, "
 							+ "parent.ROOM_ID AS PARENT_ROOM_ID, " + "parent.REQUEST_JSON AS PARENT_REQUEST_JSON "
-							+ "FROM AGENT_RUN child JOIN AGENT_RUN parent ON child.PARENT_RUN_ID = parent.RUN_ID "
-							+ "AND child.USER_ID = parent.USER_ID WHERE child.PARENT_RUN_ID IS NOT NULL "
-							+ "AND child.STATUS IN (?, ?, ?)");
+							+ "FROM AGENT_RUN child JOIN AGENT_RUN parent ON " + CHILD_OF_PARENT_JOIN
+							+ " WHERE child.PARENT_RUN_ID IS NOT NULL AND child.STATUS IN (?, ?, ?)");
 			// Each optional value narrows the read: a child, parent, parent room or user
 			if (childRunId != null && !childRunId.isBlank()) {
 				query.append(" AND child.RUN_ID = ?");
@@ -1498,8 +1507,8 @@ public final class AgentRunStore {
 		ResultSet rs = null;
 		try {
 			// The child's row joined to its parent's row, for the parent's room
-			ps = db.getPreparedStatement("SELECT parent.ROOM_ID FROM AGENT_RUN child JOIN AGENT_RUN parent "
-					+ "ON child.PARENT_RUN_ID = parent.RUN_ID AND child.USER_ID = parent.USER_ID WHERE child.RUN_ID = ?");
+			ps = db.getPreparedStatement("SELECT parent.ROOM_ID FROM AGENT_RUN child JOIN AGENT_RUN parent ON "
+					+ CHILD_OF_PARENT_JOIN + " WHERE child.RUN_ID = ?");
 			ps.setString(1, childRunId);
 			rs = ps.executeQuery();
 			return rs.next() ? rs.getString(1) : null;

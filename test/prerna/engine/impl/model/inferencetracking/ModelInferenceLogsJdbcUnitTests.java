@@ -273,6 +273,26 @@ class ModelInferenceLogsJdbcUnitTests {
 	}
 
 	@Test
+	void aRoomsMessagesAreSavedOnlyUnderItsOwnersLogin() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute(
+					"CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, USER_TYPE VARCHAR, ROOM_NAME VARCHAR, "
+							+ "MODEL_ID VARCHAR, MESSAGES CLOB, UPDATED_AT TIMESTAMP)",
+					"INSERT INTO ROOM (ROOM_ID, USER_ID, USER_TYPE, MESSAGES) VALUES ('r', 'u', 'NATIVE', '[]')");
+
+			assertFalse(ModelInferenceLogsUtils.llm2_updateRoomMessages("r", U_MICROSOFT, "[\"other login\"]"));
+			assertFalse(ModelInferenceLogsUtils.llm2_updateRoomMessages("r", U_MICROSOFT, "[\"other login\"]",
+					"renamed", "model"));
+			assertEquals("[]", db.value("SELECT MESSAGES FROM ROOM"));
+			assertNull(db.value("SELECT ROOM_NAME FROM ROOM"));
+
+			assertTrue(ModelInferenceLogsUtils.llm2_updateRoomMessages("r", U, "[\"owner\"]", "renamed", "model"));
+			assertEquals("[\"owner\"]", db.value("SELECT MESSAGES FROM ROOM"));
+			assertEquals("renamed", db.value("SELECT ROOM_NAME FROM ROOM"));
+		}
+	}
+
+	@Test
 	void aRoomIsInactiveOnlyOnceItsUsersRowIsMarkedSo() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			// the query struct names the table and columns as created below, with no OWL

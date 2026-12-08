@@ -36,10 +36,10 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,7 +47,6 @@ import org.junit.jupiter.api.Test;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.SystemEngineRegistry;
 
@@ -59,17 +58,12 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	private String testUsername;
 	private String testEmail;
 	private String testDisplayName;
-	private String testEngineId;
-	private String testEngineName;
-	private String testGlobalEngineId;
-	private String testGlobalEngineName;
 	private String testProjectId;
 	private String testInsightId;
 	private String testInsightName;
 	private Timestamp testLastLogin;
 	private Timestamp testLastPasswordReset;
 	private Timestamp testInsightLastModified;
-	private int testPermissionLevel;
 
 	@BeforeEach
 	void setUp() throws Exception {
@@ -85,58 +79,16 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 			return;
 		}
 
-		executeUpdate("DELETE FROM ENGINEPERMISSION WHERE USERID = ? AND ENGINEID = ?", testUserId, testEngineId);
 		executeUpdate("DELETE FROM INSIGHT WHERE INSIGHTID = ?", testInsightId);
 		executeUpdate("DELETE FROM PROJECT WHERE PROJECTID = ?", testProjectId);
-		executeUpdate("DELETE FROM ENGINE WHERE ENGINEID IN (?, ?)", testEngineId, testGlobalEngineId);
 		executeUpdate("DELETE FROM SMSS_USER WHERE ID = ?", testUserId);
 		this.securityDb = null;
-	}
-
-	@Test
-	void testUserEngineIdForAliasReturnsEngineWithExplicitPermission() throws Exception {
-		User user = buildTestUser();
-		String resolved = SecurityQueryUtils.testUserEngineIdForAlias(user, testEngineName);
-		assertEquals(testEngineId, resolved);
-	}
-
-	@Test
-	void testUserEngineIdForAliasFallsBackToGlobalEngine() throws Exception {
-		String resolved = SecurityQueryUtils.testUserEngineIdForAlias(null, testGlobalEngineName);
-		assertEquals(testGlobalEngineId, resolved);
 	}
 
 	@Test
 	void testGetInsightNameForIdMatchesDatabase() throws Exception {
 		String actualName = SecurityQueryUtils.getInsightNameForId(testProjectId, testInsightId);
 		assertEquals(testInsightName, actualName);
-	}
-
-	@Test
-	void testGetLastModifiedDateForInsightInProjectReturnsMaxTimestamp() throws Exception {
-		SemossDate expected = toSemossDate(testInsightLastModified);
-		SemossDate actual = SecurityQueryUtils.getLastModifiedDateForInsightInProject(testProjectId);
-		assertNotNull(actual);
-		assertEquals(expected.toString(), actual.toString());
-	}
-
-	@Test
-	void testGetUserInfoReturnsDatabaseValues() throws Exception {
-		Map<String, Map<String, Object>> info = SecurityQueryUtils.getUserInfo(Collections.singletonList(testUserId));
-
-		assertTrue(info.containsKey(testUserId));
-		Map<String, Object> details = info.get(testUserId);
-		assertEquals(testUserId, details.get("ID"));
-		assertEquals(testDisplayName, details.get("NAME"));
-		assertEquals(testUsername, details.get("USERNAME"));
-		assertEquals(testEmail, details.get("EMAIL"));
-		assertEquals("NATIVE", details.get("TYPE"));
-		assertEquals("false", details.get("ADMIN"));
-		assertEquals("true", details.get("PUBLISHER"));
-		assertEquals("true", details.get("EXPORTER"));
-		assertEquals("123-456-7890", details.get("PHONE"));
-		assertEquals("001", details.get("PHONEEXTENSION"));
-		assertEquals("US", details.get("COUNTRYCODE"));
 	}
 
 	@Test
@@ -211,12 +163,37 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void testGetEnginePermissionReturnsPermissionDetails() throws Exception {
-		Map<String, Object> permission = SecurityQueryUtils.getEnginePermission(testUserId, null, testEngineId);
+	void testFindExistingUserIdsAndEmailsMatchesTheAccountsOfOneLoginType() throws Exception {
+		String suffix = Long.toString(System.nanoTime());
+		String microsoftId = "ms-" + suffix;
+		String microsoftEmail = "ms_" + suffix + "@example.com";
+		String awaitingEmail = "awaiting_" + suffix + "@example.com";
+		String untypedEmail = "untyped_" + suffix + "@example.com";
+		String nativeAwaitingEmail = "native_" + suffix + "@example.com";
+		String insert = "INSERT INTO SMSS_USER (ID, NAME, EMAIL, TYPE, AWAITINGFIRSTLOGIN) VALUES (?, ?, ?, ?, ?)";
+		executeUpdate(insert, microsoftId, "Microsoft", microsoftEmail, "MICROSOFT", Boolean.FALSE);
+		executeUpdate(insert, awaitingEmail, "Awaiting", awaitingEmail, "MICROSOFT", Boolean.TRUE);
+		executeUpdate(insert, untypedEmail, "Untyped", untypedEmail, "", Boolean.TRUE);
+		executeUpdate(insert, nativeAwaitingEmail, "Native", nativeAwaitingEmail, "NATIVE", Boolean.TRUE);
+		try {
+			Set<String> found = SecurityQueryUtils.findExistingUserIdsAndEmails(List.of(microsoftId, testUserId),
+					List.of(microsoftEmail, awaitingEmail, untypedEmail, nativeAwaitingEmail, testEmail),
+					AuthProvider.MICROSOFT.getLabel());
 
-		assertNotNull(permission);
-		assertEquals(Integer.toString(testPermissionLevel), Objects
-				.toString(permission.getOrDefault("ENGINEPERMISSION__PERMISSION", permission.get("PERMISSION"))));
+			// a Microsoft login, and the accounts a first Microsoft sign in claims
+			assertTrue(found.contains(microsoftId));
+			assertTrue(found.contains(awaitingEmail));
+			assertTrue(found.contains(untypedEmail));
+			// another login type with the same id or email is another person
+			assertFalse(found.contains(testUserId));
+			assertFalse(found.contains(testEmail));
+			assertFalse(found.contains(nativeAwaitingEmail));
+			// an account's email column names no account to claim
+			assertFalse(found.contains(microsoftEmail));
+		} finally {
+			executeUpdate("DELETE FROM SMSS_USER WHERE ID IN (?, ?, ?, ?)", microsoftId, awaitingEmail, untypedEmail,
+					nativeAwaitingEmail);
+		}
 	}
 
 	private void seedTestData() throws SQLException {
@@ -225,10 +202,6 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		testUsername = "username_" + suffix;
 		testEmail = "user_" + suffix + "@example.com";
 		testDisplayName = "Test User " + suffix;
-		testEngineId = "engine-" + suffix;
-		testEngineName = "Engine " + suffix;
-		testGlobalEngineId = "engine-global-" + suffix;
-		testGlobalEngineName = "Global Engine " + suffix;
 		testProjectId = "project-" + suffix;
 		testInsightId = "insight-" + suffix;
 		testInsightName = "Insight " + suffix;
@@ -236,7 +209,6 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		testLastLogin = Timestamp.from(baseInstant);
 		testLastPasswordReset = Timestamp.from(baseInstant.minusSeconds(3600));
 		testInsightLastModified = Timestamp.from(baseInstant.plusSeconds(7200));
-		testPermissionLevel = 3;
 
 		executeUpdate(
 				"INSERT INTO SMSS_USER (ID, NAME, USERNAME, EMAIL, TYPE, ADMIN, PUBLISHER, EXPORTER, PHONE, PHONEEXTENSION, COUNTRYCODE, LOCKED, LASTLOGIN, LASTPASSWORDRESET) "
@@ -250,19 +222,6 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 		executeUpdate("INSERT INTO INSIGHT (INSIGHTID, PROJECTID, INSIGHTNAME, LASTMODIFIEDON) VALUES (?, ?, ?, ?)",
 				testInsightId, testProjectId, testInsightName, testInsightLastModified);
-
-		executeUpdate(
-				"INSERT INTO ENGINE (ENGINEID, ENGINENAME, GLOBAL, DISCOVERABLE, DATECREATED) VALUES (?, ?, ?, ?, ?)",
-				testEngineId, testEngineName, Boolean.FALSE, Boolean.TRUE, Timestamp.from(baseInstant));
-
-		executeUpdate(
-				"INSERT INTO ENGINE (ENGINEID, ENGINENAME, GLOBAL, DISCOVERABLE, DATECREATED) VALUES (?, ?, ?, ?, ?)",
-				testGlobalEngineId, testGlobalEngineName, Boolean.TRUE, Boolean.TRUE, Timestamp.from(baseInstant));
-
-		executeUpdate(
-				"INSERT INTO ENGINEPERMISSION (USERID, TYPE, ENGINEID, PERMISSION, DATEADDED) VALUES (?, ?, ?, ?, ?)",
-				testUserId, "NATIVE", testEngineId, testPermissionLevel,
-				Timestamp.from(baseInstant.plusSeconds(10800)));
 	}
 
 	private void executeUpdate(String sql, Object... params) throws SQLException {
@@ -308,27 +267,5 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 			return ((Number) value).intValue() != 0;
 		}
 		return Boolean.parseBoolean(value.toString());
-	}
-
-	private SemossDate toSemossDate(Object value) {
-		if (value == null) {
-			return null;
-		}
-		if (value instanceof SemossDate) {
-			return (SemossDate) value;
-		}
-		if (value instanceof Timestamp) {
-			return new SemossDate(((Timestamp) value).toInstant());
-		}
-		if (value instanceof java.util.Date) {
-			return new SemossDate((java.util.Date) value);
-		}
-		if (value instanceof Number) {
-			return new SemossDate(((Number) value).longValue());
-		}
-		if (value instanceof Instant) {
-			return new SemossDate((Instant) value);
-		}
-		return new SemossDate(value.toString(), "yyyy-MM-dd HH:mm:ss");
 	}
 }

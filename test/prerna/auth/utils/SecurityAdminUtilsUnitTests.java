@@ -620,9 +620,31 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		assertEquals(Map.of("NATIVE", false, "MICROSOFT", true), publisherByType);
 	}
 
+	@Test
+	void testSetUserPublisher_refusesAnIdAndLoginTypeWithNoAccount() {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
+
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> instance.setUserPublisher("testuserid", AuthProvider.MICROSOFT.getLabel(), true));
+
+		assertEquals("No account has the user id testuserid and the login type MICROSOFT", refused.getMessage());
+		assertFalse((Boolean) instance.getAllUsers("testuser", 10, 0).get(0).get("publisher"));
+	}
+
 	///
 	/// setUserExporter
 	///
+
+	@Test
+	void testSetUserExporter_refusesAnIdAndLoginTypeWithNoAccount() {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
+
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> instance.setUserExporter("otherid", "NATIVE", true));
+
+		assertEquals("No account has the user id otherid and the login type NATIVE", refused.getMessage());
+		assertFalse((Boolean) instance.getAllUsers("testuser", 10, 0).get(0).get("exporter"));
+	}
 
 	@Test
 	void testSetUserExporter_changesOnlyTheLoginItNames() throws Exception {
@@ -655,25 +677,40 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 
 	@Test
 	void testSetUserLock_lock() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
 
-		// Just verify no exception is thrown
 		instance.setUserLock("testuserid", "NATIVE", true);
 
 		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
 		assertEquals(1, users.size());
+		assertEquals(Boolean.TRUE, users.get(0).get("locked"));
 	}
 
 	@Test
 	void testSetUserLock_unlock() {
-		User user = UnitTestSecurityAuthUtils.createUser("testuser", false);
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
 		instance.setUserLock("testuserid", "NATIVE", true);
 
-		// Just verify no exception is thrown when unlocking
 		instance.setUserLock("testuserid", "NATIVE", false);
 
 		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
 		assertEquals(1, users.size());
+		assertEquals(Boolean.FALSE, users.get(0).get("locked"));
+	}
+
+	@Test
+	void testSetUserLock_refusesAnIdAndLoginTypeWithNoAccount() {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
+
+		IllegalArgumentException wrongType = assertThrows(IllegalArgumentException.class,
+				() -> instance.setUserLock("testuserid", AuthProvider.MICROSOFT.getLabel(), true));
+		IllegalArgumentException noType = assertThrows(IllegalArgumentException.class,
+				() -> instance.setUserLock("testuserid", null, true));
+
+		assertEquals("No account has the user id testuserid and the login type MICROSOFT", wrongType.getMessage());
+		assertEquals("No account has the user id testuserid and the login type null", noType.getMessage());
+		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
+		assertFalse(Boolean.TRUE.equals(users.get(0).get("locked")));
 	}
 
 	///
@@ -1198,6 +1235,17 @@ public class SecurityAdminUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		List<Map<String, Object>> users = instance.getAllUsers("testuser", 10, 0);
 		assertEquals(1, users.size());
 		assertEquals("newemail@test.com", users.get(0).get("email"));
+	}
+
+	@Test
+	void testUpdateUserEmail_refusesAnIdAndLoginTypeWithNoAccount() {
+		UnitTestSecurityAuthUtils.createUser("testuser", false);
+
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> instance.updateUserEmail("testuserid", AuthProvider.MICROSOFT.getLabel(), "new@test.com"));
+
+		assertEquals("No account has the user id testuserid and the login type MICROSOFT", refused.getMessage());
+		assertEquals("testuser@test.com", instance.getAllUsers("testuser", 10, 0).get(0).get("email"));
 	}
 
 	///

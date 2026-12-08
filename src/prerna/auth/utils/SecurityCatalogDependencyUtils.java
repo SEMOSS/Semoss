@@ -258,6 +258,27 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	/**
 	 * The type of a catalog item, as the security database has it, for a user who
+	 * asks what it depends on: one they can view, or a discoverable one. An item
+	 * that does not exist and an item the user can neither view nor discover get
+	 * the same answer, so the answer does not say which ids exist.
+	 *
+	 * @param user      the user
+	 * @param catalogId an engine id or project id
+	 * @return its engine type or project type
+	 * @throws IllegalArgumentException when the item does not exist, or the user
+	 *                                  cannot view it and it is not discoverable
+	 */
+	public static String resolveVisibleCatalogType(User user, String catalogId) {
+		String stored = CatalogTypes.readTypeOf(catalogId);
+		if (stored == null || !(userCanView(user, catalogId, stored) || isDiscoverable(catalogId, stored))) {
+			throw new IllegalArgumentException(
+					"Engine or project " + catalogId + " does not exist or user does not have access to view it");
+		}
+		return stored;
+	}
+
+	/**
+	 * The type of a catalog item, as the security database has it, for a user who
 	 * asks to edit it or its dependencies. An item that does not exist and an item
 	 * the user cannot edit get the same answer, so the answer does not say which
 	 * ids exist.
@@ -342,6 +363,21 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			return SecurityProjectUtils.userCanViewProject(user, catalogId);
 		}
 		return SecurityEngineUtils.userCanViewEngine(user, catalogId);
+	}
+
+	/**
+	 * Whether a catalog item is discoverable, so every user can find it and see
+	 * what it is
+	 *
+	 * @param catalogId   an engine id or project id
+	 * @param catalogType its engine type or project type
+	 * @return whether it is discoverable
+	 */
+	public static boolean isDiscoverable(String catalogId, String catalogType) {
+		if (CatalogTypes.isProjectType(catalogType)) {
+			return SecurityProjectUtils.projectIsDiscoverable(catalogId);
+		}
+		return SecurityEngineUtils.engineIsDiscoverable(catalogId);
 	}
 
 	/**
