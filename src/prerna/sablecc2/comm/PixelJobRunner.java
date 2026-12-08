@@ -103,6 +103,8 @@ public class PixelJobRunner implements Runnable {
 		if (logUser != null && logUser.getPrimaryLoginToken() != null) {
 			enrichedContextMap.put(SemossLogUtils.USER_ID, logUser.getPrimaryLoginToken().getId());
 		}
+		// lets the Console show only the events of the insight it is watching
+		enrichedContextMap.put("insightId", insight.getInsightId());
 		try (var ctx = CloseableThreadContext.putAll(enrichedContextMap)) {
 			// set ThreadStore
 			ThreadStore.setInsightId(insight.getInsightId());
