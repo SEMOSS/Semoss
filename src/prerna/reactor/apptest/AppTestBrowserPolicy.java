@@ -31,17 +31,27 @@ import prerna.util.Utility;
 
 /** Instance-wide browser capability shared by replay validation and the UI configuration response. */
 public final class AppTestBrowserPolicy {
+    public static final String USE_TINYBROWSER_PROPERTY = "APP_TEST_USE_TINYBROWSER";
     public static final String ALLOW_HEADED_PROPERTY = "APP_TEST_ALLOW_HEADED";
 
     private AppTestBrowserPolicy() { }
 
-    /** Missing, blank and invalid settings keep headed playback disabled. */
-    public static boolean allowsHeaded() {
-        String configured = Utility.getDIHelperProperty(ALLOW_HEADED_PROPERTY);
+    /** TinyBrowser is opt-in; a missing/invalid flag keeps the normal Chromium provider. */
+    static boolean usesTinyBrowser() {
+        String configured = Utility.getDIHelperProperty(USE_TINYBROWSER_PROPERTY);
         return configured != null && Boolean.parseBoolean(configured.trim());
     }
 
+    /** Missing, blank and invalid settings keep headed playback disabled. */
+    public static boolean allowsHeaded() {
+        String configured = Utility.getDIHelperProperty(ALLOW_HEADED_PROPERTY);
+        return !usesTinyBrowser() && configured != null && Boolean.parseBoolean(configured.trim());
+    }
+
     static void requireHeadedAllowed() {
+        if (usesTinyBrowser()) {
+            throw new IllegalArgumentException("TinyBrowser supports headless playback only. Use headless=true and keepOpen=false.");
+        }
         if (!allowsHeaded()) {
             throw new IllegalArgumentException("Headed regression testing is disabled for this instance. Use headless=true, or enable "
                     + ALLOW_HEADED_PROPERTY + " in RDF_Map.prop on a backend with a graphical desktop.");
