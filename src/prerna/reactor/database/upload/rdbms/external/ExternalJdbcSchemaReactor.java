@@ -44,7 +44,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.algorithm.api.SemossDataType;
 import prerna.engine.impl.rdbms.RdbmsConnectionHelper;
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.masterdatabase.util.GenerateMetamodelLayout;
+import prerna.reactor.masterdatabase.GenerateMetamodelLayout;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;

@@ -237,7 +237,7 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	@Test
 	void givingSomeoneEveryProjectLeavesItOut() {
-		SecurityAdminUtils.getInstance(admin).grantAllProjects("strangerid", "READ_ONLY", true, admin);
+		SecurityAdminUtils.getInstance(admin).grantAllProjects("strangerid", null, "READ_ONLY", true, admin);
 
 		assertTrue(SecurityProjectUtils.userCanViewProject(stranger, PLAIN_ID));
 		assertFalse(SecurityProjectUtils.userCanViewProject(stranger, TWIN_ID));
@@ -273,7 +273,7 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	@Test
 	void namedPeopleCanStillBeGivenAccessToIt() throws Exception {
-		SecurityProjectUtils.addProjectUser(owner, "strangerid", TWIN_ID, "READ_ONLY", null);
+		SecurityProjectUtils.addProjectUser(owner, "strangerid", null, TWIN_ID, "READ_ONLY", null);
 
 		assertTrue(SecurityProjectUtils.userCanViewProject(stranger, TWIN_ID));
 	}

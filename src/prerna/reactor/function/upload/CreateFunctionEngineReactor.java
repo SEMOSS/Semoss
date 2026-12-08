@@ -39,6 +39,9 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -48,6 +51,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -67,8 +71,7 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 
 	public CreateFunctionEngineReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.FUNCTION.getKey(),
-				ReactorKeysEnum.FUNCTION_DETAILS.getKey(),
-				ReactorKeysEnum.FILE_PATH.getKey() };
+				ReactorKeysEnum.FUNCTION_DETAILS.getKey(), ReactorKeysEnum.FILE_PATH.getKey() };
 		this.keyRequired = new int[] { 1, 1, 0 };
 	}
 
@@ -81,7 +84,9 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyFunctionAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding function engines is kept for admins, a user who is not an
+		// admin is refused
+		if (CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -124,6 +129,8 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			specificEngineAssetsFolder = UploadUtilities
 					.generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.FUNCTION, functionId, functionName);
 
+			// Only a LOCAL_PYTHON function takes the uploaded files, moved from the
+			// insight folder into the engine's assets folder
 			if (functionType == FunctionTypeEnum.LOCAL_PYTHON) {
 				moveFilesToEngineFolder(specificEngineAssetsFolder);
 			}
@@ -143,7 +150,11 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			tempSmss.delete();
 			function.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(functionId, functionName, function, smssFile);
+			// The engine is added to the security database as private, then the
+			// engines its details name are saved as its dependencies
 			SecurityEngineUtils.addEngine(functionId, false, user);
+			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(),
+					functionDetails);
 
 			SecurityEngineUtils.addEngineOwner(user, functionId);
 
@@ -165,6 +176,9 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create function engine '{}' ({})", functionName, functionId, e);
+			// Closes the engine and deletes its smss files, its assets folder, its
+			// DIHelper entries and its stored secrets; the error comes back as the
+			// result instead of being thrown
 			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineAssetsFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}

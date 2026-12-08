@@ -56,8 +56,9 @@ public class NotificationOwlCreator extends AbstractOwlCreator {
 		// (AUDIENCE_TYPE such as USER, with the user's id and login type, APP_MEMBERS of the scoped
 		// app, or GLOBAL), the TITLE, MESSAGE and PRIORITY shown, the DISPLAY_SURFACE (BELL, MODAL,
 		// TOAST or BANNER), who or what sent it (SOURCE_TYPE, SOURCE_ID), what it opens
-		// (TARGET_TYPE, such as ROUTE, APP or ROOM, with TARGET_ID), METADATA_JSON, and who made it
-		// and when. A user sees the notifications whose audience includes them, newest first
+		// (TARGET_TYPE, such as ROUTE, APP or ROOM, with TARGET_ID), METADATA_JSON, the login that
+		// made it (CREATED_BY and CREATED_BY_TYPE, its user id and login type) and when. A user sees
+		// the notifications whose audience includes them, newest first
 		addTable("NOTIFICATION_EVENT", Arrays.asList(
 				Pair.with("NOTIFICATION_ID", "VARCHAR(50)"),
 				Pair.with("TYPE", "VARCHAR(50)"),
@@ -76,6 +77,7 @@ public class NotificationOwlCreator extends AbstractOwlCreator {
 				Pair.with("TARGET_ID", "VARCHAR(50)"),
 				Pair.with("METADATA_JSON", CLOB_DATATYPE_NAME),
 				Pair.with("CREATED_BY", VARCHAR_255),
+				Pair.with("CREATED_BY_TYPE", "VARCHAR(50)"),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// one user's state of a notification: one row per NOTIFICATION_ID, USER_ID and USER_TYPE,
 		// added the first time the user reads or dismisses it, with when. A notification with no

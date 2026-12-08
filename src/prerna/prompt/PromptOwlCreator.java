@@ -54,9 +54,9 @@ public class PromptOwlCreator extends AbstractOwlCreator {
 		// @formatter:off
 		// one version of a saved prompt: every version of a prompt shares its ID, VERSION counts up
 		// from 0 and IS_LATEST marks the current one. CONTEXT is the prompt text, INTENT its
-		// optional purpose, and GLOBAL true shows it to every user; otherwise only its CREATED_BY
-		// user sees it. An agent attaches a prompt by ID as a PROMPT row of the inference logs'
-		// WORKSPACE_RESOURCE
+		// optional purpose, and GLOBAL true shows it to every user; otherwise only the login that
+		// saved it (CREATED_BY and CREATED_BY_TYPE, its user id and login type) sees it. An agent
+		// attaches a prompt by ID as a PROMPT row of the inference logs' WORKSPACE_RESOURCE
 		addTable("PROMPT", Arrays.asList(
 				Pair.with("ID", VARCHAR_255),
 				Pair.with("TITLE", VARCHAR_255),
@@ -64,6 +64,7 @@ public class PromptOwlCreator extends AbstractOwlCreator {
 				Pair.with("VERSION", INTEGER_DATATYPE_NAMEA),
 				Pair.with("INTENT", VARCHAR_255),
 				Pair.with("CREATED_BY", VARCHAR_255),
+				Pair.with("CREATED_BY_TYPE", VARCHAR_255),
 				Pair.with("DATE_CREATED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("IS_LATEST", BOOLEAN_DATATYPE_NAME),
 				Pair.with("GLOBAL", BOOLEAN_DATATYPE_NAME)));

@@ -45,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 
 import prerna.util.JdbcTestDatabase;
@@ -52,9 +53,14 @@ import prerna.util.SystemEngineRegistry;
 
 class ModelInferenceLogsJdbcUnitTests {
 
+	private static final Pair<String, String> U = Pair.with("u", "NATIVE");
+	// the same id under another login type is another person
+	private static final Pair<String, String> U_MICROSOFT = Pair.with("u", "MICROSOFT");
+	private static final Pair<String, String> OTHER = Pair.with("other", "NATIVE");
+
 	private void schema(JdbcTestDatabase db) throws Exception {
 		db.execute(
-				"CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR, NAME VARCHAR, DESCRIPTION CLOB, SYSTEM_PROMPT CLOB, OWNER VARCHAR, IS_ACTIVE BOOLEAN, DATE_CREATED TIMESTAMP, DATE_UPDATED TIMESTAMP, CONFIG_JSON CLOB)",
+				"CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR, NAME VARCHAR, DESCRIPTION CLOB, SYSTEM_PROMPT CLOB, OWNER VARCHAR, OWNER_TYPE VARCHAR, IS_ACTIVE BOOLEAN, DATE_CREATED TIMESTAMP, DATE_UPDATED TIMESTAMP, CONFIG_JSON CLOB)",
 				"CREATE TABLE WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID VARCHAR, WORKSPACE_ID VARCHAR, RESOURCE_ID VARCHAR CHECK (RESOURCE_ID <> 'reject'), RESOURCE_TYPE VARCHAR, RESOURCE_SUBTYPE VARCHAR)",
 				"CREATE TABLE ROOM (ROOM_ID VARCHAR, WORKSPACE_ID VARCHAR)");
 	}
@@ -69,12 +75,13 @@ class ModelInferenceLogsJdbcUnitTests {
 		try (var db = new JdbcTestDatabase()) {
 			schema(db);
 			db.manual();
-			ModelInferenceLogsUtils.createNewWorkspaceEntry("w", "owner", "original", "  description  ", null,
-					List.of(resource("ok")));
+			ModelInferenceLogsUtils.createNewWorkspaceEntry("w", Pair.with("owner", "NATIVE"), "original",
+					"  description  ", null, List.of(resource("ok")));
 			db.connection.rollback();
 			assertEquals(1, db.count("WORKSPACE"));
 			assertEquals(1, db.count("WORKSPACE_RESOURCE"));
 			assertEquals("  description  ", db.value("SELECT DESCRIPTION FROM WORKSPACE"));
+			assertEquals("NATIVE", db.value("SELECT OWNER_TYPE FROM WORKSPACE"));
 			assertThrows(IllegalArgumentException.class, () -> ModelInferenceLogsUtils.updateWorkspaceEntry("w",
 					"changed", null, "prompt", true, List.of(resource("reject"))));
 			assertEquals("original", db.value("SELECT NAME FROM WORKSPACE"));
@@ -92,14 +99,15 @@ class ModelInferenceLogsJdbcUnitTests {
 	void importRejectsExistingWithoutReplacementAndPreservesOriginal() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			schema(db);
-			ModelInferenceLogsUtils.importWorkspaceEntry("w", "owner", "original", null, " system ", true, "{}",
-					List.of(), false);
-			assertThrows(java.sql.SQLException.class, () -> ModelInferenceLogsUtils.importWorkspaceEntry("w", "other",
+			ModelInferenceLogsUtils.importWorkspaceEntry("w", Pair.with("owner", "NATIVE"), "original", null,
+					" system ", true, "{}", List.of(), false);
+			assertThrows(java.sql.SQLException.class, () -> ModelInferenceLogsUtils.importWorkspaceEntry("w", OTHER,
 					"changed", "d", "p", false, null, List.of(), false));
 			assertEquals("original", db.value("SELECT NAME FROM WORKSPACE"));
-			ModelInferenceLogsUtils.importWorkspaceEntry("w", "other", "changed", "", null, false, "  {}  ", List.of(),
+			ModelInferenceLogsUtils.importWorkspaceEntry("w", OTHER, "changed", "", null, false, "  {}  ", List.of(),
 					true);
 			assertEquals("owner", db.value("SELECT OWNER FROM WORKSPACE"));
+			assertEquals("NATIVE", db.value("SELECT OWNER_TYPE FROM WORKSPACE"));
 			assertEquals("  {}  ", db.value("SELECT CONFIG_JSON FROM WORKSPACE"));
 			ModelInferenceLogsUtils.updateWorkspaceConfigJson("w", new org.json.JSONObject("{\"key\":1}"));
 			assertEquals("{\"key\":1}", db.value("SELECT CONFIG_JSON FROM WORKSPACE"));
@@ -182,27 +190,30 @@ class ModelInferenceLogsJdbcUnitTests {
 	void batchReadsMaterializeBinaryTextAndRespectOwnership() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			db.execute(
-					"CREATE TABLE MESSAGE (TRANSACTION_ID VARCHAR, USER_ID VARCHAR, AGENT_ID VARCHAR, DATE_CREATED TIMESTAMP, MESSAGE_DATA BLOB, MESSAGE_METHOD VARCHAR, ROOM_ID VARCHAR, MESSAGE_TYPE VARCHAR, MESSAGE_TOKENS INT, INPUT_TOKENS INT)");
+					"CREATE TABLE MESSAGE (TRANSACTION_ID VARCHAR, USER_ID VARCHAR, USER_TYPE VARCHAR, AGENT_ID VARCHAR, DATE_CREATED TIMESTAMP, MESSAGE_DATA BLOB, MESSAGE_METHOD VARCHAR, ROOM_ID VARCHAR, MESSAGE_TYPE VARCHAR, MESSAGE_TOKENS INT, INPUT_TOKENS INT)");
 			try (var ps = db.connection.prepareStatement(
-					"INSERT INTO MESSAGE (TRANSACTION_ID,USER_ID,AGENT_ID,MESSAGE_DATA,MESSAGE_METHOD,ROOM_ID,MESSAGE_TYPE) VALUES (?,?,?,?,?,?,?)")) {
+					"INSERT INTO MESSAGE (TRANSACTION_ID,USER_ID,USER_TYPE,AGENT_ID,MESSAGE_DATA,MESSAGE_METHOD,ROOM_ID,MESSAGE_TYPE) VALUES (?,?,?,?,?,?,?,?)")) {
 				ps.setString(1, "batch");
 				ps.setString(2, "u");
-				ps.setString(3, "model");
-				ps.setBytes(4, "2".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-				ps.setString(5, "batch_submit");
-				ps.setString(6, "mb_batch");
-				ps.setString(7, "INPUT");
+				ps.setString(3, "NATIVE");
+				ps.setString(4, "model");
+				ps.setBytes(5, "2".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+				ps.setString(6, "batch_submit");
+				ps.setString(7, "mb_batch");
+				ps.setString(8, "INPUT");
 				ps.executeUpdate();
 				ps.setString(1, "batch.custom");
-				ps.setBytes(4, "  prompt  ".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-				ps.setString(5, "batch");
+				ps.setBytes(5, "  prompt  ".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+				ps.setString(6, "batch");
 				ps.executeUpdate();
 			}
 			db.manual();
-			assertTrue(ModelInferenceLogsUtils.userOwnsBatch("u", "batch"));
-			assertFalse(ModelInferenceLogsUtils.userOwnsBatch("other", "batch"));
-			assertEquals(2, ModelInferenceLogsUtils.getUserBatches("u", "model", 10).get(0).get("requestCount"));
-			assertEquals(Map.of("batch.custom", "  prompt  "), ModelInferenceLogsUtils.getBatchInputs("u", "batch"));
+			assertTrue(ModelInferenceLogsUtils.userOwnsBatch(U, "batch"));
+			assertFalse(ModelInferenceLogsUtils.userOwnsBatch(OTHER, "batch"));
+			assertFalse(ModelInferenceLogsUtils.userOwnsBatch(U_MICROSOFT, "batch"));
+			assertEquals(2, ModelInferenceLogsUtils.getUserBatches(U, "model", 10).get(0).get("requestCount"));
+			assertTrue(ModelInferenceLogsUtils.getUserBatches(U_MICROSOFT, "model", 10).isEmpty());
+			assertEquals(Map.of("batch.custom", "  prompt  "), ModelInferenceLogsUtils.getBatchInputs(U, "batch"));
 			ModelInferenceLogsUtils.updateBatchInputTokens("batch.custom", 7);
 			db.connection.rollback();
 			assertEquals(7, db.value("SELECT MESSAGE_TOKENS FROM MESSAGE WHERE TRANSACTION_ID='batch.custom'"));
@@ -231,27 +242,53 @@ class ModelInferenceLogsJdbcUnitTests {
 	void conversationUpdatesKeepOwnerFiltersAndJsonCategories() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			db.execute(
-					"CREATE TABLE ROOM (INSIGHT_ID VARCHAR, ROOM_ID VARCHAR, ROOM_NAME VARCHAR, ROOM_CONTEXT CLOB, USER_ID VARCHAR, USER_NAME VARCHAR, USER_EMAIL_ID VARCHAR, AGENT_TYPE VARCHAR, AGENT_ID VARCHAR, IS_ACTIVE BOOLEAN, DATE_CREATED TIMESTAMP, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR, WORKSPACE_ID VARCHAR, OPTIONS CLOB, PARENT_ROOM_ID VARCHAR, MODEL_ID VARCHAR, PINNED BOOLEAN, SHARE_ID VARCHAR, UPDATED_AT TIMESTAMP, MESSAGES CLOB)");
-			ModelInferenceLogsUtils.doCreateNewConversation("i", "r", "name", "  context  ", "u", null, null, null,
-					null, true, "p", "project", null, Map.of("key", "value"), null);
+					"CREATE TABLE ROOM (INSIGHT_ID VARCHAR, ROOM_ID VARCHAR, ROOM_NAME VARCHAR, ROOM_CONTEXT CLOB, USER_ID VARCHAR, USER_TYPE VARCHAR, USER_NAME VARCHAR, USER_EMAIL_ID VARCHAR, AGENT_TYPE VARCHAR, AGENT_ID VARCHAR, IS_ACTIVE BOOLEAN, DATE_CREATED TIMESTAMP, PROJECT_ID VARCHAR, PROJECT_NAME VARCHAR, WORKSPACE_ID VARCHAR, OPTIONS CLOB, PARENT_ROOM_ID VARCHAR, MODEL_ID VARCHAR, PINNED BOOLEAN, SHARE_ID VARCHAR, UPDATED_AT TIMESTAMP, MESSAGES CLOB)");
+			ModelInferenceLogsUtils.doCreateNewConversation("i", "r", "name", "  context  ", U, null, null, null, null,
+					true, "p", "project", null, Map.of("key", "value"), null);
 			assertTrue(ModelInferenceLogsUtils.doCheckRoomExists("r"));
-			assertTrue(ModelInferenceLogsUtils.doCheckRoomExistsForUser("r", "u"));
-			assertFalse(ModelInferenceLogsUtils.doCheckRoomExistsForUser("r", "other"));
-			assertEquals("name", ModelInferenceLogsUtils.doGetRoomName("u", "r"));
-			assertNotNull(ModelInferenceLogsUtils.getRoomById("r", "u"));
-			ModelInferenceLogsUtils.setRoomContext("r", "other", "wrong user");
+			assertEquals("NATIVE", db.value("SELECT USER_TYPE FROM ROOM"));
+			assertTrue(ModelInferenceLogsUtils.doCheckRoomExistsForUser("r", U));
+			assertFalse(ModelInferenceLogsUtils.doCheckRoomExistsForUser("r", OTHER));
+			assertFalse(ModelInferenceLogsUtils.doCheckRoomExistsForUser("r", U_MICROSOFT));
+			assertEquals("name", ModelInferenceLogsUtils.doGetRoomName(U, "r"));
+			assertEquals("NATIVE", ModelInferenceLogsUtils.getRoomById("r", U).getUserType());
+			assertNull(ModelInferenceLogsUtils.getRoomById("r", U_MICROSOFT));
+			ModelInferenceLogsUtils.setRoomContext("r", OTHER, "wrong user");
+			ModelInferenceLogsUtils.setRoomContext("r", U_MICROSOFT, "wrong login");
 			assertEquals("  context  ", db.value("SELECT ROOM_CONTEXT FROM ROOM"));
-			ModelInferenceLogsUtils.setRoomContext("r", "u", null);
+			ModelInferenceLogsUtils.setRoomContext("r", U, null);
 			assertNull(db.value("SELECT ROOM_CONTEXT FROM ROOM"));
-			ModelInferenceLogsUtils.setRoomOptions("r", "u", Map.of("key", "next"));
+			ModelInferenceLogsUtils.setRoomOptions("r", U, Map.of("key", "next"));
 			assertEquals("{\"key\":\"next\"}", db.value("SELECT OPTIONS FROM ROOM"));
-			ModelInferenceLogsUtils.setRoomOptions("r", "u", null);
+			ModelInferenceLogsUtils.setRoomOptions("r", U, null);
 			assertNull(db.value("SELECT OPTIONS FROM ROOM"));
-			assertTrue(ModelInferenceLogsUtils.doSetRoomToPinned("u", "r", true));
-			assertTrue(ModelInferenceLogsUtils.doSetNameForRoomIfDefault("u", "r", "renamed", "name"));
-			assertFalse(ModelInferenceLogsUtils.doSetNameForRoomIfDefault("u", "r", "wrong", "name"));
-			assertTrue(ModelInferenceLogsUtils.doSetRoomToInactive("u", "r"));
+			assertTrue(ModelInferenceLogsUtils.doSetRoomToPinned(U, "r", true));
+			assertTrue(ModelInferenceLogsUtils.doSetNameForRoomIfDefault(U, "r", "renamed", "name"));
+			assertFalse(ModelInferenceLogsUtils.doSetNameForRoomIfDefault(U, "r", "wrong", "name"));
+			ModelInferenceLogsUtils.doSetRoomToInactive(U_MICROSOFT, "r");
+			assertEquals(true, db.value("SELECT IS_ACTIVE FROM ROOM"));
+			assertTrue(ModelInferenceLogsUtils.doSetRoomToInactive(U, "r"));
 			assertEquals(false, db.value("SELECT IS_ACTIVE FROM ROOM"));
+		}
+	}
+
+	@Test
+	void aRoomsMessagesAreSavedOnlyUnderItsOwnersLogin() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute(
+					"CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, USER_TYPE VARCHAR, ROOM_NAME VARCHAR, "
+							+ "MODEL_ID VARCHAR, MESSAGES CLOB, UPDATED_AT TIMESTAMP)",
+					"INSERT INTO ROOM (ROOM_ID, USER_ID, USER_TYPE, MESSAGES) VALUES ('r', 'u', 'NATIVE', '[]')");
+
+			assertFalse(ModelInferenceLogsUtils.llm2_updateRoomMessages("r", U_MICROSOFT, "[\"other login\"]"));
+			assertFalse(ModelInferenceLogsUtils.llm2_updateRoomMessages("r", U_MICROSOFT, "[\"other login\"]",
+					"renamed", "model"));
+			assertEquals("[]", db.value("SELECT MESSAGES FROM ROOM"));
+			assertNull(db.value("SELECT ROOM_NAME FROM ROOM"));
+
+			assertTrue(ModelInferenceLogsUtils.llm2_updateRoomMessages("r", U, "[\"owner\"]", "renamed", "model"));
+			assertEquals("[\"owner\"]", db.value("SELECT MESSAGES FROM ROOM"));
+			assertEquals("renamed", db.value("SELECT ROOM_NAME FROM ROOM"));
 		}
 	}
 
@@ -260,17 +297,24 @@ class ModelInferenceLogsJdbcUnitTests {
 		try (var db = new JdbcTestDatabase()) {
 			// the query struct names the table and columns as created below, with no OWL
 			when(db.engine.isBasic()).thenReturn(true);
-			db.execute("CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, IS_ACTIVE BOOLEAN)",
-					"INSERT INTO ROOM VALUES ('open', 'u', TRUE), ('unset', 'u', NULL), ('closed', 'u', FALSE)");
+			db.execute("CREATE TABLE ROOM (ROOM_ID VARCHAR, USER_ID VARCHAR, USER_TYPE VARCHAR, IS_ACTIVE BOOLEAN)",
+					"INSERT INTO ROOM VALUES ('open', 'u', 'NATIVE', TRUE), ('unset', 'u', 'NATIVE', NULL), "
+							+ "('closed', 'u', 'NATIVE', FALSE), ('untyped', 'u', NULL, FALSE)");
 
-			assertTrue(ModelInferenceLogsUtils.isRoomInActive("u", "closed"));
-			assertFalse(ModelInferenceLogsUtils.isRoomInActive("u", "open"));
-			assertFalse(ModelInferenceLogsUtils.isRoomInActive("u", "unset"));
+			assertTrue(ModelInferenceLogsUtils.isRoomInActive(U, "closed"));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U, "open"));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U, "unset"));
 			// a subagent's room before its first message has no row yet
-			assertFalse(ModelInferenceLogsUtils.isRoomInActive("u", "missing"));
-			assertFalse(ModelInferenceLogsUtils.isRoomInActive("other", "closed"));
-			assertFalse(ModelInferenceLogsUtils.isRoomInActive("u", null));
-			assertFalse(ModelInferenceLogsUtils.isRoomInActive(" ", "closed"));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U, "missing"));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(OTHER, "closed"));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U_MICROSOFT, "closed"));
+			// a row is matched on its login type too
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U_MICROSOFT, "untyped"));
+			// a caller with no type matches the id under any type
+			assertTrue(ModelInferenceLogsUtils.isRoomInActive(Pair.with("u", null), "closed"));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(U, null));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(Pair.with(" ", "NATIVE"), "closed"));
+			assertFalse(ModelInferenceLogsUtils.isRoomInActive(null, "closed"));
 		}
 	}
 }

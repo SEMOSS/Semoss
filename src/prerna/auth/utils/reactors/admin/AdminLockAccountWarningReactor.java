@@ -76,6 +76,8 @@ public class AdminLockAccountWarningReactor extends AbstractReactor {
 
 		List<String> emailsSentTo = new ArrayList<>();
 
+		// Each row is the email and the days since the last login of an unlocked
+		// user close enough to the lock period to be warned
 		List<Object[]> listToEmail = adminUtils.getUserEmailsGettingLocked();
 		if (!listToEmail.isEmpty()) {
 			// looked up only once there is somebody to warn, so a mail server is not
@@ -95,6 +97,8 @@ public class AdminLockAccountWarningReactor extends AbstractReactor {
 			} else {
 				templatePath += "/" + ACCOUNT_LOCK_WARNING_TEMPLATE;
 			}
+			// The template file from the email templates folder is used when it can
+			// be read, and the built-in text otherwise
 			File templateFile = new File(templatePath);
 			if (templateFile.exists() && templateFile.isFile()) {
 				try {
@@ -119,6 +123,8 @@ public class AdminLockAccountWarningReactor extends AbstractReactor {
 				String email = (String) emailInfo[0];
 				long daysSinceLastLogin = ((Number) emailInfo[1]).longValue();
 
+				// Each email starts from a copy of the configured smtpprop_ values, with
+				// this user's two day counts added
 				Map<String, String> emailReplacements = SocialPropertiesUtil.getInstance().getEmailStaticProps();
 				emailReplacements.put(DAYS_TO_LOCK_REPLACEMENT, daysToLock + "");
 				emailReplacements.put(DAYS_SINCE_LAST_LOGIN_REPLACEMENT, daysSinceLastLogin + "");

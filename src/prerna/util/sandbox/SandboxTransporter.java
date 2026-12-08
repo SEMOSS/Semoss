@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.util.sandbox;
 
+import java.io.IOException;
+
 import prerna.util.SymlinkHelper;
 
 /**
@@ -82,6 +84,59 @@ public interface SandboxTransporter {
 	 * @return true if the path is present in the sandbox after the call
 	 */
 	boolean transport(String absPath, boolean viewOnly);
+
+	/**
+	 * Withdraws a previously transported path when the backend supports revocation (e.g., deleting a
+	 * local deposit in {@code NONO} mode). Backends that cannot revoke return {@code false}.
+	 *
+	 * @param absPath host path, already normalised
+	 * @return true if a grant was withdrawn
+	 */
+	default boolean revoke(String absPath) {
+		return false;
+	}
+
+	/**
+	 * Copies modified or newly created files for a previously transported read-write root back to
+	 * the host. Backends that manage write-back elsewhere return {@code 0}.
+	 *
+	 * @param absPath host path, already normalised
+	 * @return number of files written back to the host
+	 * @throws IOException when write-back fails
+	 */
+	default int fetchBack(String absPath) throws IOException {
+		return 0;
+	}
+
+	/**
+	 * Maps a host path to the path visible inside the sandbox. Backends whose sandbox uses the
+	 * same absolute paths as the host return {@code hostAbsPath} unchanged.
+	 *
+	 * @param hostAbsPath absolute host path
+	 * @return path usable inside the sandbox
+	 */
+	default String resolveSandboxPath(String hostAbsPath) {
+		return hostAbsPath;
+	}
+
+	/**
+	 * Refreshes deposited copies in the sandbox with any files created or updated more recently on
+	 * the host (e.g. by Java-side {@code WriteFile} / {@code EditFile} / {@code WriteObjectToFile}).
+	 * Backends that do not mirror host files locally do nothing.
+	 */
+	default void refreshFromHost() {
+		// no-op by default
+	}
+
+	/**
+	 * Called when a project is placed in this user's sandbox, so a backend that hands the project's
+	 * secrets to the sandbox only at start can pick up one loaded later. Most backends do nothing.
+	 *
+	 * @param projectId the project that was just placed
+	 */
+	default void projectActivated(String projectId) {
+		// no-op by default
+	}
 
 	/**
 	 * Best-effort teardown.

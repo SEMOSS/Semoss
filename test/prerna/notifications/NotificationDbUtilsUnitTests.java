@@ -39,6 +39,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 
 import prerna.util.JdbcTestDatabase;
@@ -47,12 +48,13 @@ class NotificationDbUtilsUnitTests {
 
 	private void schema(JdbcTestDatabase db) throws Exception {
 		db.execute(
-				"CREATE TABLE NOTIFICATION_EVENT (NOTIFICATION_ID VARCHAR PRIMARY KEY, TYPE VARCHAR, SCOPE_TYPE VARCHAR, SCOPE_ID VARCHAR, AUDIENCE_TYPE VARCHAR, AUDIENCE_ID VARCHAR, AUDIENCE_USER_TYPE VARCHAR, TITLE VARCHAR, MESSAGE CLOB, PRIORITY VARCHAR, DISPLAY_SURFACE VARCHAR, SOURCE_TYPE VARCHAR, SOURCE_ID VARCHAR, TARGET_TYPE VARCHAR, TARGET_ID VARCHAR, METADATA_JSON CLOB, CREATED_BY VARCHAR, CREATED_AT TIMESTAMP)");
+				"CREATE TABLE NOTIFICATION_EVENT (NOTIFICATION_ID VARCHAR PRIMARY KEY, TYPE VARCHAR, SCOPE_TYPE VARCHAR, SCOPE_ID VARCHAR, AUDIENCE_TYPE VARCHAR, AUDIENCE_ID VARCHAR, AUDIENCE_USER_TYPE VARCHAR, TITLE VARCHAR, MESSAGE CLOB, PRIORITY VARCHAR, DISPLAY_SURFACE VARCHAR, SOURCE_TYPE VARCHAR, SOURCE_ID VARCHAR, TARGET_TYPE VARCHAR, TARGET_ID VARCHAR, METADATA_JSON CLOB, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, CREATED_AT TIMESTAMP)");
 	}
 
 	private String insert(String id, String message) {
 		return NotificationDbUtils.insertNotificationEventIfAbsent(id, "TYPE", "SYSTEM", null, "USER", "u", "NATIVE",
-				"Title", message, "NORMAL", "BELL", "USER", "sender", "NONE", null, "{\"x\":null}", "sender");
+				"Title", message, "NORMAL", "BELL", "USER", "sender", "NONE", null, "{\"x\":null}",
+				Pair.with("sender", "NATIVE"));
 	}
 
 	@Test

@@ -146,7 +146,7 @@ public final class WorkWhatNeedsMe {
 		String engine = BrainTopicModel.engine(user);
 		IModelEngine model = engine == null ? null : Utility.getModel(engine);
 		if (model == null) {
-			throw new IllegalArgumentException("What needs me? needs Collaboration's text model; an admin sets "
+			throw new IllegalArgumentException("What needs me? needs Teamwork's text model; an admin sets "
 					+ Constants.COLLAB_LLM_ENGINE_ID + " in RDF_Map.prop");
 		}
 

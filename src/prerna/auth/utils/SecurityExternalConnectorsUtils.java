@@ -37,6 +37,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
+import prerna.auth.AuthProvider;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
@@ -53,6 +54,17 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	private static final String GITHUB_APP_TABLE = "GITHUB_APP";
 	private static final String GITHUB_PROJECT_LINK_TABLE = "GITHUB_PROJECT_LINK";
 	private static final String MS_GRAPH_CREDENTIAL_TABLE = "MS_GRAPH_CREDENTIAL";
+	/**
+	 * The login type of every MS_GRAPH_CREDENTIAL row.
+	 * MicrosoftGraphCredentialStore saves Microsoft logins only, so each row is
+	 * one.
+	 */
+	private static final String MS_GRAPH_CREDENTIAL_LOGIN_TYPE = AuthProvider.MICROSOFT.getLabel();
+	/**
+	 * The condition that an MS_GRAPH_CREDENTIAL row is one Microsoft login's: its
+	 * id, then its login type, bound in that order.
+	 */
+	private static final String MS_GRAPH_CREDENTIAL_LOGIN = " WHERE USER_ID = ? AND USER_TYPE = ?";
 	private static final String MS_GRAPH_SUBSCRIPTION_TABLE = "MS_GRAPH_SUBSCRIPTION";
 
 	/**
@@ -134,6 +146,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		boolean exists = getGitHubApp(appId) != null;
 
 		try {
+			// The lambda below needs an effectively final copy of the trimmed slug
 			String boundSlug = slug;
 			QueryExecutionUtility.write(securityDb, conn -> {
 				Timestamp now = Utility.getCurrentSqlTimestampUTC();
@@ -268,6 +281,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		boolean exists = getGitHubProjectLink(projectId) != null;
 
 		try {
+			// The lambda below needs effectively final copies of the trimmed values
 			String boundBranch = branch;
 			String boundNormalizedSubdir = normalizedSubdir;
 			String boundProjectId = projectId;
@@ -427,6 +441,8 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		try {
 			QueryExecutionUtility.write(securityDb, conn -> {
 
+				// The project links made through the app go first, then the app row, in
+				// one transaction, so no link is left naming an app that is gone
 				QueryExecutionUtility.executeUpdate(conn,
 						"DELETE FROM " + GITHUB_PROJECT_LINK_TABLE + " WHERE APP_ID = ?", ps -> ps.setLong(1, appId));
 				QueryExecutionUtility.executeUpdate(conn, "DELETE FROM " + GITHUB_APP_TABLE + " WHERE APP_ID = ?",
@@ -597,7 +613,11 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		return resultList.get(0);
 	}
 
-	/** Returns server-only credentials for one Microsoft account, or null. */
+	/**
+	 * Returns server-only credentials for one Microsoft account, or null. The row
+	 * gives its {@code userId}, {@code userType} (MICROSOFT), {@code userEmail},
+	 * {@code accessToken}, {@code refreshToken} and {@code tokenExpiration}.
+	 */
 	public static Map<String, Object> getMicrosoftGraphCredential(String userId) {
 		if (userId == null || userId.isBlank()) {
 			return null;
@@ -606,10 +626,14 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		try {
 			return QueryExecutionUtility.queryOne(securityDb,
 					"SELECT USER_ID, USER_EMAIL, ACCESS_TOKEN, REFRESH_TOKEN, TOKEN_EXPIRATION FROM "
-							+ MS_GRAPH_CREDENTIAL_TABLE + " WHERE USER_ID = ?",
-					ps -> ps.setString(1, userId), rs -> {
+							+ MS_GRAPH_CREDENTIAL_TABLE + MS_GRAPH_CREDENTIAL_LOGIN,
+					ps -> {
+						ps.setString(1, userId);
+						ps.setString(2, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
+					}, rs -> {
 						Map<String, Object> row = new HashMap<>();
 						row.put("userId", rs.getString(1));
+						row.put("userType", MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
 						row.put("userEmail", rs.getString(2));
 						row.put("accessToken", rs.getString(3));
 						row.put("refreshToken", rs.getString(4));
@@ -622,7 +646,10 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		}
 	}
 
-	/** Forgets one Microsoft account's background credentials; true when a row was removed. */
+	/**
+	 * Forgets one Microsoft account's background credentials; true when a row was
+	 * removed.
+	 */
 	public static boolean deleteMicrosoftGraphCredential(String userId) {
 		if (userId == null || userId.isBlank()) {
 			return false;
@@ -630,8 +657,10 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
 			return QueryExecutionUtility.executeUpdate(securityDb,
-					"DELETE FROM " + MS_GRAPH_CREDENTIAL_TABLE + " WHERE USER_ID = ?",
-					ps -> ps.setString(1, userId)) > 0;
+					"DELETE FROM " + MS_GRAPH_CREDENTIAL_TABLE + MS_GRAPH_CREDENTIAL_LOGIN, ps -> {
+						ps.setString(1, userId);
+						ps.setString(2, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
+					}) > 0;
 		} catch (Exception e) {
 			throw new IllegalStateException("Unable to remove Microsoft background credentials.");
 		}
@@ -647,21 +676,22 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean updateMicrosoftGraphCredential(String userId, String userEmail, String accessToken,
 			String refreshToken, Timestamp tokenExpiration) {
-		if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank()
-				|| refreshToken == null || refreshToken.isBlank()) {
+		if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank() || refreshToken == null
+				|| refreshToken.isBlank()) {
 			throw new IllegalArgumentException("Renewable Microsoft credentials are required.");
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
 			return QueryExecutionUtility.executeUpdate(securityDb, "UPDATE " + MS_GRAPH_CREDENTIAL_TABLE
 					+ " SET USER_EMAIL = ?, ACCESS_TOKEN = ?, REFRESH_TOKEN = ?, TOKEN_EXPIRATION = ?, UPDATED_ON = ?"
-					+ " WHERE USER_ID = ?", ps -> {
+					+ MS_GRAPH_CREDENTIAL_LOGIN, ps -> {
 						ps.setString(1, userEmail);
 						securityDb.getQueryUtil().setNullableLargeText(ps, 2, accessToken);
 						securityDb.getQueryUtil().setNullableLargeText(ps, 3, refreshToken);
 						ps.setTimestamp(4, tokenExpiration);
 						ps.setTimestamp(5, Utility.getCurrentSqlTimestampUTC());
 						ps.setString(6, userId);
+						ps.setString(7, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
 					}) > 0;
 		} catch (Exception e) {
 			// JDBC exceptions may include bound credential values.
@@ -675,8 +705,8 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	 */
 	public static void upsertMicrosoftGraphCredential(String userId, String userEmail, String accessToken,
 			String refreshToken, Timestamp tokenExpiration) {
-		if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank()
-				|| refreshToken == null || refreshToken.isBlank()) {
+		if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank() || refreshToken == null
+				|| refreshToken.isBlank()) {
 			throw new IllegalArgumentException("Renewable Microsoft credentials are required.");
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -685,7 +715,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 				Timestamp now = Utility.getCurrentSqlTimestampUTC();
 				String sql = "UPDATE " + MS_GRAPH_CREDENTIAL_TABLE
 						+ " SET USER_EMAIL = ?, ACCESS_TOKEN = ?, REFRESH_TOKEN = ?, TOKEN_EXPIRATION = ?, UPDATED_ON = ?"
-						+ " WHERE USER_ID = ?";
+						+ MS_GRAPH_CREDENTIAL_LOGIN;
 				int updated = QueryExecutionUtility.executeUpdate(conn, sql, ps -> {
 					ps.setString(1, userEmail);
 					securityDb.getQueryUtil().setNullableLargeText(ps, 2, accessToken);
@@ -693,24 +723,49 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 					ps.setTimestamp(4, tokenExpiration);
 					ps.setTimestamp(5, now);
 					ps.setString(6, userId);
+					ps.setString(7, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
 				});
+				// No credential is stored for the user yet, so one is inserted in the same
+				// transaction as the update
 				if (updated == 0) {
 					QueryExecutionUtility.executeUpdate(conn, "INSERT INTO " + MS_GRAPH_CREDENTIAL_TABLE
-							+ " (USER_ID, USER_EMAIL, ACCESS_TOKEN, REFRESH_TOKEN, TOKEN_EXPIRATION, CREATED_ON, UPDATED_ON)"
-							+ " VALUES (?, ?, ?, ?, ?, ?, ?)", ps -> {
-						ps.setString(1, userId);
-						ps.setString(2, userEmail);
-						securityDb.getQueryUtil().setNullableLargeText(ps, 3, accessToken);
-						securityDb.getQueryUtil().setNullableLargeText(ps, 4, refreshToken);
-						ps.setTimestamp(5, tokenExpiration);
-						ps.setTimestamp(6, now);
-						ps.setTimestamp(7, now);
-					});
+							+ " (USER_ID, USER_TYPE, USER_EMAIL, ACCESS_TOKEN, REFRESH_TOKEN, TOKEN_EXPIRATION, CREATED_ON, UPDATED_ON)"
+							+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ps -> {
+								ps.setString(1, userId);
+								ps.setString(2, MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
+								ps.setString(3, userEmail);
+								securityDb.getQueryUtil().setNullableLargeText(ps, 4, accessToken);
+								securityDb.getQueryUtil().setNullableLargeText(ps, 5, refreshToken);
+								ps.setTimestamp(6, tokenExpiration);
+								ps.setTimestamp(7, now);
+								ps.setTimestamp(8, now);
+							});
 				}
 				return null;
 			});
 		} catch (Exception e) {
 			throw new IllegalStateException("Unable to save Microsoft background credentials.");
+		}
+	}
+
+	/**
+	 * Gives each Microsoft background credential saved with no login type the type
+	 * MICROSOFT. The table holds Microsoft logins only, so the type is known
+	 * exactly. Only rows with no type change, so it can run on every startup. A
+	 * failure is logged, and the rows keep no type and match their id.
+	 */
+	static void fillMicrosoftGraphCredentialLoginTypes() {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		try {
+			int filled = QueryExecutionUtility.executeUpdate(securityDb,
+					"UPDATE " + MS_GRAPH_CREDENTIAL_TABLE + " SET USER_TYPE = ? WHERE USER_TYPE IS NULL",
+					ps -> ps.setString(1, MS_GRAPH_CREDENTIAL_LOGIN_TYPE));
+			if (filled > 0) {
+				classLogger.info("Gave {} {} rows the login type {}", filled, MS_GRAPH_CREDENTIAL_TABLE,
+						MS_GRAPH_CREDENTIAL_LOGIN_TYPE);
+			}
+		} catch (Exception e) {
+			classLogger.warn("Unable to give the Microsoft background credentials their login type", e);
 		}
 	}
 
@@ -753,6 +808,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
+			// The lambda below needs an effectively final copy of the trimmed id
 			String boundSubscriptionId = subscriptionId;
 			QueryExecutionUtility.write(securityDb, conn -> {
 				Timestamp now = Utility.getCurrentSqlTimestampUTC();
@@ -809,15 +865,18 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Retrieves the Microsoft Graph subscriptions held for one user.
+	 * Retrieves the Microsoft Graph subscriptions held for one login.
 	 *
-	 * @param userId the user to look for
-	 * @return their subscriptions, empty when they have none
+	 * @param userId       the login's user id
+	 * @param userProvider the login type, such as {@code MICROSOFT}
+	 * @return its subscriptions, empty when it has none
 	 */
-	public static List<Map<String, Object>> getMicrosoftGraphSubscriptionsByUser(String userId) {
+	public static List<Map<String, Object>> getMicrosoftGraphSubscriptionsByUser(String userId, String userProvider) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = buildMicrosoftGraphSubscriptionSelect();
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("MS_GRAPH_SUBSCRIPTION__USER_ID", "==", userId));
+		qs.addExplicitFilter(
+				SimpleQueryFilter.makeColToValFilter("MS_GRAPH_SUBSCRIPTION__USER_PROVIDER", "==", userProvider));
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
 

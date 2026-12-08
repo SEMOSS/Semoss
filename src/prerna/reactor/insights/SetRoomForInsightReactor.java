@@ -30,6 +30,8 @@ package prerna.reactor.insights;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import prerna.auth.User;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -51,25 +53,25 @@ public class SetRoomForInsightReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = this.insight.getUser();
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		if (roomId == null || roomId.isEmpty()) {
 			throw new IllegalArgumentException("Room ID is required");
 		}
 
-		boolean isOwner = !ModelInferenceLogsUtils.getUserActiveRooms(roomId, userId).isEmpty();
+		boolean isOwner = !ModelInferenceLogsUtils.getUserActiveRooms(roomId, userIdAndType).isEmpty();
 		if (!isOwner) {
 			throw new IllegalArgumentException("User is not an owner of an active room");
 		}
 
-		List<Map<String, Object>> activeRooms = ModelInferenceLogsUtils.getUserActiveRooms(roomId, userId);
+		List<Map<String, Object>> activeRooms = ModelInferenceLogsUtils.getUserActiveRooms(roomId, userIdAndType);
 		if (activeRooms == null || activeRooms.isEmpty()) {
 			throw new IllegalArgumentException("User is not the owner of the room or room is not active");
 		}
 
-		// only the room's id and folder are needed, so a cached room is taken as is; a refresh would wait on the lock
-		// a running agent holds for each model call
+		// only the room's id and folder are needed, so a cached room is taken as is; a
+		// refresh would wait on the lock a running agent holds for each model call
 		Room room = RoomUtils.getCachedRoomWithoutRefresh(roomId, this.insight);
 		if (room == null) {
 			room = RoomUtils.getOrLoadRoom(roomId, this.insight);

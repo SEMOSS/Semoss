@@ -51,6 +51,8 @@ public class AdminGetEnterpriseUsageReactor extends AbstractReactor {
 		var source = EnterpriseUsageUtils.option(EnterpriseUsageUtils.Source.class, keyValue.get("source"));
 		var view = EnterpriseUsageUtils.option(EnterpriseUsageUtils.View.class, keyValue.get("view"));
 		int limit = EnterpriseUsageUtils.boundedInteger(keyValue.get("limit"), 25, 1, EnterpriseUsageUtils.MAX_LIMIT);
+		// The highest offset leaves room to add the largest limit without passing
+		// Integer.MAX_VALUE
 		int offset = EnterpriseUsageUtils.boundedInteger(keyValue.get("offset"), 0, 0,
 				Integer.MAX_VALUE - EnterpriseUsageUtils.MAX_LIMIT);
 		return new NounMetadata(EnterpriseUsageUtils.report(source, view, keyValue.get("startDate"),

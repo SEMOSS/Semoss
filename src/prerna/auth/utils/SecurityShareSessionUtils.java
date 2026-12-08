@@ -130,6 +130,8 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 
 		Pair<String, String> loginDetails = User.getPrimaryUserIdAndTypePair(user);
 
+		// The token is a random UUID, stored with the time it was made so it can be
+		// refused after 5 minutes
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
 		String shareToken = UUID.randomUUID().toString();
 
@@ -168,6 +170,7 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 	public static boolean validateShareSessionDetails(Object[] shareDetails) throws SQLException {
 		ZonedDateTime zdtCurrentUTC = Utility.getCurrentZonedDateTimeUTC();
 
+		// The values come in the order getShareSessionDetails selects them
 		int index = 0;
 		String shareToken = (String) shareDetails[index++];
 		String sessionVal = (String) shareDetails[index++];
@@ -176,6 +179,7 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 		SemossDate dateUsedVal = (SemossDate) shareDetails[index++];
 		Boolean useValid = (Boolean) shareDetails[index++];
 
+		// A token is used once: any recorded use, accepted or not, refuses it
 		if (useValid != null || dateUsedVal != null) {
 			throw new IllegalArgumentException("share key has already been used");
 		}
@@ -189,6 +193,7 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 			logSessionUsed(shareToken, zdtCurrentUTC, false);
 			throw new IllegalArgumentException("The share key has already expired");
 		}
+		// The use is recorded as accepted, so the token cannot be used again
 		logSessionUsed(shareToken, zdtCurrentUTC, true);
 		return true;
 	}
@@ -262,6 +267,7 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 	 */
 	public static AccessToken generateAccessTokenForShareAuth(Object[] shareDetails) throws IllegalAccessException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// The values come in the order getShareSessionDetails selects them
 		int index = 0;
 		String shareToken = (String) shareDetails[index++];
 		String sessionVal = (String) shareDetails[index++];
@@ -274,6 +280,9 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 		String userId = (String) shareDetails[index++];
 		String userType = (String) shareDetails[index++];
 
+		// Only an auth token is accepted. ShareSessionFilter reads the row before
+		// validateShareSessionDetails records this use, so the use check refuses only
+		// a use by an earlier request
 		if (!shareAuth) {
 			throw new IllegalAccessException("Token is not an auth token");
 		} else if (useValid != null) {
@@ -300,6 +309,8 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(SMSS_USER_USERID_COL, "==", userId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(SMSS_USER_USERTYPE_COL, "==", userType));
 
+		// The login provider comes from the type stored with the token, and the
+		// account's name, username and email from SMSS_USER
 		AccessToken token = new AccessToken();
 		AuthProvider provider = AuthProvider.getProviderFromString(userType);
 		token.setProvider(provider);

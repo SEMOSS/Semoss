@@ -29,7 +29,6 @@ package prerna.usertracking;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 
 import org.javatuples.Pair;
 
@@ -116,11 +115,12 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("ATTACHMENTS", CLOB_DATATYPE_NAME),
 				Pair.with("IS_HTML", BOOLEAN_DATATYPE_NAME)));
 
-		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user,
-		// when and the ORIGIN the open came from
+		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user
+		// (USERID and TYPE, their id and login type), when and the ORIGIN the open came from
 		addTable("INSIGHT_OPENS", Arrays.asList(
 				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("OPENED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ORIGIN", "VARCHAR(2000)")));
 
@@ -201,23 +201,19 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("HASH_PREVIOUS", "VARCHAR(100)"),
 				Pair.with("HASH_CURRENT", "VARCHAR(100)")));
 		// @formatter:on
-	}
 
-	/**
-	 * Indexes that keep the admin audit queries (newest first, filtered by actor,
-	 * target, or resource) from scanning the whole table.
-	 *
-	 * @return audit table indexes
-	 */
-	public static List<OwlIndex> getIndexes() {
-		String table = UserAuditTrailUtils.TABLE;
-		return List.of(OwlIndex.of("USER_AUDIT_EVENTS_SEQUENCE_INDEX", table, "AUDIT_SEQUENCE"),
-				OwlIndex.of("USER_AUDIT_EVENTS_TIME_INDEX", table, "EVENT_TIME", "EVENT_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_TYPE_INDEX", table, "EVENT_TYPE"),
-				OwlIndex.of("USER_AUDIT_EVENTS_ACTOR_INDEX", table, "ACTOR_USER_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_SUBJECT_INDEX", table, "SUBJECT_USER_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_TARGET_INDEX", table, "TARGET_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_PROJECT_INDEX", table, "PROJECT_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_ENGINE_INDEX", table, "ENGINE_ID"));
+		// the admin audit queries (newest first, filtered by actor, target, or
+		// resource) and the login type fill of a user's insight opens read through
+		// these rather than the whole table
+		String auditTable = UserAuditTrailUtils.TABLE;
+		addIndex(OwlIndex.of("INSIGHT_OPENS_USER_INDEX", "INSIGHT_OPENS", "USERID", "TYPE"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_SEQUENCE_INDEX", auditTable, "AUDIT_SEQUENCE"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TIME_INDEX", auditTable, "EVENT_TIME", "EVENT_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TYPE_INDEX", auditTable, "EVENT_TYPE"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_ACTOR_INDEX", auditTable, "ACTOR_USER_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_SUBJECT_INDEX", auditTable, "SUBJECT_USER_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TARGET_INDEX", auditTable, "TARGET_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_PROJECT_INDEX", auditTable, "PROJECT_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_ENGINE_INDEX", auditTable, "ENGINE_ID"));
 	}
 }

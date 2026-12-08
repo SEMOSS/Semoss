@@ -39,6 +39,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogTypes;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
@@ -48,6 +50,7 @@ import prerna.prompt.PromptUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.agent.hooks.AgentHookRegistry;
 import prerna.reactor.agent.skill.SkillProjects;
+import prerna.reactor.security.CatalogDependencySync;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
@@ -597,6 +600,21 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	}
 
 	/**
+	 * Records the automatic dependencies of an agent that has just been saved: its
+	 * tools, knowledge, skills, model and subagents, read from what it has saved
+	 * ({@link CatalogDependencySync#syncWorkspace}). Call it once the agent's
+	 * resources and config json are written. A read or a write that fails is logged
+	 * and does not fail the agent's save.
+	 *
+	 * @param user        who saved the agent
+	 * @param workspaceId the agent's id
+	 */
+	protected static void recordWorkspaceDependencies(User user, String workspaceId) {
+		SecurityCatalogDependencyUtils.recordAfterSave(workspaceId,
+				() -> CatalogDependencySync.syncWorkspace(user, workspaceId));
+	}
+
+	/**
 	 * Reads the MCP / prompt / skill nouns from the request, validates them, and
 	 * populates the caller-owned accumulators in place. Throws
 	 * {@link IllegalArgumentException} with a human-readable message on validation
@@ -604,7 +622,7 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 *
 	 * <p>
 	 * {@code existingDependencies} and {@code existingSkills} are the workspace's
-	 * pre-existing attachments - ids already in {@code PROJECTDEPENDENCIES} and
+	 * pre-existing attachments - ids already in {@code CATALOGDEPENDENCIES} and
 	 * skill ids already in {@code WORKSPACE_RESOURCE} respectively. They carry the
 	 * "existing attachment" escape hatch Edit uses: an id already attached passes
 	 * the permission check even if the caller has lost view rights since. Add
@@ -613,29 +631,37 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 */
 	protected void validateWorkspaceInputs(User user, String workspaceId, Set<String> existingDependencies,
 			Set<String> existingSkills, Set<String> engines, Set<String> projectDependencies,
-			List<Map<String, Object>> dependencyList, List<Map<String, String>> workspaceResources,
-			Set<String> skillIds) {
+			List<Map<String, String>> workspaceResources, Set<String> skillIds) {
 		boolean hasExistingDeps = existingDependencies != null;
 		boolean hasExistingSkills = existingSkills != null;
 		List<Map<String, Object>> mcpMapList = getMcpMapList();
+		List<String> toolIds = new ArrayList<>();
+		for (Map<String, Object> mcpMap : mcpMapList) {
+			if (mcpMap.get("id") instanceof String toolId) {
+				toolIds.add(toolId);
+			}
+		}
+		Map<String, String> storedTypeById = CatalogTypes.readTypesOf(toolIds);
 		for (Map<String, Object> mcpMap : mcpMapList) {
 			if (!mcpMap.containsKey("type") || !mcpMap.containsKey("id")) {
 				throw new IllegalArgumentException("Tool map must contain both type and id");
 			}
 			String type = (String) mcpMap.get("type");
 			String id = (String) mcpMap.get("id");
-			CATALOG_TYPE catalogType = CATALOG_TYPE.valueOf(type);
-			switch (catalogType) {
-			case PROJECT:
+			String storedType = storedTypeById.get(id);
+			if (storedType == null) {
+				throw new IllegalArgumentException("Tool not found: " + id);
+			}
+			boolean givenAsProject = CATALOG_TYPE.PROJECT.name().equalsIgnoreCase(type)
+					|| (type != null && CatalogTypes.projectTypes().contains(type.toUpperCase()));
+			if (givenAsProject != CatalogTypes.isProjectType(storedType)) {
+				throw new IllegalArgumentException("Tool " + id + " is a " + storedType + ", not a " + type);
+			}
+			if (CatalogTypes.isProjectType(storedType)) {
 				projectDependencies.add(id);
-				break;
-			default:
+			} else {
 				engines.add(id);
 			}
-			Map<String, Object> dependencyEntry = new HashMap<>();
-			dependencyEntry.put("ENGINEID", id);
-			dependencyEntry.put("ENGINETYPE", type);
-			dependencyList.add(dependencyEntry);
 		}
 
 		for (String engine : engines) {
@@ -677,10 +703,6 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 				throw new IllegalArgumentException("User lacks permission to one of the given skills: " + skillId);
 			}
 			workspaceResources.add(makeSkillResourceEntryMap(workspaceId, skillId));
-			Map<String, Object> skillDep = new HashMap<>();
-			skillDep.put("ENGINEID", skillId);
-			skillDep.put("ENGINETYPE", CATALOG_TYPE.PROJECT.name());
-			dependencyList.add(skillDep);
 		}
 	}
 

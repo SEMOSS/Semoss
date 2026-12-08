@@ -51,8 +51,10 @@ public interface ISandbox {
 	 * a worker exists is remembered and replayed when it starts.
 	 *
 	 * @param absPath absolute host path
+	 * @return false when the folder could not be given to the sandbox (the failure is logged), so the
+	 *         caller may ask again
 	 */
-	void grantFolder(String absPath);
+	boolean grantFolder(String absPath);
 
 	/**
 	 * Makes a project visible to the user's workers by what the user may do with it: an editor gets
@@ -72,6 +74,19 @@ public interface ISandbox {
 	 *         ({@link Capabilities#revoke()})
 	 */
 	boolean revoke(String absPath);
+
+	/**
+	 * Resolves a host path to the path usable inside this sandbox. Backends that share the host's
+	 * path namespace ({@code host}, {@code fakechroot}, {@code namespace}, {@code openshell}) return
+	 * {@code hostAbsPath} unchanged; backends that deposit into a prefixed directory ({@code nono})
+	 * return the deposited path when present.
+	 *
+	 * @param hostAbsPath absolute host path
+	 * @return path usable inside the sandbox, or {@code hostAbsPath} when not mapped
+	 */
+	default String resolvePath(String hostAbsPath) {
+		return hostAbsPath;
+	}
 
 	/**
 	 * Starts a worker in this sandbox. A kind this backend has no jail for runs the way it always has

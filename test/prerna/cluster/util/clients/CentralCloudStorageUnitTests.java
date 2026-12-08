@@ -1421,7 +1421,7 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPullRoomFolderFromCloud() throws Exception {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 				utilMock.when(Utility::getBaseFolder).thenReturn("/base");
 				instance.pullRoomFolderFromCloud("room1");
 				// a copy, not a sync - a sync would delete local files missing on the
@@ -1432,7 +1432,7 @@ class CentralCloudStorageUnitTests {
 
 		@Test
 		void testPushRoomFolderToCloud_withFiles() throws Exception {
-			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class)) {
+			try (MockedStatic<Utility> utilMock = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 				utilMock.when(Utility::getBaseFolder).thenReturn("/base");
 				utilMock.when(() -> Utility.folderIsNotEmpty(anyString())).thenReturn(true);
 

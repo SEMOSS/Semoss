@@ -31,23 +31,27 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
- * Lists persisted scheduler jobs, optionally filtered by project, user, and job tags.
+ * Lists persisted scheduler jobs, optionally filtered by project, by the login
+ * that owns them (user id and login type), and by job tags.
  *
  * <p>
- * Project-scoped requests apply the standard SEMOSS project view-permission check before
- * scheduler metadata is returned.
+ * Project-scoped requests apply the standard SEMOSS project view-permission
+ * check before scheduler metadata is returned.
  */
 public class ListAllJobsReactor extends AbstractReactor {
 
@@ -56,7 +60,7 @@ public class ListAllJobsReactor extends AbstractReactor {
 
 	public ListAllJobsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.USERNAME.getKey(), MY_JOBS,
-				ReactorKeysEnum.JOB_TAGS.getKey() };
+				ReactorKeysEnum.JOB_TAGS.getKey(), ReactorKeysEnum.USER_TYPE.getKey() };
 	}
 
 	@Override
@@ -70,6 +74,10 @@ public class ListAllJobsReactor extends AbstractReactor {
 
 		String projectId = this.keyValue.get(this.keysToGet[0]);
 		String userId = this.keyValue.get(this.keysToGet[1]);
+		String userType = ValueUtils.trimToNull(this.keyValue.get(this.keysToGet[4]));
+		if (userType != null) {
+			userType = AuthProvider.getProviderLabel(userType);
+		}
 		List<String> jobTags = getJobTags();
 		User user = this.insight.getUser();
 		if (projectId != null && !SecurityAdminUtils.userIsAdmin(user)
@@ -86,9 +94,9 @@ public class ListAllJobsReactor extends AbstractReactor {
 		} else if (projectId != null && userId == null) {
 			jobMap = SchedulerDatabaseUtility.retrieveJobsForProject(projectId, jobTags);
 		} else if (projectId == null) {
-			jobMap = SchedulerDatabaseUtility.retrieveUsersJobs(userId, jobTags);
+			jobMap = SchedulerDatabaseUtility.retrieveUsersJobs(userId, userType, jobTags);
 		} else {
-			jobMap = SchedulerDatabaseUtility.retrieveUsersJobsForProject(projectId, userId, jobTags);
+			jobMap = SchedulerDatabaseUtility.retrieveUsersJobsForProject(projectId, userId, userType, jobTags);
 		}
 
 		return new NounMetadata(jobMap, PixelDataType.MAP, PixelOperationType.LIST_JOB);
@@ -105,5 +113,16 @@ public class ListAllJobsReactor extends AbstractReactor {
 			}
 		}
 		return jobTags;
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Lists the scheduled jobs: a project's, those one login owns, those one login owns in a project, or every job, optionally narrowed to jobs with any of the given tags.")
+				.key(ReactorKeysEnum.PROJECT, "The id of the project whose scheduled jobs to list")
+				.key(ReactorKeysEnum.USERNAME, "The user id of the login whose scheduled jobs to list")
+				.key(ReactorKeysEnum.USER_TYPE,
+						"The login type of that user, such as NATIVE; left out, the id matches under any login type")
+				.key(ReactorKeysEnum.JOB_TAGS, "Lists only the jobs that have any of these tags");
 	}
 }

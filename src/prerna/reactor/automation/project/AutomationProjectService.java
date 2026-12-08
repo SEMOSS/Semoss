@@ -62,6 +62,7 @@ import prerna.reactor.automation.AutomationRuntime;
 import prerna.reactor.automation.definition.AutomationDefinitionService;
 import prerna.reactor.automation.definition.AutomationDefinitionValidator;
 import prerna.reactor.automation.definition.AutomationNodeType;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.util.AssetUtility;
 import prerna.util.ProjectSyncUtility;
 import prerna.util.Utility;
@@ -242,6 +243,16 @@ public final class AutomationProjectService {
 	 * so they retain the same locking, validation, and persistence behavior as an
 	 * ordinary save.
 	 *
+	 * <p>
+	 * Every save path comes through here, so the automation's catalog dependencies
+	 * follow step edits and version restores as well as a full save. They are
+	 * synced from every node, the nodes in a loop body included, once the project
+	 * lock is released, and a sync that fails is logged while the save stands. The
+	 * definition returned is read back after the save, the same normalized
+	 * aggregate a later GetAutomation call reads, so the optimistic concurrency
+	 * token stays stable.
+	 * </p>
+	 *
 	 * @param projectId        project ID
 	 * @param definitionJson   canonical graph JSON
 	 * @param nodeSources      source by non-start node ID
@@ -255,6 +266,8 @@ public final class AutomationProjectService {
 		if (commitMessage == null || commitMessage.isBlank()) {
 			throw new IllegalArgumentException("Automation version commit message must be provided.");
 		}
+		AutomationDefinitionValidator.ValidatedDefinition validated;
+		AutomationDefinitionService.DefinitionFiles saved;
 		ReentrantLock projectLock = ProjectSyncUtility.getProjectLock(projectId);
 		projectLock.lock();
 		try {
@@ -267,18 +280,18 @@ public final class AutomationProjectService {
 							"Automation changed since it was loaded. Refresh and reapply your changes.");
 				}
 			}
-			validateDefinitionReferences(AutomationDefinitionValidator.parseAndValidateForAuthoring(definitionJson),
-					user);
+			validated = AutomationDefinitionValidator.parseAndValidateForAuthoring(definitionJson);
+			validateDefinitionReferences(validated, user);
 			AutomationDefinitionService.DefinitionFiles files = AutomationDefinitionService.save(projectId,
 					definitionJson, nodeSources);
 			AutomationMcpSync.sync(projectId, files.definition(), user);
 			syncDefinitionAssets(projectId, user, commitMessage);
-			// Return the same normalized aggregate a subsequent GetAutomation call will
-			// read. This keeps the optimistic-concurrency token stable after Save.
-			return AutomationDefinitionService.load(projectId);
+			saved = AutomationDefinitionService.load(projectId);
 		} finally {
 			projectLock.unlock();
 		}
+		CatalogDependencyDerivation.syncAutomation(user, projectId, AutomationRuntime.allNodes(validated));
+		return saved;
 	}
 
 	/**

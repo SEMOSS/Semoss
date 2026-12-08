@@ -361,7 +361,7 @@ class BrainSyncDbUnitTests {
 	void aMessageCutOffByALockTimeoutFailsTheRunSoItsWindowIsReadAgain() {
 		BrainMailImport.Run run = spy(new BrainMailImport.Run(ownerId, ownerType, true));
 		Map<String, Object> header = mailbox.get(0);
-		doThrow(new IllegalStateException("Collaboration update failed",
+		doThrow(new IllegalStateException("Teamwork update failed",
 				new SQLException("Timeout trying to lock table", "HYT00"))).when(run).importOne(header);
 		assertThrows(IllegalStateException.class,
 				() -> CollaborationDbUtils.batch(conn -> run.importIsolated(conn, header)));
@@ -372,7 +372,7 @@ class BrainSyncDbUnitTests {
 	void aMessageThatClashesWithARowIsStillSkippedAlone() throws Exception {
 		BrainMailImport.Run run = spy(new BrainMailImport.Run(ownerId, ownerType, true));
 		Map<String, Object> header = mailbox.get(0);
-		doThrow(new IllegalStateException("Collaboration update failed",
+		doThrow(new IllegalStateException("Teamwork update failed",
 				new SQLException("Unique index or primary key violation", "23505"))).when(run).importOne(header);
 		CollaborationDbUtils.batch(conn -> run.importIsolated(conn, header));
 		assertEquals(1, run.unsaved);

@@ -50,29 +50,35 @@ class ModelUsageLogsJdbcUnitTests {
 				+ "MESSAGE_TOKENS INT, CACHE_READ_TOKENS INT, CACHE_CREATION_TOKENS INT, THINKING_TOKENS INT, "
 				+ "MESSAGE_METHOD VARCHAR, RESPONSE_TIME DOUBLE, DATE_CREATED TIMESTAMP, AGENT_ID VARCHAR, "
 				+ "USER_ID VARCHAR, USER_TYPE VARCHAR, BILLED_SOURCE_TYPE VARCHAR, BILLED_SUBJECT_ID VARCHAR, BILLED_SUBJECT_TYPE VARCHAR, "
-				+ "COST_MICROS BIGINT)",
+				+ "COST_MICROS BIGINT, LOGGED_BEFORE_COST BOOLEAN)",
 				// a call billed to team Ops: the response time and the cost are on the RESPONSE
 				// row
 				"INSERT INTO MESSAGE VALUES ('1', 't1', 'INPUT', 100, 0, 0, NULL, 'ask', NULL, "
-						+ "TIMESTAMP '2026-10-12 10:00:00', 'model-m', 'eli', 'NATIVE', 'TEAM', 'Ops', 'CUSTOM', NULL)",
+						+ "TIMESTAMP '2026-10-12 10:00:00', 'model-m', 'eli', 'NATIVE', 'TEAM', 'Ops', 'CUSTOM', NULL, NULL)",
 				"INSERT INTO MESSAGE VALUES ('2', 't1', 'RESPONSE', 50, NULL, NULL, 10, 'ask', 2000, "
-						+ "TIMESTAMP '2026-10-12 10:00:02', 'model-m', 'eli', 'NATIVE', 'TEAM', 'Ops', 'CUSTOM', 300)",
+						+ "TIMESTAMP '2026-10-12 10:00:02', 'model-m', 'eli', 'NATIVE', 'TEAM', 'Ops', 'CUSTOM', 300, NULL)",
 				// a call from before login types and costs were recorded, with its time on both
-				// rows
+				// rows, since typed by startup and marked
 				"INSERT INTO MESSAGE VALUES ('3', 't2', 'INPUT', 40, 10, 5, NULL, 'ask', 500, "
-						+ "TIMESTAMP '2026-10-12 11:00:00', 'model-m', 'eli', NULL, NULL, NULL, NULL, NULL)",
+						+ "TIMESTAMP '2026-10-12 11:00:00', 'model-m', 'eli', 'NATIVE', NULL, NULL, NULL, NULL, TRUE)",
 				"INSERT INTO MESSAGE VALUES ('4', 't2', 'RESPONSE', 20, NULL, NULL, 4, 'ask', 500, "
-						+ "TIMESTAMP '2026-10-12 11:00:01', 'model-m', 'eli', NULL, NULL, NULL, NULL, NULL)",
+						+ "TIMESTAMP '2026-10-12 11:00:01', 'model-m', 'eli', 'NATIVE', NULL, NULL, NULL, NULL, TRUE)",
 				// a router's own rows for a routed call
 				"INSERT INTO MESSAGE VALUES ('5', 't3', 'INPUT', 100, 0, 0, NULL, 'route_ask', NULL, "
-						+ "TIMESTAMP '2026-10-12 12:00:00', 'router-r', 'eli', 'NATIVE', NULL, NULL, NULL, NULL)",
+						+ "TIMESTAMP '2026-10-12 12:00:00', 'router-r', 'eli', 'NATIVE', NULL, NULL, NULL, NULL, NULL)",
 				"INSERT INTO MESSAGE VALUES ('6', 't3', 'RESPONSE', 50, NULL, NULL, NULL, 'route_ask', 900, "
-						+ "TIMESTAMP '2026-10-12 12:00:01', 'router-r', 'eli', 'NATIVE', NULL, NULL, NULL, NULL)",
+						+ "TIMESTAMP '2026-10-12 12:00:01', 'router-r', 'eli', 'NATIVE', NULL, NULL, NULL, NULL, NULL)",
 				// the day before, and the same id under another login type
 				"INSERT INTO MESSAGE VALUES ('7', 't4', 'INPUT', 1000, 0, 0, NULL, 'ask', NULL, "
-						+ "TIMESTAMP '2026-10-11 23:59:59', 'model-m', 'eli', 'NATIVE', NULL, NULL, NULL, NULL)",
+						+ "TIMESTAMP '2026-10-11 23:59:59', 'model-m', 'eli', 'NATIVE', NULL, NULL, NULL, NULL, NULL)",
 				"INSERT INTO MESSAGE VALUES ('8', 't5', 'INPUT', 7, 0, 0, NULL, 'ask', NULL, "
-						+ "TIMESTAMP '2026-10-12 13:00:00', 'model-m', 'eli', 'GOOGLE', NULL, NULL, NULL, NULL)");
+						+ "TIMESTAMP '2026-10-12 13:00:00', 'model-m', 'eli', 'GOOGLE', NULL, NULL, NULL, NULL, NULL)",
+				// a call from before costs were recorded by an id with no login, which keeps no
+				// login type
+				"INSERT INTO MESSAGE VALUES ('9', 't6', 'INPUT', 30, 0, 0, NULL, 'ask', NULL, "
+						+ "TIMESTAMP '2026-10-12 14:00:00', 'model-m', 'ghost', NULL, NULL, NULL, NULL, NULL, NULL)",
+				"INSERT INTO MESSAGE VALUES ('10', 't6', 'RESPONSE', 6, NULL, NULL, 1, 'ask', 100, "
+						+ "TIMESTAMP '2026-10-12 14:00:01', 'model-m', 'ghost', NULL, NULL, NULL, NULL, NULL, NULL)");
 	}
 
 	@Test
@@ -117,6 +123,10 @@ class ModelUsageLogsJdbcUnitTests {
 			List<ModelUsageLogTotals> totals = ModelInferenceLogsUtils.sumModelUsageBeforeCost(person, DAY_START,
 					DAY_END);
 			assertEquals(List.of(new ModelUsageLogTotals("model-m", 40, 10, 5, 20, 4)), totals);
+			// across people, the call of the id with no login counts too
+			ModelUsageLogFilter model = new ModelUsageLogFilter("model-m", null, null, null, null, null, false);
+			assertEquals(List.of(new ModelUsageLogTotals("model-m", 70, 10, 5, 26, 5)),
+					ModelInferenceLogsUtils.sumModelUsageBeforeCost(model, DAY_START, DAY_END));
 		}
 	}
 }

@@ -29,8 +29,9 @@ package prerna.auth;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 import org.junit.jupiter.api.Test;
@@ -46,18 +47,33 @@ class AuthProviderUnitTests {
 	void microsoftAliasesResolveToTheSameProviderAndStoredLabel(String alias) {
 		assertEquals(AuthProvider.MICROSOFT, AuthProvider.getProviderFromString(alias));
 		assertEquals("MICROSOFT", AuthProvider.getProviderLabel(alias));
-		assertEquals("ms", AuthProvider.getSocialPrefixForPath(alias));
+		assertEquals("microsoft", AuthProvider.getSocialPrefixForPath(alias));
 	}
 
 	@ParameterizedTest
 	@EnumSource(AuthProvider.class)
 	void allProviderNamesAndConfigurationPrefixesShareTheSameMapping(AuthProvider provider) {
-		for (String value : new String[] { provider.name(), provider.getSocialPrefix() }) {
+		List<String> values = new ArrayList<>(provider.getSocialPrefixes());
+		values.add(provider.name());
+		for (String value : values) {
 			assertEquals(provider, AuthProvider.getProviderFromString(value));
 			assertEquals(provider.getLabel(), AuthProvider.getProviderLabel(value));
 			assertEquals(provider.getSocialPrefix(), AuthProvider.getSocialPrefixForPath(value));
-			assertTrue(AuthProvider.getSocialPropKeys().contains(value.toLowerCase(Locale.ROOT)));
+			assertEquals(provider, AuthProvider.getSocialPropKeysToEnum().get(value.toLowerCase(Locale.ROOT)));
 		}
+	}
+
+	@ParameterizedTest
+	@EnumSource(AuthProvider.class)
+	void eachProviderReadsItsSettingsUnderItsNameFirst(AuthProvider provider) {
+		assertEquals(provider.name().toLowerCase(Locale.ROOT), provider.getSocialPrefix());
+		assertEquals(provider.getSocialPrefix(), provider.getSocialPrefixes().get(0));
+	}
+
+	@Test
+	void microsoftSettingsAreReadUnderMicrosoftThenMs() {
+		assertEquals(List.of("microsoft", "ms"), AuthProvider.MICROSOFT.getSocialPrefixes());
+		assertEquals(List.of("google"), AuthProvider.GOOGLE.getSocialPrefixes());
 	}
 
 	@ParameterizedTest
@@ -75,7 +91,7 @@ class AuthProviderUnitTests {
 			Locale.setDefault(Locale.forLanguageTag("tr-TR"));
 			assertEquals(AuthProvider.MICROSOFT, AuthProvider.getProviderFromString("MICROSOFT"));
 			assertEquals("MICROSOFT", AuthProvider.getProviderLabel("microsoft"));
-			assertEquals("ms", AuthProvider.getSocialPrefixForPath("MICROSOFT"));
+			assertEquals("microsoft", AuthProvider.getSocialPrefixForPath("MICROSOFT"));
 		} finally {
 			Locale.setDefault(previous);
 		}

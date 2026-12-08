@@ -48,7 +48,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 public class GetUserMetadataReactor extends AbstractReactor {
 
 	public GetUserMetadataReactor() {
-		this.keysToGet = new String[] { "userId", ReactorKeysEnum.PROVIDER.getKey(),
+		this.keysToGet = new String[] { ReactorKeysEnum.USER_ID.getKey(), ReactorKeysEnum.PROVIDER.getKey(),
 				ReactorKeysEnum.META_KEYS.getKey() };
 		this.keyRequired = new int[] { 0, 0, 0 };
 	}
@@ -59,7 +59,7 @@ public class GetUserMetadataReactor extends AbstractReactor {
 
 		User user = this.insight.getUser();
 
-		String userId = StringUtils.trimToNull(this.keyValue.get("userId"));
+		String userId = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.USER_ID.getKey()));
 		String userType = StringUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.PROVIDER.getKey()));
 		AuthProvider provider = AuthProvider.getProviderFromString(userType);
 
@@ -101,7 +101,7 @@ public class GetUserMetadataReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Retrieve metadata on a user").key("userId",
+		return super.getReactorDefinition().description("Retrieve metadata on a user").key(ReactorKeysEnum.USER_ID,
 				"ID of the SMSS_USER entry for which the metadata is being retrieved");
 	}
 

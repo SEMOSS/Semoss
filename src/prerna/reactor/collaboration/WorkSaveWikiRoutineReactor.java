@@ -51,7 +51,7 @@ public class WorkSaveWikiRoutineReactor extends AbstractCollaborationReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Saves and enables or pauses the signed-in user's weekly wiki maintenance routine")
+				"Saves and enables or pauses the signed-in user's weekly notes maintenance routine")
 				.key(SETTINGS, "Map with enabled, time (HH:mm), days (one weekday MON..SUN), timezone, and optional preferences")
 				.output(Map.class, "Saved routine settings and status as WorkGetWikiRoutine returns");
 	}

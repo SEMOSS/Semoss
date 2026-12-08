@@ -55,8 +55,9 @@ public class RequestProjectReactor extends AbstractReactor {
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
+		String userType = token.getProvider().toString();
 		// check user permission for the project
-		Integer currentUserPermission = SecurityProjectUtils.getUserProjectPermission(userId, projectId);
+		Integer currentUserPermission = SecurityProjectUtils.getUserProjectPermission(userId, userType, projectId);
 		// make sure requesting new level of permission
 		int requestPermission = -1;
 		try {
@@ -71,16 +72,15 @@ public class RequestProjectReactor extends AbstractReactor {
 
 		// check user pending permission
 		Integer currentPendingUserPermission = SecurityProjectUtils.getUserAccessRequestProjectPermission(userId,
-				projectId);
+				userType, projectId);
 		if (currentPendingUserPermission != null && requestPermission == currentPendingUserPermission) {
 			throw new IllegalArgumentException(
 					"This user has already requested access to this project with the given permission level");
 		}
 		// checking to make sure you can request access
 		boolean canRequest = SecurityProjectUtils.canRequestProject(projectId)
-				|| SecurityProjectUtils.userHasExplicitAccess(user, projectId);
+				|| SecurityProjectUtils.getCurrentUserProjectLevel(user, projectId) != null;
 		if (canRequest) {
-			String userType = token.getProvider().toString();
 			SecurityProjectUtils.setUserAccessRequest(userId, userType, projectId, requestComment, requestPermission,
 					user);
 

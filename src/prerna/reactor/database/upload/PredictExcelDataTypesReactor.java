@@ -29,6 +29,7 @@ package prerna.reactor.database.upload;
 
 import java.io.File;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -50,11 +51,12 @@ import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
 
 public class PredictExcelDataTypesReactor extends AbstractReactor {
-	
+
 	private static final String CLASS_NAME = PredictExcelDataTypesReactor.class.getName();
 
 	public PredictExcelDataTypesReactor() {
-		this.keysToGet = new String[] { UploadInputUtility.FILE_PATH, UploadInputUtility.SPACE, ReactorKeysEnum.PASSWORD.getKey()};
+		this.keysToGet = new String[] { UploadInputUtility.FILE_PATH, UploadInputUtility.SPACE,
+				ReactorKeysEnum.PASSWORD.getKey() };
 	}
 
 	@Override
@@ -63,33 +65,36 @@ public class PredictExcelDataTypesReactor extends AbstractReactor {
 		Logger logger = getLogger(CLASS_NAME);
 		int stepCounter = 1;
 		String filePath = UploadInputUtility.getFilePath(this.store, this.insight);
-		if(!new File(filePath).exists()) {
+		if (!new File(filePath).exists()) {
 			throw new IllegalArgumentException("Unable to locate file");
 		}
 		// check if file is valid
-		if(!ExcelParsing.isExcelFile(filePath)) {
-			NounMetadata error = new NounMetadata("Invalid file. Must be .xlsx, .xlsm or .xls", PixelDataType.CONST_STRING, PixelOperationType.ERROR);
+		if (!ExcelParsing.isExcelFile(filePath)) {
+			NounMetadata error = new NounMetadata("Invalid file. Must be .xlsx, .xlsm or .xls",
+					PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 			SemossPixelException e = new SemossPixelException(error);
 			e.setContinueThreadOfExecution(false);
 			throw e;
 		}
 		String password = this.keyValue.get(ReactorKeysEnum.PASSWORD.getKey());
 
-		Map<String, Object> fileData = new HashMap<String, Object>();
+		// sheets in workbook order, and each sheet's tables in the order they were
+		// found, so a picker lists them as the workbook shows them
+		Map<String, Object> fileData = new LinkedHashMap<String, Object>();
 
 		// processing excel file data
 		// trying to determine data blocks within a sheet
 		ExcelWorkbookFilePreProcessor preProcessor = new ExcelWorkbookFilePreProcessor();
-		logger.info(stepCounter+ ". Parsing file");
+		logger.info(stepCounter + ". Parsing file");
 		preProcessor.parse(filePath, password);
-		logger.info(stepCounter+". Done");
+		logger.info(stepCounter + ". Done");
 		stepCounter++;
-		
-		logger.info(stepCounter+ ". Determining sheet range");
+
+		logger.info(stepCounter + ". Determining sheet range");
 		preProcessor.determineTableRanges();
-		logger.info(stepCounter+ ". Done");
+		logger.info(stepCounter + ". Done");
 		stepCounter++;
-		
+
 		logger.info(stepCounter + ". Processing all sheets");
 
 		Map<String, ExcelSheetPreProcessor> sProcessors = preProcessor.getSheetProcessors();
@@ -97,7 +102,7 @@ public class PredictExcelDataTypesReactor extends AbstractReactor {
 			logger.info("Processing sheet: " + Utility.cleanLogString(sheet));
 			ExcelSheetPreProcessor processor = sProcessors.get(sheet);
 			List<ExcelBlock> blocks = processor.getAllBlocks();
-			Map<String, Object> rangeInfo = new HashMap<String, Object>();
+			Map<String, Object> rangeInfo = new LinkedHashMap<String, Object>();
 			for (ExcelBlock block : blocks) {
 				List<ExcelRange> ranges = block.getRanges();
 				for (ExcelRange r : ranges) {

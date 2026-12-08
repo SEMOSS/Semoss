@@ -33,6 +33,8 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -47,6 +49,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
+import prerna.util.Constants;
 import prerna.util.EngineCloneUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -64,8 +67,6 @@ public class CloneEngineReactor extends AbstractReactor {
 
 	private static final String ENGINE_ID_KEY = "engineId";
 
-	/** Appended to the source display name when no name is given for the clone. */
-	private static final String DEFAULT_NAME_SUFFIX = " Copy";
 	/** Audit detail key holding the id of the engine that was cloned. */
 	private static final String CLONED_FROM_DETAIL = "clonedFrom";
 
@@ -95,9 +96,11 @@ public class CloneEngineReactor extends AbstractReactor {
 		// the clone is a new engine, so the rules for adding one apply
 		Object[] typeAndSubtype = SecurityEngineUtils.getEngineTypeAndSubtype(engineId);
 		IEngine.CATALOG_TYPE engineType = (IEngine.CATALOG_TYPE) typeAndSubtype[0];
-		if (AbstractSecurityUtils.adminOnlyEngineAdd(engineType) && !isAdmin) {
+		if (CatalogAdminSettings.adminOnly(engineType, Operation.ADD) && !isAdmin) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
+		// As in CreateStorageEngineReactor, only an admin can make a local file
+		// system storage engine
 		if (IEngine.CATALOG_TYPE.STORAGE == engineType && !isAdmin
 				&& StorageTypeEnum.LOCAL_FILE_SYSTEM.getStorageName().equalsIgnoreCase((String) typeAndSubtype[1])) {
 			throw new IllegalArgumentException("Only an admin can create a local file system storage engine");
@@ -113,13 +116,16 @@ public class CloneEngineReactor extends AbstractReactor {
 			if (sourceName == null || sourceName.trim().isEmpty()) {
 				sourceName = source.getEngineName();
 			}
-			// a display name can hold the folder separators a clone name cannot
-			cloneName = sourceName.replace('/', '-').replace('\\', '-') + DEFAULT_NAME_SUFFIX;
+			// a display name can hold characters a name cannot, so the default name
+			// leaves them out and passes the check below
+			cloneName = Utility.defaultCloneName(sourceName);
 		}
 		cloneName = cloneName.trim();
-		// the name is part of the engine folder name
-		if (cloneName.contains("/") || cloneName.contains("\\")) {
-			throw new IllegalArgumentException("The name of the clone cannot contain / or \\");
+		// the same name rules as creating an engine; the name is also part of the
+		// engine folder name
+		if (!Utility.validateName(cloneName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 
 		logger.info("Cloning engine {} as {}", Utility.cleanLogString(engineId), Utility.cleanLogString(cloneName));
@@ -144,10 +150,10 @@ public class CloneEngineReactor extends AbstractReactor {
 				python files, virtual environment, version history), its smss file and secrets, its metadata, \
 				and its image. Connection settings are copied as they are, so a clone of an engine backed by an \
 				external system uses the same external data. The user must own the engine. An admin clones \
-				any engine with AdminCloneEngine.""")
-				.key(ENGINE_ID_KEY, "The id of the engine to clone")
-				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone. Defaults to the engine name followed by \""
-						+ DEFAULT_NAME_SUFFIX.trim() + "\"");
+				any engine with AdminCloneEngine.""").key(ENGINE_ID_KEY, "The id of the engine to clone")
+				.key(ReactorKeysEnum.CATALOG_NAME, "The name of the clone, which starts with a letter and holds only "
+						+ "letters, numbers, spaces, _ and -. Defaults to the engine name, without the characters a "
+						+ "name cannot hold, followed by \"" + Constants.CLONE_NAME_SUFFIX + "\"");
 	}
 
 }

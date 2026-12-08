@@ -118,8 +118,15 @@ public final class PermissionErrorRules {
 	}
 
 	/**
-	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} for a message
-	 * that reads the current rows, which is built only when the problem is found.
+	 * Adds a rule that throws an {@link IllegalArgumentException} when any problem
+	 * has the code, as
+	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} does, for a
+	 * message that reads the current rows, which is built only when the problem is
+	 * found.
+	 *
+	 * @param errorCode the type of problem
+	 * @param message   builds the message when the problem is found
+	 * @return these rules
 	 */
 	public PermissionErrorRules illegalArgument(PermissionProblem.ErrorCode errorCode, Supplier<String> message) {
 		rules.put(errorCode, problems -> new IllegalArgumentException(message.get()));
@@ -127,9 +134,15 @@ public final class PermissionErrorRules {
 	}
 
 	/**
-	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} for a bulk
-	 * method: the message is followed by the ids of everyone with the problem,
+	 * Adds a rule that throws an {@link IllegalArgumentException} when any problem
+	 * has the code, as
+	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} does, for a
+	 * bulk method: the message is followed by the ids of everyone with the problem,
 	 * joined with commas.
+	 *
+	 * @param errorCode the type of problem
+	 * @param message   the text before the ids
+	 * @return these rules
 	 */
 	public PermissionErrorRules illegalArgumentWithIds(PermissionProblem.ErrorCode errorCode, String message) {
 		rules.put(errorCode, problems -> new IllegalArgumentException(message + idsWith(problems, errorCode)));
@@ -138,8 +151,8 @@ public final class PermissionErrorRules {
 
 	/**
 	 * Adds the rule for one type of problem as a function of the problems found,
-	 * for a method whose exception depends on them, such as on which target
-	 * refused a change.
+	 * for a method whose exception depends on them, such as on which target refused
+	 * a change.
 	 *
 	 * @param errorCode the type of problem
 	 * @param exception makes the exception from every problem found
@@ -154,8 +167,8 @@ public final class PermissionErrorRules {
 	/**
 	 * Picks the exception for the problems: the first rule, in the order added,
 	 * that any problem matches, or else the shared messages for admin-only adds,
-	 * people listed twice, people who do not exist, and end dates that cannot be
-	 * read.
+	 * people listed twice, people whose login type is needed, people who do not
+	 * exist, and end dates that cannot be read.
 	 *
 	 * @param problems every problem found, the first one first
 	 * @return the exception the method throws for them, or null for the batch's own
@@ -173,6 +186,11 @@ public final class PermissionErrorRules {
 		if (has(problems, PermissionProblem.ErrorCode.DUPLICATE)) {
 			return new IllegalArgumentException("The following users are listed more than once: "
 					+ idsWith(problems, PermissionProblem.ErrorCode.DUPLICATE));
+		}
+		for (PermissionProblem problem : problems) {
+			if (problem.getErrorCode() == PermissionProblem.ErrorCode.LOGIN_TYPE_NEEDED) {
+				return new IllegalArgumentException(problem.getMessage());
+			}
 		}
 		if (has(problems, PermissionProblem.ErrorCode.SUBJECT_MISSING)) {
 			String ids = idsWith(problems, PermissionProblem.ErrorCode.SUBJECT_MISSING);
