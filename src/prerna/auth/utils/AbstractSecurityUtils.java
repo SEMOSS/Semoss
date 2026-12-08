@@ -82,6 +82,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemDefaultEngines;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -185,19 +186,29 @@ public abstract class AbstractSecurityUtils {
 	 * Creates or updates the security database's tables and indexes at start up,
 	 * and fills the rows they need. {@link SecurityOwlCreator} declares the tables,
 	 * their columns and their indexes, and one sync makes the ones the database
-	 * lacks. Indexes made on the wrong table are dropped before the sync, which
-	 * makes them on their own table; the steps that change rows, or remove the
-	 * columns, tables and indexes the declaration no longer has, run after it. Each
-	 * schema statement (CREATE, ALTER, an index) runs on its own, since databases
-	 * such as MySQL and Oracle commit schema changes as they run them. Each data
-	 * stage, such as a backfill, a copy of rows from an older table or a table's
-	 * default rows, runs in its own transaction, so it saves all of its rows or
-	 * none of them.
+	 * lacks. The work runs in three stages through
+	 * {@link QueryExecutionUtility#writeInStages}, which logs each stage as it
+	 * starts, commits it when it finishes and stops at the first stage that fails:
+	 * <ol>
+	 * <li>the indexes made on the wrong table are dropped, so the sync makes them
+	 * on their own table;</li>
+	 * <li>the sync of the tables, columns and plain indexes;</li>
+	 * <li>the steps that change rows, or remove the columns, tables and indexes the
+	 * declaration no longer has.</li>
+	 * </ol>
+	 * The unique keys follow in a stage of their own, as
+	 * {@link #syncUniqueIndexes(IRDBMSEngine, SecurityOwlCreator)} describes, so a
+	 * key that fails holds back no table, column or plain index. Each schema
+	 * statement (CREATE, ALTER, an index) runs on its own, since databases such as
+	 * MySQL and Oracle commit schema changes as they run them. Each data step, such
+	 * as a backfill, a copy of rows from an older table or a table's default rows,
+	 * runs in its own transaction, so it saves all of its rows or none of them.
 	 *
-	 * @throws Exception when a schema statement or a data stage fails; the stages
+	 * @throws Exception when a schema statement or a data step fails; the steps
 	 *                   that add a table's default rows, copy rows from an older
-	 *                   table or fill the engine types of project dependencies log
-	 *                   their failure instead, and start up goes on
+	 *                   table, fill the engine types of project dependencies or
+	 *                   create the unique keys log their failure instead, and start
+	 *                   up goes on
 	 */
 	public static void initialize() throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -205,18 +216,16 @@ public abstract class AbstractSecurityUtils {
 		String schema = securityDb.getSchema();
 		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
 		SecurityOwlCreator owlCreator = new SecurityOwlCreator(queryUtil);
-		Connection conn = securityDb.getConnection();
-		try {
-			boolean allowIfExistsIndexs = queryUtil.allowIfExistsIndexSyntax();
-			final String BOOLEAN_DATATYPE_NAME = queryUtil.getBooleanDataTypeName();
-			final String INTEGER_DATATYPE_NAME = queryUtil.getIntegerDataTypeName();
-			final String VARCHAR_255 = "VARCHAR(255)";
-			final String VARCHAR_500 = "VARCHAR(500)";
+		boolean allowIfExistsIndexs = queryUtil.allowIfExistsIndexSyntax();
+		final String BOOLEAN_DATATYPE_NAME = queryUtil.getBooleanDataTypeName();
+		final String INTEGER_DATATYPE_NAME = queryUtil.getIntegerDataTypeName();
+		final String VARCHAR_255 = "VARCHAR(255)";
+		final String VARCHAR_500 = "VARCHAR(500)";
 
-			/*
-			 * Before the sync
-			 */
-
+		/*
+		 * Before the sync
+		 */
+		JdbcStage.Work beforeSync = conn -> {
 			// The INSIGHTFRAMES indexes were made on INSIGHTMETA where the database
 			// understands CREATE INDEX IF NOT EXISTS. They are dropped there, so the sync
 			// makes them on INSIGHTFRAMES; a database whose query util cannot look up an
@@ -235,24 +244,21 @@ public abstract class AbstractSecurityUtils {
 					classLogger.info("Unable to look up the INSIGHTFRAMES indexes on INSIGHTMETA: {}", e.getMessage());
 				}
 			}
+		};
 
-			/*
-			 * The sync: the tables, columns and indexes SecurityOwlCreator declares
-			 */
-
+		/*
+		 * The sync: the tables, columns and plain indexes SecurityOwlCreator declares
+		 */
+		JdbcStage.Work sync = conn -> {
 			owlCreator.syncSchema(securityDb, conn);
-			owlCreator.syncIndexes(securityDb, conn);
-			// Commit the schema when this connection does not auto commit, so the stages
-			// below see it
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
+			owlCreator.syncPlainIndexes(securityDb, conn);
+		};
 
-			/*
-			 * After the sync: the steps that change rows, or remove the columns, tables and
-			 * indexes the declaration no longer has
-			 */
-
+		/*
+		 * After the sync: the steps that change rows, or remove the columns, tables and
+		 * indexes the declaration no longer has
+		 */
+		JdbcStage.Work afterSync = conn -> {
 			// ENGINEPERMISSION, PROJECTPERMISSION and USERINSIGHTPERMISSION
 			// <TABLE>_USERID_TYPE_INDEX covers a grant's lookup by user id and login
 			// type, and replaces <TABLE>_USERID_INDEX, which is dropped
@@ -589,16 +595,37 @@ public abstract class AbstractSecurityUtils {
 					classLogger.error("Error initializing default USER_METAKEYS rows.", e);
 				}
 			}
+		};
 
-			// Commit what is open on this connection when it does not auto commit
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			// clean up the connection used for this method
-			if (conn != null && securityDb.isConnectionPooling()) {
-				conn.close();
-			}
+		QueryExecutionUtility.writeInStages(securityDb,
+				new JdbcStage("before sync", "Dropping the INSIGHTFRAMES indexes made on INSIGHTMETA", beforeSync),
+				new JdbcStage("sync", "Creating the tables, columns and plain indexes SecurityOwlCreator declares",
+						sync),
+				new JdbcStage("after sync",
+						"Filling rows and removing the columns, tables and indexes SecurityOwlCreator no longer declares",
+						afterSync));
+		syncUniqueIndexes(securityDb, owlCreator);
+	}
+
+	/**
+	 * Creates the unique keys {@link SecurityOwlCreator} declares, such as one
+	 * ENGINE2ENGINEPERMISSION row per engine and grantee and one
+	 * MS_GRAPH_CREDENTIAL row per USER_ID, in a stage after the sync, so a key that
+	 * fails holds back no table, column or plain index. Each key is declared with
+	 * its table, so no stage clears rows before it. A failure is logged and start
+	 * up goes on; the next start runs the stage again.
+	 *
+	 * @param securityDb the security database
+	 * @param owlCreator the creator that declares the keys
+	 */
+	private static void syncUniqueIndexes(IRDBMSEngine securityDb, SecurityOwlCreator owlCreator) {
+		try {
+			QueryExecutionUtility.writeInStages(securityDb,
+					new JdbcStage("unique keys", "Creating the unique keys SecurityOwlCreator declares",
+							conn -> owlCreator.syncUniqueIndexes(securityDb, conn)));
+		} catch (Exception e) {
+			classLogger.warn("Unable to create the unique keys SecurityOwlCreator declares; the next start tries again",
+					e);
 		}
 	}
 
@@ -620,11 +647,12 @@ public abstract class AbstractSecurityUtils {
 	 * Removes the table that kept the permissions engines gave apps before
 	 * {@code ENGINE2ENGINEPERMISSION} kept them with the permissions engines give
 	 * other engines, together with the App Limits on those permissions. Their
-	 * owners give them again. The limits go first, so a start up that stops between
-	 * the two removes them again on the next start.
+	 * owners give them again. The limits are deleted and saved first, in a write of
+	 * their own, so a start up that stops between the two removes them again on the
+	 * next start.
 	 *
 	 * @param securityDb the security database
-	 * @param conn       a connection to it
+	 * @param conn       a connection to it, used to look up the table
 	 * @param queryUtil  its query utility
 	 * @param database   its database name
 	 * @param schema     its schema
@@ -634,11 +662,10 @@ public abstract class AbstractSecurityUtils {
 		if (!queryUtil.tableExists(conn, "PROJECTENGINEPERMISSION", database, schema)) {
 			return;
 		}
-		SecurityModelUsageLimitUtils.deleteLimitsOfType(conn, "PROJECT");
-		// Save the deleted limits before the table is dropped
-		if (!conn.getAutoCommit()) {
-			conn.commit();
-		}
+		QueryExecutionUtility.write(securityDb, connection -> {
+			SecurityModelUsageLimitUtils.deleteLimitsOfType(connection, "PROJECT");
+			return null;
+		});
 		String sql = queryUtil.dropTable("PROJECTENGINEPERMISSION");
 		classLogger.info("Running sql {}", sql);
 		securityDb.removeData(sql);

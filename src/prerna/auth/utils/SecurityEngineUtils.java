@@ -3060,24 +3060,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get userDetails by using user's engine access request
-	 * 
-	 * @param requestId
-	 * @return List of user details
-	 */
-	public static List<Map<String, Object>> getUserDetailsFromEngineAccessRequest(String engineRequestId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__REQUEST_USERID", "userId"));
-		qs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__REQUEST_TYPE", "type"));
-		qs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "permission"));
-		qs.addSelector(new QueryColumnSelector("ENGINEACCESSREQUEST__PERMISSION", "permission"));
-		qs.addRelation("ENGINEACCESSREQUEST__PERMISSION", "PERMISSION__ID", "inner.join");
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEACCESSREQUEST__ID", "==", engineRequestId));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
 	 * Get all authors for a specific engine (for engine-related notifications)
 	 * 
 	 * @param engineId

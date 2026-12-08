@@ -64,6 +64,21 @@ class MicrosoftSqlServerQueryUtilUnitTests {
 	}
 
 	@Test
+	void theIndexDetailsFindUniqueIndexesAndKeysSoAnIndexCheckSeesThem() {
+		var util = new MicrosoftSqlServerQueryUtil();
+		String details = util.getIndexDetails("WORKSPACE_WORKSPACE_ID_UNIQUE", "WORKSPACE", "db", "dbo");
+		// the table name, then the column name, as every dialect's details return them
+		assertTrue(
+				details.startsWith(
+						"SELECT tab.name AS TABLE_NAME, COL_NAME(ix.object_id, ixc.column_id) AS COLUMN_NAME FROM "),
+				details);
+		assertTrue(details.contains("tab.is_ms_shipped = 0 AND ix.name='WORKSPACE_WORKSPACE_ID_UNIQUE'"), details);
+		assertTrue(details.contains("tab.name='WORKSPACE'"), details);
+		Assertions.assertFalse(details.contains("is_unique"), details);
+		Assertions.assertFalse(details.contains("is_primary_key"), details);
+	}
+
+	@Test
 	void preparedSearchBindsPatindexPatternWithoutSqlEscaping() {
 		var util = new MicrosoftSqlServerQueryUtil();
 		var filter = (SimpleQueryFilter) util.getPreparedSearchRegexFilter("ITEMS__V", "O'Brien\\path");

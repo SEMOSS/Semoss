@@ -268,30 +268,6 @@ public class SecurityNativeUserUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Stores a password in the user's password history, and deletes their older
-	 * passwords beyond the newest ones the password reuse rule checks, in one
-	 * transaction.
-	 * 
-	 * @param userId       the user id
-	 * @param type         the user's login type
-	 * @param hashPassword the hashed password
-	 * @param salt         the password's salt
-	 * @param timestamp    when the password was set
-	 * @throws Exception when the password rules cannot be read, or the history
-	 *                   cannot be saved, in which case nothing is saved
-	 */
-	static void storeUserPassword(String userId, String type, String hashPassword, String salt,
-			java.sql.Timestamp timestamp) throws Exception {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// read before the transaction, since the rules can be loaded from the database
-		int passReuseCount = PasswordRequirements.getInstance().getPassReuseCount();
-		QueryExecutionUtility.write(securityDb, connection -> {
-			storeUserPassword(connection, userId, type, hashPassword, salt, timestamp, passReuseCount);
-			return null;
-		});
-	}
-
-	/**
-	 * Stores a password in the user's password history, and deletes their older
 	 * passwords beyond the newest ones the password reuse rule checks, in the
 	 * caller's transaction. Nothing is deleted when the rule checks no passwords.
 	 *

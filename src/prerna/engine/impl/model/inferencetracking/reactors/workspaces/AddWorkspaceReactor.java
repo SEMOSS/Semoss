@@ -104,16 +104,9 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 			workspaceProject = ProjectHelper.createWorkspaceProject(workspaceId, workspaceName,
 					IProject.PROJECT_TYPE.WORKSPACE, false, null, null, user, logger);
 			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, User.getPrimaryUserIdAndTypePair(user),
-					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources);
-			try {
-				mirrorCoreFieldsIntoConfigJson(workspaceId, workspaceSystemPrompt, engines, projectDependencies,
-						skillIds, false, null, null, null, false, null, false, null, useDefaultToolsProvided,
-						useDefaultTools);
-			} catch (Exception mirrorEx) {
-				classLogger.warn(
-						"Created workspace '{}' but failed to mirror system_prompt/mcps/skills into CONFIG_JSON (legacy writes already succeeded)",
-						workspaceId, mirrorEx);
-			}
+					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources,
+					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
+							useDefaultToolsProvided, useDefaultTools));
 		} catch (Exception e) {
 			classLogger.error("Failed to create workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			if (workspaceProject != null) {

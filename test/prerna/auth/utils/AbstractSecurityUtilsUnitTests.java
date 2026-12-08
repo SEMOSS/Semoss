@@ -225,6 +225,38 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	/**
+	 * A unique key the database refuses, here over two credentials of one login,
+	 * holds back no plain index and does not stop the start up; the next start,
+	 * after the repeat is gone, creates it.
+	 */
+	@Test
+	void testInitialize_aUniqueKeyThatFailsHoldsBackNoPlainIndexAndTheNextStartCreatesIt() throws Exception {
+		securityDb.insertData("DROP INDEX IF EXISTS IX_MSGC_USER_UNIQUE");
+		securityDb.insertData("DROP INDEX IF EXISTS SMSS_USER_ID_INDEX");
+		try {
+			execute("INSERT INTO MS_GRAPH_CREDENTIAL (USER_ID, USER_TYPE) VALUES (?,?)", "one", "MICROSOFT");
+			execute("INSERT INTO MS_GRAPH_CREDENTIAL (USER_ID, USER_TYPE) VALUES (?,?)", "one", "MICROSOFT");
+
+			AbstractSecurityUtils.initialize();
+
+			assertEquals(List.of("SMSS_USER_ID_INDEX"), strings(
+					"SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'SMSS_USER_ID_INDEX'"));
+			assertEquals(List.of(), strings(
+					"SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'IX_MSGC_USER_UNIQUE'"));
+
+			execute("DELETE FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = ?", "one");
+			AbstractSecurityUtils.initialize();
+			assertEquals(List.of("IX_MSGC_USER_UNIQUE"), strings(
+					"SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'IX_MSGC_USER_UNIQUE'"));
+		} finally {
+			execute("DELETE FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = ?", "one");
+			securityDb.insertData(
+					"CREATE UNIQUE INDEX IF NOT EXISTS IX_MSGC_USER_UNIQUE ON MS_GRAPH_CREDENTIAL (USER_ID)");
+			securityDb.insertData("CREATE INDEX IF NOT EXISTS SMSS_USER_ID_INDEX ON SMSS_USER (ID)");
+		}
+	}
+
+	/**
 	 * The start up before these tests made the tables.
 	 */
 	@Test

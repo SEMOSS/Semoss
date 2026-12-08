@@ -28,9 +28,7 @@
 package prerna.util;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -63,9 +61,9 @@ import prerna.reactor.security.CatalogDependencySync;
  *
  * <p>
  * {@link #seed(String)} is idempotent and self-healing in both directions: it
- * is safe to run on every boot. It creates the {@code WORKSPACE} row once,
- * back-fills any missing resource rows on subsequent boots, prunes resource
- * rows that are no longer in the seeded set, and always rewrites both
+ * is safe to run on every boot. In one write it creates the {@code WORKSPACE}
+ * row once, back-fills any missing resource rows on subsequent boots, prunes
+ * resource rows that are no longer in the seeded set, and always rewrites both
  * {@code CONFIG_JSON} (the runtime source read by {@code AgentConfigLoader})
  * and the legacy NAME/DESCRIPTION/SYSTEM_PROMPT columns (the display source
  * surfaced to the Agent UI by GetWorkspace/ListWorkspaces) so a drifted mirror
@@ -124,7 +122,14 @@ public class SystemAgentSeeder {
 
 	/**
 	 * Idempotently seed the WORKSPACE row + resource rows + CONFIG_JSON for a
-	 * system agent. Never throws; failures are logged so they do not block boot.
+	 * system agent, in one write through
+	 * {@link ModelInferenceLogsUtils#saveWorkspace}. The agent's tools (PROJECT
+	 * rows) and skills (SKILL rows) are the complete set of those types: a missing
+	 * row is added and a row no longer in the seeded set is pruned, so removing an
+	 * entry from {@link SystemDefaultEngines} takes effect on an already-seeded
+	 * install. System agents are immutable, so every row of those types is
+	 * seeder-owned; PROMPT and any other type is left untouched. Never throws; a
+	 * failure is logged, saves nothing, and does not block boot.
 	 *
 	 * @param agentId the platform agent id (e.g.
 	 *                {@link Constants#AGENT_APP_BUILDER})
@@ -146,34 +151,13 @@ public class SystemAgentSeeder {
 				resources.add(skillResourceRow(agentId, skillId));
 			}
 
-			Map<String, Object> existing = ModelInferenceLogsUtils.getWorkspaceEntry(agentId);
-			if (existing == null) {
-				try {
-					ModelInferenceLogsUtils.createNewWorkspaceEntry(agentId, SYSTEM_OWNER, displayName(agentId),
-							description(agentId), systemPrompt(agentId), resources);
-					classLogger.info("Seeded system agent workspace '{}' with {} tool(s) and {} skill(s).", agentId,
-							tools.size(), skills.size());
-				} catch (Exception e) {
-					if (ModelInferenceLogsUtils.getWorkspaceEntry(agentId) == null) {
-						throw e;
-					}
-					classLogger.warn("WORKSPACE row for system agent '{}' was created concurrently; continuing.",
-							agentId);
-				}
-			} else {
-				for (Map<String, String> res : resources) {
-					if (ModelInferenceLogsUtils.findWorkspaceResource(agentId, res.get("resource_id"),
-							res.get("resource_type")) == null) {
-						ModelInferenceLogsUtils.createNewWorkspaceResource(res.get("workspace_resource_id"), agentId,
-								res.get("resource_id"), res.get("resource_type"), res.get("resource_subtype"));
-					}
-				}
-				pruneStaleResources(agentId, tools, skills);
+			boolean created = ModelInferenceLogsUtils.saveWorkspace(agentId, SYSTEM_OWNER, displayName(agentId),
+					description(agentId), systemPrompt(agentId), buildConfigJson(agentId, tools, skills), resources,
+					Set.of(CATALOG_TYPE.PROJECT.name(), SKILL_RESOURCE_TYPE));
+			if (created) {
+				classLogger.info("Seeded system agent workspace '{}' with {} tool(s) and {} skill(s).", agentId,
+						tools.size(), skills.size());
 			}
-
-			ModelInferenceLogsUtils.updateWorkspaceCoreFields(agentId, displayName(agentId), description(agentId),
-					systemPrompt(agentId));
-			ModelInferenceLogsUtils.updateWorkspaceConfigJson(agentId, buildConfigJson(agentId, tools, skills));
 		} catch (Exception e) {
 			classLogger.error("Failed to seed system agent workspace '{}'", agentId, e);
 		}
@@ -199,58 +183,6 @@ public class SystemAgentSeeder {
 		try (PlatformOperation operation = PlatformOperation.begin(DEPENDENCY_OPERATION)) {
 			SecurityCatalogDependencyUtils.recordAfterSave(agentId,
 					() -> CatalogDependencySync.syncWorkspace(null, agentId));
-		}
-	}
-
-	/**
-	 * Drop WORKSPACE_RESOURCE rows no longer in the desired set, so removing an
-	 * entry from {@link SystemDefaultEngines} takes effect on an already-seeded
-	 * install.
-	 *
-	 * <p>
-	 * Only the two resource types this seeder creates are considered (PROJECT for
-	 * tools, SKILL for skills), leaving PROMPT and any other type untouched. System
-	 * agents are immutable, so every row of those types is seeder-owned.
-	 *
-	 * @param agentId the platform agent id whose workspace is being reconciled
-	 * @param tools   the desired tool project ids
-	 * @param skills  the desired skill project ids
-	 */
-	private static void pruneStaleResources(String agentId, List<String> tools, List<String> skills) {
-		Map<String, Set<String>> desiredByType = new HashMap<>();
-		desiredByType.put(CATALOG_TYPE.PROJECT.name(), new HashSet<>(tools));
-		desiredByType.put(SKILL_RESOURCE_TYPE, new HashSet<>(skills));
-
-		for (Map.Entry<String, Set<String>> entry : desiredByType.entrySet()) {
-			String resourceType = entry.getKey();
-			Set<String> desired = entry.getValue();
-			try {
-				List<Map<String, Object>> existing = ModelInferenceLogsUtils.getWorkspaceResourcesByType(agentId,
-						Arrays.asList(resourceType));
-				if (existing == null) {
-					continue;
-				}
-				for (Map<String, Object> row : existing) {
-					Object rawId = row.get("resource_id");
-					if (rawId == null) {
-						continue;
-					}
-					String resourceId = rawId.toString();
-					if (desired.contains(resourceId)) {
-						continue;
-					}
-					int removed = ModelInferenceLogsUtils.deleteWorkspaceResource(agentId, resourceId, resourceType);
-					if (removed > 0) {
-						classLogger.info(
-								"Pruned stale {} resource '{}' from system agent workspace '{}'; it is no longer in the seeded set.",
-								resourceType, resourceId, agentId);
-					}
-				}
-			} catch (Exception e) {
-				// never block boot over reconciliation
-				classLogger.warn("Failed to prune stale {} resources for system agent '{}': {}", resourceType, agentId,
-						e.getMessage());
-			}
 		}
 	}
 
@@ -387,7 +319,7 @@ public class SystemAgentSeeder {
 	 * {@code AgentConfigLoader.resolveMcps}/{@code resolveSkills}: top-level
 	 * {@code system_prompt}, {@code mcps[]} of {@code {id,name}}, and
 	 * {@code skills[]} of {@code {skill_id}}. Matches
-	 * {@code AbstractWorkspaceReactor.mirrorCoreFieldsIntoConfigJson}.
+	 * {@code AbstractWorkspaceReactor.configJsonWithCoreFields}.
 	 */
 	private static JSONObject buildConfigJson(String agentId, List<String> tools, List<String> skills) {
 		JSONObject config = new JSONObject();

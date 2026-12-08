@@ -61,10 +61,10 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityUserUtils;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.engine.impl.owl.AbstractOwlCreator;
-import prerna.engine.impl.owl.AbstractOwlCreator.OwlIndex;
 import prerna.util.NotificationConstants;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
+import prerna.util.QueryExecutionUtility.JdbcWork;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
@@ -91,7 +91,7 @@ public class NotificationDbUtils {
 		if (owlCreator.needsRemake(notificationDb)) {
 			owlCreator.remakeOwl(notificationDb);
 		}
-		initialize(owlCreator.getDBSchema());
+		initialize(owlCreator);
 		initialized = true;
 	}
 
@@ -140,34 +140,59 @@ public class NotificationDbUtils {
 		return normalized;
 	}
 
-	private static void initialize(List<Pair<String, List<Pair<String, String>>>> dbSchema) throws Exception {
+	/**
+	 * Brings the notification database in line with the OWL creator. The tables,
+	 * columns and plain indexes, then the creator login types, are committed in
+	 * stages, and a failure there is thrown. The unique keys are created after
+	 * them, as {@link #syncUniqueKeys(IRDBMSEngine, NotificationOwlCreator)} says.
+	 *
+	 * @param owlCreator the creator that declares the tables and indexes
+	 * @throws Exception when the tables, columns, plain indexes or login types
+	 *                   cannot be saved
+	 */
+	private static void initialize(NotificationOwlCreator owlCreator) throws Exception {
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
-		Connection conn = notificationDb.getConnection();
+		// the tables, columns and plain indexes the OWL creator declares
+		JdbcStage.Work tables = conn -> {
+			owlCreator.syncSchema(notificationDb, conn);
+			owlCreator.syncPlainIndexes(notificationDb, conn);
+		};
+		// the notifications kept with no creator login type take the type of their id's
+		// oldest login
+		JdbcStage.Work loginTypes = conn -> LoginTypeFill.fillFromOldestLogin(notificationDb, "NOTIFICATION_EVENT",
+				"CREATED_BY", "CREATED_BY_TYPE");
+		QueryExecutionUtility.writeInStages(notificationDb,
+				new JdbcStage("tables", "Creating the notification tables, columns and plain indexes", tables),
+				new JdbcStage("login types", "Filling the creator login types of notifications stored without one",
+						loginTypes));
+		syncUniqueKeys(notificationDb, owlCreator);
+	}
+
+	/**
+	 * Creates the unique keys the OWL creator declares:
+	 * NOTIFICATION_EVENT_NOTIFICATION_ID_UNIQUE, which keeps one notification per
+	 * id, and NOTIFICATION_USER_STATE_NOTIFICATION_USER_UNIQUE, which keeps one
+	 * state row per notification and login. The stages run on one connection, each
+	 * committed before the next: the rows the keys refuse are cleared, as
+	 * {@link NotificationUniqueKeyMigration} describes, then the keys are created,
+	 * then the plain indexes they replace are dropped. A failure stops the stages
+	 * after it, is logged and never blocks startup; the next start runs the stages
+	 * again.
+	 *
+	 * @param notificationDb the notification database
+	 * @param owlCreator     the creator that declares the keys
+	 */
+	@SuppressWarnings("deprecation")
+	static void syncUniqueKeys(IRDBMSEngine notificationDb, NotificationOwlCreator owlCreator) {
 		try {
-			// create the tables and columns from the OWL creator schema
-			AbstractOwlCreator.syncSchema(notificationDb, conn, dbSchema);
-
-			AbstractOwlCreator.syncIndexes(notificationDb, conn, List.of(
-					OwlIndex.of("NOTIFICATION_EVENT_NOTIFICATION_ID_INDEX", "NOTIFICATION_EVENT", "NOTIFICATION_ID"),
-					OwlIndex.of("NOTIFICATION_EVENT_SCOPE_INDEX", "NOTIFICATION_EVENT", "SCOPE_TYPE", "SCOPE_ID"),
-					OwlIndex.of("NOTIFICATION_EVENT_AUDIENCE_INDEX", "NOTIFICATION_EVENT", "AUDIENCE_TYPE",
-							"AUDIENCE_ID"),
-					OwlIndex.of("NOTIFICATION_EVENT_TARGET_INDEX", "NOTIFICATION_EVENT", "TARGET_TYPE", "TARGET_ID"),
-					OwlIndex.of("NOTIFICATION_USER_STATE_NOTIFICATION_USER_INDEX", "NOTIFICATION_USER_STATE",
-							"NOTIFICATION_ID", "USER_ID", "USER_TYPE"),
-					OwlIndex.of("NOTIFICATION_USER_STATE_USER_INDEX", "NOTIFICATION_USER_STATE", "USER_ID",
-							"USER_TYPE")));
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-			// the notifications kept with no creator login type take the type of their id's
-			// oldest login
-			LoginTypeFill.fillFromOldestLogin(notificationDb, "NOTIFICATION_EVENT", "CREATED_BY", "CREATED_BY_TYPE");
-		} finally {
-			if (conn != null && notificationDb.isConnectionPooling()) {
-				conn.close();
-			}
+			QueryExecutionUtility.writeInStages(notificationDb, NotificationUniqueKeyMigration.removeKeylessRows(),
+					NotificationUniqueKeyMigration.removeDuplicates(notificationDb),
+					new JdbcStage("unique keys", "Creating the unique keys NotificationOwlCreator declares",
+							conn -> owlCreator.syncUniqueIndexes(notificationDb, conn)),
+					NotificationUniqueKeyMigration.dropReplacedIndexes(notificationDb));
+		} catch (Exception e) {
+			classLogger.warn(
+					"Unable to create the unique keys NotificationOwlCreator declares; the next start tries again", e);
 		}
 	}
 
@@ -278,7 +303,7 @@ public class NotificationDbUtils {
 			String audienceId, String audienceUserType, String title, String message, String priority,
 			String displaySurface, String sourceType, String sourceId, String targetType, String targetId,
 			String metadataJson, Pair<String, String> createdBy) {
-		return insertNotificationEventRow(GUID.v7().toUUID().toString(), type, scopeType, scopeId, audienceType,
+		return insertNotificationEventRow(GUID.v7().toUUID().toString(), false, type, scopeType, scopeId, audienceType,
 				audienceId, audienceUserType, title, message, priority, displaySurface, sourceType, sourceId,
 				targetType, targetId, metadataJson, createdBy);
 	}
@@ -286,7 +311,10 @@ public class NotificationDbUtils {
 	/**
 	 * Inserts under a caller-chosen id so a producer can find (and dismiss) its own
 	 * notification later. The id is also the idempotency key: a retried producer
-	 * gets the existing notification back instead of a duplicate.
+	 * gets the existing notification back instead of a duplicate. The lookup of the
+	 * id and the insert run in one write. When another send saves the id between
+	 * the two, NOTIFICATION_EVENT_NOTIFICATION_ID_UNIQUE refuses this insert and
+	 * the write runs once more, finding that notification.
 	 *
 	 * @param createdBy the login that makes it, as its user id and login type;
 	 *                  either may be null
@@ -295,35 +323,42 @@ public class NotificationDbUtils {
 			String audienceType, String audienceId, String audienceUserType, String title, String message,
 			String priority, String displaySurface, String sourceType, String sourceId, String targetType,
 			String targetId, String metadataJson, Pair<String, String> createdBy) {
-		if (notificationExists(notificationId)) {
-			return notificationId;
-		}
-		return insertNotificationEventRow(notificationId, type, scopeType, scopeId, audienceType, audienceId,
+		return insertNotificationEventRow(notificationId, true, type, scopeType, scopeId, audienceType, audienceId,
 				audienceUserType, title, message, priority, displaySurface, sourceType, sourceId, targetType, targetId,
 				metadataJson, createdBy);
 	}
 
-	private static boolean notificationExists(String notificationId) {
-		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
-		try {
-			return Boolean.TRUE.equals(QueryExecutionUtility.queryOne(notificationDb,
-					"SELECT 1 FROM NOTIFICATION_EVENT WHERE NOTIFICATION_ID = ?", ps -> ps.setString(1, notificationId),
-					rs -> true));
-		} catch (RuntimeException e) {
-			throw e;
-		} catch (Exception e) {
-			throw new IllegalStateException("Unable to check for notification " + notificationId, e);
-		}
+	/**
+	 * Says whether a notification has the id, read inside the caller's transaction.
+	 */
+	private static boolean notificationExists(Connection connection, String notificationId) throws Exception {
+		return Boolean.TRUE.equals(
+				QueryExecutionUtility.queryOne(connection, "SELECT 1 FROM NOTIFICATION_EVENT WHERE NOTIFICATION_ID = ?",
+						ps -> ps.setString(1, notificationId), rs -> true));
 	}
 
-	private static String insertNotificationEventRow(String notificationId, String type, String scopeType,
-			String scopeId, String audienceType, String audienceId, String audienceUserType, String title,
-			String message, String priority, String displaySurface, String sourceType, String sourceId,
+	/**
+	 * Inserts a notification under the given id in one write. When onlyIfAbsent is
+	 * true, the id is looked up in the same write first, and a notification that
+	 * already has it is kept with nothing inserted; an insert the unique key
+	 * refuses runs the write once more, so the lookup finds the notification
+	 * another send saved first.
+	 *
+	 * @return the notification's id
+	 * @throws IllegalStateException when the lookup or the insert fails; nothing is
+	 *                               saved
+	 */
+	private static String insertNotificationEventRow(String notificationId, boolean onlyIfAbsent, String type,
+			String scopeType, String scopeId, String audienceType, String audienceId, String audienceUserType,
+			String title, String message, String priority, String displaySurface, String sourceType, String sourceId,
 			String targetType, String targetId, String metadataJson, Pair<String, String> createdBy) {
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
 		String query = "INSERT INTO NOTIFICATION_EVENT (NOTIFICATION_ID,TYPE,SCOPE_TYPE,SCOPE_ID,AUDIENCE_TYPE,AUDIENCE_ID,AUDIENCE_USER_TYPE,TITLE,MESSAGE,PRIORITY,DISPLAY_SURFACE,SOURCE_TYPE,SOURCE_ID,TARGET_TYPE,TARGET_ID,METADATA_JSON,CREATED_BY,CREATED_BY_TYPE,CREATED_AT) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-		try {
-			QueryExecutionUtility.executeUpdate(notificationDb, query, ps -> {
+		JdbcWork<Integer> insert = connection -> {
+			if (onlyIfAbsent && notificationExists(connection, notificationId)) {
+				return null;
+			}
+			return QueryExecutionUtility.executeUpdate(connection, query, ps -> {
 				int parameterIndex = 1;
 				ps.setString(parameterIndex++, notificationId);
 				ps.setString(parameterIndex++, type);
@@ -345,6 +380,13 @@ public class NotificationDbUtils {
 				ps.setString(parameterIndex++, createdBy == null ? null : createdBy.getValue1());
 				ps.setTimestamp(parameterIndex++, Utility.getCurrentSqlTimestampUTC());
 			});
+		};
+		try {
+			if (onlyIfAbsent) {
+				QueryExecutionUtility.writeRetryingOnDuplicateKey(notificationDb, insert);
+			} else {
+				QueryExecutionUtility.write(notificationDb, insert);
+			}
 			return notificationId;
 		} catch (RuntimeException e) {
 			throw e;
@@ -452,16 +494,12 @@ public class NotificationDbUtils {
 			notificationIds.addAll(
 					fetchVisibleNotificationIds(recipientPairs, accessibleProjectIds, scopeType, scopeId, false));
 		}
-		int count = 0;
 		Timestamp dismissedAt = Utility.getCurrentSqlTimestampUTC();
 		Pair<String, String> statePair = firstValidPair(recipientPairs);
 		if (statePair == null) {
 			return 0;
 		}
-		for (String id : notificationIds) {
-			count += upsertNotificationState(id, statePair, true, dismissedAt, true, dismissedAt);
-		}
-		return count;
+		return upsertNotificationStates(notificationIds, statePair, true, dismissedAt, true, dismissedAt);
 	}
 
 	public static void resetNotificationActionType(User user) {
@@ -473,8 +511,8 @@ public class NotificationDbUtils {
 	}
 
 	/**
-	 * Marks every unread notification the user can see in the scope as read.
-	 * Already-read notifications keep their original read time.
+	 * Marks every unread notification the user can see in the scope as read, in one
+	 * write. Already-read notifications keep their original read time.
 	 *
 	 * @return the number of notifications marked
 	 */
@@ -485,12 +523,9 @@ public class NotificationDbUtils {
 			return 0;
 		}
 		Timestamp readAt = Utility.getCurrentSqlTimestampUTC();
-		int count = 0;
-		for (String notificationId : fetchVisibleNotificationIds(userIdAndTypeList, getAccessibleProjectIds(user),
-				scopeType, scopeId, true)) {
-			count += upsertNotificationState(notificationId, statePair, true, readAt, null, null);
-		}
-		return count;
+		List<String> notificationIds = fetchVisibleNotificationIds(userIdAndTypeList, getAccessibleProjectIds(user),
+				scopeType, scopeId, true);
+		return upsertNotificationStates(notificationIds, statePair, true, readAt, null, null);
 	}
 
 	public static void markNotificationRead(String notificationId, Timestamp readDate) {
@@ -517,7 +552,7 @@ public class NotificationDbUtils {
 		if (statePair == null) {
 			return 0;
 		}
-		return upsertNotificationState(notificationId, statePair, true, readDate, null, null);
+		return upsertNotificationStates(List.of(notificationId), statePair, true, readDate, null, null);
 	}
 
 	public static int fetchNewNotificationCount(String recipientId, String recipientType) {
@@ -774,59 +809,94 @@ public class NotificationDbUtils {
 		return false;
 	}
 
-	private static int upsertNotificationState(String notificationId, Pair<String, String> userPair, Boolean isRead,
-			Timestamp readAt, Boolean isDismissed, Timestamp dismissedAt) {
+	/**
+	 * Saves one login's read or dismissed state of each notification in one write:
+	 * a notification the login has a state row for is updated, and one it has none
+	 * for gets a row. When another save inserts that row first,
+	 * NOTIFICATION_USER_STATE_NOTIFICATION_USER_UNIQUE refuses this insert and the
+	 * write runs once more, updating it. A failure is logged and saves no state.
+	 *
+	 * @param notificationIds the notifications
+	 * @param userPair        the login's user id and login type
+	 * @param isRead          the read state to save, or null to leave it
+	 * @param readAt          when it was read
+	 * @param isDismissed     the dismissed state to save, or null to leave it
+	 * @param dismissedAt     when it was dismissed
+	 * @return how many notifications' states were saved
+	 */
+	private static int upsertNotificationStates(List<String> notificationIds, Pair<String, String> userPair,
+			Boolean isRead, Timestamp readAt, Boolean isDismissed, Timestamp dismissedAt) {
+		if (notificationIds.isEmpty()) {
+			return 0;
+		}
 		IRDBMSEngine notificationDb = SystemEngineRegistry.getNotificationDb();
 		try {
-			List<String> sets = new ArrayList<>();
-			List<Object> parameters = new ArrayList<>();
-			if (isRead != null) {
-				sets.add("IS_READ = ?");
-				parameters.add(isRead);
-				sets.add("READ_AT = ?");
-				parameters.add(readAt);
-			}
-			if (isDismissed != null) {
-				sets.add("IS_DISMISSED = ?");
-				parameters.add(isDismissed);
-				sets.add("DISMISSED_AT = ?");
-				parameters.add(dismissedAt);
-			}
-			if (sets.isEmpty()) {
-				return 0;
-			}
-			parameters.add(notificationId);
-			parameters.add(userPair.getValue0());
-			parameters.add(userPair.getValue1());
-			String update = "UPDATE NOTIFICATION_USER_STATE SET " + String.join(", ", sets)
-					+ " WHERE NOTIFICATION_ID = ? AND USER_ID = ? AND USER_TYPE = ?";
-			return QueryExecutionUtility.write(notificationDb, connection -> {
-				try (PreparedStatement updatePs = connection.prepareStatement(update)) {
-					setParameters(updatePs, parameters);
-					int updated = updatePs.executeUpdate();
-					if (updated == 0) {
-						QueryExecutionUtility.executeUpdate(connection,
-								"INSERT INTO NOTIFICATION_USER_STATE (NOTIFICATION_ID,USER_ID,USER_TYPE,IS_READ,READ_AT,IS_DISMISSED,DISMISSED_AT) VALUES (?,?,?,?,?,?,?)",
-								insertPs -> {
-									insertPs.setString(1, notificationId);
-									insertPs.setString(2, userPair.getValue0());
-									insertPs.setString(3, userPair.getValue1());
-									insertPs.setBoolean(4, isRead != null && isRead.booleanValue());
-									insertPs.setTimestamp(5, readAt);
-									insertPs.setBoolean(6, isDismissed != null && isDismissed.booleanValue());
-									insertPs.setTimestamp(7, dismissedAt);
-								});
-					}
-					return 1;
+			return QueryExecutionUtility.writeRetryingOnDuplicateKey(notificationDb, connection -> {
+				int count = 0;
+				for (String notificationId : notificationIds) {
+					count += upsertNotificationState(connection, notificationId, userPair, isRead, readAt, isDismissed,
+							dismissedAt);
 				}
+				return count;
 			});
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to upsert notification state [notificationId={}, userPair={}]", notificationId,
+			classLogger.error("Failed to upsert notification states [notificationIds={}, userPair={}]", notificationIds,
 					userPair, e);
 		}
 		return 0;
+	}
+
+	/**
+	 * Saves one login's read or dismissed state of a notification inside the
+	 * caller's transaction: its state row is updated, or a row is inserted when it
+	 * has none.
+	 *
+	 * @return 1 when the state was saved, or 0 when there is nothing to save
+	 */
+	private static int upsertNotificationState(Connection connection, String notificationId,
+			Pair<String, String> userPair, Boolean isRead, Timestamp readAt, Boolean isDismissed, Timestamp dismissedAt)
+			throws Exception {
+		List<String> sets = new ArrayList<>();
+		List<Object> parameters = new ArrayList<>();
+		if (isRead != null) {
+			sets.add("IS_READ = ?");
+			parameters.add(isRead);
+			sets.add("READ_AT = ?");
+			parameters.add(readAt);
+		}
+		if (isDismissed != null) {
+			sets.add("IS_DISMISSED = ?");
+			parameters.add(isDismissed);
+			sets.add("DISMISSED_AT = ?");
+			parameters.add(dismissedAt);
+		}
+		if (sets.isEmpty()) {
+			return 0;
+		}
+		parameters.add(notificationId);
+		parameters.add(userPair.getValue0());
+		parameters.add(userPair.getValue1());
+		String update = "UPDATE NOTIFICATION_USER_STATE SET " + String.join(", ", sets)
+				+ " WHERE NOTIFICATION_ID = ? AND USER_ID = ? AND USER_TYPE = ?";
+		try (PreparedStatement updatePs = connection.prepareStatement(update)) {
+			setParameters(updatePs, parameters);
+			if (updatePs.executeUpdate() == 0) {
+				QueryExecutionUtility.executeUpdate(connection,
+						"INSERT INTO NOTIFICATION_USER_STATE (NOTIFICATION_ID,USER_ID,USER_TYPE,IS_READ,READ_AT,IS_DISMISSED,DISMISSED_AT) VALUES (?,?,?,?,?,?,?)",
+						insertPs -> {
+							insertPs.setString(1, notificationId);
+							insertPs.setString(2, userPair.getValue0());
+							insertPs.setString(3, userPair.getValue1());
+							insertPs.setBoolean(4, isRead != null && isRead.booleanValue());
+							insertPs.setTimestamp(5, readAt);
+							insertPs.setBoolean(6, isDismissed != null && isDismissed.booleanValue());
+							insertPs.setTimestamp(7, dismissedAt);
+						});
+			}
+		}
+		return 1;
 	}
 
 	private static String buildVisibleAudienceSqlCondition(List<Pair<String, String>> recipientPairs,
