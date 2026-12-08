@@ -41,6 +41,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CommitAssetReactor extends AbstractReactor {
 
@@ -118,6 +119,12 @@ public class CommitAssetReactor extends AbstractReactor {
 			}
 		}
 
-		return NounMetadata.getSuccessNounMessage("Success!");
+		NounMetadata output = NounMetadata.getSuccessNounMessage("Success!");
+		// a project's smss.json is the source of truth: a change to it reaches the catalog
+		if (space != null && !space.isBlank() && !space.equals(AssetUtility.INSIGHT_SPACE_KEY)
+				&& !AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
+			SmssJsonSync.assetsChanged(user, space, List.of(this.keyValue.get(this.keysToGet[0]))).addTo(output);
+		}
+		return output;
 	}
 }

@@ -40,6 +40,7 @@ import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadInputUtility;
+import prerna.util.smssjson.SmssJsonSync;
 
 @Deprecated
 public class SetDatabaseMetadataReactor extends AbstractSetMetadataReactor {
@@ -72,6 +73,8 @@ public class SetDatabaseMetadataReactor extends AbstractSetMetadataReactor {
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
 		noun.addAdditionalReturn(
 				NounMetadata.getSuccessNounMessage("Successfully set the new metadata values for the database"));
+		// smss.json is the source of truth, so it takes the change too
+		SmssJsonSync.catalogChanged(this.insight.getUser(), databaseId).addTo(noun);
 		return noun;
 	}
 

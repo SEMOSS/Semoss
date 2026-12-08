@@ -52,6 +52,7 @@ import prerna.util.EngineUtility;
 import prerna.util.FileSystemUtil;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class DeleteAppAssetsReactor extends AbstractReactor {
 
@@ -130,6 +131,8 @@ public class DeleteAppAssetsReactor extends AbstractReactor {
 		ClusterUtil.pushProjectFolder(project, assetFolder);
 
 		NounMetadata retNoun = NounMetadata.getSuccessNounMessage("Success!");
+		// smss.json is the source of truth: a change to it reaches the catalog
+		SmssJsonSync.assetsChanged(user, projectId, filePaths).addTo(retNoun);
 		return retNoun;
 	}
 

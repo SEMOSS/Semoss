@@ -41,6 +41,7 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * Replaces the manual dependencies of an engine or a project, the ones a user
@@ -115,6 +116,8 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
 		noun.addAdditionalReturn(NounMetadata.getSuccessNounMessage("Successfully set the new dependencies"));
+		// smss.json is the source of truth, so it takes the change too
+		SmssJsonSync.catalogChanged(user, catalogId).addTo(noun);
 		return noun;
 	}
 

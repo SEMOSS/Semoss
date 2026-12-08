@@ -41,6 +41,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.pipeline.PlatformOperation;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * Reconciles a platform project's security-database row with the smss file on
@@ -145,6 +146,7 @@ class SystemProjectSeeder {
 				Map<String, Object> update = new HashMap<>();
 				update.put("tag", tags);
 				SecurityProjectUtils.updateProjectMetadata(null, projectId, update);
+				SmssJsonSync.catalogChanged(null, projectId);
 			}
 		} catch (Exception e) {
 			classLogger.warn("Failed to ensure tags {} on platform project '{}': {}", Arrays.toString(requiredTags),
@@ -190,6 +192,8 @@ class SystemProjectSeeder {
 			}
 			classLogger.info("Updated platform project '{}' display name to '{}' from its smss.", projectId,
 					displayName);
+			// smss.json would otherwise set the old name back when the project loads
+			SmssJsonSync.catalogChanged(null, projectId);
 		} catch (Exception e) {
 			classLogger.warn("Failed to ensure display name on platform project '{}': {}", projectId, e.getMessage());
 		}

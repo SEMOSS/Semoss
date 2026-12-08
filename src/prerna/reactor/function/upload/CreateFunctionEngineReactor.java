@@ -64,6 +64,7 @@ import prerna.util.EngineUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreateFunctionEngineReactor extends AbstractReactor {
 
@@ -172,6 +173,10 @@ public class CreateFunctionEngineReactor extends AbstractReactor {
 			}
 
 			ClusterUtil.pushEngine(functionId);
+
+			// every engine keeps an smss.json, the source of truth for its catalog settings
+
+			SmssJsonSync.loaded(user, functionId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.FUNCTION_CREATE, AuditTargetType.FUNCTION,
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {

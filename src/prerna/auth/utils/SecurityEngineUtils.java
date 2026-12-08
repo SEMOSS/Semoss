@@ -502,11 +502,27 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean setEngineDisplayName(User user, String engineId, String newDisplayName)
 			throws IllegalAccessException {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (!SecurityUserEngineUtils.userIsOwner(user, engineId)) {
 			throw new IllegalAccessException(
 					"The user doesn't have the permission to change the engine display name. Only the owner can perform this action.");
 		}
+		writeEngineDisplayName(user, engineId, newDisplayName);
+		return true;
+	}
+
+	/**
+	 * Writes the display name of an engine without checking who may change it, for
+	 * a caller that has already checked, such as smss.json, whose name the
+	 * engine's owner or the platform set.
+	 *
+	 * @param user           who changed it, for the audit trail, or null for the
+	 *                       platform's own work
+	 * @param engineId       the engine
+	 * @param newDisplayName the new display name
+	 * @throws IllegalArgumentException when the name is blank or cannot be saved
+	 */
+	public static void writeEngineDisplayName(User user, String engineId, String newDisplayName) {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		if (newDisplayName == null || newDisplayName.trim().isEmpty()) {
 			throw new IllegalArgumentException("Display name cannot be null or blank.");
 		}
@@ -526,7 +542,6 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 		UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.ENGINE_DISPLAY_NAME_UPDATE,
 				getAuditTargetType(engineId), engineId, newDisplayName,
 				Map.of("field", "displayName", "displayName", newDisplayName));
-		return true;
 	}
 
 	/**

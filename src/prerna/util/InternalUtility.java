@@ -98,6 +98,7 @@ import prerna.project.api.IProject;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.SocketServerHandler;
 import prerna.tcp.workers.EngineSocketWrapper;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * Helpers that act with the platform's own authority, such as loading and
@@ -274,6 +275,17 @@ public final class InternalUtility {
 	public static IEngine getLoadedEngine(String engineId) {
 		Object engine = DIHelper.getInstance().getEngineProperty(engineId);
 		return engine instanceof IEngine loaded ? loaded : null;
+	}
+
+	/**
+	 * The project object this server loaded for an id, without loading it.
+	 *
+	 * @param projectId the project
+	 * @return the project, or null when it is not loaded
+	 */
+	public static IProject getLoadedProject(String projectId) {
+		Object project = DIHelper.getInstance().getProjectProperty(projectId);
+		return project instanceof IProject loaded ? loaded : null;
 	}
 
 	/**
@@ -535,6 +547,9 @@ public final class InternalUtility {
 			// add the project if not an asset
 			if (!project.isAsset()) {
 				SecurityProjectUtils.addProject(projectId, null);
+				// every project keeps an smss.json, the source of truth for its catalog
+				// settings
+				SmssJsonSync.loaded(project);
 			}
 		} catch (InstantiationException ie) {
 			classLogger.error("Failed to load project from SMSS metadata: {}", ie.getMessage(), ie);
@@ -637,6 +652,8 @@ public final class InternalUtility {
 
 				// always load into security
 				SecurityEngineUtils.addEngine(engineId, null);
+				// every engine keeps an smss.json, the source of truth for its catalog settings
+				SmssJsonSync.loaded(engine);
 			}
 
 			if (!hasAssetsFolder) {

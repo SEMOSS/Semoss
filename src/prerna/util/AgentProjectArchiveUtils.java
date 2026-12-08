@@ -53,6 +53,7 @@ import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * Database-backed agent definitions carried alongside ordinary project files.
@@ -191,6 +192,7 @@ public final class AgentProjectArchiveUtils {
 		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
 				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
 						IProject.PROJECT_TYPE.WORKSPACE.name(), SecurityCatalogDependencyUtils.fromExported(rows)));
+		SmssJsonSync.catalogChanged(user, projectId);
 		Files.delete(file.toPath());
 	}
 

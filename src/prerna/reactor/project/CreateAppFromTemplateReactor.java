@@ -63,6 +63,7 @@ import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.AssetUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreateAppFromTemplateReactor extends AbstractReactor {
 
@@ -250,7 +251,11 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		UserAuditTrailUtils.recordProjectLifecycle(this.insight.getUser(), AuditEventType.PROJECT_CREATE,
 				newProject.getProjectId(), newProjectName,
 				Map.of("projectType", projectEnumType.name(), "global", global, "creationMethod", "TEMPLATE"));
-		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
+		NounMetadata output = new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP,
+				PixelOperationType.MARKET_PLACE_ADDITION);
+		// the template's smss.json came with its files: the new app takes its own name, then the rest of the file
+		SmssJsonSync.copied(this.insight.getUser(), newProject.getProjectId()).addTo(output);
+		return output;
 	}
 
 	@Override

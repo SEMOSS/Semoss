@@ -50,6 +50,7 @@ import prerna.reactor.agent.skill.CreateSkillReactor;
 import prerna.reactor.agent.skill.DeleteSkillReactor;
 import prerna.reactor.agent.skill.Skill;
 import prerna.reactor.agent.skill.SkillProjects;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * The owner's own skills for Collaboration: private skill projects the owner made, tagged collaboration. Only these
@@ -85,6 +86,7 @@ public final class CollaborationSkills {
 		String skillId = String.valueOf(created.get("skill_id"));
 		SecurityProjectUtils.updateProjectMetadata(user, skillId,
 				Map.of("tag", List.of(ProjectHelper.SKILL_PROJECT_TAG, TAG)));
+		SmssJsonSync.catalogChanged(user, skillId);
 		return describe(skillId);
 	}
 

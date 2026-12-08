@@ -52,6 +52,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class SaveAssetReactor extends AbstractReactor {
 
@@ -208,6 +209,11 @@ public class SaveAssetReactor extends AbstractReactor {
 		}
 
 		NounMetadata retNoun = NounMetadata.getSuccessNounMessage("Success!");
+		// a project's smss.json is the source of truth: a change to it reaches the catalog
+		if (space != null && !space.isBlank() && !space.equals(AssetUtility.INSIGHT_SPACE_KEY)
+				&& !AssetUtility.USER_SPACE_KEY.equalsIgnoreCase(space)) {
+			SmssJsonSync.assetsChanged(user, space, fileNames).addTo(retNoun);
+		}
 		if (warning != null) {
 			retNoun.addAdditionalReturn(warning);
 		}

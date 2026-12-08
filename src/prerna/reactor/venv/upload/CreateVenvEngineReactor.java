@@ -61,6 +61,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreateVenvEngineReactor extends AbstractReactor {
 
@@ -158,6 +159,10 @@ public class CreateVenvEngineReactor extends AbstractReactor {
 			SecurityEngineUtils.addEngineOwner(user, venvId);
 
 			ClusterUtil.pushEngine(venvId);
+
+			// every engine keeps an smss.json, the source of truth for its catalog settings
+
+			SmssJsonSync.loaded(user, venvId);
 
 			// The environment is built after the engine is registered and pushed, so
 			// in a cluster the files in the engine folder are copied to cloud

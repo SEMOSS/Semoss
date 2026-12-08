@@ -44,6 +44,7 @@ import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class SetEngineDisplayNameReactor extends AbstractReactor {
 
@@ -85,6 +86,8 @@ public class SetEngineDisplayNameReactor extends AbstractReactor {
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
 		noun.addAdditionalReturn(
 				NounMetadata.getSuccessNounMessage("Successfully set the display name for the engine"));
+		// smss.json is the source of truth, so it takes the change too
+		SmssJsonSync.catalogChanged(this.insight.getUser(), engineId).addTo(noun);
 		return noun;
 	}
 

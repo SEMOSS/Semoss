@@ -99,6 +99,7 @@ import prerna.util.MimeTypeUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public final class MCPUtility {
 
@@ -1515,6 +1516,8 @@ public final class MCPUtility {
 			} else {
 				SecurityEngineUtils.updateEngineMetadata(user, engine.getEngineId(), metadata);
 			}
+			// smss.json is the source of truth, so it takes the tags too
+			SmssJsonSync.catalogChanged(user, engine.getEngineId());
 		}
 	}
 

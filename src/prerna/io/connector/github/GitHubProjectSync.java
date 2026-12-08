@@ -45,6 +45,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.util.AssetUtility;
 import prerna.util.ProjectSyncUtility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * Syncs a project's local git working folder from the GitHub repository it is
@@ -210,6 +211,11 @@ public class GitHubProjectSync {
 		// notify other nodes to pull). No-op when not running in cluster/cloud mode.
 		ClusterUtil.pushProject(projectId);
 		classLogger.info("Pushed project {} to cloud storage after GitHub sync", projectId);
+		// smss.json is the source of truth, so the catalog takes the synced one; a
+		// webhook has no user, so a dependency the project did not have is reported,
+		// not added
+		SmssJsonSync.Result smssJson = SmssJsonSync.assetsChanged(null, projectId, null);
+		smssJson.warnings().forEach(warning -> classLogger.warn("GitHub sync of {}: {}", projectId, warning));
 
 		return newHead;
 	}

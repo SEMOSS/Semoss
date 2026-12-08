@@ -67,6 +67,7 @@ import prerna.util.Settings;
 import prerna.util.StaticModelMetadataCatalog;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class CreateModelEngineReactor extends AbstractReactor {
 
@@ -190,6 +191,10 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			SecurityEngineUtils.addEngineOwner(user, modelId);
 
 			ClusterUtil.pushEngine(modelId);
+
+			// every engine keeps an smss.json, the source of truth for its catalog settings
+
+			SmssJsonSync.loaded(user, modelId);
 			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.MODEL_CREATE, AuditTargetType.MODEL, modelId,
 					modelName, Map.of("global", global, "modelType", modelType.getModelName()));
 		} catch (Exception e) {

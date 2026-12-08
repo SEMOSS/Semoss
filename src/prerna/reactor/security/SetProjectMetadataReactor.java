@@ -39,6 +39,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadInputUtility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class SetProjectMetadataReactor extends AbstractSetMetadataReactor {
 
@@ -63,6 +64,8 @@ public class SetProjectMetadataReactor extends AbstractSetMetadataReactor {
 		NounMetadata noun = new NounMetadata(true, PixelDataType.BOOLEAN);
 		noun.addAdditionalReturn(
 				NounMetadata.getSuccessNounMessage("Successfully set the new metadata values for the project"));
+		// smss.json is the source of truth, so it takes the change too
+		SmssJsonSync.catalogChanged(this.insight.getUser(), projectId).addTo(noun);
 		return noun;
 	}
 

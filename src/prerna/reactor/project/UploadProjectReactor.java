@@ -74,6 +74,7 @@ import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.ZipUtils;
 import prerna.util.gson.GsonUtility;
+import prerna.util.smssjson.SmssJsonSync;
 
 public class UploadProjectReactor extends AbstractReactor {
 
@@ -372,7 +373,11 @@ public class UploadProjectReactor extends AbstractReactor {
 				Map.of("global", global));
 
 		Map<String, Object> retMap = UploadUtilities.getProjectReturnData(this.insight.getUser(), projectId);
-		return new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP, PixelOperationType.MARKET_PLACE_ADDITION);
+		NounMetadata output = new NounMetadata(retMap, PixelDataType.UPLOAD_RETURN_MAP,
+				PixelOperationType.MARKET_PLACE_ADDITION);
+		// smss.json is the source of truth: an imported one wins over the catalog, and an item without one gets one
+		SmssJsonSync.loaded(user, projectId).addTo(output);
+		return output;
 	}
 
 	/**

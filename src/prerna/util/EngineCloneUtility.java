@@ -64,6 +64,7 @@ import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.sablecc2.om.execptions.SemossPixelException;
+import prerna.util.smssjson.SmssJsonSync;
 
 /**
  * Clones an engine of any type into a new private engine owned by the user who
@@ -259,6 +260,9 @@ public final class EngineCloneUtility {
 			}
 		}
 		copyDependencies(user, sourceEngineId, cloneId, engineType);
+		// the source's smss.json came with its files: the clone takes its own name, then
+		// the rest of the file
+		SmssJsonSync.copied(user, cloneId);
 		return cloneId;
 	}
 
