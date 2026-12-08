@@ -42,7 +42,6 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -184,11 +183,16 @@ public abstract class AbstractSecurityUtils {
 
 	/**
 	 * Creates or updates the security database's tables and indexes at start up,
-	 * and fills the rows they need. Each schema statement (CREATE, ALTER, an index)
-	 * runs on its own, since databases such as MySQL and Oracle commit schema
-	 * changes as they run them. Each data stage, such as a backfill, a copy of rows
-	 * from an older table or a table's default rows, runs in its own transaction,
-	 * so it saves all of its rows or none of them.
+	 * and fills the rows they need. {@link SecurityOwlCreator} declares the tables,
+	 * their columns and their indexes, and one sync makes the ones the database
+	 * lacks. Indexes made on the wrong table are dropped before the sync, which
+	 * makes them on their own table; the steps that change rows, or remove the
+	 * columns, tables and indexes the declaration no longer has, run after it. Each
+	 * schema statement (CREATE, ALTER, an index) runs on its own, since databases
+	 * such as MySQL and Oracle commit schema changes as they run them. Each data
+	 * stage, such as a backfill, a copy of rows from an older table or a table's
+	 * default rows, runs in its own transaction, so it saves all of its rows or
+	 * none of them.
 	 *
 	 * @throws Exception when a schema statement or a data stage fails; the stages
 	 *                   that add a table's default rows, copy rows from an older
@@ -199,143 +203,78 @@ public abstract class AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String database = securityDb.getDatabase();
 		String schema = securityDb.getSchema();
+		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
+		SecurityOwlCreator owlCreator = new SecurityOwlCreator(queryUtil);
 		Connection conn = securityDb.getConnection();
 		try {
-			String[] colNames = null;
-			String[] types = null;
-			Object[] defaultValues = null;
-			/*
-			 * Currently used
-			 */
-
-			AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
-			boolean allowIfExistsTable = queryUtil.allowsIfExistsTableSyntax();
 			boolean allowIfExistsIndexs = queryUtil.allowIfExistsIndexSyntax();
-			final String CLOB_DATATYPE_NAME = queryUtil.getClobDataTypeName();
 			final String BOOLEAN_DATATYPE_NAME = queryUtil.getBooleanDataTypeName();
-			final String TIMESTAMP_DATATYPE_NAME = queryUtil.getDateWithTimeDataType();
 			final String INTEGER_DATATYPE_NAME = queryUtil.getIntegerDataTypeName();
-			final String VARCHAR_20 = "VARCHAR(20)";
 			final String VARCHAR_255 = "VARCHAR(255)";
 			final String VARCHAR_500 = "VARCHAR(500)";
-			final String VARCHAR_2000 = "VARCHAR(2000)";
 
-			// 2021-08-06
-			// on h2 when you renmae a column it doens't update/change anything on the
-			// index name
-			// also had some invalid indexes on certain tables
+			/*
+			 * Before the sync
+			 */
+
+			// The INSIGHTFRAMES indexes were made on INSIGHTMETA where the database
+			// understands CREATE INDEX IF NOT EXISTS. They are dropped there, so the sync
+			// makes them on INSIGHTFRAMES; a database whose query util cannot look up an
+			// index by name and table keeps them
 			if (allowIfExistsIndexs) {
-				String sql = queryUtil.dropIndexIfExists("INSIGHT_ENGINEID_INDEX", "INSIGHT");
-				classLogger.info("Running sql {}", sql);
-				securityDb.removeData(sql);
-				sql = queryUtil.dropIndexIfExists("INSIGHTMETA_ENGINEID_INDEX", "INSIGHT");
-				classLogger.info("Running sql {}", sql);
-				securityDb.removeData(sql);
-				sql = queryUtil.dropIndexIfExists("INSIGHTMETA_ENGINEID_INDEX", "INSIGHTMETA");
-				classLogger.info("Running sql {}", sql);
-				securityDb.removeData(sql);
-				sql = queryUtil.dropIndexIfExists("USERINSIGHTPERMISSION_ENGINEID_INDEX", "USERINSIGHTPERMISSION");
-				classLogger.info("Running sql {}", sql);
-				securityDb.removeData(sql);
-
-				// these are right name - but were added to wrong table
-				// so will do an exists check anyway
 				try {
-					if (queryUtil.indexExists(securityDb, "INSIGHTMETA_PROJECTID_INDEX", "INSIGHT", database, schema)) {
-						sql = queryUtil.dropIndex("INSIGHTMETA_PROJECTID_INDEX", "INSIGHT");
-						classLogger.info("Running sql {}", sql);
-						securityDb.removeData(sql);
+					for (String indexName : new String[] { "INSIGHTFRAMES_PROJECTID_INDEX",
+							"INSIGHTFRAMES_INSIGHTID_INDEX" }) {
+						if (queryUtil.indexExists(securityDb, indexName, "INSIGHTMETA", database, schema)) {
+							String sql = queryUtil.dropIndex(indexName, "INSIGHTMETA");
+							classLogger.info("Running sql {}", sql);
+							securityDb.removeData(sql);
+						}
 					}
-					if (queryUtil.indexExists(securityDb, "INSIGHTMETA_INSIGHTID_INDEX", "INSIGHT", database, schema)) {
-						sql = queryUtil.dropIndex("INSIGHTMETA_INSIGHTID_INDEX", "INSIGHT");
-						classLogger.info("Running sql {}", sql);
-						securityDb.removeData(sql);
-					}
-				} catch (UnsupportedOperationException ignore) {
-					// ignore
+				} catch (UnsupportedOperationException e) {
+					classLogger.info("Unable to look up the INSIGHTFRAMES indexes on INSIGHTMETA: {}", e.getMessage());
 				}
-			} else {
-				// see if index exists
-				if (queryUtil.indexExists(securityDb, "INSIGHT_ENGINEID_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.dropIndex("INSIGHT_ENGINEID_INDEX", "INSIGHT");
-					classLogger.info("Running sql {}", sql);
-					securityDb.removeData(sql);
-				}
-				if (queryUtil.indexExists(securityDb, "INSIGHTMETA_ENGINEID_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.dropIndex("INSIGHTMETA_ENGINEID_INDEX", "INSIGHT");
-					classLogger.info("Running sql {}", sql);
-					securityDb.removeData(sql);
-				}
-				if (queryUtil.indexExists(securityDb, "INSIGHTMETA_ENGINEID_INDEX", "INSIGHTMETA", database, schema)) {
-					String sql = queryUtil.dropIndex("INSIGHTMETA_ENGINEID_INDEX", "INSIGHTMETA");
-					classLogger.info("Running sql {}", sql);
-					securityDb.removeData(sql);
-				}
-				if (queryUtil.indexExists(securityDb, "USERINSIGHTPERMISSION_ENGINEID_INDEX", "USERINSIGHTPERMISSION",
-						database, schema)) {
-					String sql = queryUtil.dropIndex("USERINSIGHTPERMISSION_ENGINEID_INDEX", "USERINSIGHTPERMISSION");
-					classLogger.info("Running sql {}", sql);
-					securityDb.removeData(sql);
-				}
-				if (queryUtil.indexExists(securityDb, "INSIGHTMETA_PROJECTID_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.dropIndex("INSIGHTMETA_PROJECTID_INDEX", "INSIGHT");
-					classLogger.info("Running sql {}", sql);
-					securityDb.removeData(sql);
-				}
-				if (queryUtil.indexExists(securityDb, "INSIGHTMETA_INSIGHTID_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.dropIndex("INSIGHTMETA_INSIGHTID_INDEX", "INSIGHT");
-					classLogger.info("Running sql {}", sql);
-					securityDb.removeData(sql);
+			}
+
+			/*
+			 * The sync: the tables, columns and indexes SecurityOwlCreator declares
+			 */
+
+			owlCreator.syncSchema(securityDb, conn);
+			owlCreator.syncIndexes(securityDb, conn);
+			// Commit the schema when this connection does not auto commit, so the stages
+			// below see it
+			if (!conn.getAutoCommit()) {
+				conn.commit();
+			}
+
+			/*
+			 * After the sync: the steps that change rows, or remove the columns, tables and
+			 * indexes the declaration no longer has
+			 */
+
+			// ENGINEPERMISSION, PROJECTPERMISSION and USERINSIGHTPERMISSION
+			// <TABLE>_USERID_TYPE_INDEX covers a grant's lookup by user id and login
+			// type, and replaces <TABLE>_USERID_INDEX, which is dropped
+			for (String grantTable : new String[] { "ENGINEPERMISSION", "PROJECTPERMISSION",
+					"USERINSIGHTPERMISSION" }) {
+				String indexName = grantTable + "_USERID_INDEX";
+				if (allowIfExistsIndexs) {
+					String dropIndexSql = queryUtil.dropIndexIfExists(indexName, grantTable);
+					classLogger.info("Running sql {}", dropIndexSql);
+					securityDb.removeData(dropIndexSql);
+				} else if (queryUtil.indexExists(securityDb, indexName, grantTable, database, schema)) {
+					String dropIndexSql = queryUtil.dropIndex(indexName, grantTable);
+					classLogger.info("Running sql {}", dropIndexSql);
+					securityDb.removeData(dropIndexSql);
 				}
 			}
 
 			// ENGINE
-			colNames = new String[] { "ENGINEID", "ENGINENAME", "ENGINEDISPLAYNAME", "GLOBAL", "DISCOVERABLE",
-					"CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "ENGINETYPE", "ENGINESUBTYPE", "COST", };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255 };
-			// Each table below is made the same way: with CREATE TABLE IF NOT EXISTS
-			// where the database supports it, otherwise only when tableExists finds
-			// no table
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("ENGINE", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "ENGINE", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("ENGINE", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// UPDATE TO CHECK ALL COLUMNS! - ADDED 07/07/2023
 			{
 				List<String> allCols = queryUtil.getTableColumns(conn, "ENGINE", database, schema);
-				// Add each column in colNames the table lacks. A column counts as present
-				// in upper or lower case, since some databases, such as Postgres, report
-				// names in lower case. The tables below repeat this check
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("ENGINE", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-
-				// if type columns exist, remove it - ADDED 07/18/2023
-				{
-					if (allCols.contains("TYPE") || allCols.contains("type")) {
-						String dropTypeColumn = queryUtil.alterTableDropColumn("ENGINE", "TYPE");
-						classLogger.info("Running sql {}", dropTypeColumn);
-						securityDb.insertData(dropTypeColumn);
-					}
-				}
-				// Drop TOOL_APP when the table has it, as it is not one of the ENGINE
-				// columns above
+				// Drop TOOL_APP when the table has it, as SecurityOwlCreator does not declare
+				// it
 				if (allCols.stream().anyMatch("TOOL_APP"::equalsIgnoreCase)) {
 					String dropToolAppColumn = queryUtil.alterTableDropColumn("ENGINE", "TOOL_APP");
 					classLogger.info("Running sql {}", dropToolAppColumn);
@@ -354,139 +293,12 @@ public abstract class AbstractSecurityUtils {
 					return null;
 				});
 			}
-			// Indexes follow the same pattern: CREATE INDEX IF NOT EXISTS where the
-			// database supports it, otherwise only when indexExists finds none
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("ENGINE_GLOBAL_INDEX", "ENGINE", "GLOBAL");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("ENGINE_DISCOVERABLE_INDEX", "ENGINE", "DISCOVERABLE");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("ENGINE_ENGINENAME_INDEX", "ENGINE", "ENGINENAME");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("ENGINE_ENGINEID_INDEX", "ENGINE", "ENGINEID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("ENGINE_ENGINEDISPLAYNAME_INDEX", "ENGINE", "ENGINEDISPLAYNAME");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "ENGINE_GLOBAL_INDEX", "ENGINE", database, schema)) {
-					String sql = queryUtil.createIndex("ENGINE_GLOBAL_INDEX", "ENGINE", "GLOBAL");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "ENGINE_DISCOVERABLE_INDEX", "ENGINE", database, schema)) {
-					String sql = queryUtil.createIndex("ENGINE_DISCOVERABLE_INDEX", "ENGINE", "DISCOVERABLE");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "ENGINE_ENGINENAME_INDEX", "ENGINE", database, schema)) {
-					String sql = queryUtil.createIndex("ENGINE_ENGINENAME_INDEX", "ENGINE", "ENGINENAME");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "ENGINE_ENGINEID_INDEX", "ENGINE", database, schema)) {
-					String sql = queryUtil.createIndex("ENGINE_ENGINEID_INDEX", "ENGINE", "ENGINEID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "ENGINE_ENGINEDISPLAYNAME_INDEX", "ENGINE", database, schema)) {
-					String sql = queryUtil.createIndex("ENGINE_ENGINEDISPLAYNAME_INDEX", "ENGINE", "ENGINEDISPLAYNAME");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// ENGINEMETA
-			// check if column exists
-			// TEMPORARY CHECK! - not sure when added but todays date is 12/16
-			{
-				// An ENGINEMETA table without METAORDER is dropped, and the create below
-				// makes it again with every column
-				List<String> allCols = queryUtil.getTableColumns(conn, "ENGINEMETA", database, schema);
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				if (!allCols.contains("METAORDER") && !allCols.contains("metaorder")) {
-					if (allowIfExistsTable) {
-						String sql = queryUtil.dropTableIfExists("ENGINEMETA");
-						classLogger.info("Running sql {}", sql);
-						securityDb.removeData(sql);
-					} else if (queryUtil.tableExists(conn, "ENGINEMETA", database, schema)) {
-						String sql = queryUtil.dropTable("ENGINEMETA");
-						classLogger.info("Running sql {}", sql);
-						securityDb.removeData(sql);
-					}
-				}
-			}
-			colNames = new String[] { "ENGINEID", "METAKEY", "METAVALUE", "METAORDER" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, INTEGER_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("ENGINEMETA", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "ENGINEMETA", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("ENGINEMETA", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("ENGINEMETA_ENGINEID_INDEX", "ENGINEMETA", "ENGINEID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "ENGINEMETA_ENGINEID_INDEX", "ENGINEMETA", database, schema)) {
-					String sql = queryUtil.createIndex("ENGINEMETA_ENGINEID_INDEX", "ENGINEMETA", "ENGINEID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
 
 			// MODELMETADATA
-			colNames = new String[] { "ENGINEID", "MODELID", "CATALOGMODELKEY", "MODELPROVIDER", "SERVINGPROVIDER",
-					"CAPABILITY", "FAMILY", "INPUTMODALITIES", "OUTPUTMODALITIES", "CONTEXTWINDOW", "MAXOUTPUTTOKENS",
-					"BUILTINTOOLS", "ATTACHMENT", "REASONING", "TOOLCALL", "STRUCTUREDOUTPUT", "TEMPERATURE",
-					"KNOWLEDGECUTOFF", "RELEASEDATE", "SUPPORTEDPARAMETERS", "REASONINGCONFIG", "BENCHMARKS",
-					"PRICING" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME, "BIGINT", "BIGINT", CLOB_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME,
-					CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("MODELMETADATA", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else if (!queryUtil.tableExists(conn, "MODELMETADATA", database, schema)) {
-				String sql = queryUtil.createTable("MODELMETADATA", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
 			{
 				List<String> allCols = queryUtil.getTableColumns(conn, "MODELMETADATA", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("MODELMETADATA", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-				// Drop these columns when the table has them, as they are not among the
-				// MODELMETADATA columns above
+				// Drop these columns when the table has them, as SecurityOwlCreator does not
+				// declare them
 				for (String obsoleteColumn : new String[] { "LICENSE", "LINKS", "WEIGHTS", "OPENWEIGHTS", "LASTUPDATED",
 						"MAXINPUTTOKENS" }) {
 					if (allCols.stream().anyMatch(obsoleteColumn::equalsIgnoreCase)) {
@@ -496,144 +308,10 @@ public abstract class AbstractSecurityUtils {
 					}
 				}
 			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("MODELMETADATA_ENGINEID_INDEX", "MODELMETADATA",
-						"ENGINEID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else if (!queryUtil.indexExists(securityDb, "MODELMETADATA_ENGINEID_INDEX", "MODELMETADATA", database,
-					schema)) {
-				String sql = queryUtil.createIndex("MODELMETADATA_ENGINEID_INDEX", "MODELMETADATA", "ENGINEID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-
-			// MODELUSAGELIMIT
-			// one row for each source that has a model usage limit defined, with its rules
-			// in MODELUSAGELIMITRULE; made before ENGINEPERMISSION and SMSS_USER, whose old
-			// limit columns are copied into it
-			colNames = new String[] { "ID", "ENGINEID", "LIMITTYPE", "SUBJECTID", "SUBJECTTYPE", "UNLIMITED",
-					"DATEADDED", "ADDEDBYID", "ADDEDBYTYPE", "DATEMODIFIED", "MODIFIEDBYID", "MODIFIEDBYTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_20, VARCHAR_255, VARCHAR_255,
-					BOOLEAN_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255 };
-			{
-				Object[] constraints = new Object[colNames.length];
-				constraints[0] = "PRIMARY KEY";
-				if (allowIfExistsTable) {
-					String sql = queryUtil.createTableIfNotExistsWithCustomConstraints("MODELUSAGELIMIT", colNames,
-							types, constraints);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				} else if (!queryUtil.tableExists(conn, "MODELUSAGELIMIT", database, schema)) {
-					String sql = queryUtil.createTableWithCustomConstraints("MODELUSAGELIMIT", colNames, types,
-							constraints);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "MODELUSAGELIMIT", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("MODELUSAGELIMIT", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			{
-				// SUBJECTTYPE is left out, so the key fits the 3072 bytes MySQL allows an
-				// index with utf8mb4; the three columns find a key's rows already
-				List<String> indexColumns = List.of("ENGINEID", "LIMITTYPE", "SUBJECTID");
-				if (allowIfExistsIndexs) {
-					String sql = queryUtil.createIndexIfNotExists("MODELUSAGELIMIT_SUBJECT_INDEX", "MODELUSAGELIMIT",
-							indexColumns);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				} else if (!queryUtil.indexExists(securityDb, "MODELUSAGELIMIT_SUBJECT_INDEX", "MODELUSAGELIMIT",
-						database, schema)) {
-					String sql = queryUtil.createIndex("MODELUSAGELIMIT_SUBJECT_INDEX", "MODELUSAGELIMIT",
-							indexColumns);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// MODELUSAGELIMITRULE
-			// the rules of a model usage limit; LIMITWINDOW, since WINDOW is a reserved
-			// word in postgres; WINDOWLENGTH is how many minutes or hours a minute or hour
-			// window is, null for 1
-			colNames = new String[] { "LIMITID", "METRIC", "AMOUNT", "LIMITWINDOW", "WINDOWLENGTH", "COUNTS" };
-			types = new String[] { VARCHAR_255, VARCHAR_20, "BIGINT", VARCHAR_20, INTEGER_DATATYPE_NAME, VARCHAR_20 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("MODELUSAGELIMITRULE", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else if (!queryUtil.tableExists(conn, "MODELUSAGELIMITRULE", database, schema)) {
-				String sql = queryUtil.createTable("MODELUSAGELIMITRULE", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "MODELUSAGELIMITRULE", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("MODELUSAGELIMITRULE", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("MODELUSAGELIMITRULE_LIMITID_INDEX",
-						"MODELUSAGELIMITRULE", "LIMITID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else if (!queryUtil.indexExists(securityDb, "MODELUSAGELIMITRULE_LIMITID_INDEX", "MODELUSAGELIMITRULE",
-					database, schema)) {
-				String sql = queryUtil.createIndex("MODELUSAGELIMITRULE_LIMITID_INDEX", "MODELUSAGELIMITRULE",
-						"LIMITID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
 
 			// ENGINEPERMISSION
-			colNames = new String[] { "USERID", "TYPE", "PERMISSION", "ENGINEID", "PERMISSIONGRANTEDBY",
-					"PERMISSIONGRANTEDBYTYPE", "DATEADDED", "ENDDATE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_255,
-					VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			defaultValues = new Object[] { null, null, null, null, null, null, null, null };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExistsWithDefaults("ENGINEPERMISSION", colNames, types,
-						defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "ENGINEPERMISSION", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("ENGINEPERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// TEMPORARY CHECK! - ADDED 03/17/2021
 			{
 				List<String> allCols = queryUtil.getTableColumns(conn, "ENGINEPERMISSION", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("ENGINEPERMISSION", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
 				// favorites and visibility are kept in USERENGINEPREFERENCE, and the rows with
 				// no level held only those
 				if (allCols.stream().anyMatch("VISIBILITY"::equalsIgnoreCase)) {
@@ -663,311 +341,27 @@ public abstract class AbstractSecurityUtils {
 				moveModelUsageLimitColumns(securityDb, conn, "ENGINEPERMISSION", allCols, allowIfExistsIndexs, database,
 						schema);
 			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("ENGINEPERMISSION_PERMISSION_INDEX", "ENGINEPERMISSION",
-						"PERMISSION");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("ENGINEPERMISSION_ENGINEID_INDEX", "ENGINEPERMISSION",
-						"ENGINEID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("ENGINEPERMISSION_USERID_INDEX", "ENGINEPERMISSION", "USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "ENGINEPERMISSION_PERMISSION_INDEX", "ENGINEPERMISSION",
-						database, schema)) {
-					String sql = queryUtil.createIndex("ENGINEPERMISSION_PERMISSION_INDEX", "ENGINEPERMISSION",
-							"PERMISSION");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "ENGINEPERMISSION_ENGINEID_INDEX", "ENGINEPERMISSION", database,
-						schema)) {
-					String sql = queryUtil.createIndex("ENGINEPERMISSION_ENGINEID_INDEX", "ENGINEPERMISSION",
-							"ENGINEID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "ENGINEPERMISSION_USERID_INDEX", "ENGINEPERMISSION", database,
-						schema)) {
-					String sql = queryUtil.createIndex("ENGINEPERMISSION_USERID_INDEX", "ENGINEPERMISSION", "USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// USERENGINEPREFERENCE
-			// a person's own settings on an engine, such as favorite and visibility, kept
-			// out of ENGINEPERMISSION so that setting one adds no access row
-			colNames = new String[] { "USERID", "TYPE", "ENGINEID", "FAVORITE", "VISIBILITY" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME };
-			defaultValues = new Object[] { null, null, null, false, true };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExistsWithDefaults("USERENGINEPREFERENCE", colNames, types,
-						defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else if (!queryUtil.tableExists(conn, "USERENGINEPREFERENCE", database, schema)) {
-				String sql = queryUtil.createTableWithDefaults("USERENGINEPREFERENCE", colNames, types, defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "USERENGINEPREFERENCE", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("USERENGINEPREFERENCE", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("USERENGINEPREFERENCE_USERID_INDEX",
-						"USERENGINEPREFERENCE", "USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("USERENGINEPREFERENCE_ENGINEID_INDEX", "USERENGINEPREFERENCE",
-						"ENGINEID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				if (!queryUtil.indexExists(securityDb, "USERENGINEPREFERENCE_USERID_INDEX", "USERENGINEPREFERENCE",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERENGINEPREFERENCE_USERID_INDEX", "USERENGINEPREFERENCE",
-							"USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "USERENGINEPREFERENCE_ENGINEID_INDEX", "USERENGINEPREFERENCE",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERENGINEPREFERENCE_ENGINEID_INDEX", "USERENGINEPREFERENCE",
-							"ENGINEID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			/*
-			 *
-			 *
-			 * ADDING IN INITIAL PROJECT TABLES
-			 * 
-			 */
 
 			// PROJECT
-			// Type and cost are the main questions -
-			// Read before the create below, so engines are copied into PROJECT only
-			// when the table is new
-			boolean projectExists = queryUtil.tableExists(conn, "PROJECT", database, schema);
-			colNames = new String[] { "PROJECTID", "PROJECTNAME", "PROJECTDISPLAYNAME", "GLOBAL", "DISCOVERABLE",
-					"IS_TEMPLATE", "HAS_CUSTOM_LOGIN", "CREATEDBY", "CREATEDBYTYPE", "DATECREATED", "DATELASTEDITED",
-					"TYPE", "COST", "CATALOGNAME", "PORTALPUBLISHED", "PORTALPUBLISHEDUSER", "PORTALPUBLISHEDTYPE",
-					"REACTORSCOMPILED", "REACTORSCOMPILEDUSER", "REACTORSCOMPILEDTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PROJECT", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PROJECT", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PROJECT", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// 2023-01-31
-			// HAVE A LOT OF COLUMN CHECKS SO NOW JUST LOOPING THROUGH ALL OF THEM
-			{
-				List<String> projectCols = queryUtil.getTableColumns(conn, "PROJECT", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!projectCols.contains(col) && !projectCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, projectCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("PROJECT", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-
-				// existing rows get their display name from their canonical name, rows with no
-				// template flag are not templates, and rows with no custom login flag have no
-				// login page of their own, in one transaction
-				QueryExecutionUtility.write(securityDb, connection -> {
-					QueryExecutionUtility.executeUpdate(connection,
-							"UPDATE PROJECT SET PROJECTDISPLAYNAME = PROJECTNAME WHERE PROJECTDISPLAYNAME IS NULL OR PROJECTDISPLAYNAME = ''",
-							QueryExecutionUtility.NO_PARAMETERS);
-					QueryExecutionUtility.executeUpdate(connection,
-							"UPDATE PROJECT SET IS_TEMPLATE = ? WHERE IS_TEMPLATE IS NULL",
-							ps -> ps.setBoolean(1, false));
-					QueryExecutionUtility.executeUpdate(connection,
-							"UPDATE PROJECT SET HAS_CUSTOM_LOGIN = ? WHERE HAS_CUSTOM_LOGIN IS NULL",
-							ps -> ps.setBoolean(1, false));
-					return null;
-				});
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("PROJECT_GLOBAL_INDEX", "PROJECT", "GLOBAL");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("PROJECT_DISCOVERABLE_INDEX", "PROJECT", "DISCOVERABLE");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("PROJECT_PROJECTENAME_INDEX", "PROJECT", "PROJECTNAME");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("PROJECT_PROJECTID_INDEX", "PROJECT", "PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("PROJECT_PROJECTDISPLAYNAME_INDEX", "PROJECT",
-						"PROJECTDISPLAYNAME");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "PROJECT_GLOBAL_INDEX", "PROJECT", database, schema)) {
-					String sql = queryUtil.createIndex("PROJECT_GLOBAL_INDEX", "PROJECT", "GLOBAL");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "PROJECT_DISCOVERABLE_INDEX", "PROJECT", database, schema)) {
-					String sql = queryUtil.createIndex("PROJECT_DISCOVERABLE_INDEX", "PROJECT", "DISCOVERABLE");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "PROJECT_PROJECTENAME_INDEX", "PROJECT", database, schema)) {
-					String sql = queryUtil.createIndex("PROJECT_PROJECTENAME_INDEX", "PROJECT", "PROJECTNAME");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "PROJECT_PROJECTID_INDEX", "PROJECT", database, schema)) {
-					String sql = queryUtil.createIndex("PROJECT_PROJECTID_INDEX", "PROJECT", "PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "PROJECT_PROJECTDISPLAYNAME_INDEX", "PROJECT", database,
-						schema)) {
-					String sql = queryUtil.createIndex("PROJECT_PROJECTDISPLAYNAME_INDEX", "PROJECT",
-							"PROJECTDISPLAYNAME");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			List<String> newProjectsAutoAdded = new ArrayList<>();
-			if (!projectExists) {
-				// every engine becomes a project with the same id, in one transaction
-				String[] projectColNames = colNames;
-				String[] projectTypes = types;
-				try {
-					newProjectsAutoAdded.addAll(QueryExecutionUtility.write(securityDb, connection -> {
-						List<Object[]> engines = QueryExecutionUtility.queryList(connection,
-								"select engineid, enginename, global, discoverable from engine",
-								QueryExecutionUtility.NO_PARAMETERS, rs -> new Object[] { rs.getObject(1),
-										rs.getObject(2), rs.getObject(3), rs.getObject(4) });
-						List<String> added = new ArrayList<>();
-						for (Object[] values : engines) {
-							// insert into project table
-							insertRows(connection, queryUtil, "PROJECT", projectColNames, projectTypes,
-									new Object[] { values[1], values[0], values[2], values[3], null, null });
-
-							// store this so we also move over permissions
-							// this is the engine id which is the same as the project id
-							added.add(values[0] + "");
-						}
-						return added;
-					}));
-				} catch (Exception e) {
-					classLogger.error("Error migrating ENGINE records into PROJECT.", e);
-				}
-			}
-
-			// PROJECTMETA
-			// check if column exists
-			colNames = new String[] { "PROJECTID", "METAKEY", "METAVALUE", "METAORDER" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, INTEGER_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PROJECTMETA", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PROJECTMETA", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PROJECTMETA", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("PROJECTMETA_PROJECTID_INDEX", "PROJECTMETA",
-						"PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "PROJECTMETA_PROJECTID_INDEX", "PROJECTMETA", database,
-						schema)) {
-					String sql = queryUtil.createIndex("PROJECTMETA_PROJECTID_INDEX", "PROJECTMETA", "PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
+			// existing rows get their display name from their canonical name, rows with no
+			// template flag are not templates, and rows with no custom login flag have no
+			// login page of their own, in one transaction
+			QueryExecutionUtility.write(securityDb, connection -> {
+				QueryExecutionUtility.executeUpdate(connection,
+						"UPDATE PROJECT SET PROJECTDISPLAYNAME = PROJECTNAME WHERE PROJECTDISPLAYNAME IS NULL OR PROJECTDISPLAYNAME = ''",
+						QueryExecutionUtility.NO_PARAMETERS);
+				QueryExecutionUtility.executeUpdate(connection,
+						"UPDATE PROJECT SET IS_TEMPLATE = ? WHERE IS_TEMPLATE IS NULL", ps -> ps.setBoolean(1, false));
+				QueryExecutionUtility.executeUpdate(connection,
+						"UPDATE PROJECT SET HAS_CUSTOM_LOGIN = ? WHERE HAS_CUSTOM_LOGIN IS NULL",
+						ps -> ps.setBoolean(1, false));
+				return null;
+			});
 
 			// PROJECTPERMISSION
-			// Read before the create below: an existing table gets its column checks,
-			// and a new one is filled from ENGINEPERMISSION
-			boolean projectPermissionExists = queryUtil.tableExists(conn, "PROJECTPERMISSION", database, schema);
-			colNames = new String[] { "USERID", "TYPE", "PERMISSION", "PROJECTID", "PERMISSIONGRANTEDBY",
-					"PERMISSIONGRANTEDBYTYPE", "DATEADDED", "ENDDATE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_255,
-					VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			defaultValues = new Object[] { null, null, null, null, null, null, null, null };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExistsWithDefaults("PROJECTPERMISSION", colNames, types,
-						defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PROJECTPERMISSION", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PROJECTPERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
 			// TEMPORARY CHECK! - ADDED 09/18/2023
-			if (projectPermissionExists) {
+			{
 				List<String> allCols = queryUtil.getTableColumns(conn, "PROJECTPERMISSION", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("PROJECTPERMISSION", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
 				// favorites and visibility are kept in USERPROJECTPREFERENCE, and the rows with
 				// no level held only those
 				if (allCols.stream().anyMatch("VISIBILITY"::equalsIgnoreCase)) {
@@ -993,361 +387,17 @@ public abstract class AbstractSecurityUtils {
 						securityDb.insertData(dropColumnSql);
 					}
 				}
-			} else {
-				// copy over engine permission to project permission for legacy installations,
-				// in one transaction: each grant's user id, login type and level, on the
-				// project of the same id
-				String[] permissionColNames = new String[] { "USERID", "TYPE", "PERMISSION", "PROJECTID" };
-				String[] permissionTypes = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
-						VARCHAR_255 };
-				try {
-					QueryExecutionUtility.write(securityDb, connection -> {
-						List<Object[]> grants = QueryExecutionUtility.queryList(connection,
-								"select userid, type, permission, engineid from enginepermission",
-								QueryExecutionUtility.NO_PARAMETERS, rs -> new Object[] { rs.getObject(1),
-										rs.getObject(2), rs.getObject(3), rs.getObject(4) });
-						for (Object[] values : grants) {
-							// if the project exists - we will insert it
-							if (newProjectsAutoAdded.contains(values[3])) {
-								// insert into project permission table
-								insertRows(connection, queryUtil, "PROJECTPERMISSION", permissionColNames,
-										permissionTypes, values);
-							}
-						}
-						return null;
-					});
-				} catch (Exception e) {
-					classLogger.error("Error migrating ENGINEPERMISSION records into PROJECTPERMISSION.", e);
-				}
-			}
-
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("PROJECTPERMISSION_PERMISSION_INDEX", "PROJECTPERMISSION",
-						"PERMISSION");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("PROJECTPERMISSION_PROJECTID_INDEX", "PROJECTPERMISSION",
-						"PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("PROJECTPERMISSION_USERID_INDEX", "PROJECTPERMISSION", "USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "PROJECTPERMISSION_PERMISSION_INDEX", "PROJECTPERMISSION",
-						database, schema)) {
-					String sql = queryUtil.createIndex("PROJECTPERMISSION_PERMISSION_INDEX", "PROJECTPERMISSION",
-							"PERMISSION");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "PROJECTPERMISSION_PROJECTID_INDEX", "PROJECTPERMISSION",
-						database, schema)) {
-					String sql = queryUtil.createIndex("PROJECTPERMISSION_PROJECTID_INDEX", "PROJECTPERMISSION",
-							"PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "PROJECTPERMISSION_USERID_INDEX", "PROJECTPERMISSION", database,
-						schema)) {
-					String sql = queryUtil.createIndex("PROJECTPERMISSION_USERID_INDEX", "PROJECTPERMISSION", "USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// USERPROJECTPREFERENCE
-			// a person's own settings on a project, such as favorite and visibility, kept
-			// out of PROJECTPERMISSION so that setting one adds no access row
-			colNames = new String[] { "USERID", "TYPE", "PROJECTID", "FAVORITE", "VISIBILITY" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME };
-			defaultValues = new Object[] { null, null, null, false, true };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExistsWithDefaults("USERPROJECTPREFERENCE", colNames, types,
-						defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else if (!queryUtil.tableExists(conn, "USERPROJECTPREFERENCE", database, schema)) {
-				String sql = queryUtil.createTableWithDefaults("USERPROJECTPREFERENCE", colNames, types, defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "USERPROJECTPREFERENCE", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("USERPROJECTPREFERENCE", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("USERPROJECTPREFERENCE_USERID_INDEX",
-						"USERPROJECTPREFERENCE", "USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("USERPROJECTPREFERENCE_PROJECTID_INDEX", "USERPROJECTPREFERENCE",
-						"PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				if (!queryUtil.indexExists(securityDb, "USERPROJECTPREFERENCE_USERID_INDEX", "USERPROJECTPREFERENCE",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERPROJECTPREFERENCE_USERID_INDEX", "USERPROJECTPREFERENCE",
-							"USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "USERPROJECTPREFERENCE_PROJECTID_INDEX", "USERPROJECTPREFERENCE",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERPROJECTPREFERENCE_PROJECTID_INDEX", "USERPROJECTPREFERENCE",
-							"PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
 			}
 
 			// CATALOGDEPENDENCIES
-			colNames = new String[] { "CATALOGID", "CATALOGTYPE", "DEPENDENCYID", "DEPENDENCYTYPE", "USERID", "TYPE",
-					"DATEADDED", "IS_AUTOMATIC", "ROLE", "NAME", "DESCRIPTION" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_2000 };
-			defaultValues = null;
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists(SecurityCatalogDependencyUtils.TABLE, colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, SecurityCatalogDependencyUtils.TABLE, database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable(SecurityCatalogDependencyUtils.TABLE, colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// handle column changes
-			{
-				List<String> dependencyCols = queryUtil.getTableColumns(conn, SecurityCatalogDependencyUtils.TABLE,
-						database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!dependencyCols.contains(col) && !dependencyCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col,
-								dependencyCols);
-						String addColumnSql = queryUtil.alterTableAddColumn(SecurityCatalogDependencyUtils.TABLE, col,
-								types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			for (String indexColumn : new String[] { "CATALOGID", "DEPENDENCYID" }) {
-				String indexName = SecurityCatalogDependencyUtils.TABLE + "_" + indexColumn + "_INDEX";
-				if (allowIfExistsIndexs) {
-					String sql = queryUtil.createIndexIfNotExists(indexName, SecurityCatalogDependencyUtils.TABLE,
-							indexColumn);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				} else if (!queryUtil.indexExists(securityDb, indexName, SecurityCatalogDependencyUtils.TABLE, database,
-						schema)) {
-					String sql = queryUtil.createIndex(indexName, SecurityCatalogDependencyUtils.TABLE, indexColumn);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
 			// Move the rows of PROJECTDEPENDENCIES, when that table exists, into
 			// CATALOGDEPENDENCIES and drop it
 			CatalogDependencyMigration.migrate(securityDb);
 
-			/**
-			 * 
-			 * END PROJECT TABLES
-			 * 
-			 */
-
-			// ASSETENGINE
-			colNames = new String[] { "USERID", "TYPE", "PROJECTID" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("ASSETENGINE", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "ASSETENGINE", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("ASSETENGINE", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// MAKING MODIFICATION FROM ENGINEID TO PROJECTID - 04/22/2021
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "ASSETENGINE", database, schema);
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				if ((!allCols.contains("PROJECTID") && !allCols.contains("projectid"))
-						&& (allCols.contains("ENGINEID") || allCols.contains("engineid"))) {
-					String updateColName = queryUtil.modColumnName("ASSETENGINE", "ENGINEID", "PROJECTID");
-					classLogger.info("Running sql {}", updateColName);
-					securityDb.insertData(updateColName);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("ASSETENGINE_TYPE_INDEX", "ASSETENGINE", "TYPE");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("ASSETENGINE_USERID_INDEX", "ASSETENGINE", "USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "ASSETENGINE_TYPE_INDEX", "ASSETENGINE", database, schema)) {
-					String sql = queryUtil.createIndex("ASSETENGINE_TYPE_INDEX", "ASSETENGINE", "TYPE");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "ASSETENGINE_USERID_INDEX", "ASSETENGINE", database, schema)) {
-					String sql = queryUtil.createIndex("ASSETENGINE_USERID_INDEX", "ASSETENGINE", "USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// INSIGHT
-			colNames = new String[] { "PROJECTID", "INSIGHTID", "INSIGHTNAME", "GLOBAL", "EXECUTIONCOUNT", "CREATEDON",
-					"LASTMODIFIEDON", "LAYOUT", "CACHEABLE", "CACHEMINUTES", "CACHECRON", "CACHEDON", "CACHEENCRYPT",
-					"RECIPE", "SCHEMANAME" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, "BIGINT",
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, BOOLEAN_DATATYPE_NAME,
-					INTEGER_DATATYPE_NAME, "VARCHAR(25)", TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					CLOB_DATATYPE_NAME, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("INSIGHT", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "INSIGHT", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("INSIGHT", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// MAKING MODIFICATION FROM ENGINEID TO PROJECTID - 04/22/2021
-			{
-				List<String> insightCols = queryUtil.getTableColumns(conn, "INSIGHT", database, schema);
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				if ((!insightCols.contains("PROJECTID") && !insightCols.contains("projectid"))
-						&& (insightCols.contains("ENGINEID") || insightCols.contains("engineid"))) {
-					String updateColName = queryUtil.modColumnName("INSIGHT", "ENGINEID", "PROJECTID");
-					classLogger.info("Running sql {}", updateColName);
-					securityDb.insertData(updateColName);
-				}
-				// 2023-01-31
-				// HAVE A LOT OF COLUMN CHECKS SO NOW JUST LOOPING THROUGH ALL OF THEM
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!insightCols.contains(col) && !insightCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, insightCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("INSIGHT", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("INSIGHT_LASTMODIFIEDON_INDEX", "INSIGHT",
-						"LASTMODIFIEDON");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("INSIGHT_GLOBAL_INDEX", "INSIGHT", "GLOBAL");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("INSIGHT_PROJECTID_INDEX", "INSIGHT", "PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("INSIGHT_INSIGHTID_INDEX", "INSIGHT", "INSIGHTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "INSIGHT_LASTMODIFIEDON_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.createIndex("INSIGHT_LASTMODIFIEDON_INDEX", "INSIGHT", "LASTMODIFIEDON");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "INSIGHT_GLOBAL_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.createIndex("INSIGHT_GLOBAL_INDEX", "INSIGHT", "GLOBAL");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "INSIGHT_PROJECTID_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.createIndex("INSIGHT_PROJECTID_INDEX", "INSIGHT", "PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "INSIGHT_INSIGHTID_INDEX", "INSIGHT", database, schema)) {
-					String sql = queryUtil.createIndex("INSIGHT_INSIGHTID_INDEX", "INSIGHT", "INSIGHTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
 			// USERINSIGHTPERMISSION
-			colNames = new String[] { "USERID", "TYPE", "PROJECTID", "INSIGHTID", "PERMISSION", "PERMISSIONGRANTEDBY",
-					"PERMISSIONGRANTEDBYTYPE", "DATEADDED", "ENDDATE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			defaultValues = null;
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("USERINSIGHTPERMISSION", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "USERINSIGHTPERMISSION", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("USERINSIGHTPERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// MAKING MODIFICATION FROM ENGINEID TO PROJECTID - 04/22/2021
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "USERINSIGHTPERMISSION", database, schema);
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				if ((!allCols.contains("PROJECTID") && !allCols.contains("projectid"))
-						&& (allCols.contains("ENGINEID") || allCols.contains("engineid"))) {
-					String updateColName = queryUtil.modColumnName("USERINSIGHTPERMISSION", "ENGINEID", "PROJECTID");
-					classLogger.info("Running sql {}", updateColName);
-					securityDb.insertData(updateColName);
-				}
-			}
 			// TEMPORARY CHECK! - ADDED 09/19/2021
 			{
 				List<String> allCols = queryUtil.getTableColumns(conn, "USERINSIGHTPERMISSION", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("USERINSIGHTPERMISSION", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
 				// favorites are kept in USERINSIGHTPREFERENCE, and the rows with no level held
 				// only those
 				if (allCols.stream().anyMatch("FAVORITE"::equalsIgnoreCase)) {
@@ -1372,260 +422,9 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("USERINSIGHTPERMISSION_PERMISSION_INDEX",
-						"USERINSIGHTPERMISSION", "PERMISSION");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("USERINSIGHTPERMISSION_PROJECTID_INDEX", "USERINSIGHTPERMISSION",
-						"PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("USERINSIGHTPERMISSION_USERID_INDEX", "USERINSIGHTPERMISSION",
-						"USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "USERINSIGHTPERMISSION_PERMISSION_INDEX",
-						"USERINSIGHTPERMISSION", database, schema)) {
-					String sql = queryUtil.createIndex("USERINSIGHTPERMISSION_PERMISSION_INDEX",
-							"USERINSIGHTPERMISSION", "PERMISSION");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "USERINSIGHTPERMISSION_PROJECTID_INDEX", "USERINSIGHTPERMISSION",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERINSIGHTPERMISSION_PROJECTID_INDEX", "USERINSIGHTPERMISSION",
-							"PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "USERINSIGHTPERMISSION_USERID_INDEX", "USERINSIGHTPERMISSION",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERINSIGHTPERMISSION_USERID_INDEX", "USERINSIGHTPERMISSION",
-							"USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// USERINSIGHTPREFERENCE
-			// a person's own settings on an insight, such as favorite and visibility, kept
-			// out of USERINSIGHTPERMISSION so that setting one adds no access row
-			colNames = new String[] { "USERID", "TYPE", "PROJECTID", "INSIGHTID", "FAVORITE", "VISIBILITY" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME };
-			defaultValues = new Object[] { null, null, null, null, false, true };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExistsWithDefaults("USERINSIGHTPREFERENCE", colNames, types,
-						defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else if (!queryUtil.tableExists(conn, "USERINSIGHTPREFERENCE", database, schema)) {
-				String sql = queryUtil.createTableWithDefaults("USERINSIGHTPREFERENCE", colNames, types, defaultValues);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "USERINSIGHTPREFERENCE", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("USERINSIGHTPREFERENCE", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("USERINSIGHTPREFERENCE_USERID_INDEX",
-						"USERINSIGHTPREFERENCE", "USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("USERINSIGHTPREFERENCE_PROJECTID_INDEX", "USERINSIGHTPREFERENCE",
-						"PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("USERINSIGHTPREFERENCE_INSIGHTID_INDEX", "USERINSIGHTPREFERENCE",
-						"INSIGHTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				if (!queryUtil.indexExists(securityDb, "USERINSIGHTPREFERENCE_USERID_INDEX", "USERINSIGHTPREFERENCE",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERINSIGHTPREFERENCE_USERID_INDEX", "USERINSIGHTPREFERENCE",
-							"USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "USERINSIGHTPREFERENCE_PROJECTID_INDEX", "USERINSIGHTPREFERENCE",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERINSIGHTPREFERENCE_PROJECTID_INDEX", "USERINSIGHTPREFERENCE",
-							"PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "USERINSIGHTPREFERENCE_INSIGHTID_INDEX", "USERINSIGHTPREFERENCE",
-						database, schema)) {
-					String sql = queryUtil.createIndex("USERINSIGHTPREFERENCE_INSIGHTID_INDEX", "USERINSIGHTPREFERENCE",
-							"INSIGHTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// INSIGHTMETA
-			colNames = new String[] { "PROJECTID", "INSIGHTID", "METAKEY", "METAVALUE", "METAORDER" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, INTEGER_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("INSIGHTMETA", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "INSIGHTMETA", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("INSIGHTMETA", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// MAKING MODIFICATION FROM ENGINEID TO PROJECTID - 04/22/2021
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "INSIGHTMETA", database, schema);
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				if ((!allCols.contains("PROJECTID") && !allCols.contains("projectid"))
-						&& (allCols.contains("ENGINEID") || allCols.contains("engineid"))) {
-					String updateColName = queryUtil.modColumnName("INSIGHTMETA", "ENGINEID", "PROJECTID");
-					classLogger.info("Running sql {}", updateColName);
-					securityDb.insertData(updateColName);
-				}
-			}
-			// END MODIFICATION
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("INSIGHTMETA_PROJECTID_INDEX", "INSIGHTMETA",
-						"PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("INSIGHTMETA_INSIGHTID_INDEX", "INSIGHTMETA", "INSIGHTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "INSIGHTMETA_PROJECTID_INDEX", "INSIGHTMETA", database,
-						schema)) {
-					String sql = queryUtil.createIndex("INSIGHTMETA_PROJECTID_INDEX", "INSIGHTMETA", "PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "INSIGHTMETA_INSIGHTID_INDEX", "INSIGHTMETA", database,
-						schema)) {
-					String sql = queryUtil.createIndex("INSIGHTMETA_INSIGHTID_INDEX", "INSIGHTMETA", "INSIGHTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// INSIGHTFRAMES
-			colNames = new String[] { "PROJECTID", "INSIGHTID", "TABLENAME", "TABLETYPE", "COLUMNNAME", "COLUMNTYPE",
-					"ADDITIONALTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("INSIGHTFRAMES", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "INSIGHTFRAMES", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("INSIGHTFRAMES", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTMETA",
-						"PROJECTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-				sql = queryUtil.createIndexIfNotExists("INSIGHTFRAMES_INSIGHTID_INDEX", "INSIGHTMETA", "INSIGHTID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTFRAMES", database,
-						schema)) {
-					String sql = queryUtil.createIndex("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTFRAMES", "PROJECTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "INSIGHTFRAMES_INSIGHTID_INDEX", "INSIGHTFRAMES", database,
-						schema)) {
-					String sql = queryUtil.createIndex("INSIGHTFRAMES_INSIGHTID_INDEX", "INSIGHTFRAMES", "INSIGHTID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// Altering table to store additional types for frames.
-			// added on 10-26-2022
-			List<String> insightFramesCols = queryUtil.getTableColumns(conn, "INSIGHTFRAMES", database, schema);
-			if (!insightFramesCols.contains("ADDITIONALTYPE") && !insightFramesCols.contains("additionaltype")) {
-				String addColumnSql = queryUtil.alterTableAddColumn("INSIGHTFRAMES", "ADDITIONALTYPE", VARCHAR_255);
-				classLogger.info("Running sql {}", addColumnSql);
-				securityDb.insertData(addColumnSql);
-			}
-
 			// SMSS_USER
-			colNames = new String[] { "NAME", "EMAIL", "TYPE", "ID", "PASSWORD", "SALT", "USERNAME", "ADMIN",
-					"PUBLISHER", "EXPORTER", "DATECREATED", "LASTLOGIN", "LASTPASSWORDRESET", "LOCKED", "PHONE",
-					"PHONEEXTENSION", "COUNTRYCODE", "CREATEDBY", "CREATEDBYTYPE", "AWAITINGFIRSTLOGIN", "FIRSTLOGIN" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME };
-			// TEMPORARY CHECK! - 2021-01-17 this table used to be USER
-			// but some rdbms types (postgres) does not allow it
-			// so i am going ahead and moving over user to smss_user
-			if (queryUtil.tableExists(conn, "USER", database, schema)) {
-				performSmssUserTemporaryUpdate(securityDb, queryUtil, colNames, types, conn, database, schema,
-						allowIfExistsTable);
-			} else {
-				if (allowIfExistsTable) {
-					String sql = queryUtil.createTableIfNotExists("SMSS_USER", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				} else {
-					// see if table exists
-					if (!queryUtil.tableExists(conn, "SMSS_USER", database, schema)) {
-						// make the table
-						String sql = queryUtil.createTable("SMSS_USER", colNames, types);
-						classLogger.info("Running sql {}", sql);
-						securityDb.insertData(sql);
-					}
-				}
-			}
-			// 2023-01-31
-			// HAVE A LOT OF COLUMN CHECKS SO NOW JUST LOOPING THROUGH ALL OF THEM
 			{
 				List<String> smssUserCols = queryUtil.getTableColumns(conn, "SMSS_USER", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!smssUserCols.contains(col) && !smssUserCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col,
-								smssUserCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("SMSS_USER", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
 				// a person's all-models default moves from the four limit columns to
 				// MODELUSAGELIMIT, with their login type
 				moveModelUsageLimitColumns(securityDb, conn, "SMSS_USER", smssUserCols, allowIfExistsIndexs, database,
@@ -1636,456 +435,38 @@ public abstract class AbstractSecurityUtils {
 			// a person's limit on a model is kept with their login type; the limits kept
 			// with none get it from SMSS_USER where the user id has one login
 			SecurityModelUsageLimitUtils.fillDirectLimitLoginTypes(securityDb);
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("SMSS_USER_ID_INDEX", "SMSS_USER", "ID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "SMSS_USER_ID_INDEX", "SMSS_USER", database, schema)) {
-					String sql = queryUtil.createIndex("SMSS_USER_ID_INDEX", "SMSS_USER", "ID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
 
 			// SMSS_USER_ACCESS_KEYS
-			colNames = new String[] { "USERID", "TYPE", "ACCESSKEY", "SECRETKEY", "SECRETSALT", "DATECREATED",
-					"LASTUSED", "TOKENNAME", "TOKENDESCRIPTION" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_500 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("SMSS_USER_ACCESS_KEYS", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "SMSS_USER_ACCESS_KEYS", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("SMSS_USER_ACCESS_KEYS", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
 			{
 				List<String> allCols = queryUtil.getTableColumns(conn, "SMSS_USER_ACCESS_KEYS", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("SMSS_USER_ACCESS_KEYS", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
+				// Drop ID when the table has it, as SecurityOwlCreator does not declare it. A
+				// key with no USERID names its owner only in ID, and no sign in reads it, so
+				// it is deleted first
+				if (allCols.stream().anyMatch("ID"::equalsIgnoreCase)) {
+					int deleted = QueryExecutionUtility.executeUpdate(securityDb,
+							"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE USERID IS NULL",
+							QueryExecutionUtility.NO_PARAMETERS);
+					classLogger.info("Deleted {} access keys with no USERID", deleted);
+					String dropIdColumn = queryUtil.alterTableDropColumn("SMSS_USER_ACCESS_KEYS", "ID");
+					classLogger.info("Running sql {}", dropIdColumn);
+					securityDb.insertData(dropIdColumn);
 				}
 			}
 
-			/*
-			 * We need to store when a user comes in if they are part of a group what level
-			 * of permission does this give the user for a respective database or project or
-			 * insight
-			 * 
-			 * We do not need to store the user -> group mapping (yet - will think about
-			 * future custom groups) The SOT will be the IDP that will give us the updated
-			 * groups each time the user logs in
-			 */
-
-			// GROUP TABLE
-			colNames = new String[] { "ID", "TYPE", "DESCRIPTION", "DATEADDED", "USERID", "USERIDTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255,
-					VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("SMSS_GROUP", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "SMSS_GROUP", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("SMSS_GROUP", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "SMSS_GROUP", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("SMSS_GROUP", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// CUSTOM GROUP ASSIGNMENT TABLE
-			colNames = new String[] { "GROUPID", "USERID", "TYPE", "DATEADDED", "ENDDATE", "PERMISSIONGRANTEDBY",
-					"PERMISSIONGRANTEDBYTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("CUSTOMGROUPASSIGNMENT", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "CUSTOMGROUPASSIGNMENT", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("CUSTOMGROUPASSIGNMENT", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "CUSTOMGROUPASSIGNMENT", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("CUSTOMGROUPASSIGNMENT", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			// every membership has a date, which orders the teams a person's model calls
-			// are billed to
+			// CUSTOMGROUPASSIGNMENT and GROUPENGINEPERMISSION
+			// every membership and team grant has a date, which orders the teams a
+			// person's model calls are billed to
 			setMissingDatesAdded(securityDb, "CUSTOMGROUPASSIGNMENT");
-
-			// GROUP MANAGERS TABLE
-			// the users who manage the members of a custom group
-			colNames = new String[] { "GROUPID", "USERID", "TYPE", "DATEADDED", "PERMISSIONGRANTEDBY",
-					"PERMISSIONGRANTEDBYTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255,
-					VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("GROUPMANAGERS", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "GROUPMANAGERS", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("GROUPMANAGERS", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "GROUPMANAGERS", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("GROUPMANAGERS", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// GROUP ENGINE PERMISSION
-			// TODO::: look into how we want to allow user hiding of dbs that are assigned
-			// at group lvl
-			colNames = new String[] { "ID", "TYPE", "ENGINEID", "PERMISSION", "DATEADDED", "ENDDATE",
-					"PERMISSIONGRANTEDBY", "PERMISSIONGRANTEDBYTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("GROUPENGINEPERMISSION", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "GROUPENGINEPERMISSION", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("GROUPENGINEPERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// TEMPORARY CHECK! - ADDED 10/04/2023
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "GROUPENGINEPERMISSION", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("GROUPENGINEPERMISSION", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			// every team grant has a date, which orders the teams a person's model calls
-			// are billed to
 			setMissingDatesAdded(securityDb, "GROUPENGINEPERMISSION");
 
 			removeProjectEnginePermissionTable(securityDb, conn, queryUtil, database, schema);
-			// ENGINE2ENGINEPERMISSION
-			// The permissions an engine gives an app or another engine, one row per
-			// engine and grantee
-			colNames = new String[] { "ENGINEID", "ENGINETYPE", "GRANTEEENGINEID", "GRANTEEENGINETYPE", "PERMISSION",
-					"DATEADDED", "ENDDATE", "PERMISSIONGRANTEDBY", "PERMISSIONGRANTEDBYTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("ENGINE2ENGINEPERMISSION", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				if (!queryUtil.tableExists(conn, "ENGINE2ENGINEPERMISSION", database, schema)) {
-					String sql = queryUtil.createTable("ENGINE2ENGINEPERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// One row per engine and grantee: the index is made unique by turning the
-			// generated CREATE INDEX into CREATE UNIQUE INDEX
-			if (allowIfExistsIndexs || !queryUtil.indexExists(securityDb, "ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE",
-					"ENGINE2ENGINEPERMISSION", database, schema)) {
-				List<String> granteeColumns = List.of("ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE");
-				String sql = allowIfExistsIndexs
-						? queryUtil.createIndexIfNotExists("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE",
-								"ENGINE2ENGINEPERMISSION", granteeColumns)
-						: queryUtil.createIndex("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE", "ENGINE2ENGINEPERMISSION",
-								granteeColumns);
-				sql = sql.replaceFirst("(?i)CREATE INDEX", "CREATE UNIQUE INDEX");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-
-			// GROUP PROJECT PERMISSION
-			// TODO::: look into how we want to allow user hiding of projects that are
-			// assigned at group lvl
-			colNames = new String[] { "ID", "TYPE", "PROJECTID", "PERMISSION", "DATEADDED", "ENDDATE",
-					"PERMISSIONGRANTEDBY", "PERMISSIONGRANTEDBYTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("GROUPPROJECTPERMISSION", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "GROUPPROJECTPERMISSION", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("GROUPPROJECTPERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// TEMPORARY CHECK! - ADDED 10/04/2023
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "GROUPPROJECTPERMISSION", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("GROUPPROJECTPERMISSION", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// GROUP INSIGHT PERMISSION
-			colNames = new String[] { "ID", "TYPE", "PROJECTID", "INSIGHTID", "PERMISSION", "DATEADDED", "ENDDATE",
-					"PERMISSIONGRANTEDBY", "PERMISSIONGRANTEDBYTYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("GROUPINSIGHTPERMISSION", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "GROUPINSIGHTPERMISSION", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("GROUPINSIGHTPERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// TEMPORARY CHECK! - ADDED 10/04/2023
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "GROUPINSIGHTPERMISSION", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("GROUPINSIGHTPERMISSION", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			{
-				// 2023-08-03
-				// RENAME DATABASEACCESSREQUEST TO ENGINEACCESSREQUEST
-				if (allowIfExistsTable) {
-					String sql = queryUtil.dropTableIfExists("DATABASEACCESSREQUEST");
-					classLogger.info("Running sql {}", sql);
-					securityDb.removeData(sql);
-				} else {
-					if (queryUtil.tableExists(conn, "DATABASEACCESSREQUEST ", database, schema)) {
-						String sql = queryUtil.dropTable("DATABASEACCESSREQUEST");
-						classLogger.info("Running sql {}", sql);
-						securityDb.removeData(sql);
-					}
-				}
-			}
-			// ENGINEACCESSREQUEST
-			colNames = new String[] { "ID", "REQUEST_USERID", "REQUEST_TYPE", "REQUEST_TIMESTAMP", "ENGINEID",
-					"PERMISSION", "REQUEST_REASON", "APPROVER_USERID", "APPROVER_TYPE", "APPROVER_DECISION",
-					"APPROVER_TIMESTAMP", "SUBMITTED_BY_USERID", "SUBMITTED_BY_TYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255,
-					INTEGER_DATATYPE_NAME, CLOB_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("ENGINEACCESSREQUEST ", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "ENGINEACCESSREQUEST ", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("ENGINEACCESSREQUEST ", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// 2023-09-11
-			// HAVE A LOT OF COLUMN CHECKS SO NOW JUST LOOPING THROUGH ALL OF THEM
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "ENGINEACCESSREQUEST", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("ENGINEACCESSREQUEST", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// PROJECTACCESSREQUEST
-			colNames = new String[] { "ID", "REQUEST_USERID", "REQUEST_TYPE", "REQUEST_TIMESTAMP", "PROJECTID",
-					"PERMISSION", "REQUEST_REASON", "APPROVER_USERID", "APPROVER_TYPE", "APPROVER_DECISION",
-					"APPROVER_TIMESTAMP", "SUBMITTED_BY_USERID", "SUBMITTED_BY_TYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255,
-					INTEGER_DATATYPE_NAME, CLOB_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PROJECTACCESSREQUEST ", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PROJECTACCESSREQUEST ", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PROJECTACCESSREQUEST ", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// 2023-09-11
-			// HAVE A LOT OF COLUMN CHECKS SO NOW JUST LOOPING THROUGH ALL OF THEM
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "PROJECTACCESSREQUEST", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("PROJECTACCESSREQUEST", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// INSIGHTACCESSREQUEST
-			colNames = new String[] { "ID", "REQUEST_USERID", "REQUEST_TYPE", "REQUEST_TIMESTAMP", "PROJECTID",
-					"INSIGHTID", "PERMISSION", "REQUEST_REASON", "APPROVER_USERID", "APPROVER_TYPE",
-					"APPROVER_DECISION", "APPROVER_TIMESTAMP", "SUBMITTED_BY_USERID", "SUBMITTED_BY_TYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME, VARCHAR_255,
-					VARCHAR_255, INTEGER_DATATYPE_NAME, CLOB_DATATYPE_NAME, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("INSIGHTACCESSREQUEST ", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "INSIGHTACCESSREQUEST ", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("INSIGHTACCESSREQUEST ", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// 2023-09-11
-			// HAVE A LOT OF COLUMN CHECKS SO NOW JUST LOOPING THROUGH ALL OF THEM
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "INSIGHTACCESSREQUEST", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("INSIGHTACCESSREQUEST", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
 
 			// PERMISSION
-			colNames = new String[] { "ID", "NAME" };
-			types = new String[] { INTEGER_DATATYPE_NAME, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PERMISSION", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PERMISSION", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PERMISSION", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				List<String> iCols = new ArrayList<String>();
-				iCols.add("ID");
-				iCols.add("NAME");
-				String sql = queryUtil.createIndexIfNotExists("PERMISSION_ID_NAME_INDEX", "PERMISSION", iCols);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "PERMISSION_ID_NAME_INDEX", "PERMISSION", database, schema)) {
-					List<String> iCols = new ArrayList<String>();
-					iCols.add("ID");
-					iCols.add("NAME");
-					String sql = queryUtil.createIndex("PERMISSION_ID_NAME_INDEX", "PERMISSION", iCols);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
 			{
 				// the three levels are the table's only rows: an empty table gets them, and a
 				// table with more rows is emptied and gets them, in one transaction
-				String[] permissionColNames = colNames;
-				String[] permissionTypes = types;
+				String[] permissionColNames = new String[] { "ID", "NAME" };
+				String[] permissionTypes = new String[] { INTEGER_DATATYPE_NAME, VARCHAR_255 };
 				try {
 					QueryExecutionUtility.write(securityDb, connection -> {
 						Long numrows = QueryExecutionUtility.queryOne(connection, "select count(*) from permission",
@@ -2107,29 +488,15 @@ public abstract class AbstractSecurityUtils {
 			}
 
 			// PASSWORD RULES
-			colNames = new String[] { "PASS_LENGTH", "REQUIRE_UPPER", "REQUIRE_LOWER", "REQUIRE_NUMERIC",
-					"REQUIRE_SPECIAL", "EXPIRATION_DAYS", "ADMIN_RESET_EXPIRATION", "ALLOW_USER_PASS_CHANGE",
-					"PASS_REUSE_COUNT", "DAYS_TO_LOCK", "DAYS_TO_LOCK_WARNING" };
-			types = new String[] { INTEGER_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, INTEGER_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					BOOLEAN_DATATYPE_NAME, INTEGER_DATATYPE_NAME, INTEGER_DATATYPE_NAME, INTEGER_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PASSWORD_RULES", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PASSWORD_RULES", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PASSWORD_RULES", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
 			// see if there are any default values
 			{
-				String[] passwordRulesColNames = colNames;
-				String[] passwordRulesTypes = types;
+				String[] passwordRulesColNames = new String[] { "PASS_LENGTH", "REQUIRE_UPPER", "REQUIRE_LOWER",
+						"REQUIRE_NUMERIC", "REQUIRE_SPECIAL", "EXPIRATION_DAYS", "ADMIN_RESET_EXPIRATION",
+						"ALLOW_USER_PASS_CHANGE", "PASS_REUSE_COUNT", "DAYS_TO_LOCK", "DAYS_TO_LOCK_WARNING" };
+				String[] passwordRulesTypes = new String[] { INTEGER_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
+						BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, INTEGER_DATATYPE_NAME,
+						BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, INTEGER_DATATYPE_NAME, INTEGER_DATATYPE_NAME,
+						INTEGER_DATATYPE_NAME };
 				try {
 					QueryExecutionUtility.write(securityDb, connection -> {
 						Long numrows = QueryExecutionUtility.queryOne(connection, "select count(*) from password_rules",
@@ -2150,249 +517,49 @@ public abstract class AbstractSecurityUtils {
 					classLogger.error("Error initializing default PASSWORD_RULES row.", e);
 				}
 			}
-			// 2022-03-03
-			{
-				// this should return in all upper case
-				// ... but sometimes it is not -_- i.e. postgres always lowercases
-				List<String> passwordRulesCols = queryUtil.getTableColumns(conn, "PASSWORD_RULES", database, schema);
-				if (!passwordRulesCols.contains("DAYS_TO_LOCK") && !passwordRulesCols.contains("days_to_lock")) {
-					String addColumnSql = queryUtil.alterTableAddColumn("PASSWORD_RULES", "DAYS_TO_LOCK",
-							INTEGER_DATATYPE_NAME);
-					classLogger.info("Running sql {}", addColumnSql);
-					securityDb.insertData(addColumnSql);
-				}
-				if (!passwordRulesCols.contains("DAYS_TO_LOCK_WARNING")
-						&& !passwordRulesCols.contains("days_to_lock_warning")) {
-					String addColumnSql = queryUtil.alterTableAddColumn("PASSWORD_RULES", "DAYS_TO_LOCK_WARNING",
-							INTEGER_DATATYPE_NAME);
-					classLogger.info("Running sql {}", addColumnSql);
-					securityDb.insertData(addColumnSql);
-				}
-			}
-			// 2022-02-16
-			// renamed permission rules to password rules
-			if (queryUtil.tableExists(conn, "PERMISSION_RULES", database, schema)) {
-				String sql = queryUtil.dropTable("PERMISSION_RULES");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-
-			// PASSWORD HISTORY
-			colNames = new String[] { "ID", "USERID", "TYPE", "PASSWORD", "SALT", "DATE_ADDED" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255,
-					TIMESTAMP_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PASSWORD_HISTORY", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PASSWORD_HISTORY", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PASSWORD_HISTORY", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			List<String> passReuseCols = queryUtil.getTableColumns(conn, "PASSWORD_HISTORY", database, schema);
-			// 2022-02-16
-			// this should return in all upper case
-			// ... but sometimes it is not -_- i.e. postgres always lowercases
-			if (!passReuseCols.contains("USERID") && !passReuseCols.contains("userid")) {
-				String addColumnSql = queryUtil.alterTableAddColumn("PASSWORD_HISTORY", "USERID", VARCHAR_255);
-				classLogger.info("Running sql {}", addColumnSql);
-				securityDb.insertData(addColumnSql);
-			}
-			// 2022-02-16
-			// renamed + old had a typo.... -_-
-			if (queryUtil.tableExists(conn, "PASSWORD_RESUSE", database, schema)) {
-				String sql = queryUtil.dropTable("PASSWORD_RESUSE");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			}
-
-			// PASSWORD RESET
-			colNames = new String[] { "EMAIL", "TYPE", "TOKEN", "DATE_ADDED" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, TIMESTAMP_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("PASSWORD_RESET", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "PASSWORD_RESET", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("PASSWORD_RESET", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// SESSION SHARE
-			colNames = new String[] { "SHARE_VAL", "SESSION_VAL", "ROUTE_VAL", "IS_SESSION_SHARE", "IS_AUTH_SHARE",
-					"DATE_ADDED", "DATE_USED", "USE_VALID", "USERID", "TYPE" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, BOOLEAN_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, BOOLEAN_DATATYPE_NAME, VARCHAR_255, VARCHAR_255 };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("SESSION_SHARE", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "SESSION_SHARE", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("SESSION_SHARE", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			// make sure all the columns are still valid
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "SESSION_SHARE", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("SESSION_SHARE", col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
 
 			// "ENGINEMETAKEYS", "PROJECTMETAKEYS", "INSIGHTMETAKEYS"
+			// all have the same columns and default values
+			String[] metaKeyColNames = new String[] { "METAKEY", "SINGLEMULTI", "DISPLAYORDER", "DISPLAYOPTIONS",
+					"DEFAULTVALUES" };
+			String[] metaKeyTypes = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255,
+					VARCHAR_500 };
 			List<String> metaKeyTableNames = Arrays.asList(Constants.ENGINE_METAKEYS, Constants.PROJECT_METAKEYS,
 					Constants.INSIGHT_METAKEYS);
 			for (String tableName : metaKeyTableNames) {
-				// all have the same columns and default values
-				colNames = new String[] { "METAKEY", "SINGLEMULTI", "DISPLAYORDER", "DISPLAYOPTIONS", "DEFAULTVALUES" };
-				types = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_500 };
-				defaultValues = new Object[] { null, null, null, true, false };
-				if (allowIfExistsTable) {
-					String sql = queryUtil.createTableIfNotExists(tableName, colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				} else {
-					// see if table exists
-					if (!queryUtil.tableExists(conn, tableName, database, schema)) {
-						// make the table
-						String sql = queryUtil.createTable(tableName, colNames, types);
-						classLogger.info("Running sql {}", sql);
-						securityDb.insertData(sql);
-					}
-				}
-				// check all the columns we want are there
-				{
-					List<String> allCols = queryUtil.getTableColumns(conn, tableName, database, schema);
-					for (int i = 0; i < colNames.length; i++) {
-						String col = colNames[i];
-						if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-							classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-							String addColumnSql = queryUtil.alterTableAddColumn(tableName, col, types[i]);
-							classLogger.info("Running sql {}", addColumnSql);
-							securityDb.insertData(addColumnSql);
-						}
-					}
-				}
 				// see if there are any default values; a table with fewer than the defaults is
 				// emptied and gets them, in one transaction
-				{
-					String[] metaKeyColNames = colNames;
-					String[] metaKeyTypes = types;
-					try {
-						QueryExecutionUtility.write(securityDb, connection -> {
-							Long numrows = QueryExecutionUtility.queryOne(connection,
-									"select count(*) from " + tableName, QueryExecutionUtility.NO_PARAMETERS,
-									rs -> rs.getLong(1));
-							if (numrows != null && numrows < 6) {
-								QueryExecutionUtility.executeUpdate(connection,
-										"DELETE FROM " + tableName + " WHERE 1=1", QueryExecutionUtility.NO_PARAMETERS);
-								int order = 0;
-								insertRows(connection, queryUtil, tableName, metaKeyColNames, metaKeyTypes,
-										new Object[] { "description", "single", order++, "textarea", null },
-										new Object[] { Constants.MARKDOWN, "single", order++, "markdown", null },
-										new Object[] { "tag", "multi", order++, "multi-typeahead", null },
-										new Object[] { "domain", "multi", order++, "multi-typeahead", null },
-										new Object[] { "data classification", "multi", order++, "select-box",
-												"Confidential,FOUO,Internal Only,IP,PII,PHI,Public,Restricted" },
-										new Object[] { "data restrictions", "multi", order++, "select-box",
-												"Confidential Allowed,FOUO Allowed,Internal Allowed,IP Allowed,PII Allowed,PHI Allowed,Restricted Allowed" });
-							}
-							return null;
-						});
-					} catch (Exception e) {
-						classLogger.error("Error initializing default rows for {}.", tableName, e);
-					}
-				}
-			}
-
-			// USERMETA
-			colNames = new String[] { "USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, INTEGER_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists("USERMETA", colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "USERMETA", database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable("USERMETA", colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("USERMETA_USERID_INDEX", "USERMETA", "USERID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "USERMETA_USERID_INDEX", "USERMETA", database, schema)) {
-					String sql = queryUtil.createIndex("USERMETA_USERID_INDEX", "USERMETA", "USERID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
+				try {
+					QueryExecutionUtility.write(securityDb, connection -> {
+						Long numrows = QueryExecutionUtility.queryOne(connection, "select count(*) from " + tableName,
+								QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getLong(1));
+						if (numrows != null && numrows < 6) {
+							QueryExecutionUtility.executeUpdate(connection, "DELETE FROM " + tableName + " WHERE 1=1",
+									QueryExecutionUtility.NO_PARAMETERS);
+							int order = 0;
+							insertRows(connection, queryUtil, tableName, metaKeyColNames, metaKeyTypes,
+									new Object[] { "description", "single", order++, "textarea", null },
+									new Object[] { Constants.MARKDOWN, "single", order++, "markdown", null },
+									new Object[] { "tag", "multi", order++, "multi-typeahead", null },
+									new Object[] { "domain", "multi", order++, "multi-typeahead", null },
+									new Object[] { "data classification", "multi", order++, "select-box",
+											"Confidential,FOUO,Internal Only,IP,PII,PHI,Public,Restricted" },
+									new Object[] { "data restrictions", "multi", order++, "select-box",
+											"Confidential Allowed,FOUO Allowed,Internal Allowed,IP Allowed,PII Allowed,PHI Allowed,Restricted Allowed" });
+						}
+						return null;
+					});
+				} catch (Exception e) {
+					classLogger.error("Error initializing default rows for {}.", tableName, e);
 				}
 			}
 
 			// USERMETAKEYS
-			colNames = new String[] { "METAKEY", "SINGLEMULTI", "DISPLAYORDER", "DISPLAYOPTIONS", "DEFAULTVALUES" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, INTEGER_DATATYPE_NAME, VARCHAR_255, VARCHAR_500 };
-			defaultValues = new Object[] { null, null, null, true, false };
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists(Constants.USER_METAKEYS, colNames, types);
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, Constants.USER_METAKEYS, database, schema)) {
-					// make the table
-					String sql = queryUtil.createTable(Constants.USER_METAKEYS, colNames, types);
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-			{
-				// check all the columns we want are there
-				List<String> allCols = queryUtil.getTableColumns(conn, Constants.USER_METAKEYS, database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn(Constants.USER_METAKEYS, col, types[i]);
-						classLogger.info("Running sql {}", addColumnSql);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
 			// Insert the metakeys the platform defines into USERMETAKEYS, in one
 			// transaction. Each key is inserted only when it is missing, so a key added
 			// in a later release reaches a deployment whose table is already populated,
 			// and a key an admin has reconfigured is left as they set it.
 			{
-				String[] userMetaKeyColNames = colNames;
-				String[] userMetaKeyTypes = types;
 				String[] platformMetakeys = new String[] { Constants.DEFAULT_TEXT_GENERATION_MODEL_KEY,
 						Constants.DEFAULT_CODE_GENERATION_MODEL_KEY, Constants.PLAYGROUND_DEFAULT_INPUT_TEXT_MODEL_KEY,
 						Constants.PLAYGROUND_DEFAULT_CHAT_MODE_KEY, Constants.PLAYGROUND_DEFAULT_CHAT_AGENT_KEY };
@@ -2413,240 +580,13 @@ public abstract class AbstractSecurityUtils {
 							if (existingKeys.contains(metakey)) {
 								continue;
 							}
-							insertRows(connection, queryUtil, Constants.USER_METAKEYS, userMetaKeyColNames,
-									userMetaKeyTypes, new Object[] { metakey, "single", order++, "select-box", null });
+							insertRows(connection, queryUtil, Constants.USER_METAKEYS, metaKeyColNames, metaKeyTypes,
+									new Object[] { metakey, "single", order++, "select-box", null });
 						}
 						return null;
 					});
 				} catch (Exception e) {
 					classLogger.error("Error initializing default USER_METAKEYS rows.", e);
-				}
-			}
-
-			// JIRA_CONNECTIONS
-			colNames = new String[] { "ID", "ALIAS", "CLIENTID", "CLIENTSECRET", "SCOPE", "USERPROFILEURL" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, "VARCHAR(1000)", VARCHAR_255, VARCHAR_255 };
-
-			if (allowIfExistsTable) {
-				securityDb.insertData(queryUtil.createTableIfNotExists("JIRA_CONNECTIONS", colNames, types));
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "JIRA_CONNECTIONS", database, schema)) {
-					// make the table
-					securityDb.insertData(queryUtil.createTable("JIRA_CONNECTIONS", colNames, types));
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "JIRA_CONNECTIONS", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("JIRA_CONNECTIONS", col, types[i]);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// SALESFORCE_CONNECTIONS
-			colNames = new String[] { "ID", "ALIAS", "CLIENTID", "CLIENTSECRET" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255 };
-
-			if (allowIfExistsTable) {
-				securityDb.insertData(queryUtil.createTableIfNotExists("SALESFORCE_CONNECTIONS", colNames, types));
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "SALESFORCE_CONNECTIONS", database, schema)) {
-					// make the table
-					securityDb.insertData(queryUtil.createTable("SALESFORCE_CONNECTIONS", colNames, types));
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "SALESFORCE_CONNECTIONS", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("SALESFORCE_CONNECTIONS", col, types[i]);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// SERVICENOW_CONNECTIONS
-			colNames = new String[] { "ID", "INSTANCEURL", "ALIAS", "CLIENTID", "CLIENTSECRET", "USERPROFILEURL" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255 };
-
-			if (allowIfExistsTable) {
-				securityDb.insertData(queryUtil.createTableIfNotExists("SERVICENOW_CONNECTIONS", colNames, types));
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "SERVICENOW_CONNECTIONS", database, schema)) {
-					// make the table
-					securityDb.insertData(queryUtil.createTable("SERVICENOW_CONNECTIONS", colNames, types));
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "SERVICENOW_CONNECTIONS", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("SERVICENOW_CONNECTIONS", col, types[i]);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// GITHUB_APP
-			// output of the GitHub app-manifest conversion flow (the app's own credentials)
-			colNames = new String[] { "APP_ID", "SLUG", "APP_NAME", "OWNER_LOGIN", "HTML_URL", "WEBHOOK_URL",
-					"CLIENT_ID", "CLIENT_SECRET", "WEBHOOK_SECRET", "PRIVATE_KEY", "CREATED_ON", "UPDATED_ON" };
-			types = new String[] { "BIGINT", VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_500, VARCHAR_500,
-					VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				securityDb.insertData(queryUtil.createTableIfNotExists("GITHUB_APP", colNames, types));
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "GITHUB_APP", database, schema)) {
-					// make the table
-					securityDb.insertData(queryUtil.createTable("GITHUB_APP", colNames, types));
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "GITHUB_APP", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("GITHUB_APP", col, types[i]);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-
-			// GITHUB_PROJECT_LINK
-			// per-project link between a project and a GitHub repo/installation
-			colNames = new String[] { "PROJECT_ID", "APP_ID", "INSTALLATION_ID", "REPO_ID", "REPO_FULL_NAME", "BRANCH",
-					"SUBDIR", "CREATED_ON", "UPDATED_ON" };
-			types = new String[] { VARCHAR_255, "BIGINT", "BIGINT", "BIGINT", "VARCHAR(511)", VARCHAR_255,
-					"VARCHAR(1024)", TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				securityDb.insertData(queryUtil.createTableIfNotExists("GITHUB_PROJECT_LINK", colNames, types));
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "GITHUB_PROJECT_LINK", database, schema)) {
-					// make the table
-					securityDb.insertData(queryUtil.createTable("GITHUB_PROJECT_LINK", colNames, types));
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "GITHUB_PROJECT_LINK", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("GITHUB_PROJECT_LINK", col, types[i]);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			// indexes for webhook routing (resolve project by repo id / installation id)
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("IX_GHPL_REPO", "GITHUB_PROJECT_LINK", "REPO_ID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-
-				sql = queryUtil.createIndexIfNotExists("IX_GHPL_INSTALL", "GITHUB_PROJECT_LINK", "INSTALLATION_ID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				// see if index exists
-				if (!queryUtil.indexExists(securityDb, "IX_GHPL_REPO", "GITHUB_PROJECT_LINK", database, schema)) {
-					String sql = queryUtil.createIndex("IX_GHPL_REPO", "GITHUB_PROJECT_LINK", "REPO_ID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-				if (!queryUtil.indexExists(securityDb, "IX_GHPL_INSTALL", "GITHUB_PROJECT_LINK", database, schema)) {
-					String sql = queryUtil.createIndex("IX_GHPL_INSTALL", "GITHUB_PROJECT_LINK", "INSTALLATION_ID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
-				}
-			}
-
-			// Delegated credentials for opted-in background work, independent of webhooks.
-			colNames = new String[] { "USER_ID", "USER_TYPE", "USER_EMAIL", "ACCESS_TOKEN", "REFRESH_TOKEN",
-					"TOKEN_EXPIRATION", "CREATED_ON", "UPDATED_ON" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				securityDb.insertData(queryUtil.createTableIfNotExists("MS_GRAPH_CREDENTIAL", colNames, types));
-			} else if (!queryUtil.tableExists(conn, "MS_GRAPH_CREDENTIAL", database, schema)) {
-				securityDb.insertData(queryUtil.createTable("MS_GRAPH_CREDENTIAL", colNames, types));
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "MS_GRAPH_CREDENTIAL", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						securityDb.insertData(queryUtil.alterTableAddColumn("MS_GRAPH_CREDENTIAL", col, types[i]));
-					}
-				}
-			}
-			// One credential row per USER_ID, made unique the same way as
-			// ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE
-			if (allowIfExistsIndexs || !queryUtil.indexExists(securityDb, "IX_MSGC_USER_UNIQUE", "MS_GRAPH_CREDENTIAL",
-					database, schema)) {
-				String sql = allowIfExistsIndexs
-						? queryUtil.createIndexIfNotExists("IX_MSGC_USER_UNIQUE", "MS_GRAPH_CREDENTIAL", "USER_ID")
-						: queryUtil.createIndex("IX_MSGC_USER_UNIQUE", "MS_GRAPH_CREDENTIAL", "USER_ID");
-				securityDb.insertData(sql.replaceFirst("(?i)CREATE INDEX", "CREATE UNIQUE INDEX"));
-			}
-
-			// MS_GRAPH_SUBSCRIPTION
-			// the Microsoft Graph change notification subscriptions this deployment
-			// created. A notification carries a subscription id and nothing else, and any
-			// container behind the load balancer can be the one that receives it, so what
-			// is needed to recognize it and to act as the user it belongs to is held here
-			// rather than in the memory of whichever container created it
-			colNames = new String[] { "SUBSCRIPTION_ID", "USER_ID", "USER_PROVIDER", "USER_EMAIL", "CLIENT_STATE",
-					"RESOURCE", "CHANGE_TYPE", "NOTIFICATION_URL", "EXPIRATION", "ACCESS_TOKEN", "REFRESH_TOKEN",
-					"TOKEN_EXPIRATION", "CREATED_ON", "UPDATED_ON" };
-			types = new String[] { VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_255, VARCHAR_500,
-					VARCHAR_255, VARCHAR_500, TIMESTAMP_DATATYPE_NAME, CLOB_DATATYPE_NAME, CLOB_DATATYPE_NAME,
-					TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME, TIMESTAMP_DATATYPE_NAME };
-			if (allowIfExistsTable) {
-				securityDb.insertData(queryUtil.createTableIfNotExists("MS_GRAPH_SUBSCRIPTION", colNames, types));
-			} else {
-				// see if table exists
-				if (!queryUtil.tableExists(conn, "MS_GRAPH_SUBSCRIPTION", database, schema)) {
-					// make the table
-					securityDb.insertData(queryUtil.createTable("MS_GRAPH_SUBSCRIPTION", colNames, types));
-				}
-			}
-			{
-				List<String> allCols = queryUtil.getTableColumns(conn, "MS_GRAPH_SUBSCRIPTION", database, schema);
-				for (int i = 0; i < colNames.length; i++) {
-					String col = colNames[i];
-					if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-						classLogger.info("Column '{}' is not present in current list of columns: {}", col, allCols);
-						String addColumnSql = queryUtil.alterTableAddColumn("MS_GRAPH_SUBSCRIPTION", col, types[i]);
-						securityDb.insertData(addColumnSql);
-					}
-				}
-			}
-			// index for listing what one user is watching, which is the only read that
-			// is not already by subscription id
-			if (allowIfExistsIndexs) {
-				String sql = queryUtil.createIndexIfNotExists("IX_MSGS_USER", "MS_GRAPH_SUBSCRIPTION", "USER_ID");
-				classLogger.info("Running sql {}", sql);
-				securityDb.insertData(sql);
-			} else {
-				if (!queryUtil.indexExists(securityDb, "IX_MSGS_USER", "MS_GRAPH_SUBSCRIPTION", database, schema)) {
-					String sql = queryUtil.createIndex("IX_MSGS_USER", "MS_GRAPH_SUBSCRIPTION", "USER_ID");
-					classLogger.info("Running sql {}", sql);
-					securityDb.insertData(sql);
 				}
 			}
 
@@ -2805,87 +745,6 @@ public abstract class AbstractSecurityUtils {
 				}
 			}
 		}
-	}
-
-	/**
-	 * Moves the users of the USER table, a name some databases do not allow, to
-	 * SMSS_USER. The table is made, every row is copied in one transaction, and
-	 * USER is renamed to OLD_USER_TABLE once the copy is saved. A copy that fails
-	 * saves no row, leaves USER as it is, and is thrown.
-	 */
-	@Deprecated
-	private static void performSmssUserTemporaryUpdate(IRDBMSEngine securityDb, AbstractSqlQueryUtil queryUtil,
-			String[] colNames, String[] types, Connection conn, String database, String schema,
-			boolean allowIfExistsTable) throws Exception {
-		// we will move over all the data and create SMSS_USER
-		if (allowIfExistsTable) {
-			securityDb.insertData(queryUtil.createTableIfNotExists("SMSS_USER", colNames, types));
-		} else {
-			// see if table exists
-			if (!queryUtil.tableExists(conn, "SMSS_USER", database, schema)) {
-				// make the table
-				securityDb.insertData(queryUtil.createTable("SMSS_USER", colNames, types));
-			}
-		}
-		// Build SELECT <columns> FROM USER and INSERT INTO SMSS_USER with one
-		// placeholder per column; the insert escapes column names that are
-		// keywords in this database
-		StringBuilder query = new StringBuilder("SELECT ");
-		StringBuilder insertQuery = new StringBuilder("INSERT INTO SMSS_USER (");
-		StringBuilder placeholders = new StringBuilder();
-		for (int i = 0; i < colNames.length; i++) {
-			if (i > 0) {
-				query.append(", ");
-				insertQuery.append(", ");
-				placeholders.append(", ");
-			}
-			query.append(colNames[i]);
-			insertQuery.append(
-					queryUtil.isSelectorKeyword(colNames[i]) ? queryUtil.getEscapeKeyword(colNames[i]) : colNames[i]);
-			placeholders.append("?");
-		}
-		query.append(" FROM USER");
-		insertQuery.append(") VALUES (").append(placeholders).append(")");
-		// every row of USER is copied in one transaction
-		QueryExecutionUtility.write(securityDb, connection -> {
-			List<Object[]> users = QueryExecutionUtility.queryList(connection, query.toString(),
-					QueryExecutionUtility.NO_PARAMETERS, rs -> {
-						Object[] values = new Object[colNames.length];
-						for (int i = 0; i < values.length; i++) {
-							values[i] = rs.getObject(i + 1);
-						}
-						return values;
-					});
-			QueryExecutionUtility.executeBatch(connection, insertQuery.toString(), users, (insertPs, values) -> {
-				int index = 0;
-				String name = (String) values[index++];
-				String email = (String) values[index++];
-				String type = (String) values[index++];
-				String id = (String) values[index++];
-				String password = (String) values[index++];
-				String salt = (String) values[index++];
-				String username = (String) values[index++];
-				// ADMIN and PUBLISHER may be read as a Boolean or as text, so both are
-				// parsed from their text
-				Boolean admin = Boolean.parseBoolean(values[index++] + "");
-				Boolean publisher = Boolean.parseBoolean(values[index++] + "");
-
-				// Bind NAME through PUBLISHER, the first nine placeholders
-				index = 1;
-				queryUtil.setNullableString(insertPs, index++, name);
-				queryUtil.setNullableString(insertPs, index++, email);
-				queryUtil.setNullableString(insertPs, index++, type);
-				queryUtil.setNullableString(insertPs, index++, id);
-				queryUtil.setNullableString(insertPs, index++, password);
-				queryUtil.setNullableString(insertPs, index++, salt);
-				queryUtil.setNullableString(insertPs, index++, username);
-				insertPs.setBoolean(index++, admin);
-				insertPs.setBoolean(index++, publisher);
-			});
-			return null;
-		});
-		// now delete the user table
-		securityDb.insertData(queryUtil.alterTableName("USER", "OLD_USER_TABLE"));
 	}
 
 	/**
@@ -3127,105 +986,6 @@ public abstract class AbstractSecurityUtils {
 	/*
 	 * Utility methods
 	 */
-
-	static String createFilter(String... filterValues) {
-		StringBuilder b = new StringBuilder();
-		boolean hasData = false;
-		if (filterValues.length > 0) {
-			hasData = true;
-			b.append(" IN (");
-			b.append("'").append(filterValues[0]).append("'");
-			for (int i = 1; i < filterValues.length; i++) {
-				b.append(", '").append(filterValues[i]).append("'");
-			}
-		}
-		if (hasData) {
-			b.append(")");
-		}
-		return b.toString();
-	}
-
-	static String createFilter(Collection<String> filterValues) {
-		if (filterValues.isEmpty()) {
-			return " IN () ";
-		}
-		StringBuilder b = new StringBuilder();
-		boolean hasData = false;
-		if (filterValues.size() > 0) {
-			hasData = true;
-			b.append(" IN (");
-			Iterator<String> iterator = filterValues.iterator();
-			b.append("'").append(AbstractSqlQueryUtil.escapeForSQLStatement(iterator.next())).append("'");
-			while (iterator.hasNext()) {
-				b.append(", '").append(AbstractSqlQueryUtil.escapeForSQLStatement(iterator.next())).append("'");
-			}
-		}
-		if (hasData) {
-			b.append(")");
-		}
-		return b.toString();
-	}
-
-	/**
-	 * Get all ids from user object
-	 * 
-	 * @param user
-	 * @return
-	 */
-	static String getUserFilters(User user) {
-		StringBuilder b = new StringBuilder();
-		b.append("(");
-		if (user != null) {
-			List<AuthProvider> logins = user.getLogins();
-			if (!logins.isEmpty()) {
-				int numLogins = logins.size();
-				b.append("'")
-						.append(AbstractSqlQueryUtil.escapeForSQLStatement(user.getAccessToken(logins.get(0)).getId()))
-						.append("'");
-				for (int i = 1; i < numLogins; i++) {
-					b.append(", '").append(
-							AbstractSqlQueryUtil.escapeForSQLStatement(user.getAccessToken(logins.get(i)).getId()))
-							.append("'");
-				}
-			}
-		}
-		b.append(")");
-		return b.toString();
-	}
-
-	/**
-	 * Get an array of the user ids
-	 * 
-	 * @param user
-	 * @return
-	 */
-	static Collection<String> getUserFiltersQs(User user) {
-		List<String> filters = new ArrayList<String>();
-		if (user != null) {
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider thisLogin : logins) {
-				filters.add(Utility.inputSQLSanitizer(user.getAccessToken(thisLogin).getId()));
-			}
-		}
-
-		return filters;
-	}
-
-	/**
-	 * Original login IDs for JDBC binding. Do not SQL-escape these values.
-	 *
-	 * @param user the user for whom to get filter values
-	 * @return a collection of the user's login IDs
-	 */
-	static Collection<String> getUserFilterValues(User user) {
-		List<String> values = new ArrayList<>();
-		if (user != null) {
-			for (AuthProvider login : user.getLogins()) {
-				values.add(user.getAccessToken(login).getId());
-			}
-		}
-		return values;
-	}
 
 	/**
 	 * Keep the rows whose effective permission is one of the given levels. The

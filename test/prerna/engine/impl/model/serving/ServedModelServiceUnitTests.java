@@ -46,6 +46,9 @@ import org.junit.jupiter.api.io.TempDir;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
+import prerna.auth.User;
 import prerna.util.k8s.KubeJson;
 
 class ServedModelServiceUnitTests {
@@ -139,6 +142,31 @@ class ServedModelServiceUnitTests {
 	}
 
 	@Test
+	void theLastActionNamesTheUserByIdAndLoginType() throws Exception {
+		sample("stopped");
+		ServedModelService service = this.api.service(this.dir, Instant.parse("2026-10-26T23:57:07Z"));
+		AccessToken token = new AccessToken();
+		token.setProvider(AuthProvider.MICROSOFT);
+		token.setId("ada");
+		token.setName("Ada Admin");
+		User user = new User();
+		user.setAccessToken(token);
+
+		service.start(SAMPLE, user);
+
+		JsonObject annotations = KubeJson.obj(
+				JsonParser.parseString(this.api.requests("PATCH", ISVC_PATH).get(0).body()).getAsJsonObject(),
+				"metadata", "annotations");
+		JsonObject lastAction = JsonParser
+				.parseString(KubeJson.str(annotations, ServedModelStateResolver.LAST_ACTION_ANNOTATION))
+				.getAsJsonObject();
+		assertEquals("start", KubeJson.str(lastAction, "action"));
+		assertEquals("ada", KubeJson.str(lastAction, "user"));
+		assertEquals(AuthProvider.MICROSOFT.getLabel(), KubeJson.str(lastAction, "userType"));
+		assertEquals("Ada Admin", KubeJson.str(lastAction, "userName"));
+	}
+
+	@Test
 	void logsDropProbeLinesAndKeepTheTail() throws Exception {
 		sample("ready");
 		this.api.log = Fixtures.text("vllm-startup.log");
@@ -154,7 +182,8 @@ class ServedModelServiceUnitTests {
 
 		ServedModelLogs all = service.logs(SAMPLE, ServedModelService.MAIN_CONTAINER, 2, true, true);
 		assertTrue(all.lines().get(1).contains("GET /v1/models"));
-		assertEquals("true", this.api.requests("GET", "/api/v1/namespaces/semoss/pods/").get(1).query().get("previous"));
+		assertEquals("true",
+				this.api.requests("GET", "/api/v1/namespaces/semoss/pods/").get(1).query().get("previous"));
 	}
 
 	@Test
@@ -162,8 +191,9 @@ class ServedModelServiceUnitTests {
 		sample("ready");
 		ServedModelService service = this.api.service(this.dir, Instant.parse("2026-10-26T23:56:00Z"));
 
-		assertTrue(assertThrows(IllegalArgumentException.class,
-				() -> service.logs(SAMPLE, "sidecar", null, false, false)).getMessage().contains("container must be"));
+		assertTrue(
+				assertThrows(IllegalArgumentException.class, () -> service.logs(SAMPLE, "sidecar", null, false, false))
+						.getMessage().contains("container must be"));
 		assertTrue(assertThrows(IllegalArgumentException.class,
 				() -> service.logs(SAMPLE, ServedModelService.MAIN_CONTAINER, 0, false, false)).getMessage()
 				.contains("tailLines"));
@@ -240,10 +270,12 @@ class ServedModelServiceUnitTests {
 		JsonObject annotations = KubeJson.obj(
 				JsonParser.parseString(this.api.requests("PATCH", ISVC_PATH).get(0).body()).getAsJsonObject(),
 				"metadata", "annotations");
-		assertEquals(Map.of(ServedModelPhase.CREATING, 0, ServedModelPhase.DOWNLOADING_WEIGHTS, 38,
-				ServedModelPhase.LOADING_WEIGHTS, 31, ServedModelPhase.COMPILING, 13, ServedModelPhase.WARMING, 28,
-				ServedModelPhase.FINISHING, 7), ServedModelStateResolver.parseStartStats(
-						KubeJson.str(annotations, ServedModelStateResolver.START_STATS_ANNOTATION)));
+		assertEquals(
+				Map.of(ServedModelPhase.CREATING, 0, ServedModelPhase.DOWNLOADING_WEIGHTS, 38,
+						ServedModelPhase.LOADING_WEIGHTS, 31, ServedModelPhase.COMPILING, 13, ServedModelPhase.WARMING,
+						28, ServedModelPhase.FINISHING, 7),
+				ServedModelStateResolver
+						.parseStartStats(KubeJson.str(annotations, ServedModelStateResolver.START_STATS_ANNOTATION)));
 	}
 
 	@Test
@@ -368,10 +400,13 @@ class ServedModelServiceUnitTests {
 
 	/** Which model each annotation patch went to, and the stop value it set */
 	private List<String> stopPatches() {
-		return this.api.requests("PATCH", ISVC_PATH).stream()
+		return this.api
+				.requests("PATCH",
+						ISVC_PATH)
+				.stream()
 				.map(request -> request.path().substring(ISVC_PATH.length() + 1) + " stop="
-						+ KubeJson.str(JsonParser.parseString(request.body()).getAsJsonObject(), "metadata", "annotations",
-								ServedModelStateResolver.STOP_ANNOTATION))
+						+ KubeJson.str(JsonParser.parseString(request.body()).getAsJsonObject(), "metadata",
+								"annotations", ServedModelStateResolver.STOP_ANNOTATION))
 				.toList();
 	}
 
@@ -455,8 +490,10 @@ class ServedModelServiceUnitTests {
 		assertEquals(ServedModelState.STOPPED, status.getState());
 		assertEquals(List.of("olmo-2-1b is defined but was not started: " + HOLDER_BUSY
 				+ " Stop it first, or start olmo-2-1b with replace=[true]."), status.getWarnings());
-		JsonObject created = JsonParser.parseString(this.api.requests("POST", ISVC_PATH).get(0).body()).getAsJsonObject();
-		assertEquals("true", KubeJson.str(created, "metadata", "annotations", ServedModelStateResolver.STOP_ANNOTATION));
+		JsonObject created = JsonParser.parseString(this.api.requests("POST", ISVC_PATH).get(0).body())
+				.getAsJsonObject();
+		assertEquals("true",
+				KubeJson.str(created, "metadata", "annotations", ServedModelStateResolver.STOP_ANNOTATION));
 		assertTrue(stopPatches().isEmpty());
 	}
 
@@ -493,8 +530,10 @@ class ServedModelServiceUnitTests {
 
 		Map<?, ?> unknown = models(service.capacity().toMap()).get(0);
 		assertEquals(0.9, unknown.get("gpuMemoryUtilization"));
-		assertTrue(service.capacity().getWarnings().get(0).startsWith(
-				"SEMOSS cannot read the ClusterServingRuntime nvidia-vllm (HTTP 404)"), service.capacity().getWarnings().toString());
+		assertTrue(
+				service.capacity().getWarnings().get(0)
+						.startsWith("SEMOSS cannot read the ClusterServingRuntime nvidia-vllm (HTTP 404)"),
+				service.capacity().getWarnings().toString());
 
 		this.api.clusterRuntimes.put("nvidia-vllm", JsonParser.parseString("""
 				{"spec": {"containers": [{"name": "kserve-container",
@@ -515,13 +554,13 @@ class ServedModelServiceUnitTests {
 		List<?> events = (List<?>) this.api.service(this.dir, LATER).status(SAMPLE).toDetailMap().get("events");
 
 		assertFalse(events.isEmpty(), "its own events are there");
-		assertFalse(events.stream().anyMatch(event -> "from the earlier model".equals(((Map<?, ?>) event).get("message"))),
+		assertFalse(
+				events.stream().anyMatch(event -> "from the earlier model".equals(((Map<?, ?>) event).get("message"))),
 				events.toString());
 	}
 
-	@SuppressWarnings("unchecked")
 	private static List<Map<?, ?>> models(Map<String, Object> capacity) {
-		return (List<Map<?, ?>>) capacity.get("models");
+		return ((List<?>) capacity.get("models")).stream().<Map<?, ?>>map(model -> (Map<?, ?>) model).toList();
 	}
 
 	@Test
@@ -570,13 +609,14 @@ class ServedModelServiceUnitTests {
 		this.api.services.addAll(Fixtures.items("services-running.json"));
 		ServedModelService service = this.api.service(this.dir, LATER);
 
-		assertEquals("Port 8000 is already taken by a LoadBalancer Service", assertThrows(IllegalArgumentException.class,
-				() -> service.define("olmo-2-1b", OLMO_ENTRY, null, false, true, 8000, null)).getMessage());
+		assertEquals("Port 8000 is already taken by a LoadBalancer Service",
+				assertThrows(IllegalArgumentException.class,
+						() -> service.define("olmo-2-1b", OLMO_ENTRY, null, false, true, 8000, null)).getMessage());
 
 		this.api.servicesForbidden = "services is forbidden";
 		assertTrue(assertThrows(IllegalArgumentException.class,
-				() -> service.define("olmo-2-1b", OLMO_ENTRY, null, false, true, null, null)).getMessage()
-				.startsWith("SEMOSS cannot list the Services of semoss, so it cannot pick a free port to publish olmo-2-1b"));
+				() -> service.define("olmo-2-1b", OLMO_ENTRY, null, false, true, null, null)).getMessage().startsWith(
+						"SEMOSS cannot list the Services of semoss, so it cannot pick a free port to publish olmo-2-1b"));
 		assertTrue(this.api.requests("POST", ISVC_PATH).isEmpty(), "no model was created");
 	}
 
@@ -610,8 +650,9 @@ class ServedModelServiceUnitTests {
 		ServedModelStatus status = service.status(SAMPLE);
 
 		assertEquals(ServedModelState.READY, status.getState());
-		assertTrue(status.getWarnings()
-				.contains("SEMOSS cannot reach the model at http://localhost:8000/v1: ConnectException"),
+		assertTrue(
+				status.getWarnings()
+						.contains("SEMOSS cannot reach the model at http://localhost:8000/v1: ConnectException"),
 				status.getWarnings().toString());
 	}
 

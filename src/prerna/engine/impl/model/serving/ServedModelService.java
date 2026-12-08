@@ -65,11 +65,11 @@ import prerna.util.k8s.KubeJson;
  * Lists, watches, starts and stops the models KServe serves in one namespace.
  *
  * A model is an InferenceService that stays defined while stopped: stopping
- * sets its {@code serving.kserve.io/stop} annotation to {@code "true"}, and KServe
- * then deletes the predictor's Deployment, pods and Service, which frees the
- * GPU; starting sets it back to {@code "false"}. Everything else is read from
- * the cluster on each call, so SEMOSS keeps no state of its own and a restart
- * loses nothing.
+ * sets its {@code serving.kserve.io/stop} annotation to {@code "true"}, and
+ * KServe then deletes the predictor's Deployment, pods and Service, which frees
+ * the GPU; starting sets it back to {@code "false"}. Everything else is read
+ * from the cluster on each call, so SEMOSS keeps no state of its own and a
+ * restart loses nothing.
  */
 public final class ServedModelService {
 
@@ -85,16 +85,25 @@ public final class ServedModelService {
 	private static final int STARTUP_LOG_BYTES = 256 * 1024;
 	private static final int LOG_BYTES = 1024 * 1024;
 	private static final int FAILURE_LOG_LINES = 60;
-	/** access lines are dropped after reading, so read more lines to still return the requested count */
+	/**
+	 * access lines are dropped after reading, so read more lines to still return
+	 * the requested count
+	 */
 	private static final int ACCESS_LOG_OVERREAD = 5;
-	/** how long a start waits for stopping models to free the GPU: a stop takes about 4 s on this box */
+	/**
+	 * how long a start waits for stopping models to free the GPU: a stop takes
+	 * about 4 s on this box
+	 */
 	private static final int GONE_POLLS = 60;
 	private static final long GONE_POLL_MILLIS = 1000;
-	/** how long a define waits for ServiceLB to bind a published port: a few seconds on this box */
+	/**
+	 * how long a define waits for ServiceLB to bind a published port: a few seconds
+	 * on this box
+	 */
 	private static final int ADDRESS_POLLS = 30;
 	/**
-	 * how long after KServe marks a model Ready an endpoint that refuses still means
-	 * "not routed yet" (2 s on this box) rather than a network problem
+	 * how long after KServe marks a model Ready an endpoint that refuses still
+	 * means "not routed yet" (2 s on this box) rather than a network problem
 	 */
 	private static final int ROUTE_GRACE_SECONDS = 60;
 
@@ -121,13 +130,13 @@ public final class ServedModelService {
 
 	ServedModelService(KubeClient client, String namespace, ServedModelEndpoints endpoints, String catalogLocation,
 			Set<String> runtimes, Clock clock) {
-		this(client, namespace, endpoints, catalogLocation, runtimes,
-				Set.of(ServingSettings.DEFAULT_WEIGHT_VOLUME), ServingSettings.DEFAULT_MEMORY_BUDGET,
-				ServingSettings.DEFAULT_HOST_PORT_RANGE, clock);
+		this(client, namespace, endpoints, catalogLocation, runtimes, Set.of(ServingSettings.DEFAULT_WEIGHT_VOLUME),
+				ServingSettings.DEFAULT_MEMORY_BUDGET, ServingSettings.DEFAULT_HOST_PORT_RANGE, clock);
 	}
 
 	/**
-	 * @param weightVolumes the PersistentVolumeClaims pvc:// catalog entries may use
+	 * @param weightVolumes the PersistentVolumeClaims pvc:// catalog entries may
+	 *                      use
 	 * @param memoryBudget  the share of the unified memory all models may use
 	 * @param hostPorts     the node ports models may be published on
 	 */
@@ -255,7 +264,8 @@ public final class ServedModelService {
 		if (!isStopped(service)) {
 			ServedModelStatus status = observe(service);
 			if (status.getState() == ServedModelState.WAITING_FOR_GPU && replace) {
-				// its pod is scheduled once what holds the GPU is gone; the model itself does not change
+				// its pod is scheduled once what holds the GPU
+				// is gone; the model itself does not change
 				List<String> replaced = stopAll(capacity().check(name).blocking(), user);
 				return new ServedModelChange(status(name), false, replaced, false);
 			}
@@ -296,7 +306,10 @@ public final class ServedModelService {
 		return setStopped(name, true, user);
 	}
 
-	/** The GPUs and the memory budget, and what holds them; see {@link ServingCapacity}. */
+	/**
+	 * The GPUs and the memory budget, and what holds them; see
+	 * {@link ServingCapacity}.
+	 */
 	public ServingCapacity capacity() {
 		List<String> warnings = new ArrayList<>();
 		List<ServingCapacity.Node> nodes = nodes(warnings);
@@ -328,7 +341,8 @@ public final class ServedModelService {
 	 */
 	private List<ServingCapacity.Node> nodes(List<String> warnings) {
 		try {
-			return ServingCapacity.nodes(KubeJson.objects(this.client.get(KubeClient.path("api", "v1", "nodes")), "items"));
+			return ServingCapacity
+					.nodes(KubeJson.objects(this.client.get(KubeClient.path("api", "v1", "nodes")), "items"));
 		} catch (KubeApiException e) {
 			if (!e.isUnauthorized()) {
 				throw e;
@@ -340,7 +354,9 @@ public final class ServedModelService {
 		}
 	}
 
-	/** The fraction each runtime sets, for the models that leave it to their runtime */
+	/**
+	 * The fraction each runtime sets, for the models that leave it to their runtime
+	 */
 	private Map<String, Double> runtimeFractions(List<JsonObject> services, List<String> warnings) {
 		Map<String, Double> fractions = new HashMap<>();
 		for (JsonObject service : services) {
@@ -349,8 +365,8 @@ public final class ServedModelService {
 				continue;
 			}
 			try {
-				fractions.put(runtime, ServingCapacity.runtimeFraction(this.client
-						.get(KubeClient.path("apis", "serving.kserve.io", "v1alpha1", "clusterservingruntimes", runtime))));
+				fractions.put(runtime, ServingCapacity.runtimeFraction(this.client.get(
+						KubeClient.path("apis", "serving.kserve.io", "v1alpha1", "clusterservingruntimes", runtime))));
 			} catch (KubeApiException e) {
 				if (!e.isNotFound() && !e.isUnauthorized()) {
 					throw e;
@@ -371,7 +387,8 @@ public final class ServedModelService {
 	 * model stays READY with a warning, so a network problem shows instead of
 	 * hiding the model.
 	 *
-	 * @param always probe even a model ready for a while, to warn when it is unreachable
+	 * @param always probe even a model ready for a while, to warn when it is
+	 *               unreachable
 	 */
 	private void confirmReachable(ServedModelStatus status, boolean always) {
 		if (status.getState() != ServedModelState.READY || status.getEndpoint() == null) {
@@ -393,7 +410,10 @@ public final class ServedModelService {
 		}
 	}
 
-	/** Wait, up to {@value #ADDRESS_POLLS} s, until ServiceLB has bound the model's published port. */
+	/**
+	 * Wait, up to {@value #ADDRESS_POLLS} s, until ServiceLB has bound the model's
+	 * published port.
+	 */
 	private boolean waitForAddress(String name) {
 		KubeClient.Request request = KubeClient.path("api", "v1", "namespaces", this.namespace, "services")
 				.query("fieldSelector", "metadata.name=" + name + ServedModelTemplate.ENDPOINT_SUFFIX);
@@ -490,7 +510,8 @@ public final class ServedModelService {
 				return ServingCatalog.parse(Files.readString(file, StandardCharsets.UTF_8), file.toString(),
 						this.runtimes, this.weightVolumes);
 			} catch (IOException e) {
-				return ServingCatalog.empty(file.toString(), "Cannot read the serving catalog " + file + ": " + e.getMessage());
+				return ServingCatalog.empty(file.toString(),
+						"Cannot read the serving catalog " + file + ": " + e.getMessage());
 			}
 		}
 		String name = this.catalogLocation.startsWith("configmap:")
@@ -539,7 +560,8 @@ public final class ServedModelService {
 		ServedModelTemplate.Overrides parsed = ServedModelTemplate.Overrides.from(overrides);
 		Integer hostPort = null;
 		if (publish || publishPort != null) {
-			// chosen before anything is created, so a port that cannot be had leaves nothing behind
+			// chosen before anything is created, so a port
+			// that cannot be had leaves nothing behind
 			Services services = services();
 			if (services.error() != null) {
 				throw new IllegalArgumentException("SEMOSS cannot list the Services of " + this.namespace
@@ -560,18 +582,21 @@ public final class ServedModelService {
 			throw e;
 		}
 		try {
-			this.client.create(KubeClient.path("api", "v1", "namespaces", this.namespace, "services"), ServedModelTemplate
-					.endpointService(name, this.namespace, KubeJson.str(created, "metadata", "uid"), hostPort));
+			this.client.create(KubeClient.path("api", "v1", "namespaces", this.namespace, "services"),
+					ServedModelTemplate.endpointService(name, this.namespace, KubeJson.str(created, "metadata", "uid"),
+							hostPort));
 		} catch (KubeApiException e) {
-			// without its own Service the model has no endpoint that survives a restart: undo the definition
+			// without its own Service the model has no endpoint
+			// that survives a restart: undo the definition
 			try {
 				this.client.delete(inferenceService(name));
 			} catch (KubeApiException undo) {
 				classLogger.error("Could not remove {}/{} again after its Service failed: {}", this.namespace, name,
 						undo.getMessage());
 			}
-			throw new KubeApiException(e.getCode(), e.getReason(), "Creating the Service " + name
-					+ ServedModelTemplate.ENDPOINT_SUFFIX + " failed, so " + name + " was not defined: " + e.getMessage());
+			throw new KubeApiException(e.getCode(), e.getReason(),
+					"Creating the Service " + name + ServedModelTemplate.ENDPOINT_SUFFIX + " failed, so " + name
+							+ " was not defined: " + e.getMessage());
 		}
 		classLogger.info("Defined served model {}/{} from catalog entry {}{}", this.namespace, name, catalogEntry,
 				hostPort == null ? "" : ", published on port " + hostPort);
@@ -601,8 +626,8 @@ public final class ServedModelService {
 	public ServedModelRemoval remove(String name, User user) {
 		JsonObject service = getInferenceService(name);
 		if (!MANAGED_BY_SEMOSS.equals(KubeJson.str(service, "metadata", "labels", MANAGED_BY_LABEL))) {
-			throw new IllegalArgumentException(name + " was not defined by SEMOSS (it has no "
-					+ MANAGED_BY_LABEL + "=" + MANAGED_BY_SEMOSS + " label), so SEMOSS leaves it alone; use kubectl");
+			throw new IllegalArgumentException(name + " was not defined by SEMOSS (it has no " + MANAGED_BY_LABEL + "="
+					+ MANAGED_BY_SEMOSS + " label), so SEMOSS leaves it alone; use kubectl");
 		}
 		try {
 			this.client.delete(inferenceService(name).query("propagationPolicy", "Background"));
@@ -625,8 +650,8 @@ public final class ServedModelService {
 	/**
 	 * @param container         {@value #MAIN_CONTAINER} (vLLM) or
 	 *                          {@value #INIT_CONTAINER} (the weight download)
-	 * @param tailLines         lines to return, 1 to {@value #MAX_LOG_LINES};
-	 *                          null for {@value #DEFAULT_LOG_LINES}
+	 * @param tailLines         lines to return, 1 to {@value #MAX_LOG_LINES}; null
+	 *                          for {@value #DEFAULT_LOG_LINES}
 	 * @param previous          read the container's previous instance (after a
 	 *                          crash)
 	 * @param includeAccessLogs keep the /health and /metrics access lines
@@ -648,9 +673,9 @@ public final class ServedModelService {
 		}
 		String podName = KubeJson.str(pod, "metadata", "name");
 		int read = includeAccessLogs ? tail : tail * ACCESS_LOG_OVERREAD;
-		String body = this.client.getText(log(podName).query("container", container).query("tailLines", read)
-				.query("timestamps", "true").query("previous", previous ? "true" : null)
-				.query("limitBytes", LOG_BYTES));
+		String body = this.client
+				.getText(log(podName).query("container", container).query("tailLines", read).query("timestamps", "true")
+						.query("previous", previous ? "true" : null).query("limitBytes", LOG_BYTES));
 		List<String> lines = VllmStartupLog.lines(body, includeAccessLogs);
 		if (lines.size() > tail) {
 			lines = new ArrayList<>(lines.subList(lines.size() - tail, lines.size()));
@@ -663,7 +688,8 @@ public final class ServedModelService {
 		List<JsonObject> pods = podsOf(name);
 		JsonObject pod = ServedModelStateResolver.newestLivePod(pods);
 		String podName = pod == null ? null : KubeJson.str(pod, "metadata", "name");
-		// by uid as well: a model removed and defined again under the same name keeps its events for an hour
+		// by uid as well: a model removed and defined again under the same name keeps
+		// its events for an hour
 		List<JsonObject> events = new ArrayList<>(eventsOf(name, KubeJson.str(service, "metadata", "uid")));
 		VllmStartupLog startupLog = null;
 		if (podName != null) {
@@ -671,9 +697,11 @@ public final class ServedModelService {
 			JsonObject main = ServedModelStateResolver.containerStatus(pod, "containerStatuses", MAIN_CONTAINER);
 			String startedAt = KubeJson.str(main, "state", "running", "startedAt");
 			if (startedAt != null) {
-				// the first bytes after the container started: the startup, not the request log that follows
-				startupLog = VllmStartupLog.parse(readLines(log(podName).query("container", MAIN_CONTAINER)
-						.query("sinceTime", startedAt).query("timestamps", "true").query("limitBytes", STARTUP_LOG_BYTES)));
+				// the first bytes after the container started:
+				// the startup, not the request log that follows
+				startupLog = VllmStartupLog
+						.parse(readLines(log(podName).query("container", MAIN_CONTAINER).query("sinceTime", startedAt)
+								.query("timestamps", "true").query("limitBytes", STARTUP_LOG_BYTES)));
 			}
 		}
 		ServedModelStatus status = ServedModelStateResolver.resolve(service, pods, events, startupLog,
@@ -696,9 +724,9 @@ public final class ServedModelService {
 	}
 
 	/**
-	 * How long each phase of the running pod's start took, measured before the
-	 * stop deletes the pod, for the next start's ETA. Failing to measure only costs
-	 * that better ETA.
+	 * How long each phase of the running pod's start took, measured before the stop
+	 * deletes the pod, for the next start's ETA. Failing to measure only costs that
+	 * better ETA.
 	 */
 	private String startStats(JsonObject service) {
 		try {
@@ -714,7 +742,10 @@ public final class ServedModelService {
 	private record Services(List<JsonObject> items, String error) {
 	}
 
-	/** The namespace's Services, for the endpoints; without them a status only lacks its endpoint. */
+	/**
+	 * The namespace's Services, for the endpoints; without them a status only lacks
+	 * its endpoint.
+	 */
 	private Services services() {
 		try {
 			return new Services(KubeJson.objects(
@@ -726,7 +757,10 @@ public final class ServedModelService {
 		}
 	}
 
-	/** A log that cannot be read (a container that never started) only means fewer details. */
+	/**
+	 * A log that cannot be read (a container that never started) only means fewer
+	 * details.
+	 */
 	private List<String> readLines(KubeClient.Request request) {
 		try {
 			return VllmStartupLog.lines(this.client.getText(request), false);
@@ -788,8 +822,7 @@ public final class ServedModelService {
 			return this.client.get(inferenceService(name));
 		} catch (KubeApiException e) {
 			if (e.isNotFound()) {
-				throw new IllegalArgumentException(
-						"No served model named " + name + " in namespace " + this.namespace);
+				throw new IllegalArgumentException("No served model named " + name + " in namespace " + this.namespace);
 			}
 			throw e;
 		}
@@ -802,12 +835,23 @@ public final class ServedModelService {
 		}
 	}
 
+	/**
+	 * The record of the last action on a served model, kept in its last action
+	 * annotation: the action, who took it (their id, login type and name), when,
+	 * and whether the platform runs in the cluster or on a host.
+	 *
+	 * @param action the action, such as start or stop
+	 * @param user   the signed in user who took it, or null for none
+	 * @param at     when it was taken
+	 * @return the record
+	 */
 	private static JsonObject lastAction(String action, User user, Instant at) {
 		JsonObject json = new JsonObject();
 		json.addProperty("action", action);
 		AccessToken token = user == null ? null : user.getPrimaryLoginToken();
 		if (token != null) {
 			json.addProperty("user", token.getId());
+			json.addProperty("userType", token.getProvider() == null ? null : token.getProvider().getLabel());
 			json.addProperty("userName", token.getName());
 		}
 		json.addProperty("at", at.toString());

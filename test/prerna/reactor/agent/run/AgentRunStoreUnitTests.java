@@ -28,6 +28,7 @@
 package prerna.reactor.agent.run;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -190,5 +191,29 @@ class AgentRunStoreUnitTests {
 		assertEquals("Agent run cancelled: an admin closed the room", AgentRunStore.getErrorMessage("run1"));
 		assertEquals("Here is the summary.", db.value("SELECT FINAL_OUTPUT FROM AGENT_RUN WHERE RUN_ID = 'run1'"));
 		assertEquals(null, db.value("SELECT FINAL_OUTPUT FROM AGENT_RUN WHERE RUN_ID = 'run2'"));
+	}
+
+	@Test
+	void aChildRunJoinsTheRunThatStartedItOnlyUnderTheSameLogin() throws Exception {
+		db.execute("INSERT INTO AGENT_RUN (RUN_ID, PARENT_RUN_ID, ROOM_ID, STATUS, USER_ID, USER_TYPE) VALUES "
+				+ "('parent', NULL, 'parent-room', 'RUNNING', 'alice', 'MICROSOFT'), "
+				+ "('child', 'parent', 'child-room', 'COMPLETED', 'alice', 'MICROSOFT'), "
+				+ "('other-login-child', 'parent', 'other-room', 'COMPLETED', 'alice', 'NATIVE')");
+
+		assertEquals(List.of("child"), AgentRunStore.getTerminalChildCompletions(null, "parent", null, null, 0).stream()
+				.map(completion -> completion.get("childRunId")).toList());
+		assertEquals("parent-room", AgentRunStore.getParentRoomId("child"));
+		assertNull(AgentRunStore.getParentRoomId("other-login-child"));
+	}
+
+	@Test
+	void aChildRunWithNoLoginTypeJoinsAParentWithNone() throws Exception {
+		db.execute("INSERT INTO AGENT_RUN (RUN_ID, PARENT_RUN_ID, ROOM_ID, STATUS, USER_ID, USER_TYPE) VALUES "
+				+ "('parent', NULL, 'parent-room', 'RUNNING', 'alice', NULL), "
+				+ "('child', 'parent', 'child-room', 'FAILED', 'alice', NULL)");
+
+		assertEquals(List.of("child"), AgentRunStore.getTerminalChildCompletions(null, "parent", null, null, 0).stream()
+				.map(completion -> completion.get("childRunId")).toList());
+		assertEquals("parent-room", AgentRunStore.getParentRoomId("child"));
 	}
 }

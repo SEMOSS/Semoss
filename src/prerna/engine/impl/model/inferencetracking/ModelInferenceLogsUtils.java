@@ -233,6 +233,11 @@ public class ModelInferenceLogsUtils {
 						"DATE_CREATED"),
 				OwlIndex.of("AGENT_RUN_USER_ROOM_DATE_INDEX", "AGENT_RUN", "USER_ID", "ROOM_ID", "DATE_CREATED"),
 				OwlIndex.of("AGENT_RUN_ACTION_RUN_ID_INDEX", "AGENT_RUN_ACTION", "RUN_ID"),
+				// an action is read by its id, and a person's assigned actions by their login
+				// and the tool, newest first
+				OwlIndex.of("AGENT_RUN_ACTION_ACTION_ID_INDEX", "AGENT_RUN_ACTION", "ACTION_ID"),
+				OwlIndex.of("AGENT_RUN_ACTION_USER_TOOL_DATE_INDEX", "AGENT_RUN_ACTION", "USER_ID", "USER_TYPE",
+						"TOOL_NAME", "DATE_CREATED"),
 				// the playground room list sorts by last activity
 				OwlIndex.of("ROOM_USER_PROJECT_UPDATED_INDEX", "ROOM", "USER_ID", "PROJECT_ID", "UPDATED_AT"),
 				OwlIndex.of("WORKSPACE_WORKSPACE_ID_INDEX", "WORKSPACE", "WORKSPACE_ID"),

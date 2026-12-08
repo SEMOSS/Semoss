@@ -41,6 +41,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -113,5 +114,57 @@ class PostgresJdbcUnitTests {
 				}
 			}
 		}
+	}
+
+	@Test
+	void indexDetailsNameAnIndexsTableAndColumnsInTheIndexsOrder() throws Exception {
+		assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "Disposable PostgreSQL requires Docker");
+		try (var postgres = new GenericContainer<>("postgres:16-alpine").withEnv("POSTGRES_PASSWORD", "test-only")
+				.withEnv("POSTGRES_DB", "index_test").withExposedPorts(5432).waitingFor(Wait.forListeningPort())) {
+			postgres.start();
+			try (Connection connection = DriverManager.getConnection(
+					"jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getMappedPort(5432) + "/index_test",
+					"postgres", "test-only")) {
+				// made as SEMOSS makes them, with unquoted names
+				try (var statement = connection.createStatement()) {
+					statement.execute("CREATE TABLE INSIGHTMETA (PROJECTID VARCHAR(255), INSIGHTID VARCHAR(255))");
+					statement.execute("CREATE TABLE INSIGHTFRAMES (PROJECTID VARCHAR(255), INSIGHTID VARCHAR(255))");
+					statement.execute("CREATE INDEX INSIGHTFRAMES_PROJECTID_INDEX ON INSIGHTMETA (PROJECTID)");
+					statement.execute("CREATE INDEX INSIGHTMETA_PAIR_INDEX ON INSIGHTMETA (INSIGHTID, PROJECTID)");
+				}
+				PostgresQueryUtil util = new PostgresQueryUtil();
+
+				assertEquals(List.of(List.of("insightmeta", "insightid"), List.of("insightmeta", "projectid")), rows(
+						connection, util.getIndexDetails("INSIGHTMETA_PAIR_INDEX", "INSIGHTMETA", null, "PUBLIC")));
+				// with no schema, the connection's current schema is read
+				assertEquals(List.of(List.of("insightmeta", "projectid")), rows(connection,
+						util.getIndexDetails("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTMETA", null, null)));
+				// the name on another table is not this index
+				assertEquals(List.of(), rows(connection,
+						util.getIndexDetails("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTFRAMES", null, "public")));
+				assertTrue(rows(connection, util.getIndexList(null, "public"))
+						.contains(List.of("insightframes_projectid_index", "insightmeta")));
+			}
+		}
+	}
+
+	/**
+	 * Runs a query and reads each row's columns as text.
+	 *
+	 * @return one list of column values per row
+	 */
+	private static List<List<String>> rows(Connection connection, String sql) throws SQLException {
+		List<List<String>> rows = new ArrayList<>();
+		try (var statement = connection.createStatement(); var rs = statement.executeQuery(sql)) {
+			int columns = rs.getMetaData().getColumnCount();
+			while (rs.next()) {
+				List<String> row = new ArrayList<>();
+				for (int i = 1; i <= columns; i++) {
+					row.add(rs.getString(i));
+				}
+				rows.add(row);
+			}
+		}
+		return rows;
 	}
 }

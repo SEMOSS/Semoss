@@ -436,6 +436,23 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
+	void resolvingAVisibleTypeAcceptsADiscoverableItemTheUserCannotView() throws Exception {
+		User other = UnitTestSecurityAuthUtils.createUser("other", false);
+		SecurityEngineUtils.setEngineDiscoverable(owner, "function1", true);
+
+		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveVisibleCatalogType(other, "function1"));
+		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveVisibleCatalogType(owner, "skill1"));
+		// skill1 is not discoverable, so it is answered as an id that does not exist
+		IllegalArgumentException hidden = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveVisibleCatalogType(other, "skill1"));
+		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveVisibleCatalogType(other, "missing"));
+		assertEquals("Engine or project skill1 does not exist or user does not have access to view it",
+				hidden.getMessage());
+		assertEquals(hidden.getMessage().replace("skill1", "missing"), missing.getMessage());
+	}
+
+	@Test
 	void resolvingATypeForAnEditorAnswersTheSameForAMissingItemAndOneTheyCannotEdit() {
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
 		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "function1"));

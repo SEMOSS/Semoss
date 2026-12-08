@@ -44,7 +44,6 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.LocalUserStore;
 import prerna.query.querystruct.SelectQueryStruct;
-import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
@@ -60,8 +59,6 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserAccessKeyUtils.class);
 
 	private static final String SMSS_USER_ACCESS_KEYS_TABLE_NAME = "SMSS_USER_ACCESS_KEYS";
-	@Deprecated
-	private static final String OLD_USERID_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__ID";
 	private static final String USERID_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__USERID";
 	private static final String TYPE_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__TYPE";
 	private static final String ACCESS_KEY_COL = SMSS_USER_ACCESS_KEYS_TABLE_NAME + "__ACCESSKEY";
@@ -97,7 +94,6 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		String saltedSecretKey = null;
 		String salt = null;
 		String userId = null;
-		String oldUserId = null;
 		String loginType = null;
 		String name = null;
 		String username = null;
@@ -117,40 +113,20 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		qs.addRelation(USERID_COL, SMSS_USER_USERID_COL, "inner.join");
 		qs.addRelation(TYPE_COL, SMSS_USER_TYPE_COL, "inner.join");
 
-		// since we had a bad name
-		// will check for the old column if it exists and use that
-		boolean hasOldColumnName = hasOldColumnName();
-		if (hasOldColumnName) {
-			qs.addSelector(new QueryColumnSelector(OLD_USERID_COL));
-		}
 		// filter to this access key
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ACCESS_KEY_COL, "==", accessKey));
 
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
 				Object[] values = wrapper.next().getValues();
-				// Seven values without the old ID column, and eight with it, the old id
-				// last
-				if (values.length == 7) {
-					int index = 0;
-					saltedSecretKey = (String) values[index++];
-					salt = (String) values[index++];
-					userId = (String) values[index++];
-					loginType = (String) values[index++];
-					name = (String) values[index++];
-					username = (String) values[index++];
-					email = (String) values[index++];
-				} else {
-					int index = 0;
-					saltedSecretKey = (String) values[index++];
-					salt = (String) values[index++];
-					userId = (String) values[index++];
-					loginType = (String) values[index++];
-					name = (String) values[index++];
-					username = (String) values[index++];
-					email = (String) values[index++];
-					oldUserId = (String) values[index++];
-				}
+				int index = 0;
+				saltedSecretKey = (String) values[index++];
+				salt = (String) values[index++];
+				userId = (String) values[index++];
+				loginType = (String) values[index++];
+				name = (String) values[index++];
+				username = (String) values[index++];
+				email = (String) values[index++];
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to validate access keys and resolve the user.", e);
@@ -171,12 +147,7 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		AccessToken token = new AccessToken();
 		AuthProvider provider = AuthProvider.getProviderFromString(loginType);
 		token.setProvider(provider);
-		// A row with no USERID keeps its owner in the old ID column
-		if (userId == null) {
-			token.setId(oldUserId);
-		} else {
-			token.setId(userId);
-		}
+		token.setId(userId);
 		token.setName(name);
 		token.setUsername(username);
 		token.setEmail(email);
@@ -410,44 +381,13 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(ACCESS_KEY_COL));
 		qs.addSelector(new QueryColumnSelector(DATE_CREATED_COL));
 		qs.addSelector(new QueryColumnSelector(LAST_USED_COL));
-		boolean hasOldColumnName = hasOldColumnName();
-		if (hasOldColumnName) {
-			{
-				// account for legacy table structure
-				OrQueryFilter or = new OrQueryFilter();
-				or.addFilter(SimpleQueryFilter.makeColToValFilter(OLD_USERID_COL, "==", token.getId()));
-				or.addFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", token.getId()));
-				qs.addExplicitFilter(or);
-			}
-		} else {
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", token.getId()));
-		}
+		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(USERID_COL, "==", token.getId()));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(TYPE_COL, "==", token.getProvider().toString()));
 		if (accessKey != null && !(accessKey = accessKey.trim()).isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(ACCESS_KEY_COL, "==", accessKey));
 		}
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	@Deprecated
-	// added on 12/05/2023
-	private static boolean hasOldColumnName() {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// since we had a bad name
-		// will check for the old column if it exists and use that
-		try {
-			return QueryExecutionUtility.read(securityDb, connection -> {
-				String query = securityDb.getQueryUtil().getAllColumnDetails(SMSS_USER_ACCESS_KEYS_TABLE_NAME,
-						securityDb.getDatabase(), securityDb.getSchema());
-				List<String> allCols = QueryExecutionUtility.queryList(connection, query,
-						QueryExecutionUtility.NO_PARAMETERS, result -> result.getString(1).toUpperCase());
-				return allCols.contains(OLD_USERID_COL) || allCols.contains(OLD_USERID_COL.toLowerCase());
-			});
-		} catch (Exception e) {
-			classLogger.error("Unable to determine whether the legacy access-key column exists.", e);
-		}
-		return false;
 	}
 
 }
