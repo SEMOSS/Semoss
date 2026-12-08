@@ -57,7 +57,7 @@ public class SetRoomWorkspaceReactor extends AbstractReactor {
 
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 
-		Room room = ModelInferenceLogsUtils.getRoomById(roomId, user.getPrimaryLoginToken().getId());
+		Room room = ModelInferenceLogsUtils.getRoomById(roomId, User.getPrimaryUserIdAndTypePair(user));
 		if (room == null) {
 			throw new IllegalArgumentException("Room not found");
 		}
@@ -82,7 +82,7 @@ public class SetRoomWorkspaceReactor extends AbstractReactor {
 			}
 		}
 
-		ModelInferenceLogsUtils.setRoomWorkspaceId(roomId, user.getPrimaryLoginToken().getId(), workspaceId);
+		ModelInferenceLogsUtils.setRoomWorkspaceId(roomId, User.getPrimaryUserIdAndTypePair(user), workspaceId);
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 

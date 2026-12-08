@@ -110,8 +110,8 @@ public class AdminLoadLdapUsersReactor extends AbstractReactor {
 			}
 			// addOAuthUser returns false when it adds no one, such as for a person
 			// who exists already; updateAttributes then updates that person's
-			// details
-			boolean newUserAdded = SecurityUpdateUtils.addOAuthUser(newUser);
+			// details. The admin is recorded as the creator of each account added
+			boolean newUserAdded = SecurityUpdateUtils.addOAuthUser(newUser, user);
 			if (newUserAdded) {
 				addedUsers.add(newUser);
 			} else if (updateAttributes) {

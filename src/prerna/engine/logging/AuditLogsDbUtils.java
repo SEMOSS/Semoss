@@ -39,7 +39,9 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
+import prerna.auth.utils.LoginFilters;
 import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
@@ -54,8 +56,10 @@ import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class AuditLogsDbUtils {
@@ -100,40 +104,32 @@ public class AuditLogsDbUtils {
 			owlCreator.remakeOwl(auditLogsDb);
 		}
 
-		Connection conn = null;
-		try {
-			conn = auditLogsDb.getConnection();
+		QueryExecutionUtility.writeInStages(auditLogsDb,
+				new JdbcStage("tables", "Creating the audit log tables, columns and indexes", conn -> {
+					// create the tables and columns from the OWL creator schema
+					AbstractOwlCreator.syncSchema(auditLogsDb, conn, owlCreator.getDBSchema());
 
-			// create the tables and columns from the OWL creator schema
-			AbstractOwlCreator.syncSchema(auditLogsDb, conn, owlCreator.getDBSchema());
-
-			// create the indexes on the tables; the LOG_ID indexes let the appenders find
-			// the rows a write stored before it failed, so a retry never stores a row twice
-			AbstractOwlCreator.syncIndexes(auditLogsDb, conn,
-					List.of(OwlIndex.of("AUDIT_LOGS__LOG_ID_INDEX", "AUDIT_LOGS", "LOG_ID"),
-							OwlIndex.of("SERVER_LOGS__LOG_ID_INDEX", "SERVER_LOGS", "LOG_ID"),
-							OwlIndex.of("AUDIT_LOGS__REQUEST_ID_INDEX", "AUDIT_LOGS", "REQUEST_ID"),
-							OwlIndex.of("AUDIT_LOGS__PROJECT_TS_INDEX", "AUDIT_LOGS", "PROJECT_ID", "LOG_TIMESTAMP"),
-							OwlIndex.of("AUDIT_LOGS__USER_TS_INDEX", "AUDIT_LOGS", "USER_ID", "LOG_TIMESTAMP"),
-							OwlIndex.of("AUDIT_LOGS__ENGINE_TS_INDEX", "AUDIT_LOGS", "ENGINE_ID", "LOG_TIMESTAMP"),
-							OwlIndex.of("AUDIT_LOGS__SESSION_ID_INDEX", "AUDIT_LOGS", "SESSION_ID"),
-							OwlIndex.of("AUDIT_LOGS__ROOM_ID_INDEX", "AUDIT_LOGS", "ROOM_ID"),
-							OwlIndex.of("SECURITY_AUDIT_LOGS__NODE_TS_INDEX", "SECURITY_AUDIT_LOGS", "NODE_ID",
-									"LOG_TIMESTAMP"),
-							OwlIndex.of("SECURITY_AUDIT_LOGS__ACTOR_TS_INDEX", "SECURITY_AUDIT_LOGS", "ACTOR_USER_ID",
-									"LOG_TIMESTAMP"),
-							OwlIndex.of("SECURITY_AUDIT_LOGS__EVENT_TS_INDEX", "SECURITY_AUDIT_LOGS", "EVENT_TYPE",
-									"LOG_TIMESTAMP"),
-							OwlIndex.of("SECURITY_AUDIT_LOGS__TARGET_INDEX", "SECURITY_AUDIT_LOGS", "TARGET_TYPE",
-									"TARGET_ID"),
-							OwlIndex.of("SECURITY_AUDIT_LOGS__REQUEST_ID_INDEX", "SECURITY_AUDIT_LOGS", "REQUEST_ID")));
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(auditLogsDb, conn, null, null);
-		}
+					// create the indexes on the tables; the LOG_ID indexes let the appenders find
+					// the rows a write stored before it failed, so a retry never stores a row twice
+					AbstractOwlCreator.syncIndexes(auditLogsDb, conn,
+							List.of(OwlIndex.of("AUDIT_LOGS__LOG_ID_INDEX", "AUDIT_LOGS", "LOG_ID"),
+									OwlIndex.of("SERVER_LOGS__LOG_ID_INDEX", "SERVER_LOGS", "LOG_ID"),
+									OwlIndex.of("AUDIT_LOGS__REQUEST_ID_INDEX", "AUDIT_LOGS", "REQUEST_ID"),
+									OwlIndex.of("AUDIT_LOGS__PROJECT_TS_INDEX", "AUDIT_LOGS", "PROJECT_ID", "LOG_TIMESTAMP"),
+									OwlIndex.of("AUDIT_LOGS__USER_TS_INDEX", "AUDIT_LOGS", "USER_ID", "LOG_TIMESTAMP"),
+									OwlIndex.of("AUDIT_LOGS__ENGINE_TS_INDEX", "AUDIT_LOGS", "ENGINE_ID", "LOG_TIMESTAMP"),
+									OwlIndex.of("AUDIT_LOGS__SESSION_ID_INDEX", "AUDIT_LOGS", "SESSION_ID"),
+									OwlIndex.of("AUDIT_LOGS__ROOM_ID_INDEX", "AUDIT_LOGS", "ROOM_ID"),
+									OwlIndex.of("SECURITY_AUDIT_LOGS__NODE_TS_INDEX", "SECURITY_AUDIT_LOGS", "NODE_ID",
+											"LOG_TIMESTAMP"),
+									OwlIndex.of("SECURITY_AUDIT_LOGS__ACTOR_TS_INDEX", "SECURITY_AUDIT_LOGS", "ACTOR_USER_ID",
+											"LOG_TIMESTAMP"),
+									OwlIndex.of("SECURITY_AUDIT_LOGS__EVENT_TS_INDEX", "SECURITY_AUDIT_LOGS", "EVENT_TYPE",
+											"LOG_TIMESTAMP"),
+									OwlIndex.of("SECURITY_AUDIT_LOGS__TARGET_INDEX", "SECURITY_AUDIT_LOGS", "TARGET_TYPE",
+											"TARGET_ID"),
+									OwlIndex.of("SECURITY_AUDIT_LOGS__REQUEST_ID_INDEX", "SECURITY_AUDIT_LOGS", "REQUEST_ID")));
+				}));
 	}
 
 	/**
@@ -245,8 +241,11 @@ public class AuditLogsDbUtils {
 	}
 
 	/**
-	 *
-	 * @param userId
+	 * Reads a page of audit log rows, newest first.
+	 * 
+	 * @param userId    scope the rows to this user's logs (empty for no scoping)
+	 * @param userType  that user's login type, or null to match the id under any
+	 *                  login type
 	 * @param projectId
 	 * @param engineId
 	 * @param dateTime
@@ -257,10 +256,10 @@ public class AuditLogsDbUtils {
 	 * @return
 	 * @throws SQLException
 	 */
-	public static List<LogActivityRecord> getAuditLogsTimeLineData(String userId, String projectId, String engineId,
-			SemossDate startDate, SemossDate endDate, String roomId, String sessionId, int limit, int offset,
-			List<String> methodNames, List<String> engineTypes, List<String> accessReasons, String searchTerm)
-			throws SQLException {
+	public static List<LogActivityRecord> getAuditLogsTimeLineData(String userId, String userType, String projectId,
+			String engineId, SemossDate startDate, SemossDate endDate, String roomId, String sessionId, int limit,
+			int offset, List<String> methodNames, List<String> engineTypes, List<String> accessReasons,
+			String searchTerm) throws SQLException {
 		IRDBMSEngine auditLogsDb = SystemEngineRegistry.getAuditLogsDb();
 		AbstractSqlQueryUtil queryUtil = auditLogsDb.getQueryUtil();
 
@@ -293,7 +292,7 @@ public class AuditLogsDbUtils {
 		qs.addSelector(new QueryColumnSelector("AUDIT_LOGS__ACCESS_DETAILS"));
 
 		addStartDateEndDateFitler(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
-		addFilter(qs, "AUDIT_LOGS__USER_ID", "==", userId);
+		addUserFilter(qs, userId, userType);
 		addFilter(qs, "AUDIT_LOGS__PROJECT_ID", "==", projectId);
 		addFilter(qs, "AUDIT_LOGS__ENGINE_ID", "==", engineId);
 		addRoomIdFilter(qs, roomId);
@@ -404,6 +403,22 @@ public class AuditLogsDbUtils {
 	 * @param operator
 	 * @param value
 	 */
+	/**
+	 * Keeps the logs of one login: its user id, under its login type or under no
+	 * login type. A blank id adds no filter.
+	 *
+	 * @param qs       the query struct to add the filter to
+	 * @param userId   the user id
+	 * @param userType the login type, or null to match the id under any login type
+	 */
+	private static void addUserFilter(SelectQueryStruct qs, String userId, String userType) {
+		String id = ValueUtils.trimToNull(userId);
+		if (id != null) {
+			qs.addExplicitFilter(LoginFilters.belongsToLogin("AUDIT_LOGS__USER_ID", "AUDIT_LOGS__USER_TYPE",
+					Pair.with(id, ValueUtils.trimToNull(userType))));
+		}
+	}
+
 	private static void addFilter(SelectQueryStruct qs, String column, String operator, String value) {
 		if (value != null && !(value = value.trim()).isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(column, operator, value));
@@ -503,7 +518,9 @@ public class AuditLogsDbUtils {
 	/**
 	 * Get audit log total record count
 	 * 
-	 * @param userId
+	 * @param userId    scope the count to this user's logs (empty for no scoping)
+	 * @param userType  that user's login type, or null to match the id under any
+	 *                  login type
 	 * @param projectId
 	 * @param engineId
 	 * @param dateTime
@@ -511,9 +528,9 @@ public class AuditLogsDbUtils {
 	 * @param sessionId
 	 * @return
 	 */
-	public static long getAuditLogsCount(String userId, String projectId, String engineId, SemossDate startDate,
-			SemossDate endDate, String roomId, String sessionId, List<String> methodNames, List<String> engineTypes,
-			List<String> accessReasons, String searchTerm) {
+	public static long getAuditLogsCount(String userId, String userType, String projectId, String engineId,
+			SemossDate startDate, SemossDate endDate, String roomId, String sessionId, List<String> methodNames,
+			List<String> engineTypes, List<String> accessReasons, String searchTerm) {
 		IRDBMSEngine auditLogsDb = SystemEngineRegistry.getAuditLogsDb();
 		AbstractSqlQueryUtil queryUtil = auditLogsDb.getQueryUtil();
 
@@ -527,7 +544,7 @@ public class AuditLogsDbUtils {
 		qs.addSelector(fSelector);
 		// Apply filters dynamically
 		addStartDateEndDateFitler(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
-		addFilter(qs, "AUDIT_LOGS__USER_ID", "==", userId);
+		addUserFilter(qs, userId, userType);
 		addFilter(qs, "AUDIT_LOGS__PROJECT_ID", "==", projectId);
 		addFilter(qs, "AUDIT_LOGS__ENGINE_ID", "==", engineId);
 		addRoomIdFilter(qs, roomId);
@@ -579,6 +596,8 @@ public class AuditLogsDbUtils {
 	 * no audit log activity simply will not appear.
 	 *
 	 * @param userId     scope the values to this user's logs (empty for no scoping)
+	 * @param userType   that user's login type, or null to match the id under any
+	 *                   login type
 	 * @param projectId  scope the values to this project (empty for no scoping)
 	 * @param engineId   scope the values to this engine (empty for no scoping)
 	 * @param engineType scope the values to this engine type (empty for no scoping)
@@ -592,9 +611,9 @@ public class AuditLogsDbUtils {
 	 * @param offset     row offset (<= 0 for none)
 	 * @return distinct rows of the filter's column(s)
 	 */
-	public static List<String[]> getAuditLogFilterOptionList(String userId, String projectId, String engineId,
-			String engineType, String filterName, String search, SemossDate startDate, SemossDate endDate, int limit,
-			int offset) {
+	public static List<String[]> getAuditLogFilterOptionList(String userId, String userType, String projectId,
+			String engineId, String engineType, String filterName, String search, SemossDate startDate,
+			SemossDate endDate, int limit, int offset) {
 		IRDBMSEngine auditLogsDb = SystemEngineRegistry.getAuditLogsDb();
 
 		String[] columns = resolveFilterOptionColumns(filterName);
@@ -613,7 +632,7 @@ public class AuditLogsDbUtils {
 
 		// scope to the same date range as the table so options match the visible rows
 		addStartDateEndDateFitler(qs, "AUDIT_LOGS__LOG_TIMESTAMP", startDate, endDate);
-		addFilter(qs, "AUDIT_LOGS__USER_ID", "==", userId);
+		addUserFilter(qs, userId, userType);
 		addFilter(qs, "AUDIT_LOGS__PROJECT_ID", "==", projectId);
 		addFilter(qs, "AUDIT_LOGS__ENGINE_ID", "==", engineId);
 		addFilter(qs, "AUDIT_LOGS__ENGINE_TYPE", "==", engineType);

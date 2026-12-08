@@ -234,7 +234,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 		boolean publisher = false;
 		boolean exporter = false;
 
-		boolean success = SecurityUpdateUtils.registerUser(id, name, email, password, type, phone, phoneextension,
+		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
 				countrycode, admin, publisher, exporter, null);
 
 		assertTrue(success, "Insertion of new user was not successful");
@@ -247,14 +247,15 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 		assertEquals(id, accessToken.getId());
 		assertEquals(AuthProvider.GOOGLE, accessToken.getProvider());
 		assertEquals(name, accessToken.getName());
-		assertEquals("ADMIN_ADDED_USER", accessToken.getUsername());
+		// a provider login gets its username from its first sign in
+		assertNull(accessToken.getUsername());
 		assertEquals(email, accessToken.getEmail());
 	}
 
 	@Test
 	void testGenerateAccessTokenForShareAuthPreservesApiUserWithoutEmail() throws Exception {
 		String name = "Share Auth API User";
-		String clientId = SecurityAPIUserUtils.createAPIUser(name).get("clientId");
+		String clientId = SecurityAPIUserUtils.createAPIUser(null, name).get("clientId");
 		AccessToken originalToken = new AccessToken();
 		originalToken.setId(clientId);
 		originalToken.setProvider(AuthProvider.API_USER);
@@ -320,7 +321,7 @@ public class SecurityShareSessionUtilsUnitTests extends AbstractSecurityUtilsUni
 
 	@Test
 	void testGenerateAccessTokenForShareAuthRejectsMismatchedLoginType() throws Exception {
-		String clientId = SecurityAPIUserUtils.createAPIUser("Share Auth Type Check").get("clientId");
+		String clientId = SecurityAPIUserUtils.createAPIUser(null, "Share Auth Type Check").get("clientId");
 		String shareToken = SecurityShareSessionUtils.createAuthToken(user, routeId);
 		Object[] shareDetails = SecurityShareSessionUtils.getShareSessionDetails(shareToken);
 		shareDetails[8] = clientId;

@@ -41,7 +41,6 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -168,6 +167,127 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 		AbstractSecurityUtils.initialize();
 		assertOneRule(ModelUsageLimitKey.direct("model", "tokens", null), Metric.TOKENS, 5000L, Window.YEAR);
 		assertOneRule(ModelUsageLimitKey.allModels("jdoe", "NATIVE"), Metric.TOKENS, 100L, Window.MONTH);
+	}
+
+	@Test
+	void testInitialize_dropsTheAccessKeyIdColumnAndTheKeysOnlyItNames() throws Exception {
+		securityDb.insertData(
+				securityDb.getQueryUtil().alterTableAddColumn("SMSS_USER_ACCESS_KEYS", "ID", "VARCHAR(255)"));
+		execute("INSERT INTO SMSS_USER_ACCESS_KEYS (ID, TYPE, ACCESSKEY) VALUES (?,?,?)", "jdoe", "NATIVE", "old-key");
+		execute("INSERT INTO SMSS_USER_ACCESS_KEYS (USERID, TYPE, ACCESSKEY) VALUES (?,?,?)", "jdoe", "NATIVE",
+				"new-key");
+
+		AbstractSecurityUtils.initialize();
+
+		assertFalse(hasColumn("SMSS_USER_ACCESS_KEYS", "ID"));
+		assertEquals(List.of("new-key"), strings("SELECT ACCESSKEY FROM SMSS_USER_ACCESS_KEYS"));
+
+		// it runs only while the ID column exists, so a second start changes nothing
+		AbstractSecurityUtils.initialize();
+		assertEquals(List.of("new-key"), strings("SELECT ACCESSKEY FROM SMSS_USER_ACCESS_KEYS"));
+	}
+
+	@Test
+	void testInitialize_movesAnInsightFramesIndexMadeOnInsightMeta() throws Exception {
+		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
+		securityDb.removeData(queryUtil.dropIndex("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTFRAMES"));
+		securityDb.insertData(queryUtil.createIndex("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTMETA", "PROJECTID"));
+
+		AbstractSecurityUtils.initialize();
+
+		assertEquals(List.of("INSIGHTFRAMES"),
+				strings("SELECT DISTINCT TABLE_NAME FROM INFORMATION_SCHEMA.INDEX_COLUMNS "
+						+ "WHERE INDEX_NAME = 'INSIGHTFRAMES_PROJECTID_INDEX'"));
+	}
+
+	/**
+	 * A database made before the grant tables were indexed on the user id and the
+	 * login type has an index on the user id alone.
+	 */
+	@Test
+	void testInitialize_replacesTheGrantTablesUserIdIndexesWithUserIdAndType() throws Exception {
+		AbstractSqlQueryUtil queryUtil = securityDb.getQueryUtil();
+		List<String> grantTables = List.of("ENGINEPERMISSION", "PROJECTPERMISSION", "USERINSIGHTPERMISSION");
+		for (String table : grantTables) {
+			securityDb.insertData(queryUtil.createIndex(table + "_USERID_INDEX", table, "USERID"));
+		}
+
+		AbstractSecurityUtils.initialize();
+
+		for (String table : grantTables) {
+			assertEquals(List.of(), strings("SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = '"
+					+ table + "_USERID_INDEX'"), table);
+			assertEquals(List.of("USERID", "TYPE"),
+					strings("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.INDEX_COLUMNS WHERE INDEX_NAME = '" + table
+							+ "_USERID_TYPE_INDEX' ORDER BY ORDINAL_POSITION"),
+					table);
+		}
+	}
+
+	/**
+	 * A unique key the database refuses, here over two credentials of one login,
+	 * holds back no plain index and does not stop the start up; the next start,
+	 * after the repeat is gone, creates it.
+	 */
+	@Test
+	void testInitialize_aUniqueKeyThatFailsHoldsBackNoPlainIndexAndTheNextStartCreatesIt() throws Exception {
+		securityDb.insertData("DROP INDEX IF EXISTS IX_MSGC_USER_UNIQUE");
+		securityDb.insertData("DROP INDEX IF EXISTS SMSS_USER_ID_INDEX");
+		try {
+			execute("INSERT INTO MS_GRAPH_CREDENTIAL (USER_ID, USER_TYPE) VALUES (?,?)", "one", "MICROSOFT");
+			execute("INSERT INTO MS_GRAPH_CREDENTIAL (USER_ID, USER_TYPE) VALUES (?,?)", "one", "MICROSOFT");
+
+			AbstractSecurityUtils.initialize();
+
+			assertEquals(List.of("SMSS_USER_ID_INDEX"), strings(
+					"SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'SMSS_USER_ID_INDEX'"));
+			assertEquals(List.of(), strings(
+					"SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'IX_MSGC_USER_UNIQUE'"));
+
+			execute("DELETE FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = ?", "one");
+			AbstractSecurityUtils.initialize();
+			assertEquals(List.of("IX_MSGC_USER_UNIQUE"), strings(
+					"SELECT INDEX_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'IX_MSGC_USER_UNIQUE'"));
+		} finally {
+			execute("DELETE FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = ?", "one");
+			securityDb.insertData(
+					"CREATE UNIQUE INDEX IF NOT EXISTS IX_MSGC_USER_UNIQUE ON MS_GRAPH_CREDENTIAL (USER_ID)");
+			securityDb.insertData("CREATE INDEX IF NOT EXISTS SMSS_USER_ID_INDEX ON SMSS_USER (ID)");
+		}
+	}
+
+	/**
+	 * The start up before these tests made the tables.
+	 */
+	@Test
+	void testInitialize_makesPreferencesNotFavoritedAndVisibleByDefault() throws Exception {
+		execute("INSERT INTO USERENGINEPREFERENCE (USERID, TYPE, ENGINEID) VALUES (?,?,?)", "jdoe", "NATIVE",
+				"engine1");
+		execute("INSERT INTO USERPROJECTPREFERENCE (USERID, TYPE, PROJECTID) VALUES (?,?,?)", "jdoe", "NATIVE",
+				"project1");
+		execute("INSERT INTO USERINSIGHTPREFERENCE (USERID, TYPE, PROJECTID, INSIGHTID) VALUES (?,?,?,?)", "jdoe",
+				"NATIVE", "project1", "insight1");
+
+		for (String table : new String[] { "USERENGINEPREFERENCE", "USERPROJECTPREFERENCE", "USERINSIGHTPREFERENCE" }) {
+			assertEquals(Boolean.FALSE, queryValue("SELECT FAVORITE FROM " + table + " WHERE USERID=?", "jdoe"), table);
+			assertEquals(Boolean.TRUE, queryValue("SELECT VISIBILITY FROM " + table + " WHERE USERID=?", "jdoe"),
+					table);
+		}
+	}
+
+	/**
+	 * The start up before these tests made the tables and indexes.
+	 */
+	@Test
+	void testInitialize_refusesASecondModelUsageLimitIdOrEngineGrantToOneGrantee() throws Exception {
+		String insertLimit = "INSERT INTO MODELUSAGELIMIT (ID, LIMITTYPE) VALUES (?,?)";
+		execute(insertLimit, "limit1", "PUBLIC");
+		assertThrows(Exception.class, () -> execute(insertLimit, "limit1", "PUBLIC"));
+
+		String insertGrant = "INSERT INTO ENGINE2ENGINEPERMISSION (ENGINEID, GRANTEEENGINEID, GRANTEEENGINETYPE, "
+				+ "PERMISSION) VALUES (?,?,?,?)";
+		execute(insertGrant, "engine1", "app1", "PROJECT", 3);
+		assertThrows(Exception.class, () -> execute(insertGrant, "engine1", "app1", "PROJECT", 2));
 	}
 
 	@Test
@@ -572,74 +692,6 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 	}
 
 	@Test
-	void testCreateFilter_singleFilter() {
-		assertEquals(" IN ('testOne')", AbstractSecurityUtils.createFilter("testOne"));
-	}
-
-	@Test
-	void testCreateFilter_multipleFilters() {
-		assertEquals(" IN ('testOne', 'testTwo')", AbstractSecurityUtils.createFilter("testOne", "testTwo"));
-	}
-
-	@Test
-	void testCreateFilter_Empty() {
-		List<String> values = new ArrayList<>();
-		String s = AbstractSecurityUtils.createFilter(values);
-		assertEquals(" IN () ", s);
-	}
-
-	@Test
-	void testCreateFilter_EscapeSQLStatement() {
-		List<String> values = new ArrayList<>();
-		values.add("'DELETE * FROM SMSS_USER'");
-		values.add("test");
-		String s = AbstractSecurityUtils.createFilter(values);
-		assertEquals(" IN ('''DELETE * FROM SMSS_USER''', 'test')", s);
-	}
-
-	@Test
-	void testGetUserFilters_userNull() {
-		assertEquals("()", AbstractSecurityUtils.getUserFilters(null));
-	}
-
-	@Test
-	void testGetUserFilters_singleLogin() {
-		User user = new User();
-		AccessToken at = UnitTestSecurityAuthUtils.createAccessToken("one");
-		user.setAccessToken(at);
-		assertEquals("('oneid')", AbstractSecurityUtils.getUserFilters(user));
-	}
-
-	@Test
-	void testGetUserFilters_multipleLogin() {
-		User user = new User();
-		AccessToken at = UnitTestSecurityAuthUtils.createAccessToken("one");
-		user.setAccessToken(at);
-
-		AccessToken at2 = new AccessToken();
-		at2.setProvider(AuthProvider.DROPBOX);
-		at2.setId("dropbox");
-		user.setAccessToken(at2);
-		assertEquals("('oneid', 'dropbox')", AbstractSecurityUtils.getUserFilters(user));
-	}
-
-	@Test
-	void testGetUserFiltersQs_multiple() {
-		User user = new User();
-		AccessToken at = UnitTestSecurityAuthUtils.createAccessToken("one");
-		user.setAccessToken(at);
-
-		AccessToken at2 = new AccessToken();
-		at2.setProvider(AuthProvider.DROPBOX);
-		at2.setId("dropbox");
-		user.setAccessToken(at2);
-		Collection<String> values = AbstractSecurityUtils.getUserFiltersQs(user);
-		assertEquals(2, values.size());
-		assertTrue(values.contains("oneid"));
-		assertTrue(values.contains("dropbox"));
-	}
-
-	@Test
 	void testGetSimpleQuery_smssUsers() {
 		UnitTestSecurityAuthUtils.createUser("admin", true);
 		SelectQueryStruct qs = new SelectQueryStruct();
@@ -797,15 +849,6 @@ public class AbstractSecurityUtilsUnitTests extends AbstractSecurityUtilsUnitTes
 			return invocation.callRealMethod();
 		})) {
 			String id = "O'Brien\\path";
-			User user = new User();
-			AccessToken token = new AccessToken();
-			token.setId(id);
-			token.setProvider(AuthProvider.MICROSOFT);
-			user.setPrimaryLogin(AuthProvider.MICROSOFT);
-			user.setAccessToken(token);
-			assertEquals(List.of(id), AbstractSecurityUtils.getUserFilterValues(user));
-			assertTrue(AbstractSecurityUtils.getUserFilterValues(null).isEmpty());
-			assertTrue(AbstractSecurityUtils.getUserFilterValues(new User()).isEmpty());
 			var creators = List.of(Pair.with(id, "provider'type"), Pair.with("other", "MICROSOFT"));
 			var qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "id"));

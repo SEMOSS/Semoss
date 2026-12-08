@@ -39,11 +39,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
@@ -109,7 +111,7 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	@Test
 	void unknownPeopleAreNotGivenAccess() {
 		IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
-				() -> SecurityProjectUtils.addProjectUser(owner, "nobody", PROJECT_ID, "READ_ONLY", null));
+				() -> SecurityProjectUtils.addProjectUser(owner, "nobody", null, PROJECT_ID, "READ_ONLY", null));
 
 		assertEquals("User nobody does not exist", e.getMessage());
 	}
@@ -129,8 +131,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	void anAdminIsAnOrdinaryUserOutsideAdminMode() {
 		User otherAdmin = UnitTestSecurityAuthUtils.createUser("otheradmin", true);
 
-		IllegalAccessException e = assertThrows(IllegalAccessException.class,
-				() -> SecurityProjectUtils.addProjectUser(otherAdmin, "strangerid", PROJECT_ID, "READ_ONLY", null));
+		IllegalAccessException e = assertThrows(IllegalAccessException.class, () -> SecurityProjectUtils
+				.addProjectUser(otherAdmin, "strangerid", null, PROJECT_ID, "READ_ONLY", null));
 
 		assertEquals("Insufficient privileges to modify this project's permissions.", e.getMessage());
 	}
@@ -143,7 +145,7 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 		assertThrows(IllegalArgumentException.class,
 				() -> SecurityProjectUtils.editProjectUserPermissions(owner, PROJECT_ID, requests, null));
 
-		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("readerid", PROJECT_ID));
+		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("readerid", null, PROJECT_ID));
 	}
 
 	///
@@ -154,13 +156,13 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	void givingAccessFillsInARowWithNoLevelRatherThanAddingASecondRow() throws Exception {
 		insertRowWithNoLevel("PROJECTPERMISSION", "PROJECTID", PROJECT_ID, "strangerid");
 
-		SecurityProjectUtils.addProjectUser(owner, "strangerid", PROJECT_ID, "EDIT", null);
+		SecurityProjectUtils.addProjectUser(owner, "strangerid", null, PROJECT_ID, "EDIT", null);
 
 		assertEquals(1L,
 				((Number) UnitTestGroupTables.queryValue(securityDb,
 						"SELECT COUNT(*) FROM PROJECTPERMISSION WHERE USERID=? AND PROJECTID=?", "strangerid",
 						PROJECT_ID)).longValue());
-		assertEquals(2, SecurityProjectUtils.getUserProjectPermission("strangerid", PROJECT_ID));
+		assertEquals(2, SecurityProjectUtils.getUserProjectPermission("strangerid", null, PROJECT_ID));
 	}
 
 	///
@@ -170,19 +172,20 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	@Test
 	void anyoneCanLeaveAProjectAndTheirInsightRightsGoWithIt() throws Exception {
 		UnitTestSecurityAuthUtils.createInsight(PROJECT_ID, INSIGHT_ID, "saved insight", "grid");
-		SecurityInsightUtils.addInsightUser(owner, "readerid", PROJECT_ID, INSIGHT_ID, "READ_ONLY", null);
+		SecurityInsightUtils.addInsightUser(owner, "readerid", null, PROJECT_ID, INSIGHT_ID, "READ_ONLY", null);
 
-		SecurityProjectUtils.removeProjectUser(reader, "readerid", PROJECT_ID);
+		SecurityProjectUtils.removeProjectUser(reader, "readerid", null, PROJECT_ID);
 
-		assertNull(SecurityProjectUtils.getUserProjectPermission("readerid", PROJECT_ID));
-		assertTrue(
-				SecurityInsightUtils.getUserInsightPermissions(List.of("readerid"), PROJECT_ID, INSIGHT_ID).isEmpty());
+		assertNull(SecurityProjectUtils.getUserProjectPermission("readerid", null, PROJECT_ID));
+		assertTrue(SecurityInsightUtils
+				.getUserInsightPermissions(List.of(Pair.with("readerid", (String) null)), PROJECT_ID, INSIGHT_ID)
+				.isEmpty());
 	}
 
 	@Test
 	void aReaderCannotTakeAwaySomeoneElsesAccess() {
 		IllegalAccessException e = assertThrows(IllegalAccessException.class,
-				() -> SecurityProjectUtils.removeProjectUser(reader, "editorid", PROJECT_ID));
+				() -> SecurityProjectUtils.removeProjectUser(reader, "editorid", null, PROJECT_ID));
 
 		assertEquals("Insufficient privileges to modify this project's permissions.", e.getMessage());
 	}
@@ -190,13 +193,14 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	@Test
 	void removingManyPeopleKeepsTheirInsightPermissions() throws Exception {
 		UnitTestSecurityAuthUtils.createInsight(PROJECT_ID, INSIGHT_ID, "saved insight", "grid");
-		SecurityInsightUtils.addInsightUser(owner, "readerid", PROJECT_ID, INSIGHT_ID, "READ_ONLY", null);
+		SecurityInsightUtils.addInsightUser(owner, "readerid", null, PROJECT_ID, INSIGHT_ID, "READ_ONLY", null);
 
-		SecurityProjectUtils.removeProjectUsers(owner, List.of("readerid"), PROJECT_ID);
+		SecurityProjectUtils.removeProjectUsers(owner, List.of(Pair.with("readerid", (String) null)), PROJECT_ID);
 
-		assertNull(SecurityProjectUtils.getUserProjectPermission("readerid", PROJECT_ID));
-		assertEquals(3, SecurityInsightUtils.getUserInsightPermissions(List.of("readerid"), PROJECT_ID, INSIGHT_ID)
-				.get("readerid"));
+		assertNull(SecurityProjectUtils.getUserProjectPermission("readerid", null, PROJECT_ID));
+		assertEquals(3, SecurityInsightUtils
+				.getUserInsightPermissions(List.of(Pair.with("readerid", (String) null)), PROJECT_ID, INSIGHT_ID)
+				.get(Pair.with("readerid", (String) null)));
 	}
 
 	///
@@ -207,7 +211,7 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	void theEngineMethodsStoreLimitsOfZeroAsNoLimitDefined() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine(ENGINE_ID, "saved engine", IEngine.CATALOG_TYPE.MODEL, admin);
 
-		SecurityEngineUtils.addEngineUser(admin, "strangerid", ENGINE_ID, "READ_ONLY", null, tokensADay(0));
+		SecurityEngineUtils.addEngineUser(admin, "strangerid", null, ENGINE_ID, "READ_ONLY", null, tokensADay(0));
 		SecurityEngineUtils.addEngineUserPermissions(admin, ENGINE_ID,
 				List.of(Map.of("userid", "readerid", "permission", "READ_ONLY", "usageLimit",
 						"{\"rules\": [{\"metric\": \"TOKENS\", \"amount\": 0, \"window\": \"DAY\", "
@@ -220,26 +224,30 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	@Test
 	void changingEveryoneOnAnEngineKeepsTheirLimits() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine(ENGINE_ID, "saved engine", IEngine.CATALOG_TYPE.MODEL, admin);
-		SecurityEngineUtils.addEngineUser(admin, "strangerid", ENGINE_ID, "READ_ONLY", null, tokensADay(500));
+		SecurityEngineUtils.addEngineUser(admin, "strangerid", null, ENGINE_ID, "READ_ONLY", null, tokensADay(500));
 
 		SecurityAdminUtils.getInstance(admin).updateEngineUserPermissions(ENGINE_ID, "EDIT", admin, null);
 
 		assertEquals(2,
-				SecurityUserEngineUtils.getUserEnginePermissions(List.of("strangerid"), ENGINE_ID).get("strangerid"));
+				SecurityUserEngineUtils
+						.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), ENGINE_ID)
+						.get(Pair.with("strangerid", (String) null)));
 		assertEquals(500L, usageLimit("strangerid").getRules().get(0).getAmount());
 	}
 
 	@Test
 	void approvingARequestKeepsTheLimit() throws Exception {
 		UnitTestSecurityAuthUtils.createEngine(ENGINE_ID, "saved engine", IEngine.CATALOG_TYPE.MODEL, admin);
-		SecurityEngineUtils.addEngineUser(admin, "strangerid", ENGINE_ID, "READ_ONLY", null, tokensADay(500));
+		SecurityEngineUtils.addEngineUser(admin, "strangerid", null, ENGINE_ID, "READ_ONLY", null, tokensADay(500));
 
 		SecurityEngineUtils.approveEngineUserAccessRequests(admin, ENGINE_ID,
 				List.of(Map.of("requestid", "request", "userid", "strangerid", "type", "NATIVE", "permission", "EDIT")),
 				null);
 
 		assertEquals(2,
-				SecurityUserEngineUtils.getUserEnginePermissions(List.of("strangerid"), ENGINE_ID).get("strangerid"));
+				SecurityUserEngineUtils
+						.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), ENGINE_ID)
+						.get(Pair.with("strangerid", (String) null)));
 		assertEquals(500L, usageLimit("strangerid").getRules().get(0).getAmount());
 	}
 
@@ -248,8 +256,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.createEngine(ENGINE_ID, "saved engine", IEngine.CATALOG_TYPE.MODEL, admin);
 		User editor = UnitTestSecurityAuthUtils.createUser("modeleditor", false);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, "modeleditorid", ENGINE_ID, "EDIT");
-		SecurityEngineUtils.addEngineUser(admin, "editorid", ENGINE_ID, "EDIT", null, tokensADay(500));
-		SecurityEngineUtils.addEngineUser(admin, "readerid", ENGINE_ID, "READ_ONLY", null, tokensADay(500));
+		SecurityEngineUtils.addEngineUser(admin, "editorid", null, ENGINE_ID, "EDIT", null, tokensADay(500));
+		SecurityEngineUtils.addEngineUser(admin, "readerid", null, ENGINE_ID, "READ_ONLY", null, tokensADay(500));
 
 		IllegalAccessException refused = assertThrows(IllegalAccessException.class, () -> SecurityEngineUtils
 				.editEngineUserPermission(editor, "editorid", "NATIVE", ENGINE_ID, "EDIT", null, tokensADay(900)));
@@ -278,11 +286,15 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.createEngine("database", "a database", IEngine.CATALOG_TYPE.DATABASE, admin);
 		UnitTestSecurityAuthUtils.createEngine("model", "a model", IEngine.CATALOG_TYPE.MODEL, admin);
 
-		SecurityAdminUtils.getInstance(admin).grantAllEngines("strangerid", "READ_ONLY", true, List.of("MODEL"), admin);
+		SecurityAdminUtils.getInstance(admin).grantAllEngines("strangerid", null, "READ_ONLY", true, List.of("MODEL"),
+				admin);
 
 		assertEquals(3,
-				SecurityUserEngineUtils.getUserEnginePermissions(List.of("strangerid"), "model").get("strangerid"));
-		assertTrue(SecurityUserEngineUtils.getUserEnginePermissions(List.of("strangerid"), "database").isEmpty());
+				SecurityUserEngineUtils
+						.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), "model")
+						.get(Pair.with("strangerid", (String) null)));
+		assertTrue(SecurityUserEngineUtils
+				.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), "database").isEmpty());
 	}
 
 	@Test
@@ -295,8 +307,8 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 		PermissionBatchUtils.saveChangesNoCheckedException(admin, PermissionTargetResource.project(PROJECT_ID), changes,
 				PermissionBatchOptions.adminMode(), new PermissionErrorRules());
 
-		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("strangerid", PROJECT_ID));
-		assertEquals(2, SecurityProjectUtils.getUserProjectPermission("readerid", PROJECT_ID));
+		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("strangerid", null, PROJECT_ID));
+		assertEquals(2, SecurityProjectUtils.getUserProjectPermission("readerid", null, PROJECT_ID));
 	}
 
 	///
@@ -306,9 +318,10 @@ class PermissionBatchUtilsSaveChangesUnitTests extends AbstractSecurityUtilsUnit
 	private void insertRowWithNoLevel(String table, String idColumn, String id, String userId) throws Exception {
 		try (Connection conn = securityDb.getConnection();
 				PreparedStatement ps = conn.prepareStatement(
-						"INSERT INTO " + table + " (USERID, " + idColumn + ", PERMISSION) VALUES (?,?,NULL)")) {
+						"INSERT INTO " + table + " (USERID, TYPE, " + idColumn + ", PERMISSION) VALUES (?,?,?,NULL)")) {
 			ps.setString(1, userId);
-			ps.setString(2, id);
+			ps.setString(2, AuthProvider.NATIVE.getLabel());
+			ps.setString(3, id);
 			ps.execute();
 			if (!conn.getAutoCommit()) {
 				conn.commit();

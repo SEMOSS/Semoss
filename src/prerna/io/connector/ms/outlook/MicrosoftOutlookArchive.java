@@ -170,14 +170,18 @@ public final class MicrosoftOutlookArchive {
 	 * marked.
 	 *
 	 * @param accessToken the signed in user's token
+	 * @param max         the most folders to list, the archive itself among them
 	 * @return the folders, none when the user has no archive or it cannot be read,
 	 *         so the main mailbox is still listed
 	 */
-	static List<FolderNode> folders(String accessToken) {
+	static List<FolderNode> folders(String accessToken, int max) {
 		List<FolderNode> folders = new ArrayList<>();
 		try {
 			String mailbox = BETA.archiveMailboxId(accessToken);
-			List<FolderNode> tree = mailbox == null ? List.of() : BETA.listFolderTree(accessToken, mailbox);
+			// the archive is found through its first folder, so one is read even when
+			// only the archive itself is asked for
+			List<FolderNode> tree = mailbox == null ? List.of()
+					: BETA.listFolderTree(accessToken, mailbox, Math.max(1, max - 1));
 			// every folder at the top sits in the archive's root, which holds the mail
 			// filed on the archive itself
 			if (tree.isEmpty() || !(tree.get(0).folder().get("parentFolderId") instanceof String rootId)) {

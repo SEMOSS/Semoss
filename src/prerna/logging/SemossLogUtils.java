@@ -107,6 +107,7 @@ public class SemossLogUtils {
 	public static final String END_DATE = "endDate";
 	public static final String DATE_RANGE_VALUE = "dateRangeValue";
 	public static final String FILTER_USER_ID = "filterUserId";
+	public static final String FILTER_USER_TYPE = "filterUserType";
 
 	// SecurityAuditLogsJDBCAppender fields - logins, permission changes, admin
 	// actions, not the engine-invocation fields above

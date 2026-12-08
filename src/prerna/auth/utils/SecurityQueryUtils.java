@@ -29,7 +29,6 @@ package prerna.auth.utils;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -41,10 +40,10 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.OrQueryFilter;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnOrderBySelector;
@@ -55,63 +54,11 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 public class SecurityQueryUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityQueryUtils.class);
-
-	/**
-	 * This method is deprecated. Please do not use and expect an engineId for input
-	 * in your method.
-	 * 
-	 * @return
-	 */
-	@Deprecated
-	public static String testUserEngineIdForAlias(User user, String potentialId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		List<String> ids = new ArrayList<String>();
-
-		// First look for engines with this name or display name that one of the
-		// user's login ids has a grant on
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
-		OrQueryFilter nameOrDisplayFilter1 = new OrQueryFilter();
-		nameOrDisplayFilter1.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINENAME", "==", potentialId));
-		nameOrDisplayFilter1
-				.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINEDISPLAYNAME", "==", potentialId));
-		qs.addExplicitFilter(nameOrDisplayFilter1);
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
-		qs.addRelation("ENGINE", "ENGINEPERMISSION", "inner.join");
-
-		ids = QueryExecutionUtility.flushToListString(securityDb, qs);
-		// Otherwise look among the public engines with that name or display name
-		if (ids.isEmpty()) {
-			qs = new SelectQueryStruct();
-			qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
-			OrQueryFilter nameOrDisplayFilter2 = new OrQueryFilter();
-			nameOrDisplayFilter2
-					.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINENAME", "==", potentialId));
-			nameOrDisplayFilter2
-					.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINEDISPLAYNAME", "==", potentialId));
-			qs.addExplicitFilter(nameOrDisplayFilter2);
-			qs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("ENGINE__GLOBAL", "==", true, PixelDataType.BOOLEAN));
-
-			ids = QueryExecutionUtility.flushToListString(securityDb, qs);
-		}
-
-		// One match gives its id, several are refused, and no match returns the
-		// input as given
-		if (ids.size() == 1) {
-			potentialId = ids.get(0);
-		} else if (ids.size() > 1) {
-			throw new IllegalArgumentException("There are 2 databases with the name " + potentialId
-					+ ". Please pass in the correct id to know which source you want to load from");
-		}
-
-		return potentialId;
-	}
 
 	/**
 	 * Get the insight alias for a id
@@ -129,92 +76,6 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 			return null;
 		}
 		return results.get(0);
-	}
-
-	/**
-	 * 
-	 * @param projectId
-	 * @return
-	 */
-	public static SemossDate getLastModifiedDateForInsightInProject(String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("INSIGHT__LASTMODIFIEDON"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT__PROJECTID", "==", projectId));
-		qs.addOrderBy(new QueryColumnOrderBySelector("INSIGHT__LASTMODIFIEDON", "DESC"));
-		qs.setLimit(1);
-
-		SemossDate date = null;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			if (wrapper.hasNext()) {
-				Object[] row = wrapper.next().getValues();
-				try {
-					date = (SemossDate) row[0];
-				} catch (Exception e) {
-					// ignore
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve last modified date for insight in project.", e);
-		}
-
-		return date;
-	}
-
-	/*
-	 * Querying user data
-	 */
-
-	/**
-	 * Get user info from ids
-	 * 
-	 * @param userIds
-	 * @return
-	 * @throws IllegalArgumentException
-	 */
-	public static Map<String, Map<String, Object>> getUserInfo(List<String> userIds) throws IllegalArgumentException {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__ADMIN"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__PUBLISHER"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__EXPORTER"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__PHONE"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__PHONEEXTENSION"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__COUNTRYCODE"));
-
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userIds));
-
-		Map<String, Map<String, Object>> userMap = new HashMap<>();
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			String[] names = wrapper.getHeaders();
-			if (wrapper.hasNext()) {
-				Object[] values = wrapper.next().getValues();
-				Map<String, Object> userInfo = new HashMap<>();
-				String userId = values[0].toString();
-				userInfo.put(names[0], userId);
-				userInfo.put(names[1], values[1].toString());
-				userInfo.put(names[2], values[2].toString());
-				userInfo.put(names[3], values[3].toString());
-				userInfo.put(names[4], values[4].toString());
-				userInfo.put(names[5], values[5].toString());
-				userInfo.put(names[6], values[6].toString());
-				userInfo.put(names[7], values[7].toString());
-				userInfo.put(names[8], values[8].toString());
-				userInfo.put(names[9], values[9].toString());
-				userInfo.put(names[10], values[10].toString());
-				userMap.put(userId, userInfo);
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve user info.", e);
-		}
-
-		return userMap;
 	}
 
 	/**
@@ -255,7 +116,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__PUBLISHER", "==", "TRUE"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserAccountsFilter(user));
 		boolean publisher = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			publisher = wrapper.hasNext();
@@ -278,7 +139,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("SMSS_USER__EXPORTER", "==", true, PixelDataType.BOOLEAN));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserAccountsFilter(user));
 
 		boolean exporter = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -324,18 +185,22 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Check if a user (user name or email) exist in the security database
-	 * 
-	 * @param username
-	 * @param email
-	 * @return true if user is found otherwise false.
+	 * Whether the security database has an account for a login: one with its id and
+	 * login type, or one with its id and no login type, as
+	 * {@link AbstractSecurityUtils#getLoginAccountFilter(String, String)} matches
+	 * it.
+	 *
+	 * @param userId   the login's user id
+	 * @param userType the login type, such as {@code NATIVE}; null or blank matches
+	 *                 the id under any login type
+	 * @return true when the login has an account
 	 */
-	public static boolean checkUserExist(String userId) {
+	public static boolean loginExists(String userId, String userType) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId));
+		qs.addExplicitFilter(getLoginAccountFilter(userId, ValueUtils.trimToNull(userType)));
 		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			exists = wrapper.hasNext();
@@ -372,44 +237,60 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Find which of the given ids and emails already belong to users in the
-	 * security database. An email matches a user whose email is that address, or
-	 * whose id is that address.
+	 * Find which of the given people already have an account for a login type, so
+	 * adding them with that login type adds no account. An account counts when it
+	 * has their id and that login type, or when it awaits its first sign in under
+	 * their id or their email as its id, with that login type or none, since their
+	 * first sign in with that login type claims it.
 	 * 
-	 * @param ids    user ids
-	 * @param emails lower case email addresses
-	 * @return the matched ids, as stored and in lower case, and the matched emails
-	 *         in lower case
+	 * @param ids       user ids
+	 * @param emails    lower case email addresses
+	 * @param loginType the login type, such as {@code MICROSOFT}
+	 * @return the matched account ids, as stored and in lower case
 	 */
-	public static Set<String> findExistingUserIdsAndEmails(Collection<String> ids, Collection<String> emails) {
+	public static Set<String> findExistingUserIdsAndEmails(Collection<String> ids, Collection<String> emails,
+			String loginType) {
 		Set<String> found = new HashSet<>();
-		Set<String> idValues = new HashSet<>(ids);
-		idValues.addAll(emails);
-		if (idValues.isEmpty()) {
+		Set<String> idsAndEmails = new HashSet<>(ids);
+		idsAndEmails.addAll(emails);
+		if (idsAndEmails.isEmpty()) {
 			return found;
 		}
 
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
-		OrQueryFilter orFilter = new OrQueryFilter();
-		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", new ArrayList<>(idValues)));
-		if (!emails.isEmpty()) {
-			orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__EMAIL", "==", new ArrayList<>(emails)));
+		OrQueryFilter accounts = new OrQueryFilter();
+		// The account of their own login: their id with this login type
+		if (!ids.isEmpty()) {
+			AndQueryFilter ownAccount = new AndQueryFilter();
+			ownAccount.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", new ArrayList<>(ids)));
+			ownAccount.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", loginType));
+			accounts.addFilter(ownAccount);
 		}
-		qs.addExplicitFilter(orFilter);
+		// An account awaiting its first sign in, under their id or email, with this
+		// login type or none, which their first sign in claims
+		OrQueryFilter typeOrNone = new OrQueryFilter();
+		typeOrNone.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", loginType));
+		typeOrNone.addFilter(
+				SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", null, PixelDataType.NULL_VALUE));
+		typeOrNone.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__TYPE", "==", ""));
+		AndQueryFilter awaitingAccount = new AndQueryFilter();
+		awaitingAccount.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__AWAITINGFIRSTLOGIN", "==", true,
+				PixelDataType.BOOLEAN));
+		awaitingAccount.addFilter(typeOrNone);
+		awaitingAccount
+				.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", new ArrayList<>(idsAndEmails)));
+		accounts.addFilter(awaitingAccount);
+		qs.addExplicitFilter(accounts);
 
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
-				Object[] values = wrapper.next().getValues();
-				if (values[0] != null) {
-					String id = values[0].toString();
+				Object value = wrapper.next().getValues()[0];
+				if (value != null) {
+					String id = value.toString();
 					found.add(id);
 					found.add(id.toLowerCase(Locale.ROOT));
-				}
-				if (values[1] != null) {
-					found.add(values[1].toString().toLowerCase(Locale.ROOT));
 				}
 			}
 		} catch (Exception e) {
@@ -553,39 +434,4 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		return new Object[qs.getSelectors().size()];
 	}
 
-	/**
-	 * 
-	 * @param userId
-	 * @param engineId
-	 * @return
-	 */
-	public static Map<String, Object> getEnginePermission(String userId, String engineId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-
-		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(securityDb, qs);
-
-		return (results != null && !results.isEmpty()) ? results.get(0) : null;
-	}
-
-	/**
-	 * 
-	 * @param userIds
-	 * @return list of unlocked of user ids
-	 */
-	public static List<String> getUnlockedUsers(List<String> userIds) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct securityQs = new SelectQueryStruct();
-		securityQs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
-		securityQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userIds));
-		// LOCKED false or null both count as unlocked
-		List<Boolean> falseFilter = new ArrayList<>();
-		falseFilter.add(false);
-		falseFilter.add(null);
-		securityQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__LOCKED", "==", falseFilter));
-		return QueryExecutionUtility.flushToListString(securityDb, securityQs);
-	}
 }

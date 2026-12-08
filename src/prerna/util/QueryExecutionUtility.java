@@ -32,10 +32,14 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Savepoint;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -85,6 +89,15 @@ public class QueryExecutionUtility {
 
 	private static final Gson GSON = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.disableHtmlEscaping().create();
+
+	// The SQLSTATE of a unique key violation in H2, PostgreSQL, Derby and DB2
+	private static final String UNIQUE_VIOLATION_STATE = "23505";
+	// The SQLSTATE of any integrity constraint violation, which SQL Server, MySQL,
+	// MariaDB and Oracle report a duplicate key under, with a vendor code
+	private static final String INTEGRITY_VIOLATION_STATE = "23000";
+	// The vendor codes of a duplicate key under 23000: SQL Server 2601 and 2627,
+	// MySQL and MariaDB 1062, Oracle 1 (ORA-00001)
+	private static final Set<Integer> DUPLICATE_KEY_CODES = Set.of(2601, 2627, 1062, 1);
 
 	/**
 	 * Binds nothing, for a statement that takes no parameters.
@@ -147,6 +160,55 @@ public class QueryExecutionUtility {
 	@FunctionalInterface
 	public interface JdbcWork<T> {
 		T run(Connection connection) throws Exception;
+	}
+
+	/**
+	 * One stage of {@link QueryExecutionUtility#writeInStages}: a short name and a
+	 * description, written to the log when the stage starts, and the work it runs.
+	 *
+	 * @param name        a short name for the stage, such as "tables"
+	 * @param description what the stage does, such as "Creating the audit log
+	 *                    tables, columns and indexes"
+	 * @param work        the statements the stage runs
+	 */
+	public record JdbcStage(String name, String description, Work work) {
+
+		/**
+		 * The statements of a stage, run on the connection the stages share in one
+		 * transaction and committed together when they return. The work does not
+		 * commit, roll back, close the connection or change auto-commit.
+		 * <ul>
+		 * <li>A statement the work expects may fail, and goes on after, runs in
+		 * {@link QueryExecutionUtility#runUndoingOnFailure}: Postgres refuses every
+		 * later statement of a transaction once one fails.</li>
+		 * <li>A check of the schema the stage changes, such as whether an index exists,
+		 * runs on the stage's connection. A pooled engine runs its own checks on
+		 * another connection, which does not see the stage's changes and can wait on
+		 * the locks the stage holds.</li>
+		 * <li>The work may save rows with {@link QueryExecutionUtility#write} of its
+		 * own, which sees every stage before it. On a non-pooled connection that write
+		 * runs on the stage's connection and also commits what the stage ran before it,
+		 * and an engine read, such as {@link QueryExecutionUtility#read}, rolls it
+		 * back.</li>
+		 * </ul>
+		 */
+		@FunctionalInterface
+		public interface Work {
+			void run(Connection connection) throws Exception;
+		}
+
+		/**
+		 * Checks that the stage has a name, a description and work, and trims the name
+		 * and description.
+		 *
+		 * @throws IllegalArgumentException when the name or the description is blank
+		 * @throws NullPointerException     when the work is null
+		 */
+		public JdbcStage {
+			name = ValueUtils.requireNonBlank(name, "A JDBC stage needs a name");
+			description = ValueUtils.requireNonBlank(description, "A JDBC stage needs a description");
+			Objects.requireNonNull(work, "work");
+		}
 	}
 
 	/** Binds values/settings without executing or closing the statement. */
@@ -428,6 +490,195 @@ public class QueryExecutionUtility {
 	 */
 	public static <T> T write(IRDBMSEngine engine, JdbcWork<T> work) throws Exception {
 		return executeJdbc(engine, true, work);
+	}
+
+	/**
+	 * Runs work that reads before it inserts in one write, as {@link #write} does,
+	 * and runs it once more when a unique key refuses its insert, as
+	 * {@link #isDuplicateKey(Throwable)} tells. Another writer saved the same key
+	 * between this write's read and its insert, so the second run reads that row
+	 * and takes the work's path for a row that exists. A failure of the second run,
+	 * or any failure that is not a duplicate key, is thrown.
+	 *
+	 * @param engine the database
+	 * @param work   the work, which reads the row it would insert first
+	 * @return the result of the run that saved
+	 * @throws Exception when the write fails for another reason, or fails again
+	 */
+	public static <T> T writeRetryingOnDuplicateKey(IRDBMSEngine engine, JdbcWork<T> work) throws Exception {
+		try {
+			return write(engine, work);
+		} catch (Exception e) {
+			if (!isDuplicateKey(e)) {
+				throw e;
+			}
+			classLogger.info("A unique key on {} refused a row another writer saved first; running the write again",
+					engine.getEngineId());
+			return write(engine, work);
+		}
+	}
+
+	/**
+	 * Whether a failure, or a failure it wraps, is a unique key refusing a row:
+	 * SQLSTATE 23505, or SQLSTATE 23000 with the vendor's duplicate key code. The
+	 * causes of each failure and the next exceptions of a SQL failure, such as a
+	 * failed batch, are checked.
+	 *
+	 * @param failure the failure, or null
+	 * @return true when a unique key refused a row
+	 */
+	public static boolean isDuplicateKey(Throwable failure) {
+		Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+		Deque<Throwable> pending = new ArrayDeque<>();
+		if (failure != null) {
+			pending.push(failure);
+		}
+		while (!pending.isEmpty()) {
+			Throwable current = pending.pop();
+			if (!seen.add(current)) {
+				continue;
+			}
+			if (current instanceof SQLException sqlFailure) {
+				String state = sqlFailure.getSQLState();
+				if (UNIQUE_VIOLATION_STATE.equals(state) || (INTEGRITY_VIOLATION_STATE.equals(state)
+						&& DUPLICATE_KEY_CODES.contains(sqlFailure.getErrorCode()))) {
+					return true;
+				}
+				if (sqlFailure.getNextException() != null) {
+					pending.push(sqlFailure.getNextException());
+				}
+			}
+			if (current.getCause() != null) {
+				pending.push(current.getCause());
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Runs stages in order on one connection, each in a transaction of its own that
+	 * is committed when the stage returns, so every stage sees what the stages
+	 * before it saved. A system database's start up sync is the case it is for: the
+	 * stage that syncs the schema is committed before the stage that fills the new
+	 * columns runs. When a stage or its commit fails, that stage is rolled back,
+	 * the stages after it do not run, and the stages before it stay saved. A
+	 * connection that auto commits has auto commit turned off while the stages run,
+	 * and turned back on once the last commit or rollback goes through. The
+	 * connection is released either way. A non-pooled connection is held for every
+	 * stage, as {@link #write} holds it. Each stage's number, name and description
+	 * are written to the log as it starts, such as "Starting stage 2 of 3 (sync) on
+	 * security: Creating the tables, columns and indexes SecurityOwlCreator
+	 * declares".
+	 *
+	 * <p>
+	 * H2, MySQL and Oracle commit each schema statement as it runs, so on them a
+	 * stage's tables, columns and indexes stay saved when a later statement of the
+	 * stage fails.
+	 *
+	 * @param engine the database
+	 * @param stages the stages, in the order they run
+	 * @throws Exception when a stage or its commit fails, with any rollback or
+	 *                   release failure suppressed on it, or when only the release
+	 *                   fails
+	 */
+	public static void writeInStages(IRDBMSEngine engine, JdbcStage... stages) throws Exception {
+		Objects.requireNonNull(engine, "engine");
+		Objects.requireNonNull(stages, "stages");
+		for (JdbcStage stage : stages) {
+			Objects.requireNonNull(stage, "stage");
+		}
+		Connection connection = Objects.requireNonNull(engine.getConnection(), "connection");
+		if (engine.isConnectionPooling()) {
+			runStagesOnConnection(engine, connection, stages);
+			return;
+		}
+		// Engine proxies can share the same non-pooled connection.
+		synchronized (connection) {
+			runStagesOnConnection(engine, connection, stages);
+		}
+	}
+
+	private static void runStagesOnConnection(IRDBMSEngine engine, Connection connection, JdbcStage[] stages)
+			throws Exception {
+		Boolean originalAutoCommit = null;
+		boolean changeAttempted = false;
+		boolean transactionEnded = false;
+		Throwable failure = null;
+		try {
+			originalAutoCommit = connection.getAutoCommit();
+			if (originalAutoCommit) {
+				// A driver may change state before reporting failure.
+				changeAttempted = true;
+				connection.setAutoCommit(false);
+			}
+			for (int i = 0; i < stages.length; i++) {
+				JdbcStage stage = stages[i];
+				classLogger.info("Starting stage {} of {} ({}) on {}: {}", i + 1, stages.length, stage.name(),
+						engine.getEngineId(), stage.description());
+				stage.work().run(connection);
+				connection.commit();
+			}
+			transactionEnded = true;
+		} catch (Exception | Error e) {
+			failure = e;
+			// A failure reading auto-commit leaves no transaction open
+			if (originalAutoCommit != null) {
+				Throwable cleanup = ConnectionUtils.rollbackConnection(connection);
+				transactionEnded = cleanup == null;
+				failure = ConnectionUtils.jdbcCleanupFailure(failure, cleanup);
+			}
+		}
+		// Never enable auto-commit after a failed rollback.
+		if (changeAttempted && transactionEnded) {
+			try {
+				connection.setAutoCommit(true);
+			} catch (Exception | Error cleanup) {
+				failure = ConnectionUtils.jdbcCleanupFailure(failure, cleanup, "Error restoring JDBC auto-commit");
+			}
+		}
+		failure = ConnectionUtils.jdbcCleanupFailure(failure,
+				ConnectionUtils.closeConnectionIfPooling(engine, connection));
+		if (failure instanceof Exception) {
+			throw (Exception) failure;
+		}
+		if (failure instanceof Error) {
+			throw (Error) failure;
+		}
+	}
+
+	/**
+	 * Runs work that may fail inside a transaction the caller goes on with, such as
+	 * a stage's drop of a constraint that may not exist. On a connection that does
+	 * not auto commit, a failure rolls back to a savepoint set before the work, so
+	 * only the work's own statements are undone and the transaction stays usable:
+	 * Postgres refuses every later statement of a transaction once one fails. On a
+	 * connection that auto commits, the work runs as it is. The failure is thrown
+	 * for the caller to handle.
+	 *
+	 * @param connection connection whose transaction the caller owns
+	 * @param work       the statements that may fail
+	 * @throws Exception the work's failure, with any failure to roll back to the
+	 *                   savepoint suppressed on it, or a failure to set the
+	 *                   savepoint
+	 */
+	public static void runUndoingOnFailure(Connection connection, JdbcStage.Work work) throws Exception {
+		Objects.requireNonNull(connection, "connection");
+		Objects.requireNonNull(work, "work");
+		if (connection.getAutoCommit()) {
+			work.run(connection);
+			return;
+		}
+		Savepoint savepoint = connection.setSavepoint();
+		try {
+			work.run(connection);
+		} catch (Exception | Error e) {
+			try {
+				connection.rollback(savepoint);
+			} catch (Exception | Error cleanup) {
+				ConnectionUtils.jdbcCleanupFailure(e, cleanup, "Error rolling back to a JDBC savepoint");
+			}
+			throw e;
+		}
 	}
 
 	private static <T> T executeJdbc(IRDBMSEngine engine, boolean write, JdbcWork<T> work) throws Exception {

@@ -35,7 +35,7 @@ GetAgentRun(runId=["<run-id>"], includeMessages=[true]);
 GetAgentRunsForRoom(roomId=["<room-id>"]);
 ```
 
-`GetAgentRun` returns durable status, output, message IDs, errors, and pending actions. `includeMessages` adds the run's room-message projection. The owning user is checked when accessing run records.
+`GetAgentRun` returns durable status, output, message IDs, errors, and pending actions. `includeMessages` adds the run's room-message projection. The owning user is checked when accessing run records, by the id and login type of the caller's primary login.
 
 An agent's Activity tab lists the user's own rooms with it:
 
@@ -94,7 +94,7 @@ stateDiagram-v2
 
 ## Approval and input pauses
 
-A tool marked `SMSS_MCP_EXECUTION=ask` creates an approval boundary. The harness records pending actions in `AGENT_RUN_ACTION`; each action carries its run, room, tool call, arguments, metadata, decision state, and result.
+A tool marked `SMSS_MCP_EXECUTION=ask` creates an approval boundary. The harness records pending actions in `AGENT_RUN_ACTION`; each action carries its run, room, tool call, arguments, metadata, decision state, result, and the id and login type of the user who decides it (`USER_ID`, `USER_TYPE`): the run's owner, or for a request to a person, that person. Reads and decisions match both, so the same id under another login neither sees nor decides the action.
 
 1. The run becomes `INPUT_REQUIRED` and returns pending action information.
 2. The client can read a specific action with `GetAgentRunAction(actionId=["<action-id>"])`.
@@ -177,9 +177,9 @@ AdminCloseRoom(roomId=["<room-id>"], userId=["<user-id>"], userType=["NATIVE"]);
 
 `AdminGetAgentRunRooms` returns `rooms` and `total`. It lists one row per room and user, most recently active first, with the user's name, email and login type, the agent's name, `runCount`, `activeRunCount`, `failedRunCount`, `isClosed`, `firstRunAt` and `lastActivityAt`. Every filter is optional: `agentId` lists rooms holding a run of that agent, `userId` with `userType` that user's rooms, `search` rooms whose name or id contains the text in any case, and `status` rooms holding a run in any of the given statuses.
 
-`AdminGetAgentRunAgents` and `AdminGetAgentRunUsers` give the page's agent and user filters their choices: the agents and users of the listed rooms, most recently active first, up to `limit` (25 by default, at most 100). An agent comes with its name; a user is an id and login type with their name and email, and a user whose runs store no login type is offered under the login their id has. `search` matches an agent's name or id, or a user's name, username, email or id, in any case. A room that holds only subagent runs is not listed, since it shows nested in its parent's room.
+`AdminGetAgentRunAgents` and `AdminGetAgentRunUsers` give the page's agent and user filters their choices: the agents and users of the listed rooms, most recently active first, up to `limit` (25 by default, at most 100). An agent comes with its name; a user is an id and login type with their name and email. `search` matches an agent's name or id, or a user's name, username, email or id, in any case. A room that holds only subagent runs is not listed, since it shows nested in its parent's room.
 
-Each run stores its owner as `USER_ID` and `USER_TYPE`, the id and login type of the primary login that submitted it, so the same id under two logins is two users. A room's `userType` is the one its runs store, and its name and email come from that login's `SMSS_USER` row. A run with no `USER_TYPE` matches its id under any login type: its room takes the first `SMSS_USER` login with that id, and `userType` filters and `AdminGetAllAgentRunsForRoom` include it.
+Each run stores its owner as `USER_ID` and `USER_TYPE`, the id and login type of the primary login that submitted it, so the same id under two logins is two users. A room's `userType` is the one its runs store, and its name and email come from that login's `SMSS_USER` row. A `userType` filter matches runs with that login type; left out, it matches the user id under any login type. At startup, a run with no `USER_TYPE` takes the type of its id's oldest login in `SMSS_USER` ([ModelInferenceLogsUtils](../../src/prerna/engine/impl/model/inferencetracking/ModelInferenceLogsUtils.java)).
 
 The other four return what the room's owner sees on the agent's Activity tab, without the owner check. Each run also carries `modelName`, since an admin may not be able to read the model's metadata. The reactors and `AdminAgentRunReadService` live in `prerna.reactor.agent.admin`. Each reactor reads through `AdminAgentRunReadService.getInstance(user)`, which refuses anyone who is not an admin, so none of its reads runs without that check. The read service is the one agent class that reads the security database, for each room's user, and `SystemEngineRegistry` allows that only from this package. The run-level queries are the `...ForAdmin` methods of `AgentRunStore` and `AgentRunService` in `prerna.reactor.agent.run`, which read the model inference logs database and never the security database. Each takes an `AdminAccess`, the pass only `AdminAccess.of(user)` hands out after the same admin check, and refuses a call without one, so another user's runs are never read without it. The read service holds the pass `getInstance` got. The queries stay in the run package because only it may read `AGENT_RUN` from the model inference logs database. The owner's own reads take the caller's `Insight` and match the id and login type of its primary login (`getRoomsForAgent`, `getRunsForRoomByLogin`).
 

@@ -368,8 +368,7 @@ public class GeneratePlaywrightFieldActionsReactor extends AbstractReactor {
 		if (session == null) {
 			throw new IllegalArgumentException("Browser session '" + sessionId + "' not found");
 		}
-		String userId = this.insight.getUser().getPrimaryLoginToken().getId();
-		if (!userId.equals(session.getUserId())) {
+		if (!session.isOwnedBy(this.insight.getUser())) {
 			throw new IllegalArgumentException("Browser session does not belong to the current user");
 		}
 		Page page = session.getActivePage();

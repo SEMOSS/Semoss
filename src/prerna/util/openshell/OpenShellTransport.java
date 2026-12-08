@@ -187,6 +187,16 @@ public final class OpenShellTransport {
 	private static final String POLICY_RESOURCE = "/prerna/util/openshell/sandbox-policy.yaml";
 	/** The SEMOSS home inside the sandbox image: the worker's py/ and insight folder. */
 	private static final String IMAGE_HOME = "/opt/semosshome";
+
+	/** The worker's code, baked into the image and not writable by the sandbox user. */
+	private static final String IMAGE_PY = IMAGE_HOME + "/py";
+
+	/**
+	 * Run in a new sandbox with the SEMOSS home as {@code $1} and the image's py folder as
+	 * {@code $2}: makes the home and links its {@code py} to the image's, because code names
+	 * files such as the automation runtime by their path under the home.
+	 */
+	static final String PREPARE_HOME_SCRIPT = "mkdir -p \"$1\" && test -w \"$1\" && { test -e \"$1/py\" || ln -s \"$2\" \"$1/py\"; }";
 	/** Property naming the port the worker listens on *inside* the sandbox. */
 	public static final String WORKER_PORT_PROP = "OPENSHELL_WORKER_PORT";
 	/** Property naming the label value used to group executor sandboxes. */
@@ -704,26 +714,27 @@ public final class OpenShellTransport {
 	}
 
 	/**
-	 * Make the SEMOSS home inside the sandbox, at its host path, and fail with the fix in the
-	 * message when that is not possible. Otherwise the first upload fails with only "ssh tar
-	 * extract exited with status 1": uploads run as the sandbox user, who can only create
-	 * directories under a root the image has and the policy grants.
+	 * Make the SEMOSS home inside the sandbox, at its host path, with {@code py} under it, and
+	 * fail with the fix in the message when that is not possible. Otherwise the first upload
+	 * fails with only "ssh tar extract exited with status 1": uploads run as the sandbox user,
+	 * who can only create directories under a root the image has and the policy grants.
 	 */
 	private void checkSandboxHome() throws IOException {
-		if (homeIsImageHome()) {
+		String home = semossHome();
+		if (home.equals(IMAGE_HOME)) {
 			return;
 		}
-		String home = semossHome();
+		String root = homeRoot() == null ? IMAGE_HOME : homeRoot();
 		try {
 			run(Arrays.asList(propOr(CLI_PROP, DEFAULT_CLI), "sandbox", "exec", "-n", sandboxName, "--", "sh",
-					"-c", "mkdir -p \"$1\" && test -w \"$1\"", "sh", home), 60);
+					"-c", PREPARE_HOME_SCRIPT, "sh", home, IMAGE_PY), 60);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			throw new IOException("interrupted checking the SEMOSS home in sandbox " + sandboxName, e);
 		} catch (IOException e) {
 			throw new IOException("Could not make " + home + ", the SEMOSS home (BaseFolder), inside the sandbox."
 					+ " Files cross into the sandbox at their host path, so the image must have a writable "
-					+ homeRoot() + ": docker/Dockerfile.sandbox provides /Users and /home. For a home under"
+					+ root + ": docker/Dockerfile.sandbox provides /Users and /home. For a home under"
 					+ " another root, add that root to the image owned by uid 10001 (see"
 					+ " docs/deployment/executor_sandbox.md) and set " + IMAGE_PROP + " to it.", e);
 		}
@@ -1139,7 +1150,7 @@ public final class OpenShellTransport {
 	 *
 	 * <p>
 	 * {@code openshell sandbox download} cannot be used directly: it is scoped to the
-	 * sandbox workspace ({@code /opt/semosshome/py}) and refuses project paths with
+	 * sandbox workspace ({@code /opt/semosshome/insight}) and refuses project paths with
 	 * "outside the sandbox workspace". So the tree is streamed out through
 	 * {@code sandbox exec -- tar -cf -} instead, which is byte-safe and therefore also
 	 * correct for images and wheels.

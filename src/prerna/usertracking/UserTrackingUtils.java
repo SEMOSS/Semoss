@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.usertracking;
 
-import java.sql.Connection;
 import java.sql.Timestamp;
 import java.util.Set;
 import java.util.UUID;
@@ -38,11 +37,12 @@ import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.LoginTypeFill;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.security.SessionIds;
-import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -214,28 +214,30 @@ public class UserTrackingUtils {
 	 * Records that a user opened an insight. No-op when user tracking is disabled.
 	 *
 	 * @param insightId the id of the opened insight
-	 * @param userId    the id of the user who opened it
+	 * @param opener    the id and login type of the user who opened it; the type is
+	 *                  null when it is not known
 	 * @param origin    where the open originated from
 	 */
-	public static void trackInsightOpen(String insightId, String userId, String origin) {
+	public static void trackInsightOpen(String insightId, Pair<String, String> opener, String origin) {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, OPENED_ON, ORIGIN) " + "VALUES (?, ?, ?, ?)";
+		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, TYPE, OPENED_ON, ORIGIN) VALUES (?, ?, ?, ?, ?)";
 		try {
 			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
 				int index = 1;
 				ps.setString(index++, insightId);
-				ps.setString(index++, userId);
+				ps.setString(index++, opener.getValue0());
+				userTrackingDb.getQueryUtil().setNullableString(ps, index++, opener.getValue1());
 				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
 				ps.setString(index++, origin);
 
 				// execute
 			});
 		} catch (Exception e) {
-			classLogger.error("Failed to track insight open for insight {} by user {} (origin {})", insightId, userId,
-					origin, e);
+			classLogger.error("Failed to track insight open for insight {} by user {} of type {} (origin {})",
+					insightId, opener.getValue0(), opener.getValue1(), origin, e);
 		}
 	}
 
@@ -368,45 +370,54 @@ public class UserTrackingUtils {
 			utoc.remakeOwl(userTrackingDb);
 		}
 
-		Connection conn = null;
-		try {
-			conn = userTrackingDb.getConnection();
-			AbstractOwlCreator.syncSchema(userTrackingDb, conn, utoc.getDBSchema());
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);
-		}
-		syncAuditIndexes(userTrackingDb);
+		QueryExecutionUtility.writeInStages(userTrackingDb,
+				new JdbcStage("tables", "Creating the user tracking tables and columns",
+						conn -> AbstractOwlCreator.syncSchema(userTrackingDb, conn, utoc.getDBSchema())));
+		syncIndexes(userTrackingDb, utoc);
 		AuditChainStore.initialize(userTrackingDb);
 	}
 
 	/**
-	 * Creates the audit trail indexes in their own transaction. Indexes only speed
-	 * up the admin audit query, so a failure is logged and never blocks startup.
+	 * Gives the INSIGHT_OPENS rows stored with no login type the type of their user
+	 * id's oldest login, on a thread of its own so startup does not wait for it.
+	 * Each server types the users in its own random order, one commit per user
+	 * ({@link LoginTypeFill#fillInBackground}). Call it after
+	 * {@link #initUserTrackerDatabase()}.
+	 */
+	public static void fillInsightOpenLoginTypesInBackground() {
+		LoginTypeFill.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS", "USERID", "TYPE",
+				null, null);
+	}
+
+	/**
+	 * Creates the indexes the OWL creator declares: the audit trail and insight
+	 * open indexes, ENGINE_VIEWS_ENGINE_DATE_UNIQUE, which keeps one ENGINE_VIEWS
+	 * row per engine and day, and USER_CATALOG_VOTES_USER_ENGINE_UNIQUE, which
+	 * keeps one vote per login and engine. The stages run on one connection, each
+	 * committed before the next: the plain indexes first, so nothing after them
+	 * holds them back, then the rows the unique keys refuse are cleared, as
+	 * {@link EngineViewsUniqueKeyMigration} and
+	 * {@link CatalogVotesUniqueKeyMigration} describe, then the unique keys are
+	 * created. A failure stops the stages after it, is logged and never blocks
+	 * startup; the next start runs the stages again.
 	 *
 	 * @param userTrackingDb the user tracking database
+	 * @param owlCreator     the creator that declares the indexes
 	 */
-	private static void syncAuditIndexes(IRDBMSEngine userTrackingDb) {
-		Connection conn = null;
+	@SuppressWarnings("deprecation")
+	static void syncIndexes(IRDBMSEngine userTrackingDb, UserTrackingOwlCreator owlCreator) {
 		try {
-			conn = userTrackingDb.getConnection();
-			AbstractOwlCreator.syncIndexes(userTrackingDb, conn, UserTrackingOwlCreator.getIndexes());
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
+			QueryExecutionUtility.writeInStages(userTrackingDb,
+					new JdbcStage("indexes", "Creating the user tracking indexes",
+							conn -> owlCreator.syncPlainIndexes(userTrackingDb, conn)),
+					EngineViewsUniqueKeyMigration.removeKeylessRows(),
+					EngineViewsUniqueKeyMigration.mergeDuplicateDays(),
+					CatalogVotesUniqueKeyMigration.removeKeylessRows(),
+					CatalogVotesUniqueKeyMigration.removeDuplicates(),
+					new JdbcStage("unique keys", "Creating the user tracking unique keys",
+							conn -> owlCreator.syncUniqueIndexes(userTrackingDb, conn)));
 		} catch (Exception e) {
-			classLogger.warn("Unable to create the audit trail indexes", e);
-			try {
-				if (conn != null && !conn.getAutoCommit()) {
-					conn.rollback();
-				}
-			} catch (Exception rollbackException) {
-				classLogger.warn("Unable to roll back the audit trail index creation", rollbackException);
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);
+			classLogger.warn("Unable to create the user tracking indexes", e);
 		}
 	}
 

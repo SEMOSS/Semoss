@@ -108,6 +108,7 @@ import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_STATE;
 import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_TYPE;
 import static prerna.reactor.scheduler.SchedulerConstants.UI_STATE;
 import static prerna.reactor.scheduler.SchedulerConstants.USER_ID;
+import static prerna.reactor.scheduler.SchedulerConstants.USER_TYPE;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_120;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_16;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_200;
@@ -318,15 +319,17 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 		// and who owns it, its tags, its run history, and the runs in flight. A job's rows match
 		// its Quartz job by JOB_ID and JOB_GROUP
 
-		// one row per scheduled job: the user who owns it (USER_ID), its JOB_ID (the Quartz job's
-		// JOB_NAME), its display JOB_NAME, its JOB_GROUP (the project it runs for, or the
-		// Collaboration routines' group), its cron expression and time zone, the PIXEL_RECIPE and
+		// one row per scheduled job: the login that owns it (USER_ID and USER_TYPE; a job with no
+		// USER_TYPE matches its id under any login type), its JOB_ID (the Quartz job's JOB_NAME),
+		// its display JOB_NAME, its JOB_GROUP (the project it runs for, or the Collaboration
+		// routines' group), its cron expression and time zone, the PIXEL_RECIPE and
 		// PIXEL_RECIPE_PARAMETERS it runs, JOB_CATEGORY, whether it also runs once at every server
 		// start (TRIGGER_ON_LOAD) and the UI_STATE saved with it. ScheduleJobReactor writes it with
 		// the Quartz job, EditScheduledJobReactor updates it, and the job listings join it to
 		// QRTZ_TRIGGERS and SMSS_AUDIT_TRAIL
 		addTable(SMSS_JOB_RECIPES, Arrays.asList(
 				Pair.with(USER_ID, VARCHAR_120),
+				Pair.with(USER_TYPE, VARCHAR_120),
 				Pair.with(JOB_ID, VARCHAR_200),
 				Pair.with(JOB_NAME, VARCHAR_200),
 				Pair.with(JOB_GROUP, VARCHAR_200),
@@ -380,8 +383,9 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 		// it runs (DEFINITION_SNAPSHOT, with its format version and hash) and of its inputs, its
 		// STATUS (SUBMITTED, RUNNING, WAITING_FOR_INPUT, then SUCCESS, FAILED, CANCELLED or
 		// INTERRUPTED), its TRIGGER_TYPE (MANUAL, PLAYGROUND or SCHEDULED), the node that failed
-		// and why, its node counts, who started it, CANCEL_REQUESTED, which cancels it from any
-		// server, and RESULT_SUMMARY. LAST_HEARTBEAT moves while it runs, and a run whose heartbeat
+		// and why, its node counts, the login that started it (CREATED_BY and CREATED_BY_TYPE;
+		// system with no type when no one signed in started it), CANCEL_REQUESTED, which cancels it
+		// from any server, and RESULT_SUMMARY. LAST_HEARTBEAT moves while it runs, and a run whose heartbeat
 		// goes stale is marked INTERRUPTED
 		addTable(AutomationConstants.TABLE_AUTOMATION_RUNS, Arrays.asList(
 				Pair.with(AutomationConstants.RUN_ID, AutomationConstants.VARCHAR_255),
@@ -401,6 +405,7 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 				Pair.with(AutomationConstants.TOTAL_NODES, AutomationConstants.INTEGER),
 				Pair.with(AutomationConstants.COMPLETED_NODES, AutomationConstants.INTEGER),
 				Pair.with(AutomationConstants.CREATED_BY, AutomationConstants.VARCHAR_255),
+				Pair.with(AutomationConstants.CREATED_BY_TYPE, AutomationConstants.VARCHAR_255),
 				Pair.with(AutomationConstants.CANCEL_REQUESTED, BOOLEAN_DATATYPE),
 				Pair.with(AutomationConstants.RESULT_SUMMARY_COL, AutomationConstants.VARCHAR_2000)));
 
@@ -445,7 +450,9 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 		// a point where a run waits for input: an agent node (WAIT_TYPE AGENT_ACTION) paused on a
 		// pending action of its agent run (AGENT_RUN_ID and ROOM_ID in the model inference logs).
 		// STATUS goes from PENDING to RESUMING when the run is claimed to go on, then RESOLVED;
-		// RESUME_NODE_ID is the node the run goes on from, and EXPIRES_AT the approval deadline
+		// RESUME_NODE_ID is the node the run goes on from, and EXPIRES_AT the approval deadline.
+		// CREATED_BY and CREATED_BY_TYPE are the login whose run made the wait, and RESOLVED_BY and
+		// RESOLVED_BY_TYPE the login that resolved it
 		addTable(AutomationConstants.TABLE_AUTOMATION_RUN_WAITS, Arrays.asList(
 				Pair.with(AutomationConstants.WAIT_ID, AutomationConstants.VARCHAR_255),
 				Pair.with(AutomationConstants.RUN_ID, AutomationConstants.VARCHAR_255),
@@ -456,10 +463,12 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 				Pair.with(AutomationConstants.RESUME_NODE_ID, AutomationConstants.VARCHAR_255),
 				Pair.with(AutomationConstants.STATUS, AutomationConstants.VARCHAR_50),
 				Pair.with(AutomationConstants.CREATED_BY, AutomationConstants.VARCHAR_255),
+				Pair.with(AutomationConstants.CREATED_BY_TYPE, AutomationConstants.VARCHAR_255),
 				Pair.with(AutomationConstants.STARTED_AT, TIMESTAMP_DATATYPE),
 				Pair.with(AutomationConstants.EXPIRES_AT, TIMESTAMP_DATATYPE),
 				Pair.with(AutomationConstants.RESOLVED_AT, TIMESTAMP_DATATYPE),
-				Pair.with(AutomationConstants.RESOLVED_BY, AutomationConstants.VARCHAR_255)));
+				Pair.with(AutomationConstants.RESOLVED_BY, AutomationConstants.VARCHAR_255),
+				Pair.with(AutomationConstants.RESOLVED_BY_TYPE, AutomationConstants.VARCHAR_255)));
 
 		// a retained node result: a table output (RESULT_KIND TABLE) of a run's node, with its row
 		// and byte counts, its CHECKSUM, its schema in PAYLOAD_VALUE and its output variable in
@@ -538,8 +547,7 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 		owler.addRelation(AutomationConstants.TABLE_AUTOMATION_RUN_WAITS, AutomationConstants.TABLE_AUTOMATION_RUNS,
 				AutomationConstants.TABLE_AUTOMATION_RUN_WAITS + "." + AutomationConstants.RUN_ID + "."
 						+ AutomationConstants.TABLE_AUTOMATION_RUNS + "." + AutomationConstants.RUN_ID);
-		owler.addRelation(AutomationConstants.TABLE_AUTOMATION_SAVED_RESULTS,
-				AutomationConstants.TABLE_AUTOMATION_RUNS,
+		owler.addRelation(AutomationConstants.TABLE_AUTOMATION_SAVED_RESULTS, AutomationConstants.TABLE_AUTOMATION_RUNS,
 				AutomationConstants.TABLE_AUTOMATION_SAVED_RESULTS + "." + AutomationConstants.RUN_ID + "."
 						+ AutomationConstants.TABLE_AUTOMATION_RUNS + "." + AutomationConstants.RUN_ID);
 		owler.addRelation(AutomationConstants.TABLE_AUTOMATION_RESULT_CHUNKS,
