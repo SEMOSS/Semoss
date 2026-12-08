@@ -41,9 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
-import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
-import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.Clock;
 import com.microsoft.playwright.FrameLocator;
 import com.microsoft.playwright.Locator;
@@ -52,10 +50,7 @@ import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.Response;
 import com.microsoft.playwright.TimeoutError;
 import com.microsoft.playwright.assertions.LocatorAssertions;
-import com.microsoft.playwright.options.ColorScheme;
 import com.microsoft.playwright.options.Cookie;
-import com.microsoft.playwright.options.ReducedMotion;
-import com.microsoft.playwright.options.ServiceWorkerPolicy;
 import com.microsoft.playwright.options.ScreenshotType;
 import com.microsoft.playwright.options.WaitUntilState;
 
@@ -145,50 +140,60 @@ final class AppTestRunner {
             Consumer<Map<String, Object>> progress, String owner, AppTestEnvironment.Definition database,
             AppTestEnvironment.Portal portal, AppTestBrowserOptions options) {
 		Instant startedAt = Instant.now();
+        boolean tinyBrowser = AppTestBrowserPolicy.usesTinyBrowser();
+        Map<String, Object> browserMetadata = new LinkedHashMap<>();
+        browserMetadata.put("browserEngine", tinyBrowser ? "TINYBROWSER" : "CHROMIUM");
+        Consumer<Map<String, Object>> updates = value -> {
+            value.putAll(browserMetadata);
+            progress.accept(value);
+        };
 		List<Map<String, Object>> tests = new ArrayList<>();
 		for (Map<String, Object> recording : recordings) tests.add(pendingTest(recording, "QUEUED"));
-		progress.accept(progressReport(runId, target, tests, startedAt));
+		updates.accept(progressReport(runId, target, tests, startedAt));
 		// Browser provisioning belongs to deployment; never download binaries in a user job.
 		try {
 			if (System.nanoTime() >= deadline) throw new IllegalStateException("Run expired in queue");
 			try (Playwright playwright = Playwright.create(new Playwright.CreateOptions().setEnv(Map.of("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1")));
-					Browser browser = playwright.chromium().launch(new BrowserType.LaunchOptions().setHeadless(options.headless()).setTimeout(30_000));
+					AppTestBrowserSession browser = AppTestBrowserSession.open(playwright, options, tinyBrowser, deadline);
                     Inspection inspection = new Inspection()) {
+                browser.describe(browserMetadata);
 				for (int index = 0; index < recordings.size(); index++) {
 					if (System.nanoTime() >= deadline) throw new IllegalStateException("Run exceeded its time limit");
 					Map<String, Object> recording = recordings.get(index);
 					tests.set(index, pendingTest(recording, "RUNNING"));
-					progress.accept(progressReport(runId, target, tests, startedAt));
+					updates.accept(progressReport(runId, target, tests, startedAt));
 					tests.set(index, replayRepeated(browser, root, sessionId, cookieName, recording, deadline, repeat, runId, owner, target, database, portal, playwright.request(), options.keepOpen() && index == recordings.size()-1 ? inspection : null));
-					progress.accept(progressReport(runId, target, tests, startedAt));
+					updates.accept(progressReport(runId, target, tests, startedAt));
 				}
                 if (inspection.page != null && !inspection.page.isClosed()) {
-                    Map<String,Object> completed = finishReport(runId, target, tests, startedAt, database, portal, reportFolder, options);
+                    Map<String,Object> completed = finishReport(runId, target, tests, startedAt, database, portal, reportFolder, options, browserMetadata);
                     Map<String,Object> viewing = new LinkedHashMap<>(completed);
                     viewing.put("browserOpen", true);
                     viewing.put("browserClosesAt", Instant.now().plusMillis(AppTestBrowserOptions.INSPECTION_MS).toString());
-                    progress.accept(viewing);
+                    updates.accept(viewing);
                     inspection.awaitClose(AppTestBrowserOptions.INSPECTION_MS);
                     return completed;
                 }
 			}
 		} catch (RuntimeException | AssertionError e) {
+            var browserFailure = AppTestBrowserSession.providerFailure(e, tinyBrowser);
 			for (Map<String, Object> test : tests) if (List.of("QUEUED", "RUNNING").contains(test.get("status"))) {
 				test.put("status", "ERROR");
-				test.put("classification", "ERROR");
+				test.put("classification", browserFailure == null ? "ERROR" : browserFailure.code);
 				test.put("finishedAt", Instant.now().toString());
-				test.put("reason", options.headless()
+				test.put("reason", browserFailure != null ? browserFailure.getMessage() : options.headless()
                         ? "The runner could not start or finish this test within its time limit. Check browser installation and application URL."
                         : "Headed Chromium could not start or finish this test. Check that the backend has a graphical desktop and the full Playwright Chromium browser installed, that its window was not closed during playback, and that the application is reachable.");
 			}
 		}
-        return finishReport(runId, target, tests, startedAt, database, portal, reportFolder, options);
+        return finishReport(runId, target, tests, startedAt, database, portal, reportFolder, options, browserMetadata);
     }
 
     private static Map<String,Object> finishReport(String runId, String target, List<Map<String,Object>> tests,
             Instant startedAt, AppTestEnvironment.Definition database, AppTestEnvironment.Portal portal,
-            Path reportFolder, AppTestBrowserOptions options) {
+            Path reportFolder, AppTestBrowserOptions options, Map<String, Object> browserMetadata) {
 		Map<String, Object> report = report(runId, target, tests);
+        report.putAll(browserMetadata);
         report.put("headless", options.headless());
         report.put("keepOpen", options.keepOpen());
         report.put("browserOpen", false);
@@ -229,7 +234,7 @@ final class AppTestRunner {
 	}
 
 	@SuppressWarnings("unchecked")
-	private static Map<String, Object> replay(Browser browser, URI root, String sessionId, String cookieName,
+	private static Map<String, Object> replay(AppTestBrowserSession browser, URI root, String sessionId, String cookieName,
 			Map<String, Object> recording, long deadline, AppTestEnvironment testEnvironment, com.microsoft.playwright.APIRequest requests, Inspection inspection) {
 		Instant startedAt = Instant.now();
 		Map<String, Object> test = new LinkedHashMap<>();
@@ -253,9 +258,7 @@ final class AppTestRunner {
 		AtomicBoolean unauthorized = new AtomicBoolean();
 		AtomicBoolean unsafeNavigation = new AtomicBoolean();
 		AtomicInteger runtimeErrors = new AtomicInteger();
-        BrowserContext context = browser.newContext(new Browser.NewContextOptions().setViewportSize(1280, 900)
-                .setDeviceScaleFactor(1.0).setLocale("en-US").setTimezoneId("UTC").setColorScheme(ColorScheme.LIGHT)
-                .setReducedMotion(ReducedMotion.REDUCE).setServiceWorkers(ServiceWorkerPolicy.BLOCK));
+        BrowserContext context = browser.newContext();
         try {
 			context.addInitScript(DISABLE_ANIMATIONS);
 			Instant fixedTime = fixedTime();
@@ -282,7 +285,7 @@ final class AppTestRunner {
 					unauthorized.set(true);
 				}
 			});
-			Page page = context.newPage();
+			Page page = browser.newPage(context);
 			if (smoke || testEnvironment != null) page.onPageError(error -> runtimeErrors.incrementAndGet());
 			page.setDefaultTimeout(STEP_TIMEOUT_MS);
 			page.setDefaultNavigationTimeout(15_000);
@@ -324,18 +327,20 @@ final class AppTestRunner {
 					test.put("reason", "Actions replayed, but this recording has no checks. Add a text or visibility check to verify behavior.");
 				} else test.put("status", "PASSED");
 			} catch (RuntimeException | AssertionError e) {
+                var browserFailure = AppTestBrowserSession.providerFailure(e, browser.isTinyBrowser());
                 if (testEnvironment != null) collectPreviewFailures(page, testEnvironment);
 				boolean ambiguous = AppTestPlayback.ambiguous(e);
                 boolean invalidSelector = AppTestPlayback.invalidSelector(e);
-                boolean environment = unauthorized.get() || unsafeNavigation.get() || testEnvironment != null && testEnvironment.failure() != null
+                boolean environment = browserFailure != null || unauthorized.get() || unsafeNavigation.get() || testEnvironment != null && testEnvironment.failure() != null
 						|| !(ambiguous || invalidSelector || e instanceof TimeoutError || e instanceof AssertionError);
 				// A missing element may be a removal that was intended, so it is not called a regression.
 				boolean routeMismatch = e instanceof AppTestPlayback.WrongPage;
 				boolean targetMissing = !environment && !routeMismatch && !ambiguous && !invalidSelector && currentStep > 0 && targetMissing(page, steps.get(currentStep - 1));
 				test.put("status", environment ? "ERROR" : "FAILED");
-				test.put("classification", testEnvironment != null && (unsafeNavigation.get() || testEnvironment.failure() != null) ? previewClassification(testEnvironment) : environment ? "ERROR" : ambiguous ? "AMBIGUOUS_SELECTOR" : invalidSelector ? "INVALID_SELECTOR" : routeMismatch ? "WRONG_PAGE" : targetMissing ? "TARGET_NOT_FOUND" : "REGRESSION_SUSPECTED");
+				test.put("classification", testEnvironment != null && (unsafeNavigation.get() || testEnvironment.failure() != null) ? previewClassification(testEnvironment) : browserFailure != null ? browserFailure.code : environment ? "ERROR" : ambiguous ? "AMBIGUOUS_SELECTOR" : invalidSelector ? "INVALID_SELECTOR" : routeMismatch ? "WRONG_PAGE" : targetMissing ? "TARGET_NOT_FOUND" : "REGRESSION_SUSPECTED");
 				if (currentStep > 0) test.put("failedStep", currentStep);
 				test.put("reason", testEnvironment != null && testEnvironment.failure() != null ? testEnvironment.failure()
+                        : browserFailure != null ? browserFailure.getMessage()
                         : testEnvironment != null && unsafeNavigation.get() ? "The test preview requested an unsupported asset, endpoint or database operation. No request was forwarded to the real database."
                         : unauthorized.get() ? "SEMOSS session expired or access was denied. Sign in again before running tests."
 						: unsafeNavigation.get() ? "Navigation left the target app or required a different authentication origin."
@@ -527,7 +532,7 @@ final class AppTestRunner {
         });
     }
 
-    private static Map<String, Object> replayRepeated(Browser browser, URI root, String sessionId, String cookieName,
+    private static Map<String, Object> replayRepeated(AppTestBrowserSession browser, URI root, String sessionId, String cookieName,
             Map<String, Object> recording, long deadline, int repeat, String runId, String owner, String target,
             AppTestEnvironment.Definition database, AppTestEnvironment.Portal portal, com.microsoft.playwright.APIRequest requests, Inspection inspection) {
         List<Map<String, Object>> outcomes = new ArrayList<>();
@@ -542,8 +547,10 @@ final class AppTestRunner {
                     outcomes.add(replay(browser, environment.root(root), null, null, definition, deadline, environment, requests, finalInspection));
                 } catch (java.io.IOException | java.sql.SQLException | RuntimeException failure) {
                     var failed = pendingTest(recording, "ERROR");
-                    failed.put("classification", "TEST_DATABASE_SETUP_FAILED");
-                    failed.put("reason", "Could not prepare the isolated H2 fixture: " + failure.getMessage());
+                    var browserFailure = AppTestBrowserSession.providerFailure(failure, browser.isTinyBrowser());
+                    failed.put("classification", browserFailure == null ? "TEST_DATABASE_SETUP_FAILED" : browserFailure.code);
+                    failed.put("reason", browserFailure == null ? "Could not prepare the isolated H2 fixture: " + failure.getMessage()
+                            : browserFailure.getMessage());
                     failed.put("finishedAt", Instant.now().toString());
                     outcomes.add(failed);
                 } finally {
