@@ -242,9 +242,11 @@ So `OpenShellTransport` resolves `/usr/lib/python/semossvenv/bin/python3` (falli
 `--env PATH=/usr/lib/python/semossvenv/bin:…` so user code gets the same interpreter.
 Smoke tests must reproduce both constraints, or they pass while the worker fails at boot.
 
-At session start the launcher also uploads the host's `/opt/semosshome/py` over the image's
-copy, but the worker's first imports happen before that upload, so the baked copy still has to
-be current — a stale image shows up as code that ignores your latest change.
+The host's `py/` is never sent into a sandbox: the worker runs the copy baked into the image,
+which the sandbox user cannot change (root-owned, no write bits, in a sticky home). So the image
+has to match the server — upgrade `OPENSHELL_IMAGE` with it. A stale image shows up as code that
+ignores your latest change. When `BaseFolder` is not `/opt/semosshome`, `<BaseFolder>/py` inside
+the sandbox is a link to that copy.
 
 ## Policy
 
