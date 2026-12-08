@@ -53,6 +53,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
+import com.google.gson.reflect.TypeToken;
+
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
@@ -95,7 +97,6 @@ import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.parser.ParserException;
 import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
-import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.EmailUtility;
 import prerna.util.InsightsRDBMSUtils;
@@ -737,10 +738,12 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * The new insights database is a separate engine, so it cannot share a
 	 * transaction with the security database. It is created first; then the
 	 * project's insights and their metadata are read from the security database
-	 * together, in one read transaction, before anything is written to it. When
-	 * that read fails, or an insight cannot be written, the new database is closed,
-	 * its file is deleted, and an {@link IllegalArgumentException} is thrown. An
-	 * insight with no recipe is skipped. When the metadata cannot be written, the
+	 * together, in one read transaction, before anything is written to it. The
+	 * insights are written in one write, then the metadata in another. When that
+	 * read fails, or an insight cannot be written, no insight is saved, the new
+	 * database is closed, its file is deleted, and an
+	 * {@link IllegalArgumentException} is thrown. An insight with no recipe is
+	 * skipped. When the metadata cannot be written, none of it is saved, the
 	 * failure is logged and the file is returned without it.
 	 * </p>
 	 *
@@ -765,94 +768,88 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		InsightsRDBMSUtils.runInsightCreateTableQueries(newInsightDatabase);
 
 		InsightAdministrator admin = new InsightAdministrator(newInsightDatabase);
-		StoredProjectInsights stored = null;
-		{
-			boolean error = false;
-			PreparedStatement insertPs = null;
-			try {
-				// the insights and their metadata are read together, before anything is
-				// written to the new database
-				stored = QueryExecutionUtility.read(securityDb,
-						connection -> readStoredInsights(connection, securityDb.getDatabaseZoneId(), projectId));
+		StoredProjectInsights stored;
+		try {
+			// the insights and their metadata are read together, before anything is
+			// written to the new database
+			stored = QueryExecutionUtility.read(securityDb,
+					connection -> readStoredInsights(connection, securityDb.getDatabaseZoneId(), projectId));
+			List<StoredInsight> insights = stored.insights();
 
-				insertPs = admin.getAddInsightPreparedStatement();
-				for (StoredInsight insight : stored.insights()) {
-					String pixelRecipe = insight.recipe();
-					List<String> pixelList = null;
+			// every insight is written in one write, so a failure writes none of them
+			QueryExecutionUtility.write(newInsightDatabase, connection -> {
+				try (PreparedStatement insertPs = connection.prepareStatement(admin.getAddInsightSql())) {
+					for (StoredInsight insight : insights) {
+						String pixelRecipe = insight.recipe();
+						List<String> pixelList = null;
 
-					// The recipe is a JSON list of pixel strings, or empty or the text null
-					// when there is none; each string is split into its single steps
-					if (pixelRecipe != null && !pixelRecipe.isEmpty() && !pixelRecipe.equals("null")) {
-						List<String> pixel = securityGson.fromJson(pixelRecipe, List.class);
-						int pixelSize = pixel.size();
-						pixelList = new ArrayList<>(pixelSize);
-						for (int i = 0; i < pixelSize; i++) {
-							String pixelString = pixel.get(i).toString();
-							List<String> breakdown;
-							try {
-								breakdown = PixelUtility.parsePixel(pixelString);
-								pixelList.addAll(breakdown);
-							} catch (ParserException | LexerException | IOException e) {
-								classLogger.error("Failed to create or initialize the project insights database", e);
-								throw new IllegalArgumentException("Error occurred parsing the pixel expression");
+						// The recipe is a JSON list of pixel strings, or empty or the text null
+						// when there is none; each string is split into its single steps
+						if (pixelRecipe != null && !pixelRecipe.isEmpty() && !pixelRecipe.equals("null")) {
+							List<Object> pixel = securityGson.fromJson(pixelRecipe, new TypeToken<List<Object>>() {
+							}.getType());
+							int pixelSize = pixel.size();
+							pixelList = new ArrayList<>(pixelSize);
+							for (int i = 0; i < pixelSize; i++) {
+								String pixelString = pixel.get(i).toString();
+								List<String> breakdown;
+								try {
+									breakdown = PixelUtility.parsePixel(pixelString);
+									pixelList.addAll(breakdown);
+								} catch (ParserException | LexerException | IOException e) {
+									classLogger.error("Failed to create or initialize the project insights database",
+											e);
+									throw new IllegalArgumentException("Error occurred parsing the pixel expression");
+								}
 							}
+						} else {
+							classLogger.warn("Cannot write insight id '{}' with no pixel recipe", insight.insightId());
+							continue;
 						}
-					} else {
-						classLogger.warn("Cannot write insight id '{}' with no pixel recipe", insight.insightId());
-						continue;
-					}
 
-					admin.batchInsight(insertPs, insight.insightId(), insight.insightName(), insight.layout(),
-							pixelList, insight.global(), insight.cacheable(), insight.cacheMinutes(),
-							insight.cacheCron(), insight.cachedOn(), insight.cacheEncrypt(), insight.schemaName());
-				}
-
-				insertPs.executeBatch();
-				if (!insertPs.getConnection().getAutoCommit()) {
-					insertPs.getConnection().commit();
-				}
-			} catch (Exception e) {
-				error = true;
-				classLogger.error("Failed to create or initialize the project insights database", e);
-				throw new IllegalArgumentException("Error occured creating the insights database");
-			} finally {
-				ConnectionUtils.closeAllConnectionsIfPooling(newInsightDatabase, insertPs);
-				if (error) {
-					try {
-						newInsightDatabase.close();
-					} catch (Exception e) {
-						classLogger.error("Failed to create or initialize the project insights database", e);
+						admin.batchInsight(insertPs, insight.insightId(), insight.insightName(), insight.layout(),
+								pixelList, insight.global(), insight.cacheable(), insight.cacheMinutes(),
+								insight.cacheCron(), insight.cachedOn(), insight.cacheEncrypt(), insight.schemaName());
 					}
-					// The new database's file path is the HOSTNAME of its smss, and the
-					// file of a failed build is deleted
-					String databaseFileLocation = newInsightDatabase.getSmssProp()
-							.getProperty(AbstractSqlQueryUtil.HOSTNAME);
-					File databaseFile = new File(databaseFileLocation);
-					if (databaseFile.exists() && databaseFile.isFile()) {
-						databaseFile.delete();
-					}
+					insertPs.executeBatch();
 				}
-			}
-		}
-		{
-			PreparedStatement insertPs = null;
+				return null;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to create or initialize the project insights database", e);
 			try {
-				insertPs = admin.getAddInsightMetaPreparedStatement();
-				for (StoredInsightMeta meta : stored.metadata()) {
-					admin.batchInsightMetadata(insertPs, meta.insightId(), meta.metaKey(), meta.metaValue(),
-							meta.metaOrder());
-				}
-
-				insertPs.executeBatch();
-				if (!insertPs.getConnection().getAutoCommit()) {
-					insertPs.getConnection().commit();
-				}
-			} catch (Exception e) {
-				// insight metadata is not as important, log the error
-				classLogger.error("Failed to create or initialize the project insights database", e);
-			} finally {
-				ConnectionUtils.closeAllConnectionsIfPooling(newInsightDatabase, insertPs);
+				newInsightDatabase.close();
+			} catch (Exception closeException) {
+				classLogger.error("Failed to close the insights database of project {} after a failed build", projectId,
+						closeException);
 			}
+			// The new database's file path is the HOSTNAME of its smss, and the file of a
+			// failed build is deleted
+			String databaseFileLocation = newInsightDatabase.getSmssProp().getProperty(AbstractSqlQueryUtil.HOSTNAME);
+			File databaseFile = new File(databaseFileLocation);
+			if (databaseFile.exists() && databaseFile.isFile()) {
+				databaseFile.delete();
+			}
+			throw new IllegalArgumentException("Error occured creating the insights database");
+		}
+
+		// The metadata is written in a write of its own: it is not as important as the
+		// insights, so a failure is logged and the database is kept without it
+		List<StoredInsightMeta> metadata = stored.metadata();
+		try {
+			QueryExecutionUtility.write(newInsightDatabase, connection -> {
+				try (PreparedStatement insertPs = connection.prepareStatement(admin.getAddInsightMetaSql())) {
+					for (StoredInsightMeta meta : metadata) {
+						admin.batchInsightMetadata(insertPs, meta.insightId(), meta.metaKey(), meta.metaValue(),
+								meta.metaOrder());
+					}
+					insertPs.executeBatch();
+				}
+				return null;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to write the insight metadata to the new insights database of project {}",
+					projectId, e);
 		}
 
 		// close the db so we can move it
@@ -3936,24 +3933,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 								"As a non-owner, you cannot remove access of an owner.")
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
 								"An error occurred removing the users from this project"));
-	}
-
-	/**
-	 * Get userDetails by using user's project access request
-	 * 
-	 * @param requestId
-	 * @return List of user details
-	 */
-	public static List<Map<String, Object>> getUserDetailsFromProjectAccessRequest(String projectRequestId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTACCESSREQUEST__REQUEST_USERID", "userId"));
-		qs.addSelector(new QueryColumnSelector("PROJECTACCESSREQUEST__REQUEST_TYPE", "type"));
-		qs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "permission"));
-		qs.addSelector(new QueryColumnSelector("PROJECTACCESSREQUEST__PERMISSION", "permission"));
-		qs.addRelation("PROJECTACCESSREQUEST__PERMISSION", "PERMISSION__ID", "inner.join");
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTACCESSREQUEST__ID", "==", projectRequestId));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
 
 	/**

@@ -119,8 +119,8 @@ class AddDigitalTwinReactorUnitTests {
 				eq(IProject.PROJECT_TYPE.WORKSPACE), eq(false), isNull(), isNull(), eq(user), any()));
 		security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), eq(twinId)));
 		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencySync.class);
-		order.verify(workspaces,
-				() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(twinId), any(), any(), any(), any(), any()));
+		order.verify(workspaces, () -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(twinId), any(), any(), any(),
+				any(), any(), any()));
 		order.verify(sync, () -> CatalogDependencySync.syncWorkspace(user, twinId));
 	}
 

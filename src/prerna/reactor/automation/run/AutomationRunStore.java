@@ -134,9 +134,9 @@ import prerna.usertracking.AuditEventType;
 import prerna.usertracking.AuditStatus;
 import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
-import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -350,7 +350,10 @@ public final class AutomationRunStore {
 	 * startup after the scheduler DB and its OWL are initialized. Safe to call on
 	 * every startup (uses IF NOT EXISTS / metadata checks). Runs and waits kept
 	 * with no creator or resolver login type take the type of that id's oldest
-	 * login ({@link LoginTypeFill}).
+	 * login ({@link LoginTypeFill}). The tables with their keys and indexes, then
+	 * the login type fill, run as two stages through
+	 * {@link QueryExecutionUtility#writeInStages}, each logged as it starts and
+	 * committed when it finishes. A failure is logged and start up goes on.
 	 */
 	public static void initialize() {
 		IRDBMSEngine schedulerDb = getSchedulerDb();
@@ -359,9 +362,7 @@ public final class AutomationRunStore {
 			return;
 		}
 
-		Connection conn = null;
 		try {
-			conn = schedulerDb.getConnection();
 			AbstractSqlQueryUtil queryUtil = schedulerDb.getQueryUtil();
 			String database = schedulerDb.getDatabase();
 			String schema = schedulerDb.getSchema();
@@ -371,26 +372,28 @@ public final class AutomationRunStore {
 			List<Pair<String, List<Pair<String, String>>>> automationTables = owlCreator.getDBSchema().stream()
 					.filter(table -> table.getValue0().startsWith(AUTOMATION_TABLE_PREFIX)).toList();
 
-			// create the tables and columns from the OWL creator schema
-			AbstractOwlCreator.syncSchema(schedulerDb, conn, automationTables, NOT_NULL_COLUMNS);
-			applyKeysAndIndexes(conn, queryUtil, database, schema, allowIfExists);
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-
+			// the tables and columns from the OWL creator schema, with the keys and indexes
+			// it does not model
+			JdbcStage.Work tables = conn -> {
+				AbstractOwlCreator.syncSchema(schedulerDb, conn, automationTables, NOT_NULL_COLUMNS);
+				applyKeysAndIndexes(conn, queryUtil, database, schema, allowIfExists);
+			};
 			// the runs and waits kept with no login type
 			// take the type of their id's oldest login
-			LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY, CREATED_BY_TYPE);
-			LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY, CREATED_BY_TYPE);
-			LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, AutomationConstants.RESOLVED_BY,
-					AutomationConstants.RESOLVED_BY_TYPE);
+			JdbcStage.Work loginTypes = conn -> {
+				LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY, CREATED_BY_TYPE);
+				LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY, CREATED_BY_TYPE);
+				LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS,
+						AutomationConstants.RESOLVED_BY, AutomationConstants.RESOLVED_BY_TYPE);
+			};
+			QueryExecutionUtility.writeInStages(schedulerDb,
+					new JdbcStage("tables", "Creating the automation tables, keys and indexes", tables),
+					new JdbcStage("login types",
+							"Filling the login types of automation runs and waits stored without one", loginTypes));
 
 			classLogger.info("Automation engine tables initialized successfully");
 		} catch (Exception e) {
 			classLogger.error("Failed to initialize automation engine tables", e);
-		} finally {
-			closeConnection(schedulerDb, conn);
 		}
 	}
 
@@ -1899,10 +1902,6 @@ public final class AutomationRunStore {
 		return SystemEngineRegistry.getSchedulerDb();
 	}
 
-	private static void closeConnection(IRDBMSEngine engine, Connection conn) {
-		ConnectionUtils.closeAllConnectionsIfPooling(engine, conn);
-	}
-
 	private static void requireSingleRow(int updatedRows, String operation, String runId, String nodeId) {
 		if (updatedRows == 1) {
 			return;
@@ -1939,32 +1938,44 @@ public final class AutomationRunStore {
 		}
 	}
 
+	/**
+	 * Adds a primary key to a table that has none of that name. A failure, such as
+	 * a key under another name or rows the key refuses, is undone alone and logged,
+	 * so the stage's transaction goes on.
+	 */
 	private static void addPrimaryKeyIfNotExists(Connection conn, AbstractSqlQueryUtil queryUtil, String tableName,
 			String database, String schema, String pkName, String[] columns) {
 		try {
-			if (queryUtil.tableConstraintExists(conn, pkName, tableName, database, schema)) {
-				return;
-			}
-			if (queryUtil.allowIfExistsAddConstraint()) {
-				String colList = String.join(", ", columns);
-				String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT IF NOT EXISTS " + pkName + " PRIMARY KEY ("
-						+ colList + ")";
-				try (PreparedStatement ps = conn.prepareStatement(sql)) {
-					ps.execute();
+			QueryExecutionUtility.runUndoingOnFailure(conn, c -> {
+				if (queryUtil.tableConstraintExists(c, pkName, tableName, database, schema)) {
+					return;
 				}
-			} else {
-				String colList = String.join(", ", columns);
-				String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT " + pkName + " PRIMARY KEY (" + colList
-						+ ")";
-				try (PreparedStatement ps = conn.prepareStatement(sql)) {
-					ps.execute();
+				if (queryUtil.allowIfExistsAddConstraint()) {
+					String colList = String.join(", ", columns);
+					String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT IF NOT EXISTS " + pkName
+							+ " PRIMARY KEY (" + colList + ")";
+					try (PreparedStatement ps = c.prepareStatement(sql)) {
+						ps.execute();
+					}
+				} else {
+					String colList = String.join(", ", columns);
+					String sql = "ALTER TABLE " + tableName + " ADD CONSTRAINT " + pkName + " PRIMARY KEY (" + colList
+							+ ")";
+					try (PreparedStatement ps = c.prepareStatement(sql)) {
+						ps.execute();
+					}
 				}
-			}
+			});
 		} catch (Exception e) {
 			classLogger.debug("Primary key {} may already exist on {}: {}", pkName, tableName, e.getMessage());
 		}
 	}
 
+	/**
+	 * Creates an index, with IF NOT EXISTS where the dialect has it. A failure,
+	 * such as the index existing on a dialect without IF NOT EXISTS, is undone
+	 * alone and logged, so the stage's transaction goes on.
+	 */
 	private static void createIndexIfNotExists(Connection conn, AbstractSqlQueryUtil queryUtil, boolean allowIfExists,
 			String indexName, String tableName, String[] columns) {
 		try {
@@ -1976,9 +1987,11 @@ public final class AutomationRunStore {
 				sql = queryUtil.createIndex(indexName, tableName, colList);
 			}
 			if (sql != null && !sql.isEmpty()) {
-				try (PreparedStatement ps = conn.prepareStatement(sql)) {
-					ps.execute();
-				}
+				QueryExecutionUtility.runUndoingOnFailure(conn, c -> {
+					try (PreparedStatement ps = c.prepareStatement(sql)) {
+						ps.execute();
+					}
+				});
 			}
 		} catch (Exception e) {
 			classLogger.debug("Index {} may already exist on {}: {}", indexName, tableName, e.getMessage());

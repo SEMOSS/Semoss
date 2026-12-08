@@ -81,9 +81,8 @@ public class PromptOwlCreator extends AbstractOwlCreator {
 		// the metadata keys a prompt can have and how each is shown: whether it takes one value or
 		// many (SINGLEMULTI), its DISPLAYORDER, its input (DISPLAYOPTIONS, such as textarea or
 		// select-box) and the choices it offers (DEFAULTVALUES, comma separated). PromptUtils seeds
-		// the defaults (markdown, description, tag, domain, data classification and data
-		// restrictions), and copies a key a prompt uses from the security database's USERMETAKEYS
-		// when it is missing here
+		// the defaults: markdown, description, tag, domain, data classification and data
+		// restrictions
 		addTable("PROMPTMETAKEYS", Arrays.asList(
 				Pair.with("METAKEY", VARCHAR_255),
 				Pair.with("SINGLEMULTI", VARCHAR_255),

@@ -701,7 +701,11 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Replaces delegated credentials after explicit opt-in or token refresh, while
-	 * preserving creation time. Secrets remain in the security database.
+	 * preserving creation time. Secrets remain in the security database. When
+	 * another save inserts the login's row between this save's update and its
+	 * insert, IX_MSGC_USER_UNIQUE refuses the insert and the save runs again,
+	 * updating that row
+	 * ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}).
 	 */
 	public static void upsertMicrosoftGraphCredential(String userId, String userEmail, String accessToken,
 			String refreshToken, Timestamp tokenExpiration) {
@@ -711,7 +715,7 @@ public class SecurityExternalConnectorsUtils extends AbstractSecurityUtils {
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
-			QueryExecutionUtility.write(securityDb, conn -> {
+			QueryExecutionUtility.writeRetryingOnDuplicateKey(securityDb, conn -> {
 				Timestamp now = Utility.getCurrentSqlTimestampUTC();
 				String sql = "UPDATE " + MS_GRAPH_CREDENTIAL_TABLE
 						+ " SET USER_EMAIL = ?, ACCESS_TOKEN = ?, REFRESH_TOKEN = ?, TOKEN_EXPIRATION = ?, UPDATED_ON = ?"

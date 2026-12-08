@@ -27,10 +27,15 @@
  *******************************************************************************/
 package prerna.engine.impl.owl;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -46,6 +51,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -107,6 +113,63 @@ class AbstractOwlCreatorUnitTests {
 				value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'ITEM_ACTIVE_INDEX'"));
 		execute("INSERT INTO ITEM (ID, LABEL) VALUES ('a', 'same')");
 		assertThrows(SQLException.class, () -> execute("INSERT INTO ITEM (ID, LABEL) VALUES ('b', 'same')"));
+	}
+
+	@Test
+	void thePlainIndexesAreMadeApartFromTheUniqueOnesSoRepeatedValuesHoldNoneBack() throws SQLException {
+		ItemOwlCreator creator = new ItemOwlCreator(queryUtil);
+		creator.syncSchema(engine, connection);
+		execute("INSERT INTO ITEM (ID, LABEL) VALUES ('a', 'same')");
+		execute("INSERT INTO ITEM (ID, LABEL) VALUES ('b', 'same')");
+
+		creator.syncPlainIndexes(engine, connection);
+		assertEquals(1L,
+				value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'ITEM_ACTIVE_INDEX'"));
+		assertEquals(0L,
+				value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'ITEM_LABEL_UNIQUE'"));
+		// the unique index is not created over the repeated label
+		assertThrows(SQLException.class, () -> creator.syncUniqueIndexes(engine, connection));
+
+		execute("DELETE FROM ITEM WHERE ID = 'b'");
+		creator.syncUniqueIndexes(engine, connection);
+		assertEquals(1L,
+				value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'ITEM_LABEL_UNIQUE'"));
+		assertThrows(SQLException.class, () -> execute("INSERT INTO ITEM (ID, LABEL) VALUES ('c', 'same')"));
+	}
+
+	@Test
+	void anIndexThatExistsIsDroppedAndAMissingOneIsPassedOver() throws SQLException {
+		ItemOwlCreator creator = new ItemOwlCreator(queryUtil);
+		creator.syncSchema(engine, connection);
+		creator.syncPlainIndexes(engine, connection);
+
+		AbstractOwlCreator.dropIndexIfExists(engine, connection, "ITEM_ACTIVE_INDEX", "ITEM");
+		assertEquals(0L,
+				value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'ITEM_ACTIVE_INDEX'"));
+		// a second drop finds no index and changes nothing
+		assertDoesNotThrow(() -> AbstractOwlCreator.dropIndexIfExists(engine, connection, "ITEM_ACTIVE_INDEX", "ITEM"));
+	}
+
+	@Test
+	void aDialectWithoutIfNotExistsLooksForTheIndexesOnTheCallersConnection() throws SQLException {
+		AbstractSqlQueryUtil noIfExists = spy(queryUtil);
+		when(noIfExists.allowIfExistsIndexSyntax()).thenReturn(false);
+		when(engine.getQueryUtil()).thenReturn(noIfExists);
+		ItemOwlCreator creator = new ItemOwlCreator(noIfExists);
+		creator.syncSchema(engine, connection);
+
+		creator.syncIndexes(engine, connection);
+		// a second sync finds both indexes, the unique one too, and creates neither
+		// again
+		assertDoesNotThrow(() -> creator.syncIndexes(engine, connection));
+		AbstractOwlCreator.dropIndexIfExists(engine, connection, "ITEM_ACTIVE_INDEX", "ITEM");
+
+		assertEquals(0L,
+				value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'ITEM_ACTIVE_INDEX'"));
+		assertEquals(1L,
+				value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE INDEX_NAME = 'ITEM_LABEL_UNIQUE'"));
+		// no check takes a connection of its own
+		verify(noIfExists, never()).indexExists(any(IDatabaseEngine.class), any(), any(), any(), any());
 	}
 
 	private void execute(String sql) throws SQLException {

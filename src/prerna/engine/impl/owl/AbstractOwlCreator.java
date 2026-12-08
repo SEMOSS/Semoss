@@ -155,6 +155,33 @@ public abstract class AbstractOwlCreator {
 	}
 
 	/**
+	 * Creates each plain index this creator declares that does not already exist,
+	 * and none of its unique ones. A start up that runs
+	 * {@link #syncUniqueIndexes(IRDBMSEngine, Connection)} in a stage of its own
+	 * creates these first, so a unique index that fails holds none of them back.
+	 *
+	 * @param engine database holding the tables
+	 * @param conn   open connection on that database; the caller owns the commit
+	 * @throws SQLException if a create fails
+	 */
+	public void syncPlainIndexes(IRDBMSEngine engine, Connection conn) throws SQLException {
+		syncIndexes(engine, conn, this.allIndexes.stream().filter(index -> !index.unique()).toList());
+	}
+
+	/**
+	 * Creates each unique index this creator declares that does not already exist.
+	 * A database refuses to create one over rows that repeat its key, so the caller
+	 * clears those rows in a stage before it.
+	 *
+	 * @param engine database holding the tables
+	 * @param conn   open connection on that database; the caller owns the commit
+	 * @throws SQLException if a create fails, such as over rows that repeat the key
+	 */
+	public void syncUniqueIndexes(IRDBMSEngine engine, Connection conn) throws SQLException {
+		syncIndexes(engine, conn, this.allIndexes.stream().filter(index -> index.unique()).toList());
+	}
+
+	/**
 	 * Brings the physical tables in line with a declared schema.
 	 *
 	 * @param schemas the table -> [(column, data type)] structure to apply
@@ -295,7 +322,7 @@ public abstract class AbstractOwlCreator {
 						? queryUtil.createIndexIfNotExists(index.indexName(), index.tableName(), index.columns().get(0))
 						: queryUtil.createIndexIfNotExists(index.indexName(), index.tableName(), index.columns());
 			} else {
-				if (queryUtil.indexExists(engine, index.indexName(), index.tableName(), database, schema)) {
+				if (queryUtil.indexExists(conn, index.indexName(), index.tableName(), database, schema)) {
 					continue;
 				}
 				sql = single ? queryUtil.createIndex(index.indexName(), index.tableName(), index.columns().get(0))
@@ -309,6 +336,31 @@ public abstract class AbstractOwlCreator {
 			classLogger.info("[{}] Running sql {}", engineLabel, sql);
 			execute(conn, sql);
 		}
+	}
+
+	/**
+	 * Drops an index when it exists. Dialects that understand "DROP INDEX IF
+	 * EXISTS" get the single statement; the rest are probed first.
+	 *
+	 * @param engine    database holding the table
+	 * @param conn      open connection on that database; the caller owns the commit
+	 * @param indexName the index
+	 * @param tableName the table it indexes
+	 * @throws SQLException if the drop fails
+	 */
+	public static void dropIndexIfExists(IRDBMSEngine engine, Connection conn, String indexName, String tableName)
+			throws SQLException {
+		AbstractSqlQueryUtil queryUtil = engine.getQueryUtil();
+		String sql;
+		if (queryUtil.allowIfExistsIndexSyntax()) {
+			sql = queryUtil.dropIndexIfExists(indexName, tableName);
+		} else if (queryUtil.indexExists(conn, indexName, tableName, engine.getDatabase(), engine.getSchema())) {
+			sql = queryUtil.dropIndex(indexName, tableName);
+		} else {
+			return;
+		}
+		classLogger.info("[{}] Running sql {}", engineLabel(engine), sql);
+		execute(conn, sql);
 	}
 
 	/**
