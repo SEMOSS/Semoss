@@ -53,7 +53,6 @@ import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
-import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class BlocksThemeUtils extends AbstractThemeUtils {
 
@@ -254,12 +253,6 @@ public class BlocksThemeUtils extends AbstractThemeUtils {
 			classLogger.error(Constants.STACKTRACE, e);
 			return false;
 		}
-	}
-
-	public static String[] getThemeColTypes(AbstractSqlQueryUtil queryUtil) {
-		return new String[] { "varchar(255)", "varchar(255)", "varchar(255)", "varchar(500)",
-				queryUtil.getClobDataTypeName(), queryUtil.getDateWithTimeDataType(),
-				queryUtil.getBooleanDataTypeName(), "varchar(255)", "varchar(255)" };
 	}
 
 }

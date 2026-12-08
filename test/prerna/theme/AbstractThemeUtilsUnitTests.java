@@ -28,11 +28,9 @@
 package prerna.theme;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -40,63 +38,98 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Locale;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.JdbcTestDatabase;
 
 class AbstractThemeUtilsUnitTests {
 
-	@Test
-	void initializerLooksUpTablesInReadsAndClearsNewBlocksInAWrite() throws Exception {
+	@ParameterizedTest
+	@ValueSource(booleans = { true, false })
+	void initializerCreatesTheTablesTheOwlCreatorDeclares(boolean allowsIfExists) throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			var util = spy(db.engine.getQueryUtil());
-			doReturn(false).when(util).allowsIfExistsTableSyntax();
+			doReturn(allowsIfExists).when(util).allowsIfExistsTableSyntax();
 			when(db.engine.getQueryUtil()).thenReturn(util);
-			doAnswer(invocation -> {
-				db.execute((String) invocation.getArgument(0));
-				return null;
-			}).when(db.engine).insertData(anyString());
 			db.manual();
-			initialize();
+			initialize(db.engine);
+			assertDeclaredColumns(db);
 			assertEquals(0, db.count("ADMIN_THEME"));
 			assertEquals(0, db.count("BLOCKS_TABLE"));
-			verify(db.engine, times(2)).insertData(anyString());
-			// the two table lookups, the blocks column lookup and the read of the blocks
-			// with no creator login type end their reads; the block delete commits
-			verify(db.engine, times(5)).getConnection();
-			verify(db.connection, times(4)).rollback();
+			// the tables and columns are made in one write
 			verify(db.connection, times(1)).commit();
-			verify(db.engine, never()).commit();
-			assertFalse(db.connection.isClosed());
 
-			initialize();
-			verify(db.engine, times(2)).insertData(anyString());
-			verify(db.connection, times(8)).rollback();
-			verify(db.connection, times(1)).commit();
+			// a second start finds every table and column it declares
+			initialize(db.engine);
+			assertDeclaredColumns(db);
 		}
 	}
 
 	@Test
-	void blockDeleteFailureStopsTheInitializer() throws Exception {
+	void initializerAddsTheColumnsAnExistingTableLacks() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
+			db.execute("CREATE TABLE ADMIN_THEME (ID VARCHAR(255), THEME_NAME VARCHAR(255))",
+					"INSERT INTO ADMIN_THEME (ID, THEME_NAME) VALUES ('dark', 'Dark')",
+					"CREATE TABLE BLOCKS_TABLE (ID VARCHAR(255), NAME VARCHAR(255), SECTION VARCHAR(255))");
+			initialize(db.engine);
+			assertDeclaredColumns(db);
+			assertEquals(1, db.count("ADMIN_THEME"));
+			assertEquals("Dark", db.value("SELECT THEME_NAME FROM ADMIN_THEME WHERE ID = 'dark'"));
+		}
+	}
+
+	@Test
+	void aColumnThatCannotBeAddedRollsBackAndStopsTheInitializer() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute("CREATE TABLE ADMIN_THEME (ID VARCHAR(255))");
 			var util = spy(db.engine.getQueryUtil());
-			doReturn(false).when(util).allowsIfExistsTableSyntax();
+			doReturn("ALTER TABLE NO_SUCH_TABLE ADD COLUMN THEME_NAME VARCHAR(255)").when(util)
+					.alterTableAddColumn(anyString(), anyString(), anyString());
 			when(db.engine.getQueryUtil()).thenReturn(util);
 			db.manual();
-			var failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
-					AbstractThemeUtilsUnitTests::initialize);
-			assertTrue(failure.getCause() instanceof java.sql.SQLException);
-			// two table lookups end their reads; the failed block delete is rolled back
-			verify(db.connection, times(3)).rollback();
+			var failure = assertThrows(InvocationTargetException.class, () -> initialize(db.engine));
+			assertTrue(failure.getCause() instanceof SQLException);
+			verify(db.connection, times(1)).rollback();
 			verify(db.connection, never()).commit();
 		}
 	}
 
-	private static void initialize() throws Exception {
-		Method initialize = AbstractThemeUtils.class.getDeclaredMethod("initialize");
+	/**
+	 * Runs the initializer with the schema {@link ThemeOwlCreator} declares.
+	 *
+	 * @param themeDb the test database
+	 * @throws Exception the initializer's failure, wrapped by the reflective call
+	 */
+	private static void initialize(IRDBMSEngine themeDb) throws Exception {
+		Method initialize = AbstractThemeUtils.class.getDeclaredMethod("initialize", IRDBMSEngine.class, List.class);
 		initialize.setAccessible(true);
-		initialize.invoke(null);
+		initialize.invoke(null, themeDb, new ThemeOwlCreator(themeDb.getQueryUtil()).getDBSchema());
+	}
+
+	/**
+	 * Asserts that each table {@link ThemeOwlCreator} declares has every column it
+	 * declares.
+	 *
+	 * @param db the test database
+	 */
+	private static void assertDeclaredColumns(JdbcTestDatabase db) {
+		var util = db.engine.getQueryUtil();
+		for (Pair<String, List<Pair<String, String>>> table : new ThemeOwlCreator(util).getDBSchema()) {
+			List<String> columns = util.getTableColumns(db.connection, table.getValue0(), null, null).stream()
+					.map(column -> column.toUpperCase(Locale.ROOT)).toList();
+			for (Pair<String, String> column : table.getValue1()) {
+				assertTrue(columns.contains(column.getValue0()), table.getValue0() + " lacks " + column.getValue0());
+			}
+		}
 	}
 }
