@@ -289,6 +289,7 @@ public final class UserAuditTrailUtils {
 			classLogger.error("Failed to prepare audit event type={} action={}", event.eventType, event.action, e);
 			return;
 		}
+		forwardToSecurityAuditStream(event);
 
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
 		if (userTrackingDb == null) {
@@ -321,6 +322,29 @@ public final class UserAuditTrailUtils {
 		} catch (Exception e) {
 			classLogger.error("Failed to record audit event type={} action={} targetType={} targetId={}",
 					event.eventType, event.action, event.targetType, event.targetId, e);
+		}
+	}
+
+	/**
+	 * Writes one line for the event to the security audit stream logger, which
+	 * reaches the console, the log file and, where a site has configured it, a
+	 * SIEM over syslog (see {@code log4j2.xml}). The trail stays the system of
+	 * record; the line is a notification and holds no free text from the caller.
+	 * A failure here never stops the event from being recorded.
+	 */
+	private static void forwardToSecurityAuditStream(AuditEvent event) {
+		try {
+			String line = "event=" + event.eventType + " category=" + event.category + " severity=" + event.severity
+					+ " status=" + event.status + " actor=" + Utility.cleanLogString(event.actorUserId) + " target="
+					+ event.targetType + ":" + Utility.cleanLogString(event.targetId);
+			Logger stream = SemossLogUtils.getSecurityAuditLogger();
+			if (event.status == AuditStatus.SUCCESS) {
+				stream.info(line);
+			} else {
+				stream.warn(line);
+			}
+		} catch (RuntimeException e) {
+			classLogger.debug("Could not write the audit event to the security audit stream", e);
 		}
 	}
 
