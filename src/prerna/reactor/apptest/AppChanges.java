@@ -206,6 +206,8 @@ public final class AppChanges {
     }
     static void requirePass(Map<String,Object> report, String project, String change, String commit, String portalHash,
             Map<String,String> expected) {
+        if ("TINYBROWSER_WASM".equals(report.get("browserEngine")))
+            throw new IllegalArgumentException("Experimental browser-side TinyBrowser results cannot authorize automatic merges. Use backend Chromium or validated native replay for the merge gate.");
         if (!"COMPLETED".equals(report.get("status")) || !project.equals(report.get("target")) || !change.equals(report.get("changeId"))
                 || !commit.equals(report.get("candidateCommit")) || !portalHash.equals(report.get("portalHash")))
             throw new IllegalArgumentException("Test evidence does not match this candidate commit and built portal");

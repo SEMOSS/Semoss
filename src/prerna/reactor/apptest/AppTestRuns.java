@@ -125,6 +125,7 @@ final class AppTestRuns {
     static String start(String owner, String projectId, String scenario, String suite, List<String> pages,
             String applicationUrl, String sessionId, String cookieName, int repeat, List<String> recordingIds, boolean all,
             AppTestEnvironment.Definition database, AppTestBrowserOptions browserOptions) {
+        boolean wasm = AppTestBrowserPolicy.usesWasm();
         var candidate=prerna.util.AppChangeScope.current(projectId);
         if(AppChanges.active(projectId) && candidate==null)throw new IllegalArgumentException("An app candidate is being edited/tested; wait for its merge gate before running normal app tests");
         int replays = Math.max(1, Math.min(MAX_REPEAT, repeat));
@@ -172,13 +173,13 @@ final class AppTestRuns {
             register(runId, run);
             return runId;
         }
-        if (database == null && (sessionId == null || sessionId.isBlank())) {
+        if (!wasm && database == null && (sessionId == null || sessionId.isBlank())) {
             throw new IllegalArgumentException("A signed-in browser session is required to replay app tests. Run from the app editor after signing in.");
         }
         if (!ACTIVE_PROJECTS.add(projectId)) throw new IllegalArgumentException("An app test run is already active for this app. Close its inspection window or wait for it to finish before starting another shared-data workflow.");
         try {
         AppTestEnvironment.Portal portal;
-        try { portal = database == null ? null : AppTestEnvironment.portal(projectId); }
+        try { portal = database == null && !wasm ? null : AppTestEnvironment.portal(projectId); }
         catch (IOException failure) { throw new IllegalArgumentException("TEST_PREVIEW_UNAVAILABLE: " + failure.getMessage(), failure); }
         URI root = AppTestRunner.appRoot(applicationUrl == null ? Utility.getApplicationUrl() : applicationUrl, projectId);
         List<Map<String, Object>> selected = recordings;
@@ -214,9 +215,12 @@ final class AppTestRuns {
             Path reportFolder = AppTestRecordings.legacyFolder(projectId).resolve("reports").resolve(ownerDirectory(owner));
             WORKERS.execute(() -> {
                 try {
-                Map<String, Object> result = AppTestRunner.run(runId, projectId, root, sessionId, cookieName, selected,
-                        reportFolder, deadline, replays, progress -> update(run, projectId, pending, progress), owner, database, portal, browserOptions);
-                if (!result.containsKey("reportWarning")) result.put("privateReportRunId", runId);
+                Map<String, Object> result = wasm
+                        ? AppTestWasm.run(runId, projectId, root, selected, deadline, replays,
+                                progress -> update(run, projectId, pending, progress), owner, database, portal)
+                        : AppTestRunner.run(runId, projectId, root, sessionId, cookieName, selected,
+                                reportFolder, deadline, replays, progress -> update(run, projectId, pending, progress), owner, database, portal, browserOptions);
+                if (!wasm && !result.containsKey("reportWarning")) result.put("privateReportRunId", runId);
                 update(run, projectId, pending, result);
                 } catch (RuntimeException | AssertionError failure) {
                     LOGGER.error("Unexpected app test worker failure: project={}, run={}",projectId,runId,failure);
@@ -248,6 +252,7 @@ final class AppTestRuns {
         Map<String, Object> next = new LinkedHashMap<>(progress);
         for (String field : List.of("mode", "fixtureHash", "portalHash", "headless", "keepOpen", "changeId", "candidateCommit"))
             if (initial.containsKey(field)) next.put(field, initial.get(field));
+        next.putIfAbsent("startedAt", initial.get("startedAt"));
         next.put("version", 1);
         next.put("expiresAt", initial.get("expiresAt"));
         next.put("repeat", initial.get("repeat"));
