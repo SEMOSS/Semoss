@@ -49,6 +49,7 @@ import prerna.om.Insight;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sandbox.ISandbox;
+import prerna.util.sandbox.SandboxResultFolder;
 
 /**
  * A query export is written by the Python worker and read back by Java. With a sandbox the worker
@@ -85,7 +86,7 @@ class PandasFrameExportFolderUnitTests {
 			frame.exportFolder();
 
 			assertTrue(folder.isDirectory());
-			assertEquals(PandasFrame.EXPORT_FOLDER, folder.getName());
+			assertEquals(SandboxResultFolder.FOLDER_NAME, folder.getName());
 			assertEquals(this.cache.toFile(), folder.getParentFile().getParentFile());
 			verify(sandbox, times(2)).grantFolder(folder.getAbsolutePath());
 			// no session on the thread: the folder belongs to the insight, never to a name every user shares

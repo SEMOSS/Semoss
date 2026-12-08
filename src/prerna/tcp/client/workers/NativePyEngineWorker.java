@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.tcp.client.workers;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +45,7 @@ import prerna.om.Insight;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.tcp.PayloadStruct;
 import prerna.util.Utility;
+import prerna.util.sandbox.SandboxResultFolder;
 
 /**
  * Runs a database query that a Python process asks for, as the given user. Any
@@ -73,8 +75,9 @@ public class NativePyEngineWorker implements Runnable {
 	}
 
 	/**
-	 * Creates a worker that writes the query results to a file in the insight's
-	 * folder, unless the request asks for JSON.
+	 * Creates a worker that writes the query results to a file the Python process
+	 * reads, unless the request asks for JSON. Without a sandbox the file goes in
+	 * the insight's folder.
 	 *
 	 * @param user    the user the query runs as
 	 * @param ps      the request from the Python process
@@ -98,7 +101,7 @@ public class NativePyEngineWorker implements Runnable {
 	}
 
 	/** Writes the rows to a file and sets the payload to the path the Python process should open. */
-	private void writeResultFile(IRawSelectWrapper wrapper) throws IOException {
+	void writeResultFile(IRawSelectWrapper wrapper) throws IOException {
 		String name = "a_" + Utility.getRandomString(5) + ".json";
 		Path nonoDir = this.sandbox == null ? null : this.sandbox.nonoResultDir();
 		if (nonoDir != null) {
@@ -109,7 +112,13 @@ public class NativePyEngineWorker implements Runnable {
 			return;
 		}
 		if (this.sandbox == null || !this.sandbox.isOpenShell()) {
-			String fileLocation = insight.getInsightFolder() + "/" + name;
+			// With a sandbox on, a saved insight's folder is inside its project, and a user who can
+			// only view the project sees a read-only snapshot of it, taken before this file existed.
+			// The result folder is outside every project and granted read-write, so the worker sees
+			// the file at once and deletes it after reading.
+			File resultFolder = SandboxResultFolder.forUser(this.user, insight.getInsightId());
+			String folder = resultFolder != null ? resultFolder.getAbsolutePath() : insight.getInsightFolder();
+			String fileLocation = folder + "/" + name;
 			Utility.writeResultToJson(fileLocation, wrapper, null, ESCAPE_QUOTES);
 			ps.payload = new Object[] { fileLocation.replace("\\", "/") };
 			return;
