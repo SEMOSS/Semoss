@@ -46,6 +46,7 @@ import java.util.regex.Pattern;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.engine.logging.ProjectErrorStore;
 import prerna.om.Insight;
 import prerna.om.Pixel;
 import prerna.om.PixelList;
@@ -146,6 +147,7 @@ public class PixelRunner {
 			expression = PixelPreProcessor.preProcessPixel(expression.trim(), this.encodingList,
 					this.encodedTextToOriginal);
 		} catch (SemossPixelException e) {
+			ProjectErrorStore.recordSyntax(insight, expression, e);
 			// treat this as a META so that FE doesn't record it
 			addInvalidSyntaxResult(expression, new NounMetadata(e.getMessage(), PixelDataType.INVALID_SYNTAX,
 					PixelOperationType.ERROR, PixelOperationType.INVALID_SYNTAX), false);
@@ -190,6 +192,7 @@ public class PixelRunner {
 		} catch (ParserException | LexerException | IOException e) {
 			// we only need to catch invalid syntax here
 			// other exceptions are caught in lazy translation
+			ProjectErrorStore.recordSyntax(insight, expression, e);
 			trackInvalidSyntaxError(expression, e);
 			classLogger.error("Invalid pixel command: {}", expression, e);
 			String eMessage = e.getMessage();
@@ -208,6 +211,9 @@ public class PixelRunner {
 			// treat this as a META so that FE doesn't record it
 			addInvalidSyntaxResult(expression, new NounMetadata(eMessage, PixelDataType.INVALID_SYNTAX,
 					PixelOperationType.ERROR, PixelOperationType.INVALID_SYNTAX), false);
+		} catch (RuntimeException | AssertionError e) {
+			ProjectErrorStore.recordPixel(insight, null, expression, e, null, true);
+			throw e;
 		} finally {
 			// help clean up
 			if (translation != null) {
@@ -349,6 +355,23 @@ public class PixelRunner {
 		return copy;
 	}
 
+	NounMetadata findErrorResult(NounMetadata result) {
+		if (result.getNounType() == PixelDataType.ERROR || !Collections.disjoint(errorOpTypes, result.getOpType())) {
+			return result;
+		}
+		List<NounMetadata> additional = result.getAdditionalReturn();
+		if (additional != null) {
+			synchronized (additional) {
+				for (NounMetadata entry : additional) {
+					if (entry.getNounType() == PixelDataType.ERROR || !Collections.disjoint(errorOpTypes, entry.getOpType())) {
+						return entry;
+					}
+				}
+			}
+		}
+		return null;
+	}
+
 	private void determineErrorOrWarning(Pixel pixel, NounMetadata result) {
 		// if the result is a direct error
 		if (!Collections.disjoint(errorOpTypes, result.getOpType())) {
@@ -399,11 +422,13 @@ public class PixelRunner {
 	}
 
 	private void throwCancellationException() {
+		ProjectErrorStore.recordCancellation(this.insight);
 		throw new SemossPixelException(CANCELLED_MESSAGE, false);
 	}
 
-	private boolean isCancellationException(SemossPixelException ex) {
-		return ex != null && !ex.isContinueThreadOfExecution() && CANCELLED_MESSAGE.equals(ex.getMessage());
+	boolean isCancellationException(Exception ex) {
+		return ex instanceof SemossPixelException pixelError && !pixelError.isContinueThreadOfExecution()
+				&& CANCELLED_MESSAGE.equals(ex.getMessage());
 	}
 
 	public List<NounMetadata> getResults() {

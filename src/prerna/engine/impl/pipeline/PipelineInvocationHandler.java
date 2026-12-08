@@ -232,13 +232,53 @@ public class PipelineInvocationHandler implements InvocationHandler {
 			decision = EngineAccessGuard.check(this.engineId, this.catalogType, this.forPlatformUse, method, args);
 		} catch (EngineAccessRefusedException refusal) {
 			logRefusal(method, args, refusal);
+			recordModelFailure(method, args, refusal, null);
 			throw refusal;
 		}
 		EngineCallPermission.State previous = EngineCallPermission.begin(this.answering, decision.grantee());
-		try {
-			return invokeWithPipeline(method, args, decision);
+		ModelErrorCapture errorCapture = capturesModelErrors(method) ? new ModelErrorCapture() : null;
+		try (var errorScope = prerna.engine.logging.ProjectErrorStore.openModelCall()) {
+			try {
+				return invokeWithPipeline(method, args, decision, errorCapture);
+			} catch (Throwable failure) {
+				recordModelFailure(method, args, failure, errorCapture);
+				throw failure;
+			}
 		} finally {
 			EngineCallPermission.restore(previous);
+		}
+	}
+
+	private boolean capturesModelErrors(Method method) {
+		return this.catalogType == IEngine.CATALOG_TYPE.MODEL
+				&& java.util.Set.of("ask", "askRoom", "embeddings", "imageEmbeddings", "instruct").contains(method.getName());
+	}
+
+	private void recordModelFailure(Method method, Object[] args, Throwable failure, ModelErrorCapture capture) {
+		if (capturesModelErrors(method)) {
+			Insight insight = contextInsight(args);
+			prerna.engine.logging.ProjectErrorStore.recordModel(insight, ThreadStore.getUser(),
+					this.engineId, method.getName(), roomId(args, insight), failure,
+					capture == null ? null : capture.request, capture == null ? "UNAVAILABLE" : capture.status);
+		}
+	}
+
+	/** Request snapshots stay local to one invocation, including nested router attempts. */
+	private static final class ModelErrorCapture {
+		private String request;
+		private String status = "UNAVAILABLE";
+
+		private void snapshot(Method method, Object[] args, boolean enabled) {
+			status = enabled ? "CAPTURED" : "NOT_TRACKED";
+			if (!enabled) return;
+			try {
+				request = prerna.security.SecretRedactor.redactError(
+						prerna.usertracking.AuditSanitizer.toSanitizedJson(serializeAuditPayload(method, args, null, false)));
+			} catch (RuntimeException failure) {
+				// Diagnostic serialization must never replace the engine's own result or failure.
+				request = null;
+				status = "UNAVAILABLE";
+			}
 		}
 	}
 
@@ -365,7 +405,8 @@ public class PipelineInvocationHandler implements InvocationHandler {
 	 * @return what the engine returned
 	 * @throws Throwable what the engine or its pipeline threw
 	 */
-	private Object invokeWithPipeline(Method method, Object[] args, EngineAccessDecision decision) throws Throwable {
+	private Object invokeWithPipeline(Method method, Object[] args, EngineAccessDecision decision,
+			ModelErrorCapture errorCapture) throws Throwable {
 		if (method.isAnnotationPresent(IgnoreEngineLogging.class)) {
 			try {
 				return this.engineInvoker.invoke(method, args);
@@ -376,6 +417,7 @@ public class PipelineInvocationHandler implements InvocationHandler {
 
 		Logger engineSpecificLogger = this.getEngineLogger.get();
 		boolean keepInputOutput = this.keepInputOutput.get();
+		if (errorCapture != null) errorCapture.snapshot(method, args, keepInputOutput);
 
 		String methodName = method.getName();
 		Map<String, String> newMdc = callContext(methodName, args);
@@ -554,6 +596,7 @@ public class PipelineInvocationHandler implements InvocationHandler {
 
 			// === ACTUAL METHOD EXECUTION ===
 			{
+				if (errorCapture != null) errorCapture.snapshot(method, args, keepInputOutput);
 				String requestSnapshot = keepInputOutput ? serializeAuditPayload(method, args, null, false) : null;
 				Instant start = Instant.now();
 				try {
