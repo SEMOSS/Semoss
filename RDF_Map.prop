@@ -223,6 +223,9 @@ AGENT_DEFAULT_TOOLS_ENABLE_NODE false
 
 # App regression browser: absent/false uses Playwright Chromium.
 # APP_TEST_USE_TINYBROWSER true
+# Experimental UI-hosted WASM is the default TinyBrowser runtime; keep the Testing tab open.
+# Set NATIVE to retain the executable/CDP pilot instead.
+# APP_TEST_TINYBROWSER_RUNTIME WASM
 # TinyBrowser is headless-only. Provision its native binary on the backend PATH,
 # or set an executable path (not a shell command); no runtime download occurs.
 # APP_TEST_TINYBROWSER_PATH /path/to/tinybrowser

@@ -42,6 +42,17 @@ public final class AppTestBrowserPolicy {
         return configured != null && Boolean.parseBoolean(configured.trim());
     }
 
+    /** The experimental UI branch hosts WASM by default; NATIVE retains the daemon pilot. */
+    static boolean usesWasm() {
+        String runtime = Utility.getDIHelperProperty("APP_TEST_TINYBROWSER_RUNTIME");
+        if (usesTinyBrowser() && runtime != null && !runtime.isBlank()
+                && !runtime.equalsIgnoreCase("WASM") && !runtime.equalsIgnoreCase("NATIVE"))
+            throw new IllegalArgumentException("APP_TEST_TINYBROWSER_RUNTIME must be WASM or NATIVE");
+        return usesTinyBrowser() && (runtime == null || runtime.isBlank() || runtime.equalsIgnoreCase("WASM"));
+    }
+
+    static String engine() { return usesWasm() ? "TINYBROWSER_WASM" : usesTinyBrowser() ? "TINYBROWSER" : "CHROMIUM"; }
+
     /** Missing, blank and invalid settings keep headed playback disabled. */
     public static boolean allowsHeaded() {
         String configured = Utility.getDIHelperProperty(ALLOW_HEADED_PROPERTY);
