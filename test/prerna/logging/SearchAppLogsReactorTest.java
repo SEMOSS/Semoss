@@ -69,6 +69,32 @@ class SearchAppLogsReactorTest {
 		assertFalse(result.hasMore());
 	}
 
+	@Test
+	void groupsStackTraceLinesWithTheirEventAndFiltersByUser() throws Exception {
+		File active = write("app.log",
+				"[INFO ] 2026-12-07 10:00:00 a.B:1 [user=bob@x.com] fine\n"
+						+ "[ERROR] 2026-12-07 10:00:01 a.B:2 [user=amy@x.com] boom\n"
+						+ "java.lang.IllegalStateException: x\n"
+						+ "\tat a.B.run(B.java:2)\n"
+						+ "[WARN ] 2026-12-07 10:00:02 a.B:3 [user=bob@x.com] careful\n");
+
+		SearchAppLogsReactor.SearchResult all = SearchAppLogsReactor.searchFiles(
+				List.of(active), "", Set.of(), "", 0, 10);
+		assertEquals(3, all.lines().size());
+		assertEquals("[ERROR] 2026-12-07 10:00:01 a.B:2 [user=amy@x.com] boom\n"
+				+ "java.lang.IllegalStateException: x\n\tat a.B.run(B.java:2)", all.lines().get(1));
+
+		SearchAppLogsReactor.SearchResult amy = SearchAppLogsReactor.searchFiles(
+				List.of(active), "", Set.of(), "AMY", 0, 10);
+		assertEquals(1, amy.lines().size());
+		assertTrue(amy.lines().get(0).contains("IllegalStateException"));
+
+		SearchAppLogsReactor.SearchResult paged = SearchAppLogsReactor.searchFiles(
+				List.of(active), "", Set.of(), "", 1, 1);
+		assertTrue(paged.lines().get(0).startsWith("[ERROR]"));
+		assertTrue(paged.hasMore());
+	}
+
 	private File write(String name, String content) throws Exception {
 		Path file = tempDir.resolve(name);
 		Files.writeString(file, content);

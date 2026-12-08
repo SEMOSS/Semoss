@@ -30,12 +30,16 @@ package prerna.logging;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -63,11 +67,13 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  *   "projectId": "X",
  *   "query": "timed out",       // optional, case-insensitive substring match
  *   "levels": "ERROR,WARN",     // optional, comma-separated
+ *   "user": "jane@x.com",       // optional, case-insensitive substring of the user id
  *   "offset": "0",
  *   "limit": "50"
  * }]);
  * </pre>
- * Returns {@code {"lines": [...], "hasMore": bool}} - lines are newest-first.
+ * Returns {@code {"lines": [...], "hasMore": bool}} - newest-first; each entry is a whole
+ * event (header plus any stack-trace lines, joined with newlines).
  * <p>
  * Security: owner-only, same rule {@code InsightWebsocket}'s app_logs watch
  * gate uses - logs can expose request/response payloads and other users'
@@ -80,6 +86,10 @@ public class SearchAppLogsReactor extends AbstractReactor {
 	private static final int DEFAULT_LIMIT = 50;
 	private static final int MAX_LIMIT = 500;
 	private static final int MAX_OFFSET = 10_000;
+	private static final int MAX_RECORD_CHARS = 65_536;
+	private static final Pattern RECORD_HEADER = Pattern.compile("^\\[[A-Za-z]+\\s*\\]");
+	// only the header line carries the user, so look no further than the first line
+	private static final Pattern USER_FIELD = Pattern.compile("^[^\\n]*?\\[user=([^\\]]*)\\]");
 
 	public SearchAppLogsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PARAM_VALUES_MAP.getKey() };
@@ -114,35 +124,64 @@ public class SearchAppLogsReactor extends AbstractReactor {
 		Set<String> levels = parseLevels(getString(params, "levels"));
 		int offset = clampOffset(parseLong(getString(params, "offset"), 0L));
 		int limit = clampLimit(parseLong(getString(params, "limit"), DEFAULT_LIMIT));
+		String userFilter = getString(params, "user");
 
 		String projectName = SecurityProjectUtils.getProjectAliasForId(projectId);
 		List<File> files = resolveLogFiles(projectId, projectName);
-		SearchResult searchResult = searchFiles(files, query, levels, offset, limit);
+		SearchResult searchResult = searchFiles(files, query, levels, userFilter, offset, limit);
 		return buildResult(searchResult.lines(), searchResult.hasMore());
 	}
 
 	static SearchResult searchFiles(List<File> files, String query, Set<String> levels, int offset, int limit) {
+		return searchFiles(files, query, levels, "", offset, limit);
+	}
+
+	/**
+	 * Searches newest-first. A record is a header line plus the continuation lines
+	 * (stack trace frames, wrapped messages) that follow it, so filters and paging
+	 * always act on whole events. Each returned entry is one record, its lines
+	 * joined with newlines.
+	 */
+	static SearchResult searchFiles(List<File> files, String query, Set<String> levels, String user, int offset,
+			int limit) {
 		List<String> matches = new ArrayList<>(limit);
-		int matchedLines = 0;
+		int matchedRecords = 0;
 		boolean hasMore = false;
+		String userNeedle = user == null ? "" : user.toLowerCase();
 		for (File file : files) {
 			try (ReversedLinesFileReader reader = ReversedLinesFileReader.builder()
 					.setFile(file)
 					.setCharset(StandardCharsets.UTF_8)
 					.get()) {
+				// lines arrive bottom-up, so continuation lines are collected until their header is reached
+				Deque<String> continuation = new ArrayDeque<>();
 				String line;
-				while ((line = reader.readLine()) != null) {
-					if (!matchesFilter(line, query, levels)) {
+				while (!hasMore) {
+					line = reader.readLine();
+					String record = null;
+					if (line == null) {
+						record = continuation.isEmpty() ? null : String.join("\n", continuation);
+					} else if (isRecordHeader(line)) {
+						continuation.addFirst(line);
+						record = String.join("\n", continuation);
+						continuation.clear();
+					} else {
+						continuation.addFirst(line);
 						continue;
 					}
-					if (matchedLines >= offset) {
-						if (matches.size() == limit) {
-							hasMore = true;
-							break;
+					if (record != null && matchesFilter(record, query, levels, userNeedle)) {
+						if (matchedRecords >= offset) {
+							if (matches.size() == limit) {
+								hasMore = true;
+								break;
+							}
+							matches.add(truncate(record));
 						}
-						matches.add(line);
+						matchedRecords++;
 					}
-					matchedLines++;
+					if (line == null) {
+						break;
+					}
 				}
 			} catch (IOException e) {
 				classLogger.warn("Could not read log file '{}'", file.getPath(), e);
@@ -153,6 +192,17 @@ public class SearchAppLogsReactor extends AbstractReactor {
 		}
 
 		return new SearchResult(matches, hasMore);
+	}
+
+	/** A record starts with its level, e.g. "[ERROR]"; anything else continues the previous record. */
+	static boolean isRecordHeader(String line) {
+		return RECORD_HEADER.matcher(line).find();
+	}
+
+	private static String truncate(String record) {
+		return record.length() > MAX_RECORD_CHARS
+				? record.substring(0, MAX_RECORD_CHARS) + " ...[truncated]"
+				: record;
 	}
 
 	// -- private helpers --------------------------------------------------------
@@ -167,11 +217,11 @@ public class SearchAppLogsReactor extends AbstractReactor {
 		return AppLogManager.getLogFiles(projectId, projectName);
 	}
 
-	private static boolean matchesFilter(String line, String query, Set<String> levels) {
+	private static boolean matchesFilter(String record, String query, Set<String> levels, String userNeedle) {
 		if (!levels.isEmpty()) {
 			boolean levelMatch = false;
 			for (String level : levels) {
-				if (line.startsWith("[" + level)) {
+				if (record.startsWith("[" + level)) {
 					levelMatch = true;
 					break;
 				}
@@ -180,10 +230,13 @@ public class SearchAppLogsReactor extends AbstractReactor {
 				return false;
 			}
 		}
-		if (!query.isEmpty() && !line.toLowerCase().contains(query)) {
-			return false;
+		if (!userNeedle.isEmpty()) {
+			Matcher m = USER_FIELD.matcher(record);
+			if (!m.find() || !m.group(1).toLowerCase().contains(userNeedle)) {
+				return false;
+			}
 		}
-		return true;
+		return query.isEmpty() || record.toLowerCase().contains(query);
 	}
 
 	private Set<String> parseLevels(String raw) {
