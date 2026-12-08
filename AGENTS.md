@@ -65,3 +65,24 @@ public ReactorDefinition getReactorDefinition() {
 - **Migrating.** Those three methods are deprecated. New code does not override them, and a
   change that touches a reactor still overriding them moves the values into
   `getReactorDefinition()`, as each method's javadoc shows, and deletes the old methods.
+
+## A value goes into a pixel through PixelUtility.toPixelJson
+
+Code that builds a pixel writes each value with `PixelUtility.toPixelJson`, never as a Gson or
+org.json string or with quotes added by hand:
+
+```java
+String pixel = "SetProjectMetadata(project=[" + PixelUtility.toPixelJson(projectId) + "], meta=["
+		+ PixelUtility.toPixelJson(meta) + "]);";
+```
+
+- **What it writes.** JSON: a string with JSON's escapes, a list as a pixel list, a map as a pixel
+  map. Pixel reads a quoted value the way JSON does, so a backslash and the character after it
+  are one escape and `"C:\\temp\\"` is the text `C:\temp\`. A `<` that starts a string is written
+  as a unicode escape, so the value is never read as an encode block.
+- **Own Gson settings.** Code whose values need its own Gson, such as Automation's explicit nulls,
+  passes the tree: `PixelUtility.toPixelJson(gson.toJsonTree(value))`.
+- **Encode blocks.** `"<encode>...</encode>"` carries text written by hand, such as code in a
+  recipe step. The block is the whole quoted value: its opening tag right after the opening quote
+  and its closing tag right before the closing quote. Each value can be its own block, and a tag
+  anywhere else in a value is part of its text.
