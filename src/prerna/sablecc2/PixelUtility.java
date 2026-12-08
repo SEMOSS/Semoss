@@ -48,9 +48,14 @@ import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonParser;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.auth.User;
@@ -352,6 +357,120 @@ public class PixelUtility {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Writes a value as pixel text that a reactor reads back unchanged. The text is
+	 * JSON: a list becomes a pixel list, a map a pixel map, and a string is quoted
+	 * with JSON's escapes, which the lexer and {@link #decodeEscapedString(String)}
+	 * read the same way. One character is written differently: a {@code <} that
+	 * starts a string is written as a unicode escape, so {@link PixelPreProcessor}
+	 * never reads the string as an encode block.
+	 * <p>
+	 * Use it for every value put into a pixel, such as
+	 * {@code "Reactor(key=[" + PixelUtility.toPixelJson(value) + "])"}, in place of
+	 * a Gson or org.json string or quotes added by hand.
+	 *
+	 * @param value a string, number, boolean, map, collection, array, Gson
+	 *              {@link JsonElement}, org.json {@link JSONObject} or
+	 *              {@link JSONArray}, or null
+	 * @return the pixel text for the value
+	 */
+	public static String toPixelJson(Object value) {
+		StringBuilder pixel = new StringBuilder();
+		appendPixelJson(toJsonElement(value), pixel);
+		return pixel.toString();
+	}
+
+	/**
+	 * Converts a value to a Gson tree. A Gson tree is used as it is, so a caller
+	 * with its own Gson settings can pass {@code gson.toJsonTree(value)}.
+	 *
+	 * @param value the value
+	 * @return the value as a Gson tree
+	 */
+	private static JsonElement toJsonElement(Object value) {
+		if (value == null || JSONObject.NULL.equals(value)) {
+			return JsonNull.INSTANCE;
+		}
+		if (value instanceof JsonElement element) {
+			return element;
+		}
+		if (value instanceof JSONObject || value instanceof JSONArray) {
+			return JsonParser.parseString(value.toString());
+		}
+		return GSON.toJsonTree(value);
+	}
+
+	/**
+	 * Appends a Gson tree as pixel JSON.
+	 *
+	 * @param element the tree
+	 * @param pixel   receives the text
+	 */
+	private static void appendPixelJson(JsonElement element, StringBuilder pixel) {
+		if (element.isJsonNull()) {
+			pixel.append("null");
+		} else if (element.isJsonArray()) {
+			pixel.append('[');
+			boolean first = true;
+			for (JsonElement item : element.getAsJsonArray()) {
+				if (!first) {
+					pixel.append(',');
+				}
+				appendPixelJson(item, pixel);
+				first = false;
+			}
+			pixel.append(']');
+		} else if (element.isJsonObject()) {
+			pixel.append('{');
+			boolean first = true;
+			for (Map.Entry<String, JsonElement> entry : element.getAsJsonObject().entrySet()) {
+				if (!first) {
+					pixel.append(',');
+				}
+				appendPixelString(entry.getKey(), pixel);
+				pixel.append(':');
+				appendPixelJson(entry.getValue(), pixel);
+				first = false;
+			}
+			pixel.append('}');
+		} else if (element.getAsJsonPrimitive().isString()) {
+			appendPixelString(element.getAsString(), pixel);
+		} else {
+			pixel.append(element.toString());
+		}
+	}
+
+	/**
+	 * Appends a string as a quoted pixel value with JSON's escapes, writing a
+	 * {@code <} that starts it as a unicode escape.
+	 *
+	 * @param text  the string
+	 * @param pixel receives the quoted value
+	 */
+	private static void appendPixelString(String text, StringBuilder pixel) {
+		pixel.append('"');
+		for (int i = 0; i < text.length(); i++) {
+			char current = text.charAt(i);
+			switch (current) {
+			case '"' -> pixel.append("\\\"");
+			case '\\' -> pixel.append("\\\\");
+			case '\n' -> pixel.append("\\n");
+			case '\r' -> pixel.append("\\r");
+			case '\t' -> pixel.append("\\t");
+			case '\b' -> pixel.append("\\b");
+			case '\f' -> pixel.append("\\f");
+			default -> {
+				if (current < ' ' || (current == '<' && i == 0)) {
+					pixel.append(String.format("\\u%04x", (int) current));
+				} else {
+					pixel.append(current);
+				}
+			}
+			}
+		}
+		pixel.append('"');
 	}
 
 	/**
