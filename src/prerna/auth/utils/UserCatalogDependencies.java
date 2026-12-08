@@ -73,7 +73,8 @@ public final class UserCatalogDependencies {
 	}
 
 	/**
-	 * Reads what a catalog item the user can view depends on.
+	 * Reads what a catalog item the user can view, or a discoverable one, depends
+	 * on.
 	 *
 	 * @param user      the signed in user
 	 * @param catalogId the engine or project

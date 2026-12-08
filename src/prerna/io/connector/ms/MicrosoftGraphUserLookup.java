@@ -337,9 +337,10 @@ public class MicrosoftGraphUserLookup {
 	}
 
 	/**
-	 * Finds which users already have an account. A user has one when the security
-	 * database holds their id, or holds their email as an id or an email (an admin
-	 * can add a user under their email before they first sign in).
+	 * Finds which users already have a Microsoft account, so adding them adds no
+	 * account: one with their id, or one awaiting their first sign in, which that
+	 * sign in claims (an admin can add a user under their email before they first
+	 * sign in).
 	 *
 	 * @param users users in the SEMOSS user shape
 	 * @return the ids of the users that already have an account
@@ -362,7 +363,8 @@ public class MicrosoftGraphUserLookup {
 		if (ids.isEmpty() && emails.isEmpty()) {
 			return existingIds;
 		}
-		Set<String> matched = SecurityQueryUtils.findExistingUserIdsAndEmails(ids, emails);
+		Set<String> matched = SecurityQueryUtils.findExistingUserIdsAndEmails(ids, emails,
+				AuthProvider.MICROSOFT.getLabel());
 		for (Map<String, Object> user : users) {
 			String id = ValueUtils.trimToNull(user.get(Constants.USER_MAP_ID));
 			String email = normalizeEmail(user.get(Constants.USER_MAP_EMAIL));

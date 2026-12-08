@@ -381,7 +381,7 @@ public class UserTrackingUtils {
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);
 		}
-		syncIndexes(userTrackingDb);
+		syncIndexes(userTrackingDb, utoc);
 		AuditChainStore.initialize(userTrackingDb);
 	}
 
@@ -402,12 +402,13 @@ public class UserTrackingUtils {
 	 * Indexes only speed up reads, so a failure is logged and never blocks startup.
 	 *
 	 * @param userTrackingDb the user tracking database
+	 * @param owlCreator     the creator that declares the indexes
 	 */
-	private static void syncIndexes(IRDBMSEngine userTrackingDb) {
+	private static void syncIndexes(IRDBMSEngine userTrackingDb, UserTrackingOwlCreator owlCreator) {
 		Connection conn = null;
 		try {
 			conn = userTrackingDb.getConnection();
-			AbstractOwlCreator.syncIndexes(userTrackingDb, conn, UserTrackingOwlCreator.getIndexes());
+			owlCreator.syncIndexes(userTrackingDb, conn);
 			if (!conn.getAutoCommit()) {
 				conn.commit();
 			}

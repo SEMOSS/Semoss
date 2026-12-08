@@ -1451,16 +1451,19 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Sets the email of the user with this id and login type. The email is trimmed,
 	 * and a blank email is stored as null.
 	 * 
-	 * @param userId
-	 * @param userType
-	 * @param newEmail
+	 * @param userId   the user's id
+	 * @param userType the user's login type
+	 * @param newEmail the email
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void updateUserEmail(String userId, String userType, String newEmail) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "UPDATE SMSS_USER SET EMAIL=? WHERE ID=? AND TYPE=?";
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				securityDb.getQueryUtil().setStringEmptyAsNullable(ps, parameterIndex++, StringUtils.trim(newEmail));
 				ps.setString(parameterIndex++, userId);
@@ -1472,6 +1475,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user email", e);
 			throw new IllegalArgumentException("An error occurred updating this user's email");
 		}
+		requireAnAccountMatched(updated, userId, userType);
 		auditUserAdmin(null, AuditEventType.USER_UPDATE, userId, userType, null,
 				Map.of("email", String.valueOf(newEmail)), Map.of("changedFields", List.of("email")));
 	}
@@ -1482,13 +1486,16 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * @param userId      the user's id
 	 * @param userType    the user's login type
 	 * @param isPublisher whether the user can publish
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void setUserPublisher(String userId, String userType, boolean isPublisher) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "UPDATE SMSS_USER SET PUBLISHER=? WHERE ID=? AND TYPE=?";
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				ps.setBoolean(parameterIndex++, isPublisher);
 				ps.setString(parameterIndex++, userId);
@@ -1500,6 +1507,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user publisher privilege", e);
 			throw new IllegalArgumentException("An error occurred setting this user as a publisher");
 		}
+		requireAnAccountMatched(updated, userId, userType);
 		auditUserAdmin(null, AuditEventType.USER_ROLE_UPDATE, userId, userType, null, Map.of("publisher", isPublisher),
 				null);
 	}
@@ -1510,13 +1518,16 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * @param userId     the user's id
 	 * @param userType   the user's login type
 	 * @param isExporter whether the user can export
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void setUserExporter(String userId, String userType, boolean isExporter) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "UPDATE SMSS_USER SET EXPORTER=? WHERE ID=? AND TYPE=?";
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				ps.setBoolean(parameterIndex++, isExporter);
 				ps.setString(parameterIndex++, userId);
@@ -1528,15 +1539,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user exporter privilege", e);
 			throw new IllegalArgumentException("An error occurred setting this user as an exporter");
 		}
+		requireAnAccountMatched(updated, userId, userType);
 		auditUserAdmin(null, AuditEventType.USER_ROLE_UPDATE, userId, userType, null, Map.of("exporter", isExporter),
 				null);
 	}
 
 	/**
-	 * Set the user locked/unlocked
+	 * Locks or unlocks the account with this id and login type. Unlocking also sets
+	 * its last login to now, so the inactivity lock starts counting again.
 	 * 
-	 * @param userId
-	 * @param isExporter
+	 * @param userId   the user's id
+	 * @param type     the user's login type
+	 * @param isLocked whether the account is locked
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void setUserLock(String userId, String type, boolean isLocked) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1546,9 +1562,10 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		} else {
 			query = "UPDATE SMSS_USER SET LOCKED=?, LASTLOGIN=? WHERE ID=? AND TYPE=?";
 		}
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				ps.setBoolean(parameterIndex++, isLocked);
 				if (!isLocked) {
@@ -1565,8 +1582,25 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user lock status", e);
 			throw new IllegalArgumentException("An error occurred setting this user as locked/unlocked");
 		}
+		requireAnAccountMatched(updated, userId, type);
 		auditUserAdmin(null, isLocked ? AuditEventType.USER_DEACTIVATE : AuditEventType.USER_ACTIVATE, userId, type,
 				null, Map.of("locked", isLocked), null);
+	}
+
+	/**
+	 * Refuses a change to one account when its update changed no row, so a change
+	 * for an id and login type that no account has is not answered as done.
+	 *
+	 * @param updated  the rows the update changed
+	 * @param userId   the user id it named
+	 * @param userType the login type it named
+	 * @throws IllegalArgumentException when no row changed
+	 */
+	private static void requireAnAccountMatched(int updated, String userId, String userType) {
+		if (updated == 0) {
+			throw new IllegalArgumentException(
+					"No account has the user id " + userId + " and the login type " + userType);
+		}
 	}
 
 	/**
