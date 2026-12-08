@@ -95,7 +95,7 @@ public final class AppLogManager {
 
 	/** Log pattern used for per-project appenders - mirrors the global file appender. */
 	private static final String LOG_PATTERN =
-			"[%-5level] %d{yyyy-MM-dd HH:mm:ss} %c{1.}:%L [user=%X{userId}] "
+			"[%-5level] %d{yyyy-MM-dd HH:mm:ss} %c{1.}:%L [user=%X{userId}] [insight=%X{insightId}] "
 					+ "%maxLen{%maskMsg}{65536}%n";
 
 	/**
