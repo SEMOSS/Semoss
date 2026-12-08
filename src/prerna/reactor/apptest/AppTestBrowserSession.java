@@ -108,7 +108,7 @@ final class AppTestBrowserSession implements AutoCloseable {
             }
             return session;
         } catch (RuntimeException | Error failure) {
-            if (tinyBrowser) LOGGER.warn("TinyBrowser app-test startup/compatibility check failed", failure);
+            if (tinyBrowser) LOGGER.warn("TinyBrowser app-test startup/compatibility check failed: {}", failure.getMessage(), failure);
             session.close();
             throw failure;
         }
@@ -159,6 +159,7 @@ final class AppTestBrowserSession implements AutoCloseable {
         String binary = configured == null || configured.isBlank()
                 ? (System.getProperty("os.name", "").startsWith("Windows") ? "tinybrowser.exe" : "tinybrowser")
                 : configured.trim();
+        String stage = "creating the temporary browser directory";
         try {
             directory = Files.createTempDirectory("semoss-app-test-browser-");
             Path stdout = directory.resolve("ready.json");
@@ -168,6 +169,7 @@ final class AppTestBrowserSession implements AutoCloseable {
             builder.environment().put("XDG_RUNTIME_DIR", directory.toString());
             builder.redirectOutput(stdout.toFile());
             builder.redirectError(directory.resolve("startup.log").toFile());
+            stage = "launching the native executable";
             process = builder.start();
             shutdownHook = new Thread(this::stopProcess, "app-test-tinybrowser-cleanup");
             Runtime.getRuntime().addShutdownHook(shutdownHook);
@@ -177,11 +179,13 @@ final class AppTestBrowserSession implements AutoCloseable {
                     stopProcess();
                 } catch (InterruptedException ignored) { /* The owning run closed first. */ }
             });
+            stage = "reading daemon readiness";
             long until = System.nanoTime() + (long) remaining(deadline, 30_000) * 1_000_000;
             while (System.nanoTime() < until) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 if (!process.isAlive()) throw new Failure("TEST_BROWSER_START_FAILED",
-                        "TinyBrowser exited before becoming ready. Check binary/platform compatibility and OS sandbox availability.", null);
+                        "TinyBrowser exited before becoming ready (exit code " + process.exitValue()
+                        + "). Check binary/platform compatibility and OS sandbox availability.", null);
                 if (Files.exists(stdout)) {
                     if (Files.size(stdout) > 16_384) throw new IOException("Readiness output exceeded its bound");
                     String text = Files.readString(stdout, StandardCharsets.UTF_8);
@@ -195,9 +199,17 @@ final class AppTestBrowserSession implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new Failure("TEST_BROWSER_CANCELLED", "TinyBrowser startup was interrupted; no app was tested.", failure);
         } catch (IOException failure) {
+            String detail = String.valueOf(failure.getMessage()).replaceAll("[\\p{Cntrl}]", " ");
+            if (detail.length() > 600) detail = detail.substring(0, 600) + "...";
             throw new Failure("TEST_BROWSER_START_FAILED",
-                    "Could not start TinyBrowser. Install its native binary on the backend PATH or set " + BINARY_PROPERTY
-                    + " in RDF_Map.prop to its executable path. No browser was downloaded or substituted.", failure);
+                    "Could not start TinyBrowser while " + stage + ": " + detail
+                    + ". Backend platform: " + System.getProperty("os.name", "unknown") + "/"
+                    + System.getProperty("os.arch", "unknown") + ". "
+                    + (stage.equals("launching the native executable")
+                            ? "Install a compatible native binary on the backend PATH or set " + BINARY_PROPERTY
+                                + " in RDF_Map.prop to its executable path; verify it runs under the backend account. "
+                            : "Check the backend account's temporary-directory permissions and available disk space. ")
+                    + "No browser was downloaded or substituted.", failure);
         }
     }
 
