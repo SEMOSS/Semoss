@@ -93,16 +93,17 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 	}
 
 	@Test
-	void testAddNativeUser_UserWasAddedByAdmin() {
-		User user = UnitTestSecurityAuthUtils.doCreateUser("test", "ADMIN_ADDED_USER", "test", "test@test.com", true);
+	void testAddNativeUser_anIdWithANativeAccountAddsNothing() throws Exception {
+		User user = UnitTestSecurityAuthUtils.doCreateUser("test", "Test Name", "test", "test@test.com", true);
 		AccessToken newAt = AccessToken.copyToken(user.getAccessToken(AuthProvider.NATIVE));
 		newAt.setEmail("newEmail@test.com");
 		newAt.setUsername("newId");
 
-		assertTrue(SecurityNativeUserUtils.addNativeUser(newAt, "Test123!"));
+		assertFalse(SecurityNativeUserUtils.addNativeUser(newAt, "Test123!"));
 
-		assertEquals("test", SecurityNativeUserUtils.getUserId("newId"));
-		assertEquals("newEmail@test.com", SecurityNativeUserUtils.getUserEmail("newId"));
+		assertEquals(1, (int) QueryExecutionUtility.queryOne(securityDb, "SELECT COUNT(*) FROM SMSS_USER WHERE ID=?",
+				ps -> ps.setString(1, "test"), rs -> rs.getInt(1)));
+		assertNull(SecurityNativeUserUtils.getUserId("newId"));
 	}
 
 	@Test
@@ -129,25 +130,59 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("testid"));
+		assertFalse(SecurityQueryUtils.loginExists("testid", AuthProvider.NATIVE.getLabel()));
 		assertTrue(storedPasswords("testid").isEmpty());
 	}
 
 	@Test
-	void testAddNativeUser_adminAddedUserTakesOverTheRowAndPermissions() throws Exception {
-		addAdminAddedUserWithEngineAccess("jdoe@test.com", "engine1");
+	void testAddNativeUser_takesOverAnAccountAnAdminAddedWithNoPassword() throws Exception {
+		addAccountWithNoPasswordAndEngineAccess("jdoe@test.com", "engine1");
 
 		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
 
-		assertTrue(SecurityQueryUtils.checkUserExist("jdoe"));
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe@test.com"));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe@test.com", null));
 		assertEquals(List.of("jdoe"), engineUserIds("engine1"));
 		assertEquals(1, storedPasswords("jdoe").size());
+		// signing up is not signing in
+		assertTrue(awaitsFirstLogin("jdoe"));
+	}
+
+	@Test
+	void testAddNativeUser_leavesAnAccountAnAdminSetAPasswordFor() throws Exception {
+		assertTrue(SecurityUpdateUtils.registerUser(null, "jdoe@test.com", null, null, "Initial123!",
+				AuthProvider.NATIVE.getLabel(), null, null, null, false, false, false, null));
+		grantEngineAccess("jdoe@test.com", "engine1");
+
+		// the person signs in with the password the admin set; a sign up under
+		// their email is another account
+		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
+
+		assertTrue(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe@test.com", AuthProvider.NATIVE.getLabel()));
+		assertEquals(List.of("jdoe@test.com"), engineUserIds("engine1"));
+		assertTrue(SecurityNativeUserUtils.logIn("jdoe@test.com", "Initial123!"));
+	}
+
+	@Test
+	void testAddNativeUser_takesOverTheFirstAdminsAccount() throws Exception {
+		assertTrue(SecurityUpdateUtils.registerInitialAdmin("jdoe@test.com"));
+
+		assertTrue(SecurityNativeUserUtils.addNativeUser(signUp("jdoe", "jdoe@test.com"), "Test123!"));
+
+		assertTrue(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe@test.com", null));
+		boolean admin = QueryExecutionUtility.queryOne(securityDb, "SELECT ADMIN FROM SMSS_USER WHERE ID=? AND TYPE=?",
+				ps -> {
+					ps.setString(1, "jdoe");
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+				}, rs -> rs.getBoolean(1));
+		assertTrue(admin);
 	}
 
 	@Test
 	void testAddNativeUser_adminAddedUserKeepsTheRowAndPermissionsWhenTheHistoryFails() throws Exception {
-		addAdminAddedUserWithEngineAccess("jdoe@test.com", "engine1");
+		addAccountWithNoPasswordAndEngineAccess("jdoe@test.com", "engine1");
 		UnitTestFailingTrigger.install(securityDb, "TEST_REFUSE_HISTORY", "INSERT", "PASSWORD_HISTORY");
 		try {
 			// the row and the permissions move before the password history is saved
@@ -156,26 +191,53 @@ public class SecurityNativeUserUtilsUnitTests extends AbstractSecurityUtilsUnitT
 			UnitTestFailingTrigger.drop(securityDb, "TEST_REFUSE_HISTORY");
 		}
 
-		assertFalse(SecurityQueryUtils.checkUserExist("jdoe"));
-		assertEquals("ADMIN_ADDED_USER",
-				QueryExecutionUtility.queryOne(securityDb, "SELECT NAME FROM SMSS_USER WHERE ID=?",
-						ps -> ps.setString(1, "jdoe@test.com"), rs -> rs.getString(1)));
+		assertFalse(SecurityQueryUtils.loginExists("jdoe", AuthProvider.NATIVE.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists("jdoe@test.com", AuthProvider.NATIVE.getLabel()));
+		assertTrue(awaitsFirstLogin("jdoe@test.com"));
 		assertEquals(List.of("jdoe@test.com"), engineUserIds("engine1"));
 	}
 
 	/**
-	 * Adds a person the way an admin does, under their email and with no login
-	 * type, with access to an engine.
+	 * Adds a native account with no password that awaits its first sign in, with
+	 * the person's email as the id, as an admin could add one before an initial
+	 * password was required, with access to an engine.
 	 */
-	private void addAdminAddedUserWithEngineAccess(String email, String engineId) throws Exception {
-		assertTrue(SecurityUpdateUtils.registerUser(email, null, email, null, null, null, null, null, false, false,
-				false, null));
+	private void addAccountWithNoPasswordAndEngineAccess(String email, String engineId) throws Exception {
 		QueryExecutionUtility.executeUpdate(securityDb,
-				"INSERT INTO ENGINEPERMISSION (USERID, PERMISSION, ENGINEID) VALUES (?,?,?)", ps -> {
+				"INSERT INTO SMSS_USER (ID, USERNAME, TYPE, PASSWORD, SALT, AWAITINGFIRSTLOGIN) VALUES (?,?,?,?,?,?)",
+				ps -> {
 					ps.setString(1, email);
-					ps.setInt(2, 3);
-					ps.setString(3, engineId);
+					ps.setString(2, email);
+					ps.setString(3, AuthProvider.NATIVE.getLabel());
+					ps.setString(4, "");
+					ps.setString(5, "");
+					ps.setBoolean(6, true);
 				});
+		grantEngineAccess(email, engineId);
+	}
+
+	/**
+	 * Gives a native user access to an engine.
+	 */
+	private void grantEngineAccess(String userId, String engineId) throws Exception {
+		QueryExecutionUtility.executeUpdate(securityDb,
+				"INSERT INTO ENGINEPERMISSION (USERID, TYPE, PERMISSION, ENGINEID) VALUES (?,?,?,?)", ps -> {
+					ps.setString(1, userId);
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+					ps.setInt(3, 3);
+					ps.setString(4, engineId);
+				});
+	}
+
+	/**
+	 * Whether the native account of an id awaits its first sign in.
+	 */
+	private boolean awaitsFirstLogin(String id) throws Exception {
+		return QueryExecutionUtility.queryOne(securityDb,
+				"SELECT AWAITINGFIRSTLOGIN FROM SMSS_USER WHERE ID=? AND TYPE=?", ps -> {
+					ps.setString(1, id);
+					ps.setString(2, AuthProvider.NATIVE.getLabel());
+				}, rs -> rs.getBoolean(1));
 	}
 
 	/**

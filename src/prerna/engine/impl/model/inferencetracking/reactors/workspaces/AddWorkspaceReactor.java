@@ -103,7 +103,7 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 		try {
 			workspaceProject = ProjectHelper.createWorkspaceProject(workspaceId, workspaceName,
 					IProject.PROJECT_TYPE.WORKSPACE, false, null, null, user, logger);
-			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, user.getPrimaryLoginToken().getId(),
+			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, User.getPrimaryUserIdAndTypePair(user),
 					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources);
 			try {
 				mirrorCoreFieldsIntoConfigJson(workspaceId, workspaceSystemPrompt, engines, projectDependencies,

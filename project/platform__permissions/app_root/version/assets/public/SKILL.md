@@ -71,8 +71,11 @@ import type { PostUser } from "@semoss/sdk";
 // 1. search users without access (returns User[])
 const candidates = await getProjectUsersNoCredentials(projectId, false, searchTerm, 20, 0);
 
-// 2. grant access - PostUser is { userid, permission }
-const grants: PostUser[] = [{ userid: candidates[0].id, permission: "READ_ONLY" }];
+// 2. grant access - PostUser is { userid, type, permission }; type is the
+// person's login type, such as NATIVE
+const grants: PostUser[] = [
+  { userid: candidates[0].id, type: candidates[0].type, permission: "READ_ONLY" },
+];
 const ok: boolean = await addProjectUserPermissions(projectId, grants);
 ```
 
@@ -86,9 +89,14 @@ import {
   removeProjectUserPermissions,
 } from "@semoss/sdk";
 
-await editProjectUserPermissions(projectId, [{ userid, permission: "EDIT" }]);
-await removeProjectUserPermissions(projectId, [userid]);
+await editProjectUserPermissions(projectId, [{ userid, type, permission: "EDIT" }]);
+await removeProjectUserPermissions(projectId, [{ id: userid, type }]);
 ```
+
+A person's access is kept for one login: their user id and login type (the
+member's `type`). Send the type with each person. Left out, the server uses the
+id's sole login, and refuses the change with "This user id belongs to more than
+one login type. Send the type." when the id has several.
 
 All mutation helpers return a `boolean` success flag. Engine variants: `editEngineUserPermissions`, `removeEngineUserPermissions`.
 

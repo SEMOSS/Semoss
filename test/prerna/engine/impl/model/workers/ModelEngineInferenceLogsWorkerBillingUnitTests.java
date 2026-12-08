@@ -36,6 +36,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.ZonedDateTime;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -61,6 +62,7 @@ public class ModelEngineInferenceLogsWorkerBillingUnitTests {
 		AccessToken token = mock(AccessToken.class);
 		when(user.getPrimaryLoginToken()).thenReturn(token);
 		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 		when(token.getId()).thenReturn("eli");
 		ZonedDateTime inputTime = ZonedDateTime.now();
 		ZonedDateTime outputTime = inputTime.plusSeconds(2);
@@ -77,12 +79,12 @@ public class ModelEngineInferenceLogsWorkerBillingUnitTests {
 			// the INPUT row: no response time and no cost, so each call counts them once
 			logs.verify(() -> ModelInferenceLogsUtils.doRecordMessage(eq("m1"), eq("t1"), eq("INPUT"), isNull(),
 					eq("ask"), eq(10), eq(10), isNull(), isNull(), isNull(), isNull(), isNull(),
-					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"), eq("eli"),
-					eq("NATIVE"), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), isNull()));
+					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"),
+					eq(Pair.with("eli", "NATIVE")), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), isNull()));
 			logs.verify(() -> ModelInferenceLogsUtils.doRecordMessage(eq("t1"), eq("t1"), eq("RESPONSE"), isNull(),
 					eq("ask"), eq(20), isNull(), eq(20), isNull(), isNull(), isNull(), eq(2000.0),
-					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"), eq("eli"),
-					eq("NATIVE"), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), eq(1234L)));
+					any(ZonedDateTime.class), eq("engine-id"), eq("insight"), eq("session"), eq("room"),
+					eq(Pair.with("eli", "NATIVE")), any(), any(), eq("TEAM"), eq("Ops"), eq("CUSTOM"), eq(1234L)));
 		}
 	}
 }

@@ -32,12 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.javatuples.Pair;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -59,6 +60,9 @@ import prerna.reactor.agent.config.AgentConfigLoader;
 import prerna.reactor.security.CatalogDependencySync;
 
 class SystemAgentSeederUnitTests {
+
+	// system agents belong to no user
+	private static final Pair<String, String> SYSTEM_OWNER = Pair.with(null, null);
 
 	@Test
 	void officeAgentSeedsItsNameAndSkillsWithoutForcingAPresentationWorkflow() throws Exception {
@@ -74,8 +78,9 @@ class SystemAgentSeederUnitTests {
 			JSONObject config = configCaptor.getValue();
 			String prompt = config.getString("system_prompt");
 			assertFalse(prompt.isBlank());
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(), eq("Office Agent"),
-					anyString(), eq(prompt), argThat(resources -> resources.size() == 3
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), eq(SYSTEM_OWNER),
+					eq("Office Agent"), anyString(), eq(prompt),
+					argThat(resources -> resources.size() == 3
 							&& resources.stream().allMatch(resource -> "SKILL".equals(resource.get("resource_type")))
 							&& resources.stream().map(resource -> resource.get("resource_id")).toList()
 									.equals(List.of("docx", "pptx", "xlsx")))));
@@ -88,7 +93,8 @@ class SystemAgentSeederUnitTests {
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
 					.thenReturn(Map.of("name", "Office Agent", "system_prompt", prompt));
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(id)).thenReturn(config);
-			var loaded = AgentConfigLoader.load(mock(Room.class), null, "selected-model", Map.of(), Map.of(), 30, 0, id);
+			var loaded = AgentConfigLoader.load(mock(Room.class), null, "selected-model", Map.of(), Map.of(), 30, 0,
+					id);
 			assertEquals(prompt, loaded.getAuthoredPrompt());
 			assertEquals("selected-model", loaded.getModelId());
 			assertEquals(List.of("docx", "pptx", "xlsx"),
@@ -118,7 +124,7 @@ class SystemAgentSeederUnitTests {
 						() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
 				JSONObject config = configCaptor.getValue();
 				String prompt = config.getString("system_prompt");
-				workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(),
+				workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), eq(SYSTEM_OWNER),
 						eq(agent.getValue()), anyString(), eq(prompt), argThat(resources -> resources.stream()
 								.anyMatch(resource -> "python".equals(resource.get("resource_id"))))));
 				assertTrue(prompt.contains("Load") && prompt.contains("python"));
@@ -157,14 +163,16 @@ class SystemAgentSeederUnitTests {
 			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
 			JSONObject config = configCaptor.getValue();
 			String prompt = config.getString("system_prompt");
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(), eq("PPTX Agent"),
-					anyString(), eq(prompt),
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), eq(SYSTEM_OWNER),
+					eq("PPTX Agent"), anyString(), eq(prompt),
 					argThat(resources -> resources.size() == 2
-							&& resources.stream().anyMatch(resource -> Constants.SKILL_PPTX.equals(resource.get("resource_id"))
-									&& "SKILL".equals(resource.get("resource_type")))
-							&& resources.stream().anyMatch(resource -> Constants.MCP_PIXABAY.equals(resource.get("resource_id"))
-									&& "PROJECT".equals(resource.get("resource_type"))
-									&& "CODE".equals(resource.get("resource_subtype"))))));
+							&& resources.stream()
+									.anyMatch(resource -> Constants.SKILL_PPTX.equals(resource.get("resource_id"))
+											&& "SKILL".equals(resource.get("resource_type")))
+							&& resources.stream()
+									.anyMatch(resource -> Constants.MCP_PIXABAY.equals(resource.get("resource_id"))
+											&& "PROJECT".equals(resource.get("resource_type"))
+											&& "CODE".equals(resource.get("resource_subtype"))))));
 			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Agent"),
 					anyString(), eq(prompt)));
 			projects.verify(() -> SecurityProjectUtils.getProjectTypeForId(Constants.MCP_PIXABAY));
@@ -222,8 +230,8 @@ class SystemAgentSeederUnitTests {
 
 			SystemAgentSeeder.seed(id);
 
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(anyString(), nullable(String.class),
-					anyString(), anyString(), anyString(), anyList()), never());
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(anyString(), any(), anyString(),
+					anyString(), anyString(), anyList()), never());
 			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceResource(anyString(), eq(id),
 					eq(Constants.SKILL_PPTX), eq("SKILL"), isNull()));
 			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceResource(anyString(), eq(id),
@@ -259,7 +267,7 @@ class SystemAgentSeederUnitTests {
 			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
 			JSONObject config = configCaptor.getValue();
 			String prompt = config.getString("system_prompt");
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(),
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), eq(SYSTEM_OWNER),
 					eq("PPTX Reviewer"), anyString(), eq(prompt), eq(List.of())));
 			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Reviewer"),
 					anyString(), eq(prompt)));
@@ -321,8 +329,8 @@ class SystemAgentSeederUnitTests {
 			SystemAgentSeeder.seed(id);
 			SystemAgentSeeder.seed(id);
 
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(anyString(), nullable(String.class),
-					anyString(), anyString(), anyString(), anyList()), never());
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(anyString(), any(), anyString(),
+					anyString(), anyString(), anyList()), never());
 			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "node-builder", "PROJECT"));
 			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "pptx", "SKILL"));
 			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
@@ -354,7 +362,7 @@ class SystemAgentSeederUnitTests {
 			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
 			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
 			JSONObject config = configCaptor.getValue();
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(),
+			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), eq(SYSTEM_OWNER),
 					eq("App Building Agent"), anyString(), eq(config.getString("system_prompt")),
 					argThat(resources -> resources.size() == SystemDefaultEngines.getSystemAgentMCPs(id).size()
 							+ expectedSkills.size()

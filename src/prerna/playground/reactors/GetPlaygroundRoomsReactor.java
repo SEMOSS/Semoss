@@ -79,7 +79,8 @@ public class GetPlaygroundRoomsReactor extends GetUserConversationRoomsReactor {
 		projectGRS.add(new NounMetadata(CollaborationUtils.projectIdForMode(mode), PixelDataType.CONST_STRING));
 		this.store.addNoun(ReactorKeysEnum.PROJECT.getKey(), projectGRS);
 
-		// without the playground list keys, list exactly as GetUserConversationRooms does
+		// without the playground list keys, list
+		// exactly as GetUserConversationRooms does
 		if (isEmpty(SORT_BY) && isEmpty(GROUP_BY) && isEmpty(ROOM_IDS) && isEmpty(SEARCH_MESSAGES)
 				&& isEmpty(WORKSPACE_ID)) {
 			return super.execute();
@@ -123,7 +124,7 @@ public class GetPlaygroundRoomsReactor extends GetUserConversationRoomsReactor {
 				getBoolean(SEARCH_MESSAGES, false), pinned, roomIds, workspaceId,
 				getBoolean(INCLUDE_UNNAMED_ROOMS, false), getBoolean(INCLUDE_CHILD_ROOMS, false));
 		List<Map<String, Object>> output = ModelInferenceLogsUtils.getPlaygroundRooms(
-				user.getPrimaryLoginToken().getId(), projectId, getLong(ReactorKeysEnum.LIMIT.getKey(), -1L),
+				User.getPrimaryUserIdAndTypePair(user), projectId, getLong(ReactorKeysEnum.LIMIT.getKey(), -1L),
 				getLong(ReactorKeysEnum.OFFSET.getKey(), -1L), sortBy, sortDir, groupBy, filter);
 		return new NounMetadata(output, PixelDataType.VECTOR);
 	}
@@ -142,8 +143,9 @@ public class GetPlaygroundRoomsReactor extends GetUserConversationRoomsReactor {
 						"Optional sort column: dateCreated (default), dateUpdated (last activity) or name. The sort key gives the direction.")
 				.key(GROUP_BY,
 						"Optional grouping applied before pinned rooms and the sort: none (default) or agent (by workspace name, rooms without an agent last).")
-				.key(ROOM_IDS, "Optional list of room ids (at most "
-						+ ModelInferenceLogsUtils.MAX_PLAYGROUND_ROOM_IDS + ") to limit the list to.")
+				.key(ROOM_IDS,
+						"Optional list of room ids (at most " + ModelInferenceLogsUtils.MAX_PLAYGROUND_ROOM_IDS
+								+ ") to limit the list to.")
 				.key(SEARCH_MESSAGES,
 						"Whether search also matches the text of the room's messages, not only its name. Rooms whose name matches come first. Defaults to false.")
 				.key(WORKSPACE_ID, "Optional agent (workspace) id; only rooms started with that agent are listed.");

@@ -45,16 +45,45 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 	 * Columns the security database no longer has, as table then column. An OWL
 	 * that still describes one is made again, so nothing reads it from there.
 	 */
-	private static final List<Pair<String, String>> REMOVED_COLUMNS = List.of(Pair.with("ENGINE", "TOOL_APP"));
+	private static final List<Pair<String, String>> REMOVED_COLUMNS = List.of(Pair.with("ENGINE", "TOOL_APP"),
+			Pair.with("SMSS_USER_ACCESS_KEYS", "ID"));
+
+	/**
+	 * The joins from a login in SMSS_USER to the rows that record it: its grants on
+	 * insights, engines and projects, its preferences, its metadata, its team
+	 * memberships, the teams it manages and its Microsoft Graph subscriptions. Each
+	 * table joins on the user id and on the login type
+	 */
+	private static final List<String[]> LOGIN_RELATIONS = List.of(
+			new String[] { "SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.ID.USERINSIGHTPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.TYPE.USERINSIGHTPERMISSION.TYPE" },
+			new String[] { "SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.ID.ENGINEPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.TYPE.ENGINEPERMISSION.TYPE" },
+			new String[] { "SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.ID.PROJECTPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.TYPE.PROJECTPERMISSION.TYPE" },
+			new String[] { "SMSS_USER", "USERENGINEPREFERENCE", "SMSS_USER.ID.USERENGINEPREFERENCE.USERID" },
+			new String[] { "SMSS_USER", "USERENGINEPREFERENCE", "SMSS_USER.TYPE.USERENGINEPREFERENCE.TYPE" },
+			new String[] { "SMSS_USER", "USERPROJECTPREFERENCE", "SMSS_USER.ID.USERPROJECTPREFERENCE.USERID" },
+			new String[] { "SMSS_USER", "USERPROJECTPREFERENCE", "SMSS_USER.TYPE.USERPROJECTPREFERENCE.TYPE" },
+			new String[] { "SMSS_USER", "USERINSIGHTPREFERENCE", "SMSS_USER.ID.USERINSIGHTPREFERENCE.USERID" },
+			new String[] { "SMSS_USER", "USERINSIGHTPREFERENCE", "SMSS_USER.TYPE.USERINSIGHTPREFERENCE.TYPE" },
+			new String[] { "SMSS_USER", "USERMETA", "SMSS_USER.ID.USERMETA.USERID" },
+			new String[] { "SMSS_USER", "USERMETA", "SMSS_USER.TYPE.USERMETA.TYPE" },
+			new String[] { "SMSS_USER", "CUSTOMGROUPASSIGNMENT", "SMSS_USER.ID.CUSTOMGROUPASSIGNMENT.USERID" },
+			new String[] { "SMSS_USER", "CUSTOMGROUPASSIGNMENT", "SMSS_USER.TYPE.CUSTOMGROUPASSIGNMENT.TYPE" },
+			new String[] { "SMSS_USER", "GROUPMANAGERS", "SMSS_USER.ID.GROUPMANAGERS.USERID" },
+			new String[] { "SMSS_USER", "GROUPMANAGERS", "SMSS_USER.TYPE.GROUPMANAGERS.TYPE" },
+			new String[] { "SMSS_USER", "MS_GRAPH_SUBSCRIPTION", "SMSS_USER.ID.MS_GRAPH_SUBSCRIPTION.USER_ID" },
+			new String[] { "SMSS_USER", "MS_GRAPH_SUBSCRIPTION",
+					"SMSS_USER.TYPE.MS_GRAPH_SUBSCRIPTION.USER_PROVIDER" });
 
 	// Joins as from table, to table and relation name; additionalRemakeChecks
 	// remakes an OWL that lacks one of them
 	private static List<String[]> relationshipsRequired = new ArrayList<String[]>();
 	static {
+		relationshipsRequired.addAll(LOGIN_RELATIONS);
 		relationshipsRequired.add(
 				new String[] { "GITHUB_APP", "GITHUB_PROJECT_LINK", "GITHUB_APP.APP_ID.GITHUB_PROJECT_LINK.APP_ID" });
-		relationshipsRequired.add(
-				new String[] { "SMSS_USER", "MS_GRAPH_SUBSCRIPTION", "SMSS_USER.ID.MS_GRAPH_SUBSCRIPTION.USER_ID" });
 	}
 
 	public SecurityOwlCreator(AbstractSqlQueryUtil queryUtil) {
@@ -92,12 +121,17 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ENGINEDISPLAYNAME", VARCHAR_255),
 				Pair.with("GLOBAL", BOOLEAN_DATATYPE_NAME),
 				Pair.with("DISCOVERABLE", BOOLEAN_DATATYPE_NAME),
-				Pair.with("ENGINETYPE", VARCHAR_255),
-				Pair.with("ENGINESUBTYPE", VARCHAR_255),
-				Pair.with("COST", VARCHAR_255),
 				Pair.with("CREATEDBY", VARCHAR_255),
 				Pair.with("CREATEDBYTYPE", VARCHAR_255),
-				Pair.with("DATECREATED", TIMESTAMP_DATATYPE_NAME)));
+				Pair.with("DATECREATED", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("ENGINETYPE", VARCHAR_255),
+				Pair.with("ENGINESUBTYPE", VARCHAR_255),
+				Pair.with("COST", VARCHAR_255)));
+		addIndex(OwlIndex.of("ENGINE_GLOBAL_INDEX", "ENGINE", "GLOBAL"));
+		addIndex(OwlIndex.of("ENGINE_DISCOVERABLE_INDEX", "ENGINE", "DISCOVERABLE"));
+		addIndex(OwlIndex.of("ENGINE_ENGINENAME_INDEX", "ENGINE", "ENGINENAME"));
+		addIndex(OwlIndex.of("ENGINE_ENGINEID_INDEX", "ENGINE", "ENGINEID"));
+		addIndex(OwlIndex.of("ENGINE_ENGINEDISPLAYNAME_INDEX", "ENGINE", "ENGINEDISPLAYNAME"));
 
 		// the metadata values set on an engine, such as its description, markdown, tags and domain:
 		// one row per value, METAORDER keeping the order of a key with several values. The metadata
@@ -107,6 +141,7 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("METAKEY", VARCHAR_255),
 				Pair.with("METAVALUE", CLOB_DATATYPE_NAME),
 				Pair.with("METAORDER", INTEGER_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("ENGINEMETA_ENGINEID_INDEX", "ENGINEMETA", "ENGINEID"));
 
 		// one row per model engine describing the model: the static model catalog entry it matches
 		// (CATALOGMODELKEY), its provider, capability and family, input and output modalities,
@@ -138,31 +173,39 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("REASONINGCONFIG", CLOB_DATATYPE_NAME),
 				Pair.with("BENCHMARKS", CLOB_DATATYPE_NAME),
 				Pair.with("PRICING", CLOB_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("MODELMETADATA_ENGINEID_INDEX", "MODELMETADATA", "ENGINEID"));
 
-		// a person's grant on an engine: the user id, whose grant holds on each of its logins, the
-		// level (PERMISSION, an id in the PERMISSION table), who gave it and when, and when it ends
-		// (ENDDATE, null for never; ExpiredAccessRemoval removes the row once that passes). On a
-		// model, the grant's usage limit is in MODELUSAGELIMIT (LIMITTYPE USER). Permission checks
-		// read it with the team grants, and every change to it is saved as a permission batch
-		// (PermissionBatchUtils)
+		// a person's grant on an engine: the login (USERID and TYPE), the level (PERMISSION, an id
+		// in the PERMISSION table), who gave it and when, and when it ends (ENDDATE, null for never;
+		// ExpiredAccessRemoval removes the row once that passes). On a model, the grant's usage limit
+		// is in MODELUSAGELIMIT (LIMITTYPE USER). Permission checks read it with the team grants, and
+		// every change to it is saved as a permission batch (PermissionBatchUtils)
 		addTable("ENGINEPERMISSION", Arrays.asList(
-				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
+				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255),
 				Pair.with("DATEADDED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("ENGINEPERMISSION_PERMISSION_INDEX", "ENGINEPERMISSION", "PERMISSION"));
+		addIndex(OwlIndex.of("ENGINEPERMISSION_ENGINEID_INDEX", "ENGINEPERMISSION", "ENGINEID"));
+		addIndex(OwlIndex.of("ENGINEPERMISSION_USERID_TYPE_INDEX", "ENGINEPERMISSION", "USERID", "TYPE"));
 
 		// a person's own settings for an engine, apart from their access: one row per login (USERID
 		// and TYPE) and engine, with whether they favorited it (FAVORITE) and whether it shows in
 		// their lists (VISIBILITY). Setting either one writes it for each of the user's logins
 		addTable("USERENGINEPREFERENCE", Arrays.asList(
-				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
 				Pair.with("TYPE", VARCHAR_255),
+				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("FAVORITE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("VISIBILITY", BOOLEAN_DATATYPE_NAME)));
+		addColumnDefault("USERENGINEPREFERENCE", "FAVORITE", false);
+		addColumnDefault("USERENGINEPREFERENCE", "VISIBILITY", true);
+		addIndex(OwlIndex.of("USERENGINEPREFERENCE_USERID_INDEX", "USERENGINEPREFERENCE", "USERID"));
+		addIndex(OwlIndex.of("USERENGINEPREFERENCE_ENGINEID_INDEX", "USERENGINEPREFERENCE", "ENGINEID"));
 
 		// model usage limits: the tokens, cost and compute time calls to a model may use.
 		// ModelUsageGuard checks them on each call, every read and write goes through
@@ -188,6 +231,10 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("DATEMODIFIED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("MODIFIEDBYID", VARCHAR_255),
 				Pair.with("MODIFIEDBYTYPE", VARCHAR_255)));
+		addColumnConstraint("MODELUSAGELIMIT", "ID", "PRIMARY KEY");
+		// SUBJECTTYPE is left out, so the key fits the 3072 bytes MySQL allows an index with utf8mb4;
+		// the three columns find a key's rows already
+		addIndex(OwlIndex.of("MODELUSAGELIMIT_SUBJECT_INDEX", "MODELUSAGELIMIT", "ENGINEID", "LIMITTYPE", "SUBJECTID"));
 
 		// the rules of a limit, one row per rule, LIMITID being the limit's MODELUSAGELIMIT.ID; a
 		// call must fit in every rule of its limit. METRIC is TOKENS, COST or COMPUTE_TIME, and
@@ -202,6 +249,7 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("LIMITWINDOW", VARCHAR_20),
 				Pair.with("WINDOWLENGTH", INTEGER_DATATYPE_NAME),
 				Pair.with("COUNTS", VARCHAR_20)));
+		addIndex(OwlIndex.of("MODELUSAGELIMITRULE_LIMITID_INDEX", "MODELUSAGELIMITRULE", "LIMITID"));
 
 		// projects: apps, agent workspaces, skills, notebooks and automations, by TYPE
 		// (IProject.PROJECT_TYPE). PROJECT is the catalog and the next tables keep people's grants
@@ -223,6 +271,10 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("DISCOVERABLE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("IS_TEMPLATE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("HAS_CUSTOM_LOGIN", BOOLEAN_DATATYPE_NAME),
+				Pair.with("CREATEDBY", VARCHAR_255),
+				Pair.with("CREATEDBYTYPE", VARCHAR_255),
+				Pair.with("DATECREATED", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("DATELASTEDITED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("COST", VARCHAR_255),
 				Pair.with("CATALOGNAME", VARCHAR_255),
@@ -231,31 +283,40 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("PORTALPUBLISHEDTYPE", VARCHAR_255),
 				Pair.with("REACTORSCOMPILED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("REACTORSCOMPILEDUSER", VARCHAR_255),
-				Pair.with("REACTORSCOMPILEDTYPE", VARCHAR_255),
-				Pair.with("CREATEDBY", VARCHAR_255),
-				Pair.with("CREATEDBYTYPE", VARCHAR_255),
-				Pair.with("DATECREATED", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("DATELASTEDITED", TIMESTAMP_DATATYPE_NAME)));
+				Pair.with("REACTORSCOMPILEDTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.of("PROJECT_GLOBAL_INDEX", "PROJECT", "GLOBAL"));
+		addIndex(OwlIndex.of("PROJECT_DISCOVERABLE_INDEX", "PROJECT", "DISCOVERABLE"));
+		addIndex(OwlIndex.of("PROJECT_PROJECTENAME_INDEX", "PROJECT", "PROJECTNAME"));
+		addIndex(OwlIndex.of("PROJECT_PROJECTID_INDEX", "PROJECT", "PROJECTID"));
+		addIndex(OwlIndex.of("PROJECT_PROJECTDISPLAYNAME_INDEX", "PROJECT", "PROJECTDISPLAYNAME"));
 
-		// a person's grant on a project, as ENGINEPERMISSION is on an engine: the user id, the
-		// level, who gave it and when, and when it ends
+		// a person's grant on a project, as ENGINEPERMISSION is on an engine: the login (USERID
+		// and TYPE), the level, who gave it and when, and when it ends
 		addTable("PROJECTPERMISSION", Arrays.asList(
-				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
+				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255),
 				Pair.with("DATEADDED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("PROJECTPERMISSION_PERMISSION_INDEX", "PROJECTPERMISSION", "PERMISSION"));
+		addIndex(OwlIndex.of("PROJECTPERMISSION_PROJECTID_INDEX", "PROJECTPERMISSION", "PROJECTID"));
+		addIndex(OwlIndex.of("PROJECTPERMISSION_USERID_TYPE_INDEX", "PROJECTPERMISSION", "USERID", "TYPE"));
 
 		// a person's favorite and visibility settings for a project, one row per login and project,
 		// as USERENGINEPREFERENCE keeps them for an engine
 		addTable("USERPROJECTPREFERENCE", Arrays.asList(
-				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
 				Pair.with("TYPE", VARCHAR_255),
+				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("FAVORITE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("VISIBILITY", BOOLEAN_DATATYPE_NAME)));
+		addColumnDefault("USERPROJECTPREFERENCE", "FAVORITE", false);
+		addColumnDefault("USERPROJECTPREFERENCE", "VISIBILITY", true);
+		addIndex(OwlIndex.of("USERPROJECTPREFERENCE_USERID_INDEX", "USERPROJECTPREFERENCE", "USERID"));
+		addIndex(OwlIndex.of("USERPROJECTPREFERENCE_PROJECTID_INDEX", "USERPROJECTPREFERENCE", "PROJECTID"));
 
 		// the metadata values set on a project, such as its description, markdown and tags, one row
 		// per value; the metadata reactors accept only the keys in PROJECTMETAKEYS. The server-only
@@ -265,6 +326,7 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("METAKEY", VARCHAR_255),
 				Pair.with("METAVALUE", CLOB_DATATYPE_NAME),
 				Pair.with("METAORDER", INTEGER_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("PROJECTMETA_PROJECTID_INDEX", "PROJECTMETA", "PROJECTID"));
 
 		// an engine's or a project's (the catalog item's) dependencies: one row per link to an engine
 		// or project, each with its own engine type or project type, who set it (USERID and TYPE) and
@@ -286,15 +348,21 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ROLE", VARCHAR_255),
 				Pair.with("NAME", VARCHAR_255),
 				Pair.with("DESCRIPTION", "VARCHAR(2000)")));
+		addIndex(OwlIndex.of(SecurityCatalogDependencyUtils.TABLE + "_CATALOGID_INDEX",
+				SecurityCatalogDependencyUtils.TABLE, "CATALOGID"));
+		addIndex(OwlIndex.of(SecurityCatalogDependencyUtils.TABLE + "_DEPENDENCYID_INDEX",
+				SecurityCatalogDependencyUtils.TABLE, "DEPENDENCYID"));
 
 		// each login's asset project, the project that holds that user's own files: one row per
 		// login (USERID, and TYPE the login provider) with its PROJECTID. The project is not in
 		// PROJECT, so this row is how it is found and known to be an asset project
 		// (UserAssetUtils); User.getAssetProjectId makes it the first time it is needed
 		addTable("ASSETENGINE", Arrays.asList(
-				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
-				Pair.with("TYPE", VARCHAR_255)));
+				Pair.with("TYPE", VARCHAR_255),
+				Pair.with("PROJECTID", VARCHAR_255)));
+		addIndex(OwlIndex.of("ASSETENGINE_TYPE_INDEX", "ASSETENGINE", "TYPE"));
+		addIndex(OwlIndex.of("ASSETENGINE_USERID_INDEX", "ASSETENGINE", "USERID"));
 
 		// insights: the saved analyses of a project, each known by PROJECTID and INSIGHTID
 		// together, with people's grants and own settings, metadata and frame columns. An owner of
@@ -307,8 +375,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// changed. Saving an insight writes the row, and OpenInsight builds the insight from its
 		// recipe
 		addTable("INSIGHT", Arrays.asList(
-				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("PROJECTID", VARCHAR_255),
+				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("INSIGHTNAME", VARCHAR_255),
 				Pair.with("GLOBAL", BOOLEAN_DATATYPE_NAME),
 				Pair.with("EXECUTIONCOUNT", "BIGINT"),
@@ -322,50 +390,67 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("CACHEENCRYPT", BOOLEAN_DATATYPE_NAME),
 				Pair.with("RECIPE", CLOB_DATATYPE_NAME),
 				Pair.with("SCHEMANAME", VARCHAR_255)));
+		addIndex(OwlIndex.of("INSIGHT_LASTMODIFIEDON_INDEX", "INSIGHT", "LASTMODIFIEDON"));
+		addIndex(OwlIndex.of("INSIGHT_GLOBAL_INDEX", "INSIGHT", "GLOBAL"));
+		addIndex(OwlIndex.of("INSIGHT_PROJECTID_INDEX", "INSIGHT", "PROJECTID"));
+		addIndex(OwlIndex.of("INSIGHT_INSIGHTID_INDEX", "INSIGHT", "INSIGHTID"));
 
 		// a person's grant on an insight (PROJECTID and INSIGHTID), as ENGINEPERMISSION is on an
-		// engine: the user id, the level, who gave it and when, and when it ends
+		// engine: the login (USERID and TYPE), the level, who gave it and when, and when it ends
 		addTable("USERINSIGHTPERMISSION", Arrays.asList(
-				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PROJECTID", VARCHAR_255),
+				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255),
 				Pair.with("DATEADDED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("USERINSIGHTPERMISSION_PERMISSION_INDEX", "USERINSIGHTPERMISSION", "PERMISSION"));
+		addIndex(OwlIndex.of("USERINSIGHTPERMISSION_PROJECTID_INDEX", "USERINSIGHTPERMISSION", "PROJECTID"));
+		addIndex(OwlIndex.of("USERINSIGHTPERMISSION_USERID_TYPE_INDEX", "USERINSIGHTPERMISSION", "USERID", "TYPE"));
 
 		// a person's favorite and visibility settings for an insight, one row per login and
 		// insight, as USERENGINEPREFERENCE keeps them for an engine
 		addTable("USERINSIGHTPREFERENCE", Arrays.asList(
-				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
 				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PROJECTID", VARCHAR_255),
+				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("FAVORITE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("VISIBILITY", BOOLEAN_DATATYPE_NAME)));
+		addColumnDefault("USERINSIGHTPREFERENCE", "FAVORITE", false);
+		addColumnDefault("USERINSIGHTPREFERENCE", "VISIBILITY", true);
+		addIndex(OwlIndex.of("USERINSIGHTPREFERENCE_USERID_INDEX", "USERINSIGHTPREFERENCE", "USERID"));
+		addIndex(OwlIndex.of("USERINSIGHTPREFERENCE_PROJECTID_INDEX", "USERINSIGHTPREFERENCE", "PROJECTID"));
+		addIndex(OwlIndex.of("USERINSIGHTPREFERENCE_INSIGHTID_INDEX", "USERINSIGHTPREFERENCE", "INSIGHTID"));
 
 		// the metadata values set on an insight, such as its description and tags, one row per
 		// value; the metadata reactors accept only the keys in INSIGHTMETAKEYS
 		addTable("INSIGHTMETA", Arrays.asList(
-				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("PROJECTID", VARCHAR_255),
+				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("METAKEY", VARCHAR_255),
 				Pair.with("METAVALUE", CLOB_DATATYPE_NAME),
 				Pair.with("METAORDER", INTEGER_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("INSIGHTMETA_PROJECTID_INDEX", "INSIGHTMETA", "PROJECTID"));
+		addIndex(OwlIndex.of("INSIGHTMETA_INSIGHTID_INDEX", "INSIGHTMETA", "INSIGHTID"));
 
 		// the columns of the frames a saved insight builds: one row per column, with the frame's
 		// name and type, the column's name and type, and its additional type. Saving an insight
 		// replaces its rows, and GetInsightFrames, GetInsightFrameStructure and GetInsightMetamodel
 		// read them
 		addTable("INSIGHTFRAMES", Arrays.asList(
-				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("PROJECTID", VARCHAR_255),
+				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("TABLENAME", VARCHAR_255),
 				Pair.with("TABLETYPE", VARCHAR_255),
 				Pair.with("COLUMNNAME", VARCHAR_255),
 				Pair.with("COLUMNTYPE", VARCHAR_255),
 				Pair.with("ADDITIONALTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.of("INSIGHTFRAMES_PROJECTID_INDEX", "INSIGHTFRAMES", "PROJECTID"));
+		addIndex(OwlIndex.of("INSIGHTFRAMES_INSIGHTID_INDEX", "INSIGHTFRAMES", "INSIGHTID"));
 
 		// people and signing in: accounts, access keys, the access levels, password rules and
 		// history, password reset links and shared session links. A person is a user id and a login
@@ -377,12 +462,18 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// only publishers can) and an exporter (who can export where only exporters can), when the
 		// account was made and last signed in, when its password was last reset, whether it is
 		// locked, and their phone. Each sign in checks the lock and records LASTLOGIN, and an
-		// account whose last sign in is older than PASSWORD_RULES.DAYS_TO_LOCK is locked
+		// account whose last sign in is older than PASSWORD_RULES.DAYS_TO_LOCK is locked.
+		// CREATEDBY and CREATEDBYTYPE name the person who made the account for someone else, such
+		// as an admin adding a member; they are empty for an account its owner made by signing up
+		// or signing in, and for the first admin. An account awaits its first sign in
+		// (AWAITINGFIRSTLOGIN) until its owner signs in, which records FIRSTLOGIN. While it awaits,
+		// the first sign in of the login it was made for, under that login's id or email, gives it
+		// the login's id, type, name and email, and moves its grants and limits with it
 		addTable("SMSS_USER", Arrays.asList(
-				Pair.with("ID", VARCHAR_255),
 				Pair.with("NAME", VARCHAR_255),
 				Pair.with("EMAIL", VARCHAR_255),
 				Pair.with("TYPE", VARCHAR_255),
+				Pair.with("ID", VARCHAR_255),
 				Pair.with("PASSWORD", VARCHAR_255),
 				Pair.with("SALT", VARCHAR_255),
 				Pair.with("USERNAME", VARCHAR_255),
@@ -395,7 +486,12 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("LOCKED", BOOLEAN_DATATYPE_NAME),
 				Pair.with("PHONE", VARCHAR_255),
 				Pair.with("PHONEEXTENSION", VARCHAR_255),
-				Pair.with("COUNTRYCODE", VARCHAR_255)));
+				Pair.with("COUNTRYCODE", VARCHAR_255),
+				Pair.with("CREATEDBY", VARCHAR_255),
+				Pair.with("CREATEDBYTYPE", VARCHAR_255),
+				Pair.with("AWAITINGFIRSTLOGIN", BOOLEAN_DATATYPE_NAME),
+				Pair.with("FIRSTLOGIN", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("SMSS_USER_ID_INDEX", "SMSS_USER", "ID"));
 
 		// one row per access key a person creates so programs can sign in as them: the owner's id
 		// and login type (USERID and TYPE), the access key, the secret key's hash and salt, the
@@ -403,8 +499,6 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// with an access key and its secret key is matched to its owner here
 		// (SecurityUserAccessKeyUtils)
 		addTable("SMSS_USER_ACCESS_KEYS", Arrays.asList(
-				// TODO: DELETE ID AFTER SOME TIME, REPLACED WITH USERID ... 2023-09-19
-				Pair.with("ID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
 				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("ACCESSKEY", VARCHAR_255),
@@ -421,6 +515,7 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		addTable("PERMISSION", Arrays.asList(
 				Pair.with("ID", INTEGER_DATATYPE_NAME),
 				Pair.with("NAME", VARCHAR_255)));
+		addIndex(OwlIndex.of("PERMISSION_ID_NAME_INDEX", "PERMISSION", "ID", "NAME"));
 
 		// the one row of password rules, seeded with defaults when the table is empty: the minimum
 		// length, the kinds of characters required, how many days a password lasts and whether an
@@ -470,9 +565,9 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("SHARE_VAL", VARCHAR_255),
 				Pair.with("SESSION_VAL", VARCHAR_255),
 				Pair.with("ROUTE_VAL", VARCHAR_255),
-				Pair.with("DATE_ADDED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("IS_SESSION_SHARE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("IS_AUTH_SHARE", BOOLEAN_DATATYPE_NAME),
+				Pair.with("DATE_ADDED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("DATE_USED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("USE_VALID", BOOLEAN_DATATYPE_NAME),
 				Pair.with("USERID", VARCHAR_255),
@@ -548,6 +643,7 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("METAKEY", VARCHAR_255),
 				Pair.with("METAVALUE", CLOB_DATATYPE_NAME),
 				Pair.with("METAORDER", INTEGER_DATATYPE_NAME)));
+		addIndex(OwlIndex.of("USERMETA_USERID_INDEX", "USERMETA", "USERID"));
 
 		// teams: a team is an id and a type together. A login provider's groups (TYPE the
 		// provider's group type) come with each sign in, and a custom team (TYPE CUSTOM) keeps its
@@ -620,6 +716,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ENDDATE", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.unique("ENGINE2ENGINEPERMISSION_GRANTEE_UNIQUE", "ENGINE2ENGINEPERMISSION", "ENGINEID",
+				"GRANTEEENGINEID", "GRANTEEENGINETYPE"));
 
 		// a team's grant on a project, as GROUPENGINEPERMISSION is on an engine: the team (ID and
 		// TYPE), the level, who gave it and when, and when it ends
@@ -660,8 +758,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("ID", VARCHAR_255),
 				Pair.with("ALIAS", VARCHAR_255),
 				Pair.with("CLIENTID", VARCHAR_255),
-				Pair.with("CLIENTSECRET", VARCHAR_255),
-				Pair.with("SCOPE", "VARCHAR(1000)"),
+				Pair.with("CLIENTSECRET", "VARCHAR(1000)"),
+				Pair.with("SCOPE", VARCHAR_255),
 				Pair.with("USERPROFILEURL", VARCHAR_255)));
 
 		// one row per Salesforce OAuth client an admin adds (AdminSalesforceInsertConnections): its
@@ -719,20 +817,27 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("SUBDIR", "VARCHAR(1024)"),
 				Pair.with("CREATED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_ON", TIMESTAMP_DATATYPE_NAME)));
+		// webhook routing finds the project by repository id or installation id
+		addIndex(OwlIndex.of("IX_GHPL_REPO", "GITHUB_PROJECT_LINK", "REPO_ID"));
+		addIndex(OwlIndex.of("IX_GHPL_INSTALL", "GITHUB_PROJECT_LINK", "INSTALLATION_ID"));
 
 		// the Microsoft sign in a person saves so Collaboration can read their mailbox while they
-		// are signed out: one row per Microsoft user id (USER_ID), with their email, the access and
-		// refresh tokens and when the access token ends. Through MicrosoftGraphCredentialStore,
-		// saving background access writes it and routines, syncs and the new mail webhook read and
-		// renew it; forgetting background access removes it
+		// are signed out: one row per Microsoft login (USER_ID, and USER_TYPE, its login type,
+		// MICROSOFT), with their email, the access and refresh tokens and when the access token
+		// ends. Through MicrosoftGraphCredentialStore, saving background access writes it and
+		// routines, syncs and the new mail webhook read and renew it; forgetting background
+		// access removes it
 		addTable("MS_GRAPH_CREDENTIAL", Arrays.asList(
 				Pair.with("USER_ID", VARCHAR_255),
+				Pair.with("USER_TYPE", VARCHAR_255),
 				Pair.with("USER_EMAIL", VARCHAR_255),
 				Pair.with("ACCESS_TOKEN", CLOB_DATATYPE_NAME),
 				Pair.with("REFRESH_TOKEN", CLOB_DATATYPE_NAME),
 				Pair.with("TOKEN_EXPIRATION", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_ON", TIMESTAMP_DATATYPE_NAME)));
+		// one credential row per USER_ID
+		addIndex(OwlIndex.unique("IX_MSGC_USER_UNIQUE", "MS_GRAPH_CREDENTIAL", "USER_ID"));
 
 		// one row per Microsoft Graph change notification subscription: the id Microsoft gave it,
 		// the person it was made for (USER_ID, USER_PROVIDER and USER_EMAIL), the CLIENT_STATE
@@ -755,6 +860,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("TOKEN_EXPIRATION", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("CREATED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_ON", TIMESTAMP_DATATYPE_NAME)));
+		// lists what one user is watching, the only read not by subscription id
+		addIndex(OwlIndex.of("IX_MSGS_USER", "MS_GRAPH_SUBSCRIPTION", "USER_ID"));
 
 		// ENGINEMETAKEYS, PROJECTMETAKEYS, INSIGHTMETAKEYS and USERMETAKEYS, with the same columns:
 		// the metadata keys ENGINEMETA, PROJECTMETA, INSIGHTMETA and USERMETA may hold, one row per
@@ -800,13 +907,10 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.INSIGHTID.USERINSIGHTPREFERENCE.INSIGHTID");
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.PROJECTID.USERINSIGHTPREFERENCE.PROJECTID");
 
-		owler.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.ID.USERINSIGHTPERMISSION.USERID");
-		owler.addRelation("SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.ID.ENGINEPERMISSION.USERID");
-		owler.addRelation("SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.ID.PROJECTPERMISSION.USERID");
-		owler.addRelation("SMSS_USER", "USERENGINEPREFERENCE", "SMSS_USER.ID.USERENGINEPREFERENCE.USERID");
-		owler.addRelation("SMSS_USER", "USERPROJECTPREFERENCE", "SMSS_USER.ID.USERPROJECTPREFERENCE.USERID");
-		owler.addRelation("SMSS_USER", "USERINSIGHTPREFERENCE", "SMSS_USER.ID.USERINSIGHTPREFERENCE.USERID");
-		owler.addRelation("SMSS_USER", "USERMETA", "SMSS_USER.ID.USERMETA.USERID");
+		// the rows that record a login join it on the id and the login type
+		for (String[] loginRelation : LOGIN_RELATIONS) {
+			owler.addRelation(loginRelation[0], loginRelation[1], loginRelation[2]);
+		}
 
 		owler.addRelation("ENGINEPERMISSION", "PERMISSION", "ENGINEPERMISSION.PERMISSION.PERMISSION.ID");
 		owler.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "USERINSIGHTPERMISSION.PERMISSION.PERMISSION.ID");
@@ -818,10 +922,8 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		owler.addRelation("INSIGHT", "INSIGHTFRAMES", "INSIGHT.INSIGHTID.INSIGHTFRAMES.INSIGHTID");
 		owler.addRelation("INSIGHT", "INSIGHTFRAMES", "INSIGHT.PROJECTID.INSIGHTFRAMES.PROJECTID");
 
-		owler.addRelation("SMSS_USER", "CUSTOMGROUPASSIGNMENT", "SMSS_USER.ID.CUSTOMGROUPASSIGNMENT.USERID");
 		owler.addRelation("SMSS_GROUP", "CUSTOMGROUPASSIGNMENT", "SMSS_GROUP.ID.CUSTOMGROUPASSIGNMENT.GROUPID");
 
-		owler.addRelation("SMSS_USER", "GROUPMANAGERS", "SMSS_USER.ID.GROUPMANAGERS.USERID");
 		owler.addRelation("SMSS_GROUP", "GROUPMANAGERS", "SMSS_GROUP.ID.GROUPMANAGERS.GROUPID");
 
 		owler.addRelation("SMSS_GROUP", "GROUPENGINEPERMISSION", "SMSS_GROUP.ID.GROUPENGINEPERMISSION.ID");
@@ -842,9 +944,6 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// github app integration joins
 		owler.addRelation("GITHUB_APP", "GITHUB_PROJECT_LINK", "GITHUB_APP.APP_ID.GITHUB_PROJECT_LINK.APP_ID");
 		owler.addRelation("PROJECT", "GITHUB_PROJECT_LINK", "PROJECT.PROJECTID.GITHUB_PROJECT_LINK.PROJECT_ID");
-
-		// microsoft graph subscription joins
-		owler.addRelation("SMSS_USER", "MS_GRAPH_SUBSCRIPTION", "SMSS_USER.ID.MS_GRAPH_SUBSCRIPTION.USER_ID");
 	}
 
 	@Override

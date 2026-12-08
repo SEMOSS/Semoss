@@ -33,6 +33,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -67,6 +68,12 @@ import prerna.util.sql.AbstractSqlQueryUtil;
  * </ul>
  * Subclasses add relationships via {@link #writeRelations(WriteOWLEngine)} and
  * any extra remake checks via {@link #additionalRemakeChecks(IDatabaseEngine)}.
+ * <p>
+ * A creator can also declare the constraints its columns are created with
+ * ({@link #addColumnConstraint}, {@link #addColumnDefault}) and the indexes its
+ * tables keep ({@link #addIndex}), which
+ * {@link #syncSchema(IRDBMSEngine, Connection)} and
+ * {@link #syncIndexes(IRDBMSEngine, Connection)} apply.
  */
 public abstract class AbstractOwlCreator {
 
@@ -81,6 +88,13 @@ public abstract class AbstractOwlCreator {
 	// Pairs each table name with its respective columns (column name -> data type).
 	// concepts are tables within the db, props are columns within a concept.
 	protected List<Pair<String, List<Pair<String, String>>>> allSchemas = new ArrayList<>();
+
+	// The constraints a new table's columns are created with, such as PRIMARY KEY
+	// or DEFAULT false, keyed by table name and then column name
+	protected Map<String, Map<String, String>> columnConstraints = new HashMap<>();
+
+	// The indexes kept on the declared tables, in the order they are made
+	protected List<OwlIndex> allIndexes = new ArrayList<>();
 
 	/**
 	 * On constructor, define the database schema
@@ -109,14 +123,35 @@ public abstract class AbstractOwlCreator {
 	}
 
 	/**
-	 * Brings the physical tables in line with this creator's declared schema.
+	 * The indexes this creator declares on its tables.
+	 *
+	 * @return the indexes, in the order they are made
+	 */
+	public List<OwlIndex> getIndexes() {
+		return this.allIndexes;
+	}
+
+	/**
+	 * Brings the physical tables in line with this creator's declared schema. A
+	 * table it creates gets the column constraints this creator declares.
 	 *
 	 * @param engine database holding the tables
 	 * @param conn   open connection on that database; the caller owns the commit
 	 * @throws SQLException if a create or alter fails
 	 */
 	public void syncSchema(IRDBMSEngine engine, Connection conn) throws SQLException {
-		syncSchema(engine, conn, this.allSchemas, Map.of());
+		syncTables(engine, conn, this.allSchemas, this.columnConstraints);
+	}
+
+	/**
+	 * Creates each index this creator declares that does not already exist.
+	 *
+	 * @param engine database holding the tables
+	 * @param conn   open connection on that database; the caller owns the commit
+	 * @throws SQLException if a create fails
+	 */
+	public void syncIndexes(IRDBMSEngine engine, Connection conn) throws SQLException {
+		syncIndexes(engine, conn, this.allIndexes);
 	}
 
 	/**
@@ -157,6 +192,32 @@ public abstract class AbstractOwlCreator {
 	public static void syncSchema(IRDBMSEngine engine, Connection conn,
 			List<Pair<String, List<Pair<String, String>>>> schemas, Map<String, Set<String>> notNullColumns)
 			throws SQLException {
+		Map<String, Map<String, String>> constraints = new HashMap<>();
+		if (notNullColumns != null) {
+			notNullColumns.forEach((table, columns) -> columns.forEach(
+					column -> constraints.computeIfAbsent(table, name -> new HashMap<>()).put(column, NOT_NULL)));
+		}
+		syncTables(engine, conn, schemas, constraints);
+	}
+
+	/**
+	 * Creates each declared table that does not exist, with its column constraints,
+	 * then adds any declared column the live table is missing. Columns added to an
+	 * existing table get no constraint, as rows already in the table have no value
+	 * for them.
+	 *
+	 * @param engine            database holding the tables
+	 * @param conn              open connection on that database; the caller owns
+	 *                          the commit
+	 * @param schemas           the table -> [(column, data type)] structure to
+	 *                          apply
+	 * @param columnConstraints the constraints each new table's columns are created
+	 *                          with, keyed by table name and then column name
+	 * @throws SQLException if a create or alter fails
+	 */
+	private static void syncTables(IRDBMSEngine engine, Connection conn,
+			List<Pair<String, List<Pair<String, String>>>> schemas, Map<String, Map<String, String>> columnConstraints)
+			throws SQLException {
 		if (schemas == null || schemas.isEmpty()) {
 			return;
 		}
@@ -171,10 +232,10 @@ public abstract class AbstractOwlCreator {
 			List<Pair<String, String>> declared = tableSchema.getValue1();
 			String[] colNames = declared.stream().map(Pair::getValue0).toArray(String[]::new);
 			String[] types = declared.stream().map(Pair::getValue1).toArray(String[]::new);
-			Set<String> notNull = notNullColumns == null ? Set.of() : notNullColumns.getOrDefault(tableName, Set.of());
+			Map<String, String> constraints = columnConstraints.getOrDefault(tableName, Map.of());
 
 			if (allowIfExists || !queryUtil.tableExists(conn, tableName, database, schema)) {
-				String sql = createTableSql(queryUtil, allowIfExists, tableName, colNames, types, notNull);
+				String sql = createTableSql(queryUtil, allowIfExists, tableName, colNames, types, constraints);
 				classLogger.info("[{}] Running sql {}", engineLabel, sql);
 				execute(conn, sql);
 			}
@@ -240,6 +301,11 @@ public abstract class AbstractOwlCreator {
 				sql = single ? queryUtil.createIndex(index.indexName(), index.tableName(), index.columns().get(0))
 						: queryUtil.createIndex(index.indexName(), index.tableName(), index.columns());
 			}
+			// The query utilities build plain indexes, so a unique one turns the
+			// generated CREATE INDEX into CREATE UNIQUE INDEX
+			if (index.unique()) {
+				sql = sql.replaceFirst("(?i)CREATE INDEX", "CREATE UNIQUE INDEX");
+			}
 			classLogger.info("[{}] Running sql {}", engineLabel, sql);
 			execute(conn, sql);
 		}
@@ -268,28 +334,32 @@ public abstract class AbstractOwlCreator {
 	}
 
 	/**
-	 * 
-	 * @param queryUtil
-	 * @param allowIfExists
-	 * @param tableName
-	 * @param colNames
-	 * @param types
-	 * @param notNull
-	 * @return
+	 * Builds the statement that creates a table, with each column's constraints
+	 * after its type.
+	 *
+	 * @param queryUtil     the database's query utility
+	 * @param allowIfExists whether the database understands CREATE TABLE IF NOT
+	 *                      EXISTS
+	 * @param tableName     the table
+	 * @param colNames      its columns, in order
+	 * @param types         each column's data type
+	 * @param constraints   the constraints of the columns that have them, keyed by
+	 *                      column name
+	 * @return the CREATE TABLE statement
 	 */
 	private static String createTableSql(AbstractSqlQueryUtil queryUtil, boolean allowIfExists, String tableName,
-			String[] colNames, String[] types, Set<String> notNull) {
-		if (notNull.isEmpty()) {
+			String[] colNames, String[] types, Map<String, String> constraints) {
+		if (constraints.isEmpty()) {
 			return allowIfExists ? queryUtil.createTableIfNotExists(tableName, colNames, types)
 					: queryUtil.createTable(tableName, colNames, types);
 		}
-		String[] constraints = new String[colNames.length];
+		String[] columnConstraints = new String[colNames.length];
 		for (int i = 0; i < colNames.length; i++) {
-			constraints[i] = notNull.contains(colNames[i]) ? NOT_NULL : null;
+			columnConstraints[i] = constraints.get(colNames[i]);
 		}
 		return allowIfExists
-				? queryUtil.createTableIfNotExistsWithCustomConstraints(tableName, colNames, types, constraints)
-				: queryUtil.createTableWithCustomConstraints(tableName, colNames, types, constraints);
+				? queryUtil.createTableIfNotExistsWithCustomConstraints(tableName, colNames, types, columnConstraints)
+				: queryUtil.createTableWithCustomConstraints(tableName, colNames, types, columnConstraints);
 	}
 
 	/**
@@ -312,6 +382,44 @@ public abstract class AbstractOwlCreator {
 	 */
 	protected void addTable(String tableName, List<Pair<String, String>> columns) {
 		this.allSchemas.add(Pair.with(tableName, columns));
+	}
+
+	/**
+	 * Declares a constraint a column is created with, such as PRIMARY KEY or NOT
+	 * NULL. A column given more than one keeps them in the order they are declared.
+	 * The constraint applies when {@link #syncSchema(IRDBMSEngine, Connection)}
+	 * creates the table; a column added to a table that exists gets none.
+	 *
+	 * @param tableName  the table
+	 * @param columnName the column
+	 * @param constraint the constraint, as SQL
+	 */
+	protected void addColumnConstraint(String tableName, String columnName, String constraint) {
+		this.columnConstraints.computeIfAbsent(tableName, table -> new HashMap<>()).merge(columnName, constraint,
+				(declared, added) -> declared + " " + added);
+	}
+
+	/**
+	 * Declares the value a column takes when an insert leaves it out. Text is
+	 * written in quotes, and other values, such as false, as they print. Like any
+	 * column constraint, it applies when the table is created.
+	 *
+	 * @param tableName    the table
+	 * @param columnName   the column
+	 * @param defaultValue the value
+	 */
+	protected void addColumnDefault(String tableName, String columnName, Object defaultValue) {
+		String value = defaultValue instanceof String ? "'" + defaultValue + "'" : String.valueOf(defaultValue);
+		addColumnConstraint(tableName, columnName, "DEFAULT " + value);
+	}
+
+	/**
+	 * Declares an index to keep on one of the declared tables.
+	 *
+	 * @param index the index
+	 */
+	protected void addIndex(OwlIndex index) {
+		this.allIndexes.add(index);
 	}
 
 	/**
@@ -439,8 +547,7 @@ public abstract class AbstractOwlCreator {
 	 *                     {@code FROM.COLUMN.TO.COLUMN}
 	 * @return true if the persisted OWL has no such relationship
 	 */
-	protected boolean relationMissing(IDatabaseEngine engine, String fromTable, String toTable,
-			String relationName) {
+	protected boolean relationMissing(IDatabaseEngine engine, String fromTable, String toTable, String relationName) {
 		for (String[] existing : engine.getPhysicalRelationships()) {
 			if (fromTable.equals(Utility.getInstanceName(existing[0]))
 					&& toTable.equals(Utility.getInstanceName(existing[1]))
@@ -510,15 +617,41 @@ public abstract class AbstractOwlCreator {
 	 * @param indexName index name, unique within the database
 	 * @param tableName table the index is on
 	 * @param columns   indexed columns, in order
+	 * @param unique    whether no two rows may hold the same values in the indexed
+	 *                  columns
 	 */
-	public record OwlIndex(String indexName, String tableName, List<String> columns) {
+	public record OwlIndex(String indexName, String tableName, List<String> columns, boolean unique) {
 
 		/**
+		 * An index that allows rows with the same values.
+		 *
+		 * @param indexName index name, unique within the database
+		 * @param tableName table the index is on
+		 * @param columns   indexed columns, in order
+		 */
+		public OwlIndex(String indexName, String tableName, List<String> columns) {
+			this(indexName, tableName, columns, false);
+		}
+
+		/**
+		 * An index that allows rows with the same values.
+		 *
 		 * @param columns indexed columns, in order; at least one
 		 * @return an index declaration
 		 */
 		public static OwlIndex of(String indexName, String tableName, String... columns) {
 			return new OwlIndex(indexName, tableName, List.of(columns));
+		}
+
+		/**
+		 * An index that refuses a row holding the same values as another row in its
+		 * columns.
+		 *
+		 * @param columns indexed columns, in order; at least one
+		 * @return a unique index declaration
+		 */
+		public static OwlIndex unique(String indexName, String tableName, String... columns) {
+			return new OwlIndex(indexName, tableName, List.of(columns), true);
 		}
 	}
 }

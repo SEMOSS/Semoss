@@ -49,13 +49,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.f4b6a3.uuid.alt.GUID;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
@@ -887,8 +887,7 @@ public class ModelBatchManager {
 		String roomId = "mb_" + providerBatchId;
 		ZonedDateTime now = ZonedDateTime.now();
 		AccessToken token = user.getPrimaryLoginToken();
-		String userId = token.getId();
-		String userType = loginType(user);
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 		String userName = token.getName() != null ? token.getName() : token.getUsername();
 		if (userName == null) {
 			userName = token.getEmail();
@@ -926,7 +925,7 @@ public class ModelBatchManager {
 					// tokens so the usage analytics input/response split stays correct.
 					ModelInferenceLogsUtils.doRecordMessage(GUID.v7().toUUID().toString(), row.txnId(), "RESPONSE",
 							row.response(), "batch", row.outputTokens(), null, row.outputTokens(), null, null, null,
-							null, now, engineId, insightId, sessionId, roomId, userId, userType, name, userEmail,
+							null, now, engineId, insightId, sessionId, roomId, userIdAndType, name, userEmail,
 							billedTo == null ? null : billedTo.sourceType(),
 							billedTo == null ? null : billedTo.subjectId(),
 							billedTo == null ? null : billedTo.subjectType(), row.costMicros());
@@ -965,8 +964,7 @@ public class ModelBatchManager {
 		Thread.ofVirtual().name("batch-submission-log").start(() -> {
 			try {
 				AccessToken token = user.getPrimaryLoginToken();
-				String userId = token.getId();
-				String userType = loginType(user);
+				Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 				String userName = token.getName() != null ? token.getName() : token.getUsername();
 				if (userName == null) {
 					userName = token.getEmail();
@@ -977,7 +975,7 @@ public class ModelBatchManager {
 				// ownership row
 				ModelInferenceLogsUtils.doRecordMessage(GUID.v7().toUUID().toString(), providerBatchId, "INPUT",
 						String.valueOf(requests.size()), BATCH_SUBMIT_METHOD, null, null, null, null, null, null, null,
-						now, engineId, insightId, sessionId, roomId, userId, userType, userName, userEmail,
+						now, engineId, insightId, sessionId, roomId, userIdAndType, userName, userEmail,
 						billedSourceType, billedSubjectId, billedSubjectType, null);
 				// one INPUT row per request; pairs with RESPONSE row at results time
 				for (Map<String, Object> req : requests) {
@@ -987,25 +985,13 @@ public class ModelBatchManager {
 					String commandText = command != null ? command.toString() : null;
 					ModelInferenceLogsUtils.doRecordMessage(GUID.v7().toUUID().toString(), txnId, "INPUT", commandText,
 							"batch", null, null, null, null, null, null, null, now, engineId, insightId, sessionId,
-							roomId, userId, userType, userName, userEmail, billedSourceType, billedSubjectId,
+							roomId, userIdAndType, userName, userEmail, billedSourceType, billedSubjectId,
 							billedSubjectType, null);
 				}
 			} catch (Exception e) {
 				classLogger.warn("Failed to record batch submission for batch '{}'", providerBatchId, e);
 			}
 		});
-	}
-
-	/**
-	 * Reads the type of a user's primary login, for the user type of an inference
-	 * log row.
-	 *
-	 * @param user a signed in user
-	 * @return the primary login's type, or null
-	 */
-	private static String loginType(User user) {
-		AuthProvider primaryLogin = user.getPrimaryLogin();
-		return primaryLogin == null ? null : primaryLogin.getLabel();
 	}
 
 	/**
@@ -1017,8 +1003,7 @@ public class ModelBatchManager {
 		if (!Utility.isModelInferenceLogsEnabled()) {
 			return Collections.emptyMap();
 		}
-		String userId = user.getPrimaryLoginToken().getId();
-		return ModelInferenceLogsUtils.getBatchInputs(userId, providerBatchId);
+		return ModelInferenceLogsUtils.getBatchInputs(User.getPrimaryUserIdAndTypePair(user), providerBatchId);
 	}
 
 	/**
@@ -1030,8 +1015,7 @@ public class ModelBatchManager {
 		if (!Utility.isModelInferenceLogsEnabled()) {
 			return;
 		}
-		String userId = user.getPrimaryLoginToken().getId();
-		if (!ModelInferenceLogsUtils.userOwnsBatch(userId, providerBatchId)) {
+		if (!ModelInferenceLogsUtils.userOwnsBatch(User.getPrimaryUserIdAndTypePair(user), providerBatchId)) {
 			throw new IllegalArgumentException(
 					"Batch " + providerBatchId + " does not exist or user does not have access");
 		}
@@ -1046,8 +1030,7 @@ public class ModelBatchManager {
 		if (!Utility.isModelInferenceLogsEnabled()) {
 			return new ArrayList<>();
 		}
-		String userId = user.getPrimaryLoginToken().getId();
-		return ModelInferenceLogsUtils.getUserBatches(userId, engineId, limit);
+		return ModelInferenceLogsUtils.getUserBatches(User.getPrimaryUserIdAndTypePair(user), engineId, limit);
 	}
 
 	// ------------------------------------------------------------------

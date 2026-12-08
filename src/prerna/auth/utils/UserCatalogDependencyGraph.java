@@ -62,11 +62,11 @@ import prerna.auth.utils.CatalogDependencyReader.DescriptionsAndTags;
  * </p>
  *
  * <p>
- * Every edge carries what it means for the user ({@link CatalogDependencyReach}),
- * from the paths that start at the root and at each catalog item shown that
- * uses it, when the user can use them: whether they can use the dependency
- * themselves, reach it through delegated permissions on every path, or reach it
- * on a path that nothing covers.
+ * Every edge carries what it means for the user
+ * ({@link CatalogDependencyReach}), from the paths that start at the root and
+ * at each catalog item shown that uses it, when the user can use them: whether
+ * they can use the dependency themselves, reach it through delegated
+ * permissions on every path, or reach it on a path that nothing covers.
  * </p>
  *
  * <p>
@@ -108,7 +108,8 @@ public final class UserCatalogDependencyGraph {
 	}
 
 	/**
-	 * Reads the graph around a catalog item the user can view.
+	 * Reads the graph around a catalog item the user can view, or a discoverable
+	 * one.
 	 *
 	 * @param user        the signed in user
 	 * @param catalogId   the engine or project to start from, the root
@@ -121,9 +122,8 @@ public final class UserCatalogDependencyGraph {
 	 *         or something that uses it, that the user cannot view. The node that
 	 *         stands for them has an edge, in the role {@link #HIDDEN_ROLE}, to
 	 *         each node one of them uses. Each edge's {@code access} is
-	 *         {@code OWN}, {@code DELEGATED} or {@code GAP}
-	 *         ({@link LinkAccess}), or null when no path of the user's reaches
-	 *         it
+	 *         {@code OWN}, {@code DELEGATED} or {@code GAP} ({@link LinkAccess}),
+	 *         or null when no path of the user's reaches it
 	 * @throws IllegalStateException when the graph cannot be read
 	 */
 	public static Map<String, Object> read(User user, String catalogId, String catalogType,
@@ -227,7 +227,8 @@ public final class UserCatalogDependencyGraph {
 		Map<String, String> typeByVisibleId = new LinkedHashMap<>();
 		placedNodeById.forEach((id, placed) -> {
 			accessById.put(id, permissions.accessTo(id, placed.catalogType()));
-			// The root is never private: the user can view it, or the graph is not read
+			// The root is never private: the user can view it or it is discoverable, or
+			// the graph is not read
 			if (placed.side() == Side.ROOT
 					|| !permissions.isPrivate(id, placed.catalogType(), catalogItemById.get(id))) {
 				typeByVisibleId.put(id, placed.catalogType());
@@ -339,8 +340,7 @@ public final class UserCatalogDependencyGraph {
 			// An edge to the node that stands for the dependents the user cannot view
 			// says nothing of how they get through it; any other edge no path reaches has
 			// no access either
-			LinkAccess access = HIDDEN_DEPENDENTS_ID.equals(edgeTargetId) ? null
-					: accessByEdgeId.get(link.edgeId());
+			LinkAccess access = HIDDEN_DEPENDENTS_ID.equals(edgeTargetId) ? null : accessByEdgeId.get(link.edgeId());
 			edge.put("access", access == null ? null : access.name());
 			edges.add(edge);
 		});

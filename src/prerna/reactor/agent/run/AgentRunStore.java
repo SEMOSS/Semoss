@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.agent.run;
 
+import java.lang.reflect.Type;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -44,10 +45,12 @@ import java.util.Set;
 import org.javatuples.Pair;
 
 import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
@@ -71,19 +74,22 @@ import prerna.util.ValueUtils;
  * per-room FIFO order the worker honors before claiming anything.
  *
  * <p>
- * Reads made on a user's behalf are scoped by {@code USER_ID} so one user
- * cannot read another's runs. The two queue queries the worker uses are
- * deliberately unscoped, because the worker serves every user on the node and
- * has no caller identity of its own. So are the {@code ...ForAutomation} reads,
- * made once Automation has authorized the trace, and the {@code ...ForAdmin}
- * reads behind the admin Agent Runs page, made once the reactor has checked the
- * caller is an admin, or by a user closing their own room, which keeps only
- * their own runs.
+ * Reads made on a user's behalf are scoped by {@code USER_ID} and
+ * {@code USER_TYPE} so one user cannot read another's runs. The two queue
+ * queries the worker uses are deliberately unscoped, because the worker serves
+ * every user on the node and has no caller identity of its own. So are the
+ * {@code ...ForAutomation} reads, made once Automation has authorized the
+ * trace, and the {@code ...ForAdmin} reads behind the admin Agent Runs page,
+ * made once the reactor has checked the caller is an admin, or by a user
+ * closing their own room, which keeps only their own runs.
  */
 public final class AgentRunStore {
 
 	/** Reads and writes the run's JSON columns: its request and its progress. */
 	private static final Gson GSON = new Gson();
+	/** A stored request, read from its JSON as a map. */
+	private static final Type REQUEST_MAP_TYPE = new TypeToken<Map<String, Object>>() {
+	}.getType();
 	/**
 	 * The columns {@link #runMapFromRow} reads: the run's own columns, its room's
 	 * name, and whether its room is active.
@@ -96,7 +102,9 @@ public final class AgentRunStore {
 	 * The FROM clause of the run reads: each run, with its room left joined, so a
 	 * run whose room has no row is still read.
 	 */
-	// Rooms are keyed per user, so the name join must match on both columns.
+	// A room id names one room, since a ROOM row is added only when no row has
+	// its id, so the join needs no login type. It also matches the user id, so a
+	// run never reads another person's room.
 	private static final String ACTIVITY_LOG_FROM = "FROM AGENT_RUN ar "
 			+ "LEFT JOIN ROOM r ON ar.ROOM_ID = r.ROOM_ID AND ar.USER_ID = r.USER_ID";
 
@@ -114,6 +122,14 @@ public final class AgentRunStore {
 	 * subagent run
 	 */
 	private static final String ROOM_ROOT_RUN_CONDITION = "ar.ROOM_ID IS NOT NULL AND ar.PARENT_RUN_ID IS NULL";
+	/**
+	 * Joins a child run, aliased {@code child}, to the run that started it, aliased
+	 * {@code parent}: the parent's run id, and the same user id and login type. Two
+	 * runs with no login type match on the id.
+	 */
+	private static final String CHILD_OF_PARENT_JOIN = "child.PARENT_RUN_ID = parent.RUN_ID "
+			+ "AND child.USER_ID = parent.USER_ID AND (child.USER_TYPE = parent.USER_TYPE "
+			+ "OR (child.USER_TYPE IS NULL AND parent.USER_TYPE IS NULL))";
 
 	/**
 	 * One row per room and user for a list of rooms with agent runs: its agent, its
@@ -273,14 +289,15 @@ public final class AgentRunStore {
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
-			// The caller's user id; a caller who is not signed in is refused
-			String userId = resolveInsightUserId(insight);
+			// The caller's id and login type; a caller who is not signed in is refused
+			Pair<String, String> user = resolveInsightUser(insight);
 			// Only the caller's run: another user's run reads as missing
 			String query = "SELECT RUN_ID, PARENT_RUN_ID, ROOM_ID, WORKSPACE_ID, MODEL_ID, HARNESS_TYPE, STATUS, INPUT, REQUEST_JSON, "
-					+ "USER_ID, USER_TYPE, JOB_ID FROM AGENT_RUN WHERE RUN_ID = ? AND USER_ID = ?";
+					+ "USER_ID, USER_TYPE, JOB_ID FROM AGENT_RUN WHERE RUN_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition(user);
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, runId);
-			ps.setString(2, userId);
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
 			// No run with this id for this caller
 			if (!rs.next()) {
@@ -369,14 +386,14 @@ public final class AgentRunStore {
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
-			// The caller's user id; a caller who is not signed in is refused
-			String userId = resolveInsightUserId(insight);
+			// The caller's id and login type; a caller who is not signed in is refused
+			Pair<String, String> user = resolveInsightUser(insight);
 			// The run's columns and its room's name and state, for the caller's run only
 			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + ", ar.REQUEST_JSON " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.RUN_ID = ? AND ar.USER_ID = ?";
+					+ " WHERE ar.RUN_ID = ? AND " + ModelInferenceLogsUtils.ownerCondition("ar.", user);
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, runId);
-			ps.setString(2, userId);
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
 			// No run with this id for this caller
 			if (!rs.next()) {
@@ -429,8 +446,8 @@ public final class AgentRunStore {
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__COMPLETED_AT", "completedAt"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_ID", "userId"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_TYPE", "userType"));
-			// The room's name, through a left join on the room id and the user id, since
-			// rooms are keyed per user; a run with no room row is still read
+			// The room's name, through a left join on the room id and the user id, as in
+			// ACTIVITY_LOG_FROM; a run with no room row is still read
 			qs.addRelation("AGENT_RUN__ROOM_ID", "ROOM__ROOM_ID", "left.outer.join");
 			qs.addRelation("AGENT_RUN__USER_ID", "ROOM__USER_ID", "left.outer.join");
 			// Matched by the run id alone, with no user condition
@@ -474,21 +491,22 @@ public final class AgentRunStore {
 			throw new IllegalArgumentException("offset must be greater than or equal to 0");
 		}
 
-		// The caller's user id; a caller who is not signed in is refused
-		String userId = resolveInsightUserId(insight);
+		// The caller's id and login type; a caller who is not signed in is refused
+		Pair<String, String> user = resolveInsightUser(insight);
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			// The caller's runs of this agent, newest first, RUN_ID breaking ties
 			StringBuilder query = new StringBuilder("SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.USER_ID = ? AND ar.WORKSPACE_ID = ? ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC");
+					+ " WHERE ar.WORKSPACE_ID = ? AND " + ModelInferenceLogsUtils.ownerCondition("ar.", user)
+					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC");
 			// The page, in the database's own SQL syntax
 			db.getQueryUtil().addLimitOffsetToQuery(query, limit, offset);
 
 			ps = db.getPreparedStatement(query.toString());
-			ps.setString(1, userId);
-			ps.setString(2, agentId.trim());
+			ps.setString(1, agentId.trim());
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
 
 			// One map per run
@@ -521,18 +539,19 @@ public final class AgentRunStore {
 			throw new IllegalArgumentException("roomId is required");
 		}
 
-		// The caller's user id; a caller who is not signed in is refused
-		String userId = resolveInsightUserId(insight);
+		// The caller's id and login type; a caller who is not signed in is refused
+		Pair<String, String> user = resolveInsightUser(insight);
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			// The caller's runs in the room, newest first, with no page
-			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.USER_ID = ? AND ar.ROOM_ID = ? ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
+			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM + " WHERE ar.ROOM_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition("ar.", user)
+					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
 			ps = db.getPreparedStatement(query);
-			ps.setString(1, userId);
-			ps.setString(2, roomId.trim());
+			ps.setString(1, roomId.trim());
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
 
 			// One map per run
@@ -563,7 +582,7 @@ public final class AgentRunStore {
 			throw new IllegalArgumentException("runId is required");
 		}
 		// Only the caller's own subagent runs
-		return querySubagentRuns(parentRunId.trim(), resolveInsightUserId(insight));
+		return querySubagentRuns(parentRunId.trim(), resolveInsightUser(insight));
 	}
 
 	/**
@@ -601,23 +620,25 @@ public final class AgentRunStore {
 	 * an agent ran it.
 	 *
 	 * @param parentRunId parent run whose direct subagent runs are read
-	 * @param userId      the user whose runs are read, or null for every user's
+	 * @param user        the id and login type of the user whose runs are read, or
+	 *                    null for every user's
 	 * @return the subagent runs, newest first
 	 */
-	private static List<Map<String, Object>> querySubagentRuns(String parentRunId, String userId) {
+	private static List<Map<String, Object>> querySubagentRuns(String parentRunId, Pair<String, String> user) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			// The parent's direct children, newest first; one user's when a user is given
 			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + ", ar.REQUEST_JSON " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.PARENT_RUN_ID = ?" + (userId == null ? "" : " AND ar.USER_ID = ?")
+					+ " WHERE ar.PARENT_RUN_ID = ?"
+					+ (user == null ? "" : " AND " + ModelInferenceLogsUtils.ownerCondition("ar.", user))
 					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, parentRunId);
-			// The user is the second placeholder, present only when a user is given
-			if (userId != null) {
-				ps.setString(2, userId);
+			// The user's placeholders follow, present only when a user is given
+			if (user != null) {
+				ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			}
 			rs = ps.executeQuery();
 
@@ -827,7 +848,8 @@ public final class AgentRunStore {
 	public static List<Map<String, Object>> getRunsForRoomByLogin(Insight insight, String roomId) {
 		// The caller's primary login; a caller who is not signed in is refused
 		AccessToken login = resolveInsightLogin(insight);
-		// The runs stored with that login, matched as ownerCondition matches an owner
+		// The runs stored with that login, matched as
+		// ModelInferenceLogsUtils.ownerCondition matches an owner
 		return getUserRunsForRoom(roomId, login.getId(), login.getProvider().getLabel());
 	}
 
@@ -869,21 +891,19 @@ public final class AgentRunStore {
 		}
 
 		// A blank login type is treated as none
-		String type = ValueUtils.trimToNull(userType);
+		Pair<String, String> owner = Pair.with(userId.trim(), ValueUtils.trimToNull(userType));
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			// The user's runs in the room, newest first; the owner condition takes the id,
 			// then the type when there is one
-			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM + " WHERE ar.ROOM_ID = ?"
-					+ ownerCondition(type) + " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
+			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM + " WHERE ar.ROOM_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition("ar.", owner)
+					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, roomId.trim());
-			ps.setString(2, userId.trim());
-			if (type != null) {
-				ps.setString(3, type);
-			}
+			ModelInferenceLogsUtils.bindOwner(ps, 2, owner);
 			rs = ps.executeQuery();
 
 			List<Map<String, Object>> runs = new ArrayList<>();
@@ -950,12 +970,9 @@ public final class AgentRunStore {
 		params.add(Boolean.FALSE);
 		// One user's rooms: the id, and the login type when one is given
 		if (filter.userId() != null) {
-			String type = ValueUtils.trimToNull(filter.userType());
-			query.append(ownerCondition(type));
-			params.add(filter.userId());
-			if (type != null) {
-				params.add(type);
-			}
+			Pair<String, String> owner = Pair.with(filter.userId(), ValueUtils.trimToNull(filter.userType()));
+			query.append(" AND ").append(ModelInferenceLogsUtils.ownerCondition("ar.", owner));
+			params.addAll(ModelInferenceLogsUtils.ownerValues(owner));
 		}
 		// Rooms whose name or id contains the search text, in any case; containsPattern
 		// escapes LIKE wildcards in the text
@@ -1078,11 +1095,10 @@ public final class AgentRunStore {
 			List<String> matches = new ArrayList<>();
 			matches.add("LOWER(ar.USER_ID) LIKE ? ESCAPE '!'");
 			params.add(containsPattern(text));
-			// Each user passed in, matched by id and type as ownerCondition matches
+			// Each user passed in, matched by id and type
 			for (Pair<String, String> user : users) {
-				matches.add("(ar.USER_ID = ? AND (ar.USER_TYPE = ? OR ar.USER_TYPE IS NULL))");
-				params.add(user.getValue0());
-				params.add(user.getValue1());
+				matches.add("(" + ModelInferenceLogsUtils.ownerCondition("ar.", user) + ")");
+				params.addAll(ModelInferenceLogsUtils.ownerValues(user));
 			}
 			query.append(" AND (").append(String.join(" OR ", matches)).append(')');
 		}
@@ -1148,24 +1164,9 @@ public final class AgentRunStore {
 				+ "%";
 	}
 
-	/**
-	 * The condition a run's owner meets: the id, and the login type when one is
-	 * given. A run that stores no type matches the id alone, since its login type
-	 * is not known.
-	 *
-	 * @param userType the owner's login type, or null to match the id under any
-	 *                 type
-	 * @return the condition to append to a WHERE clause; it takes the id, then the
-	 *         type when one is given
-	 */
-	private static String ownerCondition(String userType) {
-		return userType == null ? " AND ar.USER_ID = ?"
-				: " AND ar.USER_ID = ? AND (ar.USER_TYPE = ? OR ar.USER_TYPE IS NULL)";
-	}
-
 	/** Internal durable inputs for detached-child delivery and repair. */
 	static List<Map<String, Object>> getTerminalChildCompletions(String childRunId, String parentRunId,
-			String parentRoomId, String userId, long limit) {
+			String parentRoomId, Pair<String, String> user, long limit) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
@@ -1174,11 +1175,10 @@ public final class AgentRunStore {
 			// parent's room and request
 			StringBuilder query = new StringBuilder(
 					"SELECT child.RUN_ID AS CHILD_RUN_ID, child.PARENT_RUN_ID, child.STATUS, child.FINAL_OUTPUT, "
-							+ "child.ERROR_MESSAGE, child.REQUEST_JSON, child.USER_ID, parent.ROOM_ID AS PARENT_ROOM_ID, "
-							+ "parent.REQUEST_JSON AS PARENT_REQUEST_JSON "
-							+ "FROM AGENT_RUN child JOIN AGENT_RUN parent ON child.PARENT_RUN_ID = parent.RUN_ID "
-							+ "AND child.USER_ID = parent.USER_ID WHERE child.PARENT_RUN_ID IS NOT NULL "
-							+ "AND child.STATUS IN (?, ?, ?)");
+							+ "child.ERROR_MESSAGE, child.REQUEST_JSON, child.USER_ID, child.USER_TYPE, "
+							+ "parent.ROOM_ID AS PARENT_ROOM_ID, " + "parent.REQUEST_JSON AS PARENT_REQUEST_JSON "
+							+ "FROM AGENT_RUN child JOIN AGENT_RUN parent ON " + CHILD_OF_PARENT_JOIN
+							+ " WHERE child.PARENT_RUN_ID IS NOT NULL AND child.STATUS IN (?, ?, ?)");
 			// Each optional value narrows the read: a child, parent, parent room or user
 			if (childRunId != null && !childRunId.isBlank()) {
 				query.append(" AND child.RUN_ID = ?");
@@ -1189,8 +1189,9 @@ public final class AgentRunStore {
 			if (parentRoomId != null && !parentRoomId.isBlank()) {
 				query.append(" AND parent.ROOM_ID = ?");
 			}
-			if (userId != null && !userId.isBlank()) {
-				query.append(" AND child.USER_ID = ?");
+			boolean byUser = user != null && !ValueUtils.isBlank(user.getValue0());
+			if (byUser) {
+				query.append(" AND ").append(ModelInferenceLogsUtils.ownerCondition("child.", user));
 			}
 			// Most recently finished first
 			query.append(" ORDER BY child.COMPLETED_AT DESC, child.RUN_ID DESC");
@@ -1215,8 +1216,8 @@ public final class AgentRunStore {
 			if (parentRoomId != null && !parentRoomId.isBlank()) {
 				ps.setString(idx++, parentRoomId.trim());
 			}
-			if (userId != null && !userId.isBlank()) {
-				ps.setString(idx++, userId.trim());
+			if (byUser) {
+				idx = ModelInferenceLogsUtils.bindOwner(ps, idx, user);
 			}
 
 			rs = ps.executeQuery();
@@ -1233,6 +1234,7 @@ public final class AgentRunStore {
 				completion.put("requestJson", rs.getString("REQUEST_JSON"));
 				completion.put("parentRequestJson", rs.getString("PARENT_REQUEST_JSON"));
 				completion.put("userId", rs.getString("USER_ID"));
+				completion.put("userType", rs.getString("USER_TYPE"));
 				completions.add(completion);
 			}
 			return completions;
@@ -1244,8 +1246,8 @@ public final class AgentRunStore {
 	}
 
 	/**
-	 * Keeps the final text a cancelled run's thread still reached, without
-	 * touching its status, error or completion time, which the cancel set.
+	 * Keeps the final text a cancelled run's thread still reached, without touching
+	 * its status, error or completion time, which the cancel set.
 	 *
 	 * @param runId       the run
 	 * @param finalOutput its final text
@@ -1418,30 +1420,30 @@ public final class AgentRunStore {
 	 * can make sure the older one's turn is saved before it adds its own.
 	 *
 	 * @param roomId the room
-	 * @param userId the user whose room it is
+	 * @param user   the id and login type of the user whose room it is
 	 * @param runId  the newer run
 	 * @return the run created just before it in the room, or null when there is
 	 *         none
 	 */
-	static String getPreviousRunId(String roomId, String userId, String runId) {
+	static String getPreviousRunId(String roomId, Pair<String, String> user, String runId) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			// The user's other runs in the room created no later than this one,
 			// newest first; RUN_ID orders two runs created at the same instant
-			StringBuilder query = new StringBuilder("SELECT RUN_ID FROM AGENT_RUN WHERE ROOM_ID = ? AND USER_ID = ? "
-					+ "AND RUN_ID <> ? AND DATE_CREATED <= (SELECT DATE_CREATED FROM AGENT_RUN WHERE RUN_ID = ?) "
-					+ "ORDER BY DATE_CREATED DESC, RUN_ID DESC");
+			StringBuilder query = new StringBuilder("SELECT RUN_ID FROM AGENT_RUN WHERE ROOM_ID = ? "
+					+ "AND RUN_ID <> ? AND DATE_CREATED <= (SELECT DATE_CREATED FROM AGENT_RUN WHERE RUN_ID = ?) AND "
+					+ ModelInferenceLogsUtils.ownerCondition(user) + " ORDER BY DATE_CREATED DESC, RUN_ID DESC");
 			// Only the newest of them
 			db.getQueryUtil().addLimitOffsetToQuery(query, 1, 0);
 			ps = db.getPreparedStatement(query.toString());
-			// The room and user, then the run id twice: to leave the run out, and to read
-			// its creation time in the subquery
+			// The room, then the run id twice: to leave the run out, and to read its
+			// creation time in the subquery; then the user
 			ps.setString(1, roomId);
-			ps.setString(2, userId);
+			ps.setString(2, runId);
 			ps.setString(3, runId);
-			ps.setString(4, runId);
+			ModelInferenceLogsUtils.bindOwner(ps, 4, user);
 			rs = ps.executeQuery();
 			return rs.next() ? rs.getString(1) : null;
 		} catch (Exception e) {
@@ -1457,25 +1459,26 @@ public final class AgentRunStore {
 	 * after the newer messages.
 	 *
 	 * @param roomId the room
-	 * @param userId the user whose room it is
+	 * @param user   the id and login type of the user whose room it is
 	 * @param runId  the older run
 	 * @return the ids of the runs created after it in the room
 	 */
-	static Set<String> getLaterRunIds(String roomId, String userId, String runId) {
+	static Set<String> getLaterRunIds(String roomId, Pair<String, String> user, String runId) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
 			// The user's other runs in the room created at the same instant or
 			// after, so a run that might be later is never missed
-			ps = db.getPreparedStatement("SELECT RUN_ID FROM AGENT_RUN WHERE ROOM_ID = ? AND USER_ID = ? "
-					+ "AND RUN_ID <> ? AND DATE_CREATED >= (SELECT DATE_CREATED FROM AGENT_RUN WHERE RUN_ID = ?)");
-			// The room and user, then the run id twice: to leave the run out, and to read
-			// its creation time in the subquery
+			ps = db.getPreparedStatement("SELECT RUN_ID FROM AGENT_RUN WHERE ROOM_ID = ? "
+					+ "AND RUN_ID <> ? AND DATE_CREATED >= (SELECT DATE_CREATED FROM AGENT_RUN WHERE RUN_ID = ?) AND "
+					+ ModelInferenceLogsUtils.ownerCondition(user));
+			// The room, then the run id twice: to leave the run out, and to read its
+			// creation time in the subquery; then the user
 			ps.setString(1, roomId);
-			ps.setString(2, userId);
+			ps.setString(2, runId);
 			ps.setString(3, runId);
-			ps.setString(4, runId);
+			ModelInferenceLogsUtils.bindOwner(ps, 4, user);
 			rs = ps.executeQuery();
 			// Every match, in no particular order
 			Set<String> runIds = new HashSet<>();
@@ -1504,8 +1507,8 @@ public final class AgentRunStore {
 		ResultSet rs = null;
 		try {
 			// The child's row joined to its parent's row, for the parent's room
-			ps = db.getPreparedStatement("SELECT parent.ROOM_ID FROM AGENT_RUN child JOIN AGENT_RUN parent "
-					+ "ON child.PARENT_RUN_ID = parent.RUN_ID AND child.USER_ID = parent.USER_ID WHERE child.RUN_ID = ?");
+			ps = db.getPreparedStatement("SELECT parent.ROOM_ID FROM AGENT_RUN child JOIN AGENT_RUN parent ON "
+					+ CHILD_OF_PARENT_JOIN + " WHERE child.RUN_ID = ?");
 			ps.setString(1, childRunId);
 			rs = ps.executeQuery();
 			return rs.next() ? rs.getString(1) : null;
@@ -1727,8 +1730,8 @@ public final class AgentRunStore {
 
 	/**
 	 * Transition a run from INPUT_REQUIRED back to SUBMITTED so the worker picks it
-	 * up and resumes. Called by {@code RunMCPToolReactor} after the user's decision
-	 * has been written to the room.
+	 * up and resumes. Called by {@code AgentToolDecisionHandler} after the user's
+	 * decision has been written to the room.
 	 */
 	public static boolean markResumed(String runId, String jobId) {
 		// Only from INPUT_REQUIRED, so a repeated resume, or one for a cancelled run,
@@ -2018,12 +2021,11 @@ public final class AgentRunStore {
 	 * @return the request
 	 * @throws Exception when a column cannot be read
 	 */
-	@SuppressWarnings("unchecked")
 	private static AgentRunRequest requestFromRow(ResultSet rs, Insight insight) throws Exception {
 		String requestJson = rs.getString("REQUEST_JSON");
 		// The row holds the request as submitted, as JSON
 		if (requestJson != null && !requestJson.trim().isEmpty()) {
-			Map<String, Object> persisted = GSON.fromJson(requestJson, Map.class);
+			Map<String, Object> persisted = GSON.fromJson(requestJson, REQUEST_MAP_TYPE);
 			AgentRunRequest request = AgentRunRequest.fromPersistedMap(persisted, insight);
 			if (request != null) {
 				// The row's PARENT_RUN_ID fills in a parent the stored request lacks
@@ -2048,12 +2050,11 @@ public final class AgentRunStore {
 	 * @param insight the insight the request carries, or null
 	 * @return the request
 	 */
-	@SuppressWarnings("unchecked")
 	private static AgentRunRequest requestFromMap(Map<String, Object> row, Insight insight) {
 		String requestJson = ValueUtils.toStringOrNull(row.get("requestJson"));
 		// The row holds the request as submitted, as JSON
 		if (requestJson != null) {
-			Map<String, Object> persisted = GSON.fromJson(requestJson, Map.class);
+			Map<String, Object> persisted = GSON.fromJson(requestJson, REQUEST_MAP_TYPE);
 			AgentRunRequest request = AgentRunRequest.fromPersistedMap(persisted, insight);
 			if (request != null) {
 				// The row's parent run id fills in a parent the stored request lacks
@@ -2078,11 +2079,10 @@ public final class AgentRunStore {
 	 * @param json the stored request
 	 * @return the request, or null when there is none or it does not parse
 	 */
-	@SuppressWarnings("unchecked")
 	private static AgentRunRequest requestFromJson(String json) {
 		try {
 			// A null column reads as no request
-			return json == null ? null : AgentRunRequest.fromPersistedMap(GSON.fromJson(json, Map.class), null);
+			return json == null ? null : AgentRunRequest.fromPersistedMap(GSON.fromJson(json, REQUEST_MAP_TYPE), null);
 		} catch (RuntimeException e) {
 			// A request that does not parse reads as none rather than failing the list
 			return null;
@@ -2116,23 +2116,15 @@ public final class AgentRunStore {
 	}
 
 	/**
-	 * The caller's user id, from the first login of the insight's user.
+	 * The caller's id and login type, from the primary login of the insight's user.
 	 *
 	 * @param insight the caller's insight
-	 * @return the user id
+	 * @return the user id and login type
 	 * @throws SecurityException when the caller is not signed in
 	 */
-	private static String resolveInsightUserId(Insight insight) {
-		// No insight, no caller
-		if (insight == null) {
-			throw new SecurityException("AGENT_RUN access requires an authenticated user");
-		}
-		// Insight.getUserId gives -1 when the insight has no user
-		String insightUserId = insight.getUserId();
-		if (insightUserId == null || insightUserId.trim().isEmpty() || "-1".equals(insightUserId)) {
-			throw new SecurityException("AGENT_RUN access requires an authenticated user");
-		}
-		return insightUserId;
+	private static Pair<String, String> resolveInsightUser(Insight insight) {
+		AccessToken login = resolveInsightLogin(insight);
+		return Pair.with(login.getId(), login.getProvider().getLabel());
 	}
 
 	/** Binds a string, or SQL NULL when it is null or blank. */

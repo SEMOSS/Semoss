@@ -40,6 +40,7 @@ import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 import com.google.gson.Gson;
@@ -129,12 +130,12 @@ public final class AgentRunService {
 	/**
 	 * What closing a user's room covers.
 	 *
-	 * @param rooms each room it closes, the room itself first, with the user it
-	 *              belongs to
+	 * @param rooms each room it closes, the room itself first, with the id and
+	 *              login type of the user it belongs to
 	 * @param runs  the runs in those rooms and every run below them, the last found
 	 *              first, so a child is cancelled before the run waiting on it
 	 */
-	record RoomTree(Map<String, String> rooms, List<Map<String, Object>> runs) {
+	record RoomTree(Map<String, Pair<String, String>> rooms, List<Map<String, Object>> runs) {
 	}
 
 	/**
@@ -211,13 +212,14 @@ public final class AgentRunService {
 		request = request.withNormalizedUserContent();
 		// The run belongs to the primary login of the insight's user
 		String userId = resolveUserId(request.getInsight());
+		String userType = resolveUserType(request.getInsight());
 		// A guardrail, the room's user or an admin closed it; no agent runs in it
 		// again.
-		if (ModelInferenceLogsUtils.isRoomInActive(userId, request.getRoomId())) {
+		if (ModelInferenceLogsUtils.isRoomInActive(Pair.with(userId, userType), request.getRoomId())) {
 			throw new IllegalStateException(ROOM_CLOSED_MESSAGE);
 		}
 		// The AGENT_RUN row, SUBMITTED, with the user's id and login type
-		AgentRunStore.insertSubmitted(runId, request, userId, resolveUserType(request.getInsight()));
+		AgentRunStore.insertSubmitted(runId, request, userId, userType);
 		// A harness that publishes stream items gets the run's live stream on this
 		// server, which pollers drain
 		if (supportsCanonicalStreaming(request.getHarnessType())) {
@@ -337,15 +339,6 @@ public final class AgentRunService {
 	}
 
 	/**
-	 * Wake up the queue loop to scan for SUBMITTED runs. A resumed run wakes it
-	 * through {@link #signalWorkerForResume} or
-	 * {@link #signalWorkerForAutomationResume} instead.
-	 */
-	public void signalWorker() {
-		queueLoop.signal();
-	}
-
-	/**
 	 * Queue one terminal child's single-message delivery behind its parent room
 	 * turn.
 	 */
@@ -361,13 +354,13 @@ public final class AgentRunService {
 		try {
 			// The child rows read are the signed in user's; with no user the method returns
 			// without waking the loop
-			String userId = resolveUserId(insight);
-			if (userId == null) {
+			Pair<String, String> user = resolveUser(insight);
+			if (user == null) {
 				return;
 			}
 			// Each child that ended but whose result is missing from the parent's room, or
 			// whose follow-up run is missing, goes back on the delivery queue
-			for (String childRunId : ChildRunCompletionService.findUndeliveredChildIdsForRoom(parentRoomId, userId)) {
+			for (String childRunId : ChildRunCompletionService.findUndeliveredChildIdsForRoom(parentRoomId, user)) {
 				queueLoop.enqueueChildCompletion(childRunId);
 			}
 		} catch (Exception e) {
@@ -381,9 +374,9 @@ public final class AgentRunService {
 
 	/**
 	 * Wake up the queue loop and remember the insight for a resumed run. Called by
-	 * {@code RunMCPToolReactor} which runs on the user's HTTP request thread and
-	 * has a valid Insight. This ensures the queue loop can resume the run on this
-	 * node without needing cross-node insight reconstruction.
+	 * {@code AgentToolDecisionHandler}, which runs on the user's HTTP request
+	 * thread and has a valid Insight. This ensures the queue loop can resume the
+	 * run on this node without needing cross-node insight reconstruction.
 	 */
 	public void signalWorkerForResume(String runId, prerna.om.Insight insight) {
 		// The approving user's insight is kept for the resumed run's thread
@@ -477,7 +470,7 @@ public final class AgentRunService {
 		}
 
 		// The messages come from the caller's copy of the run's room
-		return attachMessages(run, runId, resolveUserId(insight));
+		return attachMessages(run, runId, resolveUser(insight));
 	}
 
 	/**
@@ -506,10 +499,11 @@ public final class AgentRunService {
 		populatePendingActions(run, runId);
 		// Messages are read from the owner's room, as the owner sees them
 		if (includeMessages) {
-			attachMessages(run, runId, ValueUtils.trimToNull(run.get("userId")));
+			attachMessages(run, runId, runOwner(run));
 		}
-		// The owner's id is left out of what the editor gets
+		// The owner's id and login type are left out of what the editor gets
 		run.remove("userId");
+		run.remove("userType");
 		return run;
 	}
 
@@ -540,7 +534,7 @@ public final class AgentRunService {
 		populatePendingActions(run, trimmed);
 		// Messages are read from the room of the run's user
 		if (includeMessages) {
-			attachMessages(run, trimmed, ValueUtils.trimToNull(run.get("userId")));
+			attachMessages(run, trimmed, runOwner(run));
 		}
 		return run;
 	}
@@ -618,7 +612,7 @@ public final class AgentRunService {
 		List<String> closedRoomIds = new ArrayList<>();
 		// Each room is marked inactive for its user. A room read as inactive afterwards
 		// has its Redis copy of the messages dropped and counts as closed
-		for (Map.Entry<String, String> room : tree.rooms().entrySet()) {
+		for (Map.Entry<String, Pair<String, String>> room : tree.rooms().entrySet()) {
 			if (!ModelInferenceLogsUtils.doSetRoomToInactive(room.getValue(), room.getKey())) {
 				logger.warn("Unable to close roomId={}; its runs are still cancelled", room.getKey());
 			} else if (ModelInferenceLogsUtils.isRoomInActive(room.getValue(), room.getKey())) {
@@ -672,8 +666,8 @@ public final class AgentRunService {
 		String owner = userId.trim();
 		String type = ValueUtils.trimToNull(userType);
 		// Each room found, mapped to its owner, starting with the room itself
-		Map<String, String> rooms = new LinkedHashMap<>();
-		rooms.put(roomId.trim(), owner);
+		Map<String, Pair<String, String>> rooms = new LinkedHashMap<>();
+		rooms.put(roomId.trim(), Pair.with(owner, type));
 		// Two work lists: the rooms whose runs are still to be read, and the runs whose
 		// subagent runs are still to be read
 		Deque<String> roomsToRead = new ArrayDeque<>(List.of(roomId.trim()));
@@ -702,7 +696,7 @@ public final class AgentRunService {
 				runsToFollow.add(runId);
 				// Its room is read too when not known yet, such as a subagent's room
 				String runRoomId = ValueUtils.trimToNull(run.get("roomId"));
-				if (runRoomId != null && rooms.putIfAbsent(runRoomId, owner) == null) {
+				if (runRoomId != null && rooms.putIfAbsent(runRoomId, Pair.with(owner, type)) == null) {
 					roomsToRead.add(runRoomId);
 				}
 			}
@@ -1072,15 +1066,17 @@ public final class AgentRunService {
 	 * Adds the room messages a run wrote to its run map, under messages, read from
 	 * the given user's copy of the run's room.
 	 *
-	 * @param run    the run map
-	 * @param runId  the run
-	 * @param userId the user whose copy of the room is read, or null
+	 * @param run   the run map
+	 * @param runId the run
+	 * @param user  the id and login type of the user whose copy of the room is
+	 *              read, or null
 	 * @return the same run map
 	 */
-	private static Map<String, Object> attachMessages(Map<String, Object> run, String runId, String userId) {
+	private static Map<String, Object> attachMessages(Map<String, Object> run, String runId,
+			Pair<String, String> user) {
 		String roomId = ValueUtils.trimToNull(run.get("roomId"));
 		// The run's room as the user holds it; none without a room id or a user
-		Room room = roomId != null && userId != null ? ModelInferenceLogsUtils.getRoomById(roomId, userId) : null;
+		Room room = roomId != null && user != null ? ModelInferenceLogsUtils.getRoomById(roomId, user) : null;
 		// The messages tagged with the run, in the shape the UIs read
 		List<Map<String, Object>> messages = room == null ? new ArrayList<>() : collectRunMessages(room, runId);
 		// One CLI harness keeps its activity in a transcript, which is merged in
@@ -1148,6 +1144,28 @@ public final class AgentRunService {
 			return null;
 		}
 		return user.getPrimaryLoginToken().getId();
+	}
+
+	/**
+	 * Reads the id and login type of the insight user's primary login.
+	 *
+	 * @param insight the caller's insight
+	 * @return the id and login type, or null when there is no primary login
+	 */
+	private static Pair<String, String> resolveUser(Insight insight) {
+		String userId = resolveUserId(insight);
+		return userId == null ? null : Pair.with(userId, resolveUserType(insight));
+	}
+
+	/**
+	 * Reads the owner of a run read as a map, from its userId and userType.
+	 *
+	 * @param run the run map
+	 * @return the owner's id and login type, or null when the run has no owner
+	 */
+	private static Pair<String, String> runOwner(Map<String, Object> run) {
+		String userId = ValueUtils.trimToNull(run.get("userId"));
+		return userId == null ? null : Pair.with(userId, ValueUtils.trimToNull(run.get("userType")));
 	}
 
 	/**
