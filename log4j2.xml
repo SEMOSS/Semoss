@@ -40,24 +40,14 @@
 			</PatternLayout>
         </AuditLogsJDBCAppender>
 
-        <!-- Security audit trail: logins, permission/role/group changes, admin
-             actions. Separate from AuditLogsJDBCAppender above, whose AUDIT_LOGS
-             table is shaped for LLM pipeline invocations. Gated by
-             SECURITY_AUDIT_LOGS_ENABLED (see Utility.isSecurityAuditLogsEnabled),
-             independent of AUDIT_LOGS_DATABASE_ENABLED. -->
-        <SecurityAuditLogsJDBCAppender name="SecurityAuditLogsJDBCAppender" batchSize="1" ignoreExceptions="false">
-       		<PatternLayout>
-				<Pattern>[%-5level] %d{yyyy-MM-dd HH:mm:ss} %c{1.}:%L [actor=%X{actorUserId}] [event=%X{eventType}] [target=%X{targetType}:%X{targetId}] %maskMsg%n</Pattern>
-			</PatternLayout>
-        </SecurityAuditLogsJDBCAppender>
-
         <!-- Standards-based (RFC 5424 over TLS) forwarding so a site can point the
              security audit stream at its own SIEM/log collector, without this
-             project integrating any specific SIEM product. Carries the readable
-             message plus the RFC5424 envelope (timestamp/host/app/facility); the
-             full structured, hash-chained record stays in SECURITY_AUDIT_LOGS via
-             SecurityAuditLogsJDBCAppender above - this is a notification stream,
-             not a replacement for the database as the system of record.
+             project integrating any specific SIEM product. Carries one readable
+             line per event the security audit trail records (UserAuditTrailUtils),
+             plus the RFC5424 envelope (timestamp/host/app/facility); the full
+             structured, hash-chained record stays in USER_AUDIT_EVENTS - this is a
+             notification stream, not a replacement for the database as the system
+             of record.
 
              Inert until a site both sets SECURITY_AUDIT_SIEM_HOST and adds a
              nested <Ssl><TrustStore .../></Ssl> (and <KeyStore> for mutual TLS)
@@ -89,7 +79,6 @@
 			<AppenderRef ref="ServerLogsJDBCAppender" />
 		</AsyncLogger>
 		<AsyncLogger name="SecurityAuditLogger" level="INFO" additivity="false" includeLocation="false">
-			<AppenderRef ref="SecurityAuditLogsJDBCAppender" />
 			<AppenderRef ref="SecurityAuditSiemAppender" />
 			<AppenderRef ref="Console" />
 			<AppenderRef ref="RollingRandomAccessFile" />
