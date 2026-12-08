@@ -112,11 +112,13 @@ override-dependencies = [
     "pyasn1>=0.6.5",  # CVE-2026-30922 and later: force min version over transitive 0.6.x
     "lxml>=6.1.0",  # CVE-2026-41066: force min version over transitive 6.0.x
     "pillow>=13.0.0",  # CVE-2026-112393 and others: force min version over transitive 12.x
-    "filelock>=4.2.1",  # transitive: TOCTOU/symlink/permission fixes
+    "filelock>=4.3.0",  # transitive: TOCTOU/symlink/permission fixes; 4.2.x still carries about 30 scanner findings
     "docling-core>=2.103.0",  # transitive: external control of file name or path
     "opentelemetry-api>=1.45.2",  # transitive: ReDoS
     "setuptools>=84.1.0",  # transitive: directory traversal
     "soupsieve>=4.0.1",  # transitive via beautifulsoup4: algorithmic complexity
+    "oauthlib>=4.0.1",  # CVE-2026-49272: force min version over transitive 3.x/4.0.0
+    "werkzeug>=3.1.9",  # transitive: security fixes in 3.1.9
 ]
 
 [[tool.uv.index]]
