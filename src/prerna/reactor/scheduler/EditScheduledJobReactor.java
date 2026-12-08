@@ -79,6 +79,7 @@ public class EditScheduledJobReactor extends ScheduleJobReactor {
 		organizeKeys();
 
 		String userId = null;
+		String userType = null;
 		// Get inputs
 		String jobId = this.keyValue.get(ReactorKeysEnum.JOB_ID.getKey());
 		String jobName = this.keyValue.get(ReactorKeysEnum.JOB_NAME.getKey());
@@ -148,8 +149,9 @@ public class EditScheduledJobReactor extends ScheduleJobReactor {
 			for (int i = 0; i < authProviders.size(); i++) {
 				AuthProvider authProvider = authProviders.get(i);
 				AccessToken token = user.getAccessToken(authProvider);
-				// save user id for later insertion
+				// the job's owner is the last login, by its id and login type
 				userId = token.getId();
+				userType = authProvider.getLabel();
 				providerInfo.append(authProvider.name()).append(":").append(token.getId());
 				if (i != authProviders.size() - 1) {
 					providerInfo.append(",");
@@ -178,9 +180,9 @@ public class EditScheduledJobReactor extends ScheduleJobReactor {
 				scheduler.addJob(currentJobDetail, true);
 
 				// edit the current recipe
-				SchedulerDatabaseUtility.updateJobRecipesTable(userId, jobId, jobName, jobGroup, cronExpression,
-						cronTimeZone, recipe, recipeParameters, "Default", triggerOnLoad, uiState, curJobName,
-						curJobGroup, jobTags);
+				SchedulerDatabaseUtility.updateJobRecipesTable(userId, userType, jobId, jobName, jobGroup,
+						cronExpression, cronTimeZone, recipe, recipeParameters, "Default", triggerOnLoad, uiState,
+						curJobName, curJobGroup, jobTags);
 
 				// update the trigger
 				String triggerName = jobId.concat("Trigger");

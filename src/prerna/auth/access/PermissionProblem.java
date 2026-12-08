@@ -62,6 +62,11 @@ public class PermissionProblem {
 		/** The person or team does not exist */
 		SUBJECT_MISSING,
 		/**
+		 * The change for a person gives no login type, and their id has logins of
+		 * several types, so which login it is for is not known
+		 */
+		LOGIN_TYPE_NEEDED,
+		/**
 		 * The usage limit cannot be defined where the change puts it, such as a limit
 		 * on an engine that is not a model, a cost rule on a model without known
 		 * prices, or a rule the limit cannot have

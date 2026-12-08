@@ -165,6 +165,9 @@ public enum ReactorKeysEnum {
 	MAP("map", 													"Map that is the equivalent of a JSON for key-value properties"),
 	MAX("max", 													"Maximum value of something. Typically a threshold"),
 	MCP("mcp",                                         			"List of MCPs for the reactor to use"),
+	MCP_AUTH_SCHEME("mcpAuthScheme", 							"Authentication scheme sent to an external MCP server, such as Bearer or Basic; Bearer when a token is given without one"),
+	MCP_AUTH_TOKEN("mcpAuthToken", 								"Credential sent to an external MCP server"),
+	MCP_ENDPOINT("mcpEndpoint", 								"The http or https url of an external MCP server"),
 	MCP_METADATA("mcpMetadata", 								"""
 			List of metadata maps, one per reactor in the same order. Keys can be :
 			<SMSS_MCP_EXECUTION> - enum value: auto (run the tool automatically), ask (ask the user to run the tool - allows the user to cancel the tool execution), or disabled (tool is hidden from the model)
@@ -334,6 +337,8 @@ public enum ReactorKeysEnum {
 	UNIQUE_COLUMN("uniqueColumn", 								"Unique column identifier for csv/excel table uploads"),
 	USE_FRAME_FILTERS("useFrameFilters", 						"A boolean indication (true or false) to use frame filters"), 	
 	USERNAME("username", 										"Unique identifier for the user to access a service"),
+	USER_ID("userId", 											"The id of a user"),
+	USER_TYPE("userType", 										"The login type of the user named by userId, such as NATIVE or MICROSOFT"),
 	QUERY_KEY("query", 											"Query string to be executed on the database"),
 	QUERY_STRUCT("qs", 											"QueryStruct object that contains selectors, filters, and joins"),
 	URL("url",													"The url"),

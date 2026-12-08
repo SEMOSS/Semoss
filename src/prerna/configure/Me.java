@@ -308,15 +308,15 @@ public class Me {
 	public void changeRDFMap(String homePath, String rdfHome) {
 		System.out.println("Configuring RDF Map.. ");
 
-		String[] stringToReplace = { "BaseFolder", "LOG4J", "SMSSWebWatcher_DIR", "SMSSStorageWatcher_DIR",
+		String[] stringToReplace = { "BaseFolder", "SMSSWebWatcher_DIR", "SMSSStorageWatcher_DIR",
 				"SMSSModelWatcher_DIR", "SMSSVectorWatcher_DIR", "SMSSFunctionWatcher_DIR", "SMSSGuardrailWatcher_DIR",
 				"SMSSVenvWatcher_DIR", "ProjectWatcher_DIR", "CSVInsightsWebWatcher_DIR", "INSIGHT_CACHE_DIR",
 				"ADDITIONAL_REACTORS", "SOCIAL", "JobSchedulerWatcher_DIR", "EMAIL_TEMPLATES" };
-		String[] stringToReplaceWith = { homePath, homePath + "/log4j.prop", homePath + "/db", homePath + "/storage",
-				homePath + "/model", homePath + "/vector", homePath + "/function", homePath + "/guardrail",
-				homePath + "/venv", homePath + "/project", homePath + "/InsightCache/CSV_Insights",
-				homePath + "/InsightCache", homePath + "/reactors.json", homePath + "/social.properties",
-				homePath + "/rpa/json", homePath + "/emailTemplates/" };
+		String[] stringToReplaceWith = { homePath, homePath + "/db", homePath + "/storage", homePath + "/model",
+				homePath + "/vector", homePath + "/function", homePath + "/guardrail", homePath + "/venv",
+				homePath + "/project", homePath + "/InsightCache/CSV_Insights", homePath + "/InsightCache",
+				homePath + "/reactors.json", homePath + "/social.properties", homePath + "/rpa/json",
+				homePath + "/emailTemplates/" };
 
 		replaceProp(rdfHome, stringToReplace, stringToReplaceWith);
 	}

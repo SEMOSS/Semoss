@@ -29,11 +29,13 @@ package prerna.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.Properties;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -133,5 +135,75 @@ class UtilityUnitTests {
 		assertThrows(NoSuchFileException.class, () -> Utility.resolveContainedFile(folderPath(), "missing.mp3"));
 		assertThrows(NoSuchFileException.class,
 				() -> Utility.resolveContainedFile(this.tempDir.resolve("gone").toString(), "audio.mp3"));
+	}
+
+	@Test
+	void anEscapedPropertyValueReadsBackExactly() throws IOException {
+		// line breaks, a tab, a backslash before a placeholder, a backspace, an
+		// accented letter and an emoji
+		String value = "First line\nSecond line with \\${PLACEHOLDER}\tand\r\f\b caf\u00e9 \uD83D\uDE00 end";
+		Path file = this.tempDir.resolve("escaped.smss");
+		Files.writeString(file, "PROPERTY\t" + Utility.escapePropertyValue(value) + "\nNEXT\tnext\n");
+
+		Properties read = Utility.loadProperties(file.toFile());
+
+		assertEquals(value, read.getProperty("PROPERTY"));
+		assertEquals("next", read.getProperty("NEXT"));
+		assertEquals(2, read.size());
+	}
+
+	@Test
+	void anEscapedPropertyValueIsPrintableAsciiOnOneLine() {
+		String escaped = Utility.escapePropertyValue("token\nCONNECTION_URL\tjdbc:h2:mem:other\u0000caf\u00e9");
+
+		assertTrue(escaped.chars().allMatch(character -> character >= 0x20 && character <= 0x7e), escaped);
+	}
+
+	@Test
+	void aPlainPropertyValueIsWrittenAsItIs() {
+		String value = "https://mcp.example.com/mcp?user=a:b#top \"quoted\" 'single' !";
+
+		assertEquals(value, Utility.escapePropertyValue(value));
+	}
+
+	@Test
+	void aNullPropertyValueIsWrittenEmpty() {
+		assertEquals("", Utility.escapePropertyValue(null));
+	}
+
+	@Test
+	void textBecomesANameWithoutTheCharactersANameCannotHold() {
+		assertEquals("Sales 2024 v2", Utility.toValidName("Sales (2024).v2"));
+		assertEquals("Sales Data", Utility.toValidName("2024 Sales/Data"));
+		assertEquals("my_db-v2", Utility.toValidName("my_db-v2"));
+		assertEquals("Caf", Utility.toValidName("Caf\u00e9"));
+	}
+
+	@Test
+	void everyNameMadeFromTextIsAValidName() {
+		for (String text : new String[] { "Sales (2024).v2", "  ..Sales  ", "-_9 Sales", "a/b\\c", "x\ny" }) {
+			String name = Utility.toValidName(text);
+			assertTrue(Utility.validateName(name), text + " became " + name);
+		}
+	}
+
+	@Test
+	void aCloneIsNamedAfterItsSourceWithoutTheCharactersANameCannotHold() {
+		assertEquals("Sales 2024 v2 Copy", Utility.defaultCloneName("Sales (2024).v2"));
+		assertEquals("Sales Data Copy", Utility.defaultCloneName("2024 Sales/Data"));
+	}
+
+	@Test
+	void aCloneOfASourceWithNoLetterIsNamedCopy() {
+		assertEquals("Copy", Utility.defaultCloneName(null));
+		assertEquals("Copy", Utility.defaultCloneName("2024 (1)"));
+		assertTrue(Utility.validateName(Utility.defaultCloneName("2024 (1)")));
+	}
+
+	@Test
+	void textWithNoLetterBecomesAnEmptyName() {
+		assertEquals("", Utility.toValidName(null));
+		assertEquals("", Utility.toValidName("2024 (1)"));
+		assertEquals("", Utility.toValidName("\u65e5\u672c"));
 	}
 }

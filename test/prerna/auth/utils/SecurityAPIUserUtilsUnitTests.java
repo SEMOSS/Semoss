@@ -54,7 +54,7 @@ public class SecurityAPIUserUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		boolean publisher = false;
 		boolean exporter = false;
 
-		boolean success = SecurityUpdateUtils.registerUser(id, name, email, password, type, phone, phoneextension,
+		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
 				countrycode, admin, publisher, exporter, null);
 
 		assertTrue(success, "Insertion of new user should be successful");
@@ -62,7 +62,7 @@ public class SecurityAPIUserUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 	@Test
 	void testCreateApiUserAndValidCredentials() {
-		Map<String, String> details = SecurityAPIUserUtils.createAPIUser("user1");
+		Map<String, String> details = SecurityAPIUserUtils.createAPIUser(null, "user1");
 		assertNotNull(details.get("clientId"));
 		assertNotNull(details.get("secretKey"));
 

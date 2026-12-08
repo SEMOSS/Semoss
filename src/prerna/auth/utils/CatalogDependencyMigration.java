@@ -158,9 +158,12 @@ final class CatalogDependencyMigration {
 	 * @return how many dependencies were copied and how many rows left out
 	 */
 	private static int[] move(Connection connection, AbstractSqlQueryUtil queryUtil) throws Exception {
+		// An update that changes nothing locks every old row, so another server's
+		// move waits here until this transaction ends
 		QueryExecutionUtility.executeUpdate(connection, "UPDATE " + OLD_TABLE + " SET TYPE = TYPE",
 				QueryExecutionUtility.NO_PARAMETERS);
 
+		// The links CATALOGDEPENDENCIES has already, which are not copied again
 		Set<String> existing = new HashSet<>(QueryExecutionUtility.queryList(connection, SELECT_NEW_KEYS,
 				QueryExecutionUtility.NO_PARAMETERS, rs -> key(rs.getString(1), rs.getString(2))));
 		List<Object[]> rows = QueryExecutionUtility
@@ -168,6 +171,8 @@ final class CatalogDependencyMigration {
 						rs -> new Object[] { rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
 								rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8),
 								rs.getTimestamp(9) });
+		// Every old row is counted, those whose project is gone included, which the
+		// inner join above leaves out, so they are among the rows left out
 		int oldRowCount = QueryExecutionUtility.queryOne(connection, "SELECT COUNT(*) FROM " + OLD_TABLE,
 				QueryExecutionUtility.NO_PARAMETERS, rs -> rs.getInt(1));
 		List<Object[]> toInsert = new ArrayList<>();
@@ -181,6 +186,7 @@ final class CatalogDependencyMigration {
 						catalogId, dependencyId);
 				continue;
 			}
+			// A project's link to itself, and a link already copied, are passed over
 			if (catalogId.equals(dependencyId) || !existing.add(key(catalogId, dependencyId))) {
 				continue;
 			}

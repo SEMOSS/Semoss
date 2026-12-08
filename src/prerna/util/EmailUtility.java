@@ -38,6 +38,7 @@ import java.util.concurrent.Callable;
 import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import jakarta.mail.AuthenticationFailedException;
 import jakarta.mail.Message;
@@ -496,13 +497,16 @@ public class EmailUtility {
 	 * project/engine resources.
 	 * 
 	 * @param currentUser
-	 * @param affectedUserId
+	 * @param affectedUserId         the user id of the person whose request was
+	 *                               approved
+	 * @param affectedUserType       that person's login type, or null when not
+	 *                               known
 	 * @param engineId
 	 * @param affectedUserPermission
 	 * @param accessRequestType
 	 */
 	public static void sendAccessRequestApprovalEmailNotification(User currentUser, String affectedUserId,
-			String engineId, String affectedUserPermission, RESOURCE_TYPE accessRequestType) {
+			String affectedUserType, String engineId, String affectedUserPermission, RESOURCE_TYPE accessRequestType) {
 		SMTPFunctionEngine mailEngine = SocialPropertiesUtil.getInstance().getSmtpEngine();
 		if (mailEngine == null) {
 			return;
@@ -528,9 +532,13 @@ public class EmailUtility {
 			return;
 		}
 
-		List<Map<String, Object>> userInfo = SecurityUserUtils.getUserNameEmailByUserId(affectedUserId);
-		String userName = (String) userInfo.get(0).get("userName");
-		String userEmail = (String) userInfo.get(0).get("userEmail");
+		Pair<String, String> affectedUser = Pair.with(affectedUserId, ValueUtils.trimToNull(affectedUserType));
+		String[] nameAndEmail = SecurityUserUtils.getNamesAndEmails(List.of(affectedUser)).get(affectedUser);
+		if (nameAndEmail == null) {
+			throw new IllegalArgumentException("User " + affectedUserId + " does not have an account");
+		}
+		String userName = nameAndEmail[0];
+		String userEmail = nameAndEmail[1];
 		String createdBy = currentUser.getAccessToken(currentUser.getLogins().get(0)).getName();
 
 		Map<String, String> emailReplacements = SocialPropertiesUtil.getInstance().getEmailStaticProps();

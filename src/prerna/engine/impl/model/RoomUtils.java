@@ -45,6 +45,7 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONObject;
 
 import com.github.f4b6a3.uuid.alt.GUID;
@@ -72,6 +73,7 @@ import prerna.project.api.IProject;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Utility methods for creating, loading, migrating, and querying {@link Room}
@@ -101,6 +103,7 @@ public final class RoomUtils {
 	 */
 	public static Room createRoomIfNotExists(String roomId, Insight insight, IModelEngine modelEngine,
 			String question) {
+		// No workspace, options, context, project or parent room
 		return createRoomIfNotExists(roomId, insight, modelEngine, question, null, null, null, null, null);
 	}
 
@@ -168,11 +171,17 @@ public final class RoomUtils {
 	 */
 	public static Room createRoomIfNotExists(String roomId, Insight insight, IModelEngine modelEngine, String question,
 			String workspaceId, Map<String, Object> options, String context, String projectId, String parentRoomId) {
+		// A blank id becomes the insight's id; either must be a safe folder name,
+		// since it names the room folder
 		roomId = resolveRoomId(roomId, insight);
 
+		// The room mutation lock covers the check, the insert and the load, so two
+		// callers creating the same room insert one row
 		try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(roomId)) {
+			// Inserts the room's row only when no user has a room with this id
 			createRoomRowIfMissing(roomId, insight, modelEngine, question, workspaceId, options, context, projectId,
 					parentRoomId);
+			// The room as this user holds it; a room id another user owns is refused
 			return RoomUtils.getOrLoadRoom(roomId, insight);
 		}
 	}
@@ -208,7 +217,8 @@ public final class RoomUtils {
 			projectId = insight.getProjectId();
 		}
 		String projectName = null;
-		// ignore playground project id; collaboration rooms have no backing project either
+		// ignore playground project id; collaboration
+		// rooms have no backing project either
 		if (projectId != null && !projectId.equals(PlaygroundUtils.PLAYGROUND_PROJECT_ID)
 				&& !projectId.equals(CollaborationUtils.COLLABORATION_PROJECT_ID)) {
 			IProject project = Utility.getProject(projectId);
@@ -221,7 +231,7 @@ public final class RoomUtils {
 				roomId,
 				roomName,
 				context,
-				userToken.getId(),
+				User.getPrimaryUserIdAndTypePair(user),
 				userName,
 				userEmail,
 				agentType,
@@ -237,8 +247,9 @@ public final class RoomUtils {
 	}
 
 	/**
-	 * The room as this user already holds it, with no refresh, or null when it is not cached. For a caller that only
-	 * needs the room's id and folder: it never waits on the lock a running agent holds for a whole model call.
+	 * The room as this user already holds it, with no refresh, or null when it is
+	 * not cached. For a caller that only needs the room's id and folder: it never
+	 * waits on the lock a running agent holds for a whole model call.
 	 */
 	public static Room getCachedRoomWithoutRefresh(String roomId, Insight insight) {
 		Object cached = insight.getUser().getRoomHash().get(roomId);
@@ -272,12 +283,17 @@ public final class RoomUtils {
 				try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(room)) {
 					// Attach the current caller before any room operation uses transient context.
 					room.setInsight(insight);
+					// The latest saved copy replaces the cached messages, then older message
+					// schemas are upgraded
 					refreshCachedRoomMessages(room, insight);
 					ensureRoomMessagesUpToDate(room, insight);
 				}
+				// With chroot on, the room folder is granted to the user's sandbox
 				symlinkRoomFolderIfNeeded(room, insight);
 				return room;
 			} catch (ClassCastException e) {
+				// The cached entry is not a Room: it is dropped, and the room loads from its
+				// row below
 				insight.getUser().getRoomHash().remove(roomId); // Clear corrupted cache entry
 			}
 		}
@@ -286,11 +302,15 @@ public final class RoomUtils {
 		if (!roomExistsInDB) {
 			throw new IllegalArgumentException("Room ID is not valid");
 		}
-		room = ModelInferenceLogsUtils.getRoomById(roomId, insight.getUser().getPrimaryLoginToken().getId());
+		// The row is read for the user's primary login; a room another user owns
+		// reads as null
+		room = ModelInferenceLogsUtils.getRoomById(roomId, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 		if (room == null) {
 			throw new IllegalArgumentException("Room is not valid for this user");
 		}
 
+		// A room with no message JSON is rebuilt from its message rows, and older
+		// message schemas are upgraded; either change is saved
 		ensureRoomMessagesUpToDate(room, insight);
 
 		// TODO: do we need this?
@@ -309,8 +329,11 @@ public final class RoomUtils {
 			}
 		}
 
+		// The caller's insight is attached, and the room is cached for the user, so
+		// later loads reuse this object
 		room.setInsight(insight);
 		insight.getUser().getRoomHash().put(roomId, room);
+		// With chroot on, the room folder is granted to the user's sandbox
 		symlinkRoomFolderIfNeeded(room, insight);
 		return room;
 	}
@@ -332,7 +355,7 @@ public final class RoomUtils {
 		if (!roomExistsInDB) {
 			throw new IllegalArgumentException("Room ID is not valid");
 		}
-		room = ModelInferenceLogsUtils.getRoomById(roomId, insight.getUser().getPrimaryLoginToken().getId());
+		room = ModelInferenceLogsUtils.getRoomById(roomId, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 		if (room == null) {
 			throw new IllegalArgumentException("Room is not valid for this user");
 		}
@@ -347,7 +370,7 @@ public final class RoomUtils {
 		if (room == null || insight == null || insight.getUser() == null) {
 			return;
 		}
-		RoomMessageStore.refreshFromLatestProjection(room, insight.getUser().getPrimaryLoginToken().getId());
+		RoomMessageStore.refreshFromLatestProjection(room, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 	}
 
 	/**
@@ -431,7 +454,7 @@ public final class RoomUtils {
 		if (!changed && upgraded.equals(json)) {
 			return;
 		}
-		RoomMessageStore.persist(room, insight.getUser().getPrimaryLoginToken().getId());
+		RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 	}
 
 	/**
@@ -442,8 +465,8 @@ public final class RoomUtils {
 	 * @param insight insight context used for user-scoped retrieval/persistence
 	 */
 	private static void updateRoom(Room room, Insight insight) {
-		List<Map<String, Object>> output = ModelInferenceLogsUtils
-				.doRetrieveConversation(insight.getUser().getPrimaryLoginToken().getId(), room.getId(), "ASC", -1, -1);
+		List<Map<String, Object>> output = ModelInferenceLogsUtils.doRetrieveConversation(
+				User.getPrimaryUserIdAndTypePair(insight.getUser()), room.getId(), "ASC", -1, -1);
 
 		// for each message, build an AbstractMessage
 		List<AbstractMessage> messages = new ArrayList<>();
@@ -456,18 +479,18 @@ public final class RoomUtils {
 
 		// set and persist the normalized messages in one pass
 		room.setMessages(messages);
-		RoomMessageStore.persist(room, insight.getUser().getPrimaryLoginToken().getId());
+		RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 	}
 
 	/**
 	 * Retrieves parsed room options for a user-scoped room.
 	 *
-	 * @param roomId room identifier
-	 * @param userId user identifier
+	 * @param roomId        room identifier
+	 * @param userIdAndType the user's id and login type
 	 * @return room options map, or empty map when no options are stored
 	 */
-	public static Map<String, Object> getRoomOptions(String roomId, String userId) {
-		List<Map<String, Object>> roomOptions = ModelInferenceLogsUtils.getRoomOptions(roomId, userId);
+	public static Map<String, Object> getRoomOptions(String roomId, Pair<String, String> userIdAndType) {
+		List<Map<String, Object>> roomOptions = ModelInferenceLogsUtils.getRoomOptions(roomId, userIdAndType);
 		Map<String, Object> row = (roomOptions == null || roomOptions.isEmpty()) ? new HashMap<String, Object>()
 				: new HashMap<String, Object>(roomOptions.get(0));
 		reportRoomToolbox(roomId, row);
@@ -487,23 +510,22 @@ public final class RoomUtils {
 	 * @param roomId the room being read
 	 * @param row    the options row, updated in place
 	 */
-	@SuppressWarnings("unchecked")
 	private static void reportRoomToolbox(String roomId, Map<String, Object> row) {
 		if (!InternalMCP.hasDefinitions(Room.roomFolderPath(roomId))) {
 			return;
 		}
 
-		Object existingOptions = row.get("OPTIONS");
-		Map<String, Object> options = (existingOptions instanceof Map)
-				? new HashMap<String, Object>((Map<String, Object>) existingOptions)
-				: new HashMap<String, Object>();
+		Map<String, Object> options = ValueUtils.toStringKeyMap(row.get("OPTIONS"));
+		if (options == null) {
+			options = new HashMap<>();
+		}
 
 		List<Map<String, Object>> mcpList = new ArrayList<>();
 		Object existingMcp = options.get("mcp");
 		if (existingMcp instanceof List) {
 			for (Object item : (List<?>) existingMcp) {
-				if (item instanceof Map) {
-					Map<String, Object> entry = (Map<String, Object>) item;
+				Map<String, Object> entry = ValueUtils.toStringKeyMap(item);
+				if (entry != null) {
 					// an older room may still list it explicitly
 					if (MCPUtility.ROOM_MCP_ID.equals(entry.get("id"))) {
 						return;
@@ -830,6 +852,7 @@ public final class RoomUtils {
 	 */
 	public static List<String> copyFilesToRoomFolder(List<String> relativePathToFiles, Room room, Insight insight) {
 		List<String> copiedFileNames = new ArrayList<>();
+		// Nothing to copy
 		if (relativePathToFiles == null || relativePathToFiles.isEmpty()) {
 			return copiedFileNames;
 		}
@@ -837,6 +860,7 @@ public final class RoomUtils {
 		String insightFolder = insight.getInsightFolder(); // absolute path to insight folder
 		String roomFolder = room.getRoomFolderPath(); // absolute path to room folder
 		Path targetDir = Paths.get(roomFolder);
+		// The room folder is created when missing; without it nothing is copied
 		try {
 			Files.createDirectories(targetDir);
 		} catch (IOException e) {
@@ -844,6 +868,7 @@ public final class RoomUtils {
 			return copiedFileNames;
 		}
 		for (String relPath : relativePathToFiles) {
+			// An image or PDF data URI is decoded into a file named for its content
 			if (isBase64MediaDataUri(relPath)) {
 				String fileName = writeBase64ImageDataUriToDir(relPath, targetDir);
 				if (fileName != null) {
@@ -851,11 +876,14 @@ public final class RoomUtils {
 				}
 				continue;
 			}
+			// Any other entry is a path relative to the insight folder; a missing file is
+			// skipped
 			File srcFile = new File(insightFolder, relPath);
 			if (!srcFile.exists() || !srcFile.isFile()) {
 				classLogger.info("Source file does not exist in insight folder: " + srcFile.getAbsolutePath());
 				continue;
 			}
+			// Copied under its own name, replacing a file of that name in the room folder
 			String fileName = srcFile.getName();
 			Path destination = targetDir.resolve(fileName);
 			try {

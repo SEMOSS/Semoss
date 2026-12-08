@@ -106,7 +106,7 @@ public abstract class AbstractRoomAssetsReactor extends AbstractReactor {
 	 */
 	private static boolean ownsActiveRoom(User user, String roomId) {
 		for (Pair<String, String> login : User.getUserIdAndType(user)) {
-			if (!ModelInferenceLogsUtils.getUserActiveRooms(roomId, login.getValue0()).isEmpty()) {
+			if (!ModelInferenceLogsUtils.getUserActiveRooms(roomId, login).isEmpty()) {
 				return true;
 			}
 		}

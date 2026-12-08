@@ -74,6 +74,7 @@ import prerna.om.ThreadStore;
 import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public abstract class AbstractModelEngine extends AbstractEngine implements IModelEngine {
 
@@ -209,9 +210,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		if (metadata.get("attachment") instanceof Boolean) {
 			this.attachmentSupported = (Boolean) metadata.get("attachment");
 		}
-		if (metadata.get("reasoningConfig") instanceof Map) {
-			@SuppressWarnings("unchecked")
-			Map<String, Object> config = (Map<String, Object>) metadata.get("reasoningConfig");
+		Map<String, Object> config = ValueUtils.toStringKeyMap(metadata.get("reasoningConfig"));
+		if (config != null) {
 			this.reasoningConfig = config.isEmpty() ? null : config;
 		}
 	}
@@ -266,37 +266,48 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * @return the parameters map, created when metadata defaults need a home
 	 */
 	protected Map<String, Object> applyReasoningParameters(Map<String, Object> parameters) {
+		// What the caller set: thinking, and an effort or a thinking budget
 		boolean callerSetThinking = parameters != null && parameters.containsKey(THINKING);
 		boolean callerSetEffort = parameters != null
 				&& (parameters.containsKey(EFFORT) || parameters.containsKey(THINKING_BUDGET));
 
 		boolean thinkingOn;
 		if (callerSetThinking) {
+			// The caller's value decides, but a model whose metadata marks reasoning off
+			// refuses a request to turn thinking on
 			thinkingOn = isThinkingRequested(parameters.get(THINKING));
 			if (thinkingOn && Boolean.FALSE.equals(this.reasoning)) {
 				throw new IllegalArgumentException(
 						"Thinking was requested but this model does not support thinking/reasoning");
 			}
 		} else {
+			// Otherwise thinking is on when the reasoning config enables it by default
+			// or makes it mandatory, and the metadata does not mark reasoning off
 			thinkingOn = this.reasoningConfig != null && !Boolean.FALSE.equals(this.reasoning)
 					&& (Boolean.TRUE.equals(this.reasoningConfig.get("default_enabled"))
 							|| Boolean.TRUE.equals(this.reasoningConfig.get("mandatory")));
 		}
 
+		// Thinking off: the parameters go on as they are
 		if (!thinkingOn) {
 			return parameters;
 		}
 
+		// A caller's named effort must be one the reasoning config supports
 		if (callerSetEffort && this.reasoningConfig != null) {
 			validateEffortAllowed(parameters.get(EFFORT));
 		}
 
+		// A map for the defaults below, when the caller gave none
 		if (parameters == null) {
 			parameters = new HashMap<>();
 		}
+		// Thinking the config turns on goes to the client as thinking=true
 		if (!callerSetThinking) {
 			parameters.put(THINKING, Boolean.TRUE);
 		}
+		// Without a caller's effort or budget, the config's default effort goes
+		// along when it names one
 		if (!callerSetEffort) {
 			String defaultEffort = getDefaultEffort();
 			if (defaultEffort != null) {
@@ -316,10 +327,13 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * @return the same parameters map, minus the temperature when unsupported
 	 */
 	protected Map<String, Object> applyTemperatureParameter(Map<String, Object> parameters) {
+		// Only a model whose metadata marks temperature unsupported loses it
 		if (parameters == null || parameters.isEmpty() || !Boolean.FALSE.equals(this.temperatureSupported)) {
 			return parameters;
 		}
 
+		// Every key that names the temperature, in any case and with spaces
+		// trimmed, is removed from the map itself
 		Iterator<Map.Entry<String, Object>> entries = parameters.entrySet().iterator();
 		while (entries.hasNext()) {
 			Map.Entry<String, Object> entry = entries.next();
@@ -452,9 +466,11 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 *                                  input message
 	 */
 	static InputMessage requireFinalInputMessage(List<AbstractMessage> messages) {
+		// An empty prompt has no input for the model to answer
 		if (messages == null || messages.isEmpty()) {
 			throw new IllegalArgumentException("Full prompt must end with an input message");
 		}
+		// The last message must be an input: the model's reply answers it
 		AbstractMessage finalMessage = messages.get(messages.size() - 1);
 		if (!(finalMessage instanceof InputMessage)) {
 			throw new IllegalArgumentException("Full prompt must end with an input message");
@@ -462,19 +478,46 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		return (InputMessage) finalMessage;
 	}
 
+	/**
+	 * Sends a room's ask to the model and returns the model's reply. With a full
+	 * prompt, its messages replace the room's messages, or follow them with
+	 * {@code APPEND_FULL_PROMPT}, and the reply is added and the room saved here.
+	 * Otherwise the provider payload is the room's branch that ends at the input
+	 * message, and this method adds nothing to the room. The call is admitted under
+	 * the usage limits before it runs, then billed and logged.
+	 *
+	 * @param inputMessage the message the model answers
+	 * @param room         the room the ask is made in
+	 * @param parameters   the call's parameters, or null; this method writes into
+	 *                     them, {@code message_json} included
+	 * @return the model's reply
+	 * @throws IllegalArgumentException   when the input message is null, a full
+	 *                                    prompt does not end with an input message,
+	 *                                    or a message carries media the model does
+	 *                                    not take
+	 * @throws ModelUsageLimitException   when a usage limit refuses the call
+	 * @throws SemossModelEngineException when the model's client returns an error
+	 *                                    response
+	 */
 	@Override
 	public AskModelEngineResponse askRoom(InputMessage inputMessage, Room room, Map<String, Object> parameters) {
+		// A call needs the message the model answers
 		if (inputMessage == null) {
 			throw new IllegalArgumentException("Input message cannot be null");
 		}
 
+		// The steps below write into the parameters, such as message_json, so a
+		// call without any gets an empty map
 		if (parameters == null) {
 			parameters = new HashMap<String, Object>();
 		}
 		// a router model passes its own usage ceiling on to the model it routes to
 		Object passedOnCeiling = ModelUsageRestrictionUtility.takeUsageCeiling(parameters);
+		// The user the usage limits apply to; a room without an insight has none
 		User user = room.getInsight() == null ? null : room.getInsight().getUser();
 
+		// The inference log records the message's text, or its tool output, and the
+		// model answers the message, unless a full prompt below replaces both
 		String promptForLogs = inputMessage.getFullInputPrompt();
 		InputMessage inferenceInputMessage = inputMessage;
 
@@ -482,31 +525,45 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		// AbstractMessages
 		// then set the message_json to be the new abstractMessages
 		Object fullPrompt = parameters.remove(FULL_PROMPT);
+		// Only a full prompt changes the room's messages here, so only it takes the
+		// room's mutation lock; a null room gives a lock that holds nothing
 		try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore
 				.acquireMutationLock(fullPrompt != null ? room : null)) {
 			// kept so a call refused by a usage limit leaves the room as it was
 			List<AbstractMessage> messagesBefore = fullPrompt != null ? new ArrayList<>(room.getMessages()) : null;
 			if (fullPrompt != null) {
+				// The full prompt becomes room messages; its last message must be the input
+				// the model answers
 				List<AbstractMessage> messageList = MessageUtils.convertFullPrompt(fullPrompt, room, this);
 				inferenceInputMessage = requireFinalInputMessage(messageList);
+				// APPEND_FULL_PROMPT adds the messages after the room's history instead of
+				// replacing it
 				Object appendFullPrompt = parameters.remove(APPEND_FULL_PROMPT);
 				if (appendFullPrompt != null && Boolean.parseBoolean(appendFullPrompt + "")) {
-					String userId = room.getInsight().getUser().getPrimaryLoginToken().getId();
-					RoomMessageStore.refreshFromLatestProjection(room, userId);
+					// The room's history is reloaded from its latest saved copy first
+					RoomMessageStore.refreshFromLatestProjection(room,
+							User.getPrimaryUserIdAndTypePair(room.getInsight().getUser()));
 					// the provider payload is the full merged list; validate it
 					// before mutating the room so a rejected request does not
 					// leave never-sent messages in the cached room history
 					List<AbstractMessage> outbound = new ArrayList<>(room.getMessages());
 					outbound.addAll(messageList);
 					validateInputModalities(outbound);
+					// The messages join the room, and the payload below is built from the
+					// room's whole list
 					room.getMessages().addAll(messageList);
 					messageList = room.getMessages();
 				} else {
+					// Otherwise the full prompt's messages, checked first, replace the room's
+					// messages
 					validateInputModalities(messageList);
 					room.setMessages(messageList);
 				}
+				// The provider payload: the list, checked, cut to the provider's context and
+				// serialized with image data inline
 				parameters.put("message_json", RoomMessageStore.providerMessageHistory(room, messageList));
 
+				// A caller's tool choice, as a string or a map, goes on in the MCP shape
 				Object toolChoiceObj = parameters.get("tool_choice");
 				if (toolChoiceObj != null) {
 					Map<String, Object> mcpToolChoice = MessageUtils.toMCPToolChoice(toolChoiceObj);
@@ -515,19 +572,21 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 					}
 				}
 
+				// A tool list made only of maps goes on as MCP tool definitions, with the
+				// provider's built-in tools passed through; any other list goes as it is
 				Object toolsObj = parameters.get("tools");
 				if (toolsObj instanceof List<?>) {
 					boolean convertable = true;
-					List<?> toolsListRaw = (List<?>) toolsObj;
-					for (Object obj : toolsListRaw) {
-						if (!(obj instanceof Map)) {
+					List<Map<String, Object>> toolsList = new ArrayList<>();
+					for (Object obj : (List<?>) toolsObj) {
+						Map<String, Object> tool = ValueUtils.toStringKeyMap(obj);
+						if (tool == null) {
 							convertable = false;
 							break;
 						}
+						toolsList.add(tool);
 					}
 					if (convertable) {
-						@SuppressWarnings("unchecked")
-						List<Map<String, Object>> toolsList = (List<Map<String, Object>>) toolsObj;
 						List<Map<String, Object>> mcpTools = MessageUtils.convertOpenAIToMCPTools(toolsList);
 						if (mcpTools != null) {
 							parameters.put("tools", mcpTools);
@@ -535,6 +594,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 					}
 				}
 
+				// The inference log records the room's messages, as JSON, as the prompt
+				// and the full prompt
 				fullPrompt = MessageUtils.toJsonArray(room.getMessages());
 				promptForLogs = (String) fullPrompt;
 			}
@@ -553,19 +614,22 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				usageTicket = orNoLimits(
 						ModelUsageRestrictionUtility.admit(user, this, usageRequestFor(askUsageRequest(parameters))));
 			} catch (RuntimeException e) {
+				// A refusal puts the room's messages back as they were
 				restoreMessages(room, messagesBefore);
 				throw e;
 			}
 			// the ticket's usage left goes to the Python client as usage_ceiling; the
-			// client
-			// fits the call in it with its own count of the prompt
+			// client fits the call in it with its own count of the prompt
 			Map<String, Object> callParameters = acceptsUsageCeiling()
 					? ModelUsageRestrictionUtility.withUsageCeiling(parameters, usageTicket, passedOnCeiling)
 					: parameters;
 
+			// The call's start and end times go to its bill and its inference log
 			ZonedDateTime inputTime = ZonedDateTime.now();
 			AskModelEngineResponse askModelResponse;
 			try {
+				// The engine makes the call and returns once the model's whole reply, or an
+				// error response, is in
 				askModelResponse = askCall(inferenceInputMessage, room.getInsight(), room.getId(), callParameters);
 			} catch (ModelUsageLimitException e) {
 				// the call never reached the provider: give back the reservation, and
@@ -574,11 +638,13 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				restoreMessages(room, messagesBefore);
 				throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
 			} catch (RuntimeException e) {
+				// Any other failure gives back the reservation and passes the error on
 				usageTicket.release();
 				throw e;
 			}
 			ZonedDateTime outputTime = ZonedDateTime.now();
 
+			// The model's client returned an error response instead of a reply
 			if (AskModelEngineResponse.ERROR.equals(askModelResponse.getMessageType())) {
 				AskErrorModelEngineResponse errorDetails = (AskErrorModelEngineResponse) askModelResponse;
 				// the client found the call does not fit in its ceiling and refused it
@@ -591,12 +657,16 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				// a failed call is billed what the provider reported, which is usually
 				// nothing
 				usageTicket.bill(ModelUsageReport.of(errorDetails, 0));
+				// The full error is logged under a reference id; the user's message names
+				// only the status code, what it means and the reference
 				String reference = GUID.v7().toUUID().toString();
 				classLogger.error(
 						"Model error {}: an error occurred in the {} client with status code {} for model {}. ERROR: {} TRACEBACK: {}",
 						reference, errorDetails.getClient(), errorDetails.getCode(), errorDetails.getModel(),
 						errorDetails.getStringResponse(), errorDetails.getTraceback());
 
+				// The error response gets a message id and the room's id, and goes up
+				// inside the exception
 				askModelResponse.setMessageId(GUID.v7().toUUID().toString());
 				askModelResponse.setRoomId(room.getId());
 
@@ -604,19 +674,24 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 						.providerErrorMessage(errorDetails.getCode(), errorDetails.getReason(), reference));
 			}
 
+			// The reply gets its own message id, which the inference log records as
+			// the transaction id, and the room's id
 			askModelResponse.setMessageId(GUID.v7().toUUID().toString());
 			askModelResponse.setRoomId(room.getId());
 
 			// bill the call before anything else reads the counters
 			Long costMicros = ModelUsageRestrictionUtility.bill(usageTicket, askModelResponse, inputTime, outputTime);
 
+			// The insight and project the call was made in
 			String insightId = room.getInsight().getInsightId();
 			String projectId = room.getInsight().getProjectId();
-			// if the insight project id is null, check fi one exists on the room
+			// if the insight project id is null, check if one exists on the room
 			if (projectId == null) {
 				projectId = room.getProjectId();
 			}
 
+			// With inference logs on, a separate thread writes the call's rows, with its
+			// billing source and cost, so the reply does not wait on the write
 			// @formatter:off
 			if (inferenceLogsEnbaled) {
 				Thread inferenceRecorder = new Thread(new ModelEngineInferenceLogsWorker (
@@ -650,6 +725,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 
 			String currentRoomName = room.getRoomName();
 
+			// A full prompt's turn is named, added to the room and saved here; an
+			// incremental ask leaves the room to its caller
 			if (fullPrompt != null) {
 				// Grabbing room name from first input message if room name is empty
 				if (currentRoomName == null || currentRoomName.isEmpty()) {
@@ -664,12 +741,14 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 						}
 					}
 
+					// A name found is saved to the room's row
 					if (roomName != null && !roomName.trim().isEmpty()) {
 						ModelInferenceLogsUtils.doSetNameForRoom(
-								room.getInsight().getUser().getPrimaryLoginToken().getId(), room.getId(), roomName);
+								User.getPrimaryUserIdAndTypePair(room.getInsight().getUser()), room.getId(), roomName);
 					}
 				}
 
+				// The reply joins the room's messages as a response message
 				ResponseMessage response = ResponseMessage.Builder.fromAskModelEngineResponse(askModelResponse).build();
 				room.getMessages().add(response);
 
@@ -679,12 +758,14 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				inferenceInputMessage.setCacheReadTokens(askModelResponse.getNumberOfCacheReadTokens());
 				response.setTransactionId(response.getMessageId());
 
-				// Create the assistant's response message and add to history
+				// The reply records its model, its parent (the question) and its tokens
 				response.setModel(this);
 				response.setParentMessageId(inferenceInputMessage.getMessageId());
 				response.setTokensInMessage(askModelResponse.getNumberOfTokensInResponse());
 
-				RoomMessageStore.persist(room, room.getInsight().getUser().getPrimaryLoginToken().getId());
+				// The room's messages, with the reply, are saved; on a cancelled agent
+				// run's thread the save throws instead of writing
+				RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(room.getInsight().getUser()));
 			}
 
 			return askModelResponse;
@@ -700,6 +781,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 *                       not change them
 	 */
 	private static void restoreMessages(Room room, List<AbstractMessage> messagesBefore) {
+		// Only a full prompt changes the room's messages, so only it kept a copy
 		if (messagesBefore != null) {
 			room.setMessages(messagesBefore);
 		}
@@ -727,9 +809,11 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 */
 	@Override
 	public void validateInputModalities(List<AbstractMessage> outboundMessages) {
+		// A model with no configured input modalities takes any media
 		if (this.inputModalities == null || outboundMessages == null) {
 			return;
 		}
+		// Each message is checked; media the model does not take throws
 		for (AbstractMessage message : outboundMessages) {
 			validateInputModalities(message);
 		}
@@ -741,10 +825,13 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * when null), matching the payload the provider history builders serialize.
 	 */
 	void validateInputModalities(List<AbstractMessage> messages, AbstractMessage inputMessage) {
+		// A model with no configured input modalities takes any media
 		if (this.inputModalities == null) {
 			return;
 		}
 		List<AbstractMessage> requestMessages = messages == null ? List.of() : messages;
+		// The branch ends at the input message, or at the last message when there
+		// is none; with neither there is nothing to check
 		AbstractMessage leaf = inputMessage;
 		if (leaf == null) {
 			if (requestMessages.isEmpty()) {
@@ -752,6 +839,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 			}
 			leaf = requestMessages.get(requestMessages.size() - 1);
 		}
+		// Only the root-to-leaf branch is checked: the payload carries no other
 		validateInputModalities(messageBranch(requestMessages, leaf));
 	}
 
@@ -953,8 +1041,11 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 *         caller's or the model's output maximum
 	 */
 	protected ModelUsageRequest askUsageRequest(Map<String, Object> parameters) {
+		// What the call sends: the provider payload and the tools
 		Object messages = parameters.get("message_json");
 		Object tools = parameters.get("tools");
+		// The estimate is a supplier, run only when a token or cost rule applies;
+		// the output maximum is the caller's, or else the model's
 		return ModelUsageRequest.ask(() -> ModelUsageRequest.estimateTokens(messages, tools),
 				ModelUsageRestrictionUtility.requestedMaxTokens(parameters, getMaxTokens()));
 	}
@@ -967,6 +1058,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * @return the request to admit the call with
 	 */
 	protected ModelUsageRequest usageRequestFor(ModelUsageRequest request) {
+		// An engine that does not mark its calls admits them as they are
 		return request;
 	}
 
@@ -991,6 +1083,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	 * @return the ticket, or one for a call no limit applies to
 	 */
 	protected static ModelUsageTicket orNoLimits(ModelUsageTicket ticket) {
+		// So a caller can release or bill the ticket without a null check
 		return ticket == null ? ModelUsageTicket.none() : ticket;
 	}
 

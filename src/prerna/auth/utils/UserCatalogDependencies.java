@@ -73,7 +73,8 @@ public final class UserCatalogDependencies {
 	}
 
 	/**
-	 * Reads what a catalog item the user can view depends on.
+	 * Reads what a catalog item the user can view, or a discoverable one, depends
+	 * on.
 	 *
 	 * @param user      the signed in user
 	 * @param catalogId the engine or project
@@ -98,6 +99,8 @@ public final class UserCatalogDependencies {
 		UserCatalogPermissions permissions = UserCatalogPermissions.readAllFor(user);
 		Map<String, String> typeByDependencyId = new LinkedHashMap<>();
 		List<DependencyLink> links = new ArrayList<>();
+		// Every link is kept, and what a dependency depends on is read only when the
+		// user can use it
 		CatalogDependencyReader.walkDependenciesOf(catalogId, null, (link, depth) -> {
 			links.add(link);
 			typeByDependencyId.putIfAbsent(link.dependencyId(), link.dependencyType());
@@ -105,6 +108,8 @@ public final class UserCatalogDependencies {
 		});
 
 		Map<String, CatalogItem> catalogItemById = CatalogDependencyReader.readCatalogItems(typeByDependencyId);
+		// Only the dependencies that are not private to the user have their
+		// descriptions and tags read
 		Map<String, String> typeByVisibleId = new LinkedHashMap<>();
 		typeByDependencyId.forEach((id, type) -> {
 			if (!permissions.isPrivate(id, type, catalogItemById.get(id))) {
@@ -125,6 +130,7 @@ public final class UserCatalogDependencies {
 		typeByDependencyId.forEach((id, type) -> {
 			CatalogItem catalogItem = catalogItemById.get(id);
 			UserAccess access = permissions.accessTo(id, type);
+			// A public dependency the user holds no grant on gives no granted level
 			AccessPermissionEnum grantedLevel = access == null || access.source() == UserAccess.Source.PUBLIC ? null
 					: access.level();
 			boolean isPrivate = !typeByVisibleId.containsKey(id);
@@ -147,6 +153,7 @@ public final class UserCatalogDependencies {
 			dependency.put("permission_name", grantedLevel == null ? null : grantedLevel.getPermission());
 			dependency.put("access_permission", requestedLevelById.get(id));
 			dependency.put("can_view_dependencies", !idsAtOrAboveOneTheUserCannotUse.contains(id));
+			// What a dependency depends on was read only for one the user can use
 			if (access != null) {
 				dependency.put("dependencies", new ArrayList<>(dependencyIdsByCatalogId.getOrDefault(id, Set.of())));
 			}
@@ -183,6 +190,8 @@ public final class UserCatalogDependencies {
 				ids.add(id);
 			}
 		});
+		// From each of those, up through everything that depends on it; an id already
+		// in the set is not followed again
 		Deque<String> idsToFollowUp = new ArrayDeque<>(ids);
 		while (!idsToFollowUp.isEmpty()) {
 			for (String dependentId : dependentIdsByDependencyId.getOrDefault(idsToFollowUp.poll(), List.of())) {

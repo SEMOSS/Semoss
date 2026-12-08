@@ -85,7 +85,7 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID", "USER_ID"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE", "LOGIN_METHOD"));
+		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__TYPE", "LOGIN_METHOD"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
@@ -93,7 +93,11 @@ public class AdminExportUserDatabasePermissionsReactor extends ToExcelReactor {
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "DATABASE_ID"));
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINENAME", "DATABASE_NAME"));
 
+		// SMSS_USER joins on the id and the login type, so each grant shows the
+		// account of its own login, and a grant whose login has no account shows no
+		// name
 		qs.addRelation("ENGINEPERMISSION__USERID", "SMSS_USER__ID", "left.join");
+		qs.addRelation("ENGINEPERMISSION__TYPE", "SMSS_USER__TYPE", "left.join");
 		qs.addRelation("ENGINEPERMISSION__PERMISSION", "PERMISSION__ID", "left.join");
 		qs.addRelation("ENGINE__ENGINEID", "ENGINEPERMISSION__ENGINEID", "left.join");
 

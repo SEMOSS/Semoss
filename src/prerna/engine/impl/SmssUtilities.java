@@ -36,7 +36,6 @@ import java.nio.file.Paths;
 import java.util.Map;
 import java.util.Properties;
 
-import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -459,9 +458,9 @@ public class SmssUtilities {
 	}
 
 	/**
-	 * Write a new project's smss to a .temp file. Only a project type that holds
-	 * insights gets the insights database properties, so no other project ever
-	 * makes an insights database file.
+	 * Write a new project's smss to a .temp file, with only the properties every
+	 * project of its type has. See
+	 * {@link #createTemporaryProjectSmss(String, String, IProject.PROJECT_TYPE, String, String, RdbmsTypeEnum, Map)}.
 	 *
 	 * @param projectId                the project id
 	 * @param projectName              the project name
@@ -477,6 +476,32 @@ public class SmssUtilities {
 	public static File createTemporaryProjectSmss(String projectId, String projectName,
 			IProject.PROJECT_TYPE projectEnumType, String gitProvider, String gitCloneUrl,
 			RdbmsTypeEnum forceInsightDatabaseType) throws IOException {
+		return createTemporaryProjectSmss(projectId, projectName, projectEnumType, gitProvider, gitCloneUrl,
+				forceInsightDatabaseType, Map.of());
+	}
+
+	/**
+	 * Write a new project's smss to a .temp file. Only a project type that holds
+	 * insights gets the insights database properties, so no other project ever
+	 * makes an insights database file. The additional properties, such as a
+	 * project's external MCP server, come last. Every value from the caller is
+	 * written escaped, so it reads back exactly as given.
+	 *
+	 * @param projectId                the project id
+	 * @param projectName              the project name
+	 * @param projectEnumType          the project type
+	 * @param gitProvider              the git provider, or null
+	 * @param gitCloneUrl              the git clone URL, or null
+	 * @param forceInsightDatabaseType the insights database type, or null for the
+	 *                                 DEFAULT_INSIGHTS_RDBMS setting (H2 when it is
+	 *                                 not set)
+	 * @param additionalProperties     more keys for the smss, with their values
+	 * @return the .temp smss file
+	 * @throws IOException if the file cannot be written
+	 */
+	public static File createTemporaryProjectSmss(String projectId, String projectName,
+			IProject.PROJECT_TYPE projectEnumType, String gitProvider, String gitCloneUrl,
+			RdbmsTypeEnum forceInsightDatabaseType, Map<String, String> additionalProperties) throws IOException {
 		String projectTempSmssLoc = Utility.normalizePath(getProjectTempSmssLoc(projectId, projectName));
 
 		// i am okay with deleting the .temp if it exists
@@ -495,18 +520,21 @@ public class SmssUtilities {
 		File newFile = new File(projectTempSmssLoc);
 		try (FileWriter writer = new FileWriter(newFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
 			bufferedWriter.write("#Base Properties" + newLine);
-			bufferedWriter.write(Constants.PROJECT + tab + projectId + newLine);
-			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + projectName + newLine);
-			bufferedWriter.write(Constants.PROJECT_DISPLAY_NAME + tab + projectName + newLine);
+			bufferedWriter.write(Constants.PROJECT + tab + Utility.escapePropertyValue(projectId) + newLine);
+			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + Utility.escapePropertyValue(projectName) + newLine);
+			bufferedWriter
+					.write(Constants.PROJECT_DISPLAY_NAME + tab + Utility.escapePropertyValue(projectName) + newLine);
 			bufferedWriter.write(Constants.PROJECT_TYPE + tab + prerna.project.impl.Project.class.getName() + newLine);
 			bufferedWriter.write(Constants.PROJECT_ENUM_TYPE + tab + projectEnumType.name() + newLine);
 
 			// git details
 			if (gitProvider != null && !(gitProvider = gitProvider.trim()).isEmpty()) {
-				bufferedWriter.write(Constants.PROJECT_GIT_PROVIDER + tab + gitProvider + newLine);
+				bufferedWriter.write(
+						Constants.PROJECT_GIT_PROVIDER + tab + Utility.escapePropertyValue(gitProvider) + newLine);
 			}
 			if (gitCloneUrl != null && !(gitCloneUrl = gitCloneUrl.trim()).isEmpty()) {
-				bufferedWriter.write(Constants.PROJECT_GIT_CLONE + tab + gitCloneUrl + newLine);
+				bufferedWriter
+						.write(Constants.PROJECT_GIT_CLONE + tab + Utility.escapePropertyValue(gitCloneUrl) + newLine);
 			}
 
 			if (projectEnumType.holdsInsights()) {
@@ -541,10 +569,16 @@ public class SmssUtilities {
 					bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
 				}
 				String connectionUrl = getParamedNewInsightDatabaseConnectionUrl(rdbmsType, projectId, projectName);
-				bufferedWriter.write(Constants.CONNECTION_URL + tab + connectionUrl + newLine);
+				bufferedWriter
+						.write(Constants.CONNECTION_URL + tab + Utility.escapePropertyValue(connectionUrl) + newLine);
 			}
 
 			bufferedWriter.write(IEngine.PIPELINE + tab + "pipeline.json" + newLine);
+
+			for (Map.Entry<String, String> property : additionalProperties.entrySet()) {
+				bufferedWriter
+						.write(property.getKey() + tab + Utility.escapePropertyValue(property.getValue()) + newLine);
+			}
 		} catch (IOException e) {
 			classLogger.error("Failed to write the temporary project smss file for project {}", projectId, e);
 			throw new IOException("Could not generate project smss file");
@@ -587,9 +621,10 @@ public class SmssUtilities {
 		File newFile = new File(projectTempSmssLoc);
 		try (FileWriter writer = new FileWriter(newFile); BufferedWriter bufferedWriter = new BufferedWriter(writer);) {
 			bufferedWriter.write("#Base Properties" + newLine);
-			bufferedWriter.write(Constants.PROJECT + tab + projectId + newLine);
-			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + projectName + newLine);
-			bufferedWriter.write(Constants.PROJECT_DISPLAY_NAME + tab + projectName + newLine);
+			bufferedWriter.write(Constants.PROJECT + tab + Utility.escapePropertyValue(projectId) + newLine);
+			bufferedWriter.write(Constants.PROJECT_ALIAS + tab + Utility.escapePropertyValue(projectName) + newLine);
+			bufferedWriter
+					.write(Constants.PROJECT_DISPLAY_NAME + tab + Utility.escapePropertyValue(projectName) + newLine);
 			bufferedWriter.write(Constants.PROJECT_TYPE + tab + prerna.project.impl.Project.class.getName() + newLine);
 
 			String rdbmsTypeStr = null;
@@ -626,7 +661,7 @@ public class SmssUtilities {
 				bufferedWriter.write(Constants.PASSWORD + tab + "" + newLine);
 			}
 			String connectionUrl = getParamedNewInsightDatabaseConnectionUrl(rdbmsType, projectId, projectName);
-			bufferedWriter.write(Constants.CONNECTION_URL + tab + connectionUrl + newLine);
+			bufferedWriter.write(Constants.CONNECTION_URL + tab + Utility.escapePropertyValue(connectionUrl) + newLine);
 		} catch (IOException e) {
 			classLogger.error("Failed to write the temporary asset smss file for project {}", projectId, e);
 			throw new IOException("Could not generate project smss file");
@@ -889,8 +924,7 @@ public class SmssUtilities {
 			if (key != null && SensitiveKeys.isSensitiveKey(key)
 					&& Constants.SENSITIVE_INFO_MASK.equals(newProperties.getProperty(key))) {
 				Object value = currentValues.get(key);
-				constructedSmssContent.append(key).append("\t")
-						.append(StringEscapeUtils.escapeJava(value == null ? "" : value.toString()));
+				constructedSmssContent.append(key).append("\t").append(Utility.escapePropertyValue(value));
 			} else {
 				constructedSmssContent.append(curLine);
 			}

@@ -61,6 +61,8 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -143,16 +145,36 @@ public final class ProjectHelper {
 	 */
 	public static IProject generateNewProject(String projectName, IProject.PROJECT_TYPE projectType, boolean global,
 			String gitProvider, String gitCloneUrl, User user, Logger logger) {
-		String projectId = UUID.randomUUID().toString();
-		return generateNewProject(projectId, projectName, projectType, global, gitProvider, gitCloneUrl, user, logger);
+		return generateNewProject(projectName, projectType, global, gitProvider, gitCloneUrl, null, user, logger);
 	}
 
 	/**
-	 * Create a project: check that the user may create it, write and open its smss,
-	 * push it to the cluster when clustered, and register it in the security
-	 * database with the user as owner under each of their logins. When a step after
-	 * the checks fails, the partly created project is removed before the error is
-	 * thrown.
+	 * Create a project with a new random id, pointing its MCP at an external MCP
+	 * server from the start. See
+	 * {@link #generateNewProject(String, String, IProject.PROJECT_TYPE, boolean, String, String, ProjectRemoteMCP.ExternalServer, User, Logger)}.
+	 *
+	 * @param projectName the project name
+	 * @param projectType the project type
+	 * @param global      whether the project is public (PROJECT.GLOBAL)
+	 * @param gitProvider the git provider written to the smss, or null
+	 * @param gitCloneUrl the git clone URL written to the smss, or null
+	 * @param externalMcp the external MCP server written to the smss, or null for
+	 *                    the project's own MCP
+	 * @param user        the signed in user, who becomes the owner
+	 * @param logger      the logger for progress messages
+	 * @return the opened project
+	 */
+	public static IProject generateNewProject(String projectName, IProject.PROJECT_TYPE projectType, boolean global,
+			String gitProvider, String gitCloneUrl, ProjectRemoteMCP.ExternalServer externalMcp, User user,
+			Logger logger) {
+		String projectId = UUID.randomUUID().toString();
+		return generateNewProject(projectId, projectName, projectType, global, gitProvider, gitCloneUrl, externalMcp,
+				user, logger);
+	}
+
+	/**
+	 * Create a project that uses its own MCP. See
+	 * {@link #generateNewProject(String, String, IProject.PROJECT_TYPE, boolean, String, String, ProjectRemoteMCP.ExternalServer, User, Logger)}.
 	 *
 	 * @param projectId   the project id
 	 * @param projectName the project name
@@ -163,16 +185,45 @@ public final class ProjectHelper {
 	 * @param user        the signed in user, who becomes the owner
 	 * @param logger      the logger for progress messages
 	 * @return the opened project
+	 */
+	public static IProject generateNewProject(String projectId, String projectName, IProject.PROJECT_TYPE projectType,
+			boolean global, String gitProvider, String gitCloneUrl, User user, Logger logger) {
+		return generateNewProject(projectId, projectName, projectType, global, gitProvider, gitCloneUrl, null, user,
+				logger);
+	}
+
+	/**
+	 * Create a project: check that the user may create it, and may point it at the
+	 * external MCP server when one is given, write and open its smss, push it to
+	 * the cluster when clustered, and register it in the security database with the
+	 * user as owner under each of their logins. The external MCP server goes into
+	 * the smss as it is first written, so the project is created with it or not at
+	 * all. When a step after the checks fails, the partly created project is
+	 * removed before the error is thrown.
+	 *
+	 * @param projectId   the project id
+	 * @param projectName the project name
+	 * @param projectType the project type
+	 * @param global      whether the project is public (PROJECT.GLOBAL)
+	 * @param gitProvider the git provider written to the smss, or null
+	 * @param gitCloneUrl the git clone URL written to the smss, or null
+	 * @param externalMcp the external MCP server written to the smss, or null for
+	 *                    the project's own MCP
+	 * @param user        the signed in user, who becomes the owner
+	 * @param logger      the logger for progress messages
+	 * @return the opened project
 	 * @throws IllegalArgumentException when the project name is null or empty, or
 	 *                                  an engine already has the project id
 	 * @throws SemossPixelException     when there is no signed in user, the user is
 	 *                                  not a publisher or not an admin where those
-	 *                                  are required, a project folder with the name
+	 *                                  are required, including for the external MCP
+	 *                                  server, a project folder with the name
 	 *                                  already exists, or creating the project
 	 *                                  fails
 	 */
 	public static IProject generateNewProject(String projectId, String projectName, IProject.PROJECT_TYPE projectType,
-			boolean global, String gitProvider, String gitCloneUrl, User user, Logger logger) {
+			boolean global, String gitProvider, String gitCloneUrl, ProjectRemoteMCP.ExternalServer externalMcp,
+			User user, Logger logger) {
 		if (projectName == null || projectName.isEmpty()) {
 			throw new IllegalArgumentException("Need to provide a name for the project");
 		}
@@ -190,8 +241,13 @@ public final class ProjectHelper {
 			AbstractReactor.throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyProjectAdd(projectType) && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(projectType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			AbstractReactor.throwFunctionalityOnlyExposedForAdminsError();
+		}
+		// The external MCP server is checked with the user's other rights, before the
+		// project folder or smss exists, so a refused server leaves nothing behind
+		if (externalMcp != null) {
+			ProjectRemoteMCP.requireUserCanSet(user, externalMcp.endpoint(), null);
 		}
 		AbstractSecurityUtils.requireNoEngineWithId(projectId);
 
@@ -216,7 +272,7 @@ public final class ProjectHelper {
 			// Add database into DIHelper so that the web watcher doesn't try to load as
 			// well
 			tempSmss = SmssUtilities.createTemporaryProjectSmss(projectId, projectName, projectType, gitProvider,
-					gitCloneUrl, null);
+					gitCloneUrl, null, externalMcp == null ? Map.of() : externalMcp.smssValues());
 			InternalUtility.registerNewProject(projectId, project, tempSmss.getAbsolutePath());
 
 			// Rename .temp to .smss
@@ -363,6 +419,9 @@ public final class ProjectHelper {
 			if (hasSavedInsights(source.getParent())) {
 				return false;
 			}
+			// The MVStore header is a short line of text at the start of the file. ISO
+			// 8859-1 maps each byte to one character, so any binary bytes read after the
+			// header still decode
 			byte[] header = new byte[512];
 			int read;
 			try (java.io.InputStream in = Files.newInputStream(source)) {
@@ -398,6 +457,7 @@ public final class ProjectHelper {
 			return false;
 		}
 		try (Stream<Path> files = Files.walk(version)) {
+			// A .mosfet file under a .git folder does not count
 			return files.anyMatch(path -> path.getFileName().toString().endsWith(".mosfet")
 					&& !path.toString().contains(File.separator + ".git" + File.separator));
 		}
@@ -497,6 +557,8 @@ public final class ProjectHelper {
 			insightSmssProp.put(Constants.USERNAME, "");
 			insightSmssProp.put(Constants.PASSWORD, "");
 		} else {
+			// An H2 url names the database without the .mv.db extension, which H2 adds
+			// to find the file
 			connURL = rdbmsInsightsType.getUrlPrefix() + ":nio:" + insightDatabaseLoc.replace(".mv.db", "");
 			insightSmssProp.put(Constants.USERNAME, "sa");
 			insightSmssProp.put(Constants.PASSWORD, "");
@@ -553,6 +615,8 @@ public final class ProjectHelper {
 					// TEMPORARY CHECK! - added 01/29/2022
 					if (!allCols.contains(InsightAdministrator.CACHE_MINUTES_COL.toUpperCase())
 							&& !allCols.contains(InsightAdministrator.CACHE_MINUTES_COL.toLowerCase())) {
+						// A database that accepts ADD COLUMN IF NOT EXISTS gets that form; the
+						// others get a plain ADD COLUMN, here and for each column below
 						if (queryUtil.allowIfExistsModifyColumnSyntax()) {
 							insightsRdbms.insertData(queryUtil.alterTableAddColumnIfNotExists(
 									InsightAdministrator.TABLE_NAME, InsightAdministrator.CACHE_MINUTES_COL, "INT"));
@@ -727,6 +791,8 @@ public final class ProjectHelper {
 		Pattern UUID_PATTERN = Pattern.compile(UUID_PATTERN_STRING);
 		String folderPath = finalProjectFolderF.getAbsolutePath();
 
+		// Bytes that are not valid UTF-8 become replacement characters, so a file
+		// in another encoding is still searched instead of failing the read
 		CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPLACE)
 				.onUnmappableCharacter(CodingErrorAction.REPLACE);
 
@@ -751,6 +817,8 @@ public final class ProjectHelper {
 					Map<String, Integer> localCountMap = new HashMap<>();
 
 					lines.forEach(line -> {
+						// Splitting on every character but letters, digits and hyphens leaves a
+						// UUID inside quotes, a path or json as a token of its own
 						String[] tokens = line.split(TOKEN_SPLIT_REGEX);
 						for (String token : tokens) {
 							Matcher matcher = UUID_PATTERN.matcher(token.trim());

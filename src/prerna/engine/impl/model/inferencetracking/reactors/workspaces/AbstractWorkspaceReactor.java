@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -242,11 +243,10 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 
 	/**
 	 * Validates and normalizes {@code rawSubagents} into the internal shape
-	 * {@link #mirrorCoreFieldsIntoConfigJson} writes to
-	 * {@code CONFIG_JSON.subagents[]}. The request and persisted config only
-	 * identify a target {@code workspaceId}; alias and description are
-	 * authoritative target-agent metadata resolved by {@code AgentConfigLoader} for
-	 * each run.
+	 * {@link #configJsonWithCoreFields} writes to {@code CONFIG_JSON.subagents[]}.
+	 * The request and persisted config only identify a target {@code workspaceId};
+	 * alias and description are authoritative target-agent metadata resolved by
+	 * {@code AgentConfigLoader} for each run.
 	 *
 	 * <p>
 	 * Rejects a subagent workspaceId equal to {@code workspaceId} itself (trivial
@@ -359,9 +359,25 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Mirrors the workspace's {@code system_prompt}, MCP refs, and skill refs into
-	 * {@code WORKSPACE.CONFIG_JSON}, preserving any other fields already present
-	 * (hooks, subagents, budgets, etc.).
+	 * Builds the {@code CONFIG_JSON} change for a new workspace: the system prompt,
+	 * MCP refs, skill refs and default-tool switch, with every other key left as
+	 * stored. The full overload describes each field.
+	 */
+	protected static UnaryOperator<JSONObject> configJsonWithCoreFields(String systemPrompt, Set<String> engines,
+			Set<String> projects, Set<String> skills, boolean useDefaultToolsProvided, Boolean useDefaultTools) {
+		return configJsonWithCoreFields(systemPrompt, engines, projects, skills, false, null, null, null, false, null,
+				false, null, useDefaultToolsProvided, useDefaultTools, false, null, false, null, false, null);
+	}
+
+	/**
+	 * Builds the change that mirrors the workspace's {@code system_prompt}, MCP
+	 * refs, and skill refs into {@code WORKSPACE.CONFIG_JSON}, preserving any other
+	 * fields already present (hooks, subagents, budgets, etc.). The workspace's
+	 * create and edit apply it to the stored config in the same write as the
+	 * workspace row and its resources
+	 * ({@code ModelInferenceLogsUtils.createNewWorkspaceEntry} and
+	 * {@code updateWorkspaceEntry}); a new workspace has no stored config, so the
+	 * change starts one.
 	 *
 	 * <p>
 	 * Empty {@code engines} + empty {@code projects} writes an empty {@code mcps}
@@ -373,36 +389,22 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 * <p>
 	 * The {@code skills} entry shape - {@code { "skill_id": <id> }} - matches what
 	 * {@code AgentConfigLoader.resolveSkills} and
-	 * {@code ModelInferenceLogsUtils.addSkillToWorkspaceConfigJson} read/write. No
+	 * {@code ModelInferenceLogsUtils.attachSkillToWorkspace} read/write. No
 	 * {@code pinned_version} is emitted because the edit/add inputs carry only ids.
 	 *
 	 * <p>
 	 * Any legacy {@code platform_skills} array is dropped on write: platform skills
 	 * are ordinary SKILL-type projects now and live in {@code skills[]}.
-	 */
-	protected static void mirrorCoreFieldsIntoConfigJson(String workspaceId, String systemPrompt, Set<String> engines,
-			Set<String> projects, Set<String> skills) throws Exception {
-		mirrorCoreFieldsIntoConfigJson(workspaceId, systemPrompt, engines, projects, skills, false, null, null, null,
-				false, null, false, null, false, null, false, null, false, null, false, null);
-	}
-
-	protected static void mirrorCoreFieldsIntoConfigJson(String workspaceId, String systemPrompt, Set<String> engines,
-			Set<String> projects, Set<String> skills, boolean modelIdProvided, String modelId) throws Exception {
-		mirrorCoreFieldsIntoConfigJson(workspaceId, systemPrompt, engines, projects, skills, modelIdProvided, modelId,
-				null, null, false, null, false, null, false, null, false, null, false, null, false, null);
-	}
-
-	protected static void mirrorCoreFieldsIntoConfigJson(String workspaceId, String systemPrompt, Set<String> engines,
-			Set<String> projects, Set<String> skills, boolean modelIdProvided, String modelId,
-			Map<String, Integer> budgetUpdates, Map<String, Integer> spawnPolicyUpdates, boolean subagentsProvided,
-			List<Map<String, Object>> subagents, boolean hooksProvided, List<Map<String, Object>> hooks,
-			boolean useDefaultToolsProvided, Boolean useDefaultTools) throws Exception {
-		mirrorCoreFieldsIntoConfigJson(workspaceId, systemPrompt, engines, projects, skills, modelIdProvided, modelId,
-				budgetUpdates, spawnPolicyUpdates, subagentsProvided, subagents, hooksProvided, hooks,
-				useDefaultToolsProvided, useDefaultTools, false, null, false, null, false, null);
-	}
-
-	/**
+	 *
+	 * @param systemPrompt                 the workspace's system prompt.
+	 * @param engines                      engine ids to list in {@code mcps}.
+	 * @param projects                     project ids to list in {@code mcps}.
+	 * @param skills                       skill ids to list in {@code skills}.
+	 * @param modelIdProvided              whether the caller passed a model id;
+	 *                                     when {@code false},
+	 *                                     {@code CONFIG_JSON.model_id} is left
+	 *                                     untouched.
+	 * @param modelId                      model id to store; blank removes the key.
 	 * @param budgetUpdates                {@code CONFIG_JSON.budgets} keys (e.g.
 	 *                                     {@code max_turns}) to add/overwrite; a
 	 *                                     {@code null} value removes that key
@@ -467,109 +469,113 @@ public abstract class AbstractWorkspaceReactor extends AbstractReactor {
 	 *                                     {@code CONFIG_JSON.greeting_enabled}.
 	 *                                     Toggling this off hides the greeting
 	 *                                     without discarding {@code greeting}.
+	 * @return the change to apply to the stored {@code CONFIG_JSON}, or to
+	 *         {@code null} when the workspace has none yet.
 	 */
-	protected static void mirrorCoreFieldsIntoConfigJson(String workspaceId, String systemPrompt, Set<String> engines,
+	protected static UnaryOperator<JSONObject> configJsonWithCoreFields(String systemPrompt, Set<String> engines,
 			Set<String> projects, Set<String> skills, boolean modelIdProvided, String modelId,
 			Map<String, Integer> budgetUpdates, Map<String, Integer> spawnPolicyUpdates, boolean subagentsProvided,
 			List<Map<String, Object>> subagents, boolean hooksProvided, List<Map<String, Object>> hooks,
 			boolean useDefaultToolsProvided, Boolean useDefaultTools, boolean disabledDefaultToolsProvided,
 			List<String> disabledDefaultTools, boolean greetingProvided, String greeting,
-			boolean greetingEnabledProvided, Boolean greetingEnabled) throws Exception {
-		JSONObject cfg = ModelInferenceLogsUtils.getWorkspaceConfigJson(workspaceId);
-		if (cfg == null) {
-			cfg = new JSONObject();
-			cfg.put("schema_version", 1);
-		}
-		if (systemPrompt != null && !systemPrompt.isEmpty()) {
-			cfg.put("system_prompt", systemPrompt);
-		} else {
-			cfg.remove("system_prompt");
-		}
-
-		if (modelIdProvided) {
-			if (modelId != null && !modelId.trim().isEmpty()) {
-				cfg.put("model_id", modelId.trim());
+			boolean greetingEnabledProvided, Boolean greetingEnabled) {
+		return stored -> {
+			JSONObject cfg = stored;
+			if (cfg == null) {
+				cfg = new JSONObject();
+				cfg.put("schema_version", 1);
+			}
+			if (systemPrompt != null && !systemPrompt.isEmpty()) {
+				cfg.put("system_prompt", systemPrompt);
 			} else {
-				cfg.remove("model_id");
+				cfg.remove("system_prompt");
 			}
-		}
-		if (useDefaultToolsProvided) {
-			cfg.put("use_default_agent_tools", Boolean.TRUE.equals(useDefaultTools));
-		}
-		if (disabledDefaultToolsProvided) {
-			JSONObject toolPolicy = cfg.optJSONObject("tool_policy");
-			if (toolPolicy == null) {
-				toolPolicy = new JSONObject();
+
+			if (modelIdProvided) {
+				if (modelId != null && !modelId.trim().isEmpty()) {
+					cfg.put("model_id", modelId.trim());
+				} else {
+					cfg.remove("model_id");
+				}
 			}
-			JSONObject defaultTools = toolPolicy.optJSONObject("default_tools");
-			if (defaultTools == null) {
-				defaultTools = new JSONObject();
+			if (useDefaultToolsProvided) {
+				cfg.put("use_default_agent_tools", Boolean.TRUE.equals(useDefaultTools));
 			}
-			defaultTools.put("disabled",
-					new JSONArray(disabledDefaultTools != null ? disabledDefaultTools : List.of()));
-			toolPolicy.put("default_tools", defaultTools);
-			cfg.put("tool_policy", toolPolicy);
-		}
-		if (greetingProvided) {
-			if (greeting != null && !greeting.trim().isEmpty()) {
-				cfg.put("greeting", greeting.trim());
-			} else {
-				cfg.remove("greeting");
+			if (disabledDefaultToolsProvided) {
+				JSONObject toolPolicy = cfg.optJSONObject("tool_policy");
+				if (toolPolicy == null) {
+					toolPolicy = new JSONObject();
+				}
+				JSONObject defaultTools = toolPolicy.optJSONObject("default_tools");
+				if (defaultTools == null) {
+					defaultTools = new JSONObject();
+				}
+				defaultTools.put("disabled",
+						new JSONArray(disabledDefaultTools != null ? disabledDefaultTools : List.of()));
+				toolPolicy.put("default_tools", defaultTools);
+				cfg.put("tool_policy", toolPolicy);
 			}
-		}
-		if (greetingEnabledProvided) {
-			cfg.put("greeting_enabled", Boolean.TRUE.equals(greetingEnabled));
-		}
-
-		JSONArray mcpsJson = new JSONArray();
-		for (String id : engines) {
-			JSONObject entry = new JSONObject();
-			entry.put("id", id);
-			entry.put("name", id);
-			mcpsJson.put(entry);
-		}
-		for (String id : projects) {
-			JSONObject entry = new JSONObject();
-			entry.put("id", id);
-			entry.put("name", id);
-			mcpsJson.put(entry);
-		}
-		cfg.put("mcps", mcpsJson);
-
-		JSONArray skillsJson = new JSONArray();
-		for (String id : skills) {
-			JSONObject entry = new JSONObject();
-			entry.put("skill_id", id);
-			skillsJson.put(entry);
-		}
-		cfg.put("skills", skillsJson);
-
-		// legacy key from when platform skills were disk-backed built-ins; never
-		// honored anymore, so scrub it whenever the config is rewritten
-		cfg.remove("platform_skills");
-
-		applyIntegerUpdates(cfg, "budgets", budgetUpdates);
-		applyIntegerUpdates(cfg, "spawn_policy", spawnPolicyUpdates);
-
-		if (subagentsProvided) {
-			JSONArray subagentsJson = new JSONArray();
-			for (Map<String, Object> entry : subagents) {
-				JSONObject entryJson = new JSONObject();
-				entryJson.put("workspaceId", entry.get("workspaceId"));
-				subagentsJson.put(entryJson);
+			if (greetingProvided) {
+				if (greeting != null && !greeting.trim().isEmpty()) {
+					cfg.put("greeting", greeting.trim());
+				} else {
+					cfg.remove("greeting");
+				}
 			}
-			cfg.put("subagents", subagentsJson);
-		}
-
-		if (hooksProvided) {
-			JSONArray hooksJson = new JSONArray();
-			for (Map<String, Object> entry : hooks) {
-				hooksJson.put(new JSONObject(entry));
+			if (greetingEnabledProvided) {
+				cfg.put("greeting_enabled", Boolean.TRUE.equals(greetingEnabled));
 			}
-			cfg.put("hooks", hooksJson);
-		}
 
-		ModelInferenceLogsUtils.updateWorkspaceConfigJson(workspaceId, cfg);
+			JSONArray mcpsJson = new JSONArray();
+			for (String id : engines) {
+				JSONObject entry = new JSONObject();
+				entry.put("id", id);
+				entry.put("name", id);
+				mcpsJson.put(entry);
+			}
+			for (String id : projects) {
+				JSONObject entry = new JSONObject();
+				entry.put("id", id);
+				entry.put("name", id);
+				mcpsJson.put(entry);
+			}
+			cfg.put("mcps", mcpsJson);
+
+			JSONArray skillsJson = new JSONArray();
+			for (String id : skills) {
+				JSONObject entry = new JSONObject();
+				entry.put("skill_id", id);
+				skillsJson.put(entry);
+			}
+			cfg.put("skills", skillsJson);
+
+			// legacy key from when platform skills were disk-backed built-ins; never
+			// honored anymore, so scrub it whenever the config is rewritten
+			cfg.remove("platform_skills");
+
+			applyIntegerUpdates(cfg, "budgets", budgetUpdates);
+			applyIntegerUpdates(cfg, "spawn_policy", spawnPolicyUpdates);
+
+			if (subagentsProvided) {
+				JSONArray subagentsJson = new JSONArray();
+				for (Map<String, Object> entry : subagents) {
+					JSONObject entryJson = new JSONObject();
+					entryJson.put("workspaceId", entry.get("workspaceId"));
+					subagentsJson.put(entryJson);
+				}
+				cfg.put("subagents", subagentsJson);
+			}
+
+			if (hooksProvided) {
+				JSONArray hooksJson = new JSONArray();
+				for (Map<String, Object> entry : hooks) {
+					hooksJson.put(new JSONObject(entry));
+				}
+				cfg.put("hooks", hooksJson);
+			}
+
+			return cfg;
+		};
 	}
 
 	/**

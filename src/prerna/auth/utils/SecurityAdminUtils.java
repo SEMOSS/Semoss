@@ -68,8 +68,6 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.InsightAdministrator;
 import prerna.project.api.IProject;
-import prerna.query.querystruct.AbstractQueryStruct;
-import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
 import prerna.query.querystruct.filters.OrQueryFilter;
@@ -91,6 +89,7 @@ import prerna.usertracking.AuditTargetType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.ParameterizedQuery;
 import prerna.util.SandboxedClassLoading;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -105,6 +104,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	private static final int LIMIT_READ_CHUNK = 500;
 	/** The key of {@link #editUser} for the all-models default */
 	private static final String MODEL_USAGE_LIMIT_KEY = "model_usage_limit";
+	/** The key of {@link #getAllUsers} for the id of who made the account */
+	private static final String CREATED_BY_KEY = "created_by";
+	/** The key of {@link #getAllUsers} for that person's login type */
+	private static final String CREATED_BY_TYPE_KEY = "created_by_type";
+	/** The key of {@link #getAllUsers} for that person's name */
+	private static final String CREATED_BY_NAME_KEY = "created_by_name";
+	/** The key of {@link #getAllUsers} for that person's email */
+	private static final String CREATED_BY_EMAIL_KEY = "created_by_email";
 
 	private static SecurityAdminUtils instance = new SecurityAdminUtils();
 
@@ -149,6 +156,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (user == null) {
 			return null;
 		}
+		// Only admins get the instance, so holding one shows the caller is an admin
 		if (userIsAdmin(user)) {
 			return instance;
 		}
@@ -179,7 +187,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
+		// An admin row counts when it is the account of one of the user's logins
+		qs.addExplicitFilter(getUserAccountsFilter(user));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("SMSS_USER__ADMIN", "==", true, PixelDataType.BOOLEAN));
 		boolean isAdmin = false;
@@ -228,6 +237,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				Object[] row = wrapper.next().getValues();
+				// Any admin row other than this id and type means another admin exists
 				if ((row[0] + "").equals(userId) && (row[1] + "").equals(type)) {
 					continue;
 				} else {
@@ -249,7 +259,12 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 
 	/**
 	 * Get all users. Each row has the person's all-models default as
-	 * {@code model_usage_limit}, or null for no limit defined.
+	 * {@code model_usage_limit}, or null for no limit defined, who made the account
+	 * for them as {@code created_by} and {@code created_by_type}, or null when they
+	 * made it themselves, that person's name and email as {@code created_by_name}
+	 * and {@code created_by_email}, whether it awaits their first sign in as
+	 * {@code awaiting_first_login}, and when they first signed in as
+	 * {@code first_login}.
 	 * 
 	 * @param offset
 	 * @param limit
@@ -274,6 +289,10 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "PHONEEXTENSION", "phoneextension"));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "COUNTRYCODE", "countrycode"));
 		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "LOCKED", "locked"));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBY", CREATED_BY_KEY));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "CREATEDBYTYPE", CREATED_BY_TYPE_KEY));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "AWAITINGFIRSTLOGIN", "awaiting_first_login"));
+		qs.addSelector(new QueryColumnSelector(SMSS_USER_PREFIX + "FIRSTLOGIN", "first_login"));
 		qs.addOrderBy(new QueryColumnOrderBySelector(SMSS_USER_PREFIX + "NAME"));
 		qs.addOrderBy(new QueryColumnOrderBySelector(SMSS_USER_PREFIX + "TYPE"));
 		if (hasSearchTerm) {
@@ -290,7 +309,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (offset > 0) {
 			qs.setOffSet(offset);
 		}
-		return addAllModelsDefaults(getSimpleQuery(qs));
+		return addCreators(addAllModelsDefaults(getSimpleQuery(qs)));
 	}
 
 	/**
@@ -366,14 +385,47 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get all user engines
-	 * 
-	 * @param userId
-	 * @return
-	 * @throws IllegalArgumentException
+	 * Adds the name and email of the person who made each account to its row, as
+	 * {@code created_by_name} and {@code created_by_email}. Both are null when the
+	 * person made the account themselves or the login that made it is gone.
+	 *
+	 * @param users the rows, each with {@code created_by} and
+	 *              {@code created_by_type}
+	 * @return the rows
 	 */
-	public List<Map<String, Object>> getAllUserEngines(String userId, List<String> engineTypes, String searchTerm,
-			long limit, long offset) throws IllegalArgumentException {
+	private static List<Map<String, Object>> addCreators(List<Map<String, Object>> users) {
+		List<Pair<String, String>> creators = new ArrayList<>(users.size());
+		for (Map<String, Object> row : users) {
+			String creatorId = Objects.toString(row.get(CREATED_BY_KEY), null);
+			creators.add(creatorId == null ? null
+					: Pair.with(creatorId, Objects.toString(row.get(CREATED_BY_TYPE_KEY), null)));
+		}
+		Set<Pair<String, String>> wanted = new HashSet<>(creators);
+		wanted.remove(null);
+		Map<Pair<String, String>, String[]> namesAndEmails = SecurityUserUtils.getNamesAndEmails(wanted);
+		for (int i = 0; i < users.size(); i++) {
+			String[] nameAndEmail = creators.get(i) == null ? null : namesAndEmails.get(creators.get(i));
+			users.get(i).put(CREATED_BY_NAME_KEY, nameAndEmail == null ? null : nameAndEmail[0]);
+			users.get(i).put(CREATED_BY_EMAIL_KEY, nameAndEmail == null ? null : nameAndEmail[1]);
+		}
+		return users;
+	}
+
+	/**
+	 * Lists the engines one login holds a grant on, with the level of each.
+	 *
+	 * @param userId      the login's id
+	 * @param userType    the login's type, such as {@code NATIVE}; null lists the
+	 *                    grants of every login of the id
+	 * @param engineTypes optional list of engine types to constrain to
+	 * @param searchTerm  optional search across engine id/name/display name
+	 * @param limit       the most rows to return, or 0 or less for all
+	 * @param offset      the rows to skip
+	 * @return a row for each grant
+	 * @throws IllegalArgumentException when the query fails
+	 */
+	public List<Map<String, Object>> getAllUserEngines(String userId, String userType, List<String> engineTypes,
+			String searchTerm, long limit, long offset) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID", "user_id"));
@@ -390,7 +442,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINETYPE", "engine_type"));
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINESUBTYPE", "engine_subtype"));
 		qs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "engine_permission"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
 		if (engineTypes != null && !engineTypes.isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINETYPE", "==", engineTypes));
 		}
@@ -417,18 +469,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the engines a given user does NOT have access to (the inverse of
-	 * getAllUserEngines). Used by admins to grant a user new engine access.
+	 * Get the engines a given login does NOT have access to (the inverse of
+	 * getAllUserEngines). Used by admins to grant a login new engine access.
 	 *
-	 * @param userId
+	 * @param userId      the login's id
+	 * @param userType    the login's type, such as {@code NATIVE}; null leaves out
+	 *                    the engines any login of the id has access to
 	 * @param engineTypes optional list of engine types to constrain to
 	 * @param searchTerm  optional search across engine id/name/display name
 	 * @param limit
 	 * @param offset
 	 * @return
 	 */
-	public List<Map<String, Object>> getUserEnginesNoCredentials(String userId, List<String> engineTypes,
-			String searchTerm, long limit, long offset) {
+	public List<Map<String, Object>> getUserEnginesNoCredentials(String userId, String userType,
+			List<String> engineTypes, String searchTerm, long limit, long offset) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID", "engine_id"));
@@ -436,12 +490,13 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEDISPLAYNAME", "engine_display_name"));
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINETYPE", "engine_type"));
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINESUBTYPE", "engine_subtype"));
-		// Anti-join: exclude engines this user already has an ENGINEPERMISSION for
+		// Anti-join: exclude engines this login already has an ENGINEPERMISSION for
 		{
 			SelectQueryStruct subQs = new SelectQueryStruct();
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("ENGINE__ENGINEID", "!=", subQs));
 			subQs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
+			subQs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
+			// A row with no level is no access, so its engine stays in the list
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
 		}
@@ -469,14 +524,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get all user projects
+	 * Lists the projects one login holds a grant on, with the level of each.
 	 *
-	 * @param userId
-	 * @return
-	 * @throws IllegalArgumentException
+	 * @param userId       the login's id
+	 * @param userType     the login's type, such as {@code NATIVE}; null lists the
+	 *                     grants of every login of the id
+	 * @param projectTypes optional list of project types to constrain to
+	 * @param searchTerm   optional search across project id/name/display name
+	 * @param limit        the most rows to return, or 0 or less for all
+	 * @param offset       the rows to skip
+	 * @return a row for each grant
+	 * @throws IllegalArgumentException when the query fails
 	 */
-	public List<Map<String, Object>> getAllUserProjects(String userId, List<String> projectTypes, String searchTerm,
-			long limit, long offset) throws IllegalArgumentException {
+	public List<Map<String, Object>> getAllUserProjects(String userId, String userType, List<String> projectTypes,
+			String searchTerm, long limit, long offset) throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__USERID", "user_id"));
@@ -486,7 +547,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTDISPLAYNAME", "project_display_name"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__TYPE", "project_type"));
 		qs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "project_permission"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("PROJECTPERMISSION", userId, userType));
 		if (projectTypes != null && !projectTypes.isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__TYPE", "==", projectTypes));
 		}
@@ -513,29 +574,33 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the projects a given user does NOT have access to (the inverse of
-	 * getAllUserProjects). Used by admins to grant a user new project access.
+	 * Get the projects a given login does NOT have access to (the inverse of
+	 * getAllUserProjects). Used by admins to grant a login new project access.
 	 *
-	 * @param userId
-	 * @param searchTerm optional search across project id/name/display name
+	 * @param userId       the login's id
+	 * @param userType     the login's type, such as {@code NATIVE}; null leaves out
+	 *                     the projects any login of the id has access to
+	 * @param projectTypes optional list of project types to constrain to
+	 * @param searchTerm   optional search across project id/name/display name
 	 * @param limit
 	 * @param offset
 	 * @return
 	 */
-	public List<Map<String, Object>> getUserProjectsNoCredentials(String userId, List<String> projectTypes,
-			String searchTerm, long limit, long offset) {
+	public List<Map<String, Object>> getUserProjectsNoCredentials(String userId, String userType,
+			List<String> projectTypes, String searchTerm, long limit, long offset) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID", "project_id"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTNAME", "project_name"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTDISPLAYNAME", "project_display_name"));
 		qs.addSelector(new QueryColumnSelector("PROJECT__TYPE", "project_type"));
-		// Anti-join: exclude projects this user already has a PROJECTPERMISSION for
+		// Anti-join: exclude projects this login already has a PROJECTPERMISSION for
 		{
 			SelectQueryStruct subQs = new SelectQueryStruct();
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("PROJECT__PROJECTID", "!=", subQs));
 			subQs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userId));
+			subQs.addExplicitFilter(getLoginGrantsFilter("PROJECTPERMISSION", userId, userType));
+			// A row with no level is no access, so its project stays in the list
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
 		}
@@ -577,7 +642,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		boolean hasSearchTerm = searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty();
 		boolean hasProjectFilters = projectFilter != null && !projectFilter.isEmpty();
-		Collection<String> userIds = getUserFiltersQs(user);
 
 		String insightPrefix = "INSIGHT__";
 		String projectPrefix = "PROJECT__";
@@ -644,6 +708,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			and2.addFilter(SimpleQueryFilter.makeColToValFilter("INSIGHT_USER_PERMISSIONS__PERMISSION", "!=", null,
 					PixelDataType.CONST_INT));
 
+			// Both levels are set here: a lower id is a higher level, so the smaller
+			// id is kept
 			SimpleQueryFilter maxPermFilter = SimpleQueryFilter.makeColToColFilter(
 					"INSIGHT_USER_PERMISSIONS__PERMISSION", "<", "INSIGHT_GROUP_PERMISSIONS__PERMISSION");
 			SimpleQueryFilter userOwnerFilter = SimpleQueryFilter.makeColToValFilter(
@@ -682,10 +748,12 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		{
 			SelectQueryStruct qs2 = new SelectQueryStruct();
 			qs2.addSelector(new QueryColumnSelector(userInsightPrefix + "INSIGHTID", "INSIGHTID"));
+			// The lowest id across the user's logins is their highest level on each
+			// insight
 			qs2.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
 					userInsightPrefix + "PERMISSION", "PERMISSION"));
 			qs2.addGroupBy(new QueryColumnSelector(userInsightPrefix + "INSIGHTID", "INSIGHTID"));
-			qs2.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userInsightPrefix + "USERID", "==", userIds));
+			qs2.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 			IRelation subQuery = null;
 			subQuery = new SubqueryRelationship(qs2, "INSIGHT_USER_PERMISSIONS", "left.outer.join",
 					new String[] { "INSIGHT_USER_PERMISSIONS__INSIGHTID", insightPrefix + "INSIGHTID", "=" });
@@ -700,7 +768,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			qs2.addSelector(QueryFunctionSelector.makeFunctionSelector(QueryFunctionHelper.MIN,
 					userProjectPrefix + "PERMISSION", "PERMISSION"));
 			qs2.addGroupBy(new QueryColumnSelector(userProjectPrefix + "PROJECTID", "PROJECTID"));
-			qs2.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userProjectPrefix + "USERID", "==", userIds));
+			qs2.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
 			IRelation subQuery = new SubqueryRelationship(qs2, "PROJECT_USER_PERMISSIONS", "left.outer.join",
 					new String[] { "PROJECT_USER_PERMISSIONS__PROJECTID", insightPrefix + "PROJECTID", "=" });
 			qs.addRelation(subQuery);
@@ -740,6 +808,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			if (!groupInsightOrFilters.isEmpty()) {
 				qs3.addExplicitFilter(groupInsightOrFilters);
 			} else {
+				// The user has no groups, so the subquery keeps only rows whose group id
+				// and type are null
 				AndQueryFilter andFilter1 = new AndQueryFilter();
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupInsightPermission + "TYPE", "==", null));
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupInsightPermission + "ID", "==", null));
@@ -778,6 +848,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			if (!groupProjectOrFilters.isEmpty()) {
 				qs4.addExplicitFilter(groupProjectOrFilters);
 			} else {
+				// The user has no groups, so the subquery keeps only rows whose group id
+				// and type are null
 				AndQueryFilter andFilter1 = new AndQueryFilter();
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "TYPE", "==", null));
 				andFilter1.addFilter(SimpleQueryFilter.makeColToValFilter(groupProjectPermission + "ID", "==", null));
@@ -806,7 +878,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 
 			// fill in the sub query with the single return + filters
 			subQs.addSelector(new QueryColumnSelector(userInsightPrefix + "INSIGHTID"));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userInsightPrefix + "USERID", "==", userIds));
+			subQs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 		}
 		// 2 - insight that are global within projects i have access to
 		{
@@ -829,7 +901,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			OrQueryFilter projectSubset = new OrQueryFilter();
 			projectSubset.addFilter(
 					SimpleQueryFilter.makeColToValFilter(projectPrefix + "GLOBAL", "==", true, PixelDataType.BOOLEAN));
-			projectSubset.addFilter(SimpleQueryFilter.makeColToValFilter(userProjectPrefix + "USERID", "==", userIds));
+			projectSubset.addFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
 			subQs2.addExplicitFilter(projectSubset);
 		}
 		// 3 insights where i am the owner of the project
@@ -840,7 +912,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 
 			// fill in the sub query with the single return + filters
 			subQs.addSelector(new QueryColumnSelector(userProjectPrefix + "PROJECTID"));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userProjectPrefix + "USERID", "==", userIds));
+			subQs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
 			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userProjectPrefix + "PERMISSION", "==",
 					AccessPermissionEnum.OWNER.getId(), PixelDataType.CONST_INT));
 		}
@@ -921,15 +993,23 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 
 	// TODO >>> Kunal: update below method
 	/**
-	 * Get all user databases
-	 * 
-	 * @param userId
-	 * @return
-	 * @throws IllegalArgumentException
+	 * Lists every insight of a project with the level a login holds on each. An
+	 * insight the login holds no level on comes back with a null
+	 * {@code insight_permission} and {@code user_id}.
+	 *
+	 * @param projectId the project
+	 * @param userId    the login's id
+	 * @param userType  the login's type, such as {@code NATIVE}; null reads the
+	 *                  grants of every login of the id
+	 * @return a row per insight, ordered by insight name
+	 * @throws IllegalArgumentException when the query fails
 	 */
-	public List<Map<String, Object>> getAllUserInsightAccess(String projectId, String userId)
+	public List<Map<String, Object>> getAllUserInsightAccess(String projectId, String userId, String userType)
 			throws IllegalArgumentException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// Every insight of the project, with the login's level on it when it holds
+		// one, from a left join on its insight permission rows with its login type
+		String loginCondition = userType == null ? "" : " AND USERINSIGHTPERMISSION.TYPE = ?";
 		String query = "SELECT DISTINCT " + "INSIGHT.INSIGHTID AS \"insight_id\", "
 				+ "INSIGHT.INSIGHTNAME AS \"insight_name\", " + "INSIGHT.GLOBAL AS \"insight_public\", "
 				+ "INSIGHT.PROJECTID AS \"project_id\", " + "SUB_Q.NAME AS \"insight_permission\", "
@@ -937,24 +1017,30 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				+ "SELECT USERINSIGHTPERMISSION.INSIGHTID, " + "PERMISSION.NAME, " + "USERINSIGHTPERMISSION.USERID "
 				+ "FROM USERINSIGHTPERMISSION "
 				+ "INNER JOIN PERMISSION on USERINSIGHTPERMISSION.PERMISSION=PERMISSION.ID "
-				+ "WHERE USERINSIGHTPERMISSION.PROJECTID = '" + projectId + "' AND USERINSIGHTPERMISSION.USERID = '"
-				+ userId + "'" + ") AS SUB_Q ON SUB_Q.INSIGHTID = INSIGHT.INSIGHTID " + "WHERE INSIGHT.PROJECTID = '"
-				+ projectId + "' ORDER BY INSIGHT.INSIGHTNAME";
-
-		HardSelectQueryStruct qs = new HardSelectQueryStruct();
-		qs.setQuery(query);
-		qs.setQsType(AbstractQueryStruct.QUERY_STRUCT_TYPE.RAW_ENGINE_QUERY);
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
+				+ "WHERE USERINSIGHTPERMISSION.PROJECTID = ? AND USERINSIGHTPERMISSION.USERID = ?" + loginCondition
+				+ ") AS SUB_Q ON SUB_Q.INSIGHTID = INSIGHT.INSIGHTID " + "WHERE INSIGHT.PROJECTID = ? "
+				+ "ORDER BY INSIGHT.INSIGHTNAME";
+		List<Object> parameters = new ArrayList<>(List.of(projectId, userId));
+		if (userType != null) {
+			parameters.add(userType);
+		}
+		parameters.add(projectId);
+		// The ids are bound as parameters, so their text never becomes part of the
+		// SQL; a row limit and query timeout of 0 set neither
+		return QueryExecutionUtility.flushRsToMap(securityDb, new ParameterizedQuery(query, parameters, 0), 0);
 	}
 
 	/**
 	 * Update user information. The person's all-models default is
 	 * {@code model_usage_limit}, as a map or as JSON text, and null or blank for no
-	 * limit defined. Without the key, the default is kept as it is.
+	 * limit defined. Without the key, the default is kept as it is. The user row,
+	 * the default and a new password's entry in the password history are saved in
+	 * one write.
 	 * 
 	 * @param userInfo the person's {@code id}, {@code type} and the values to save
 	 * @return true
-	 * @throws IllegalArgumentException when a value is not valid
+	 * @throws IllegalArgumentException when a value is not valid, or when the write
+	 *                                  fails and nothing is saved
 	 */
 	public boolean editUser(Map<String, Object> userInfo) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1029,6 +1115,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 						"For native users, the id and the username must match and cannot be udpated");
 			}
 		} else {
+			// Only native logins keep a password here, so one sent for another type is
+			// ignored
 			password = null;
 		}
 
@@ -1102,6 +1190,9 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		ModelUsageLimit allModelsBefore = changeAllModelsDefault ? SecurityModelUsageLimitUtils.getLimit(allModelsKey)
 				: null;
 		try {
+			// read before the write, since the password rules can be loaded from the
+			// database
+			int passReuseCount = updatePassword ? PasswordRequirements.getInstance().getPassReuseCount() : 0;
 			Boolean boundAdminValue = adminValue;
 			Boolean boundPublisherValue = publisherValue;
 			Boolean boundExporterValue = exporterValue;
@@ -1135,8 +1226,15 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					editUserPs.setString(i++, userId);
 					editUserPs.setString(i++, type);
 				});
+				// The default and the new password's history entry, which the reuse rule
+				// checks, are saved in the same transaction, and only when a user row with
+				// this id and type was updated
 				if (updated > 0 && changeAllModelsDefault) {
 					SecurityModelUsageLimitUtils.setLimit(connection, allModelsKey, allModelsDefault, null);
+				}
+				if (updated > 0 && updatePassword) {
+					SecurityNativeUserUtils.storeUserPassword(connection, userId, type, boundNewHashPass, boundNewSalt,
+							Utility.getCurrentSqlTimestampUTC(), passReuseCount);
 				}
 				return null;
 			});
@@ -1151,17 +1249,6 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					SecurityModelUsageLimitUtils.getLimit(allModelsKey));
 		}
 
-		/**
-		 * HMM what to do about this one should i update?
-		 */
-		if (updatePassword) {
-			java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
-			try {
-				SecurityNativeUserUtils.storeUserPassword(userId, type, newHashPass, newSalt, timestamp);
-			} catch (Exception e) {
-				classLogger.error("Failed to update user account information in the security database", e);
-			}
-		}
 		auditEditUser(userId, type, auditBefore, getUserAuditSnapshot(userId, type), updatePassword);
 		return true;
 	}
@@ -1209,6 +1296,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		Map<String, Object> newRoles = new LinkedHashMap<>();
 		Set<String> keys = new HashSet<>(before.keySet());
 		keys.addAll(after.keySet());
+		// Only the fields whose value changed are recorded, with the roles kept
+		// apart from the profile fields
 		for (String key : keys) {
 			Object oldValue = normalizeAuditValue(before.get(key));
 			Object newValue = normalizeAuditValue(after.get(key));
@@ -1270,15 +1359,15 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Delete a user, an id and a login type, and all its relationships, including
 	 * their model usage limits: the ones on their grants and their all-models
-	 * default. The engine, project and insight permissions name a person by id
-	 * alone, so they are shared by every login with the id and are deleted only
-	 * with the last one.
-	 * 
+	 * default. The login's own engine, project and insight permissions go with it.
+	 * Every table's rows and the limits are deleted in one write, so a failure
+	 * deletes none of them, and the delete is audited only once it is saved.
+	 *
 	 * @param userIdToDelete   the user's id
 	 * @param userTypeToDelete the user's login type
-	 * @return true once the user is deleted
-	 * @throws IllegalArgumentException when the id or the type is missing, or the
-	 *                                  user's other logins cannot be read
+	 * @return true once the user is deleted; false when the write failed (error
+	 *         logged) and nothing was deleted
+	 * @throws IllegalArgumentException when the id or the type is missing
 	 */
 	public boolean deleteUser(String userIdToDelete, String userTypeToDelete) {
 		if (userIdToDelete == null || userIdToDelete.isBlank()) {
@@ -1288,63 +1377,28 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			throw new IllegalArgumentException("The login type cannot be null or empty");
 		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		boolean otherLoginsRemain;
+		String[] deleteQueries = new String[] { "DELETE FROM ENGINEPERMISSION WHERE USERID=? AND TYPE=?",
+				"DELETE FROM PROJECTPERMISSION WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERINSIGHTPERMISSION WHERE USERID=? AND TYPE=?",
+				"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERMETA WHERE USERID=? AND TYPE=?", "DELETE FROM SMSS_USER WHERE ID=? AND TYPE=?",
+				"DELETE FROM CUSTOMGROUPASSIGNMENT WHERE USERID=? AND TYPE=?",
+				"DELETE FROM GROUPMANAGERS WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERENGINEPREFERENCE WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERPROJECTPREFERENCE WHERE USERID=? AND TYPE=?",
+				"DELETE FROM USERINSIGHTPREFERENCE WHERE USERID=? AND TYPE=?",
+				"DELETE FROM ENGINEACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?",
+				"DELETE FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?", };
 		try {
-			otherLoginsRemain = !QueryExecutionUtility
-					.queryList(securityDb, "SELECT TYPE FROM SMSS_USER WHERE ID=? AND TYPE<>?", ps -> {
-						ps.setString(1, userIdToDelete);
-						ps.setString(2, userTypeToDelete);
-					}, rs -> rs.getString(1)).isEmpty();
-		} catch (Exception e) {
-			classLogger.error("Failed to read the other logins of the user to delete", e);
-			throw new IllegalArgumentException("An error occurred deleting this user");
-		}
-		if (!otherLoginsRemain) {
-			String[] deleteQueries = new String[] { "DELETE FROM ENGINEPERMISSION WHERE USERID=?",
-					"DELETE FROM PROJECTPERMISSION WHERE USERID=?",
-					"DELETE FROM USERINSIGHTPERMISSION WHERE USERID=?", };
-			for (String query : deleteQueries) {
-				try {
-					String boundQuery = query;
-					QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
-						int parameterIndex = 1;
-						ps.setString(parameterIndex++, userIdToDelete);
-					});
-				} catch (RuntimeException e) {
-					throw e;
-				} catch (Exception e) {
-					classLogger.error("Failed to delete user records from the security database", e);
-				}
-			}
-		}
-		{
-			String[] deleteQueries = new String[] { "DELETE FROM SMSS_USER_ACCESS_KEYS WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERMETA WHERE USERID=? AND TYPE=?", "DELETE FROM SMSS_USER WHERE ID=? AND TYPE=?",
-					"DELETE FROM CUSTOMGROUPASSIGNMENT WHERE USERID=? AND TYPE=?",
-					"DELETE FROM GROUPMANAGERS WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERENGINEPREFERENCE WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERPROJECTPREFERENCE WHERE USERID=? AND TYPE=?",
-					"DELETE FROM USERINSIGHTPREFERENCE WHERE USERID=? AND TYPE=?",
-					"DELETE FROM ENGINEACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?",
-					"DELETE FROM PROJECTACCESSREQUEST WHERE REQUEST_USERID=? AND REQUEST_TYPE=?", };
-			for (String query : deleteQueries) {
-				try {
-					String boundQuery = query;
-					QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			QueryExecutionUtility.write(securityDb, connection -> {
+				for (String query : deleteQueries) {
+					QueryExecutionUtility.executeUpdate(connection, query, ps -> {
 						int parameterIndex = 1;
 						ps.setString(parameterIndex++, userIdToDelete);
 						ps.setString(parameterIndex++, userTypeToDelete);
 					});
-				} catch (RuntimeException e) {
-					throw e;
-				} catch (Exception e) {
-					classLogger.error("Failed to delete user records from the security database", e);
 				}
-			}
-		}
-		// the model usage limits, now that the person's grants are gone
-		try {
-			QueryExecutionUtility.write(securityDb, connection -> {
+				// the model usage limits, now that the person's grants are gone
 				SecurityModelUsageLimitUtils.deleteAllModelsDefault(connection, userIdToDelete, userTypeToDelete);
 				SecurityModelUsageLimitUtils.deleteDirectLimitsWithoutGrant(connection, userIdToDelete);
 				return null;
@@ -1352,35 +1406,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
-			classLogger.error("Failed to delete user records from the security database", e);
+			classLogger.error("Failed to delete user {} of login type {} from the security database",
+					Utility.cleanLogString(userIdToDelete), Utility.cleanLogString(userTypeToDelete), e);
+			return false;
 		} finally {
-			// the person's grants and team memberships are gone even when the limits are
-			// not, so the cached limits are read again
+			// The cached limits are read again after the write, which can save the delete
+			// and still fail releasing its connection
 			SecurityModelUsageLimitUtils.markChanged();
 		}
-//		{
-//			String[] deleteQueries = new String[] {
-//					"DELETE FROM SMSS_USER WHERE ID=? AND TYPE=?",
-//					"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE ID=? AND TYPE=?"
-//			};
-//			for(String query : deleteQueries) {
-//				PreparedStatement ps = null;
-//				try {
-//					ps = securityDb.getPreparedStatement(query);
-//					int parameterIndex = 1;
-//					ps.setString(parameterIndex++, userToDelete);
-//					ps.setString(parameterIndex++, type);
-//					ps.execute();
-//					if(!ps.getConnection().getAutoCommit()) {
-//						ps.getConnection().commit();
-//					}
-//				} catch (SQLException e) {
-//					logger.error("Failed to delete user records from the security database", e);
-//				} finally {
-//					ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
-//				}
-//			}
-//		}
 		auditUserAdmin(null, AuditEventType.USER_DELETE, userIdToDelete, userTypeToDelete, null, null, null);
 		return true;
 	}
@@ -1389,16 +1422,19 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Sets the email of the user with this id and login type. The email is trimmed,
 	 * and a blank email is stored as null.
 	 * 
-	 * @param userId
-	 * @param userType
-	 * @param newEmail
+	 * @param userId   the user's id
+	 * @param userType the user's login type
+	 * @param newEmail the email
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void updateUserEmail(String userId, String userType, String newEmail) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "UPDATE SMSS_USER SET EMAIL=? WHERE ID=? AND TYPE=?";
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				securityDb.getQueryUtil().setStringEmptyAsNullable(ps, parameterIndex++, StringUtils.trim(newEmail));
 				ps.setString(parameterIndex++, userId);
@@ -1410,6 +1446,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user email", e);
 			throw new IllegalArgumentException("An error occurred updating this user's email");
 		}
+		requireAnAccountMatched(updated, userId, userType);
 		auditUserAdmin(null, AuditEventType.USER_UPDATE, userId, userType, null,
 				Map.of("email", String.valueOf(newEmail)), Map.of("changedFields", List.of("email")));
 	}
@@ -1420,13 +1457,16 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * @param userId      the user's id
 	 * @param userType    the user's login type
 	 * @param isPublisher whether the user can publish
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void setUserPublisher(String userId, String userType, boolean isPublisher) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "UPDATE SMSS_USER SET PUBLISHER=? WHERE ID=? AND TYPE=?";
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				ps.setBoolean(parameterIndex++, isPublisher);
 				ps.setString(parameterIndex++, userId);
@@ -1438,6 +1478,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user publisher privilege", e);
 			throw new IllegalArgumentException("An error occurred setting this user as a publisher");
 		}
+		requireAnAccountMatched(updated, userId, userType);
 		auditUserAdmin(null, AuditEventType.USER_ROLE_UPDATE, userId, userType, null, Map.of("publisher", isPublisher),
 				null);
 	}
@@ -1448,13 +1489,16 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * @param userId     the user's id
 	 * @param userType   the user's login type
 	 * @param isExporter whether the user can export
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void setUserExporter(String userId, String userType, boolean isExporter) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		String query = "UPDATE SMSS_USER SET EXPORTER=? WHERE ID=? AND TYPE=?";
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				ps.setBoolean(parameterIndex++, isExporter);
 				ps.setString(parameterIndex++, userId);
@@ -1466,15 +1510,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user exporter privilege", e);
 			throw new IllegalArgumentException("An error occurred setting this user as an exporter");
 		}
+		requireAnAccountMatched(updated, userId, userType);
 		auditUserAdmin(null, AuditEventType.USER_ROLE_UPDATE, userId, userType, null, Map.of("exporter", isExporter),
 				null);
 	}
 
 	/**
-	 * Set the user locked/unlocked
+	 * Locks or unlocks the account with this id and login type. Unlocking also sets
+	 * its last login to now, so the inactivity lock starts counting again.
 	 * 
-	 * @param userId
-	 * @param isExporter
+	 * @param userId   the user's id
+	 * @param type     the user's login type
+	 * @param isLocked whether the account is locked
+	 * @throws IllegalArgumentException when no account has this id and login type,
+	 *                                  or the update fails
 	 */
 	public void setUserLock(String userId, String type, boolean isLocked) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -1484,9 +1533,10 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		} else {
 			query = "UPDATE SMSS_USER SET LOCKED=?, LASTLOGIN=? WHERE ID=? AND TYPE=?";
 		}
+		int updated;
 		try {
 			String boundQuery = query;
-			QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
+			updated = QueryExecutionUtility.executeUpdate(securityDb, boundQuery, ps -> {
 				int parameterIndex = 1;
 				ps.setBoolean(parameterIndex++, isLocked);
 				if (!isLocked) {
@@ -1503,8 +1553,25 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to update user lock status", e);
 			throw new IllegalArgumentException("An error occurred setting this user as locked/unlocked");
 		}
+		requireAnAccountMatched(updated, userId, type);
 		auditUserAdmin(null, isLocked ? AuditEventType.USER_DEACTIVATE : AuditEventType.USER_ACTIVATE, userId, type,
 				null, Map.of("locked", isLocked), null);
+	}
+
+	/**
+	 * Refuses a change to one account when its update changed no row, so a change
+	 * for an id and login type that no account has is not answered as done.
+	 *
+	 * @param updated  the rows the update changed
+	 * @param userId   the user id it named
+	 * @param userType the login type it named
+	 * @throws IllegalArgumentException when no row changed
+	 */
+	private static void requireAnAccountMatched(int updated, String userId, String userType) {
+		if (updated == 0) {
+			throw new IllegalArgumentException(
+					"No account has the user id " + userId + " and the login type " + userType);
+		}
 	}
 
 	/**
@@ -1525,6 +1592,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				// first do a delete
 				String deleteQ = "DELETE FROM USERMETA WHERE METAKEY=? AND USERID=? AND TYPE=?";
 
+				// Only the keys being set are cleared; the user's other metadata stays
 				QueryExecutionUtility.executeBatch(connection, deleteQ, metadata.keySet(), (deletePs, field) -> {
 					int parameterIndex = 1;
 					deletePs.setString(parameterIndex++, field);
@@ -1540,6 +1608,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 					for (String field : metadata.keySet()) {
 						Object val = metadata.get(field);
 						List<Object> values = new ArrayList<>();
+						// A collection is stored as one row per item, with its position as
+						// the order
 						if (val instanceof Collection) {
 							values.addAll((Collection<Object>) val);
 						} else {
@@ -1751,6 +1821,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// -1, the query's own default, leaves it with no limit or offset
 		Long long_limit = -1L;
 		Long long_offset = -1L;
 		if (limit != null && !limit.trim().isEmpty()) {
@@ -1814,8 +1885,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * What a person can use now, and how they get through each dependency link,
-	 * for an admin's User Access view.
+	 * What a person can use now, and how they get through each dependency link, for
+	 * an admin's User Access view.
 	 *
 	 * <p>
 	 * {@code access} has every engine and then every project they can use, one row
@@ -2061,6 +2132,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				if (sortKey == null || sortDirection == null) {
 					throw new SemossPixelException("Sort parameters cannot contain null keys or values");
 				}
+				// Keys match without underscores and in any case, so project_name and
+				// PROJECTNAME are the same key
 				String normalizedKey = sortKey.replace("_", "").toUpperCase();
 				if ("PROJECTNAME".equals(normalizedKey)) {
 					qs.addOrderBy("low_project_name", sortDirection);
@@ -2075,6 +2148,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// -1, the query's own default, leaves it with no limit or offset
 		Long long_limit = -1L;
 		Long long_offset = -1L;
 		if (limit != null && !limit.trim().isEmpty()) {
@@ -2398,18 +2472,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Gives a person access to an engine in admin mode, as a permission batch.
 	 *
-	 * @param newUserId  the person
-	 * @param engineId   the engine
-	 * @param permission the level, by name; anything else is Read-Only
-	 * @param user       the admin
-	 * @param endDate    when the access ends, or null
-	 * @param usageLimit the person's model usage limit on a model engine, or null
-	 *                   for no limit defined
+	 * @param newUserId   the person
+	 * @param newUserType the person's login type, such as {@code NATIVE}; null
+	 *                    takes the type of the id's sole login
+	 * @param engineId    the engine
+	 * @param permission  the level, by name; anything else is Read-Only
+	 * @param user        the admin
+	 * @param endDate     when the access ends, or null
+	 * @param usageLimit  the person's model usage limit on a model engine, or null
+	 *                    for no limit defined
 	 */
-	public void addEngineUser(String newUserId, String engineId, String permission, User user, String endDate,
-			ModelUsageLimit usageLimit) {
+	public void addEngineUser(String newUserId, String newUserType, String engineId, String permission, User user,
+			String endDate, ModelUsageLimit usageLimit) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
-				List.of(PermissionChange.add(PermissionSubject.ofUser(newUserId, null),
+				List.of(PermissionChange.add(PermissionSubject.ofUser(newUserId, newUserType),
 						new PermissionGrant(permission, endDate).withUsageLimit(usageLimit))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
@@ -2487,16 +2563,19 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Gives a person access to a project in admin mode, as a permission batch.
 	 *
-	 * @param newUserId  the person
-	 * @param projectId  the project
-	 * @param permission the level, by name; anything else is Read-Only
-	 * @param user       the admin
-	 * @param endDate    when the access ends, or null
+	 * @param newUserId   the person
+	 * @param newUserType the person's login type, such as {@code NATIVE}; null
+	 *                    takes the type of the id's sole login
+	 * @param projectId   the project
+	 * @param permission  the level, by name; anything else is Read-Only
+	 * @param user        the admin
+	 * @param endDate     when the access ends, or null
 	 */
-	public void addProjectUser(String newUserId, String projectId, String permission, User user, String endDate) {
+	public void addProjectUser(String newUserId, String newUserType, String projectId, String permission, User user,
+			String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
-				List.of(PermissionChange
-						.add(PermissionSubject.ofUser(newUserId, null), new PermissionGrant(permission, endDate))),
+				List.of(PermissionChange.add(
+						PermissionSubject.ofUser(newUserId, newUserType), new PermissionGrant(permission, endDate))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
 						"This user already has access to this project. Please edit the existing permission level.")
@@ -2505,16 +2584,18 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Return the databases the user has explicit access to
-	 * 
-	 * @param singleUserId
-	 * @return
+	 * Lists the projects one login holds a grant on.
+	 *
+	 * @param userId   the login's id
+	 * @param userType the login's type, such as {@code NATIVE}; null reads the
+	 *                 grants of every login of the id
+	 * @return the project ids
 	 */
-	public List<String> getProjectsUserHasExplicitAccess(String singleUserId) {
+	public List<String> getProjectsUserHasExplicitAccess(String userId, String userType) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", singleUserId));
+		qs.addExplicitFilter(getLoginGrantsFilter("PROJECTPERMISSION", userId, userType));
 		return QueryExecutionUtility.flushToListString(securityDb, qs);
 	}
 
@@ -2524,31 +2605,33 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * access to; otherwise the projects they have access to change to it, and their
 	 * end dates are cleared.
 	 *
-	 * @param userId     the person
+	 * @param userId     the person's id
+	 * @param userType   the person's login type, such as {@code NATIVE}; null takes
+	 *                   the type of the id's sole login
 	 * @param permission the level, by name; anything else is Read-Only
 	 * @param isAddNew   whether to add the projects they cannot use, rather than
 	 *                   change the ones they can
 	 * @param user       the admin
 	 */
-	public void grantAllProjects(String userId, String permission, boolean isAddNew, User user) {
+	public void grantAllProjects(String userId, String userType, String permission, boolean isAddNew, User user) {
+		List<Pair<String, String>> login = List.of(Pair.with(userId, userType));
 		List<PermissionBatch> batches = new ArrayList<>();
 		if (isAddNew) {
 			// rows with no level are no access, so those projects are added
-			Set<String> current = new HashSet<>(getProjectIdsUserCanUse(userId));
+			Set<String> current = new HashSet<>(getProjectIdsUserCanUse(userId, userType));
 			// a Digital Twin is left out: its owner names the people who can use it
 			current.addAll(
 					SecurityProjectUtils.getProjectIdsWithMetaValue(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, "true"));
 			for (String projectId : SecurityProjectUtils.getAllProjectIds()) {
 				if (!current.contains(projectId)) {
-					batches.add(new PermissionBatch(PermissionTargetResource.project(projectId),
-							PermissionChange.forPeople(PermissionChange.Action.ADD, List.of(userId),
-									new PermissionGrant(permission, null))));
+					batches.add(new PermissionBatch(PermissionTargetResource.project(projectId), PermissionChange
+							.forPeople(PermissionChange.Action.ADD, login, new PermissionGrant(permission, null))));
 				}
 			}
 		} else {
-			for (String projectId : getProjectIdsUserCanUse(userId)) {
-				batches.add(new PermissionBatch(PermissionTargetResource.project(projectId), PermissionChange.forPeople(
-						PermissionChange.Action.CHANGE, List.of(userId), new PermissionGrant(permission, null))));
+			for (String projectId : getProjectIdsUserCanUse(userId, userType)) {
+				batches.add(new PermissionBatch(PermissionTargetResource.project(projectId), PermissionChange
+						.forPeople(PermissionChange.Action.CHANGE, login, new PermissionGrant(permission, null))));
 			}
 		}
 		if (batches.isEmpty()) {
@@ -2559,20 +2642,23 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				new PermissionErrorRules().illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
 						"An error occurred granting the user permission for all the projects"));
 		UserAuditTrailUtils.recordBulkPermissionChange(user, "GRANT_ALL_PROJECTS", AuditTargetType.PROJECT, null, null,
-				null, null, userId, null, permission, Map.of("isAddNew", isAddNew));
+				null, null, userId, userType, permission, Map.of("isAddNew", isAddNew));
 	}
 
 	/**
-	 * Return the databases the user has explicit access to
-	 * 
-	 * @param singleUserId
-	 * @return
+	 * Lists the engines one login holds a grant on.
+	 *
+	 * @param userId      the login's id
+	 * @param userType    the login's type, such as {@code NATIVE}; null reads the
+	 *                    grants of every login of the id
+	 * @param engineTypes the engine types, or null or empty for every type
+	 * @return the engine ids
 	 */
-	public List<String> getEnginesUserHasExplicitAccess(String singleUserId, List<String> engineTypes) {
+	public List<String> getEnginesUserHasExplicitAccess(String userId, String userType, List<String> engineTypes) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", singleUserId));
+		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
 		if (engineTypes != null && !engineTypes.isEmpty()) {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINETYPE", "==", engineTypes));
 			qs.addRelation("ENGINEPERMISSION__ENGINEID", "ENGINE__ENGINEID", "inner.join");
@@ -2586,35 +2672,37 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * they have no access to; otherwise those they have access to change to it, and
 	 * their end dates and model limits are cleared.
 	 *
-	 * @param userId      the person
+	 * @param userId      the person's id
+	 * @param userType    the person's login type, such as {@code NATIVE}; null
+	 *                    takes the type of the id's sole login
 	 * @param permission  the level, by name; anything else is Read-Only
 	 * @param isAddNew    whether to add the engines they cannot use, rather than
 	 *                    change the ones they can
 	 * @param engineTypes the engine types, or null or empty for every type
 	 * @param user        the admin
 	 */
-	public void grantAllEngines(String userId, String permission, boolean isAddNew, List<String> engineTypes,
-			User user) {
+	public void grantAllEngines(String userId, String userType, String permission, boolean isAddNew,
+			List<String> engineTypes, User user) {
+		List<Pair<String, String>> login = List.of(Pair.with(userId, userType));
 		String logETypes = (engineTypes == null || engineTypes.isEmpty()) ? "[ALL]"
 				: ("[" + String.join(", ", engineTypes) + "]");
 		List<PermissionBatch> batches = new ArrayList<>();
 		if (isAddNew) {
 			// rows with no level are no access, so those engines are added
-			Set<String> current = new HashSet<>(getEngineIdsUserCanUse(userId, engineTypes));
+			Set<String> current = new HashSet<>(getEngineIdsUserCanUse(userId, userType, engineTypes));
 			List<String> engineIds = engineTypes == null || engineTypes.isEmpty()
 					? SecurityEngineUtils.getAllEngineIds()
 					: SecurityEngineUtils.getAllEngineIds(engineTypes);
 			for (String engineId : engineIds) {
 				if (!current.contains(engineId)) {
-					batches.add(new PermissionBatch(PermissionTargetResource.engine(engineId),
-							PermissionChange.forPeople(PermissionChange.Action.ADD, List.of(userId),
-									new PermissionGrant(permission, null))));
+					batches.add(new PermissionBatch(PermissionTargetResource.engine(engineId), PermissionChange
+							.forPeople(PermissionChange.Action.ADD, login, new PermissionGrant(permission, null))));
 				}
 			}
 		} else {
-			for (String engineId : getEngineIdsUserCanUse(userId, engineTypes)) {
-				batches.add(new PermissionBatch(PermissionTargetResource.engine(engineId), PermissionChange.forPeople(
-						PermissionChange.Action.CHANGE, List.of(userId), new PermissionGrant(permission, null))));
+			for (String engineId : getEngineIdsUserCanUse(userId, userType, engineTypes)) {
+				batches.add(new PermissionBatch(PermissionTargetResource.engine(engineId), PermissionChange
+						.forPeople(PermissionChange.Action.CHANGE, login, new PermissionGrant(permission, null))));
 			}
 		}
 		if (batches.isEmpty()) {
@@ -2625,7 +2713,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 				new PermissionErrorRules().illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
 						"An error occurred granting the user permission for all the engines of type " + logETypes));
 		UserAuditTrailUtils.recordBulkPermissionChange(user, "GRANT_ALL_ENGINES", AuditTargetType.ENGINE, null, null,
-				null, null, userId, null, permission, Map.of("isAddNew", isAddNew, "engineTypes", logETypes));
+				null, null, userId, userType, permission, Map.of("isAddNew", isAddNew, "engineTypes", logETypes));
 	}
 
 	/**
@@ -2641,7 +2729,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	public void grantNewUsersEngineAccess(String engineId, String permission, User user, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
 				PermissionChange.forPeople(PermissionChange.Action.ADD,
-						distinctIds(getEngineUsersNoCredentials(engineId, null, -1, -1)),
+						distinctLogins(getEngineUsersNoCredentials(engineId, null, -1, -1)),
 						new PermissionGrant(permission, endDate)),
 				PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -2666,7 +2754,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		SecurityProjectUtils.requireNotDigitalTwin(projectId);
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
 				PermissionChange.forPeople(PermissionChange.Action.ADD,
-						distinctIds(getProjectUsersNoCredentials(projectId, null, -1, -1)),
+						distinctLogins(getProjectUsersNoCredentials(projectId, null, -1, -1)),
 						new PermissionGrant(permission, endDate)),
 				PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -2682,25 +2770,29 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * no access to, and the ones they have access to change to it.
 	 *
 	 * @param projectId  the project
-	 * @param userId     the person
+	 * @param userId     the person's id
+	 * @param userType   the person's login type, such as {@code NATIVE}; null takes
+	 *                   the type of the id's sole login
 	 * @param permission the level, by name; anything else is Read-Only
 	 * @param user       the admin
 	 */
-	public void grantAllProjectInsights(String projectId, String userId, String permission, User user) {
-		Set<String> current = new HashSet<>(getInsightIdsUserCanUse(userId, projectId));
+	public void grantAllProjectInsights(String projectId, String userId, String userType, String permission,
+			User user) {
+		List<Pair<String, String>> login = List.of(Pair.with(userId, userType));
+		Set<String> current = new HashSet<>(getInsightIdsUserCanUse(userId, userType, projectId));
 		List<PermissionBatch> batches = new ArrayList<>();
 		for (String insightId : getAllProjectInsights(projectId)) {
 			PermissionChange.Action action = current.contains(insightId) ? PermissionChange.Action.CHANGE
 					: PermissionChange.Action.ADD;
 			batches.add(new PermissionBatch(PermissionTargetResource.insight(projectId, insightId),
-					PermissionChange.forPeople(action, List.of(userId), new PermissionGrant(permission, null))));
+					PermissionChange.forPeople(action, login, new PermissionGrant(permission, null))));
 		}
 		PermissionBatchUtils.saveChangesNoCheckedException(user, batches,
 				PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules().illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
 						"An error occurred granting the user permission for all the projects"));
 		UserAuditTrailUtils.recordBulkPermissionChange(user, "GRANT_ALL_PROJECT_INSIGHTS", AuditTargetType.PROJECT,
-				projectId, projectId, null, null, userId, null, permission, null);
+				projectId, projectId, null, null, userId, userType, permission, null);
 	}
 
 	/**
@@ -2726,17 +2818,19 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Changes a person's access to an engine in admin mode, as a permission batch.
 	 *
-	 * @param existingUserId the person
-	 * @param engineId       the engine
-	 * @param newPermission  the level, by name; anything else is Read-Only
-	 * @param user           the admin
-	 * @param endDate        when the access ends, or null for never
-	 * @param usageLimit     the person's model usage limit on a model engine, or
-	 *                       null for no limit defined
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, such as {@code NATIVE}; null
+	 *                         takes the type of the id's sole login
+	 * @param engineId         the engine
+	 * @param newPermission    the level, by name; anything else is Read-Only
+	 * @param user             the admin
+	 * @param endDate          when the access ends, or null for never
+	 * @param usageLimit       the person's model usage limit on a model engine, or
+	 *                         null for no limit defined
 	 */
-	public void editEngineUserPermission(String existingUserId, String engineId, String newPermission, User user,
-			String endDate, ModelUsageLimit usageLimit) {
-		saveEngineUserChange(existingUserId, engineId, user,
+	public void editEngineUserPermission(String existingUserId, String existingUserType, String engineId,
+			String newPermission, User user, String endDate, ModelUsageLimit usageLimit) {
+		saveEngineUserChange(existingUserId, existingUserType, engineId, user,
 				new PermissionGrant(newPermission, endDate).withUsageLimit(usageLimit),
 				PermissionBatchOptions.adminMode(), endDate);
 	}
@@ -2745,22 +2839,26 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Changes a person's level and end date on an engine in admin mode, as a
 	 * permission batch. Their model usage limit stays as it is.
 	 *
-	 * @param existingUserId the person
-	 * @param engineId       the engine
-	 * @param newPermission  the level, by name; anything else is Read-Only
-	 * @param user           the admin
-	 * @param endDate        when the access ends, or null for never
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, such as {@code NATIVE}; null
+	 *                         takes the type of the id's sole login
+	 * @param engineId         the engine
+	 * @param newPermission    the level, by name; anything else is Read-Only
+	 * @param user             the admin
+	 * @param endDate          when the access ends, or null for never
 	 */
-	public void editEngineUserPermission(String existingUserId, String engineId, String newPermission, User user,
-			String endDate) {
-		saveEngineUserChange(existingUserId, engineId, user, new PermissionGrant(newPermission, endDate),
-				PermissionBatchOptions.adminMode().keepingModelLimits(), endDate);
+	public void editEngineUserPermission(String existingUserId, String existingUserType, String engineId,
+			String newPermission, User user, String endDate) {
+		saveEngineUserChange(existingUserId, existingUserType, engineId, user,
+				new PermissionGrant(newPermission, endDate), PermissionBatchOptions.adminMode().keepingModelLimits(),
+				endDate);
 	}
 
-	private static void saveEngineUserChange(String existingUserId, String engineId, User user, PermissionGrant grant,
-			PermissionBatchOptions options, String endDate) {
+	private static void saveEngineUserChange(String existingUserId, String existingUserType, String engineId, User user,
+			PermissionGrant grant, PermissionBatchOptions options, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
-				List.of(PermissionChange.change(PermissionSubject.ofUser(existingUserId, null), grant)), options,
+				List.of(PermissionChange.change(PermissionSubject.ofUser(existingUserId, existingUserType), grant)),
+				options,
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for a user who does not currently have access to the engine")
 						.illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -2791,17 +2889,19 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Changes a person's access to a project in admin mode, as a permission batch.
 	 *
-	 * @param existingUserId the person
-	 * @param projectId      the project
-	 * @param newPermission  the level, by name; anything else is Read-Only
-	 * @param user           the admin
-	 * @param endDate        when the access ends, or null for never
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, such as {@code NATIVE}; null
+	 *                         takes the type of the id's sole login
+	 * @param projectId        the project
+	 * @param newPermission    the level, by name; anything else is Read-Only
+	 * @param user             the admin
+	 * @param endDate          when the access ends, or null for never
 	 */
-	public void editProjectUserPermission(String existingUserId, String projectId, String newPermission, User user,
-			String endDate) {
+	public void editProjectUserPermission(String existingUserId, String existingUserType, String projectId,
+			String newPermission, User user, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
-				List.of(PermissionChange.change(
-						PermissionSubject.ofUser(existingUserId, null), new PermissionGrant(newPermission, endDate))),
+				List.of(PermissionChange.change(PermissionSubject.ofUser(existingUserId, existingUserType),
+						new PermissionGrant(newPermission, endDate))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for a user who does not currently have access to the project")
@@ -2995,12 +3095,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Takes a person's access to an engine away in admin mode, as a permission
 	 * batch.
 	 *
-	 * @param existingUserId the person
-	 * @param engineId       the engine
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, such as {@code NATIVE}; null
+	 *                         takes the type of the id's sole login
+	 * @param engineId         the engine
 	 */
-	public void removeEngineUser(String existingUserId, String engineId) {
+	public void removeEngineUser(String existingUserId, String existingUserType, String engineId) {
 		PermissionBatchUtils.saveChangesNoCheckedException(null, PermissionTargetResource.engine(engineId),
-				List.of(PermissionChange.remove(PermissionSubject.ofUser(existingUserId, null))),
+				List.of(PermissionChange.remove(PermissionSubject.ofUser(existingUserId, existingUserType))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules().illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for a user who does not currently have access to the engine")
@@ -3012,12 +3114,13 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Takes many people's access to an engine away together in admin mode, as an
 	 * permission batch.
 	 *
-	 * @param existingUserIds the people
-	 * @param engineId        the engine
+	 * @param existingLogins the people, each by user id and login type; a null type
+	 *                       takes the type of the id's sole login
+	 * @param engineId       the engine
 	 */
-	public void removeEngineUsers(List<String> existingUserIds, String engineId) {
+	public void removeEngineUsers(List<Pair<String, String>> existingLogins, String engineId) {
 		PermissionBatchUtils.saveChangesNoCheckedException(null, PermissionTargetResource.engine(engineId),
-				PermissionChange.forPeople(PermissionChange.Action.REMOVE, existingUserIds, null),
+				PermissionChange.forPeople(PermissionChange.Action.REMOVE, existingLogins, null),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules().illegalArgumentWithIds(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for the following users who do not currently have access to the engine: ")
@@ -3029,12 +3132,13 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Takes many people's access to a project away together in admin mode, as an
 	 * permission batch.
 	 *
-	 * @param existingUserIds the people
-	 * @param projectId       the project
+	 * @param existingLogins the people, each by user id and login type; a null type
+	 *                       takes the type of the id's sole login
+	 * @param projectId      the project
 	 */
-	public void removeProjectUsers(List<String> existingUserIds, String projectId) {
+	public void removeProjectUsers(List<Pair<String, String>> existingLogins, String projectId) {
 		PermissionBatchUtils.saveChangesNoCheckedException(null, PermissionTargetResource.project(projectId),
-				PermissionChange.forPeople(PermissionChange.Action.REMOVE, existingUserIds, null),
+				PermissionChange.forPeople(PermissionChange.Action.REMOVE, existingLogins, null),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules().illegalArgumentWithIds(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for the following users who do not currently have access to the project: ")
@@ -3046,13 +3150,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Takes many people's access to an insight away together in admin mode, as an
 	 * permission batch.
 	 *
-	 * @param existingUserIds the people
-	 * @param projectId       the project the insight belongs to
-	 * @param insightId       the insight
+	 * @param existingLogins the people, each by user id and login type; a null type
+	 *                       takes the type of the id's sole login
+	 * @param projectId      the project the insight belongs to
+	 * @param insightId      the insight
 	 */
-	public void removeInsightUsers(List<String> existingUserIds, String projectId, String insightId) {
+	public void removeInsightUsers(List<Pair<String, String>> existingLogins, String projectId, String insightId) {
 		PermissionBatchUtils.saveChangesNoCheckedException(null, PermissionTargetResource.insight(projectId, insightId),
-				PermissionChange.forPeople(PermissionChange.Action.REMOVE, existingUserIds, null),
+				PermissionChange.forPeople(PermissionChange.Action.REMOVE, existingLogins, null),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules().illegalArgumentWithIds(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for the following users who do not currently have access to the insight: ")
@@ -3064,12 +3169,14 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Takes a person's access to a project away in admin mode, as a permission
 	 * batch. Their permissions on its insights stay.
 	 *
-	 * @param existingUserId the person
-	 * @param projectId      the project
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, such as {@code NATIVE}; null
+	 *                         takes the type of the id's sole login
+	 * @param projectId        the project
 	 */
-	public void removeProjectUser(String existingUserId, String projectId) {
+	public void removeProjectUser(String existingUserId, String existingUserType, String projectId) {
 		PermissionBatchUtils.saveChangesNoCheckedException(null, PermissionTargetResource.project(projectId),
-				List.of(PermissionChange.remove(PermissionSubject.ofUser(existingUserId, null))),
+				List.of(PermissionChange.remove(PermissionSubject.ofUser(existingUserId, existingUserType))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules().illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for a user who does not currently have access to the project")
@@ -3118,9 +3225,9 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * insight rows, user permissions and user preferences from the security
 	 * database.
 	 *
-	 * @param projectId
-	 * @param insightIds
-	 * @throws Exception
+	 * @param projectId  the project
+	 * @param insightIds the insights to delete
+	 * @throws Exception when either database cannot delete them
 	 */
 	public void deleteProjectInsights(String projectId, List<String> insightIds) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
@@ -3131,18 +3238,19 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		admin.dropInsight(insightIds);
 
 		// delete from the security database
-		String insightFilters = createFilter(insightIds);
-		// TODO:
-		// TODO:
-		// TODO:
-		// TODO:
-		String query = "DELETE FROM INSIGHT WHERE INSIGHTID " + insightFilters + " AND PROJECTID='" + projectId + "';";
-		query += "DELETE FROM USERINSIGHTPERMISSION  WHERE INSIGHTID " + insightFilters + " AND PROJECTID='" + projectId
-				+ "';";
-		query += "DELETE FROM USERINSIGHTPREFERENCE WHERE INSIGHTID " + insightFilters + " AND PROJECTID='" + projectId
-				+ "'";
-		securityDb.insertData(query);
-		securityDb.commit();
+		// The three deletes run in one transaction, with the ids bound as parameters
+		// so their text never becomes part of the SQL
+		QueryExecutionUtility.write(securityDb, connection -> {
+			for (String table : new String[] { "INSIGHT", "USERINSIGHTPERMISSION", "USERINSIGHTPREFERENCE" }) {
+				QueryExecutionUtility.executeBatch(connection,
+						"DELETE FROM " + table + " WHERE INSIGHTID = ? AND PROJECTID = ?", insightIds,
+						(statement, insightId) -> {
+							statement.setString(1, insightId);
+							statement.setString(2, projectId);
+						});
+			}
+			return null;
+		});
 		for (String insightId : insightIds) {
 			UserAuditTrailUtils.recordEvent(adminAudit(null, AuditEventType.INSIGHT_DELETE)
 					.target(AuditTargetType.INSIGHT, insightId, null).context(projectId, null, insightId, null));
@@ -3164,6 +3272,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		boolean hasPermission = permission != null && !(permission = permission.trim()).isEmpty();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
+		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE", "type"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
 		qs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "permission"));
@@ -3229,18 +3338,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Gives a person access to an insight in admin mode, as a permission batch.
 	 *
-	 * @param newUserId  the person
-	 * @param projectId  the project the insight belongs to
-	 * @param insightId  the insight
-	 * @param permission the level, by name; anything else is Read-Only
-	 * @param user       the admin
-	 * @param endDate    when the access ends, or null
+	 * @param newUserId   the person
+	 * @param newUserType the person's login type, such as {@code NATIVE}; null
+	 *                    takes the type of the id's sole login
+	 * @param projectId   the project the insight belongs to
+	 * @param insightId   the insight
+	 * @param permission  the level, by name; anything else is Read-Only
+	 * @param user        the admin
+	 * @param endDate     when the access ends, or null
 	 */
-	public void addInsightUser(String newUserId, String projectId, String insightId, String permission, User user,
-			String endDate) {
+	public void addInsightUser(String newUserId, String newUserType, String projectId, String insightId,
+			String permission, User user, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.insight(projectId, insightId),
-				List.of(PermissionChange
-						.add(PermissionSubject.ofUser(newUserId, null), new PermissionGrant(permission, endDate))),
+				List.of(PermissionChange.add(
+						PermissionSubject.ofUser(newUserId, newUserType), new PermissionGrant(permission, endDate))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS,
 						"This user already has access to this insight. Please edit the existing permission level.")
@@ -3264,10 +3375,10 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			return;
 		}
 		List<PermissionChange> changes = PermissionChange.forPeople(PermissionChange.Action.ADD,
-				distinctIds(getInsightUsersNoCredentials(projectId, insightId, null, -1, -1)),
+				distinctLogins(getInsightUsersNoCredentials(projectId, insightId, null, -1, -1)),
 				new PermissionGrant(permission, null));
 		changes.addAll(PermissionChange.forPeople(PermissionChange.Action.CHANGE,
-				getInsightUserIdsWithAccess(projectId, insightId), new PermissionGrant(permission, null)));
+				getInsightLoginsWithAccess(projectId, insightId), new PermissionGrant(permission, null)));
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.insight(projectId, insightId),
 				changes, PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules().illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -3280,18 +3391,20 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	/**
 	 * Changes a person's access to an insight in admin mode, as a permission batch.
 	 *
-	 * @param existingUserId the person
-	 * @param projectId      the project the insight belongs to
-	 * @param insightId      the insight
-	 * @param newPermission  the level, by name; anything else is Read-Only
-	 * @param user           the admin
-	 * @param endDate        when the access ends, or null for never
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, such as {@code NATIVE}; null
+	 *                         takes the type of the id's sole login
+	 * @param projectId        the project the insight belongs to
+	 * @param insightId        the insight
+	 * @param newPermission    the level, by name; anything else is Read-Only
+	 * @param user             the admin
+	 * @param endDate          when the access ends, or null for never
 	 */
-	public void editInsightUserPermission(String existingUserId, String projectId, String insightId,
-			String newPermission, User user, String endDate) {
+	public void editInsightUserPermission(String existingUserId, String existingUserType, String projectId,
+			String insightId, String newPermission, User user, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.insight(projectId, insightId),
-				List.of(PermissionChange.change(
-						PermissionSubject.ofUser(existingUserId, null), new PermissionGrant(newPermission, endDate))),
+				List.of(PermissionChange.change(PermissionSubject.ofUser(existingUserId, existingUserType),
+						new PermissionGrant(newPermission, endDate))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for a user who does not currently have access to the insight")
@@ -3303,13 +3416,15 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Takes a person's access to an insight away in admin mode, as a permission
 	 * batch.
 	 *
-	 * @param existingUserId the person
-	 * @param projectId      the project the insight belongs to
-	 * @param insightId      the insight
+	 * @param existingUserId   the person
+	 * @param existingUserType the person's login type, such as {@code NATIVE}; null
+	 *                         takes the type of the id's sole login
+	 * @param projectId        the project the insight belongs to
+	 * @param insightId        the insight
 	 */
-	public void removeInsightUser(String existingUserId, String projectId, String insightId) {
+	public void removeInsightUser(String existingUserId, String existingUserType, String projectId, String insightId) {
 		PermissionBatchUtils.saveChangesNoCheckedException(null, PermissionTargetResource.insight(projectId, insightId),
-				List.of(PermissionChange.remove(PermissionSubject.ofUser(existingUserId, null))),
+				List.of(PermissionChange.remove(PermissionSubject.ofUser(existingUserId, existingUserType))),
 				PermissionBatchOptions.adminMode(),
 				new PermissionErrorRules().illegalArgument(PermissionProblem.ErrorCode.NO_ACCESS,
 						"Attempting to modify user permission for a user who does not currently have access to the insight")
@@ -3363,16 +3478,16 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Filter for sub-query
-		{
-			SelectQueryStruct subQs = new SelectQueryStruct();
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
-			// Sub-query itself
-			subQs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID"));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
+		// Leaves out each login with a level on the engine; a row with no level is no
+		// access, so its login stays in the list
+		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "ENGINEPERMISSION", () -> {
+			SelectQueryStruct grants = new SelectQueryStruct();
+			grants.addExplicitFilter(
+					SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
+			grants.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
-		}
+			return grants;
+		}));
 		if (searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty()) {
 			OrQueryFilter or = new OrQueryFilter();
 			or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "?like", searchTerm));
@@ -3409,17 +3524,16 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Filter for sub-query
-		{
-			SelectQueryStruct subQs = new SelectQueryStruct();
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
-			// Sub-query itself
-			subQs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__USERID"));
-			subQs.addExplicitFilter(
+		// Leaves out each login with a level on the project; a row with no level is no
+		// access, so its login stays in the list
+		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "PROJECTPERMISSION", () -> {
+			SelectQueryStruct grants = new SelectQueryStruct();
+			grants.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
+			grants.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
 					PixelDataType.NULL_VALUE));
-		}
+			return grants;
+		}));
 		if (searchTerm != null && !(searchTerm = searchTerm.trim()).isEmpty()) {
 			OrQueryFilter or = new OrQueryFilter();
 			or.addFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "?like", searchTerm));
@@ -3453,22 +3567,22 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
+		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE", "type"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME", "username"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
-		// Filter for sub-query
-		{
-			SelectQueryStruct subQs = new SelectQueryStruct();
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToSubQuery("SMSS_USER__ID", "!=", subQs));
-			// Sub-query itself
-			subQs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__USERID"));
-			subQs.addExplicitFilter(
+		// Leaves out each login with a level on the insight; a row with no level is no
+		// access, so its login stays in the list
+		qs.addExplicitFilter(getLoginsWithoutGrantFilter(securityDb, "USERINSIGHTPERMISSION", () -> {
+			SelectQueryStruct grants = new SelectQueryStruct();
+			grants.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
-			subQs.addExplicitFilter(
+			grants.addExplicitFilter(
 					SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-			subQs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "!=",
+			grants.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "!=",
 					null, PixelDataType.NULL_VALUE));
-		}
+			return grants;
+		}));
 
 		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
 	}
@@ -3485,7 +3599,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 */
 	public void updateEngineUserPermissions(String engineId, String newPermission, User user, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId),
-				PermissionChange.forPeople(PermissionChange.Action.CHANGE, getEngineUserIdsWithAccess(engineId),
+				PermissionChange.forPeople(PermissionChange.Action.CHANGE, getEngineLoginsWithAccess(engineId),
 						new PermissionGrant(newPermission, endDate)),
 				PermissionBatchOptions.adminMode().withSummaryAudit().keepingModelLimits(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -3507,7 +3621,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 */
 	public void updateProjectUserPermissions(String projectId, String newPermission, User user, String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId),
-				PermissionChange.forPeople(PermissionChange.Action.CHANGE, getProjectUserIdsWithAccess(projectId),
+				PermissionChange.forPeople(PermissionChange.Action.CHANGE, getProjectLoginsWithAccess(projectId),
 						new PermissionGrant(newPermission, endDate)),
 				PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -3532,9 +3646,9 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			return;
 		}
 		List<PermissionChange> changes = PermissionChange.forPeople(PermissionChange.Action.ADD,
-				distinctIds(getEngineUsersNoCredentials(engineId, null, -1, -1)),
+				distinctLogins(getEngineUsersNoCredentials(engineId, null, -1, -1)),
 				new PermissionGrant(permission, endDate));
-		changes.addAll(PermissionChange.forPeople(PermissionChange.Action.CHANGE, getEngineUserIdsWithAccess(engineId),
+		changes.addAll(PermissionChange.forPeople(PermissionChange.Action.CHANGE, getEngineLoginsWithAccess(engineId),
 				new PermissionGrant(permission, endDate)));
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.engine(engineId), changes,
 				PermissionBatchOptions.adminMode().withSummaryAudit().keepingModelLimits(),
@@ -3560,10 +3674,10 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		}
 		SecurityProjectUtils.requireNotDigitalTwin(projectId);
 		List<PermissionChange> changes = PermissionChange.forPeople(PermissionChange.Action.ADD,
-				distinctIds(getProjectUsersNoCredentials(projectId, null, -1, -1)),
+				distinctLogins(getProjectUsersNoCredentials(projectId, null, -1, -1)),
 				new PermissionGrant(permission, endDate));
-		changes.addAll(PermissionChange.forPeople(PermissionChange.Action.CHANGE,
-				getProjectUserIdsWithAccess(projectId), new PermissionGrant(permission, endDate)));
+		changes.addAll(PermissionChange.forPeople(PermissionChange.Action.CHANGE, getProjectLoginsWithAccess(projectId),
+				new PermissionGrant(permission, endDate)));
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.project(projectId), changes,
 				PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -3588,7 +3702,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.insight(projectId, insightId),
 				PermissionChange.forPeople(PermissionChange.Action.CHANGE,
-						getInsightUserIdsWithAccess(projectId, insightId), new PermissionGrant(newPermission, endDate)),
+						getInsightLoginsWithAccess(projectId, insightId), new PermissionGrant(newPermission, endDate)),
 				PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
 						"An error occurred updating the permissions for this insight"));
@@ -3627,7 +3741,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 			String endDate) {
 		PermissionBatchUtils.saveChangesNoCheckedException(user, PermissionTargetResource.insight(projectId, insightId),
 				PermissionChange.forPeople(PermissionChange.Action.ADD,
-						distinctIds(getInsightUsersNoCredentials(projectId, insightId, null, -1, -1)),
+						distinctLogins(getInsightUsersNoCredentials(projectId, insightId, null, -1, -1)),
 						new PermissionGrant(permission, endDate)),
 				PermissionBatchOptions.adminMode().withSummaryAudit(),
 				new PermissionErrorRules(endDate).illegalArgument(PermissionProblem.ErrorCode.WRITE_FAILED,
@@ -3649,6 +3763,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		ZonedDateTime dateToFilter = ZonedDateTime.now(ZoneId.of("UTC"));
 		dateToFilter = dateToFilter.minusDays(numDaysSinceLastLogin);
 
+		// Lock every account whose last login is on or before the cutoff; an account
+		// with no last login does not match
 		String query = "UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN<=?";
 		try {
 			ZonedDateTime boundDateToFilter = dateToFilter;
@@ -3692,6 +3808,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		if (daysToLock < 0) {
 			return new ArrayList<>();
 		}
+		// The warning starts daysToLockEmail days before the account would lock
 		int daysSinceLastLoginToSendEmail = (daysToLock - daysToLockEmail);
 		if (daysSinceLastLoginToSendEmail < 0) {
 			classLogger.warn(
@@ -3706,6 +3823,7 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__LASTLOGIN"));
+		// Keep the accounts not locked yet: LOCKED is null or false
 		List<Boolean> values = new ArrayList<>();
 		values.add(null);
 		values.add(false);
@@ -3781,6 +3899,8 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 		dateToFilter = dateToFilter.minusDays(numDaysSinceLastLogin);
 		java.sql.Timestamp sqlTimestamp = Utility.getSqlTimestampUTC(dateToFilter);
 
+		// Lock every account whose last login is on or before the cutoff, then unlock
+		// every account that signed in after it; each update commits on its own
 		String[] queries = new String[] { "UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN<=?",
 				"UPDATE SMSS_USER SET LOCKED=? WHERE LASTLOGIN>?" };
 		boolean[] queryUpdateBool = new boolean[] { true, false };
@@ -4080,67 +4200,91 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Collects the distinct user ids from rows of user logins, keeping their order,
-	 * so each person appears once in a permission batch.
+	 * Collects the distinct logins from rows of user logins, keeping their order,
+	 * so each login appears once in a permission batch.
 	 *
-	 * @param users rows with an {@code id}, one for each login of a person
-	 * @return each id once, in order, since a project's, engine's or insight's
-	 *         people are keyed by id alone
+	 * @param users rows with an {@code id} and a {@code type}, one for each login
+	 * @return each login once, in order, by its id and its login type
 	 */
-	private static List<String> distinctIds(List<Map<String, Object>> users) {
-		Set<String> ids = new LinkedHashSet<>();
+	private static List<Pair<String, String>> distinctLogins(List<Map<String, Object>> users) {
+		Set<Pair<String, String>> logins = new LinkedHashSet<>();
 		for (Map<String, Object> row : users) {
 			if (row.get("id") != null) {
-				ids.add(String.valueOf(row.get("id")));
+				logins.add(Pair.with(String.valueOf(row.get("id")), ValueUtils.toStringOrNull(row.get("type"))));
 			}
 		}
-		return new ArrayList<>(ids);
+		return new ArrayList<>(logins);
+	}
+
+	/**
+	 * Reads the logins that the grants a query selects are for, so a permission
+	 * batch can change each of them.
+	 *
+	 * @param grants a query selecting the USERID and the TYPE of a person
+	 *               permission table's rows
+	 * @return each login once, by its id and its login type
+	 */
+	private static List<Pair<String, String>> loginsOfGrants(SelectQueryStruct grants) {
+		Set<Pair<String, String>> logins = new LinkedHashSet<>();
+		for (Object[] row : QueryExecutionUtility.flushRsToListOfObjArray(SystemEngineRegistry.getSecurityDb(),
+				grants)) {
+			String id = ValueUtils.toStringOrNull(row[0]);
+			if (id != null) {
+				logins.add(Pair.with(id, ValueUtils.toStringOrNull(row[1])));
+			}
+		}
+		return new ArrayList<>(logins);
 	}
 
 	/**
 	 * Lists the people who hold a level on the project, so a permission batch can
 	 * change all of them at once.
 	 *
-	 * @return the ids of the people with access to the project, leaving out rows
-	 *         with no level
+	 * @return the logins with access to the project, each by its id and its login
+	 *         type, leaving out rows with no level
 	 */
-	private static List<String> getProjectUserIdsWithAccess(String projectId) {
+	private static List<Pair<String, String>> getProjectLoginsWithAccess(String projectId) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__USERID"));
+		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__TYPE"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.NULL_VALUE));
-		return QueryExecutionUtility.flushToListString(SystemEngineRegistry.getSecurityDb(), qs);
+		return loginsOfGrants(qs);
 	}
 
 	/**
 	 * Lists the people who hold a level on the engine, so a permission batch can
 	 * change all of them at once.
 	 *
-	 * @return the ids of the people with access to the engine, leaving out rows
-	 *         with no level
+	 * @return the logins with access to the engine, each by its id and its login
+	 *         type, leaving out rows with no level
 	 */
-	private static List<String> getEngineUserIdsWithAccess(String engineId) {
+	private static List<Pair<String, String>> getEngineLoginsWithAccess(String engineId) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID"));
+		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__TYPE"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.NULL_VALUE));
-		return QueryExecutionUtility.flushToListString(SystemEngineRegistry.getSecurityDb(), qs);
+		return loginsOfGrants(qs);
 	}
 
 	/**
 	 * Lists the engines the person holds a level on, so admin grants across many
 	 * engines know which ones to change and which ones to add.
 	 *
+	 * @param userId      the person's id
+	 * @param userType    the person's login type; null reads the grants of every
+	 *                    login of the id
 	 * @param engineTypes the engine types, or null or empty for every type
 	 * @return the ids of the engines of those types the person has access to,
 	 *         leaving out rows with no level
 	 */
-	private static List<String> getEngineIdsUserCanUse(String userId, List<String> engineTypes) {
+	private static List<String> getEngineIdsUserCanUse(String userId, String userType, List<String> engineTypes) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.NULL_VALUE));
 		if (engineTypes != null && !engineTypes.isEmpty()) {
@@ -4154,17 +4298,18 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Lists the people who hold a level on the insight, so a permission batch can
 	 * change all of them at once.
 	 *
-	 * @return the ids of the people with access to the insight, leaving out rows
-	 *         with no level
+	 * @return the logins with access to the insight, each by its id and its login
+	 *         type, leaving out rows with no level
 	 */
-	private static List<String> getInsightUserIdsWithAccess(String projectId, String insightId) {
+	private static List<Pair<String, String>> getInsightLoginsWithAccess(String projectId, String insightId) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__USERID"));
+		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__TYPE"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.NULL_VALUE));
-		return QueryExecutionUtility.flushToListString(SystemEngineRegistry.getSecurityDb(), qs);
+		return loginsOfGrants(qs);
 	}
 
 	/**
@@ -4172,13 +4317,17 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * all of the project's insights knows which ones to change and which ones to
 	 * add.
 	 *
+	 * @param userId    the person's id
+	 * @param userType  the person's login type; null reads the grants of every
+	 *                  login of the id
+	 * @param projectId the project
 	 * @return the ids of the project's insights the person has access to, leaving
 	 *         out rows with no level
 	 */
-	private static List<String> getInsightIdsUserCanUse(String userId, String projectId) {
+	private static List<String> getInsightIdsUserCanUse(String userId, String userType, String projectId) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__INSIGHTID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("USERINSIGHTPERMISSION", userId, userType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.NULL_VALUE));
@@ -4189,13 +4338,16 @@ public final class SecurityAdminUtils extends AbstractSecurityUtils {
 	 * Lists the projects the person holds a level on, so a grant on every project
 	 * knows which ones to change and which ones to add.
 	 *
+	 * @param userId   the person's id
+	 * @param userType the person's login type; null reads the grants of every login
+	 *                 of the id
 	 * @return the ids of the projects the person has access to, leaving out rows
 	 *         with no level
 	 */
-	private static List<String> getProjectIdsUserCanUse(String userId) {
+	private static List<String> getProjectIdsUserCanUse(String userId, String userType) {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("PROJECTPERMISSION", userId, userType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.NULL_VALUE));
 		return QueryExecutionUtility.flushToListString(SystemEngineRegistry.getSecurityDb(), qs);

@@ -33,6 +33,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 
 import prerna.auth.User;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
@@ -52,10 +55,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.SystemEngineRegistry;
 
 /**
- * A disposable security database for tests of who a reactor works for. It
- * holds an admin with no permission on anything, and one database, one project
- * and one insight with an owner, an editor and a user who has asked for access.
- * A test in any package extends it and runs a reactor as one of those users.
+ * A disposable security database for tests of who a reactor works for. It holds
+ * an admin with no permission on anything, and one database, one project and
+ * one insight with an owner, an editor and a user who has asked for access. A
+ * test in any package extends it and runs a reactor as one of those users.
  */
 public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSecurityUtilsUnitTestsSetup {
 
@@ -78,9 +81,8 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 	protected User editor;
 	protected User requester;
 
-	private boolean wasAdminOnlyDatabaseDelete;
-	private boolean wasAdminOnlyProjectDelete;
-	private boolean wasAdminOnlyDatabaseAdd;
+	private CatalogAdminSettings.Loaded adminOnlyBefore;
+	private final Map<String, String> adminOnlySettings = new HashMap<>();
 	private IRDBMSEngine securityDb;
 	private List<String> tables = new ArrayList<>();
 
@@ -92,11 +94,14 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 	 */
 	@BeforeEach
 	public void createUsersAndResources() throws Exception {
-		this.wasAdminOnlyDatabaseDelete = AbstractSecurityUtils.adminOnlyDatabaseDelete;
-		this.wasAdminOnlyProjectDelete = AbstractSecurityUtils.adminOnlyProjectDelete;
-		this.wasAdminOnlyDatabaseAdd = AbstractSecurityUtils.adminOnlyDatabaseAdd;
+		// The admin only settings are static, so they are saved here and put back
+		// after the test
+		this.adminOnlyBefore = CatalogAdminSettings.loaded;
 		this.securityDb = SystemEngineRegistry.getSecurityDb();
+		// The tables are emptied after each test, so this makes sure the security
+		// database in use is the junit copy
 		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
+		// Each user's id is its name followed by "id", such as editorid
 		this.admin = UnitTestSecurityAuthUtils.createUser("admin", true);
 		this.owner = UnitTestSecurityAuthUtils.createUser("owner", false);
 		this.editor = UnitTestSecurityAuthUtils.createUser("editor", false);
@@ -107,7 +112,7 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 		UnitTestSecurityAuthUtils.createProject(PROJECT, PROJECT, this.owner);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(this.owner, PROJECT, EDITOR_ID, EDIT);
 		UnitTestSecurityAuthUtils.createInsight(PROJECT, INSIGHT, "an insight", "grid");
-		SecurityInsightUtils.addInsightUser(this.owner, EDITOR_ID, PROJECT, INSIGHT, EDIT, null);
+		SecurityInsightUtils.addInsightUser(this.owner, EDITOR_ID, null, PROJECT, INSIGHT, EDIT, null);
 	}
 
 	/**
@@ -119,9 +124,7 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 	@AfterEach
 	public void clearUsersAndResources() throws Exception {
 		ThreadStore.remove();
-		AbstractSecurityUtils.adminOnlyDatabaseDelete = this.wasAdminOnlyDatabaseDelete;
-		AbstractSecurityUtils.adminOnlyProjectDelete = this.wasAdminOnlyProjectDelete;
-		AbstractSecurityUtils.adminOnlyDatabaseAdd = this.wasAdminOnlyDatabaseAdd;
+		CatalogAdminSettings.loaded = this.adminOnlyBefore;
 		assertTrue(this.securityDb.getOwlFilePath().contains("junit"));
 		this.tables = UnitTestSecurityAuthUtils.clearSecurityDB(this.securityDb, this.tables);
 	}
@@ -191,8 +194,8 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 	 * until the test ends.
 	 */
 	protected void onlyAdminsDelete() {
-		AbstractSecurityUtils.adminOnlyDatabaseDelete = true;
-		AbstractSecurityUtils.adminOnlyProjectDelete = true;
+		keepForAdmins(Resource.DATABASE, Operation.DELETE);
+		keepForAdmins(Resource.PROJECT, Operation.DELETE);
 	}
 
 	/**
@@ -200,7 +203,19 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 	 * ends.
 	 */
 	protected void onlyAdminsAddDatabases() {
-		AbstractSecurityUtils.adminOnlyDatabaseAdd = true;
+		keepForAdmins(Resource.DATABASE, Operation.ADD);
+	}
+
+	/**
+	 * Turns on one admin only setting, with the others this test turned on, until
+	 * the test ends.
+	 *
+	 * @param resource  the resource the setting covers
+	 * @param operation the operation it keeps for admins
+	 */
+	private void keepForAdmins(Resource resource, Operation operation) {
+		this.adminOnlySettings.put(resource.setting(operation), "true");
+		CatalogAdminSettings.load(this.adminOnlySettings::get);
 	}
 
 	/**
@@ -238,6 +253,7 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 	 * @return what the reactor returns
 	 */
 	protected NounMetadata run(AbstractReactor reactor, User user, Map<String, Object> arguments) {
+		// A mocked insight stands in for a real one and returns the signed in user
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		reactor.setInsight(insight);
