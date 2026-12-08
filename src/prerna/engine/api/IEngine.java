@@ -49,6 +49,13 @@ public interface IEngine extends Closeable {
 	 */
 	String MODEL_METADATA_FILE_SUFFIX = "_modelmetadata.json";
 
+	/**
+	 * Written into an engine or project export with the direct dependencies of the
+	 * item, as SecurityCatalogDependencyUtils.getDependencyDetails gives them. Read
+	 * and deleted on upload.
+	 */
+	String DEPENDENCIES_FILE_SUFFIX = "_dependencies.json";
+
 	String PIPELINE = "PIPELINE";
 
 	/**

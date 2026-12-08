@@ -46,6 +46,7 @@ import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -81,8 +82,8 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 
 	public CreateAppFromTemplateReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.PROJECT.getKey(),
-				ReactorKeysEnum.PROJECT_TEMPLATE.getKey(),
-				ReactorKeysEnum.GLOBAL.getKey(), ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey() };
+				ReactorKeysEnum.PROJECT_TEMPLATE.getKey(), ReactorKeysEnum.GLOBAL.getKey(),
+				ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey() };
 	}
 
 	@Override
@@ -96,6 +97,11 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(this.keysToGet[index++]) + "");
 		String gitProvider = this.keyValue.get(this.keysToGet[index++]);
 		String gitCloneUrl = this.keyValue.get(this.keysToGet[index++]);
+		// the same name rules as creating a project
+		if (newProjectName == null || !Utility.validateName(newProjectName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
+		}
 
 		// make sure valid id for user
 		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectTemplateId)) {
@@ -113,7 +119,7 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		}
 		if (SecurityProjectUtils.isDigitalTwin(projectTemplateId)) {
 			// the clone would be an ordinary project holding every file of the twin
-			throw new IllegalArgumentException("A Digital Twin cannot be cloned.");
+			throw new IllegalArgumentException("A persona cannot be cloned.");
 		}
 
 		// Create new project
@@ -178,7 +184,6 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 						.getWorkspaceResourcesByType(projectTemplateId, null);
 
 				List<Map<String, String>> clonedResources = new ArrayList<>();
-				List<Map<String, Object>> dependencyList = new ArrayList<>();
 				if (sourceResources != null) {
 					for (Map<String, Object> r : sourceResources) {
 						String resourceId = (String) r.get("resource_id");
@@ -191,15 +196,15 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 						entry.put("resource_type", resourceType);
 						entry.put("resource_subtype", resourceSubtype);
 						clonedResources.add(entry);
-						Map<String, Object> dep = new HashMap<>();
-						dep.put("ENGINEID", resourceId);
-						dep.put("ENGINETYPE", resourceType);
-						dependencyList.add(dep);
 					}
 				}
 
-				SecurityProjectUtils.updateProjectDependencies(user, newProjectId, dependencyList);
-				ModelInferenceLogsUtils.createNewWorkspaceEntry(newProjectId, user.getPrimaryLoginToken().getId(),
+				SecurityCatalogDependencyUtils.recordAfterSave(newProjectId,
+						() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, newProjectId,
+								SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId),
+								SecurityCatalogDependencyUtils.fromExported(
+										SecurityCatalogDependencyUtils.getDependencyDetails(projectTemplateId))));
+				ModelInferenceLogsUtils.createNewWorkspaceEntry(newProjectId, User.getPrimaryUserIdAndTypePair(user),
 						newProjectName, sourceDescription, sourceSystemPrompt, clonedResources);
 				if (sourceConfigJson != null) {
 					ModelInferenceLogsUtils.updateWorkspaceConfigJson(newProjectId, sourceConfigJson);

@@ -60,12 +60,12 @@ public class GithubTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String GITHUB_DOMAIN = "https://github.com";
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
+	protected String getDefaultAuthorizeUrl(String providerKey) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
+	protected String getDefaultTokenUrl(String providerKey) {
 		return TOKEN_URL;
 	}
 
@@ -75,25 +75,25 @@ public class GithubTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	protected Map<String, String> getExtraAuthorizeParams(String prefix) {
+	protected Map<String, String> getExtraAuthorizeParams(String providerKey) {
 		Map<String, String> extra = new LinkedHashMap<>();
 		extra.put("allow_signup", "true");
 		return extra;
 	}
 
 	@Override
-	public String buildAuthorizeRedirect(String prefix, String state) {
+	public String buildAuthorizeRedirect(String providerKey, String state) {
 		// register GitHub's cert up front so the later token exchange trusts the domain
 		addGithubCert(GITHUB_DOMAIN);
-		return super.buildAuthorizeRedirect(prefix, state);
+		return super.buildAuthorizeRedirect(providerKey, state);
 	}
 
 	@Override
-	public AccessToken exchangeCodeForToken(String prefix, String code) {
-		String clientId = socialData.getProperty(prefix + "client_id");
-		String clientSecret = socialData.getProperty(prefix + "secret_key");
-		String redirectUri = resolveRedirectUri(prefix);
-		String tokenUrl = resolve(socialData.getProperty(prefix + "token_url"), TOKEN_URL);
+	public AccessToken exchangeCodeForToken(String providerKey, String code) {
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
+		String clientSecret = socialData.getProviderProperty(providerKey, "secret_key");
+		String redirectUri = resolveRedirectUri(providerKey);
+		String tokenUrl = resolve(socialData.getProviderProperty(providerKey, "token_url"), TOKEN_URL);
 
 		Map<String, String> params = new HashMap<>();
 		params.put("client_id", clientId);
@@ -108,7 +108,7 @@ public class GithubTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	public void fillAccessToken(AccessToken accessToken, String prefix) {
+	public void fillAccessToken(AccessToken accessToken, String providerKey) {
 		fillFromGitHub(accessToken);
 	}
 

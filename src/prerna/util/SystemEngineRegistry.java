@@ -117,9 +117,10 @@ public final class SystemEngineRegistry {
 	private static final Set<String> REGISTRATION_ALLOWED = Set.of("prerna.util");
 
 	/**
-	 * The canonical set of system engine IDs, keyed by their Constants values. Used
-	 * to guard InternalUtility.loadEngine() from accidentally loading these engines
-	 * through the normal path.
+	 * The canonical set of system engine IDs, keyed by their Constants values.
+	 * InternalUtility.loadEngine() uses it to keep these engines off the normal
+	 * load path, {@link SystemDefaultEngines} builds its system database lists from
+	 * it, and {@link #getSystemEngineIds()} returns it.
 	 */
 	static final Set<String> SYSTEM_ENGINE_IDS = Set.of(Constants.SECURITY_DB, Constants.LOCAL_MASTER_DB,
 			Constants.SCHEDULER_DB, Constants.THEMING_DB, Constants.USER_TRACKING_DB, Constants.PROMPT_DB,
@@ -304,6 +305,16 @@ public final class SystemEngineRegistry {
 	 */
 	public static boolean isSystemEngine(String engineId) {
 		return engineId != null && SYSTEM_ENGINE_IDS.contains(engineId);
+	}
+
+	/**
+	 * Returns the ids of every system engine, whether loaded or not, such as for
+	 * shutdown to close each one {@link #getSystemEngine} finds loaded.
+	 *
+	 * @return the system engine ids, unmodifiable
+	 */
+	public static Set<String> getSystemEngineIds() {
+		return SYSTEM_ENGINE_IDS;
 	}
 
 	/**

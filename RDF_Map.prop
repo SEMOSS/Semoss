@@ -62,6 +62,8 @@ ProjectWatcher_EXT	.smss
 # Deployment and web
 # ------------------------------------------------------------
 FE_WEB_APP_NAME
+MONOLITH_ROUTE
+LOAD_BALANCER_COOKIE_NAME
 #WHAT SAMESITE COOKIE VALUE DO YOU WANT
 #POSSIBLE VALUES INCLUDE strict, lax, none
 SAMESITE_COOKIE none
@@ -71,6 +73,7 @@ WHITE_LIST_DOMAINS
 BLACK_LIST_DOMAINS
 #Caching for tasks
 X_CACHE false
+SHOW_WELCOME_BANNER	true
 #SET THE EMBED URL IMAGE
 #FILENAME MUST BE FOUND IN semoss_home\images\embed
 #IF NO IMAGE, USE NONE
@@ -84,6 +87,9 @@ GH_WEBHOOK_URL_OVERRIDE
 # ------------------------------------------------------------
 USE_PYTHON true
 PYTHONHOME C:\\workspace\\Semoss\\py\\install_config\\.venv
+PYTHONHOME_SITE_PACKAGES
+#name of the user that runs the native python server
+PY_SERVER_USER
 
 #THIS IS FOR TESTING ONLY
 #FORCE_PORT 9999
@@ -113,6 +119,84 @@ NETTY_R false
 # ------------------------------------------------------------
 NODE_HOME C:\\Program Files\\nodejs
 NODE_ENV_DIR C:\\workspace\\Semoss\\js\\node_env
+
+# ------------------------------------------------------------
+# User processes, chroot and sandbox
+# ------------------------------------------------------------
+ULIMIT_PROCESS
+CHROOT_DIR
+CHROOT_ENABLE	false
+CHROOT_SYMLINK_PATHS
+# Python user-process sandbox mode: FAKECHROOT (the default, and what any other value means),
+# NAMESPACE (the Linux namespace jail), NONO (a Landlock process jail per user; needs the nono CLI
+# and the NONO_ settings below) or OPENSHELL (one OpenShell sandbox per user; needs the openshell
+# CLI, a gateway and the OPENSHELL_ settings below). CHROOT_ENABLE=false turns jailing off
+# whatever the mode is. Every key with its default: Semoss docs/deployment/sandbox_settings_reference.md
+SANDBOX_MODE	FAKECHROOT
+# Colon-separated executable directories exposed inside native Python and CmdExecUtil sandboxes.
+SANDBOX_PATH
+# Names of server environment variables, comma-separated, passed on to jailed python and node workers.
+# PATH, LANG, LANGUAGE, LC_ALL and TZ are always passed; the rest of the server's environment is not.
+SANDBOX_ENV_ALLOWLIST
+# NAMESPACE mode only. Short folder for the jail, io and control sockets (AF_UNIX paths max out near 108 bytes).
+NAMESPACE_IO_DIR	/tmp/semoss-sandbox
+# NAMESPACE mode only. true gives the jail the host network; false leaves it with no outbound network.
+NAMESPACE_ALLOW_NETWORK	false
+# NAMESPACE mode only. true starts the python and node jails with only the variables above;
+# false passes the server's whole environment, secrets included.
+NAMESPACE_SCRUB_ENV	true
+# NAMESPACE mode only. One-shot commands have no namespace jail: fakechroot runs them in the user's chroot, refuse fails them.
+NAMESPACE_EXEC_FALLBACK	fakechroot
+# OpenShell sandbox settings (SANDBOX_MODE OPENSHELL). Blank uses the default shown.
+# Path to the openshell CLI (default openshell)
+OPENSHELL_CLI
+# HOME for CLI children, where the gateway registration and mTLS bundle live (default: the server's HOME)
+OPENSHELL_CLI_HOME
+# Workload template to create sandboxes from, instead of an image
+OPENSHELL_TEMPLATE
+# Image a new sandbox starts from, ignored when a template is set (default quay.io/semoss/semoss-sandbox:dev-3.14-cpu)
+OPENSHELL_IMAGE
+# Policy template to render instead of the bundled one
+OPENSHELL_POLICY
+# Interpreter path the policy's egress rules name (default /usr/lib/python/cpython/bin/python3.14)
+OPENSHELL_PYTHON_BINARY
+# Hosts sandboxed code may reach, host[:port] list; none for no egress (default pypi.org:443, files.pythonhosted.org:443)
+OPENSHELL_EGRESS
+# CPU cap per sandbox (default 2; none for no cap)
+OPENSHELL_CPU
+# Memory cap per sandbox (default 4Gi; none for no cap)
+OPENSHELL_MEMORY
+# Port the worker listens on inside the sandbox (default 7100)
+OPENSHELL_WORKER_PORT
+# Label applied to every executor sandbox (default app=semoss-executor)
+OPENSHELL_LABEL
+# Cold-start budget in seconds (default 180)
+OPENSHELL_READY_TIMEOUT_SECONDS
+# true leaves sandboxes in place on teardown, for debugging (default false)
+OPENSHELL_KEEP_SANDBOX
+# Minutes a user's worker runs with no client before it exits; keep above the session timeout (default 180)
+OPENSHELL_IDLE_EXIT_MINUTES
+# Connections one user's worker serves at once (default 16)
+OPENSHELL_WORKER_MAX_CLIENTS
+# nono sandbox settings (SANDBOX_MODE NONO). Blank uses the default shown.
+# Path to the nono CLI, 0.80.0 or newer (default nono)
+NONO_CLI
+# Base folder for per-user nono workspaces; keep it short (default <user chroot folder>/.nono-sandbox)
+NONO_ROOT_DIR
+# Short parent folder for per-worker io sockets (default <NONO_ROOT_DIR>/<user>/io)
+NONO_IO_DIR
+# true gives workers unrestricted outbound network and ignores NONO_ALLOW_DOMAINS (default false)
+NONO_ALLOW_ALL_NETWORK
+# Comma-separated hosts workers may reach while NONO_ALLOW_ALL_NETWORK is false; blank blocks all network
+NONO_ALLOW_DOMAINS
+# true starts workers and commands with only the kept environment variables (default true)
+NONO_SCRUB_ENV
+# Extra comma-separated host paths granted read-only inside the jail, e.g. a uv or Homebrew python install
+NONO_READ_PATHS
+# true gives project secrets to code as phantom tokens swapped by nono's proxy (default true)
+NONO_PHANTOM_SECRETS
+# true runs one standalone proxy per user, Linux with Landlock ABI 4+ only (default false)
+NONO_SECRET_PROXY
 
 # ------------------------------------------------------------
 # Terminals
@@ -161,11 +245,22 @@ PIVOT_COL_MAX	100
 # ------------------------------------------------------------
 #SET IF INSIGHTS ON SAVE ARE CACHEABLE
 DEFAULT_INSIGHT_CACHEABLE	true
+DEFAULT_INSIGHT_CACHE_MINUTES	-1
+DEFAULT_INSIGHT_CACHE_CRON
+DEFAULT_INSIGHT_CACHE_ENCRYPT	false
 
 # ------------------------------------------------------------
 # Memory and file limits
 # ------------------------------------------------------------
+CHECK_MEM	false
+MEM_PROFILE_SETTINGS	CONSTANT
+# specification in gigs
+USER_MEM_LIMIT	2
+RESERVED_JAVA_MEM	12
 FILE_TRANSFER_LIMIT 5000
+#Office files (xlsx, docx, pptx): most entries one file can hold, and most MB read into memory at once for one part [max 2047]
+POI_MAX_FILE_COUNT	5000
+POI_BYTE_ARRAY_MAX_MB	1024
 
 # ------------------------------------------------------------
 # Export
@@ -190,12 +285,16 @@ SCHEDULER_ENDPOINT	http://localhost:8080/Monolith
 SCHEDULER_KEYSTORE
 SCHEDULER_KEYSTORE_PASSWORD
 SCHEDULER_CERTIFICATE_PASSWORD
+SCHEDULER_FORCE_DISABLE
 
 # ------------------------------------------------------------
 # Logging
 # ------------------------------------------------------------
 #ENCODE LOGS
 LOG_ENCODING false
+#LOGGING: secret salt (hex) for values hashed in logs, blank logs unsalted SHA-256; true sends Python output to the SEMOSS log
+LOG_HASH_SALT
+PY_LOG_CAPTURE_ENABLED	false
 
 # ------------------------------------------------------------
 # System databases and tracking
@@ -211,18 +310,57 @@ USER_TRACKING_METHOD	GEOIP2
 # ------------------------------------------------------------
 # Collaboration (Brain/Work)
 # ------------------------------------------------------------
+#COLLABORATION (Brain/Work) classifier engine id and optional per-engine cutoffs JSON
 COLLAB_CLASSIFIER_ENGINE_ID
+COLLAB_CLASSIFIER_CUTOFFS
+#COLLABORATION (Brain/Work) text model: an engine id users can view; blank turns Brain's text features off
 COLLAB_LLM_ENGINE_ID
 # Brain pre-ingestion, Topics, and background auto-built Work (true default; false = live mode)
 COLLAB_BRAIN	true
+#COLLABORATION tuning; blank uses the default in brackets
+#minutes a routine's agent step may run [10]
+COLLAB_ROUTINE_TIMEOUT_MINUTES
+#characters of recalled memory added to a prompt [4000]
+COLLAB_MEMORY_PROMPT_CHARS
+#size limit for one email attachment Brain handles, in MB [10]
+COLLAB_ATTACHMENT_MAX_MB
+#files sent with a delegation to a person: how many [10], MB each [25], MB in total [100]
+COLLAB_DELEGATION_MAX_FILES
+COLLAB_DELEGATION_MAX_FILE_MB
+COLLAB_DELEGATION_MAX_TOTAL_MB
+#classifier context window per engine as JSON, {"<engine id>": <tokens>} [built-in]
+COLLAB_CLASSIFIER_WINDOW
+#how many run at once: thread classifier [8, max 32], work items [3, max 16], work extraction [5, max 16]
+COLLAB_CLASSIFY_PARALLEL
+COLLAB_WORK_ITEMS_PARALLEL
+COLLAB_WORK_EXTRACT_PARALLEL
 
 # ------------------------------------------------------------
 # Agents
 # ------------------------------------------------------------
+AGENT_DEFAULT_TOOLS_MCP_PROJECT_ID
 AGENT_DEFAULT_TOOLS_ENABLE_NODE false
+#blank follows CHROOT_ENABLE
+AGENT_DEFAULT_TOOLS_ENABLE_BASH
+#web search tool: needs a SearXNG service (SEARXNG_URL)
+WEB_SEARCH_ENABLED	false
+
+# true runs agents inside the sandbox and refuses to start one when the sandbox is unavailable; false (default) runs them without it
+AGENT_SANDBOX_ENABLE	false
+# Comma-separated absolute paths granted read-only access inside the sandbox. Leave blank to use OS defaults (/usr/lib, /System, java.home, etc.)
+AGENT_SANDBOX_DEFAULT_READS
+# Comma-separated absolute paths the sandboxed agent may not read, added to the built-in block list
+AGENT_SANDBOX_BLOCK_READS
+# Allow the sandboxed agent to reach localhost (required for MCP server callbacks)
+AGENT_SANDBOX_LOOPBACK_NETWORK	true
+# Absolute paths to the agent CLI binaries. Leave blank to probe common install locations.
+CLAUDE_CODE_CLI_PATH
+GITHUB_COPILOT_CLI_PATH
 
 # A2A server adapter
 A2A_ENABLED=false
+A2A_AGENT_CARD_BASE_URL=
+A2A_DEFAULT_MODEL_ID=
 
 # ------------------------------------------------------------
 # Rooms and agent run coordination
@@ -230,8 +368,10 @@ A2A_ENABLED=false
 # Room transcript locking
 ROOM_MESSAGE_STORE_LOCK_TTL_MS=300000
 ROOM_MESSAGE_STORE_LOCK_WAIT_MS=5000
+ROOM_MESSAGE_REDIS_TTL_HOURS=1
 
 # RunAgent queue / active run / synchronous wait behavior
+AGENT_RUN_QUEUE_ENABLED=
 AGENT_RUN_ACTIVE_TTL_MS=300000
 AGENT_RUN_WAIT_TIMEOUT_MS=3600000
 
@@ -244,6 +384,9 @@ REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_TIMEOUT_MS=2000
 REDIS_PASSWORD=
+REDIS_POOL_MAX_TOTAL=64
+REDIS_POOL_MAX_IDLE=16
+REDIS_POOL_MIN_IDLE=1
 
 # Redis Sentinel (high availability). When REDIS_SENTINEL_ENABLED=true the direct
 # REDIS_HOST/REDIS_PORT is ignored and the master is discovered via the sentinels.
@@ -325,11 +468,29 @@ CLAMAV_SCANNING_FS
 # ------------------------------------------------------------
 # Admin only actions
 # ------------------------------------------------------------
+# Projects: code, blocks, insights and notebook projects. Workspaces, skills and automations have their own settings
 ADMIN_ONLY_PROJECT_ADD	false
 ADMIN_ONLY_PROJECT_DELETE	false
 ADMIN_ONLY_PROJECT_ADD_ACCESS	false
 ADMIN_ONLY_PROJECT_SET_PUBLIC	false
 ADMIN_ONLY_PROJECT_SET_DISCOVERABLE	false
+# true lets only admins point a project, of any type, at an external MCP server
+ADMIN_ONLY_PROJECT_EXTERNAL_MCP	false
+ADMIN_ONLY_WORKSPACE_ADD	false
+ADMIN_ONLY_WORKSPACE_DELETE	false
+ADMIN_ONLY_WORKSPACE_ADD_ACCESS	false
+ADMIN_ONLY_WORKSPACE_SET_PUBLIC	false
+ADMIN_ONLY_WORKSPACE_SET_DISCOVERABLE	false
+ADMIN_ONLY_SKILL_ADD	false
+ADMIN_ONLY_SKILL_DELETE	false
+ADMIN_ONLY_SKILL_ADD_ACCESS	false
+ADMIN_ONLY_SKILL_SET_PUBLIC	false
+ADMIN_ONLY_SKILL_SET_DISCOVERABLE	false
+ADMIN_ONLY_AUTOMATION_ADD	false
+ADMIN_ONLY_AUTOMATION_DELETE	false
+ADMIN_ONLY_AUTOMATION_ADD_ACCESS	false
+ADMIN_ONLY_AUTOMATION_SET_PUBLIC	false
+ADMIN_ONLY_AUTOMATION_SET_DISCOVERABLE	false
 ADMIN_ONLY_INSIGHT_SET_PUBLIC	false
 ADMIN_ONLY_INSIGHT_ADD_ACCESS false
 ADMIN_ONLY_INSIGHT_SHARE false
@@ -363,9 +524,43 @@ ADMIN_ONLY_GUARDRAIL_DELETE	false
 ADMIN_ONLY_GUARDRAIL_ADD_ACCESS	false
 ADMIN_ONLY_GUARDRAIL_SET_PUBLIC	false
 ADMIN_ONLY_GUARDRAIL_SET_DISCOVERABLE	false
+ADMIN_ONLY_VENV_ADD	false
+ADMIN_ONLY_VENV_DELETE	false
+ADMIN_ONLY_VENV_ADD_ACCESS	false
+ADMIN_ONLY_VENV_SET_PUBLIC	false
+ADMIN_ONLY_VENV_SET_DISCOVERABLE	false
 
 ADMIN_ONLY_VIEW_MENU_BAR false
 ADMIN_ONLY_NON_APPROVED_PROD_ITEM  false
+
+# ------------------------------------------------------------
+# External permission management
+# ------------------------------------------------------------
+EXTERNAL_PERMISSION_MANAGEMENT_ENABLED	false
+EXTERNAL_PERMISSION_MANAGEMENT_URL
+EXTERNAL_PERMISSION_MANAGEMENT_AUTH_USERNAME
+EXTERNAL_PERMISSION_MANAGEMENT_AUTH_PASSWORD
+EXTERNAL_PERMISSION_MANAGEMENT_REQUEST_KEY
+EXTERNAL_PERMISSION_MANAGEMENT_RESPONSE_JMES_PATH
+EXTERNAL_PERMISSION_MANAGEMENT_ENGINEID
+EXTERNAL_PERMISSION_MANAGEMENT_ENGINENAME
+EXTERNAL_PERMISSION_MANAGEMENT_ENGINETYPE
+EXTERNAL_PERMISSION_MANAGEMENT_ENGINESUBTYPE
+EXTERNAL_PERMISSION_MANAGEMENT_DEFAULT_ENGINE_TYPE
+EXTERNAL_PERMISSION_MANAGEMENT_DEFAULT_PERMISSION
+
+# ------------------------------------------------------------
+# External database management
+# ------------------------------------------------------------
+EXTERNAL_DATABASE_MANAGEMENT_ENABLED	false
+EXTERNAL_DATABASE_MANAGEMENT_URL
+EXTERNAL_DATABASE_MANAGEMENT_AUTH_USERNAME
+EXTERNAL_DATABASE_MANAGEMENT_AUTH_PASSWORD
+EXTERNAL_DATABASE_MANAGEMENT_REQUEST_KEY
+EXTERNAL_DATABASE_MANAGEMENT_RESPONSE_JMES_PATH
+EXTERNAL_DATABASE_MANAGEMENT_TABLENAME
+EXTERNAL_DATABASE_MANAGEMENT_COLUMNNAME
+EXTERNAL_DATABASE_MANAGEMENT_DATATYPE
 
 # ------------------------------------------------------------
 # RDF
@@ -392,3 +587,11 @@ MYSQL_KEYWORDS KEY,VALUES
 SQL_SERVER_KEYWORDS GROUP
 
 PROBHIBITED_HEADERS	ALL,CHECK,CONSTRAINT,CROSS,CURRENT_DATE,CURRENT_TIME,CURRENT_TIMESTAMP,DISTINCT,EXCEPT,EXISTS,FALSE,FETCH,FOR,FOREIGN,FROM,FULL,HAVING,INNER,INTERSECT,IS,JOIN,LIKE,LIMIT,MINUS,NATURAL,NOT,NULL,OFFSET,ON,ORDER,PRIMARY,ROWNUM,SELECT,SYSDATE,SYSTIME,SYSTIMESTAMP,TODAY,TRUE,UNION,UNIQUE,WHERE,WITH
+
+# ------------------------------------------------------------
+# Deprecated
+# ------------------------------------------------------------
+PIPELINE_LANDING_FILTER
+PIPELINE_SOURCE_FILTER
+SHARED_FILE_PATH
+WIDGET_TAB_SHARE_EXPORT_LIST

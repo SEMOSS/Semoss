@@ -64,9 +64,9 @@ public class WorkRemoveFromTwinReactor extends AbstractCollaborationReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Delete one document copy from this Digital Twin after the owner approves. Everyone the twin is "
-						+ "shared with loses access to that copy through the twin. Original documents are unaffected.")
-				.key(PATH, "The exact shared file path from the twin, such as agent:/files/Travel plan.pdf")
+				"Delete one document copy from this persona after the owner approves. Everyone the persona is "
+						+ "shared with loses access to that copy through the persona. Original documents are unaffected.")
+				.key(PATH, "The exact shared file path from the persona, such as agent:/files/Travel plan.pdf")
 				.output(Map.class, "file, the agent:/ path of the removed copy");
 	}
 }

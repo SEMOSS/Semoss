@@ -67,6 +67,8 @@ public class AdminDeleteBlockReactor extends AbstractReactor {
 		boolean hardDelete = false;
 		GenRowStruct grs = this.store.getGenRowStruct("hardDelete");
 		if (grs != null && !grs.isEmpty()) {
+			// Only a boolean input is read, so a value such as the string "true"
+			// leaves the soft delete in place
 			List<NounMetadata> mapNouns = grs.getNounsOfType(PixelDataType.BOOLEAN);
 			if (mapNouns != null && !mapNouns.isEmpty()) {
 				hardDelete = (boolean) mapNouns.get(0).getValue();

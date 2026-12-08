@@ -80,6 +80,8 @@ public class AdminExportAllUsersReactor extends ToExcelReactor {
 			throw new IllegalArgumentException("Must provide a password to encrypt the file");
 		}
 
+		// Every user in SMSS_USER, with the stored PASSWORD and SALT columns. The
+		// workbook is encrypted with the password given above
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));

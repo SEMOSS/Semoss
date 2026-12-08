@@ -110,9 +110,11 @@ to fit the output in the cost left.
   admits a call, and the ticket bills at that entry. The cost goes on the call's
   `MESSAGE` row as `COST_MICROS`. A later price change applies to later calls.
 - **Filling a cost counter from the logs** adds the window's `COST_MICROS`, plus the
-  rows logged before calls recorded a cost (no `USER_TYPE` and no `COST_MICROS`),
-  priced per model at the model's base rates. No tier is used for those, since a
-  window's prompt tokens added together would price every call as a long prompt.
+  rows logged before calls recorded a cost, priced per model at the model's base
+  rates. No tier is used for those, since a window's prompt tokens added together
+  would price every call as a long prompt. Such a row has no `COST_MICROS`, and
+  either no `USER_TYPE` or, once startup gives it one, `LOGGED_BEFORE_COST` set
+  (`ModelInferenceLogsUtils.loggedBeforeCost`).
 
 ## Who changes prices
 

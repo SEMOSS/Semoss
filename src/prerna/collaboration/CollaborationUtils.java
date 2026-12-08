@@ -53,11 +53,13 @@ public final class CollaborationUtils {
 	public static final String MODE_COLLABORATION = "collaboration";
 	// Set on an assignee's room; links it to the request it answers.
 	public static final String ROOM_OPTION_DELEGATION_ACTION_ID = "delegation_action_id";
-	// Set on the room a scheduled routine's agent step runs in; nobody is watching it.
+	// Set on the room a scheduled routine's
+	// agent step runs in; nobody is watching it.
 	public static final String ROOM_OPTION_ROUTINE = "collaboration_routine";
 	// Where that routine's answer goes (email, teams, none); its prompt says so.
 	public static final String ROOM_OPTION_ROUTINE_DELIVERY = "collaboration_routine_delivery";
-	// Set on that room once its owner follows up there; it is their chat from then on.
+	// Set on that room once its owner follows
+	// up there; it is their chat from then on.
 	public static final String ROOM_OPTION_ROUTINE_HANDED_OVER = "collaboration_routine_handed_over";
 	// Set on the chat opened from a routine's result; the id of that routine.
 	public static final String ROOM_OPTION_ROUTINE_CHAT = "collaboration_routine_chat";
@@ -77,8 +79,9 @@ public final class CollaborationUtils {
 	}
 
 	/**
-	 * Whether Brain pre-ingestion, Topics, and background auto-built Work are enabled.
-	 * Defaults to true unless COLLAB_BRAIN is explicitly "false" in RDF_Map.prop.
+	 * Whether Brain pre-ingestion, Topics, and background auto-built Work are
+	 * enabled. Defaults to true unless COLLAB_BRAIN is explicitly "false" in
+	 * RDF_Map.prop.
 	 */
 	public static boolean brainEnabled() {
 		String set = Utility.getDIHelperProperty(Constants.COLLAB_BRAIN);
@@ -99,12 +102,16 @@ public final class CollaborationUtils {
 		return COLLABORATION_PROJECT_ID;
 	}
 
-	// a routine's run room sits outside the project, so it stays out of the chat list
+	// a routine's run room sits outside the
+	// project, so it stays out of the chat list
 	public static boolean isCollaborationRoom(Room room) {
 		return room != null && (COLLABORATION_PROJECT_ID.equals(room.getProjectId()) || isRoutineRoom(room));
 	}
 
-	/** A room a routine's agent step ran in; it stays a Collaboration room after the run. */
+	/**
+	 * A room a routine's agent step ran in; it stays a Collaboration room after the
+	 * run.
+	 */
 	public static boolean isRoutineRoom(Room room) {
 		if (room == null) {
 			return false;
@@ -114,17 +121,19 @@ public final class CollaborationUtils {
 	}
 
 	/**
-	 * A routine's run room nobody is watching: it gets the collaboration read tools, and its ask tools are refused
-	 * rather than paused, since nobody is there to approve them. Its owner following up there ends that.
+	 * A routine's run room nobody is watching: it gets the collaboration read
+	 * tools, and its ask tools are refused rather than paused, since nobody is
+	 * there to approve them. Its owner following up there ends that.
 	 */
 	public static boolean isUnattendedRoom(Room room) {
 		return isRoutineRoom(room) && !Boolean.TRUE.equals(room.getOptionsMap().get(ROOM_OPTION_ROUTINE_HANDED_OVER));
 	}
 
 	/**
-	 * Hands a routine's run room to its owner when a run other than the routine's own starts there: the owner is
-	 * following up, so that run and every later one runs as their chat. The routine's run keeps its id when it
-	 * resumes, and its first message carries that id, so it stays unattended.
+	 * Hands a routine's run room to its owner when a run other than the routine's
+	 * own starts there: the owner is following up, so that run and every later one
+	 * runs as their chat. The routine's run keeps its id when it resumes, and its
+	 * first message carries that id, so it stays unattended.
 	 *
 	 * @param runId the run starting in the room
 	 */
@@ -141,7 +150,7 @@ public final class CollaborationUtils {
 				Map<String, Object> options = new LinkedHashMap<>(room.getOptionsMap());
 				options.put(ROOM_OPTION_ROUTINE_HANDED_OVER, true);
 				// a failed write only costs the next run the same check
-				ModelInferenceLogsUtils.setRoomOptions(room.getId(), room.getUserId(), options);
+				ModelInferenceLogsUtils.setRoomOptions(room.getId(), room.getUserIdAndType(), options);
 				room.setOptionsMap(options);
 			}
 			return;
@@ -157,8 +166,8 @@ public final class CollaborationUtils {
 
 	/**
 	 * The owner's own assistant chat: a collaboration room started from the home
-	 * page or opened from a thread, or a routine's run room they followed up in.
-	 * An assignee's delegation room and an unattended routine room are not one.
+	 * page or opened from a thread, or a routine's run room they followed up in. An
+	 * assignee's delegation room and an unattended routine room are not one.
 	 */
 	public static boolean isAssistantRoom(Room room) {
 		if (!isCollaborationRoom(room) || isUnattendedRoom(room)) {
@@ -170,9 +179,8 @@ public final class CollaborationUtils {
 	}
 
 	/**
-	 * The thread an assistant room was opened from (its source, or an older
-	 * room's workThread option); null for a chat with no thread and any other
-	 * room.
+	 * The thread an assistant room was opened from (its source, or an older room's
+	 * workThread option); null for a chat with no thread and any other room.
 	 */
 	public static String threadIdOf(Room room) {
 		if (!isAssistantRoom(room)) {

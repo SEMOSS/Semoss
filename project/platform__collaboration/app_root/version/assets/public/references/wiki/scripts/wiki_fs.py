@@ -161,6 +161,8 @@ class Wiki:
         p = self.path("log.md")
         text = p.read_text(encoding="utf-8") if p.exists() else LOG_TITLE + "\n"
         entry = entry.strip()
+        if not entry.startswith("- "):
+            entry = "- " + entry
         heading = "## " + date
         lines = text.splitlines()
         if heading in lines:
@@ -244,14 +246,13 @@ class Wiki:
         now = _now()
         front = "\n".join([
             "---",
-            "type: Source",
+            "type: source",
             "title: " + _yaml_str(title),
             "description: " + _yaml_str(description),
             "resource: " + _yaml_str(resource),
             "captured_at: " + now,
             "sha256: " + hashlib.sha256(body.encode("utf-8")).hexdigest(),
             "generated: { by: " + GENERATOR + ", at: " + now + " }",
-            "status: stable",
             "---",
             "",
         ])
@@ -275,7 +276,7 @@ class Wiki:
         now = _now()
         front = "\n".join([
             "---",
-            "type: Source",
+            "type: source",
             "title: " + _yaml_str(title),
             "description: " + _yaml_str("Descriptor for the captured binary " + dest.name + "."),
             "resource: /" + self._rel(dest),
@@ -283,7 +284,6 @@ class Wiki:
             "captured_at: " + now,
             "sha256: " + hashlib.sha256(dest.read_bytes()).hexdigest(),
             "generated: { by: " + GENERATOR + ", at: " + now + " }",
-            "status: stable",
             "---",
             "",
             "Binary capture of " + (resource or src.name) + ".",
@@ -306,7 +306,6 @@ class Wiki:
             "description: " + _yaml_str("Scope, page types, naming, and maintenance conventions for " + title + "."),
             "tags: [governance]",
             "generated: { by: " + GENERATOR + ", at: " + now + " }",
-            "status: draft",
             "---",
             "",
             "# Wiki Schema",

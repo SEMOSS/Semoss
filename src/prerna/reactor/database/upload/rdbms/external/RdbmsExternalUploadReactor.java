@@ -50,6 +50,9 @@ import com.google.common.io.Files;
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -113,11 +116,15 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding databases is kept for admins, a user who is not an admin is
+		// refused here, for an update of an existing database as well as a new one
+		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
 		organizeKeys();
+		// With existing set, the database key is the id of an existing JDBC
+		// database; otherwise it is the name for the new database
 		String databaseId = UploadInputUtility.getEngineNameOrId(this.store,
 				this.keyValue.get(ReactorKeysEnum.DATABASE.getKey()));
 		String userPassedExisting = this.keyValue.get(this.keysToGet[3]);
@@ -225,6 +232,8 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 				}
 			}
 
+			// Reached only when the create succeeded, since a failure rethrows
+			// above after the cleanup
 			SecurityEngineUtils.addEngineOwner(user, this.databaseId);
 		}
 
@@ -241,6 +250,9 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 		Map<String, Object> connectionDetails = getConDetails();
 		if (connectionDetails != null) {
 			String host = (String) connectionDetails.get(AbstractSqlQueryUtil.HOSTNAME);
+			// When the host names a file in the insight folder, the file is copied
+			// into the new database folder and the host points at the copy; the
+			// original is deleted once the metadata is written
 			if (host != null && !(host = host.trim()).isEmpty()) {
 				String testUpdatedHost = this.insight.getAbsoluteInsightFolderPath(host);
 				originalFileLocation = new File(testUpdatedHost);
@@ -260,6 +272,8 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 			}
 		}
 
+		// The driver comes from the RDBMS type key, or the driver name key when
+		// the type is missing
 		String driver = (String) connectionDetails.get(Constants.RDBMS_TYPE);
 		if (driver == null) {
 			driver = (String) connectionDetails.get(AbstractSqlQueryUtil.DRIVER_NAME);
@@ -288,6 +302,7 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 		if (newMetamodel == null) {
 			throw new IllegalArgumentException("Must define the metamodel portions we are uploading");
 		}
+		// Each table key is "table.primaryKey", mapped to the table's columns
 		Map<String, List<String>> nodesAndProps = (Map<String, List<String>>) newMetamodel
 				.get(ExternalJdbcSchemaReactor.TABLES_KEY);
 		List<Map<String, Object>> relationships = (List<Map<String, Object>>) newMetamodel
@@ -437,6 +452,8 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 
 			int removedColumnCount = removedColumns.values().stream().mapToInt(Set::size).sum();
 			int addedColumnCount = addedColumns.values().stream().mapToInt(Map::size).sum();
+			// The relationships count as a change only when one of them is not in
+			// the OWL yet
 			boolean addsRelationships = relationships != null && !newRDBMSStructure.isEmpty()
 					&& hasMissingRelationships(owlEngine, relationships);
 			if (removedTables.isEmpty() && removedColumnCount == 0 && addedTables.isEmpty() && addedColumnCount == 0
@@ -522,10 +539,14 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 			String instanceName = Utility.getInstanceName(relations[2]);
 			String[] tablesAndPrimaryKeys = instanceName.split("\\.");
 
+			// The physical name is fromTable.fromJoinCol.toTable.toJoinCol, so the
+			// parts are read as table and column pairs
 			for (int i = 0; i + 1 < tablesAndPrimaryKeys.length; i += 2) {
 				Set<String> removed = removedColumns.get(tablesAndPrimaryKeys[i]);
 				String column = tablesAndPrimaryKeys[i + 1];
 				if (removed != null && removed.stream().anyMatch(column::equalsIgnoreCase)) {
+					// Removes the triple that joins the two tables and the triple
+					// that declares the relationship a Relation
 					owlEngine.removeFromBaseEngine(new Object[] { relations[0], relations[2], relations[1], true });
 					owlEngine.removeFromBaseEngine(new Object[] { relations[2], RDFS.SUBPROPERTYOF.toString(),
 							"http://semoss.org/ontologies/Relation", true });

@@ -61,8 +61,8 @@ public class WorkDeleteWikiPageReactor extends AbstractCollaborationReactor {
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Deletes a non-system, non-source Markdown page from the signed-in user's personal knowledge wiki")
-				.key(PATH, "Bundle-relative .md path to delete (system files and references/sources/* cannot be deleted)")
+				"Deletes a non-system page from the signed-in user's personal knowledge wiki; deleting a source capture also deletes the file it describes")
+				.key(PATH, "Bundle-relative .md path to delete (system files cannot be deleted)")
 				.output(Map.class, "Deletion result: deleted, path");
 	}
 }

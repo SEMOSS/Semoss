@@ -28,6 +28,7 @@
 package prerna.notifications;
 
 import org.apache.commons.lang3.StringUtils;
+import org.javatuples.Pair;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
@@ -49,7 +50,7 @@ public final class NotificationService {
 			throw new IllegalArgumentException("Project does not exist or user is not an editor of the project");
 		}
 		return createAppNotification(projectId, NotificationConstants.Audience.APP_MEMBERS, null, null,
-				creator == null ? null : User.getSingleLogginName(creator), title, message, priority);
+				User.getPrimaryUserIdAndTypePair(creator), title, message, priority);
 	}
 
 	/**
@@ -80,7 +81,7 @@ public final class NotificationService {
 			throw new IllegalArgumentException(
 					"Insight user does not have an access token for the primary login provider");
 		}
-		return createAppUserNotification(projectId, requireValue(token.getId(), "user id"), provider.toString(), title,
+		return createAppUserNotification(projectId, requireValue(token.getId(), "user id"), provider.getLabel(), title,
 				message, priority);
 	}
 
@@ -98,9 +99,13 @@ public final class NotificationService {
 	 * <p>
 	 * Server-side only: never expose this through a reactor, or callers could
 	 * message arbitrary users.
+	 *
+	 * @param senderId   the user id of the login that sends it
+	 * @param senderType the login type of that login, such as {@code NATIVE}
 	 */
 	public static String createCollaborationNotification(String notificationId, String type, String recipientId,
-			String recipientType, String title, String message, String senderId, String roomId, String metadataJson) {
+			String recipientType, String title, String message, String senderId, String senderType, String roomId,
+			String metadataJson) {
 		String normalizedTitle = requireValue(title, "title");
 		if (normalizedTitle.length() > 255) {
 			throw new IllegalArgumentException("Notification title cannot exceed 255 characters");
@@ -113,7 +118,7 @@ public final class NotificationService {
 				normalizedTitle, requireValue(message, "message"), NotificationConstants.Priority.NORMAL,
 				NotificationConstants.DisplaySurface.BELL, NotificationConstants.Source.USER, senderId,
 				targetId == null ? NotificationConstants.Target.NONE : NotificationConstants.Target.ROOM, targetId,
-				metadataJson, senderId);
+				metadataJson, Pair.with(senderId, senderType));
 	}
 
 	/**
@@ -127,11 +132,17 @@ public final class NotificationService {
 	private static String createAppUserNotification(String projectId, String userId, String userType, String title,
 			String message, String priority) {
 		return createAppNotification(projectId, NotificationConstants.Audience.USER, requireValue(userId, "user id"),
-				requireValue(userType, "user type"), userId, title, message, priority);
+				requireValue(userType, "user type"), Pair.with(userId, userType), title, message, priority);
 	}
 
+	/**
+	 * Inserts an announcement in a project's app scope.
+	 *
+	 * @param createdBy the login that makes it, as its user id and login type, or
+	 *                  null when not known
+	 */
 	private static String createAppNotification(String projectId, String audienceType, String audienceId,
-			String audienceUserType, String createdBy, String title, String message, String priority) {
+			String audienceUserType, Pair<String, String> createdBy, String title, String message, String priority) {
 		String normalizedProjectId = requireValue(projectId, "project id");
 		String normalizedTitle = requireValue(title, "title");
 		if (normalizedTitle.length() > 255) {

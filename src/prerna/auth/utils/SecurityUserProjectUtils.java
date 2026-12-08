@@ -27,13 +27,8 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -67,119 +62,28 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
 		List<String> projectIdList = QueryExecutionUtility.flushToListString(securityDb, qs);
 		return projectIdList;
 	}
 
 	/**
-	 * Get what permission the user has for a given app
-	 * 
-	 * @param userId
-	 * @param projectId
-	 * @param insightId
-	 * @return
+	 * Get one login's own grant level on a project: the grant with its id and its
+	 * login type.
+	 *
+	 * @param userId    the login's id
+	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
+	 *                  id under any type
+	 * @param projectId the project
+	 * @return the level's id, or null when the login holds no grant
 	 */
-	public static String getActualUserProjectPermission(User user, String projectId) {
+	public static Integer getUserProjectPermission(String userId, String userType, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
-		String userPermission = null;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					int permission = ((Number) val).intValue();
-					userPermission = AccessPermissionEnum.getPermissionValueById(permission);
-					break;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve the user's effective project permission.", e);
-		}
-		if (userPermission != null) {
-			return userPermission;
-		}
-
-		// see if project is public
-		if (SecurityProjectUtils.projectIsGlobal(projectId)) {
-			return AccessPermissionEnum.READ_ONLY.getPermission();
-		}
-
-		return null;
-	}
-
-	public static List<String> getActualGroupUserProjectPermission(User user, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("GROUPPROJECTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("GROUPPROJECTPERMISSION__PROJECTID", "==", projectId));
-
-		qs.addExplicitFilter(getUserGroupPermissionFilter(user, "GROUPPROJECTPERMISSION__"));
-
-		List<String> permissions = new ArrayList<>();
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					int permission = ((Number) val).intValue();
-					permissions.add(AccessPermissionEnum.getPermissionValueById(permission));
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve the user's effective group-based project permission.", e);
-			throw new IllegalArgumentException("Error during getting the project permission");
-		}
-
-		// see if project is public
-		if (SecurityProjectUtils.projectIsGlobal(projectId)) {
-			permissions.add(AccessPermissionEnum.READ_ONLY.getPermission());
-		}
-
-		return permissions;
-	}
-
-	public static String getHighestProjectPermission(String userPermission, List<String> groupUserPermissions) {
-		Map<Integer, String> map = new HashMap<>();
-		if (userPermission != null) {
-			map.put(AccessPermissionEnum.getIdByPermission(userPermission), userPermission);
-		}
-		if (groupUserPermissions != null) {
-			for (String permission : groupUserPermissions) {
-				map.put(AccessPermissionEnum.getIdByPermission(permission), permission);
-			}
-		}
-		if (map.isEmpty()) {
-			return null;
-		}
-		Set<Entry<Integer, String>> mpset = map.entrySet();
-		int minPermissionId = Integer.MAX_VALUE;
-		for (Entry<Integer, String> i : mpset) {
-			minPermissionId = Math.min(minPermissionId, i.getKey());
-		}
-		return map.get(minPermissionId);
-	}
-
-	/**
-	 * Get the project permissions for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param projectId
-	 * @return
-	 */
-	public static Integer getUserProjectPermission(String singleUserId, String projectId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", singleUserId));
+		qs.addExplicitFilter(getLoginGrantsFilter("PROJECTPERMISSION", userId, userType));
 		Integer permission = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -208,8 +112,7 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
 		// TODO: account for different logins with different levels of access
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
 		Integer permission = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -226,22 +129,20 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if the user is the owner of a project
-	 * 
-	 * @param userFilters
-	 * @param engineId
-	 * @return
+	 * Determine if the user is the owner of a project: one of their logins holds
+	 * OWNER on it.
+	 *
+	 * @param user      the user; their logins come from the session
+	 * @param projectId the project
+	 * @return true when one of the user's logins owns the project
 	 */
 	public static boolean userIsOwner(User user, String projectId) {
-		return userIsOwner(getUserFiltersQs(user), projectId);
-	}
-
-	static boolean userIsOwner(Collection<String> userIds, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
+		// Any one of the user's logins holding OWNER makes the user an owner
 		boolean isOwner = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -276,13 +177,13 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		OrQueryFilter orFilter = new OrQueryFilter();
 		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
 		AndQueryFilter directAccess = new AndQueryFilter();
-		directAccess.addFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		directAccess.addFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
 		directAccess.addFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.CONST_INT));
 		orFilter.addFilter(directAccess);
 		qs.addExplicitFilter(orFilter);
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTID", "==", projectId));
+		// The left join keeps a public project that has no grant rows
 		qs.addRelation("PROJECT", "PROJECTPERMISSION", "left.outer.join");
 		boolean canView = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -306,8 +207,8 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
+		// Any one of the user's logins holding edit or owner is enough
 		boolean canEdit = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -336,20 +237,12 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 	 */
 	static int getMaxUserProjectPermission(User user, String projectId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		// String userFilters = getUserFilters(user);
-		// // query the database
-		// String query = "SELECT DISTINCT ENGINEPERMISSION.PERMISSION FROM
-		// ENGINEPERMISSION "
-		// + "WHERE ENGINEID='" + engineId + "' AND USERID IN " + userFilters + " ORDER
-		// BY PERMISSION";
-		// IRawSelectWrapper wrapper =
-		// WrapperManager.getInstance().getRawWrapper(securityDb, query);
-
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
+		// Ascending ids put the highest level first, and a user with no grant counts
+		// as Read-Only
 		qs.addOrderBy(new QueryColumnOrderBySelector("PROJECTPERMISSION__PERMISSION"));
 		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -366,20 +259,24 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Check if the user has access to the project
-	 * 
-	 * @param projectId
-	 * @param userId
-	 * @return
-	 * @throws Exception
+	 * Checks whether a login holds a grant on a project: one with its id and its
+	 * login type.
+	 *
+	 * @param projectId the project
+	 * @param userId    the login's id
+	 * @param userType  the login's type, such as {@code NATIVE}; null matches the
+	 *                  id under any type
+	 * @return whether the login holds a grant
+	 * @throws Exception when the query fails
 	 */
-	public static boolean checkUserHasAccessToProject(String projectId, String userId) throws Exception {
+	public static boolean checkUserHasAccessToProject(String projectId, String userId, String userType)
+			throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
 		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__USERID"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PROJECTID", "==", projectId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("PROJECTPERMISSION", userId, userType));
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			return wrapper.hasNext();
 		} catch (Exception e) {
@@ -429,8 +326,11 @@ class SecurityUserProjectUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
+		// Joined to SMSS_USER for each login's own grant, and to PERMISSION for the
+		// level's name
 		qs.addRelation("SMSS_USER", "PROJECTPERMISSION", "inner.join");
 		qs.addRelation("PROJECTPERMISSION", "PERMISSION", "inner.join");
+		// Owners first, then editors, then read-only users
 		qs.addOrderBy(new QueryColumnOrderBySelector("PERMISSION__ID"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("SMSS_USER__ID"));
 		if (limit > 0) {

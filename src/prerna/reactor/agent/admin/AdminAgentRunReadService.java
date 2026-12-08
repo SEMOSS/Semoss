@@ -27,9 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.agent.admin;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -130,8 +128,7 @@ public final class AdminAgentRunReadService {
 	public List<Map<String, Object>> getUserOptions(String search, long limit) {
 		String text = ValueUtils.trimToNull(search);
 		List<Pair<String, String>> named = text == null ? List.of() : findUsersByName(text);
-		List<Map<String, Object>> users = withoutUntypedDuplicates(
-				AgentRunStore.getRoomUsersForAdmin(access, text, named, limit));
+		List<Map<String, Object>> users = AgentRunStore.getRoomUsersForAdmin(access, text, named, limit);
 		addUsers(users);
 		return users;
 	}
@@ -215,11 +212,9 @@ public final class AdminAgentRunReadService {
 	}
 
 	/**
-	 * Adds each room's user as the security database has them: their name, email
-	 * and login type, with one read for every room. A room whose runs store a login
-	 * type gets that login; one with none gets its id's login only when the id has
-	 * just one, since otherwise its login is not known. A user who is no longer
-	 * there keeps only their id and stored type.
+	 * Adds each room's user as the security database has them: the name and email
+	 * of the login the room's runs store, with one read for every room. A user who
+	 * is no longer there keeps only their id and stored type.
 	 *
 	 * @param rooms the rooms, each with its {@code userId} and {@code userType}
 	 */
@@ -235,11 +230,9 @@ public final class AdminAgentRunReadService {
 		for (Map<String, Object> room : rooms) {
 			String userType = ValueUtils.trimToNull(room.get("userType"));
 			Map<String, String[]> logins = users.getOrDefault(ValueUtils.trimToNull(room.get("userId")), Map.of());
-			String[] user = userType != null ? logins.get(userType)
-					: logins.size() == 1 ? logins.values().iterator().next() : null;
+			String[] user = userType == null ? null : logins.get(userType);
 			room.put("userName", user == null ? null : user[0]);
 			room.put("userEmail", user == null ? null : user[1]);
-			room.put("userType", user == null ? userType : user[2]);
 		}
 	}
 
@@ -292,30 +285,6 @@ public final class AdminAgentRunReadService {
 			classLogger.warn("Unable to search the users by name; the user filter matches ids only", e);
 			return List.of();
 		}
-	}
-
-	/**
-	 * Drops a user's row with no login type when the same id has one with a type,
-	 * since a typed user's filter matches the untyped runs too.
-	 *
-	 * @param users the users, each with its {@code userId} and {@code userType}
-	 * @return the users to offer, in the same order
-	 */
-	private static List<Map<String, Object>> withoutUntypedDuplicates(List<Map<String, Object>> users) {
-		Set<String> typedIds = new HashSet<>();
-		for (Map<String, Object> user : users) {
-			if (ValueUtils.trimToNull(user.get("userType")) != null) {
-				typedIds.add(ValueUtils.trimToNull(user.get("userId")));
-			}
-		}
-		List<Map<String, Object>> offered = new ArrayList<>();
-		for (Map<String, Object> user : users) {
-			if (ValueUtils.trimToNull(user.get("userType")) != null
-					|| !typedIds.contains(ValueUtils.trimToNull(user.get("userId")))) {
-				offered.add(user);
-			}
-		}
-		return offered;
 	}
 
 	/**

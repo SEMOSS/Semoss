@@ -120,7 +120,7 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 				assertEquals("READ_ONLY", event.getAsJsonObject("oldValueRaw").get("permission").getAsString());
 				assertEquals("EDIT", event.getAsJsonObject("newValueRaw").get("permission").getAsString());
 				// A separate pooled read sees the committed permission, not an in-flight write.
-				assertEquals(2, SecurityProjectUtils.getUserProjectPermission(MEMBER, PROJECT));
+				assertEquals(2, SecurityProjectUtils.getUserProjectPermission(MEMBER, null, PROJECT));
 				return null;
 			});
 			if (succeeds) {
@@ -129,7 +129,7 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 			} else {
 				assertThrows(IllegalArgumentException.class,
 						() -> SecurityProjectUtils.editProjectUserPermissions(actor, PROJECT, requests, null));
-				assertEquals(3, SecurityProjectUtils.getUserProjectPermission(MEMBER, PROJECT));
+				assertEquals(3, SecurityProjectUtils.getUserProjectPermission(MEMBER, null, PROJECT));
 				audit.verifyNoInteractions();
 			}
 		}
@@ -143,11 +143,11 @@ class ProjectPermissionAuditUnitTests extends AbstractSecurityUtilsUnitTestsSetu
 		try (var utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
 				var audit = mockStatic(UserAuditTrailUtils.class)) {
 			utility.when(Utility::isUserTrackingEnabled).thenReturn(true);
-			assertDoesNotThrow(() -> admin.grantAllProjects(MEMBER, "EDIT", true, actor));
-			assertDoesNotThrow(() -> admin.grantAllEngines(MEMBER, "EDIT", true, null, actor));
+			assertDoesNotThrow(() -> admin.grantAllProjects(MEMBER, null, "EDIT", true, actor));
+			assertDoesNotThrow(() -> admin.grantAllEngines(MEMBER, null, "EDIT", true, null, actor));
 			audit.verifyNoInteractions();
-			assertEquals(3, SecurityProjectUtils.getUserProjectPermission(MEMBER, PROJECT));
-			assertEquals(3, SecurityEngineUtils.getUserEnginePermission(MEMBER, "auditengine"));
+			assertEquals(3, SecurityProjectUtils.getUserProjectPermission(MEMBER, null, PROJECT));
+			assertEquals(3, SecurityEngineUtils.getUserEnginePermission(MEMBER, null, "auditengine"));
 		}
 	}
 

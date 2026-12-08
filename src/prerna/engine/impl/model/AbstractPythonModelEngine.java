@@ -59,6 +59,7 @@ import prerna.engine.impl.model.responses.BatchStatusResponse;
 import prerna.engine.impl.model.responses.BatchSubmissionResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.responses.MultiModalEmbeddingsModelEngineResponse;
+import prerna.engine.impl.model.serving.ServedModelGuard;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
@@ -235,6 +236,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	 * aliases the python message builders accept.
 	 */
 	private static boolean hasMaxTokensParam(Map<String, Object> parameters) {
+		// The same names ModelUsageRestrictionUtility.requestedMaxTokens reads
 		return parameters.containsKey(MAX_TOKENS) || parameters.containsKey("max_completion_tokens")
 				|| parameters.containsKey("max_output_tokens") || parameters.containsKey("max_new_tokens");
 	}
@@ -271,8 +273,11 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	 * Caller-supplied values never override engine metadata (including in routers).
 	 */
 	private Map<String, Object> withInputModalities(Map<String, Object> parameters) {
+		// A copy, so the caller's parameters are not changed
 		Map<String, Object> prepared = parameters == null ? new HashMap<>() : new HashMap<>(parameters);
+		// A caller's own value is dropped; only the engine's metadata sets it
 		prepared.remove(INPUT_MODALITIES_PARAM);
+		// Clients that prepare documents get the engine's modality names, sorted
 		if (supportsDocumentInputProcessing() && this.inputModalities != null) {
 			prepared.put(INPUT_MODALITIES_PARAM, this.inputModalities.stream().map(Enum::name).sorted().toList());
 		}
@@ -283,6 +288,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	 * This method checks whether the socket client is instantiated and connected.
 	 */
 	protected void checkSocketStatus() {
+		// Under the wrapper's create lock, a missing or disconnected client is shut
+		// down and startServer starts the process; -1 leaves the port to it
 		this.cpw.getOrStartSocketClient(() -> startServer(-1));
 	}
 
@@ -297,15 +304,39 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		this.cpw.getSocketClient().executeCommand(prefixPayload);
 	}
 
+	/**
+	 * Runs one ask through the engine's Python process and returns the model's
+	 * reply. The parameters become keyword arguments of the Python client's
+	 * {@code ask}. The input message is not read here: the model gets the
+	 * {@code message_json} in the parameters, which the caller puts there.
+	 *
+	 * @param inputMessage the message the model answers
+	 * @param insight      the insight of the call, for the room check and the
+	 *                     Python call
+	 * @param roomId       the room the call is made in
+	 * @param parameters   the call's parameters, with its {@code message_json}
+	 * @return the model's reply, or an error response when the client caught a
+	 *         provider error
+	 * @throws IllegalArgumentException when the room is closed, the model does not
+	 *                                  take the thinking or effort asked for, or
+	 *                                  the reply cannot be read
+	 * @throws ModelUsageLimitException when the client finds the call does not fit
+	 *                                  in what is left of the usage limit
+	 */
 	@Override
 	public AskModelEngineResponse askCall(InputMessage inputMessage, Insight insight, String roomId,
 			Map<String, Object> parameters) {
-		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserId(), roomId)) {
+		// A room its user removed, or that a guardrail or an admin closed, takes
+		// no more asks
+		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserIdAndType(), roomId)) {
 			throw new IllegalArgumentException(
 					"The room being referenced has been permanently closed. Please open a new room");
 		}
+		// Starts the engine's Python process when it is not running
 		checkSocketStatus();
 
+		// A copy of the parameters from here on, so the caller's map is not
+		// changed; it carries the engine's input modalities to the client
 		parameters = withInputModalities(parameters);
 
 		// ride the engine's saved built-in tool selection and max output
@@ -322,9 +353,13 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			}
 		}
 
+		// Thinking and effort as the model's reasoning metadata allows, and no
+		// temperature for a model that takes none
 		parameters = applyReasoningParameters(parameters);
 		parameters = applyTemperatureParameter(parameters);
 
+		// The Python call: the client object's ask, with each parameter as a
+		// keyword argument written as a Python value
 		StringBuilder callMaker = new StringBuilder(varName + ".ask(");
 		if (parameters != null && !parameters.isEmpty()) {
 			Iterator<Map.Entry<String, Object>> paramEntries = parameters.entrySet().iterator();
@@ -339,6 +374,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			}
 		}
 
+		// The prefix the engine sent the process when it started goes on last
 		if (this.prefix != null) {
 			callMaker.append(", prefix='").append(prefix).append("'");
 		}
@@ -347,24 +383,32 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 		classLogger.debug("Running model ask for {}", this.engineId);
 
+		// This thread waits here for the process's reply. The socket client's reader
+		// thread matches the stream payloads sent meanwhile to this call and hands
+		// them to PixelJobManager.addStreamOut under this thread's job id
 		Object output = pyTranslator.runDirectPyNoCancelTrace(insight, callMaker.toString());
 		// the client refused the call before the provider saw it: it does not fit in
 		// what is left of the usage limit
 		if (ModelUsageTicket.callDoesNotFit(output)) {
 			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
 		}
+		// The reply map becomes a response: a reply, or an error response when the
+		// client caught a provider error
 		AskModelEngineResponse response = null;
 		try {
 			response = AskModelEngineResponse.fromObject(output);
 		} catch (Exception e) {
+			// A reply that cannot be read fails the call
 			classLogger.error("Could not create model response object", e);
 			throw new IllegalArgumentException(e.getMessage());
 		}
 
-		// DON'T UPDATE CHAT HISTORY IF RESPONSE IS AN ERRROR
-		if (response instanceof AskErrorModelEngineResponse) {
+		if (response instanceof AskErrorModelEngineResponse error) {
+			// An error response is logged and returned, for AbstractModelEngine.askRoom
+			// to turn into an exception
 			classLogger.warn("Model returned an error: {}", response.getStringResponse());
-			return response;
+			// the engine of a model KServe serves says so when that model is not running
+			return ServedModelGuard.explain(this.smssProp, error);
 		}
 
 		return response;

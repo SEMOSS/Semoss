@@ -56,6 +56,7 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.UploadInputUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 
@@ -66,6 +67,8 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 	static final String ENGINE_ID_KEY = "ENGINEID";
 	static final String USER_ID_KEY = "USERID";
 	static final String PERMISSION_KEY = "PERMISSION";
+	/** Optional: the person's login type, such as NATIVE */
+	static final String TYPE_KEY = "TYPE";
 
 	private Logger logger = null;
 
@@ -135,6 +138,7 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 		}
 		processor.clear();
 
+		// The sheet is read over the first table range found on the first sheet
 		ExcelQueryStruct qs = new ExcelQueryStruct();
 		qs.setSheetName(sheetName);
 		qs.setSheetRange(range);
@@ -149,8 +153,10 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 	 * Reads the people to give access from the file, leaving out anyone who has
 	 * access to their engine already.
 	 *
-	 * @return for each engine, the people to give access, with {@code userid} and
-	 *         {@code permission}
+	 * @return for each engine, the people to give access, with {@code userid},
+	 *         {@code permission} and, when the file gives one, the login
+	 *         {@code type}; a row with no login type takes the type of the id's
+	 *         sole login
 	 */
 	private Map<String, List<Map<String, Object>>> readExcelFile(ExcelSheetFileIterator helper) {
 		String[] excelHeaders = helper.getHeaders();
@@ -159,6 +165,7 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 		int idxEngine = excelHeadersList.indexOf(ENGINE_ID_KEY);
 		int idxUser = excelHeadersList.indexOf(USER_ID_KEY);
 		int idxRole = excelHeadersList.indexOf(PERMISSION_KEY);
+		int idxType = excelHeadersList.indexOf(TYPE_KEY);
 
 		if (idxEngine < 0 || idxUser < 0 || idxRole < 0) {
 			throw new IllegalArgumentException("One or more headers are missing from the excel");
@@ -172,6 +179,7 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 			String engineId = (String) row[idxEngine];
 			String userId = (String) row[idxUser];
 			String role = (String) row[idxRole];
+			String userType = idxType < 0 ? null : ValueUtils.trimToNull(row[idxType]);
 
 			if (engineId == null || engineId.isEmpty()) {
 				throw new IllegalArgumentException(
@@ -183,16 +191,21 @@ public class AdminUploadEnginePermissionsReactor extends AbstractReactor {
 			if (role == null || role.isEmpty()) {
 				throw new IllegalArgumentException("Must have the role for the user defined - check row " + counter);
 			}
+			// The PERMISSION cell holds a level's name, OWNER, EDIT or READ_ONLY, and
+			// any other value fails the upload
 			AccessPermissionEnum permission = AccessPermissionEnum.valueOf(role);
 
 			// people who have access already keep it
-			if (SecurityEngineUtils.getUserEnginePermission(userId, engineId) != null) {
+			if (SecurityEngineUtils.getUserEnginePermission(userId, userType, engineId) != null) {
 				logger.info("User id = {} already has access to engine = {} - skipping record for upload", userId,
 						engineId);
 				continue;
 			}
 			Map<String, Object> entry = new HashMap<>();
 			entry.put("userid", userId);
+			if (userType != null) {
+				entry.put("type", userType);
+			}
 			entry.put("permission", permission.getPermission());
 			permissionsByEngine.computeIfAbsent(engineId, id -> new ArrayList<>()).add(entry);
 			counter++;
