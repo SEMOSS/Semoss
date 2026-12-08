@@ -184,7 +184,7 @@ class MicrosoftOutlookArchiveUnitTests {
 
 	@Test
 	void theArchiveIsListedUnderItsOwnNameWithEveryIdMarked() {
-		List<FolderNode> folders = MicrosoftOutlookArchive.folders("test-token");
+		List<FolderNode> folders = MicrosoftOutlookArchive.folders("test-token", 100);
 		assertEquals(List.of("Online Archive", "Online Archive/Inbox", "Online Archive/Inbox/Projects",
 				"Online Archive/2023"), folders.stream().map(FolderNode::path).toList());
 		assertEquals(List.of(0, 1, 2, 1), folders.stream().map(FolderNode::depth).toList());
@@ -204,10 +204,10 @@ class MicrosoftOutlookArchiveUnitTests {
 	@Test
 	void aMailboxWithoutAnArchiveOrWhoseArchiveCannotBeFoundListsNoArchiveFolders() {
 		settings = "{\"primaryMailboxId\":\"MBX:e0643f21@a7809c93\"}";
-		assertEquals(List.of(), MicrosoftOutlookArchive.folders("test-token"));
+		assertEquals(List.of(), MicrosoftOutlookArchive.folders("test-token", 100));
 		// a sign in that may not read the settings still lists the main mailbox
 		settings = null;
-		assertEquals(List.of(), MicrosoftOutlookArchive.folders("test-token"));
+		assertEquals(List.of(), MicrosoftOutlookArchive.folders("test-token", 100));
 		assertEquals(List.of(SETTINGS, SETTINGS), requests);
 
 		Map<?, ?> listed = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of());
@@ -226,6 +226,35 @@ class MicrosoftOutlookArchiveUnitTests {
 		assertNull(((Map<?, ?>) folders.get(2)).get("wellKnownName"));
 		assertEquals("Online Archive/Inbox", ((Map<?, ?>) folders.get(2)).get("path"));
 		assertEquals(2L, ((Map<?, ?>) folders.get(2)).get("totalCount"));
+	}
+
+	@Test
+	void theFolderListingIsReadABatchAtATimeAndSaysWhenMoreFollow() {
+		// five in all: the main Inbox, then the archive, its Inbox, Projects inside that, and 2023
+		Map<?, ?> first = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("limit", "2"));
+		assertEquals(List.of("main-inbox", "archive:root-id"), ids(first));
+		assertEquals(true, first.get("hasMore"));
+		// read as far as one folder past the batch, so not the folders inside the archive's Inbox
+		assertFalse(requests.stream().anyMatch(url -> url.contains("/childFolders")), requests::toString);
+
+		Map<?, ?> second = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("limit", "2", "offset", "2"));
+		assertEquals(List.of("archive:in-id", "archive:p-id"), ids(second));
+		assertEquals(true, second.get("hasMore"));
+
+		Map<?, ?> last = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("limit", "2", "offset", "4"));
+		assertEquals(List.of("archive:old-id"), ids(last));
+		assertEquals(false, last.get("hasMore"));
+	}
+
+	@Test
+	void aBatchTheMainMailboxFillsStillSaysTheArchiveFollows() {
+		Map<?, ?> listed = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("limit", "1"));
+		assertEquals(List.of("main-inbox"), ids(listed));
+		assertEquals(true, listed.get("hasMore"));
+	}
+
+	private static List<?> ids(Map<?, ?> listed) {
+		return ((List<?>) listed.get("folders")).stream().map(entry -> ((Map<?, ?>) entry).get("id")).toList();
 	}
 
 	@Test
