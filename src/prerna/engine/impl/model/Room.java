@@ -28,7 +28,9 @@
 package prerna.engine.impl.model;
 
 import java.io.File;
+import java.io.InterruptedIOException;
 import java.io.Serializable;
+import java.net.SocketTimeoutException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -79,12 +81,17 @@ import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.om.Insight;
+import prerna.om.ThreadStore;
 import prerna.playground.PlaygroundUtils;
 import prerna.reactor.agent.AgentUseAccess;
+import prerna.reactor.agent.exceptions.AgentCancelledException;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.sablecc2.PixelRunner;
+import prerna.sablecc2.comm.PixelJobManager;
+import prerna.sablecc2.comm.PixelJobRunner;
+import prerna.sablecc2.comm.PixelJobStatus;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.theme.PlaygroundThemeUtils;
 import prerna.util.SystemDefaultEngines;
@@ -470,8 +477,14 @@ public class Room implements Serializable {
 					applyInputUsageFromModelResponse(msg, llmResponse);
 					response = buildAssistantResponseFromModelResponse(llmResponse, modelEngine, msg);
 				} catch (Exception e) {
-					// A failure here adds nothing to the room and saves nothing
-					classLogger.error("Error running new message in room", e);
+					// A failure here adds nothing to the room and saves nothing. A stop is
+					// logged without its trace; any other failure is an error
+					if (wasStopped(e)) {
+						classLogger.info("Stopped running new message in room {}: {}", Utility.cleanLogString(room_id),
+								Utility.cleanLogString(e.getMessage()));
+					} else {
+						classLogger.error("Error running new message in room", e);
+					}
 					throw e;
 				}
 				// on success, add the message
@@ -1314,8 +1327,14 @@ public class Room implements Serializable {
 						messages.removeLast();
 					}
 				}
-				classLogger.error("Error adding the tool result message and getting a model response. Error: {}",
-						e.getMessage(), e);
+				// A stop is logged without its trace; any other failure is an error
+				if (wasStopped(e)) {
+					classLogger.info("Stopped getting a model response to the tool result message in room {}: {}",
+							Utility.cleanLogString(room_id), Utility.cleanLogString(e.getMessage()));
+				} else {
+					classLogger.error("Error adding the tool result message and getting a model response. Error: {}",
+							e.getMessage(), e);
+				}
 				throw e;
 			}
 		}
@@ -1349,6 +1368,35 @@ public class Room implements Serializable {
 			this.toolResponse = toolResponse;
 			this.toolResponseIdx = toolResponseIdx;
 		}
+	}
+
+	/**
+	 * Whether a model call failed because it was stopped rather than because of a
+	 * fault. Stopping an agent run interrupts the thread making the call, and
+	 * cancelling a pixel job also marks the job CANCELED; the call can surface
+	 * either as any exception type.
+	 *
+	 * @param failure the exception the model call threw
+	 * @return {@code true} when the call was stopped
+	 */
+	private static boolean wasStopped(Throwable failure) {
+		// A stop interrupts this thread. The flag is only read, so the caller's own
+		// cancel checks still see it
+		if (Thread.currentThread().isInterrupted()) {
+			return true;
+		}
+		// An interrupt that was caught and cleared, or an agent cancel, is in the cause
+		// chain. A socket timeout is an InterruptedIOException too, but a fault
+		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+			if (cause instanceof InterruptedException || cause instanceof AgentCancelledException
+					|| (cause instanceof InterruptedIOException && !(cause instanceof SocketTimeoutException))) {
+				return true;
+			}
+		}
+		// A cancelled pixel job can clear the flag as it ends the call
+		String jobId = ThreadStore.getJobId();
+		PixelJobRunner job = jobId == null ? null : PixelJobManager.getManager().getJob(jobId);
+		return job != null && job.getPixelJobStatus() == PixelJobStatus.CANCELED;
 	}
 
 	/**

@@ -1730,8 +1730,8 @@ public final class AgentRunStore {
 
 	/**
 	 * Transition a run from INPUT_REQUIRED back to SUBMITTED so the worker picks it
-	 * up and resumes. Called by {@code RunMCPToolReactor} after the user's decision
-	 * has been written to the room.
+	 * up and resumes. Called by {@code AgentToolDecisionHandler} after the user's
+	 * decision has been written to the room.
 	 */
 	public static boolean markResumed(String runId, String jobId) {
 		// Only from INPUT_REQUIRED, so a repeated resume, or one for a cancelled run,

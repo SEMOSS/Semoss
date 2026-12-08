@@ -473,7 +473,7 @@ public class SemossAgentHarness implements IAgentHarness {
 
 			if (ctx.isResumeMode()) {
 				// --- Resume mode ---
-				// The tool results were already written to the room by RunMCPToolReactor.
+				// AgentToolDecisionHandler already wrote the tool results to the room.
 				// If an older path already produced an assistant response, pick it up.
 				// Otherwise continue from the completed tool-result message here so the
 				// worker owns the post-HITL model call and harness prompt/tool context.

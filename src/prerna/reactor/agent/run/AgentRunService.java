@@ -339,15 +339,6 @@ public final class AgentRunService {
 	}
 
 	/**
-	 * Wake up the queue loop to scan for SUBMITTED runs. A resumed run wakes it
-	 * through {@link #signalWorkerForResume} or
-	 * {@link #signalWorkerForAutomationResume} instead.
-	 */
-	public void signalWorker() {
-		queueLoop.signal();
-	}
-
-	/**
 	 * Queue one terminal child's single-message delivery behind its parent room
 	 * turn.
 	 */
@@ -383,9 +374,9 @@ public final class AgentRunService {
 
 	/**
 	 * Wake up the queue loop and remember the insight for a resumed run. Called by
-	 * {@code RunMCPToolReactor} which runs on the user's HTTP request thread and
-	 * has a valid Insight. This ensures the queue loop can resume the run on this
-	 * node without needing cross-node insight reconstruction.
+	 * {@code AgentToolDecisionHandler}, which runs on the user's HTTP request
+	 * thread and has a valid Insight. This ensures the queue loop can resume the
+	 * run on this node without needing cross-node insight reconstruction.
 	 */
 	public void signalWorkerForResume(String runId, prerna.om.Insight insight) {
 		// The approving user's insight is kept for the resumed run's thread

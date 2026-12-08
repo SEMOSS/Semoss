@@ -118,8 +118,15 @@ public final class PermissionErrorRules {
 	}
 
 	/**
-	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} for a message
-	 * that reads the current rows, which is built only when the problem is found.
+	 * Adds a rule that throws an {@link IllegalArgumentException} when any problem
+	 * has the code, as
+	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} does, for a
+	 * message that reads the current rows, which is built only when the problem is
+	 * found.
+	 *
+	 * @param errorCode the type of problem
+	 * @param message   builds the message when the problem is found
+	 * @return these rules
 	 */
 	public PermissionErrorRules illegalArgument(PermissionProblem.ErrorCode errorCode, Supplier<String> message) {
 		rules.put(errorCode, problems -> new IllegalArgumentException(message.get()));
@@ -127,9 +134,15 @@ public final class PermissionErrorRules {
 	}
 
 	/**
-	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} for a bulk
-	 * method: the message is followed by the ids of everyone with the problem,
+	 * Adds a rule that throws an {@link IllegalArgumentException} when any problem
+	 * has the code, as
+	 * {@link #illegalArgument(PermissionProblem.ErrorCode, String)} does, for a
+	 * bulk method: the message is followed by the ids of everyone with the problem,
 	 * joined with commas.
+	 *
+	 * @param errorCode the type of problem
+	 * @param message   the text before the ids
+	 * @return these rules
 	 */
 	public PermissionErrorRules illegalArgumentWithIds(PermissionProblem.ErrorCode errorCode, String message) {
 		rules.put(errorCode, problems -> new IllegalArgumentException(message + idsWith(problems, errorCode)));

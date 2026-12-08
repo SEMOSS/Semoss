@@ -56,7 +56,7 @@ import prerna.util.ValueUtils;
  * <p>
  * Each row represents a single MCP tool call that was paused because its
  * {@code SMSS_MCP_EXECUTION} is {@code "ask"}. The harness creates rows when it
- * transitions a run to {@code INPUT_REQUIRED}; {@code RunMCPToolReactor}
+ * transitions a run to {@code INPUT_REQUIRED}; {@code AgentToolDecisionHandler}
  * updates them when the user decides; {@code GetAgentRunReactor} reads them to
  * surface pending actions to the UI.
  */
