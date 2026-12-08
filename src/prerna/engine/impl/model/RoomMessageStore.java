@@ -42,6 +42,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -141,16 +142,17 @@ public final class RoomMessageStore {
 	/**
 	 * Reloads a room's messages from its saved row, replacing the ones in memory.
 	 *
-	 * @param room   the room to reload
-	 * @param userId the room's owner, whose row is read
+	 * @param room          the room to reload
+	 * @param userIdAndType the id and login type of the room's owner, whose row is
+	 *                      read
 	 */
-	public static void refreshFromStore(Room room, String userId) {
+	public static void refreshFromStore(Room room, Pair<String, String> userIdAndType) {
 		// Without a room id or a user there is no row to read
-		if (room == null || room.getId() == null || userId == null) {
+		if (room == null || room.getId() == null || userIdAndType == null || userIdAndType.getValue0() == null) {
 			return;
 		}
 		// The room's saved row, read for its owner
-		Room persistedRoom = ModelInferenceLogsUtils.getRoomById(room.getId(), userId);
+		Room persistedRoom = ModelInferenceLogsUtils.getRoomById(room.getId(), userIdAndType);
 		// A room with no saved row keeps the messages it holds
 		if (persistedRoom == null) {
 			return;
@@ -174,18 +176,19 @@ public final class RoomMessageStore {
 	 * on and holds one, otherwise the saved row. Room.ask calls it under the room's
 	 * mutation lock, so the turn starts from every save that came before.
 	 *
-	 * @param room   the room to reload
-	 * @param userId the room's owner, whose row is read when needed
+	 * @param room          the room to reload
+	 * @param userIdAndType the id and login type of the room's owner, whose row is
+	 *                      read when needed
 	 */
-	public static void refreshFromLatestProjection(Room room, String userId) {
+	public static void refreshFromLatestProjection(Room room, Pair<String, String> userIdAndType) {
 		// Without a room id or a user there is nothing to reload
-		if (room == null || room.getId() == null || userId == null) {
+		if (room == null || room.getId() == null || userIdAndType == null || userIdAndType.getValue0() == null) {
 			return;
 		}
 		// Every save writes the Redis copy too, so it holds other servers' saves;
 		// the row is read when Redis is off or its copy is missing or bad
 		if (!RedisConnectionConfig.isRedisEnabled() || !refreshFromHotProjection(room)) {
-			refreshFromStore(room, userId);
+			refreshFromStore(room, userIdAndType);
 		}
 	}
 
@@ -351,11 +354,12 @@ public final class RoomMessageStore {
 	 * Saves a room's messages to its row, then to the Redis copy, under the room's
 	 * mutation lock.
 	 *
-	 * @param room   the room to save
-	 * @param userId the room's owner, whose row is written
+	 * @param room          the room to save
+	 * @param userIdAndType the id and login type of the room's owner, whose row is
+	 *                      written
 	 * @return true when the row was updated
 	 */
-	public static boolean persist(Room room, String userId) {
+	public static boolean persist(Room room, Pair<String, String> userIdAndType) {
 		// A cancelled agent run's threads stop here, before the room is written
 		checkWriteGuard(room);
 		// Taken again at once when this thread holds it already, as in Room.ask
@@ -366,7 +370,8 @@ public final class RoomMessageStore {
 			// throws before anything is written
 			validateSerializedProjection(room, messageHistory);
 			// The row is the lasting copy
-			boolean updated = ModelInferenceLogsUtils.llm2_updateRoomMessages(room.getId(), userId, messageHistory);
+			boolean updated = ModelInferenceLogsUtils.llm2_updateRoomMessages(room.getId(), userIdAndType,
+					messageHistory);
 			// The Redis copy follows; a failed update deletes it, so readers use the
 			// row
 			updateRedisProjection(room, messageHistory);
@@ -375,16 +380,17 @@ public final class RoomMessageStore {
 	}
 
 	/**
-	 * Saves a room's messages like {@link #persist(Room, String)}, and writes its
+	 * Saves a room's messages like {@link #persist(Room, Pair)}, and writes its
 	 * name and model to the row too.
 	 *
-	 * @param room     the room to save
-	 * @param userId   the room's owner, whose row is written
-	 * @param roomName the room's name
-	 * @param engineId the model engine's id
+	 * @param room          the room to save
+	 * @param userIdAndType the id and login type of the room's owner, whose row is
+	 *                      written
+	 * @param roomName      the room's name
+	 * @param engineId      the model engine's id
 	 * @return true when the row was updated
 	 */
-	public static boolean persist(Room room, String userId, String roomName, String engineId) {
+	public static boolean persist(Room room, Pair<String, String> userIdAndType, String roomName, String engineId) {
 		// A cancelled agent run's threads stop here, before the room is written
 		checkWriteGuard(room);
 		// Taken again at once when this thread holds it already, as in Room.ask
@@ -393,8 +399,8 @@ public final class RoomMessageStore {
 			String messageHistory = room.getMessagesAsString();
 			validateSerializedProjection(room, messageHistory);
 			// One update writes the messages, the name and the model
-			boolean updated = ModelInferenceLogsUtils.llm2_updateRoomMessages(room.getId(), userId, messageHistory,
-					roomName, engineId);
+			boolean updated = ModelInferenceLogsUtils.llm2_updateRoomMessages(room.getId(), userIdAndType,
+					messageHistory, roomName, engineId);
 			// The Redis copy follows the row
 			updateRedisProjection(room, messageHistory);
 			return updated;
@@ -405,22 +411,23 @@ public final class RoomMessageStore {
 	 * Append one deterministic platform message to the latest room projection.
 	 * Repeating the same message ID is a no-op.
 	 */
-	public static boolean appendPlatformMessageIfAbsent(String roomId, String userId, String messageId, String text,
-			AgentRunMessageContext agentRun) {
-		return appendPlatformMessageIfAbsent(roomId, userId, messageId, text, null, null, agentRun);
+	public static boolean appendPlatformMessageIfAbsent(String roomId, Pair<String, String> userIdAndType,
+			String messageId, String text, AgentRunMessageContext agentRun) {
+		return appendPlatformMessageIfAbsent(roomId, userIdAndType, messageId, text, null, null, agentRun);
 	}
 
 	/**
 	 * Same, with a display version of the text (the model still reads {@code text})
 	 * and display ornaments.
 	 */
-	public static boolean appendPlatformMessageIfAbsent(String roomId, String userId, String messageId, String text,
-			String uiText, Map<String, Object> ornaments, AgentRunMessageContext agentRun) {
+	public static boolean appendPlatformMessageIfAbsent(String roomId, Pair<String, String> userIdAndType,
+			String messageId, String text, String uiText, Map<String, Object> ornaments,
+			AgentRunMessageContext agentRun) {
 		// The room's lock covers the read, the append and the save, so no other
 		// save lands in between
 		try (RoomMutationLock ignored = acquireMutationLock(roomId)) {
 			// The room as saved, read for its owner
-			Room room = ModelInferenceLogsUtils.getRoomById(roomId, userId);
+			Room room = ModelInferenceLogsUtils.getRoomById(roomId, userIdAndType);
 			// The owner has no room with this id
 			if (room == null) {
 				throw new IllegalArgumentException("Unable to find room " + roomId + " for its owner");
@@ -461,7 +468,7 @@ public final class RoomMessageStore {
 			message.setAgentRun(agentRun);
 			// Added and saved under the lock held; persist takes it again at once
 			room.getMessages().add(message);
-			if (!persist(room, userId)) {
+			if (!persist(room, userIdAndType)) {
 				throw new IllegalStateException("Unable to persist platform message for room " + roomId);
 			}
 			return true;
@@ -476,19 +483,20 @@ public final class RoomMessageStore {
 	 *
 	 * @return how many messages were appended
 	 */
-	public static int appendRoomMessages(String intoRoomId, String fromRoomId, String userId) {
+	public static int appendRoomMessages(String intoRoomId, String fromRoomId, Pair<String, String> userIdAndType) {
 		// A chat cannot merge into itself
 		if (intoRoomId.equals(fromRoomId)) {
 			throw new IllegalArgumentException("Pick a different chat to merge into");
 		}
-		// locked in id order, so two merges over the same pair cannot wait on each other
+		// locked in id order, so two merges over
+		// the same pair cannot wait on each other
 		String first = intoRoomId.compareTo(fromRoomId) < 0 ? intoRoomId : fromRoomId;
 		String second = first.equals(intoRoomId) ? fromRoomId : intoRoomId;
 		try (RoomMutationLock ignoredFirst = acquireMutationLock(first);
 				RoomMutationLock ignoredSecond = acquireMutationLock(second)) {
 			// Both rooms as saved, read for the user under both locks
-			Room into = ModelInferenceLogsUtils.getRoomById(intoRoomId, userId);
-			Room from = ModelInferenceLogsUtils.getRoomById(fromRoomId, userId);
+			Room into = ModelInferenceLogsUtils.getRoomById(intoRoomId, userIdAndType);
+			Room from = ModelInferenceLogsUtils.getRoomById(fromRoomId, userIdAndType);
 			// Either room is missing for this user
 			if (into == null || from == null) {
 				throw new IllegalArgumentException("Chat not found");
@@ -516,7 +524,7 @@ public final class RoomMessageStore {
 				into.getMessages().add(message);
 			}
 			// Saved under the locks held; an empty source saves nothing
-			if (!appended.isEmpty() && !persist(into, userId)) {
+			if (!appended.isEmpty() && !persist(into, userIdAndType)) {
 				throw new IllegalStateException("Unable to save the merged chat " + intoRoomId);
 			}
 			return appended.size();

@@ -38,6 +38,7 @@ import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.LoginTypeFill;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.security.SessionIds;
@@ -214,28 +215,30 @@ public class UserTrackingUtils {
 	 * Records that a user opened an insight. No-op when user tracking is disabled.
 	 *
 	 * @param insightId the id of the opened insight
-	 * @param userId    the id of the user who opened it
+	 * @param opener    the id and login type of the user who opened it; the type is
+	 *                  null when it is not known
 	 * @param origin    where the open originated from
 	 */
-	public static void trackInsightOpen(String insightId, String userId, String origin) {
+	public static void trackInsightOpen(String insightId, Pair<String, String> opener, String origin) {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, OPENED_ON, ORIGIN) " + "VALUES (?, ?, ?, ?)";
+		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, TYPE, OPENED_ON, ORIGIN) VALUES (?, ?, ?, ?, ?)";
 		try {
 			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
 				int index = 1;
 				ps.setString(index++, insightId);
-				ps.setString(index++, userId);
+				ps.setString(index++, opener.getValue0());
+				userTrackingDb.getQueryUtil().setNullableString(ps, index++, opener.getValue1());
 				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
 				ps.setString(index++, origin);
 
 				// execute
 			});
 		} catch (Exception e) {
-			classLogger.error("Failed to track insight open for insight {} by user {} (origin {})", insightId, userId,
-					origin, e);
+			classLogger.error("Failed to track insight open for insight {} by user {} of type {} (origin {})",
+					insightId, opener.getValue0(), opener.getValue1(), origin, e);
 		}
 	}
 
@@ -378,17 +381,29 @@ public class UserTrackingUtils {
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);
 		}
-		syncAuditIndexes(userTrackingDb);
+		syncIndexes(userTrackingDb);
 		AuditChainStore.initialize(userTrackingDb);
 	}
 
 	/**
-	 * Creates the audit trail indexes in their own transaction. Indexes only speed
-	 * up the admin audit query, so a failure is logged and never blocks startup.
+	 * Gives the INSIGHT_OPENS rows stored with no login type the type of their user
+	 * id's oldest login, on a thread of its own so startup does not wait for it.
+	 * Each server types the users in its own random order, one commit per user
+	 * ({@link LoginTypeFill#fillInBackground}). Call it after
+	 * {@link #initUserTrackerDatabase()}.
+	 */
+	public static void fillInsightOpenLoginTypesInBackground() {
+		LoginTypeFill.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS", "USERID", "TYPE",
+				null, null);
+	}
+
+	/**
+	 * Creates the audit trail and insight open indexes in their own transaction.
+	 * Indexes only speed up reads, so a failure is logged and never blocks startup.
 	 *
 	 * @param userTrackingDb the user tracking database
 	 */
-	private static void syncAuditIndexes(IRDBMSEngine userTrackingDb) {
+	private static void syncIndexes(IRDBMSEngine userTrackingDb) {
 		Connection conn = null;
 		try {
 			conn = userTrackingDb.getConnection();
@@ -397,13 +412,13 @@ public class UserTrackingUtils {
 				conn.commit();
 			}
 		} catch (Exception e) {
-			classLogger.warn("Unable to create the audit trail indexes", e);
+			classLogger.warn("Unable to create the user tracking indexes", e);
 			try {
 				if (conn != null && !conn.getAutoCommit()) {
 					conn.rollback();
 				}
 			} catch (Exception rollbackException) {
-				classLogger.warn("Unable to roll back the audit trail index creation", rollbackException);
+				classLogger.warn("Unable to roll back the user tracking index creation", rollbackException);
 			}
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);

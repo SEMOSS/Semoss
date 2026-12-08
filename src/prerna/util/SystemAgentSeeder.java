@@ -38,6 +38,7 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -100,12 +101,12 @@ public class SystemAgentSeeder {
 	private static final String SKILL_RESOURCE_TYPE = "SKILL";
 
 	/**
-	 * System agents carry no real owner. WORKSPACE.OWNER is only read for the
-	 * {@code is_creator} display flag, never for access control, so a null owner
-	 * keeps {@code is_creator=false} for every user and matches the null
+	 * System agents carry no real owner. WORKSPACE.OWNER and OWNER_TYPE are only
+	 * read for the {@code is_creator} display flag, never for access control, so a
+	 * null owner keeps {@code is_creator=false} for every user and matches the null
 	 * {@code PROJECT.CREATEDBY} produced by the global catalog path.
 	 */
-	private static final String SYSTEM_OWNER = null;
+	private static final Pair<String, String> SYSTEM_OWNER = Pair.with(null, null);
 
 	private static final int CONFIG_SCHEMA_VERSION = 1;
 
@@ -335,8 +336,9 @@ public class SystemAgentSeeder {
 		if (Constants.AGENT_APP_BUILDER.equals(agentId)) {
 			return APP_BUILDER_SYSTEM_PROMPT;
 		}
-		// the Collaboration Agent has none of its own: the harness gives every Collaboration
-		// chat and routine CollaborationPrompts.BASE_PROMPT, whichever agent runs it
+		// the Collaboration Agent has none of its own: the harness
+		// gives every Collaboration chat and routine
+		// CollaborationPrompts.BASE_PROMPT, whichever agent runs it
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return WORKFLOW_AUTOMATION_BUILDER_SYSTEM_PROMPT;
 		}
@@ -465,7 +467,10 @@ public class SystemAgentSeeder {
 		return config;
 	}
 
-	/** Office Agent uses the general runtime so one request can produce several formats. */
+	/**
+	 * Office Agent uses the general runtime so one request can produce several
+	 * formats.
+	 */
 	private static final String OFFICE_SYSTEM_PROMPT = """
 			You are Office Agent. Create, read, edit, and verify Word documents, PowerPoint presentations, and Excel workbooks. Complete the user's requested files with clear content, purposeful formatting, and native editable elements. Preserve their filenames, formats, source data, audience, templates, and branding.
 

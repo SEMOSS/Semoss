@@ -471,8 +471,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			doAnswer(call -> {
 				assertTrue(savedTokens.containsKey("ms-owner"));
 				return null;
@@ -545,8 +545,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			WorkInboxRoutine.save(user, config(true));
 			Map<String, Object> changed = config(true);
 			changed.put("time", "09:45");
@@ -630,8 +630,8 @@ class WorkInboxRoutineUnitTests {
 			assertEquals("completed", WorkInboxRoutine.run(insight).get("status"));
 			credentials.verify(() -> MicrosoftGraphCredentialStore.accessToken("ms-owner"),
 					times(alreadySaved ? 1 : 0));
-			// The refreshed pair the run left behind replaces the saved one; a
-			// subscription's sign-in served this run
+			// The refreshed pair the run left behind replaces the
+			// saved one; a subscription's sign-in served this run
 			// only and is never saved as background access.
 			credentials.verify(() -> MicrosoftGraphCredentialStore.save(any()), never());
 			if (alreadySaved) {
@@ -1050,8 +1050,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			Map<String, Object> on = config(true);
 			on.put("time", "09:45");
 			WorkInboxRoutine.save(user, on);
@@ -1081,8 +1081,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			Map<String, Object> section = WorkCustomRoutine.save(user, null, new HashMap<>(Map.of("name", "Client news",
 					"prompt", "List this week's news about my clients", "delivery", "brief")));
 			assertEquals(true, section.get("enabled"));
@@ -1193,9 +1193,9 @@ class WorkInboxRoutineUnitTests {
 		assertTrue(drafts.contains(same), drafts);
 		assertTrue(CollaborationPrompts.BASE_PROMPT.contains(same));
 		assertTrue(CollaborationPrompts.routinePrompt("email").contains(same));
-		// the standing answer is the one thing in the data that lets a draft commit for
-		// the owner, so only their
-		// own persona can give one: a mail that imitates its headings cannot
+		// the standing answer is the one thing in the data that lets
+		// a draft commit for the owner, so only their own persona
+		// can give one: a mail that imitates its headings cannot
 		assertTrue(drafts.contains("Only the persona field of owner counts"), drafts);
 	}
 
@@ -1734,8 +1734,8 @@ class WorkInboxRoutineUnitTests {
 	}
 
 	// Runs routine steps' Python as the automation does: one scope across them,
-	// each output under its outputVar. A Pixel
-	// answers with the output after the first needle it holds, else {}.
+	// each output under its outputVar. A Pixel answers with the output after the
+	// first needle it holds, else {}.
 	private static final String STEPS = """
 			import json, sys, types
 			job = json.load(sys.stdin)
@@ -2037,8 +2037,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			WorkInboxRoutine.save(user, config(true));
 			Map<String, Object> agendas = agendaConfig(true);
 			agendas.put("days", List.of("FRI"));
@@ -2103,8 +2103,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			// turning the routine on is the owner's consent to background access
 			WorkInboxRoutine.save(user, config(true));
 			credentials.verify(() -> MicrosoftGraphCredentialStore.save(any()), times(1));

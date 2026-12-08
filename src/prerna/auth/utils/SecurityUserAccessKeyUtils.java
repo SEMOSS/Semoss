@@ -75,6 +75,7 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 
 	private static final String SMSS_USER_TABLE_NAME = "SMSS_USER";
 	private static final String SMSS_USER_USERID_COL = SMSS_USER_TABLE_NAME + "__ID";
+	private static final String SMSS_USER_TYPE_COL = SMSS_USER_TABLE_NAME + "__TYPE";
 	private static final String NAME_COL = SMSS_USER_TABLE_NAME + "__NAME";
 	private static final String USERNAME_COL = SMSS_USER_TABLE_NAME + "__USERNAME";
 	private static final String EMAIL_COL = SMSS_USER_TABLE_NAME + "__EMAIL";
@@ -111,8 +112,10 @@ public class SecurityUserAccessKeyUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(USERNAME_COL));
 		qs.addSelector(new QueryColumnSelector(EMAIL_COL));
 
-		// Join SMSS_USER on the user id for the owner's name, username and email
+		// Join SMSS_USER on the user id and the login type together for the owner's
+		// name, username and email
 		qs.addRelation(USERID_COL, SMSS_USER_USERID_COL, "inner.join");
+		qs.addRelation(TYPE_COL, SMSS_USER_TYPE_COL, "inner.join");
 
 		// since we had a bad name
 		// will check for the old column if it exists and use that

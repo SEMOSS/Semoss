@@ -55,6 +55,7 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 public class SecurityQueryUtils extends AbstractSecurityUtils {
 
@@ -80,8 +81,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		nameOrDisplayFilter1
 				.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__ENGINEDISPLAYNAME", "==", potentialId));
 		qs.addExplicitFilter(nameOrDisplayFilter1);
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		qs.addRelation("ENGINE", "ENGINEPERMISSION", "inner.join");
 
 		ids = QueryExecutionUtility.flushToListString(securityDb, qs);
@@ -255,7 +255,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__PUBLISHER", "==", "TRUE"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserAccountsFilter(user));
 		boolean publisher = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			publisher = wrapper.hasNext();
@@ -278,7 +278,7 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
 		qs.addExplicitFilter(
 				SimpleQueryFilter.makeColToValFilter("SMSS_USER__EXPORTER", "==", true, PixelDataType.BOOLEAN));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserAccountsFilter(user));
 
 		boolean exporter = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -324,18 +324,22 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	 */
 
 	/**
-	 * Check if a user (user name or email) exist in the security database
-	 * 
-	 * @param username
-	 * @param email
-	 * @return true if user is found otherwise false.
+	 * Whether the security database has an account for a login: one with its id and
+	 * login type, or one with its id and no login type, as
+	 * {@link AbstractSecurityUtils#getLoginAccountFilter(String, String)} matches
+	 * it.
+	 *
+	 * @param userId   the login's user id
+	 * @param userType the login type, such as {@code NATIVE}; null or blank matches
+	 *                 the id under any login type
+	 * @return true when the login has an account
 	 */
-	public static boolean checkUserExist(String userId) {
+	public static boolean loginExists(String userId, String userType) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId));
+		qs.addExplicitFilter(getLoginAccountFilter(userId, ValueUtils.trimToNull(userType)));
 		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			exists = wrapper.hasNext();
@@ -554,16 +558,19 @@ public class SecurityQueryUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * 
-	 * @param userId
-	 * @param engineId
-	 * @return
+	 * Reads a login's grant on an engine: the one with its id and its login type.
+	 *
+	 * @param userId   the login's id
+	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
+	 *                 under any type
+	 * @param engineId the engine
+	 * @return a row with the grant's {@code PERMISSION}, or null for none
 	 */
-	public static Map<String, Object> getEnginePermission(String userId, String engineId) {
+	public static Map<String, Object> getEnginePermission(String userId, String userType, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
 
 		List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(securityDb, qs);

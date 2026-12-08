@@ -46,6 +46,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 
 import prerna.reactor.automation.AutomationConstants;
@@ -54,13 +55,16 @@ import prerna.util.SystemEngineRegistry;
 
 class AutomationRunStoreUnitTests {
 
+	/** The login that starts the runs */
+	private static final Pair<String, String> USER = Pair.with("user", "NATIVE");
+
 	@Test
 	void missingSchedulerDatabaseKeepsInitializationStateError() {
 		try (var registry = mockStatic(SystemEngineRegistry.class, CALLS_REAL_METHODS)) {
 			registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(false);
 			IllegalStateException error = assertThrows(IllegalStateException.class,
-					() -> AutomationRunStore.initializeRun("run", "project", "automation", 1, "hash", "{}",
-							Map.of(), "manual", "user", List.of(), Map.of(), Map.of()));
+					() -> AutomationRunStore.initializeRun("run", "project", "automation", 1, "hash", "{}", Map.of(),
+							"manual", USER, List.of(), Map.of(), Map.of()));
 			assertEquals("System database 'scheduler' is required for initializing automation run history",
 					error.getMessage());
 			registry.verify(SystemEngineRegistry::getSchedulerDb, org.mockito.Mockito.never());
@@ -69,22 +73,21 @@ class AutomationRunStoreUnitTests {
 
 	private void schema(JdbcTestDatabase db) throws Exception {
 		db.execute(
-				"CREATE TABLE AUTOMATION_RUNS (RUN_ID VARCHAR PRIMARY KEY, PROJECT_ID VARCHAR, AUTOMATION_ID VARCHAR, DEFINITION_VERSION INT, DEFINITION_HASH VARCHAR, DEFINITION_SNAPSHOT CLOB, INPUT_SNAPSHOT CLOB, STATUS VARCHAR, TRIGGER_TYPE VARCHAR, STARTED_AT TIMESTAMP, LAST_HEARTBEAT TIMESTAMP, TOTAL_NODES INT, COMPLETED_NODES INT, CREATED_BY VARCHAR, CANCEL_REQUESTED BOOLEAN, RESULT_SUMMARY VARCHAR, COMPLETED_AT TIMESTAMP, FAILED_NODE_ID VARCHAR, ERROR_MESSAGE VARCHAR)",
+				"CREATE TABLE AUTOMATION_RUNS (RUN_ID VARCHAR PRIMARY KEY, PROJECT_ID VARCHAR, AUTOMATION_ID VARCHAR, DEFINITION_VERSION INT, DEFINITION_HASH VARCHAR, DEFINITION_SNAPSHOT CLOB, INPUT_SNAPSHOT CLOB, STATUS VARCHAR, TRIGGER_TYPE VARCHAR, STARTED_AT TIMESTAMP, LAST_HEARTBEAT TIMESTAMP, TOTAL_NODES INT, COMPLETED_NODES INT, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, CANCEL_REQUESTED BOOLEAN, RESULT_SUMMARY VARCHAR, COMPLETED_AT TIMESTAMP, FAILED_NODE_ID VARCHAR, ERROR_MESSAGE VARCHAR)",
 				"CREATE TABLE AUTOMATION_RUN_NODE_SOURCES (RUN_ID VARCHAR, NODE_ID VARCHAR, SOURCE_HASH VARCHAR, SOURCE_CODE CLOB)",
 				"CREATE TABLE AUTOMATION_NODE_OUTPUTS (RUN_ID VARCHAR, NODE_ID VARCHAR, NODE_LABEL VARCHAR, EXECUTION_ORDER INT, STATUS VARCHAR, ROOM_ID VARCHAR, WORKSPACE_ID VARCHAR, STARTED_AT TIMESTAMP, COMPLETED_AT TIMESTAMP, DURATION_MS BIGINT, OUTPUT_VAR_NAME VARCHAR, OUTPUT_KIND VARCHAR, OUTPUT_VALUE CLOB, OUTPUT_PREVIEW VARCHAR, MODEL_MESSAGE_ID VARCHAR, AGENT_RUN_ID VARCHAR, ERROR_MESSAGE VARCHAR)");
 	}
 
 	private void savedResultSchema(JdbcTestDatabase db) throws Exception {
-		db.execute(
-				"ALTER TABLE AUTOMATION_NODE_OUTPUTS ADD PARENT_NODE_ID VARCHAR",
+		db.execute("ALTER TABLE AUTOMATION_NODE_OUTPUTS ADD PARENT_NODE_ID VARCHAR",
 				"ALTER TABLE AUTOMATION_NODE_OUTPUTS ADD ITERATION_INDEX INT",
 				"CREATE TABLE AUTOMATION_SAVED_RESULTS (RESULT_ID VARCHAR PRIMARY KEY, PROJECT_ID VARCHAR, RUN_ID VARCHAR, NODE_ID VARCHAR, PARENT_NODE_ID VARCHAR, ITERATION_INDEX INT, RESULT_KIND VARCHAR, FORMAT_VERSION INT, ROW_COUNT BIGINT, BYTE_COUNT BIGINT, CHECKSUM VARCHAR, CREATED_AT TIMESTAMP, RETAIN_UNTIL TIMESTAMP, CAPTURE_STATE VARCHAR, RESULT_ROLE VARCHAR, LOGICAL_NAME VARCHAR, PAYLOAD_VALUE CLOB)",
 				"CREATE TABLE AUTOMATION_RESULT_CHUNKS (RESULT_ID VARCHAR, CHUNK_INDEX INT, FIRST_ROW_INDEX BIGINT, CHUNK_ROW_COUNT INT, BYTE_COUNT BIGINT, CHECKSUM VARCHAR, CHUNK_VALUE CLOB)");
 	}
 
 	private void initialize(String runId, Map<String, String> sources) {
-		AutomationRunStore.initializeRun(runId, "project", "automation", 1, "hash", "{}",
-				Map.of("value", "<text>"), "manual", "user", List.of(), Map.of(), sources);
+		AutomationRunStore.initializeRun(runId, "project", "automation", 1, "hash", "{}", Map.of("value", "<text>"),
+				"manual", USER, List.of(), Map.of(), sources);
 	}
 
 	@Test
@@ -145,17 +148,16 @@ class AutomationRunStoreUnitTests {
 				var queries = mockStatic(prerna.util.QueryExecutionUtility.class, CALLS_REAL_METHODS)) {
 			schema(db);
 			db.execute(
-					"CREATE TABLE AUTOMATION_RUN_WAITS (WAIT_ID VARCHAR, RUN_ID VARCHAR, NODE_ID VARCHAR, WAIT_TYPE VARCHAR, AGENT_RUN_ID VARCHAR, ROOM_ID VARCHAR, RESUME_NODE_ID VARCHAR, STATUS VARCHAR, CREATED_BY VARCHAR, STARTED_AT TIMESTAMP, EXPIRES_AT TIMESTAMP, RESOLVED_AT TIMESTAMP, RESOLVED_BY VARCHAR)");
-			AutomationRunStore.initializeRun("run", "project", "automation", 1, "hash", "{}", Map.of(), "manual",
-					"user", List.of(Map.of("id", "node", "label", "Node"),
-							Map.of("id", "summary", "label", "Summary"),
+					"CREATE TABLE AUTOMATION_RUN_WAITS (WAIT_ID VARCHAR, RUN_ID VARCHAR, NODE_ID VARCHAR, WAIT_TYPE VARCHAR, AGENT_RUN_ID VARCHAR, ROOM_ID VARCHAR, RESUME_NODE_ID VARCHAR, STATUS VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, STARTED_AT TIMESTAMP, EXPIRES_AT TIMESTAMP, RESOLVED_AT TIMESTAMP, RESOLVED_BY VARCHAR, RESOLVED_BY_TYPE VARCHAR)");
+			AutomationRunStore.initializeRun("run", "project", "automation", 1, "hash", "{}", Map.of(), "manual", USER,
+					List.of(Map.of("id", "node", "label", "Node"), Map.of("id", "summary", "label", "Summary"),
 							Map.of("id", "skipped", "label", "Skipped")),
 					Map.of(), Map.of());
 			assertTrue(AutomationRunStore.claimRun("run"));
 			AutomationRunStore.markNodeRunning("run", "node");
 			AutomationRunStore.updateNodeAgentRunTrace("run", "node", "agent");
-			String waitId = AutomationRunStore.persistAgentWait("run", "project", "node", "output", " {} ",
-					"preview", "agent", "room", null, "user", java.time.Instant.now().plusSeconds(600), 4L);
+			String waitId = AutomationRunStore.persistAgentWait("run", "project", "node", "output", " {} ", "preview",
+					"agent", "room", null, USER, java.time.Instant.now().plusSeconds(600), 4L);
 			assertEquals("WAITING_FOR_INPUT", db.value("SELECT STATUS FROM AUTOMATION_RUNS"));
 			var waiting = new java.util.HashMap<String, Object>(
 					Map.of("WAIT_ID", waitId, "NODE_ID", "node", "STATUS", "PENDING"));
@@ -163,8 +165,13 @@ class AutomationRunStoreUnitTests {
 					any(prerna.query.querystruct.SelectQueryStruct.class))).thenReturn(List.of(waiting));
 			assertNotNull(AutomationRunStore.claimWaitingRun("run", "project"));
 			assertNull(AutomationRunStore.claimWaitingRun("run", "project"));
-			AutomationRunStore.resolveWait("run", waitId, "resolver");
+			AutomationRunStore.resolveWait("run", waitId, Pair.with("resolver", "MICROSOFT"));
 			assertEquals("RESOLVED", db.value("SELECT STATUS FROM AUTOMATION_RUN_WAITS"));
+			// the wait keeps the login that made it and the login that resolved it
+			assertEquals("NATIVE", db.value("SELECT CREATED_BY_TYPE FROM AUTOMATION_RUN_WAITS"));
+			assertEquals("resolver", db.value("SELECT RESOLVED_BY FROM AUTOMATION_RUN_WAITS"));
+			assertEquals("MICROSOFT", db.value("SELECT RESOLVED_BY_TYPE FROM AUTOMATION_RUN_WAITS"));
+			assertEquals("NATIVE", db.value("SELECT CREATED_BY_TYPE FROM AUTOMATION_RUNS"));
 			var started = java.sql.Timestamp.from(java.time.Instant.now());
 			AutomationRunStore.updateNodeSuccess("run", "node", started, 5L, "output",
 					AutomationConstants.OUTPUT_KIND_TABLE, "  {}  ", "preview", null, "agent");
@@ -173,14 +180,14 @@ class AutomationRunStoreUnitTests {
 					db.value("SELECT OUTPUT_KIND FROM AUTOMATION_NODE_OUTPUTS WHERE NODE_ID='node'"));
 			String ordinarySummary = "{\"dataType\":\"table\",\"rowCount\":2,\"columnCount\":1}";
 			AutomationRunStore.markNodeRunning("run", "summary");
-			AutomationRunStore.updateNodeSuccess("run", "summary", started, 5L, "summary_output", null,
-					ordinarySummary, "ordinary JSON", null, null);
+			AutomationRunStore.updateNodeSuccess("run", "summary", started, 5L, "summary_output", null, ordinarySummary,
+					"ordinary JSON", null, null);
 			assertNull(db.value("SELECT OUTPUT_KIND FROM AUTOMATION_NODE_OUTPUTS WHERE NODE_ID='summary'"));
 			assertEquals(ordinarySummary,
 					db.value("SELECT OUTPUT_VALUE FROM AUTOMATION_NODE_OUTPUTS WHERE NODE_ID='summary'"));
 			AutomationRunStore.updateNodeFailed("run", "node", started, 6L, "failure");
-			AutomationRunStore.updateNodeFailedWithResult("run", "node", started, 7L, "output", null, null, null,
-					null, "failed result");
+			AutomationRunStore.updateNodeFailedWithResult("run", "node", started, 7L, "output", null, null, null, null,
+					"failed result");
 			assertEquals("agent", db.value("SELECT AGENT_RUN_ID FROM AUTOMATION_NODE_OUTPUTS WHERE NODE_ID='node'"));
 			assertNull(db.value("SELECT OUTPUT_VALUE FROM AUTOMATION_NODE_OUTPUTS WHERE NODE_ID='node'"));
 			AutomationRunStore.skipPendingNodes("run", "not selected");
@@ -189,7 +196,8 @@ class AutomationRunStoreUnitTests {
 					() -> AutomationRunStore.updateNodeAgentRunTrace("run", "missing", "agent"));
 			AutomationRunStore.completeRun("run", "project", "FAILED", "node", "failure");
 			audit.verify(() -> prerna.usertracking.UserAuditTrailUtils.recordEvent(any()));
-			assertThrows(IllegalStateException.class, () -> AutomationRunStore.completeRun("run", "project", "FAILED", "node", "failure"));
+			assertThrows(IllegalStateException.class,
+					() -> AutomationRunStore.completeRun("run", "project", "FAILED", "node", "failure"));
 			audit.verifyNoMoreInteractions();
 		}
 	}
@@ -203,8 +211,10 @@ class AutomationRunStoreUnitTests {
 				assertTrue(AutomationRunStore.claimRun(status));
 				AutomationRunStore.completeRun(status, "project", status, null, null);
 			}
-			audit.verify(() -> prerna.usertracking.UserAuditTrailUtils.recordEvent(any()), org.mockito.Mockito.times(4));
-			assertThrows(IllegalStateException.class, () -> AutomationRunStore.completeRun("absent", "project", "SUCCESS", null, null));
+			audit.verify(() -> prerna.usertracking.UserAuditTrailUtils.recordEvent(any()),
+					org.mockito.Mockito.times(4));
+			assertThrows(IllegalStateException.class,
+					() -> AutomationRunStore.completeRun("absent", "project", "SUCCESS", null, null));
 			audit.verifyNoMoreInteractions();
 		}
 	}
@@ -214,8 +224,8 @@ class AutomationRunStoreUnitTests {
 		try (var db = new JdbcTestDatabase()) {
 			schema(db);
 			savedResultSchema(db);
-			AutomationRunStore.initializeRun("run", "project", "automation", 1, "hash", "{}", Map.of(),
-					"manual", "user", List.of(Map.of("id", "query", "label", "Query")), Map.of(), Map.of());
+			AutomationRunStore.initializeRun("run", "project", "automation", 1, "hash", "{}", Map.of(), "manual", USER,
+					List.of(Map.of("id", "query", "label", "Query")), Map.of(), Map.of());
 			assertTrue(AutomationRunStore.claimRun("run"));
 			AutomationRunStore.markNodeRunning("run", "query");
 
@@ -224,12 +234,12 @@ class AutomationRunStoreUnitTests {
 			String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
 			AutomationTableCaptureService.TableCapture capture = new AutomationTableCaptureService.TableCapture(
 					"[{\"name\":\"hero\",\"type\":\"STRING\"}]",
-					List.of(new AutomationTableCaptureService.TableChunk(0, 0, 2, payload, bytes.length, checksum)),
-					2, bytes.length, checksum);
+					List.of(new AutomationTableCaptureService.TableChunk(0, 0, 2, payload, bytes.length, checksum)), 2,
+					bytes.length, checksum);
 
-			AutomationRunStore.updateNodeSuccess("run", "query", java.sql.Timestamp.from(java.time.Instant.now()),
-					8L, "heroes", AutomationConstants.OUTPUT_KIND_TABLE,
-					"{\"dataType\":\"table\",\"rowCount\":2}", "2 rows", null, null, capture);
+			AutomationRunStore.updateNodeSuccess("run", "query", java.sql.Timestamp.from(java.time.Instant.now()), 8L,
+					"heroes", AutomationConstants.OUTPUT_KIND_TABLE, "{\"dataType\":\"table\",\"rowCount\":2}",
+					"2 rows", null, null, capture);
 
 			assertEquals(1, db.count("AUTOMATION_SAVED_RESULTS"));
 			assertEquals(1, db.count("AUTOMATION_RESULT_CHUNKS"));
@@ -247,16 +257,16 @@ class AutomationRunStoreUnitTests {
 			schema(db);
 			savedResultSchema(db);
 			db.execute(
-					"CREATE TABLE AUTOMATION_RUN_WAITS (WAIT_ID VARCHAR, RUN_ID VARCHAR, NODE_ID VARCHAR, WAIT_TYPE VARCHAR, AGENT_RUN_ID VARCHAR, ROOM_ID VARCHAR, RESUME_NODE_ID VARCHAR, STATUS VARCHAR, CREATED_BY VARCHAR, STARTED_AT TIMESTAMP, EXPIRES_AT TIMESTAMP, RESOLVED_AT TIMESTAMP, RESOLVED_BY VARCHAR)");
+					"CREATE TABLE AUTOMATION_RUN_WAITS (WAIT_ID VARCHAR, RUN_ID VARCHAR, NODE_ID VARCHAR, WAIT_TYPE VARCHAR, AGENT_RUN_ID VARCHAR, ROOM_ID VARCHAR, RESUME_NODE_ID VARCHAR, STATUS VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, STARTED_AT TIMESTAMP, EXPIRES_AT TIMESTAMP, RESOLVED_AT TIMESTAMP, RESOLVED_BY VARCHAR, RESOLVED_BY_TYPE VARCHAR)");
 			String scope = AutomationConstants.INLINE_RUN_SCOPE_PREFIX + "owner";
 			String otherScope = AutomationConstants.INLINE_RUN_SCOPE_PREFIX + "other";
 			List<Map<String, Object>> nodes = List.of(Map.of("id", "node", "label", "Node"));
-			AutomationRunStore.initializeRun("brief", scope, "brief", 1, "hash", "{}", Map.of(), "SCHEDULED", "user",
+			AutomationRunStore.initializeRun("brief", scope, "brief", 1, "hash", "{}", Map.of(), "SCHEDULED", USER,
 					nodes, Map.of(), Map.of("node", "source"));
-			AutomationRunStore.initializeRun("other-automation", scope, "default", 1, "hash", "{}", Map.of(),
-					"MANUAL", "user", nodes, Map.of(), Map.of("node", "source"));
-			AutomationRunStore.initializeRun("other-owner", otherScope, "brief", 1, "hash", "{}", Map.of(),
-					"SCHEDULED", "other", nodes, Map.of(), Map.of("node", "source"));
+			AutomationRunStore.initializeRun("other-automation", scope, "default", 1, "hash", "{}", Map.of(), "MANUAL",
+					USER, nodes, Map.of(), Map.of("node", "source"));
+			AutomationRunStore.initializeRun("other-owner", otherScope, "brief", 1, "hash", "{}", Map.of(), "SCHEDULED",
+					Pair.with("other", "NATIVE"), nodes, Map.of(), Map.of("node", "source"));
 			assertEquals(scope, db.value("SELECT PROJECT_ID FROM AUTOMATION_RUNS WHERE RUN_ID='brief'"));
 
 			assertTrue(AutomationRunStore.claimRun("brief"));
@@ -264,8 +274,9 @@ class AutomationRunStoreUnitTests {
 					() -> AutomationRunStore.completeRun("brief", otherScope, "SUCCESS", null, null));
 			AutomationRunStore.completeRun("brief", scope, "SUCCESS", null, null);
 			assertEquals("SUCCESS", db.value("SELECT STATUS FROM AUTOMATION_RUNS WHERE RUN_ID='brief'"));
-			db.execute("INSERT INTO AUTOMATION_RUN_WAITS (WAIT_ID, RUN_ID, NODE_ID, STATUS) "
-					+ "VALUES ('wait', 'brief', 'node', 'RESOLVED')",
+			db.execute(
+					"INSERT INTO AUTOMATION_RUN_WAITS (WAIT_ID, RUN_ID, NODE_ID, STATUS) "
+							+ "VALUES ('wait', 'brief', 'node', 'RESOLVED')",
 					"INSERT INTO AUTOMATION_SAVED_RESULTS (RESULT_ID, RUN_ID) VALUES ('result', 'brief')",
 					"INSERT INTO AUTOMATION_RESULT_CHUNKS (RESULT_ID, CHUNK_INDEX) VALUES ('result', 0)");
 
@@ -290,21 +301,22 @@ class AutomationRunStoreUnitTests {
 			schema(db);
 			savedResultSchema(db);
 			db.execute(
-					"CREATE TABLE AUTOMATION_RUN_WAITS (WAIT_ID VARCHAR, RUN_ID VARCHAR, NODE_ID VARCHAR, WAIT_TYPE VARCHAR, AGENT_RUN_ID VARCHAR, ROOM_ID VARCHAR, RESUME_NODE_ID VARCHAR, STATUS VARCHAR, CREATED_BY VARCHAR, STARTED_AT TIMESTAMP, EXPIRES_AT TIMESTAMP, RESOLVED_AT TIMESTAMP, RESOLVED_BY VARCHAR)");
+					"CREATE TABLE AUTOMATION_RUN_WAITS (WAIT_ID VARCHAR, RUN_ID VARCHAR, NODE_ID VARCHAR, WAIT_TYPE VARCHAR, AGENT_RUN_ID VARCHAR, ROOM_ID VARCHAR, RESUME_NODE_ID VARCHAR, STATUS VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, STARTED_AT TIMESTAMP, EXPIRES_AT TIMESTAMP, RESOLVED_AT TIMESTAMP, RESOLVED_BY VARCHAR, RESOLVED_BY_TYPE VARCHAR)");
 			String scope = AutomationConstants.INLINE_RUN_SCOPE_PREFIX + "owner";
 			List<Map<String, Object>> nodes = List.of(Map.of("id", "node", "label", "Node"));
-			AutomationRunStore.initializeRun("old", scope, "brief", 1, "hash", "{}", Map.of(), "SCHEDULED", "user",
-					nodes, Map.of(), Map.of("node", "source"));
-			AutomationRunStore.initializeRun("new", scope, "brief", 1, "hash", "{}", Map.of(), "SCHEDULED", "user",
-					nodes, Map.of(), Map.of("node", "source"));
-			db.execute("INSERT INTO AUTOMATION_RUN_WAITS (WAIT_ID, RUN_ID, NODE_ID, STATUS) "
-					+ "VALUES ('wait', 'new', 'node', 'RESOLVED')",
+			AutomationRunStore.initializeRun("old", scope, "brief", 1, "hash", "{}", Map.of(), "SCHEDULED", USER, nodes,
+					Map.of(), Map.of("node", "source"));
+			AutomationRunStore.initializeRun("new", scope, "brief", 1, "hash", "{}", Map.of(), "SCHEDULED", USER, nodes,
+					Map.of(), Map.of("node", "source"));
+			db.execute(
+					"INSERT INTO AUTOMATION_RUN_WAITS (WAIT_ID, RUN_ID, NODE_ID, STATUS) "
+							+ "VALUES ('wait', 'new', 'node', 'RESOLVED')",
 					"INSERT INTO AUTOMATION_SAVED_RESULTS (RESULT_ID, RUN_ID) VALUES ('result', 'new')",
 					"INSERT INTO AUTOMATION_RESULT_CHUNKS (RESULT_ID, CHUNK_INDEX) VALUES ('result', 0)");
 
 			// the run id alone is not enough: another scope or automation deletes nothing
-			assertEquals(0, AutomationRunStore.deleteRun(AutomationConstants.INLINE_RUN_SCOPE_PREFIX + "other",
-					"brief", "new"));
+			assertEquals(0, AutomationRunStore.deleteRun(AutomationConstants.INLINE_RUN_SCOPE_PREFIX + "other", "brief",
+					"new"));
 			assertEquals(0, AutomationRunStore.deleteRun(scope, "default", "new"));
 			assertEquals(1, AutomationRunStore.deleteRun(scope, "brief", "new"));
 
@@ -325,7 +337,8 @@ class AutomationRunStoreUnitTests {
 		String lookAlike = scope.toLowerCase();
 		try (var db = new JdbcTestDatabase();
 				var queries = mockStatic(prerna.util.QueryExecutionUtility.class, CALLS_REAL_METHODS)) {
-			// Stands in for SQL Server or MySQL, whose default collation matches the look-alike id.
+			// Stands in for SQL Server or MySQL, whose
+			// default collation matches the look-alike id.
 			queries.when(() -> prerna.util.QueryExecutionUtility.flushRsToMap(eq(db.engine),
 					any(prerna.query.querystruct.SelectQueryStruct.class)))
 					.thenReturn(List.of(Map.of("RUN_ID", "brief", "PROJECT_ID", scope)));
@@ -379,8 +392,10 @@ class AutomationRunStoreUnitTests {
 
 			assertEquals(1, ((Number) db.value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
 					+ "WHERE TABLE_NAME='AUTOMATION_NODE_OUTPUTS' AND COLUMN_NAME='OUTPUT_KIND'")).intValue());
-			assertEquals(1, ((Number) db.value("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES "
-					+ "WHERE TABLE_NAME='AUTOMATION_RUNS'")).intValue());
+			assertEquals(1,
+					((Number) db.value(
+							"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES " + "WHERE TABLE_NAME='AUTOMATION_RUNS'"))
+							.intValue());
 		}
 	}
 }

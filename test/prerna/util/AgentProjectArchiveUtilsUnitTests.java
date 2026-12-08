@@ -30,6 +30,7 @@ package prerna.util;
 import static org.mockito.ArgumentMatchers.any;
 import org.mockito.Mockito;
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
@@ -102,9 +103,10 @@ class AgentProjectArchiveUtilsUnitTests {
 	void setup() throws Exception {
 		connection = DriverManager.getConnection("jdbc:h2:mem:" + UUID.randomUUID());
 		try (var statement = connection.createStatement()) {
-			statement.execute("CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR(255) PRIMARY KEY, OWNER VARCHAR(255), "
-					+ "NAME VARCHAR(255), DESCRIPTION CLOB, SYSTEM_PROMPT CLOB, CONFIG_JSON CLOB, IS_ACTIVE BOOLEAN, "
-					+ "DATE_CREATED TIMESTAMP, DATE_UPDATED TIMESTAMP)");
+			statement.execute(
+					"CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR(255) PRIMARY KEY, OWNER VARCHAR(255), OWNER_TYPE VARCHAR(255), "
+							+ "NAME VARCHAR(255), DESCRIPTION CLOB, SYSTEM_PROMPT CLOB, CONFIG_JSON CLOB, IS_ACTIVE BOOLEAN, "
+							+ "DATE_CREATED TIMESTAMP, DATE_UPDATED TIMESTAMP)");
 			statement.execute("CREATE TABLE WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID VARCHAR(255) PRIMARY KEY, "
 					+ "WORKSPACE_ID VARCHAR(255), RESOURCE_ID VARCHAR(255), RESOURCE_TYPE VARCHAR(255) "
 					+ "CHECK (RESOURCE_TYPE <> 'FAIL'), RESOURCE_SUBTYPE VARCHAR(255))");
@@ -120,7 +122,10 @@ class AgentProjectArchiveUtilsUnitTests {
 		user = mock(User.class);
 		AccessToken token = new AccessToken();
 		token.setId("importing-user");
+		token.setProvider(AuthProvider.NATIVE);
 		when(user.getPrimaryLoginToken()).thenReturn(token);
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(token);
 	}
 
 	@AfterEach
@@ -146,6 +151,7 @@ class AgentProjectArchiveUtilsUnitTests {
 			assertEquals(ID, row.getString("WORKSPACE_ID"));
 			assertEquals(NAME, row.getString("NAME"));
 			assertEquals("importing-user", row.getString("OWNER"));
+			assertEquals("NATIVE", row.getString("OWNER_TYPE"));
 			assertEquals("Description", row.getString("DESCRIPTION"));
 			assertEquals("Prompt with caf\u00e9\nSecond line", row.getString("SYSTEM_PROMPT"));
 			assertEquals(JsonParser.parseString(CONFIG), JsonParser.parseString(row.getString("CONFIG_JSON")));
@@ -187,13 +193,16 @@ class AgentProjectArchiveUtilsUnitTests {
 		metadata.add("resources", new JsonArray());
 		AccessToken otherOwner = new AccessToken();
 		otherOwner.setId("replacing-user");
+		otherOwner.setProvider(AuthProvider.NATIVE);
 		when(user.getPrimaryLoginToken()).thenReturn(otherOwner);
+		when(user.getAccessToken(AuthProvider.NATIVE)).thenReturn(otherOwner);
 		AgentProjectArchiveUtils.importAgent(ID, user, metadata, true);
 		try (var statement = connection.createStatement();
 				var row = statement.executeQuery("SELECT * FROM WORKSPACE")) {
 			row.next();
 			assertEquals("Replacement", row.getString("NAME"));
 			assertEquals("importing-user", row.getString("OWNER"));
+			assertEquals("NATIVE", row.getString("OWNER_TYPE"));
 			assertEquals(created, row.getTimestamp("DATE_CREATED"));
 			assertTrue(row.getBoolean("IS_ACTIVE"));
 			assertNull(row.getString("CONFIG_JSON"));

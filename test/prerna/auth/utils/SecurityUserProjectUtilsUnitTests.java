@@ -100,7 +100,7 @@ public class SecurityUserProjectUtilsUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
 		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		Integer permission = SecurityUserProjectUtils.getUserProjectPermission(userId, "pid1");
+		Integer permission = SecurityUserProjectUtils.getUserProjectPermission(userId, null, "pid1");
 		assertNotNull(permission);
 		assertEquals(1, permission); // OWNER = 1
 	}
@@ -110,7 +110,7 @@ public class SecurityUserProjectUtilsUnitTests extends AbstractSecurityUtilsUnit
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
-		Integer permission = SecurityUserProjectUtils.getUserProjectPermission("nonexistent", "pid1");
+		Integer permission = SecurityUserProjectUtils.getUserProjectPermission("nonexistent", null, "pid1");
 		assertNull(permission);
 	}
 
@@ -280,7 +280,7 @@ public class SecurityUserProjectUtilsUnitTests extends AbstractSecurityUtilsUnit
 		UnitTestSecurityAuthUtils.createProject("pid1", "pname1", user);
 
 		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		assertTrue(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", userId));
+		assertTrue(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", userId, null));
 	}
 
 	@Test
@@ -291,7 +291,7 @@ public class SecurityUserProjectUtilsUnitTests extends AbstractSecurityUtilsUnit
 		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
 		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
 
-		assertFalse(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", user2Id));
+		assertFalse(SecurityUserProjectUtils.checkUserHasAccessToProject("pid1", user2Id, null));
 	}
 
 	///

@@ -279,9 +279,9 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	/**
 	 * The types of the engines and projects an editor of a catalog item asks to set
-	 * as its manual dependencies, as the security database has them. The editor
-	 * can set an engine or project they can view, and one the item already has as
-	 * a manual dependency, so they keep the ones another editor set: the item's
+	 * as its manual dependencies, as the security database has them. The editor can
+	 * set an engine or project they can view, and one the item already has as a
+	 * manual dependency, so they keep the ones another editor set: the item's
 	 * viewers see its dependencies whether or not they can view them. An id that
 	 * does not exist and an id the editor cannot set are both left out, so the
 	 * answer does not say which ids exist.
@@ -1303,11 +1303,11 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			if (isEngine) {
 				pendingLevelId = SecurityEngineUtils.getUserAccessRequestEnginePermission(newUserId, newUserType,
 						dependencyId);
-				newUserLevelId = SecurityEngineUtils.getUserEnginePermission(newUserId, dependencyId);
+				newUserLevelId = SecurityEngineUtils.getUserEnginePermission(newUserId, newUserType, dependencyId);
 			} else {
 				pendingLevelId = SecurityProjectUtils.getUserAccessRequestProjectPermission(newUserId, newUserType,
 						dependencyId);
-				newUserLevelId = SecurityProjectUtils.getUserProjectPermission(newUserId, dependencyId);
+				newUserLevelId = SecurityProjectUtils.getUserProjectPermission(newUserId, newUserType, dependencyId);
 			}
 			Integer requesterLevelId = CurrentPermissionLevel.levelIdOfOrNullOnError(requester, target);
 			Integer newUserLevelIdInEffect = levelIdInEffectOrNull(newUserId, newUserType, target);
@@ -1364,10 +1364,11 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			} else {
 				try {
 					if (isEngine) {
-						giveEngineAccess(requester, newUserId, dependencyId, requestedPermission, endDate, modelLimit);
+						giveEngineAccess(requester, newUserId, newUserType, dependencyId, requestedPermission, endDate,
+								modelLimit);
 					} else {
-						SecurityProjectUtils.addProjectUser(requester, newUserId, dependencyId, requestedPermission,
-								endDate);
+						SecurityProjectUtils.addProjectUser(requester, newUserId, newUserType, dependencyId,
+								requestedPermission, endDate);
 					}
 					accessGranted.add(dependencyId);
 					classLogger.info("User has added {} to {}", newUserId, dependencyId);
@@ -1441,11 +1442,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * Gives a person access to an engine a project depends on, with the usage limit
 	 * given, or none.
 	 *
-	 * @param limit on a model, the limit the propagation gives; null for none
+	 * @param newUserType the person's login type, such as {@code NATIVE}; null
+	 *                    takes the type of the id's sole login
+	 * @param limit       on a model, the limit the propagation gives; null for none
 	 */
-	private static void giveEngineAccess(User requester, String newUserId, String engineId, String level,
-			String endDate, PermissionGrant limit) throws IllegalAccessException {
-		SecurityEngineUtils.addEngineUser(requester, newUserId, engineId, level, endDate,
+	private static void giveEngineAccess(User requester, String newUserId, String newUserType, String engineId,
+			String level, String endDate, PermissionGrant limit) throws IllegalAccessException {
+		SecurityEngineUtils.addEngineUser(requester, newUserId, newUserType, engineId, level, endDate,
 				limit == null ? null : limit.getUsageLimit());
 	}
 

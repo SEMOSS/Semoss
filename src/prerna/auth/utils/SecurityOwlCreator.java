@@ -47,10 +47,23 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 	 */
 	private static final List<Pair<String, String>> REMOVED_COLUMNS = List.of(Pair.with("ENGINE", "TOOL_APP"));
 
+	/**
+	 * The joins from a login in SMSS_USER to its grants on insights, engines and
+	 * projects: on the user id and on the login type
+	 */
+	private static final List<String[]> GRANT_OF_LOGIN_RELATIONS = List.of(
+			new String[] { "SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.ID.USERINSIGHTPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.TYPE.USERINSIGHTPERMISSION.TYPE" },
+			new String[] { "SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.ID.ENGINEPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.TYPE.ENGINEPERMISSION.TYPE" },
+			new String[] { "SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.ID.PROJECTPERMISSION.USERID" },
+			new String[] { "SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.TYPE.PROJECTPERMISSION.TYPE" });
+
 	// Joins as from table, to table and relation name; additionalRemakeChecks
 	// remakes an OWL that lacks one of them
 	private static List<String[]> relationshipsRequired = new ArrayList<String[]>();
 	static {
+		relationshipsRequired.addAll(GRANT_OF_LOGIN_RELATIONS);
 		relationshipsRequired.add(
 				new String[] { "GITHUB_APP", "GITHUB_PROJECT_LINK", "GITHUB_APP.APP_ID.GITHUB_PROJECT_LINK.APP_ID" });
 		relationshipsRequired.add(
@@ -139,15 +152,15 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("BENCHMARKS", CLOB_DATATYPE_NAME),
 				Pair.with("PRICING", CLOB_DATATYPE_NAME)));
 
-		// a person's grant on an engine: the user id, whose grant holds on each of its logins, the
-		// level (PERMISSION, an id in the PERMISSION table), who gave it and when, and when it ends
-		// (ENDDATE, null for never; ExpiredAccessRemoval removes the row once that passes). On a
-		// model, the grant's usage limit is in MODELUSAGELIMIT (LIMITTYPE USER). Permission checks
-		// read it with the team grants, and every change to it is saved as a permission batch
-		// (PermissionBatchUtils)
+		// a person's grant on an engine: the login (USERID and TYPE), the level (PERMISSION, an id
+		// in the PERMISSION table), who gave it and when, and when it ends (ENDDATE, null for never;
+		// ExpiredAccessRemoval removes the row once that passes). On a model, the grant's usage limit
+		// is in MODELUSAGELIMIT (LIMITTYPE USER). Permission checks read it with the team grants, and
+		// every change to it is saved as a permission batch (PermissionBatchUtils)
 		addTable("ENGINEPERMISSION", Arrays.asList(
 				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255),
@@ -237,11 +250,12 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("DATECREATED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("DATELASTEDITED", TIMESTAMP_DATATYPE_NAME)));
 
-		// a person's grant on a project, as ENGINEPERMISSION is on an engine: the user id, the
-		// level, who gave it and when, and when it ends
+		// a person's grant on a project, as ENGINEPERMISSION is on an engine: the login (USERID
+		// and TYPE), the level, who gave it and when, and when it ends
 		addTable("PROJECTPERMISSION", Arrays.asList(
 				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
 				Pair.with("PERMISSIONGRANTEDBYTYPE", VARCHAR_255),
@@ -324,10 +338,11 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("SCHEMANAME", VARCHAR_255)));
 
 		// a person's grant on an insight (PROJECTID and INSIGHTID), as ENGINEPERMISSION is on an
-		// engine: the user id, the level, who gave it and when, and when it ends
+		// engine: the login (USERID and TYPE), the level, who gave it and when, and when it ends
 		addTable("USERINSIGHTPERMISSION", Arrays.asList(
 				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("PROJECTID", VARCHAR_255),
 				Pair.with("PERMISSION", INTEGER_DATATYPE_NAME),
 				Pair.with("PERMISSIONGRANTEDBY", VARCHAR_255),
@@ -377,7 +392,13 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		// only publishers can) and an exporter (who can export where only exporters can), when the
 		// account was made and last signed in, when its password was last reset, whether it is
 		// locked, and their phone. Each sign in checks the lock and records LASTLOGIN, and an
-		// account whose last sign in is older than PASSWORD_RULES.DAYS_TO_LOCK is locked
+		// account whose last sign in is older than PASSWORD_RULES.DAYS_TO_LOCK is locked.
+		// CREATEDBY and CREATEDBYTYPE name the person who made the account for someone else, such
+		// as an admin adding a member; they are empty for an account its owner made by signing up
+		// or signing in, and for the first admin. An account awaits its first sign in
+		// (AWAITINGFIRSTLOGIN) until its owner signs in, which records FIRSTLOGIN. While it awaits,
+		// the first sign in of the login it was made for, under that login's id or email, gives it
+		// the login's id, type, name and email, and moves its grants and limits with it
 		addTable("SMSS_USER", Arrays.asList(
 				Pair.with("ID", VARCHAR_255),
 				Pair.with("NAME", VARCHAR_255),
@@ -395,7 +416,11 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("LOCKED", BOOLEAN_DATATYPE_NAME),
 				Pair.with("PHONE", VARCHAR_255),
 				Pair.with("PHONEEXTENSION", VARCHAR_255),
-				Pair.with("COUNTRYCODE", VARCHAR_255)));
+				Pair.with("COUNTRYCODE", VARCHAR_255),
+				Pair.with("CREATEDBY", VARCHAR_255),
+				Pair.with("CREATEDBYTYPE", VARCHAR_255),
+				Pair.with("AWAITINGFIRSTLOGIN", BOOLEAN_DATATYPE_NAME),
+				Pair.with("FIRSTLOGIN", TIMESTAMP_DATATYPE_NAME)));
 
 		// one row per access key a person creates so programs can sign in as them: the owner's id
 		// and login type (USERID and TYPE), the access key, the secret key's hash and salt, the
@@ -721,12 +746,14 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 				Pair.with("UPDATED_ON", TIMESTAMP_DATATYPE_NAME)));
 
 		// the Microsoft sign in a person saves so Collaboration can read their mailbox while they
-		// are signed out: one row per Microsoft user id (USER_ID), with their email, the access and
-		// refresh tokens and when the access token ends. Through MicrosoftGraphCredentialStore,
-		// saving background access writes it and routines, syncs and the new mail webhook read and
-		// renew it; forgetting background access removes it
+		// are signed out: one row per Microsoft login (USER_ID, and USER_TYPE, its login type,
+		// MICROSOFT), with their email, the access and refresh tokens and when the access token
+		// ends. Through MicrosoftGraphCredentialStore, saving background access writes it and
+		// routines, syncs and the new mail webhook read and renew it; forgetting background
+		// access removes it
 		addTable("MS_GRAPH_CREDENTIAL", Arrays.asList(
 				Pair.with("USER_ID", VARCHAR_255),
+				Pair.with("USER_TYPE", VARCHAR_255),
 				Pair.with("USER_EMAIL", VARCHAR_255),
 				Pair.with("ACCESS_TOKEN", CLOB_DATATYPE_NAME),
 				Pair.with("REFRESH_TOKEN", CLOB_DATATYPE_NAME),
@@ -800,9 +827,10 @@ public class SecurityOwlCreator extends AbstractOwlCreator {
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.INSIGHTID.USERINSIGHTPREFERENCE.INSIGHTID");
 		owler.addRelation("INSIGHT", "USERINSIGHTPREFERENCE", "INSIGHT.PROJECTID.USERINSIGHTPREFERENCE.PROJECTID");
 
-		owler.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "SMSS_USER.ID.USERINSIGHTPERMISSION.USERID");
-		owler.addRelation("SMSS_USER", "ENGINEPERMISSION", "SMSS_USER.ID.ENGINEPERMISSION.USERID");
-		owler.addRelation("SMSS_USER", "PROJECTPERMISSION", "SMSS_USER.ID.PROJECTPERMISSION.USERID");
+		// a person's grants join the login they are for on the id and the login type
+		for (String[] grantOfLogin : GRANT_OF_LOGIN_RELATIONS) {
+			owler.addRelation(grantOfLogin[0], grantOfLogin[1], grantOfLogin[2]);
+		}
 		owler.addRelation("SMSS_USER", "USERENGINEPREFERENCE", "SMSS_USER.ID.USERENGINEPREFERENCE.USERID");
 		owler.addRelation("SMSS_USER", "USERPROJECTPREFERENCE", "SMSS_USER.ID.USERPROJECTPREFERENCE.USERID");
 		owler.addRelation("SMSS_USER", "USERINSIGHTPREFERENCE", "SMSS_USER.ID.USERINSIGHTPREFERENCE.USERID");

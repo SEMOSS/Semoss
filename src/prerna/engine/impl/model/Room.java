@@ -45,6 +45,7 @@ import java.util.regex.Pattern;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -138,6 +139,11 @@ public class Room implements Serializable {
 	private String room_id;
 	private String userId;
 	/**
+	 * The login type of the room's owner, beside {@link #userId}; null for a room
+	 * whose owner's login type was not known when it was saved.
+	 */
+	private String userType;
+	/**
 	 * The room's display name; {@code ask} names an unnamed room after its first
 	 * question, cut to 100 characters.
 	 */
@@ -223,6 +229,7 @@ public class Room implements Serializable {
 			Room snapshot = new Room();
 			snapshot.room_id = this.room_id;
 			snapshot.userId = this.userId;
+			snapshot.userType = this.userType;
 			snapshot.roomName = this.roomName;
 			snapshot.projectId = this.projectId;
 			snapshot.modelId = this.modelId;
@@ -245,6 +252,7 @@ public class Room implements Serializable {
 	 *
 	 * @param room_id       room identifier
 	 * @param userId        owning user identifier
+	 * @param userType      owning user's login type, or null when not known
 	 * @param roomName      display name
 	 * @param systemMessage ignored legacy parameter retained for constructor
 	 *                      compatibility
@@ -259,11 +267,12 @@ public class Room implements Serializable {
 	 * @param modelId       model/engine identifier associated to the room
 	 * @param parentRoomId  parent room identifier for sub-conversations (nullable)
 	 */
-	public Room(String room_id, String userId, String roomName, String systemMessage, String projectId, String shareId,
-			boolean isActive, Timestamp createdAt, Timestamp updatedAt, String messagesJson, boolean pinned,
-			String options, String modelId, String parentRoomId) {
+	public Room(String room_id, String userId, String userType, String roomName, String systemMessage, String projectId,
+			String shareId, boolean isActive, Timestamp createdAt, Timestamp updatedAt, String messagesJson,
+			boolean pinned, String options, String modelId, String parentRoomId) {
 		this.room_id = room_id;
 		this.userId = userId;
+		this.userType = userType;
 		this.roomName = roomName;
 		this.projectId = projectId;
 		this.shareId = shareId;
@@ -376,7 +385,7 @@ public class Room implements Serializable {
 				// The row updated is the one whose room id is the insight's id, for the
 				// user's primary login
 				ModelInferenceLogsUtils.setRoomContext(this.insight.getInsightId(),
-						this.insight.getUser().getPrimaryLoginToken().getId(), msg.getSystemPrompt());
+						User.getPrimaryUserIdAndTypePair(this.insight.getUser()), msg.getSystemPrompt());
 			}
 
 			// this will modify tools if name is too large
@@ -411,14 +420,14 @@ public class Room implements Serializable {
 			}
 
 			// The room's row is read and written for the insight's user
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
+			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(insight.getUser());
 			// The room mutation lock comes second and stays held through the model call,
 			// so no other save of this room lands between the refresh below and this
 			// turn's save
 			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
 				// The latest saved copy replaces the messages in memory, so the turn builds
 				// on every save that came before it
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
+				RoomMessageStore.refreshFromLatestProjection(this, userIdAndType);
 				// if we dont have to keep history. then wipe all previous messages.
 				if (!modelEngine.keepsConversationHistory()) {
 					messages.clear();
@@ -496,10 +505,10 @@ public class Room implements Serializable {
 					if ((prevRoomName == null || prevRoomName.trim().isEmpty()) && this.roomName != null
 							&& !this.roomName.trim().isEmpty()) {
 						// Only update with room name if we just set it now!
-						RoomMessageStore.persist(this, userId, this.roomName, modelEngine.getEngineId());
+						RoomMessageStore.persist(this, userIdAndType, this.roomName, modelEngine.getEngineId());
 					} else {
 						// Otherwise, regular update
-						RoomMessageStore.persist(this, userId);
+						RoomMessageStore.persist(this, userIdAndType);
 					}
 				}
 				return response;
@@ -548,9 +557,9 @@ public class Room implements Serializable {
 				return response;
 			}
 
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
+			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(insight.getUser());
 			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
+				RoomMessageStore.refreshFromLatestProjection(this, userIdAndType);
 				if (!modelEngine.keepsConversationHistory()) {
 					messages.clear();
 				}
@@ -591,9 +600,9 @@ public class Room implements Serializable {
 				}
 				if ((prevRoomName == null || prevRoomName.trim().isEmpty()) && roomName != null
 						&& !roomName.trim().isEmpty()) {
-					RoomMessageStore.persist(this, userId, roomName, modelEngine.getEngineId());
+					RoomMessageStore.persist(this, userIdAndType, roomName, modelEngine.getEngineId());
 				} else {
-					RoomMessageStore.persist(this, userId);
+					RoomMessageStore.persist(this, userIdAndType);
 				}
 			}
 			return response;
@@ -733,12 +742,12 @@ public class Room implements Serializable {
 		lock.lock();
 		try {
 			// The room's row is read and written for the insight's user
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
+			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(insight.getUser());
 			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
 				// The caller's insight is attached, and the latest saved copy replaces the
 				// messages in memory
 				this.insight = insight;
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
+				RoomMessageStore.refreshFromLatestProjection(this, userIdAndType);
 				// A text reply the platform writes, with no model call: a child of
 				// parentMessageId, with a transaction id of its own
 				ResponseMessage response = ResponseMessage.text(text);
@@ -750,7 +759,7 @@ public class Room implements Serializable {
 				// Added and saved; during an agent run the save throws once the run is
 				// cancelled, and the reply is not saved
 				messages.add(response);
-				RoomMessageStore.persist(this, userId);
+				RoomMessageStore.persist(this, userIdAndType);
 				return response;
 			}
 		} finally {
@@ -767,17 +776,17 @@ public class Room implements Serializable {
 		ReentrantLock lock = getMessageLock();
 		lock.lock();
 		try {
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
+			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(insight.getUser());
 			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
 				this.insight = insight;
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
+				RoomMessageStore.refreshFromLatestProjection(this, userIdAndType);
 				for (AbstractMessage message : messages) {
 					if (messageId.equals(message.getMessageId())) {
 						if (message.getPruneToolsAbove()) {
 							return false;
 						}
 						message.setPruneToolsAbove(true);
-						RoomMessageStore.persist(this, userId);
+						RoomMessageStore.persist(this, userIdAndType);
 						return true;
 					}
 				}
@@ -800,10 +809,10 @@ public class Room implements Serializable {
 		ReentrantLock lock = getMessageLock();
 		lock.lock();
 		try {
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
+			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(insight.getUser());
 			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
 				this.insight = insight;
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
+				RoomMessageStore.refreshFromLatestProjection(this, userIdAndType);
 				ToolExecutionContext context = findToolExecutionContext(
 						resolveToolContinuationMessageId(toolCallMessageId));
 				InputMessage original = findToolResultsMessage(context.toolResponse, context.toolResponseIdx);
@@ -844,7 +853,7 @@ public class Room implements Serializable {
 				fork.setTokensInMessage(0);
 				fork.setRoom(this);
 				messages.add(fork);
-				RoomMessageStore.persist(this, userId);
+				RoomMessageStore.persist(this, userIdAndType);
 				classLogger.info("Forked tool results room={} original={} fork={} replaced={} freedTokens~{}", getId(),
 						original.getMessageId(), fork.getMessageId(), replaced, freed);
 				return replaced;
@@ -886,12 +895,12 @@ public class Room implements Serializable {
 		lock.lock();
 		try {
 			// The room's row is read and written for the insight's user
-			String userId = insight.getUser().getPrimaryLoginToken().getId();
+			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(insight.getUser());
 			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
 				// The caller's insight is attached, and the latest saved copy replaces the
 				// messages in memory, with every result the batch's tool threads saved
 				this.insight = insight;
-				RoomMessageStore.refreshFromLatestProjection(this, userId);
+				RoomMessageStore.refreshFromLatestProjection(this, userIdAndType);
 				if (messages.isEmpty()) {
 					throw new IllegalStateException("No messages to match tool call context");
 				}
@@ -908,7 +917,7 @@ public class Room implements Serializable {
 				// A call of the batch still has no result: the room is saved as read,
 				// nothing is asked, and null tells the caller the batch is incomplete
 				if (!allToolCallsAnswered(context.toolResponse, context.toolResponseIdx, null)) {
-					RoomMessageStore.persist(this, userId);
+					RoomMessageStore.persist(this, userIdAndType);
 					return null;
 				}
 				// The caller's system prompt replaces any the results message holds, and
@@ -936,7 +945,7 @@ public class Room implements Serializable {
 				// Asks the model, or uses the prebuilt reply, and saves the reply after the
 				// results; a failed model call removes nothing, since every result is saved
 				return continueFromToolResultsMessage(context.toolResponseIdx, toolResultsMessage, paramValuesMap,
-						modelEngine, userId, false, prebuiltResponse, null, true, false);
+						modelEngine, userIdAndType, false, prebuiltResponse, null, true, false);
 			}
 		} finally {
 			lock.unlock();
@@ -958,14 +967,14 @@ public class Room implements Serializable {
 			boolean continueWhenReady, ResponseMessage prebuiltResponse) {
 		// The caller holds the message lock; the room's row is read and written for
 		// the insight's user
-		String userId = insight.getUser().getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(insight.getUser());
 		// The mutation lock covers the refresh, this result and its save, and the
 		// model call when this result completes the batch
 		try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(this)) {
 			// The caller's insight is attached, and the latest saved copy replaces the
 			// messages in memory, so results other tool threads saved are read first
 			this.insight = insight;
-			RoomMessageStore.refreshFromLatestProjection(this, userId);
+			RoomMessageStore.refreshFromLatestProjection(this, userIdAndType);
 			if (messages.isEmpty()) {
 				throw new IllegalStateException("No messages to match tool call context");
 			}
@@ -994,7 +1003,7 @@ public class Room implements Serializable {
 				classLogger.warn(
 						"Skipping duplicate tool execution result for toolCallId={} (toolName={}) on parentMessageId={}",
 						toolCallId, effectiveToolName, context.toolResponse.getMessageId());
-				RoomMessageStore.persist(this, userId);
+				RoomMessageStore.persist(this, userIdAndType);
 				return null;
 			}
 
@@ -1061,14 +1070,14 @@ public class Room implements Serializable {
 			// result is saved, and null comes back
 			if (!continueWhenReady
 					|| !allToolCallsAnswered(context.toolResponse, context.toolResponseIdx, toolCallId)) {
-				RoomMessageStore.persist(this, userId);
+				RoomMessageStore.persist(this, userIdAndType);
 				return null;
 			}
 			// This result completes the batch: the reply comes from the model, or is the
 			// prebuilt reply, and is saved with the results. A failed model call takes
 			// this call's change back out of memory, since it was not saved yet
 			return continueFromToolResultsMessage(context.toolResponseIdx, toolResultsMessage, paramValuesMap,
-					modelEngine, userId, true, prebuiltResponse, toolCallId, isToolResultsInputMessage,
+					modelEngine, userIdAndType, true, prebuiltResponse, toolCallId, isToolResultsInputMessage,
 					appendedPartThisCall);
 		}
 	}
@@ -1248,14 +1257,14 @@ public class Room implements Serializable {
 	}
 
 	private AskModelEngineResponse continueFromToolResultsMessage(int toolResponseIdx, InputMessage toolResultsMessage,
-			Map<String, Object> paramValuesMap, IModelEngine modelEngine, String userId,
+			Map<String, Object> paramValuesMap, IModelEngine modelEngine, Pair<String, String> userIdAndType,
 			boolean removeToolResultsOnFailure) {
-		return continueFromToolResultsMessage(toolResponseIdx, toolResultsMessage, paramValuesMap, modelEngine, userId,
-				removeToolResultsOnFailure, null, null, false, false);
+		return continueFromToolResultsMessage(toolResponseIdx, toolResultsMessage, paramValuesMap, modelEngine,
+				userIdAndType, removeToolResultsOnFailure, null, null, false, false);
 	}
 
 	private AskModelEngineResponse continueFromToolResultsMessage(int toolResponseIdx, InputMessage toolResultsMessage,
-			Map<String, Object> paramValuesMap, IModelEngine modelEngine, String userId,
+			Map<String, Object> paramValuesMap, IModelEngine modelEngine, Pair<String, String> userIdAndType,
 			boolean removeToolResultsOnFailure, ResponseMessage prebuiltResponse, String toolCallId,
 			boolean isToolResultsInputMessage, boolean appendedPartThisCall) {
 		String messageJsonString = RoomMessageStore.currentMessageHistory(this);
@@ -1328,7 +1337,7 @@ public class Room implements Serializable {
 			}
 		}
 
-		RoomMessageStore.persist(this, userId);
+		RoomMessageStore.persist(this, userIdAndType);
 		return llmResponse;
 	}
 
@@ -2423,12 +2432,32 @@ public class Room implements Serializable {
 	}
 
 	/**
-	 * Sets the owning user id.
+	 * Returns the owning user's login type.
 	 *
-	 * @param userId user id
+	 * @return the login type, or null when it was not known when the room was saved
 	 */
-	public void setUserId(String userId) {
-		this.userId = userId;
+	public String getUserType() {
+		return userType;
+	}
+
+	/**
+	 * Returns the owning user's id and login type, as the room's row is read and
+	 * saved by.
+	 *
+	 * @return the user id and login type; the type is null when it is not known
+	 */
+	public Pair<String, String> getUserIdAndType() {
+		return Pair.with(userId, userType);
+	}
+
+	/**
+	 * Sets the owning user's id and login type.
+	 *
+	 * @param userIdAndType the user id and login type
+	 */
+	public void setUserIdAndType(Pair<String, String> userIdAndType) {
+		this.userId = userIdAndType.getValue0();
+		this.userType = userIdAndType.getValue1();
 	}
 
 	/**
@@ -2632,7 +2661,8 @@ public class Room implements Serializable {
 	 * @return the room folder path
 	 */
 	public static String roomFolderPath(String roomId) {
-		// every room folder is built here, so the id has to be a single folder name inside the room folder
+		// every room folder is built here, so the id has to be a single folder name
+		// inside the room folder
 		return Utility.childPath(Utility.getBaseFolder() + File.separator + "room", roomId, "room id");
 	}
 

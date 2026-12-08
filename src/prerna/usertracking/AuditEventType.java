@@ -69,6 +69,11 @@ public enum AuditEventType {
 	LOGOUT(AUTH, LOW),
 	/** A login did not succeed */
 	LOGIN_FAILED(AUTH, MEDIUM),
+	/**
+	 * A user signed in for the first time, ending their account's wait for its
+	 * first sign in
+	 */
+	USER_FIRST_LOGIN(AUTH, MEDIUM),
 
 	// access
 

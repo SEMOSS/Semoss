@@ -168,7 +168,7 @@ The worker runs outside the platform's permission checks, so the host decides pe
 | Root | Rule |
 | --- | --- |
 | `project/<name>__<uuid>` | `SecurityProjectUtils.userCanEditProject` — the same check that grants the project read-write |
-| `room/<roomId>` | `ModelInferenceLogsUtils.doCheckRoomExistsForUser` — `ROOM.USER_ID` in the model-inference-logs database |
+| `room/<roomId>` | `ModelInferenceLogsUtils.doCheckRoomExistsForUser`: `ROOM.USER_ID` and `ROOM.USER_TYPE` in the model-inference-logs database match one of the caller's logins |
 | `user/Asset__<id>` | the id must equal one of the caller's `User.getAssetProjectId(provider)` values |
 | anything else | refused |
 

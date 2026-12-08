@@ -74,6 +74,7 @@ import prerna.om.ThreadStore;
 import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public abstract class AbstractModelEngine extends AbstractEngine implements IModelEngine {
 
@@ -209,9 +210,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 		if (metadata.get("attachment") instanceof Boolean) {
 			this.attachmentSupported = (Boolean) metadata.get("attachment");
 		}
-		if (metadata.get("reasoningConfig") instanceof Map) {
-			@SuppressWarnings("unchecked")
-			Map<String, Object> config = (Map<String, Object>) metadata.get("reasoningConfig");
+		Map<String, Object> config = ValueUtils.toStringKeyMap(metadata.get("reasoningConfig"));
+		if (config != null) {
 			this.reasoningConfig = config.isEmpty() ? null : config;
 		}
 	}
@@ -541,8 +541,8 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				Object appendFullPrompt = parameters.remove(APPEND_FULL_PROMPT);
 				if (appendFullPrompt != null && Boolean.parseBoolean(appendFullPrompt + "")) {
 					// The room's history is reloaded from its latest saved copy first
-					String userId = room.getInsight().getUser().getPrimaryLoginToken().getId();
-					RoomMessageStore.refreshFromLatestProjection(room, userId);
+					RoomMessageStore.refreshFromLatestProjection(room,
+							User.getPrimaryUserIdAndTypePair(room.getInsight().getUser()));
 					// the provider payload is the full merged list; validate it
 					// before mutating the room so a rejected request does not
 					// leave never-sent messages in the cached room history
@@ -577,16 +577,16 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				Object toolsObj = parameters.get("tools");
 				if (toolsObj instanceof List<?>) {
 					boolean convertable = true;
-					List<?> toolsListRaw = (List<?>) toolsObj;
-					for (Object obj : toolsListRaw) {
-						if (!(obj instanceof Map)) {
+					List<Map<String, Object>> toolsList = new ArrayList<>();
+					for (Object obj : (List<?>) toolsObj) {
+						Map<String, Object> tool = ValueUtils.toStringKeyMap(obj);
+						if (tool == null) {
 							convertable = false;
 							break;
 						}
+						toolsList.add(tool);
 					}
 					if (convertable) {
-						@SuppressWarnings("unchecked")
-						List<Map<String, Object>> toolsList = (List<Map<String, Object>>) toolsObj;
 						List<Map<String, Object>> mcpTools = MessageUtils.convertOpenAIToMCPTools(toolsList);
 						if (mcpTools != null) {
 							parameters.put("tools", mcpTools);
@@ -744,7 +744,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 					// A name found is saved to the room's row
 					if (roomName != null && !roomName.trim().isEmpty()) {
 						ModelInferenceLogsUtils.doSetNameForRoom(
-								room.getInsight().getUser().getPrimaryLoginToken().getId(), room.getId(), roomName);
+								User.getPrimaryUserIdAndTypePair(room.getInsight().getUser()), room.getId(), roomName);
 					}
 				}
 
@@ -765,7 +765,7 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 
 				// The room's messages, with the reply, are saved; on a cancelled agent
 				// run's thread the save throws instead of writing
-				RoomMessageStore.persist(room, room.getInsight().getUser().getPrimaryLoginToken().getId());
+				RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(room.getInsight().getUser()));
 			}
 
 			return askModelResponse;

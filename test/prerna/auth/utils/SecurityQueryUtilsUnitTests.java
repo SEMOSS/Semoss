@@ -28,6 +28,7 @@
 package prerna.auth.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -171,8 +172,11 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void testCheckUserExistById() throws Exception {
-		assertTrue(SecurityQueryUtils.checkUserExist(testUserId));
+	void testLoginExists() throws Exception {
+		assertTrue(SecurityQueryUtils.loginExists(testUserId, AuthProvider.NATIVE.getLabel()));
+		assertTrue(SecurityQueryUtils.loginExists(testUserId, null));
+		// the same id under another login type is another person
+		assertFalse(SecurityQueryUtils.loginExists(testUserId, AuthProvider.MICROSOFT.getLabel()));
 	}
 
 	@Test
@@ -208,7 +212,7 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	@Test
 	void testGetEnginePermissionReturnsPermissionDetails() throws Exception {
-		Map<String, Object> permission = SecurityQueryUtils.getEnginePermission(testUserId, testEngineId);
+		Map<String, Object> permission = SecurityQueryUtils.getEnginePermission(testUserId, null, testEngineId);
 
 		assertNotNull(permission);
 		assertEquals(Integer.toString(testPermissionLevel), Objects
@@ -255,8 +259,10 @@ class SecurityQueryUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 				"INSERT INTO ENGINE (ENGINEID, ENGINENAME, GLOBAL, DISCOVERABLE, DATECREATED) VALUES (?, ?, ?, ?, ?)",
 				testGlobalEngineId, testGlobalEngineName, Boolean.TRUE, Boolean.TRUE, Timestamp.from(baseInstant));
 
-		executeUpdate("INSERT INTO ENGINEPERMISSION (USERID, ENGINEID, PERMISSION, DATEADDED) VALUES (?, ?, ?, ?)",
-				testUserId, testEngineId, testPermissionLevel, Timestamp.from(baseInstant.plusSeconds(10800)));
+		executeUpdate(
+				"INSERT INTO ENGINEPERMISSION (USERID, TYPE, ENGINEID, PERMISSION, DATEADDED) VALUES (?, ?, ?, ?, ?)",
+				testUserId, "NATIVE", testEngineId, testPermissionLevel,
+				Timestamp.from(baseInstant.plusSeconds(10800)));
 	}
 
 	private void executeUpdate(String sql, Object... params) throws SQLException {

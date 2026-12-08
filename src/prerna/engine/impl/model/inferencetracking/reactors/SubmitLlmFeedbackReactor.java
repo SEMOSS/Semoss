@@ -29,6 +29,7 @@ package prerna.engine.impl.model.inferencetracking.reactors;
 
 import java.util.List;
 
+import prerna.auth.User;
 import prerna.engine.impl.model.MessageFeedback;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
@@ -97,7 +98,7 @@ public class SubmitLlmFeedbackReactor extends AbstractReactor {
 			}
 
 			// Flush messages to db
-			RoomMessageStore.persist(room, insight.getUser().getPrimaryLoginToken().getId());
+			RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(insight.getUser()));
 
 			// Now can add to the feedback table. If neither true or false was parsed,
 			// remove from db

@@ -160,11 +160,11 @@ class SecurityEngineAccessUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 	void aSavedPermissionIsReadAtOnce() throws Exception {
 		assertNull(SecurityEngineAccessUtils.getUserPermission(stranger, ENGINE_ID, false));
 
-		SecurityEngineUtils.addEngineUser(owner, "strangerid", ENGINE_ID, "EDIT", null, null);
+		SecurityEngineUtils.addEngineUser(owner, "strangerid", null, ENGINE_ID, "EDIT", null, null);
 		assertEquals(AccessPermissionEnum.EDIT,
 				SecurityEngineAccessUtils.getUserPermission(stranger, ENGINE_ID, false));
 
-		SecurityEngineUtils.removeEngineUser(owner, "strangerid", ENGINE_ID);
+		SecurityEngineUtils.removeEngineUser(owner, "strangerid", null, ENGINE_ID);
 		assertNull(SecurityEngineAccessUtils.getUserPermission(stranger, ENGINE_ID, false));
 	}
 
@@ -221,7 +221,7 @@ class SecurityEngineAccessUtilsUnitTests extends AbstractSecurityUtilsUnitTestsS
 		UnitTestSecurityAuthUtils.createInsight(PROJECT_ID, INSIGHT_ID, "an insight", "grid");
 		assertFalse(SecurityEngineAccessUtils.isReadableThroughPlatform(stranger, PROJECT_ID, true));
 
-		SecurityInsightUtils.addInsightUser(owner, "strangerid", PROJECT_ID, INSIGHT_ID, "READ_ONLY", null);
+		SecurityInsightUtils.addInsightUser(owner, "strangerid", null, PROJECT_ID, INSIGHT_ID, "READ_ONLY", null);
 
 		assertTrue(SecurityEngineAccessUtils.isReadableThroughPlatform(stranger, PROJECT_ID, true));
 		assertFalse(SecurityEngineAccessUtils.isReadableThroughPlatform(reader, PROJECT_ID, true));
