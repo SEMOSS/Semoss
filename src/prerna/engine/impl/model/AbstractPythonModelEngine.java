@@ -59,6 +59,7 @@ import prerna.engine.impl.model.responses.BatchStatusResponse;
 import prerna.engine.impl.model.responses.BatchSubmissionResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.responses.MultiModalEmbeddingsModelEngineResponse;
+import prerna.engine.impl.model.serving.ServedModelGuard;
 import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.engine.impl.model.usage.ModelUsageRequest;
@@ -327,7 +328,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			Map<String, Object> parameters) {
 		// A room its user removed, or that a guardrail or an admin closed, takes
 		// no more asks
-		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserId(), roomId)) {
+		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserIdAndType(), roomId)) {
 			throw new IllegalArgumentException(
 					"The room being referenced has been permanently closed. Please open a new room");
 		}
@@ -402,11 +403,12 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			throw new IllegalArgumentException(e.getMessage());
 		}
 
-		if (response instanceof AskErrorModelEngineResponse) {
+		if (response instanceof AskErrorModelEngineResponse error) {
 			// An error response is logged and returned, for AbstractModelEngine.askRoom
 			// to turn into an exception
 			classLogger.warn("Model returned an error: {}", response.getStringResponse());
-			return response;
+			// the engine of a model KServe serves says so when that model is not running
+			return ServedModelGuard.explain(this.smssProp, error);
 		}
 
 		return response;

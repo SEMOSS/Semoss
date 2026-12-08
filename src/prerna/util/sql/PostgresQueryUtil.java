@@ -496,15 +496,36 @@ public class PostgresQueryUtil extends AnsiSqlQueryUtil {
 
 	@Override
 	public String getIndexList(String database, String schema) {
-		return "select indexname, tablename from pg_indexes where schema = '" + schema.toLowerCase() + "'";
+		return "select indexname, tablename from pg_indexes where schemaname = " + catalogSchema(schema);
 	}
 
-//	@Override
-//	public String getIndexDetails(String indexName, String tableName, String database, String schema) {
-//		return "select tablename from pg_indexes where indexname = '" + indexName.toLowerCase() + " and schema = '" + schema.toLowerCase() 
-//			+ "' and tablename = '" + tableName.toLowerCase() + "'";
-//	}
-//	
+	/**
+	 * Reads an index's table and columns from the Postgres catalog, one row per
+	 * column in the index's column order. Postgres keeps unquoted names in lower
+	 * case, so the names are compared in lower case.
+	 */
+	@Override
+	public String getIndexDetails(String indexName, String tableName, String database, String schema) {
+		return "select t.relname as table_name, a.attname as column_name from pg_index ix "
+				+ "join pg_class i on i.oid = ix.indexrelid join pg_class t on t.oid = ix.indrelid "
+				+ "join pg_namespace n on n.oid = t.relnamespace "
+				+ "join pg_attribute a on a.attrelid = t.oid and a.attnum = any(ix.indkey) where n.nspname = "
+				+ catalogSchema(schema) + " and lower(i.relname) = '" + indexName.toLowerCase()
+				+ "' and lower(t.relname) = '" + tableName.toLowerCase()
+				+ "' order by array_position(ix.indkey, a.attnum)";
+	}
+
+	/**
+	 * The schema a catalog query reads, as a SQL value: the given schema in lower
+	 * case, or the connection's current schema when none is given.
+	 *
+	 * @param schema the schema, or null
+	 * @return the SQL value
+	 */
+	private static String catalogSchema(String schema) {
+		return schema == null || schema.isBlank() ? "current_schema()" : "'" + schema.toLowerCase() + "'";
+	}
+
 //	@Override
 //	public String allIndexForTableQuery(String tableName, String database, String schema) {
 //		return "SELECT INDEX_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.INDEXES WHERE TABLE_NAME='" + tableName.toUpperCase() + "';";

@@ -43,7 +43,6 @@ import com.google.gson.Gson;
 
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.ConnectionUtils;
-import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
@@ -65,6 +64,13 @@ public class InsightAdministrator {
 
 	// for jdbc
 	public static final String SCHEMA_NAME_COL = "SCHEMA_NAME";
+
+	// the columns of an insight row, in the order batchInsight binds them
+	private static final String[] ADD_INSIGHT_COLUMNS = { QUESTION_ID_COL, QUESTION_NAME_COL, QUESTION_LAYOUT_COL,
+			HIDDEN_INSIGHT_COL, CACHEABLE_COL, CACHE_MINUTES_COL, CACHE_CRON_COL, CACHED_ON_COL, CACHE_ENCRYPT_COL,
+			QUESTION_PKQL_COL, SCHEMA_NAME_COL };
+	// the insight metadata columns, in the order batchInsightMetadata binds them
+	private static final String[] ADD_INSIGHT_META_COLUMNS = { "INSIGHTID", "METAKEY", "METAVALUE", "METAORDER" };
 
 	private static Gson gson = new Gson();
 
@@ -130,11 +136,9 @@ public class InsightAdministrator {
 	public String addInsight(String insightId, String insightName, String layout, String[] pixelRecipeToSave,
 			boolean global, boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn,
 			boolean cacheEncrypt, String schemaName) {
-		classLogger.info("Adding new question with insight id :::: " + Utility.cleanLogString(insightId));
-		classLogger.info("Adding new question with name :::: " + Utility.cleanLogString(insightName));
-		classLogger.info("Adding new question with layout :::: " + Utility.cleanLogString(layout));
-		classLogger.info(
-				"Adding new question with recipe :::: " + Utility.cleanLogString(Arrays.toString(pixelRecipeToSave)));
+		classLogger.info("Adding insight '{}' named '{}' with layout '{}' and recipe {}",
+				Utility.cleanLogString(insightId), Utility.cleanLogString(insightName), Utility.cleanLogString(layout),
+				Utility.cleanLogString(Arrays.toString(pixelRecipeToSave)));
 		PreparedStatement ps = null;
 		try {
 			ps = getAddInsightPreparedStatement();
@@ -176,7 +180,8 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to add insight '{}' named '{}'", Utility.cleanLogString(insightId),
+					Utility.cleanLogString(insightName), e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
@@ -207,11 +212,9 @@ public class InsightAdministrator {
 	public String batchInsight(PreparedStatement ps, String insightId, String insightName, String layout,
 			String[] pixelRecipeToSave, boolean global, boolean cacheable, int cacheMinutes, String cacheCron,
 			LocalDateTime cachedOn, boolean cacheEncrypt, String schemaName) {
-		classLogger.info("Adding new question with insight id :::: " + Utility.cleanLogString(insightId));
-		classLogger.info("Adding new question with name :::: " + Utility.cleanLogString(insightName));
-		classLogger.info("Adding new question with layout :::: " + Utility.cleanLogString(layout));
-		classLogger.info(
-				"Adding new question with recipe :::: " + Utility.cleanLogString(Arrays.toString(pixelRecipeToSave)));
+		classLogger.info("Adding insight '{}' named '{}' with layout '{}' and recipe {}",
+				Utility.cleanLogString(insightId), Utility.cleanLogString(insightName), Utility.cleanLogString(layout),
+				Utility.cleanLogString(Arrays.toString(pixelRecipeToSave)));
 
 		try {
 			int parameterIndex = 1;
@@ -249,8 +252,9 @@ public class InsightAdministrator {
 			}
 			ps.addBatch();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException("Error occurred adding insight definition");
+			classLogger.error("Failed to add insight '{}' named '{}' to the insert batch",
+					Utility.cleanLogString(insightId), Utility.cleanLogString(insightName), e);
+			throw new IllegalArgumentException("Error occurred adding insight definition", e);
 		}
 
 		// return the new rdbms id
@@ -271,7 +275,7 @@ public class InsightAdministrator {
 			this.insightEngine.insertData(query);
 			this.insightEngine.commit();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to delete the tags of insight '{}'", Utility.cleanLogString(insightId), e);
 		}
 
 		if (tags != null && !tags.isEmpty()) {
@@ -293,7 +297,7 @@ public class InsightAdministrator {
 
 				ps.executeBatch();
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to save the tags of insight '{}'", Utility.cleanLogString(insightId), e);
 			} finally {
 				ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 			}
@@ -314,7 +318,7 @@ public class InsightAdministrator {
 			this.insightEngine.insertData(query);
 			this.insightEngine.commit();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to delete the tags of insight '{}'", Utility.cleanLogString(insightId), e);
 		}
 
 		if (tags != null && tags.length > 0) {
@@ -336,7 +340,7 @@ public class InsightAdministrator {
 
 				ps.executeBatch();
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to save the tags of insight '{}'", Utility.cleanLogString(insightId), e);
 			} finally {
 				ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 			}
@@ -381,7 +385,7 @@ public class InsightAdministrator {
 				}
 			}
 		} catch (SQLException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to save the description of insight '{}'", Utility.cleanLogString(insightId), e);
 		} finally {
 			ConnectionUtils.closeStatement(insertStatement);
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
@@ -391,11 +395,9 @@ public class InsightAdministrator {
 	public void updateInsight(String existingRdbmsId, String insightName, String layout, String[] pixelRecipeToSave,
 			boolean global, boolean cacheable, int cacheMinutes, String cacheCron, ZonedDateTime cachedOn,
 			boolean cacheEncrypt, String schemaName) {
-		classLogger.info("Modifying insight id :::: " + Utility.cleanLogString(existingRdbmsId));
-		classLogger.info("Adding new question with name :::: " + Utility.cleanLogString(insightName));
-		classLogger.info("Adding new question with layout :::: " + Utility.cleanLogString(layout));
-		classLogger.info(
-				"Adding new question with recipe :::: " + Utility.cleanLogString(Arrays.toString(pixelRecipeToSave)));
+		classLogger.info("Updating insight '{}' to name '{}', layout '{}' and recipe {}",
+				Utility.cleanLogString(existingRdbmsId), Utility.cleanLogString(insightName),
+				Utility.cleanLogString(layout), Utility.cleanLogString(Arrays.toString(pixelRecipeToSave)));
 
 		String query = "UPDATE " + TABLE_NAME + " SET " + QUESTION_NAME_COL + "=?, " + QUESTION_LAYOUT_COL + "=?, "
 				+ HIDDEN_INSIGHT_COL + "=?, " + CACHEABLE_COL + "=?, " + CACHE_MINUTES_COL + "=?, " + CACHE_CRON_COL
@@ -444,7 +446,7 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to update insight '{}'", Utility.cleanLogString(existingRdbmsId), e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
@@ -458,8 +460,8 @@ public class InsightAdministrator {
 	}
 
 	public void updateInsightName(String existingRdbmsId, String insightName) {
-		classLogger.info("Modifying insight id :::: " + existingRdbmsId);
-		classLogger.info("Updating question name to :::: " + insightName);
+		classLogger.info("Renaming insight '{}' to '{}'", Utility.cleanLogString(existingRdbmsId),
+				Utility.cleanLogString(insightName));
 
 		String query = "UPDATE " + TABLE_NAME + " SET " + QUESTION_NAME_COL + "=? WHERE " + QUESTION_ID_COL + "=?";
 
@@ -475,15 +477,15 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to rename insight '{}'", Utility.cleanLogString(existingRdbmsId), e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
 	}
 
 	public void updateInsightSchemaName(String existingRdbmsId, String schemaName) {
-		classLogger.info("Modifying insight id :::: " + existingRdbmsId);
-		classLogger.info("Updating insight schema name to :::: " + schemaName);
+		classLogger.info("Setting the schema name of insight '{}' to '{}'", Utility.cleanLogString(existingRdbmsId),
+				Utility.cleanLogString(schemaName));
 
 		String query = "UPDATE " + TABLE_NAME + " SET " + SCHEMA_NAME_COL + "=? WHERE " + QUESTION_ID_COL + "=?";
 
@@ -499,7 +501,8 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to set the schema name of insight '{}'", Utility.cleanLogString(existingRdbmsId),
+					e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
@@ -507,10 +510,8 @@ public class InsightAdministrator {
 
 	public void updateInsightCache(String existingRdbmsId, boolean cacheable, int cacheMinutes, String cacheCron,
 			LocalDateTime cachedOn, boolean cacheEncrypt) {
-		classLogger.info("Modifying insight id :::: " + existingRdbmsId);
-		classLogger.info("Updating question cache :::: " + cacheable);
-		classLogger.info("Updating question cache minutes :::: " + cacheMinutes);
-		classLogger.info("Updating question cache encrypt :::: " + cacheEncrypt);
+		classLogger.info("Updating the cache of insight '{}': cacheable {}, minutes {}, encrypt {}",
+				Utility.cleanLogString(existingRdbmsId), cacheable, cacheMinutes, cacheEncrypt);
 
 		String query = "UPDATE " + TABLE_NAME + " SET " + CACHEABLE_COL + "=?, " + CACHE_MINUTES_COL + "=?, "
 				+ CACHE_CRON_COL + "=?, " + CACHED_ON_COL + "=?, " + CACHE_ENCRYPT_COL + "=? WHERE " + QUESTION_ID_COL
@@ -540,15 +541,15 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to update the cache of insight '{}'", Utility.cleanLogString(existingRdbmsId), e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
 	}
 
 	public void updateInsightCachedOn(String existingRdbmsId, ZonedDateTime cachedOn) {
-		classLogger.info("Modifying insight id :::: " + Utility.cleanLogString(existingRdbmsId));
-		classLogger.info("Updating question cache date :::: " + cachedOn);
+		classLogger.info("Setting the cache date of insight '{}' to {}", Utility.cleanLogString(existingRdbmsId),
+				cachedOn);
 
 		String query = "UPDATE " + TABLE_NAME + " SET " + CACHED_ON_COL + "=? WHERE " + QUESTION_ID_COL + "=?";
 
@@ -568,14 +569,15 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to set the cache date of insight '{}'", Utility.cleanLogString(existingRdbmsId),
+					e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
 	}
 
 	public void updateInsightGlobal(String existingRdbmsId, boolean isGlobal) {
-		classLogger.info("Modifying insight id :::: " + existingRdbmsId);
+		classLogger.info("Setting insight '{}' global to {}", Utility.cleanLogString(existingRdbmsId), isGlobal);
 
 		String query = "UPDATE " + TABLE_NAME + " SET " + HIDDEN_INSIGHT_COL + "=? WHERE " + QUESTION_ID_COL + "=?";
 
@@ -591,7 +593,8 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to set whether insight '{}' is global", Utility.cleanLogString(existingRdbmsId),
+					e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
@@ -606,7 +609,8 @@ public class InsightAdministrator {
 			insertPs.setInt(4, order);
 			insertPs.addBatch();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to add metadata '{}' of insight '{}' to the insert batch",
+					Utility.cleanLogString(metaKey), Utility.cleanLogString(insightId), e);
 		}
 	}
 
@@ -617,7 +621,7 @@ public class InsightAdministrator {
 	 */
 	public void dropInsight(String... insightIDs) {
 		String deleteQuery = "DELETE FROM QUESTION_ID WHERE ID=?";
-		classLogger.info("Running drop query :::: " + Utility.cleanLogString(deleteQuery));
+		classLogger.info("Deleting insights {}", Utility.cleanLogString(Arrays.toString(insightIDs)));
 		PreparedStatement ps = null;
 		try {
 			ps = insightEngine.getPreparedStatement(deleteQuery);
@@ -630,13 +634,13 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to delete insights {}", Utility.cleanLogString(Arrays.toString(insightIDs)), e);
 		} finally {
 			ConnectionUtils.closeStatement(ps);
 		}
 
 		deleteQuery = "DELETE FROM INSIGHTMETA WHERE INSIGHTID=?";
-		classLogger.info("Running drop query :::: " + Utility.cleanLogString(deleteQuery));
+		classLogger.info("Deleting the metadata of insights {}", Utility.cleanLogString(Arrays.toString(insightIDs)));
 		PreparedStatement stmt = null;
 		try {
 			stmt = insightEngine.getPreparedStatement(deleteQuery);
@@ -649,7 +653,8 @@ public class InsightAdministrator {
 				stmt.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to delete the metadata of insights {}",
+					Utility.cleanLogString(Arrays.toString(insightIDs)), e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, stmt);
 		}
@@ -663,7 +668,7 @@ public class InsightAdministrator {
 	 */
 	public void dropInsight(Collection<String> insightIDs) throws Exception {
 		String deleteQuery = "DELETE FROM QUESTION_ID WHERE ID=?";
-		classLogger.info("Running drop query :::: " + Utility.cleanLogString(deleteQuery));
+		classLogger.info("Deleting insights {}", Utility.cleanLogString(String.valueOf(insightIDs)));
 		PreparedStatement ps = null;
 		try {
 			ps = insightEngine.getPreparedStatement(deleteQuery);
@@ -676,47 +681,53 @@ public class InsightAdministrator {
 				ps.getConnection().commit();
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to delete insights {}", Utility.cleanLogString(String.valueOf(insightIDs)), e);
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(insightEngine, ps);
 		}
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Prepares the INSERT statement for one insight row on a connection of the
+	 * insights database. The caller owns the statement and closes it, with its
+	 * connection when pooled, as {@link #addInsight} does through
+	 * {@code ConnectionUtils.closeAllConnectionsIfPooling}.
+	 *
+	 * @return the prepared statement, its placeholders in the order
+	 *         {@link #batchInsight} binds them
+	 * @throws IllegalArgumentException if the statement cannot be prepared, with
+	 *                                  the failure as its cause
 	 */
 	public PreparedStatement getAddInsightPreparedStatement() {
-		PreparedStatement ps = null;
 		try {
-			ps = insightEngine.bulkInsertPreparedStatement(new String[] { TABLE_NAME, QUESTION_ID_COL,
-					QUESTION_NAME_COL, QUESTION_LAYOUT_COL, HIDDEN_INSIGHT_COL, CACHEABLE_COL, CACHE_MINUTES_COL,
-					CACHE_CRON_COL, CACHED_ON_COL, CACHE_ENCRYPT_COL, QUESTION_PKQL_COL, SCHEMA_NAME_COL });
+			return insightEngine.getPreparedStatement(getAddInsightSql());
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException(
-					"Error occurred generating the prepared statement to insert the insight");
+			classLogger.error("Failed to prepare the insight insert statement", e);
+			throw new IllegalArgumentException("Error occurred generating the prepared statement to insert the insight",
+					e);
 		}
-
-		return ps;
 	}
 
 	/**
-	 * 
-	 * @return
+	 * The INSERT statement for one insight row, with a placeholder for each column
+	 * in the order {@link #batchInsight} binds them, for a caller that prepares it
+	 * on its own connection.
+	 *
+	 * @return the statement's SQL, in this insights database's dialect
 	 */
-	public PreparedStatement getAddInsightMetaPreparedStatement() {
-		PreparedStatement ps = null;
-		try {
-			ps = insightEngine.bulkInsertPreparedStatement(
-					new String[] { "INSIGHTMETA", "INSIGHTID", "METAKEY", "METAVALUE", "METAORDER" });
-		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException(
-					"Error occurred generating the prepared statement to insert the insight metadata");
-		}
+	public String getAddInsightSql() {
+		return queryUtil.createInsertPreparedStatementString(TABLE_NAME, ADD_INSIGHT_COLUMNS);
+	}
 
-		return ps;
+	/**
+	 * The INSERT statement for one insight metadata row, with a placeholder for
+	 * each column in the order {@link #batchInsightMetadata} binds them, for a
+	 * caller that prepares it on its own connection.
+	 *
+	 * @return the statement's SQL, in this insights database's dialect
+	 */
+	public String getAddInsightMetaSql() {
+		return queryUtil.createInsertPreparedStatementString("INSIGHTMETA", ADD_INSIGHT_META_COLUMNS);
 	}
 
 	/**

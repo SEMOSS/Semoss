@@ -117,7 +117,7 @@ final class GuardrailHitLimits {
 			if (call.roomId() == null || roomLimits.isEmpty()) {
 				return;
 			}
-			if (ModelInferenceLogsUtils.isRoomInActive(user.getValue0(), call.roomId())) {
+			if (ModelInferenceLogsUtils.isRoomInActive(user, call.roomId())) {
 				throw new SemossPixelException(CLOSED_ROOM_MESSAGE);
 			}
 			List<Reached> reached = reachedRoomLimits(call, roomLimits);
@@ -288,7 +288,7 @@ final class GuardrailHitLimits {
 		if (roomId == null || user == null) {
 			return;
 		}
-		if (ModelInferenceLogsUtils.doSetRoomToInactive(user.getValue0(), roomId)) {
+		if (ModelInferenceLogsUtils.doSetRoomToInactive(user, roomId)) {
 			RoomMessageStore.evictRedisProjection(roomId);
 			classLogger.warn("Guardrail hit limits closed room {}", roomId);
 		}

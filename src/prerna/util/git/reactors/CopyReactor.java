@@ -39,6 +39,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONObject;
 
 import prerna.auth.AccessToken;
@@ -213,8 +214,8 @@ public class CopyReactor extends AbstractReactor {
 		case ROOM: {
 			requireId(type, id);
 			AccessToken token = user.getPrimaryLoginToken();
-			String userId = token == null ? null : token.getId();
-			if (userId == null || ModelInferenceLogsUtils.getUserActiveRooms(id, userId).isEmpty()) {
+			Pair<String, String> userIdAndType = token == null ? null : User.getPrimaryUserIdAndTypePair(user);
+			if (userIdAndType == null || ModelInferenceLogsUtils.getUserActiveRooms(id, userIdAndType).isEmpty()) {
 				throw new IllegalArgumentException(
 						"Room " + id + " does not exist, is not active, or the user is not its owner");
 			}

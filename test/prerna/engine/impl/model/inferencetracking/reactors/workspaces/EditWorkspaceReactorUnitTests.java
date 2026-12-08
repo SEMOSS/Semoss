@@ -28,6 +28,8 @@
 package prerna.engine.impl.model.inferencetracking.reactors.workspaces;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
@@ -38,10 +40,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
-import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -61,7 +65,6 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.UserAuditTrailUtils;
-import prerna.util.ValueUtils;
 
 /**
  * An edit of an agent records the agent's dependencies from what the edit
@@ -118,8 +121,7 @@ class EditWorkspaceReactorUnitTests {
 		assertEquals(true, saved.getValue());
 		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencySync.class);
 		order.verify(workspaces, () -> ModelInferenceLogsUtils.updateWorkspaceEntry(eq(AGENT), eq("Research"), any(),
-				any(), eq(true), any()));
-		order.verify(workspaces, () -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(AGENT), any()));
+				any(), eq(true), any(), any()));
 		order.verify(sync, () -> CatalogDependencySync.syncWorkspace(user, AGENT));
 		sync.verify(() -> CatalogDependencySync.syncWorkspace(any(), any()), times(1));
 	}
@@ -133,17 +135,15 @@ class EditWorkspaceReactorUnitTests {
 		NounMetadata refused = edit(Map.of(AbstractWorkspaceReactor.USE_DEFAULT_AGENT_TOOLS, "maybe")).execute();
 
 		assertEquals(PixelDataType.ERROR, refused.getNounType());
-		workspaces.verify(
-				() -> ModelInferenceLogsUtils.updateWorkspaceEntry(any(), any(), any(), any(), anyBoolean(), any()),
-				never());
+		workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(any(), any(), any(), any(), anyBoolean(),
+				any(), any()), never());
 		sync.verifyNoInteractions();
 	}
 
 	@Test
 	void anEditThatCannotBeSavedRecordsNoDependencies() {
-		workspaces.when(
-				() -> ModelInferenceLogsUtils.updateWorkspaceEntry(any(), any(), any(), any(), anyBoolean(), any()))
-				.thenThrow(new IllegalStateException("The workspace table is locked"));
+		workspaces.when(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(any(), any(), any(), any(), anyBoolean(),
+				any(), any())).thenThrow(new IllegalStateException("The workspace table is locked"));
 
 		NounMetadata failed = edit(Map.of()).execute();
 
@@ -152,19 +152,55 @@ class EditWorkspaceReactorUnitTests {
 	}
 
 	/**
-	 * The tools and skills are saved before the config json, so they are recorded
-	 * when the config json cannot be written.
+	 * The config json is saved in the same write as the workspace row, as a change
+	 * to the stored config: the fields the edit names are written and the others
+	 * are kept.
 	 */
 	@Test
-	void anEditWhoseConfigJsonCannotBeWrittenStillRecordsWhatWasSaved() {
-		workspaces.when(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(any(), any()))
-				.thenThrow(new SQLException("The config json column is too small"));
+	void theConfigJsonIsSavedWithTheEditAndKeepsTheFieldsTheEditDoesNotName() {
+		JSONObject stored = new JSONObject(
+				"{\"schema_version\":1,\"keep\":1,\"system_prompt\":\"Old\",\"platform_skills\":[\"x\"]}");
+		AtomicReference<JSONObject> written = new AtomicReference<>();
+		workspaces.when(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(any(), any(), any(), any(), anyBoolean(),
+				any(), any())).thenAnswer(invocation -> {
+					UnaryOperator<JSONObject> change = invocation.getArgument(6);
+					written.set(change.apply(stored));
+					return null;
+				});
 
-		NounMetadata saved = edit(Map.of()).execute();
+		edit(Map.of(AbstractWorkspaceReactor.SYSTEM_PROMPT, "Be brief", AbstractWorkspaceReactor.GREETING, " Hello "))
+				.execute();
 
-		Map<String, Object> answer = ValueUtils.toStringKeyMap(saved.getValue());
-		assertEquals(true, answer.get("success"));
-		sync.verify(() -> CatalogDependencySync.syncWorkspace(user, AGENT), times(1));
+		JSONObject config = written.get();
+		assertEquals(1, config.getInt("keep"));
+		assertEquals("Be brief", config.getString("system_prompt"));
+		assertEquals("Hello", config.getString("greeting"));
+		assertEquals(0, config.getJSONArray("mcps").length());
+		assertEquals(0, config.getJSONArray("skills").length());
+		assertFalse(config.has("platform_skills"));
+		assertFalse(config.has("model_id"));
+	}
+
+	@Test
+	void anOwnerTurnsTheAgentOffInTheSameSave() {
+		security.when(() -> SecurityProjectUtils.userIsOwner(user, AGENT)).thenReturn(true);
+
+		NounMetadata saved = edit(Map.of(AbstractWorkspaceReactor.IS_ACTIVE, "false")).execute();
+
+		assertEquals(true, saved.getValue());
+		workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(eq(AGENT), eq("Research"), any(), any(),
+				eq(false), any(), any()), times(1));
+	}
+
+	@Test
+	void aUserWhoIsNotTheOwnerCannotTurnTheAgentOff() {
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+				() -> edit(Map.of(AbstractWorkspaceReactor.IS_ACTIVE, "false")).execute());
+
+		assertEquals("User must be an owner to set the workspace to inactive", refused.getMessage());
+		workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(any(), any(), any(), any(), anyBoolean(),
+				any(), any()), never());
+		sync.verifyNoInteractions();
 	}
 
 	@Test

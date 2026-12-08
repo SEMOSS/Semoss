@@ -353,14 +353,10 @@ public class MicrosoftSqlServerQueryUtil extends AnsiSqlQueryUtil {
 
 	@Override
 	public String getIndexDetails(String indexName, String tableName, String database, String schema) {
-		return "SELECT ix.name as IndexName, tab.name as TableName, COL_NAME(ix.object_id, ixc.column_id) as ColumnName, "
-				+ "ix.type_desc, ix.is_disabled FROM sys.indexes ix "
-				+ "INNER JOIN sys.index_columns ixc ON  ix.object_id = ixc.object_id and ix.index_id = ixc.index_id "
+		return "SELECT tab.name AS TABLE_NAME, COL_NAME(ix.object_id, ixc.column_id) AS COLUMN_NAME FROM sys.indexes ix "
+				+ "INNER JOIN sys.index_columns ixc ON ix.object_id = ixc.object_id AND ix.index_id = ixc.index_id "
 				+ "INNER JOIN sys.tables tab ON ix.object_id = tab.object_id " + "WHERE "
-				+ "ix.is_primary_key = 0 " /* Remove Primary Keys */
-				+ "AND ix.is_unique = 0 " /* Remove Unique Keys */
-				+ "AND ix.is_unique_constraint = 0 " /* Remove Unique Constraints */
-				+ "AND tab.is_ms_shipped = 0" /* Remove SQL Server Default Tables */
+				+ "tab.is_ms_shipped = 0 " /* Remove SQL Server Default Tables */
 				+ "AND ix.name='" + indexName + "' " + "AND tab.name='" + tableName + "'";
 	}
 

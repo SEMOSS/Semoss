@@ -34,6 +34,7 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
@@ -89,7 +90,9 @@ public class AdminAddBlockReactor extends AbstractReactor {
 			}
 		}
 		blockMap.put("json", rawJson);
-		blockMap.put("created_by", this.insight.getUserId());
+		Pair<String, String> creator = this.insight.getUserIdAndType();
+		blockMap.put("created_by", creator.getValue0());
+		blockMap.put("created_by_type", creator.getValue1());
 		return blockMap;
 	}
 

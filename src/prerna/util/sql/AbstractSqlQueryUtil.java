@@ -1926,6 +1926,28 @@ public abstract class AbstractSqlQueryUtil {
 	}
 
 	/**
+	 * Checks on the caller's connection whether the table has an index of the given
+	 * name. The check sees the indexes the caller's open transaction made, and
+	 * takes no other connection, which could wait on the locks that transaction
+	 * holds.
+	 *
+	 * @param conn      connection whose transaction the caller owns
+	 * @param indexName the index
+	 * @param tableName the table the index is on
+	 * @param database  the database, for the dialects that need it
+	 * @param schema    the schema, for the dialects that need it
+	 * @return whether the index exists
+	 * @throws SQLException when the check fails
+	 */
+	public boolean indexExists(Connection conn, String indexName, String tableName, String database, String schema)
+			throws SQLException {
+		String query = this.getIndexDetails(indexName, tableName, database, schema);
+		try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(query)) {
+			return rs.next();
+		}
+	}
+
+	/**
 	 * Test on the connection if a constraint exists
 	 *
 	 * @param conn

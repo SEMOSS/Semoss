@@ -29,7 +29,6 @@ package prerna.usertracking;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 
 import org.javatuples.Pair;
 
@@ -73,13 +72,15 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("IP_STATE", VARCHAR_255),
 				Pair.with("IP_CITY", VARCHAR_255))); 
 
-		// the views of an engine per day: one row per ENGINEID and DATE with that day's VIEWS.
-		// EngineViewsUtils adds to the day's count and sums the counts, and an engine's rows go
-		// when the engine is deleted
+		// the views of an engine per day: one row per ENGINEID and DATE with that day's VIEWS,
+		// which ENGINE_VIEWS_ENGINE_DATE_UNIQUE keeps when two first views of a day are saved at
+		// once. EngineViewsUtils adds to the day's count and sums the counts, and an engine's rows
+		// go when the engine is deleted
 		addTable("ENGINE_VIEWS", Arrays.asList(
 				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("DATE", "DATE"),
 				Pair.with("VIEWS", INTEGER_DATATYPE_NAME)));
+		addIndex(OwlIndex.unique("ENGINE_VIEWS_ENGINE_DATE_UNIQUE", "ENGINE_VIEWS", "ENGINEID", "DATE"));
 
 		// the engines a saved insight queries: one row per ENGINEID, INSIGHTID and PROJECTID, with
 		// the DATE it was last saved. SaveInsightReactor adds the rows and UpdateInsightReactor
@@ -91,14 +92,18 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("DATE", "DATE")));
 
 		// a user's vote on an engine in the catalog: one row per USERID, TYPE (login type) and
-		// ENGINEID, with VOTE 1 for up or -1 for down and when it last changed. VoteEngineReactor
-		// and UnvoteEngineReactor change it, and the engine lists show each engine's total
+		// ENGINEID, which USER_CATALOG_VOTES_USER_ENGINE_UNIQUE keeps when two first votes of a
+		// login are saved at once, with VOTE 1 for up or -1 for down and when it last changed.
+		// VoteEngineReactor and UnvoteEngineReactor change it, and the engine lists show each
+		// engine's total
 		addTable("USER_CATALOG_VOTES", Arrays.asList(
 				Pair.with("USERID", VARCHAR_255),
 				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("ENGINEID", VARCHAR_255),
 				Pair.with("VOTE", INTEGER_DATATYPE_NAME),
 				Pair.with("LAST_MODIFIED", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.unique("USER_CATALOG_VOTES_USER_ENGINE_UNIQUE", "USER_CATALOG_VOTES", "USERID", "TYPE",
+				"ENGINEID"));
 
 		// one row per email the platform sends through EmailUtility: when, whether the send
 		// succeeded, the sender, the to, cc and bcc recipients, the subject, the body, the
@@ -116,11 +121,12 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("ATTACHMENTS", CLOB_DATATYPE_NAME),
 				Pair.with("IS_HTML", BOOLEAN_DATATYPE_NAME)));
 
-		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user,
-		// when and the ORIGIN the open came from
+		// one row each time a user opens an insight (OpenInsightReactor): the insight, the user
+		// (USERID and TYPE, their id and login type), when and the ORIGIN the open came from
 		addTable("INSIGHT_OPENS", Arrays.asList(
 				Pair.with("INSIGHTID", VARCHAR_255),
 				Pair.with("USERID", VARCHAR_255),
+				Pair.with("TYPE", VARCHAR_255),
 				Pair.with("OPENED_ON", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("ORIGIN", "VARCHAR(2000)")));
 
@@ -201,23 +207,19 @@ public class UserTrackingOwlCreator extends AbstractOwlCreator {
 				Pair.with("HASH_PREVIOUS", "VARCHAR(100)"),
 				Pair.with("HASH_CURRENT", "VARCHAR(100)")));
 		// @formatter:on
-	}
 
-	/**
-	 * Indexes that keep the admin audit queries (newest first, filtered by actor,
-	 * target, or resource) from scanning the whole table.
-	 *
-	 * @return audit table indexes
-	 */
-	public static List<OwlIndex> getIndexes() {
-		String table = UserAuditTrailUtils.TABLE;
-		return List.of(OwlIndex.of("USER_AUDIT_EVENTS_SEQUENCE_INDEX", table, "AUDIT_SEQUENCE"),
-				OwlIndex.of("USER_AUDIT_EVENTS_TIME_INDEX", table, "EVENT_TIME", "EVENT_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_TYPE_INDEX", table, "EVENT_TYPE"),
-				OwlIndex.of("USER_AUDIT_EVENTS_ACTOR_INDEX", table, "ACTOR_USER_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_SUBJECT_INDEX", table, "SUBJECT_USER_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_TARGET_INDEX", table, "TARGET_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_PROJECT_INDEX", table, "PROJECT_ID"),
-				OwlIndex.of("USER_AUDIT_EVENTS_ENGINE_INDEX", table, "ENGINE_ID"));
+		// the admin audit queries (newest first, filtered by actor, target, or
+		// resource) and the login type fill of a user's insight opens read through
+		// these rather than the whole table
+		String auditTable = UserAuditTrailUtils.TABLE;
+		addIndex(OwlIndex.of("INSIGHT_OPENS_USER_INDEX", "INSIGHT_OPENS", "USERID", "TYPE"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_SEQUENCE_INDEX", auditTable, "AUDIT_SEQUENCE"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TIME_INDEX", auditTable, "EVENT_TIME", "EVENT_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TYPE_INDEX", auditTable, "EVENT_TYPE"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_ACTOR_INDEX", auditTable, "ACTOR_USER_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_SUBJECT_INDEX", auditTable, "SUBJECT_USER_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_TARGET_INDEX", auditTable, "TARGET_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_PROJECT_INDEX", auditTable, "PROJECT_ID"));
+		addIndex(OwlIndex.of("USER_AUDIT_EVENTS_ENGINE_INDEX", auditTable, "ENGINE_ID"));
 	}
 }

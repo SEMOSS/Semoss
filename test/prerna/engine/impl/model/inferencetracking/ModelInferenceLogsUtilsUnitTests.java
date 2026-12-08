@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -72,6 +71,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 import org.apache.commons.io.FileUtils;
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -103,6 +103,7 @@ import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
@@ -127,6 +128,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	AbstractSqlQueryUtil absQueryUtil;
 
 	private static final UUID FIXED_UUID = UUID.fromString("00000000-0000-0000-0000-000000000000");
+	private static final Pair<String, String> USER = Pair.with("userId", "NATIVE");
 
 	@BeforeEach
 	void setup() throws Exception {
@@ -170,7 +172,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	@Test
 	void initModelInferenceLogsDatabase() throws Exception {
 		try (MockedStatic<AbstractOwlCreator> schema = Mockito.mockStatic(AbstractOwlCreator.class);
-				MockedStatic<ConnectionUtils> connUtil = Mockito.mockStatic(ConnectionUtils.class,
+				MockedStatic<QueryExecutionUtility> jdbc = Mockito.mockStatic(QueryExecutionUtility.class,
 						Mockito.CALLS_REAL_METHODS)) {
 			when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 			when(engine.getOWLEngineFactory()).thenReturn(owlFactory);
@@ -195,9 +197,56 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
 
 			schema.verify(() -> AbstractOwlCreator.syncSchema(eq(engine), eq(conn), anyList()), times(2));
-			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), anyList()), times(2));
-			verify(conn, times(2)).commit();
-			connUtil.verify(() -> ConnectionUtils.closeAllConnectionsIfPooling(engine, conn, null, null), times(2));
+			// each init syncs its own index list, then the plain indexes the OWL creator
+			// declares, of which it has none
+			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), anyList()), times(4));
+			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), eq(List.of())), times(2));
+			// each init commits its four stages one after another, and the login type fill
+			// commits its own write. The OWL index sync then commits its plain index and
+			// keyless row stages; the mock connection gives its duplicate read no result
+			// set, so that stage fails, which is logged, and the init goes on
+			verify(conn, times(14)).commit();
+			// each init runs its stages, then the OWL index sync's, in order on one
+			// connection
+			jdbc.verify(() -> QueryExecutionUtility.writeInStages(eq(engine), any(JdbcStage[].class)), times(4));
+			// no table exists, so the sync creates each with every column and neither id
+			// is backfilled
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''");
+		}
+	}
+
+	@Test
+	void backfillsOnlyTheColumnsAnExistingTableLacksBeforeTheSync() throws Exception {
+		try (MockedStatic<AbstractOwlCreator> schema = Mockito.mockStatic(AbstractOwlCreator.class)) {
+			when(engine.getOWLEngineFactory()).thenReturn(owlFactory);
+			when(owlFactory.getWriteOWL()).thenReturn(owlEngine);
+			when(conn.createStatement()).thenReturn(stmt);
+			when(conn.getAutoCommit()).thenReturn(false);
+			// ROOM has MODEL_ID but not ROOM_ID; MESSAGE does not exist yet
+			when(absQueryUtil.tableExists(eq(conn), eq("ROOM"), any(), any())).thenReturn(true);
+			when(absQueryUtil.getTableColumns(eq(conn), eq("ROOM"), any(), any()))
+					.thenReturn(List.of("INSIGHT_ID", "AGENT_ID", "MODEL_ID"));
+			when(absQueryUtil.tableExists(eq(conn), eq("MESSAGE"), any(), any())).thenReturn(false);
+
+			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
+
+			verify(stmt).execute("ALTER TABLE MESSAGE DROP CONSTRAINT MESSAGE_INSIGHT_ID_ROOM_INSIGHT_ID_KEY");
+			verify(stmt).executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
+			verify(stmt).executeUpdate("UPDATE MESSAGE SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''");
+
+			// a table whose columns cannot be read is listed with none, and is not
+			// backfilled
+			Mockito.clearInvocations(stmt);
+			when(absQueryUtil.getTableColumns(eq(conn), eq("ROOM"), any(), any())).thenReturn(List.of());
+			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
+			verify(stmt, never()).execute("ALTER TABLE ROOM DROP CONSTRAINT ROOM_KEY");
+			verify(stmt, never())
+					.executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
 		}
 	}
 
@@ -234,9 +283,9 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			when(dataRow.getValues()).thenReturn(new Object[] { 1 }).thenReturn(new Object[] { null });
 			doThrow(IOException.class).doNothing().when(rawWrapper).close();
 
-			assertFalse(ModelInferenceLogsUtils.userIsMessageAuthor("userId", "messageId"));
-			assertTrue(ModelInferenceLogsUtils.userIsMessageAuthor("userId", "messageId"));
-			assertFalse(ModelInferenceLogsUtils.userIsMessageAuthor("userId", "messageId"));
+			assertFalse(ModelInferenceLogsUtils.userIsMessageAuthor(USER, "messageId"));
+			assertTrue(ModelInferenceLogsUtils.userIsMessageAuthor(USER, "messageId"));
+			assertFalse(ModelInferenceLogsUtils.userIsMessageAuthor(USER, "messageId"));
 		}
 	}
 
@@ -351,7 +400,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			statticUUID.when(() -> UUID.randomUUID()).thenReturn(FIXED_UUID);
 
 			when(conn.prepareStatement(
-					"INSERT INTO ROOM (INSIGHT_ID, ROOM_ID, ROOM_NAME, ROOM_CONTEXT, USER_ID, USER_NAME, USER_EMAIL_ID, AGENT_TYPE, AGENT_ID, IS_ACTIVE, DATE_CREATED, PROJECT_ID, PROJECT_NAME, WORKSPACE_ID, OPTIONS, PARENT_ROOM_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+					"INSERT INTO ROOM (INSIGHT_ID, ROOM_ID, ROOM_NAME, ROOM_CONTEXT, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL_ID, AGENT_TYPE, AGENT_ID, IS_ACTIVE, DATE_CREATED, PROJECT_ID, PROJECT_NAME, WORKSPACE_ID, OPTIONS, PARENT_ROOM_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
 					.thenReturn(ps);
 			when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 			when(ps.getConnection()).thenReturn(conn);
@@ -359,26 +408,26 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			when(conn.getAutoCommit()).thenReturn(false);
 			doNothing().doNothing().doThrow(SQLException.class).when(conn).commit();
 
-			ModelInferenceLogsUtils.doCreateNewConversation(null, null, "userId", null, null, null, null, true,
-					"projectId", "projectName");
+			ModelInferenceLogsUtils.doCreateNewConversation(null, null, USER, null, null, null, null, true, "projectId",
+					"projectName");
 			ModelInferenceLogsUtils.doCreateNewConversation(FIXED_UUID.toString(), "roomId", "roomName", "roomContext",
-					"userId", "userName", "userEmail", "agentType", "agentId", true, "projectId", "projectName",
+					USER, "userName", "userEmail", "agentType", "agentId", true, "projectId", "projectName",
 					new HashMap<>());
 			ModelInferenceLogsUtils.doCreateNewConversation(FIXED_UUID.toString(), "roomId", "roomName", "roomContext",
-					"userId", "userName", "userEmail", "agentType", "agentId", true, "projectId", "projectName",
+					USER, "userName", "userEmail", "agentType", "agentId", true, "projectId", "projectName",
 					"workspaceId", new HashMap<>(), "parentRoomId");
 
 			verify(conn, times(3)).prepareStatement(
-					"INSERT INTO ROOM (INSIGHT_ID, ROOM_ID, ROOM_NAME, ROOM_CONTEXT, USER_ID, USER_NAME, USER_EMAIL_ID, AGENT_TYPE, AGENT_ID, IS_ACTIVE, DATE_CREATED, PROJECT_ID, PROJECT_NAME, WORKSPACE_ID, OPTIONS, PARENT_ROOM_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+					"INSERT INTO ROOM (INSIGHT_ID, ROOM_ID, ROOM_NAME, ROOM_CONTEXT, USER_ID, USER_TYPE, USER_NAME, USER_EMAIL_ID, AGENT_TYPE, AGENT_ID, IS_ACTIVE, DATE_CREATED, PROJECT_ID, PROJECT_NAME, WORKSPACE_ID, OPTIONS, PARENT_ROOM_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 			verify(engine, atLeastOnce()).getQueryUtil();
 			verify(absQueryUtil, times(2)).setNullableLargeText(eq(ps), eq(4), eq("roomContext"));
 			verify(ps, times(2)).setString(1, FIXED_UUID.toString());
 			verify(ps, times(2)).setString(2, "roomId");
-			verify(absQueryUtil, times(2)).setNullableJson(eq(ps), eq(15), any(HashMap.class), any(Gson.class));
+			verify(absQueryUtil, times(2)).setNullableJson(eq(ps), eq(16), any(HashMap.class), any(Gson.class));
 
-			verify(ps).setString(16, "parentRoomId");
+			verify(ps).setString(17, "parentRoomId");
 			verify(absQueryUtil).setNullableLargeText(eq(ps), eq(4), org.mockito.ArgumentMatchers.isNull());
-			verify(absQueryUtil).setNullableJson(eq(ps), eq(15), org.mockito.ArgumentMatchers.isNull(),
+			verify(absQueryUtil).setNullableJson(eq(ps), eq(16), org.mockito.ArgumentMatchers.isNull(),
 					any(Gson.class));
 			verify(conn).rollback();
 
@@ -426,17 +475,17 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 				Mockito.CALLS_REAL_METHODS)) {
 
 			when(conn.prepareStatement(
-					"INSERT INTO AGENT (AGENT_ID, AGENT_NAME, DESCRIPTION, AGENT_TYPE, AUTHOR, DATE_CREATED) VALUES (?, ?, ?, ?, ?, ?)"))
+					"INSERT INTO AGENT (AGENT_ID, AGENT_NAME, DESCRIPTION, AGENT_TYPE, AUTHOR, AUTHOR_TYPE, DATE_CREATED) VALUES (?, ?, ?, ?, ?, ?, ?)"))
 					.thenReturn(ps).thenThrow(SQLException.class);
 
 			when(ps.executeUpdate()).thenReturn(1);
 			when(ps.getConnection()).thenReturn(conn);
 			when(conn.getAutoCommit()).thenReturn(false);
 
-			assertNotNull(
-					ModelInferenceLogsUtils.doCreateNewAgent("agentName", "agentDescription", "agentType", "author"));
+			assertNotNull(ModelInferenceLogsUtils.doCreateNewAgent("agentName", "agentDescription", "agentType",
+					Pair.with("author", "NATIVE")));
 
-			verify(ps, times(5)).setString(anyInt(), anyString());
+			verify(ps, times(6)).setString(anyInt(), anyString());
 			verify(ps, times(1)).setTimestamp(anyInt(), any(Timestamp.class));
 			connUtils.verify(() -> ConnectionUtils.closeConnectionIfPooling(engine, conn), times(1));
 		}
@@ -457,14 +506,14 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 		when(conn.getAutoCommit()).thenReturn(false);
 
 		ModelInferenceLogsUtils.doRecordMessage("messageId", "messageType", "messageData", "messageMethod", 1, 2.0,
-				"agentId", "insightId", "sessionId", "userId", "userName", "userEmail");
+				"agentId", "insightId", "sessionId", USER, "userName", "userEmail");
 		ModelInferenceLogsUtils.doRecordMessage("messageId", "messageType", null, "messageMethod", null, 2.0, "agentId",
-				"insightId", "sessionId", "userId", null, null);
+				"insightId", "sessionId", USER, null, null);
 
 		verify(engine, atLeastOnce()).getQueryUtil();
 		verify(absQueryUtil).handleInsertionOfBlob(conn, ps, "messageData", 4);
-		verify(ps, times(18)).setString(anyInt(), anyString());
-		verify(ps, times(26)).setNull(anyInt(), anyInt());
+		verify(ps, times(20)).setString(anyInt(), anyString());
+		verify(ps, times(24)).setNull(anyInt(), anyInt());
 		verify(ps, times(2)).setTimestamp(anyInt(), any(Timestamp.class));
 		verify(ps, times(2)).setDouble(anyInt(), any(Double.class));
 		verify(ps, times(1)).setInt(anyInt(), anyInt());
@@ -478,21 +527,21 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	@Test
 	void doSetRoomToInactive() throws Exception {
 		when(conn.prepareStatement(anyString())).thenThrow(new SQLException("prepare failed"));
-		assertFalse(ModelInferenceLogsUtils.doSetRoomToInactive("userId", "roomId"));
+		assertFalse(ModelInferenceLogsUtils.doSetRoomToInactive(USER, "roomId"));
 		verify(conn).rollback();
 	}
 
 	@Test
 	void doSetRoomToPinned() throws Exception {
 		when(conn.prepareStatement(anyString())).thenThrow(new SQLException("prepare failed"));
-		assertFalse(ModelInferenceLogsUtils.doSetRoomToPinned("userId", "roomId", true));
+		assertFalse(ModelInferenceLogsUtils.doSetRoomToPinned(USER, "roomId", true));
 		verify(conn).rollback();
 	}
 
 	@Test
 	void doSetNameForRoom() throws Exception {
 		when(conn.prepareStatement(anyString())).thenThrow(new SQLException("prepare failed"));
-		assertFalse(ModelInferenceLogsUtils.doSetNameForRoom("userId", "roomId", "roomName"));
+		assertFalse(ModelInferenceLogsUtils.doSetNameForRoom(USER, "roomId", "roomName"));
 		verify(conn).rollback();
 	}
 
@@ -504,7 +553,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			queryExecuteUtil.when(() -> QueryExecutionUtility.flushRsToMap(eq(engine), any(SelectQueryStruct.class)))
 					.thenReturn(expected);
 
-			assertEquals(expected, ModelInferenceLogsUtils.doRetrieveConversation("userId", "roomId", "dateSort"));
+			assertEquals(expected, ModelInferenceLogsUtils.doRetrieveConversation(USER, "roomId", "dateSort"));
 		}
 	}
 
@@ -516,7 +565,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			queryExecuteUtil.when(() -> QueryExecutionUtility.flushRsToMap(eq(engine), any(SelectQueryStruct.class)))
 					.thenReturn(expected);
 
-			assertEquals(expected, ModelInferenceLogsUtils.doRetrieveConversation("userId", "roomId", "DESC", 1, 5));
+			assertEquals(expected, ModelInferenceLogsUtils.doRetrieveConversation(USER, "roomId", "DESC", 1, 5));
 		}
 	}
 
@@ -530,7 +579,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 					.when(() -> QueryExecutionUtility.flushRsToMap(eq(engine), any(SelectQueryStruct.class)))
 					.thenReturn(expected);
 
-			assertEquals(expected, ModelInferenceLogsUtils.doRetrieveNearestNeighbor("userId", "roomId", "dateSort"));
+			assertEquals(expected, ModelInferenceLogsUtils.doRetrieveNearestNeighbor(USER, "roomId", "dateSort"));
 		}
 	}
 
@@ -544,7 +593,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 					.when(() -> QueryExecutionUtility.flushRsToMap(eq(engine), any(SelectQueryStruct.class)))
 					.thenReturn(expected);
 
-			assertEquals(expected, ModelInferenceLogsUtils.doVerifyConversation("userId", "roomId"));
+			assertEquals(expected, ModelInferenceLogsUtils.doVerifyConversation(USER, "roomId"));
 		}
 	}
 
@@ -599,7 +648,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 					.when(() -> QueryExecutionUtility.flushRsToMap(eq(engine), any(SelectQueryStruct.class)))
 					.thenReturn(expected);
 
-			assertEquals(expected, ModelInferenceLogsUtils.getRoomContext("userId", "roomId"));
+			assertEquals(expected, ModelInferenceLogsUtils.getRoomContext(USER, "roomId"));
 		}
 	}
 
@@ -613,7 +662,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 					.when(() -> QueryExecutionUtility.flushRsToMap(eq(engine), any(SelectQueryStruct.class)))
 					.thenReturn(expected);
 
-			assertEquals(expected, ModelInferenceLogsUtils.getRoomOptions("roomId", "userId"));
+			assertEquals(expected, ModelInferenceLogsUtils.getRoomOptions("roomId", USER));
 		}
 	}
 
@@ -621,19 +670,20 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	void setRoomOptions() throws Exception {
 		try (MockedStatic<ConnectionUtils> connUtils = Mockito.mockStatic(ConnectionUtils.class,
 				Mockito.CALLS_REAL_METHODS)) {
-			when(conn.prepareStatement("UPDATE ROOM SET OPTIONS = ? WHERE USER_ID = ? AND ROOM_ID = ?")).thenReturn(ps);
+			when(conn.prepareStatement(
+					"UPDATE ROOM SET OPTIONS = ? WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?")).thenReturn(ps);
 			when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 
 			when(ps.getConnection()).thenReturn(conn);
 			when(conn.getAutoCommit()).thenReturn(false);
 			when(ps.executeUpdate()).thenReturn(1).thenThrow(SQLException.class);
 
-			ModelInferenceLogsUtils.setRoomOptions("roomId", "userId", new HashMap<>());
-			ModelInferenceLogsUtils.setRoomOptions("roomId", "userId", null);
+			ModelInferenceLogsUtils.setRoomOptions("roomId", USER, new HashMap<>());
+			ModelInferenceLogsUtils.setRoomOptions("roomId", USER, null);
 
 			verify(engine, atLeastOnce()).getQueryUtil();
 			verify(absQueryUtil).setNullableJson(eq(ps), eq(1), anyMap(), any(Gson.class));
-			verify(ps, times(4)).setString(anyInt(), anyString());
+			verify(ps, times(6)).setString(anyInt(), anyString());
 			verify(absQueryUtil).setNullableJson(eq(ps), eq(1), org.mockito.ArgumentMatchers.isNull(), any(Gson.class));
 			verify(ps, never()).getConnection();
 			verify(conn, atLeastOnce()).getAutoCommit();
@@ -647,17 +697,18 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	void setRoomWorkspaceId() throws Exception {
 		try (MockedStatic<ConnectionUtils> connUtils = Mockito.mockStatic(ConnectionUtils.class,
 				Mockito.CALLS_REAL_METHODS)) {
-			when(conn.prepareStatement("UPDATE ROOM SET WORKSPACE_ID = ? WHERE USER_ID = ? AND ROOM_ID = ?"))
+			when(conn.prepareStatement(
+					"UPDATE ROOM SET WORKSPACE_ID = ? WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?"))
 					.thenReturn(ps);
 
 			when(ps.getConnection()).thenReturn(conn);
 			when(conn.getAutoCommit()).thenReturn(false);
 			when(ps.executeUpdate()).thenReturn(1).thenThrow(SQLException.class);
 
-			ModelInferenceLogsUtils.setRoomWorkspaceId("roomId", "userId", "workspaceId");
-			ModelInferenceLogsUtils.setRoomWorkspaceId("roomId", "userId", null);
+			ModelInferenceLogsUtils.setRoomWorkspaceId("roomId", USER, "workspaceId");
+			ModelInferenceLogsUtils.setRoomWorkspaceId("roomId", USER, null);
 
-			verify(ps, times(5)).setString(anyInt(), anyString());
+			verify(ps, times(7)).setString(anyInt(), anyString());
 			verify(ps).setNull(anyInt(), anyInt());
 			verify(ps, never()).getConnection();
 			verify(conn, atLeastOnce()).getAutoCommit();
@@ -669,48 +720,50 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 
 	@Test
 	void setRoomContext() {
-		ModelInferenceLogsUtils.setRoomContext("roomId", "userId", "context");
+		ModelInferenceLogsUtils.setRoomContext("roomId", USER, "context");
 	}
 
 	@Test
 	void llm2_updateRoomMessages() throws Exception {
-		when(conn.prepareStatement("UPDATE ROOM SET MESSAGES = ?, UPDATED_AT = ? WHERE ROOM_ID = ? AND USER_ID = ?"))
+		when(conn.prepareStatement(
+				"UPDATE ROOM SET MESSAGES = ?, UPDATED_AT = ? WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?"))
 				.thenReturn(ps);
 
 		when(ps.executeUpdate()).thenReturn(1).thenReturn(0).thenThrow(SQLException.class);
 		when(ps.getConnection()).thenReturn(conn);
 		when(conn.getAutoCommit()).thenReturn(false);
 
-		assertTrue(ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", "userId", "messageHistory"));
-		assertFalse(ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", "userId", "messageHistory"));
+		assertTrue(ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", USER, "messageHistory"));
+		assertFalse(ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", USER, "messageHistory"));
 		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", "userId", "messageHistory"));
+				() -> ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", USER, "messageHistory"));
 		assertEquals("Error updating room messages: null", e.getMessage());
 	}
 
 	@Test
 	void llm2_updateRoomMessages2() throws Exception {
 		when(conn.prepareStatement(
-				"UPDATE ROOM SET MESSAGES = ?, UPDATED_AT = ? , ROOM_NAME = ?, MODEL_ID = ?  WHERE ROOM_ID = ? AND USER_ID = ?"))
+				"UPDATE ROOM SET MESSAGES = ?, UPDATED_AT = ? , ROOM_NAME = ?, MODEL_ID = ?  WHERE ROOM_ID = ? AND "
+						+ "USER_ID = ? AND USER_TYPE = ?"))
 				.thenThrow(SQLException.class).thenReturn(ps);
 		when(ps.executeUpdate()).thenReturn(1);
 		when(ps.getConnection()).thenReturn(conn);
 		when(conn.getAutoCommit()).thenReturn(false);
 
 		Exception e = assertThrows(IllegalArgumentException.class, () -> ModelInferenceLogsUtils
-				.llm2_updateRoomMessages("roomId", "userId", "messageHistory", "roomName", "engineId"));
+				.llm2_updateRoomMessages("roomId", USER, "messageHistory", "roomName", "engineId"));
 		assertEquals("Error updating room messages: null", e.getMessage());
 
-		assertTrue(ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", "userId", "messageHistory", "roomName",
+		assertTrue(ModelInferenceLogsUtils.llm2_updateRoomMessages("roomId", USER, "messageHistory", "roomName",
 				"engineId"));
 	}
 
 	@Test
 	void getRoomById() throws Exception {
-		Room expected = new Room("roomId", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true, "",
-				"", "");
+		Room expected = new Room("roomId", "", "", "", "", "", "", true, new Timestamp(0), new Timestamp(0), "", true,
+				"", "", "");
 
-		when(conn.prepareStatement("SELECT * FROM ROOM WHERE ROOM_ID = ? and USER_ID = ?"))
+		when(conn.prepareStatement("SELECT * FROM ROOM WHERE ROOM_ID = ? AND USER_ID = ? AND USER_TYPE = ?"))
 				.thenThrow(SQLException.class).thenReturn(ps);
 		when(ps.executeQuery()).thenReturn(rs);
 		when(rs.next()).thenReturn(false).thenReturn(true);
@@ -719,11 +772,12 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 		when(rs.getBoolean(anyString())).thenReturn(true);
 		when(rs.getTimestamp(anyString())).thenReturn(new Timestamp(0));
 
-		assertNull(ModelInferenceLogsUtils.getRoomById("roomId", "userId"));
-		assertNull(ModelInferenceLogsUtils.getRoomById("roomId", "userId"));
+		assertNull(ModelInferenceLogsUtils.getRoomById("roomId", USER));
+		assertNull(ModelInferenceLogsUtils.getRoomById("roomId", USER));
 
-		Room retVal = ModelInferenceLogsUtils.getRoomById("roomId", "userId");
+		Room retVal = ModelInferenceLogsUtils.getRoomById("roomId", USER);
 		assertEquals(expected.getUserId(), retVal.getUserId());
+		assertEquals(expected.getUserType(), retVal.getUserType());
 		assertEquals(expected.getRoomName(), retVal.getRoomName());
 		assertEquals(expected.getShareId(), retVal.getShareId());
 		assertEquals(expected.isActive(), retVal.isActive());
@@ -743,7 +797,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 					.thenReturn(rooms);
 
 			Exception e = assertThrows(IllegalArgumentException.class,
-					() -> ModelInferenceLogsUtils.validUserRoom("roomId", "userId"));
+					() -> ModelInferenceLogsUtils.validUserRoom("roomId", USER));
 			assertEquals("Unable to find room", e.getMessage());
 
 			Map<String, Object> map = new HashMap<>();
@@ -754,7 +808,7 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 					.thenReturn(rooms);
 
 			e = assertThrows(IllegalArgumentException.class,
-					() -> ModelInferenceLogsUtils.validUserRoom("roomId", "userId"));
+					() -> ModelInferenceLogsUtils.validUserRoom("roomId", USER));
 			assertEquals("Room is closed", e.getMessage());
 
 			map = new HashMap<>();
@@ -765,106 +819,8 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			queryExecutionUtil.when(() -> QueryExecutionUtility.flushRsToMap(eq(engine), any(SelectQueryStruct.class)))
 					.thenReturn(rooms);
 
-			assertTrue(ModelInferenceLogsUtils.validUserRoom("roomId", "userId"));
+			assertTrue(ModelInferenceLogsUtils.validUserRoom("roomId", USER));
 		}
-	}
-
-	@Test
-	void createNewWorkspaceEntry() throws Exception {
-		Map<String, String> map = new HashMap<>();
-		map.put("workspace_resource_id", "workspace_resource_id_value");
-		map.put("workspace_id", "workspace_id_value");
-		map.put("resource_id", "resource_id_value");
-		map.put("resource_type", "resource_type_value");
-		map.put("resource_subtype", "resource_subtype_value");
-		List<Map<String, String>> resources = new ArrayList<>();
-		resources.add(map);
-
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE (WORKSPACE_ID, NAME, DESCRIPTION, SYSTEM_PROMPT, OWNER, IS_ACTIVE, DATE_CREATED, DATE_UPDATED) VALUES (?,?,?,?,?,?,?,?)"))
-				.thenReturn(ps);
-
-		when(engine.getQueryUtil()).thenReturn(absQueryUtil);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)"))
-				.thenReturn(ps);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.createNewWorkspaceEntry("workspaceId", "ownerId", "workspaceName",
-						"workspaceDescription", "systemPrompt", resources));
-		assertEquals("Error creating workspace: null", e.getMessage());
-
-		ModelInferenceLogsUtils.createNewWorkspaceEntry("workspaceId", "ownerId", "workspaceName",
-				"workspaceDescription", "systemPrompt", null);
-		ModelInferenceLogsUtils.createNewWorkspaceEntry("workspaceId", "ownerId", "workspaceName",
-				"workspaceDescription", "systemPrompt", resources);
-
-		verify(engine, times(3)).getConnection();
-		verify(conn, times(4)).prepareStatement(anyString());
-		verify(ps, times(14)).setString(anyInt(), anyString());
-		verify(ps, times(3)).setBoolean(anyInt(), anyBoolean());
-		verify(ps, times(6)).setTimestamp(anyInt(), any(Timestamp.class));
-		verify(ps, times(3)).executeUpdate();
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn, times(2)).commit();
-		verify(ps, times(1)).executeBatch();
-		verify(conn).rollback();
-	}
-
-	@Test
-	void updateWorkspaceEntry() throws Exception {
-		Map<String, String> map = new HashMap<>();
-		map.put("workspace_resource_id", "workspace_resource_id_value");
-		map.put("workspace_id", "workspace_id_value");
-		map.put("resource_id", "resource_id_value");
-		map.put("resource_type", "resource_type_value");
-		map.put("resource_subtype", "resource_subtype_value");
-		List<Map<String, String>> resources = new ArrayList<>();
-		resources.add(map);
-
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement(
-				"UPDATE WORKSPACE SET NAME = ?, DESCRIPTION = ?, SYSTEM_PROMPT = ?, IS_ACTIVE = ?, DATE_UPDATED = ? WHERE WORKSPACE_ID = ?"))
-				.thenReturn(ps);
-
-		when(engine.getQueryUtil()).thenReturn(absQueryUtil);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		when(conn.prepareStatement("DELETE FROM WORKSPACE_RESOURCE WHERE WORKSPACE_ID = ?")).thenReturn(ps);
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)"))
-				.thenReturn(ps);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.updateWorkspaceEntry("workspaceId", "workspaceName",
-						"workspaceDescription", "systemPrompt", true, resources));
-		assertEquals("Error updating workspace: null", e.getMessage());
-
-		ModelInferenceLogsUtils.updateWorkspaceEntry("workspaceId", "workspaceName", "workspaceDescription",
-				"systemPrompt", true, null);
-		ModelInferenceLogsUtils.updateWorkspaceEntry("workspaceId", "workspaceName", "workspaceDescription",
-				"systemPrompt", true, resources);
-
-		verify(engine, times(3)).getConnection();
-		verify(engine, atLeastOnce()).getQueryUtil();
-
-		verify(absQueryUtil, times(6)).setNullableLargeText(eq(ps), anyInt(), anyString());
-
-		verify(conn, times(6)).prepareStatement(anyString());
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn, times(2)).commit();
-
-		verify(ps, times(13)).setString(anyInt(), anyString());
-		verify(ps, times(3)).setBoolean(anyInt(), anyBoolean());
-		verify(ps, times(3)).setTimestamp(anyInt(), any(Timestamp.class));
-		verify(ps, times(5)).executeUpdate();
-		verify(ps).executeBatch();
-		verify(conn).rollback();
 	}
 
 	@Test
@@ -1101,52 +1057,5 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	private static List<SimpleQueryFilter> filtersOn(SelectQueryStruct query, String column) {
 		return query.getExplicitFilters().getAllSimpleQueryFilters().stream()
 				.filter(filter -> filter.getAllQueryStructNames().contains(column)).toList();
-	}
-
-	@Test
-	void createNewWorkspaceResource() throws Exception {
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement(
-				"INSERT INTO WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID, WORKSPACE_ID, RESOURCE_ID, RESOURCE_TYPE, RESOURCE_SUBTYPE) VALUES (?,?,?,?,?)"))
-				.thenReturn(ps);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.createNewWorkspaceResource("workspaceResourceId", "workspaceId",
-						"resourceId", "resourceType", "resourceSubType"));
-		assertEquals("Error creating workspace resource: null", e.getMessage());
-
-		ModelInferenceLogsUtils.createNewWorkspaceResource("workspaceResourceId", "workspaceId", "resourceId",
-				"resourceType", "resourceSubType");
-
-		verify(engine, times(2)).getConnection();
-		verify(conn, times(2)).prepareStatement(anyString());
-		verify(ps, times(10)).setString(anyInt(), anyString());
-		verify(ps, times(2)).executeUpdate();
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn).commit();
-	}
-
-	@Test
-	void doSetWorkspaceToInactive() throws Exception {
-		when(engine.getConnection()).thenReturn(conn);
-		when(conn.prepareStatement("UPDATE WORKSPACE SET IS_ACTIVE = ? WHERE WORKSPACE_ID = ?")).thenReturn(ps);
-		when(ps.executeUpdate()).thenThrow(SQLException.class).thenReturn(1);
-		when(conn.getAutoCommit()).thenReturn(false);
-
-		Exception e = assertThrows(IllegalArgumentException.class,
-				() -> ModelInferenceLogsUtils.doSetWorkspaceToInactive("workspaceId"));
-		assertEquals("Error deactivating workspace: null", e.getMessage());
-
-		ModelInferenceLogsUtils.doSetWorkspaceToInactive("workspaceId");
-
-		verify(engine, times(2)).getConnection();
-		verify(conn, times(2)).prepareStatement(anyString());
-		verify(ps, times(2)).setBoolean(anyInt(), anyBoolean());
-		verify(ps, times(2)).setString(anyInt(), anyString());
-		verify(ps, times(2)).executeUpdate();
-		verify(conn, atLeastOnce()).getAutoCommit();
-		verify(conn).commit();
 	}
 }
