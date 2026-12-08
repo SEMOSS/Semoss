@@ -41,6 +41,7 @@ import org.apache.logging.log4j.ThreadContext;
 import prerna.auth.User;
 import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
+import prerna.security.SessionIds;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.PixelRunner;
 
@@ -105,6 +106,10 @@ public class PixelJobRunner implements Runnable {
 		}
 		// lets the Console show only the events of the insight it is watching
 		enrichedContextMap.put("insightId", insight.getInsightId());
+		// the websocket path has no servlet filter either; the hash matches what request threads log
+		if (this.sessionId != null) {
+			enrichedContextMap.put(SemossLogUtils.SESSION_ID, SessionIds.hash(this.sessionId));
+		}
 		try (var ctx = CloseableThreadContext.putAll(enrichedContextMap)) {
 			// set ThreadStore
 			ThreadStore.setInsightId(insight.getInsightId());
