@@ -59,9 +59,6 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersException;
 import prerna.om.IStringExportProcessor;
 import prerna.om.Insight;
-import prerna.om.ThreadStore;
-import prerna.auth.User;
-import prerna.util.insight.InsightUtility;
 import prerna.poi.main.helper.excel.ExcelSheetFileIterator;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.PandasInterpreter;
@@ -75,6 +72,7 @@ import prerna.reactor.imports.ImportUtility;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.sandbox.SandboxResultFolder;
 
 public class PandasFrame extends AbstractTableDataFrame {
 
@@ -85,9 +83,6 @@ public class PandasFrame extends AbstractTableDataFrame {
 
 	public static final String NUMPY_IMPORT_VAR = "np";
 	public static final String NUMPY_IMPORT_STRING = "import numpy as " + NUMPY_IMPORT_VAR;
-
-	/** Folder in a session's cache folder where the worker writes a query export. */
-	static final String EXPORT_FOLDER = "_export";
 
 	static Map<String, SemossDataType> pyS = new HashMap<>();
 	static Map<String, Object> pyJ = new HashMap<>();
@@ -223,12 +218,17 @@ public class PandasFrame extends AbstractTableDataFrame {
 
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				Insight in = this.pyTranslator.getGlobalStoreInsight();
-				String insightFolder = in.getInsightFolder();
-				new File(Utility.normalizePath(insightFolder)).mkdirs();
-				if (in.getUser() != null) {
-					in.getUser().getSandbox().grantFolder(insightFolder);
+				// A saved insight's folder is inside its project, which a user who can only view it
+				// sees as a read-only snapshot without this file, so use the granted result folder.
+				File resultFolder = SandboxResultFolder.forUser(in.getUser(), in.getInsightId());
+				String folder;
+				if (resultFolder != null) {
+					folder = resultFolder.getAbsolutePath();
+				} else {
+					folder = in.getInsightFolder();
+					new File(Utility.normalizePath(folder)).mkdirs();
 				}
-				newFileLoc = insightFolder + "/" + Utility.getRandomString(6) + ".json";
+				newFileLoc = folder + "/" + Utility.getRandomString(6) + ".json";
 			}
 
 			File newFile = Utility.writeResultToJson(newFileLoc, it, dataTypeMap, new IStringExportProcessor() {
@@ -1086,24 +1086,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 	 * @return the folder, created if needed
 	 */
 	File exportFolder() {
-		String cache = Utility.getInsightCacheDir();
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-			Insight in = this.pyTranslator.getGlobalStoreInsight();
-			User user = in == null ? null : in.getUser();
-			if (user != null) {
-				// A request with no session (the JDBC CSV endpoint) must not fall back to one folder
-				// every user shares, so it gets a folder of this insight alone.
-				String sessionId = ThreadStore.getSessionId();
-				String owner = sessionId != null ? InsightUtility.getFolderDirSessionId(sessionId)
-						: "no-session-" + in.getInsightId();
-				File folder = new File(Utility.normalizePath(cache + "/" + owner + "/" + EXPORT_FOLDER));
-				folder.mkdirs();
-				// asking again for a folder already granted does nothing
-				user.getSandbox().grantFolder(folder.getAbsolutePath());
-				return folder;
-			}
-		}
-		return new File(cache);
+		Insight in = this.pyTranslator.getGlobalStoreInsight();
+		File folder = in == null ? null : SandboxResultFolder.forUser(in.getUser(), in.getInsightId());
+		return folder != null ? folder : new File(Utility.getInsightCacheDir());
 	}
 
 	@Override
