@@ -45,6 +45,7 @@ import com.google.gson.annotations.SerializedName;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.util.MimeTypeUtility;
+import prerna.util.Utility;
 
 public class MessageInputMedia {
 
@@ -73,7 +74,8 @@ public class MessageInputMedia {
 		MessageInputMedia info = new MessageInputMedia();
 		info.roomFolder = roomFolder; // /opt/semoshome/room-123123123/
 		info.fileLocation = fileLocation;
-		String fullFilePath = roomFolder + "/" + fileLocation;
+		// the path must stay inside the room folder
+		String fullFilePath = Utility.pathWithin(roomFolder, fileLocation, "media input path");
 		info.fileName = extractFileName(fullFilePath);
 		info.fileFormat = extractFormat(info.fileName);
 		info.mimeType = guessMimeType(fullFilePath, info.fileFormat);
