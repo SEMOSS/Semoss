@@ -52,6 +52,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Executes one persistent, room-aware model turn without applying Playground
@@ -92,8 +93,7 @@ public class AskRoomReactor extends AbstractReactor {
 		List<String> inputMedia = getListString(ReactorKeysEnum.MEDIA.getKey());
 		List<String> inputMediaURLs = getListString(ReactorKeysEnum.URL.getKey());
 
-		@SuppressWarnings("unchecked")
-		List<Map<String, Object>> responseParts = getList(RESPONSE_PARTS_KEY);
+		List<Map<String, Object>> responseParts = ValueUtils.toStringKeyMaps(getList(RESPONSE_PARTS_KEY));
 		String hiddenMessage = this.keyValue.get(HIDDEN_MESSAGE_KEY);
 
 		IModelEngine modelEngine = Utility.getModel(engineId);
@@ -128,7 +128,7 @@ public class AskRoomReactor extends AbstractReactor {
 		} else {
 			responseMessage = room.ask(inputMessage, modelEngine, parentMessageId);
 			if (responseMessage.getMessageType() == MessageType.RESPONSE_TEXT) {
-				RoomMessageStore.persist(room, user.getPrimaryLoginToken().getId());
+				RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(user));
 			} else if (responseMessage.getMessageType() == MessageType.RESPONSE_TOOL) {
 				room.updateToolResponseMeta(responseMessage);
 			}

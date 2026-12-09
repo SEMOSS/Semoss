@@ -50,8 +50,8 @@ final class AutomationPixelExpressionRenderer {
 	}
 
 	static String databaseQuery(String databaseId, String query, int limit) {
-		return "SqlQuery(database=" + AutomationRuntimeUtils.GSON.toJson(databaseId)
-				+ ",query=" + AutomationRuntimeUtils.GSON.toJson(query)
+		return "SqlQuery(database=" + AutomationRuntimeUtils.toPixelJson(databaseId)
+				+ ",query=" + AutomationRuntimeUtils.toPixelJson(query)
 				+ ",limit=" + limit + ");";
 	}
 
@@ -66,8 +66,8 @@ final class AutomationPixelExpressionRenderer {
 		if (!(arguments instanceof Map<?, ?>)) {
 			throw new IllegalArgumentException("Function node '" + nodeId + "' arguments must resolve to a map.");
 		}
-		return "ExecuteFunctionEngine(engine=" + AutomationRuntimeUtils.GSON.toJson(engineId) + ", map=["
-				+ AutomationRuntimeUtils.GSON.toJson(arguments) + "]);";
+		return "ExecuteFunctionEngine(engine=" + AutomationRuntimeUtils.toPixelJson(engineId) + ", map=["
+				+ AutomationRuntimeUtils.toPixelJson(arguments) + "]);";
 	}
 
 	static String storageList(Map<String, Object> config, Map<String, Object> scope, String nodeId) {
@@ -75,8 +75,8 @@ final class AutomationPixelExpressionRenderer {
 		Object pathValue = AutomationScopeResolver.resolveExactOrLiteral(config.getOrDefault("path", ""), scope,
 				"Storage node '" + nodeId + "' path");
 		String path = pathValue == null ? "" : pathValue.toString();
-		return "Storage(" + AutomationRuntimeUtils.GSON.toJson(engineId)
-				+ ")|ListStoragePathDetails(storagePath=" + AutomationRuntimeUtils.GSON.toJson(path) + ");";
+		return "Storage(" + AutomationRuntimeUtils.toPixelJson(engineId)
+				+ ")|ListStoragePathDetails(storagePath=" + AutomationRuntimeUtils.toPixelJson(path) + ");";
 	}
 
 	/**
@@ -222,8 +222,8 @@ final class AutomationPixelExpressionRenderer {
 		String engineId = requiredString(config.get("engineId"), scope,
 				"Database write node '" + nodeId + "' engineId");
 		String query = requiredString(config.get("query"), scope, "Database write node '" + nodeId + "' query");
-		return "Database(" + AutomationRuntimeUtils.GSON.toJson(engineId) + ")|Query("
-				+ AutomationRuntimeUtils.GSON.toJson(query) + ")|ExecQuery(commit=true);";
+		return "Database(" + AutomationRuntimeUtils.toPixelJson(engineId) + ")|Query("
+				+ AutomationRuntimeUtils.toPixelJson(query) + ")|ExecQuery(commit=true);";
 	}
 
 	static String vectorWrite(String nodeType, Map<String, Object> config, Map<String, Object> scope, String nodeId) {
@@ -239,19 +239,19 @@ final class AutomationPixelExpressionRenderer {
 		if (!(parameters instanceof Map<?, ?>)) {
 			throw new IllegalArgumentException("Vector node '" + nodeId + "' paramValues must resolve to a map.");
 		}
-		String arguments = "engine=" + AutomationRuntimeUtils.GSON.toJson(engineId);
+		String arguments = "engine=" + AutomationRuntimeUtils.toPixelJson(engineId);
 		if (AutomationConstants.NODE_VECTOR_ADD.equals(nodeType)) {
-			arguments += ",filePaths=" + AutomationRuntimeUtils.GSON.toJson(values);
+			arguments += ",filePaths=" + AutomationRuntimeUtils.toPixelJson(values);
 			Object spaceValue = AutomationScopeResolver.resolveExactOrLiteral(config.getOrDefault("space", ""), scope,
 					"Vector node '" + nodeId + "' space");
 			if (spaceValue != null && !spaceValue.toString().isBlank()) {
-				arguments += ",space=[" + AutomationRuntimeUtils.GSON.toJson(spaceValue.toString()) + "]";
+				arguments += ",space=[" + AutomationRuntimeUtils.toPixelJson(spaceValue.toString()) + "]";
 			}
-			arguments += ",paramValues=[" + AutomationRuntimeUtils.GSON.toJson(parameters) + "]";
+			arguments += ",paramValues=[" + AutomationRuntimeUtils.toPixelJson(parameters) + "]";
 			return "CreateEmbeddingsFromDocuments(" + arguments + ");";
 		}
-		arguments += ",fileNames=" + AutomationRuntimeUtils.GSON.toJson(values);
-		arguments += ",paramValues=[" + AutomationRuntimeUtils.GSON.toJson(parameters) + "]";
+		arguments += ",fileNames=" + AutomationRuntimeUtils.toPixelJson(values);
+		arguments += ",paramValues=[" + AutomationRuntimeUtils.toPixelJson(parameters) + "]";
 		return "RemoveDocumentFromVectorDatabase(" + arguments + ");";
 	}
 
@@ -612,7 +612,7 @@ final class AutomationPixelExpressionRenderer {
 
 	private static String json(Object value) {
 		rejectImplicitTable(value);
-		return AutomationRuntimeUtils.GSON.toJson(value);
+		return AutomationRuntimeUtils.toPixelJson(value);
 	}
 
 	private static void rejectImplicitTable(Object value) {

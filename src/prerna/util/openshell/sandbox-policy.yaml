@@ -21,7 +21,9 @@ filesystem_policy:
   read_write:
     - /sandbox
     - /tmp
-    # the image's own home: the worker (py/) and its insight folder
+    # the image's own home: insight, project, room and the other folders sent into the sandbox.
+    # The worker code in py/ is protected by the image (root-owned, no write bits), not here:
+    # rules only add access, so a read_only entry under this one would change nothing
     - /opt/semosshome
     # where the platform's home is made, for projects, rooms and user assets; on a server
     # the home is /opt/semosshome itself and the line is dropped

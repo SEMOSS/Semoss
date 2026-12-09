@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.agent.run;
 
+import java.lang.reflect.Type;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -35,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,10 +45,12 @@ import java.util.Set;
 import org.javatuples.Pair;
 
 import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
@@ -70,23 +74,37 @@ import prerna.util.ValueUtils;
  * per-room FIFO order the worker honors before claiming anything.
  *
  * <p>
- * Reads made on a user's behalf are scoped by {@code USER_ID} so one user
- * cannot read another's runs. The two queue queries the worker uses are
- * deliberately unscoped, because the worker serves every user on the node and
- * has no caller identity of its own. So are the {@code ...ForAutomation} reads,
- * made once Automation has authorized the trace, and the {@code ...ForAdmin}
- * reads behind the admin Agent Runs page, made once the reactor has checked the
- * caller is an admin, or by a user closing their own room, which keeps only
- * their own runs.
+ * Reads made on a user's behalf are scoped by {@code USER_ID} and
+ * {@code USER_TYPE} so one user cannot read another's runs. The two queue
+ * queries the worker uses are deliberately unscoped, because the worker serves
+ * every user on the node and has no caller identity of its own. So are the
+ * {@code ...ForAutomation} reads, made once Automation has authorized the
+ * trace, and the {@code ...ForAdmin} reads behind the admin Agent Runs page,
+ * made once the reactor has checked the caller is an admin, or by a user
+ * closing their own room, which keeps only their own runs.
  */
 public final class AgentRunStore {
 
+	/** Reads and writes the run's JSON columns: its request and its progress. */
 	private static final Gson GSON = new Gson();
+	/** A stored request, read from its JSON as a map. */
+	private static final Type REQUEST_MAP_TYPE = new TypeToken<Map<String, Object>>() {
+	}.getType();
+	/**
+	 * The columns {@link #runMapFromRow} reads: the run's own columns, its room's
+	 * name, and whether its room is active.
+	 */
 	private static final String ACTIVITY_LOG_COLUMNS = "ar.RUN_ID, ar.PARENT_RUN_ID, ar.ROOM_ID, ar.WORKSPACE_ID, ar.MODEL_ID, "
 			+ "ar.HARNESS_TYPE, ar.JOB_ID, ar.STATUS, ar.INPUT, ar.INPUT_MESSAGE_ID, ar.FINAL_OUTPUT, ar.FINAL_OUTPUT_MESSAGE_ID, "
 			+ "ar.ERROR_MESSAGE, ar.PROGRESS_JSON, ar.DATE_CREATED, ar.STARTED_AT, ar.COMPLETED_AT, ar.USER_ID, ar.USER_TYPE, "
 			+ "r.ROOM_NAME, r.IS_ACTIVE AS ROOM_IS_ACTIVE";
-	// Rooms are keyed per user, so the name join must match on both columns.
+	/**
+	 * The FROM clause of the run reads: each run, with its room left joined, so a
+	 * run whose room has no row is still read.
+	 */
+	// A room id names one room, since a ROOM row is added only when no row has
+	// its id, so the join needs no login type. It also matches the user id, so a
+	// run never reads another person's room.
 	private static final String ACTIVITY_LOG_FROM = "FROM AGENT_RUN ar "
 			+ "LEFT JOIN ROOM r ON ar.ROOM_ID = r.ROOM_ID AND ar.USER_ID = r.USER_ID";
 
@@ -104,6 +122,14 @@ public final class AgentRunStore {
 	 * subagent run
 	 */
 	private static final String ROOM_ROOT_RUN_CONDITION = "ar.ROOM_ID IS NOT NULL AND ar.PARENT_RUN_ID IS NULL";
+	/**
+	 * Joins a child run, aliased {@code child}, to the run that started it, aliased
+	 * {@code parent}: the parent's run id, and the same user id and login type. Two
+	 * runs with no login type match on the id.
+	 */
+	private static final String CHILD_OF_PARENT_JOIN = "child.PARENT_RUN_ID = parent.RUN_ID "
+			+ "AND child.USER_ID = parent.USER_ID AND (child.USER_TYPE = parent.USER_TYPE "
+			+ "OR (child.USER_TYPE IS NULL AND parent.USER_TYPE IS NULL))";
 
 	/**
 	 * One row per room and user for a list of rooms with agent runs: its agent, its
@@ -156,6 +182,7 @@ public final class AgentRunStore {
 		}
 	}
 
+	/** No instances: every method is static. */
 	private AgentRunStore() {
 
 	}
@@ -172,75 +199,123 @@ public final class AgentRunStore {
 		insert(runId, request, userId, userType, AgentRunStatus.SUBMITTED);
 	}
 
+	/**
+	 * Records a subagent run that a person, not an agent, carries out. It starts in
+	 * INPUT_REQUIRED, waiting for that person's answer.
+	 *
+	 * @param runId    durable id of the run
+	 * @param request  the submission the run is created from
+	 * @param userId   owner of the run
+	 * @param userType login type of the owner's {@code userId}
+	 */
 	// Human children start waiting; no worker ever picks them up.
 	static void insertInputRequired(String runId, AgentRunRequest request, String userId, String userType) {
 		insert(runId, request, userId, userType, AgentRunStatus.INPUT_REQUIRED);
 	}
 
+	/**
+	 * Writes a run's row in the given status, with its request, its owner and the
+	 * time it was made. Its outcome columns start empty.
+	 *
+	 * @param runId    durable id of the run
+	 * @param request  the submission the run is created from
+	 * @param userId   owner of the run
+	 * @param userType login type of the owner's {@code userId}
+	 * @param status   the status the run starts in
+	 */
 	private static void insert(String runId, AgentRunRequest request, String userId, String userType,
 			AgentRunStatus status) {
+		// AGENT_RUN lives in the model inference logs database
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
+			// Every column of the row, in the order the values are bound below
 			String query = "INSERT INTO AGENT_RUN (RUN_ID, PARENT_RUN_ID, ROOM_ID, WORKSPACE_ID, MODEL_ID, HARNESS_TYPE, JOB_ID, "
 					+ "STATUS, INPUT, REQUEST_JSON, INPUT_MESSAGE_ID, FINAL_OUTPUT, FINAL_OUTPUT_MESSAGE_ID, ERROR_MESSAGE, "
 					+ "DATE_CREATED, STARTED_AT, COMPLETED_AT, USER_ID, USER_TYPE) "
 					+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 			ps = db.getPreparedStatement(query);
 			int idx = 1;
+			// The run's id, then its parent run, room, agent, model and harness; a blank
+			// value is stored as NULL
 			ps.setString(idx++, runId);
 			setNullableString(ps, idx++, request.getParentRunId());
 			setNullableString(ps, idx++, request.getRoomId());
 			setNullableString(ps, idx++, request.getWorkspaceId());
 			setNullableString(ps, idx++, request.getEngineIdFallback());
 			setNullableString(ps, idx++, request.getHarnessType());
+			// The job id starts as the run id
 			ps.setString(idx++, runId);
+			// The starting status, then the question as asked and the whole request as
+			// JSON, which a worker reads back to execute the run
 			ps.setString(idx++, status.name());
 			setClob(db, ps, idx++, request.getInput());
 			setClob(db, ps, idx++, GSON.toJson(request.toPersistedMap()));
+			// No message ids, answer or error yet
 			ps.setNull(idx++, Types.VARCHAR);
 			ps.setNull(idx++, Types.CLOB);
 			ps.setNull(idx++, Types.VARCHAR);
 			ps.setNull(idx++, Types.CLOB);
+			// Made at this moment, in UTC; not started or ended yet
 			ps.setTimestamp(idx++, Utility.getCurrentSqlTimestampUTC());
 			ps.setNull(idx++, Types.TIMESTAMP);
 			ps.setNull(idx++, Types.TIMESTAMP);
+			// The owner: a user id and its login type
 			setNullableString(ps, idx++, userId);
 			setNullableString(ps, idx++, userType);
+			// Committed at once, so other connections, such as the worker's, see it
 			ps.executeUpdate();
 			commitIfNeeded(ps);
 		} catch (Exception e) {
+			// Any failure reaches the caller as one error naming the run
 			throw new IllegalStateException("Failed to create AGENT_RUN row for runId=" + runId, e);
 		} finally {
+			// Closes the statement and gives the pooled connection back, however it ends
 			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, null);
 		}
 	}
 
+	/**
+	 * Loads one of the caller's own runs, with its request rebuilt around the
+	 * caller's insight.
+	 *
+	 * @param runId   the run
+	 * @param insight the caller's insight
+	 * @return the run, or null when the caller has no run with this id
+	 * @throws SecurityException when the caller is not signed in
+	 */
 	public static AgentRunRecord getRun(String runId, Insight insight) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
-			String userId = resolveInsightUserId(insight);
+			// The caller's id and login type; a caller who is not signed in is refused
+			Pair<String, String> user = resolveInsightUser(insight);
+			// Only the caller's run: another user's run reads as missing
 			String query = "SELECT RUN_ID, PARENT_RUN_ID, ROOM_ID, WORKSPACE_ID, MODEL_ID, HARNESS_TYPE, STATUS, INPUT, REQUEST_JSON, "
-					+ "USER_ID, USER_TYPE, JOB_ID FROM AGENT_RUN WHERE RUN_ID = ? AND USER_ID = ?";
+					+ "USER_ID, USER_TYPE, JOB_ID FROM AGENT_RUN WHERE RUN_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition(user);
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, runId);
-			ps.setString(2, userId);
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
+			// No run with this id for this caller
 			if (!rs.next()) {
 				return null;
 			}
+			// The stored request, rebuilt with the caller's insight
 			AgentRunRequest request = requestFromRow(rs, insight);
 			return new AgentRunRecord(rs.getString("RUN_ID"), rs.getString("ROOM_ID"),
 					parseRunStatus(rs.getString("STATUS")), request, rs.getString("USER_ID"), rs.getString("USER_TYPE"),
 					rs.getString("JOB_ID"));
 		} catch (Exception e) {
+			// A caller who is not signed in gets that error rather than a load failure
 			if (e instanceof SecurityException) {
 				throw (SecurityException) e;
 			}
 			throw new IllegalStateException("Failed to load AGENT_RUN row for runId=" + runId, e);
 		} finally {
+			// Closes the result set and statement and gives the pooled connection back
 			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
 		}
 	}
@@ -261,6 +336,7 @@ public final class AgentRunStore {
 	public static AgentRunRecord getRunForAutomation(String runId, Insight insight) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		try {
+			// The columns of an AgentRunRecord, each read under its selector's key
 			SelectQueryStruct qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__RUN_ID", "runId"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__PARENT_RUN_ID", "parentRunId"));
@@ -274,13 +350,17 @@ public final class AgentRunStore {
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_ID", "userId"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_TYPE", "userType"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__JOB_ID", "jobId"));
+			// Matched by the run id alone, with no user condition
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("AGENT_RUN__RUN_ID", "==", runId));
 
+			// flushRsToMap runs the query, closes what it opened, and returns row maps
 			List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(db, qs);
+			// No run with this id
 			if (rows.isEmpty()) {
 				return null;
 			}
 			Map<String, Object> row = rows.get(0);
+			// The stored request, rebuilt with the Automation editor's insight
 			AgentRunRequest request = requestFromMap(row, insight);
 			return new AgentRunRecord(ValueUtils.toStringOrNull(row.get("runId")),
 					ValueUtils.toStringOrNull(row.get("roomId")),
@@ -292,23 +372,36 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Loads the details of one of the caller's own runs, as the map
+	 * {@link #runMapFromRow} builds.
+	 *
+	 * @param runId   the run
+	 * @param insight the caller's insight
+	 * @return the run's details, or null when the caller has no run with this id
+	 * @throws SecurityException when the caller is not signed in
+	 */
 	public static Map<String, Object> getRunMap(String runId, Insight insight) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
-			String userId = resolveInsightUserId(insight);
+			// The caller's id and login type; a caller who is not signed in is refused
+			Pair<String, String> user = resolveInsightUser(insight);
+			// The run's columns and its room's name and state, for the caller's run only
 			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + ", ar.REQUEST_JSON " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.RUN_ID = ? AND ar.USER_ID = ?";
+					+ " WHERE ar.RUN_ID = ? AND " + ModelInferenceLogsUtils.ownerCondition("ar.", user);
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, runId);
-			ps.setString(2, userId);
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
+			// No run with this id for this caller
 			if (!rs.next()) {
 				return null;
 			}
 			return runMapFromRow(rs);
 		} catch (Exception e) {
+			// A caller who is not signed in gets that error rather than a load failure
 			if (e instanceof SecurityException) {
 				throw (SecurityException) e;
 			}
@@ -332,6 +425,7 @@ public final class AgentRunStore {
 	public static Map<String, Object> getRunMapForAutomation(String runId) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		try {
+			// The run's columns, each under the key runMapFromRow gives it
 			SelectQueryStruct qs = new SelectQueryStruct();
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__RUN_ID", "runId"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__PARENT_RUN_ID", "parentRunId"));
@@ -352,15 +446,20 @@ public final class AgentRunStore {
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__COMPLETED_AT", "completedAt"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_ID", "userId"));
 			qs.addSelector(new QueryColumnSelector("AGENT_RUN__USER_TYPE", "userType"));
+			// The room's name, through a left join on the room id and the user id, as in
+			// ACTIVITY_LOG_FROM; a run with no room row is still read
 			qs.addRelation("AGENT_RUN__ROOM_ID", "ROOM__ROOM_ID", "left.outer.join");
 			qs.addRelation("AGENT_RUN__USER_ID", "ROOM__USER_ID", "left.outer.join");
+			// Matched by the run id alone, with no user condition
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("AGENT_RUN__RUN_ID", "==", runId));
 
 			List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(db, qs);
+			// No run with this id
 			if (rows.isEmpty()) {
 				return null;
 			}
 			Map<String, Object> run = rows.get(0);
+			// Times as strings and an empty artifact list, as runMapFromRow gives them
 			run.put("dateCreated", ValueUtils.toStringOrNull(run.get("dateCreated")));
 			run.put("startedAt", ValueUtils.toStringOrNull(run.get("startedAt")));
 			run.put("completedAt", ValueUtils.toStringOrNull(run.get("completedAt")));
@@ -381,6 +480,7 @@ public final class AgentRunStore {
 	 * @return the requested page of agent runs
 	 */
 	public static List<Map<String, Object>> getActivityLog(Insight insight, String agentId, long limit, long offset) {
+		// The agent and the page bounds are checked before any query
 		if (agentId == null || agentId.trim().isEmpty()) {
 			throw new IllegalArgumentException("agentId is required");
 		}
@@ -391,26 +491,32 @@ public final class AgentRunStore {
 			throw new IllegalArgumentException("offset must be greater than or equal to 0");
 		}
 
-		String userId = resolveInsightUserId(insight);
+		// The caller's id and login type; a caller who is not signed in is refused
+		Pair<String, String> user = resolveInsightUser(insight);
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// The caller's runs of this agent, newest first, RUN_ID breaking ties
 			StringBuilder query = new StringBuilder("SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.USER_ID = ? AND ar.WORKSPACE_ID = ? ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC");
+					+ " WHERE ar.WORKSPACE_ID = ? AND " + ModelInferenceLogsUtils.ownerCondition("ar.", user)
+					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC");
+			// The page, in the database's own SQL syntax
 			db.getQueryUtil().addLimitOffsetToQuery(query, limit, offset);
 
 			ps = db.getPreparedStatement(query.toString());
-			ps.setString(1, userId);
-			ps.setString(2, agentId.trim());
+			ps.setString(1, agentId.trim());
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
 
+			// One map per run
 			List<Map<String, Object>> runs = new ArrayList<>();
 			while (rs.next()) {
 				runs.add(runMapFromRow(rs));
 			}
 			return runs;
 		} catch (Exception e) {
+			// A SecurityException passes through as it is
 			if (e instanceof SecurityException) {
 				throw (SecurityException) e;
 			}
@@ -428,22 +534,27 @@ public final class AgentRunStore {
 	 * @return all current-user runs for the room
 	 */
 	public static List<Map<String, Object>> getRunsForRoom(Insight insight, String roomId) {
+		// A room is required
 		if (roomId == null || roomId.trim().isEmpty()) {
 			throw new IllegalArgumentException("roomId is required");
 		}
 
-		String userId = resolveInsightUserId(insight);
+		// The caller's id and login type; a caller who is not signed in is refused
+		Pair<String, String> user = resolveInsightUser(insight);
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
-			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.USER_ID = ? AND ar.ROOM_ID = ? ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
+			// The caller's runs in the room, newest first, with no page
+			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM + " WHERE ar.ROOM_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition("ar.", user)
+					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
 			ps = db.getPreparedStatement(query);
-			ps.setString(1, userId);
-			ps.setString(2, roomId.trim());
+			ps.setString(1, roomId.trim());
+			ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			rs = ps.executeQuery();
 
+			// One map per run
 			List<Map<String, Object>> runs = new ArrayList<>();
 			while (rs.next()) {
 				runs.add(runMapFromRow(rs));
@@ -466,10 +577,12 @@ public final class AgentRunStore {
 	 * @return all current-user runs with the supplied parent run ID
 	 */
 	public static List<Map<String, Object>> getSubagentRuns(Insight insight, String parentRunId) {
+		// The parent run is required
 		if (parentRunId == null || parentRunId.trim().isEmpty()) {
 			throw new IllegalArgumentException("runId is required");
 		}
-		return querySubagentRuns(parentRunId.trim(), resolveInsightUserId(insight));
+		// Only the caller's own subagent runs
+		return querySubagentRuns(parentRunId.trim(), resolveInsightUser(insight));
 	}
 
 	/**
@@ -494,9 +607,11 @@ public final class AgentRunStore {
 	 * @return every run with the supplied parent run ID
 	 */
 	static List<Map<String, Object>> getSubagentRunsOfAnyUser(String parentRunId) {
+		// The parent run is required
 		if (parentRunId == null || parentRunId.trim().isEmpty()) {
 			throw new IllegalArgumentException("runId is required");
 		}
+		// A null user reads every user's subagent runs of the parent
 		return querySubagentRuns(parentRunId.trim(), null);
 	}
 
@@ -505,21 +620,25 @@ public final class AgentRunStore {
 	 * an agent ran it.
 	 *
 	 * @param parentRunId parent run whose direct subagent runs are read
-	 * @param userId      the user whose runs are read, or null for every user's
+	 * @param user        the id and login type of the user whose runs are read, or
+	 *                    null for every user's
 	 * @return the subagent runs, newest first
 	 */
-	private static List<Map<String, Object>> querySubagentRuns(String parentRunId, String userId) {
+	private static List<Map<String, Object>> querySubagentRuns(String parentRunId, Pair<String, String> user) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// The parent's direct children, newest first; one user's when a user is given
 			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + ", ar.REQUEST_JSON " + ACTIVITY_LOG_FROM
-					+ " WHERE ar.PARENT_RUN_ID = ?" + (userId == null ? "" : " AND ar.USER_ID = ?")
+					+ " WHERE ar.PARENT_RUN_ID = ?"
+					+ (user == null ? "" : " AND " + ModelInferenceLogsUtils.ownerCondition("ar.", user))
 					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, parentRunId);
-			if (userId != null) {
-				ps.setString(2, userId);
+			// The user's placeholders follow, present only when a user is given
+			if (user != null) {
+				ModelInferenceLogsUtils.bindOwner(ps, 2, user);
 			}
 			rs = ps.executeQuery();
 
@@ -528,6 +647,7 @@ public final class AgentRunStore {
 				Map<String, Object> run = runMapFromRow(rs);
 				// Lets child cards tell a person's task from an agent's.
 				AgentRunRequest request = requestFromJson(rs.getString("REQUEST_JSON"));
+				// A request that does not parse counts as an agent's run
 				boolean human = request != null && request.isHumanExecutor();
 				run.put("executorType", human ? "HUMAN" : "AGENT");
 				run.put("executorLabel", human ? request.getHumanExecutorLabel() : null);
@@ -624,7 +744,10 @@ public final class AgentRunStore {
 	 */
 	private static RoomFilter callerRoomFilter(Insight insight, String agentId, String search,
 			Set<AgentRunStatus> statuses) {
+		// The caller's primary login; a caller who is not signed in is refused
 		AccessToken login = resolveInsightLogin(insight);
+		// Subagent rooms are listed: the Activity tab shows the rooms where the agent
+		// ran as another agent's subagent
 		return new RoomFilter(agentId, login.getId(), login.getProvider().getLabel(), search, statuses, true);
 	}
 
@@ -645,11 +768,16 @@ public final class AgentRunStore {
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// roomsQuery adds the query's parameters to this list as it builds it
 			List<Object> params = new ArrayList<>();
+			// Most recently active first; the room and user ids order ties, so each page
+			// boundary falls in the same place
 			StringBuilder query = new StringBuilder(roomsQuery(filter, params))
 					.append(" ORDER BY LAST_ACTIVITY_AT DESC, ar.ROOM_ID, ar.USER_ID");
+			// The page, in the database's own SQL syntax
 			db.getQueryUtil().addLimitOffsetToQuery(query, limit, offset);
 			ps = db.getPreparedStatement(query.toString());
+			// Bound in the order roomsQuery added them
 			for (int i = 0; i < params.size(); i++) {
 				ps.setObject(i + 1, params.get(i));
 			}
@@ -657,6 +785,7 @@ public final class AgentRunStore {
 
 			List<Map<String, Object>> rooms = new ArrayList<>();
 			while (rs.next()) {
+				// One map per room and user. ROOM_CLOSED is 1 when its room row is inactive
 				Map<String, Object> room = new HashMap<>();
 				room.put("roomId", rs.getString("ROOM_ID"));
 				room.put("userId", rs.getString("USER_ID"));
@@ -690,12 +819,15 @@ public final class AgentRunStore {
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// The same grouped query as a subquery, so each room and user counts once
 			List<Object> params = new ArrayList<>();
 			ps = db.getPreparedStatement("SELECT COUNT(*) FROM (" + roomsQuery(filter, params) + ") rooms");
+			// Bound in the order roomsQuery added them
 			for (int i = 0; i < params.size(); i++) {
 				ps.setObject(i + 1, params.get(i));
 			}
 			rs = ps.executeQuery();
+			// The count, or 0 when no row comes back
 			return rs.next() ? rs.getLong(1) : 0L;
 		} catch (Exception e) {
 			throw new IllegalStateException("Failed to count the rooms with AGENT_RUN rows", e);
@@ -714,7 +846,10 @@ public final class AgentRunStore {
 	 * @throws SecurityException when the caller is not signed in
 	 */
 	public static List<Map<String, Object>> getRunsForRoomByLogin(Insight insight, String roomId) {
+		// The caller's primary login; a caller who is not signed in is refused
 		AccessToken login = resolveInsightLogin(insight);
+		// The runs stored with that login, matched as
+		// ModelInferenceLogsUtils.ownerCondition matches an owner
 		return getUserRunsForRoom(roomId, login.getId(), login.getProvider().getLabel());
 	}
 
@@ -747,6 +882,7 @@ public final class AgentRunStore {
 	 * @return the user's runs in the room
 	 */
 	static List<Map<String, Object>> getUserRunsForRoom(String roomId, String userId, String userType) {
+		// The room and the user are required
 		if (roomId == null || roomId.trim().isEmpty()) {
 			throw new IllegalArgumentException("roomId is required");
 		}
@@ -754,19 +890,20 @@ public final class AgentRunStore {
 			throw new IllegalArgumentException("userId is required");
 		}
 
-		String type = ValueUtils.trimToNull(userType);
+		// A blank login type is treated as none
+		Pair<String, String> owner = Pair.with(userId.trim(), ValueUtils.trimToNull(userType));
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
-			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM + " WHERE ar.ROOM_ID = ?"
-					+ ownerCondition(type) + " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
+			// The user's runs in the room, newest first; the owner condition takes the id,
+			// then the type when there is one
+			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + " " + ACTIVITY_LOG_FROM + " WHERE ar.ROOM_ID = ? AND "
+					+ ModelInferenceLogsUtils.ownerCondition("ar.", owner)
+					+ " ORDER BY ar.DATE_CREATED DESC, ar.RUN_ID DESC";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, roomId.trim());
-			ps.setString(2, userId.trim());
-			if (type != null) {
-				ps.setString(3, type);
-			}
+			ModelInferenceLogsUtils.bindOwner(ps, 2, owner);
 			rs = ps.executeQuery();
 
 			List<Map<String, Object>> runs = new ArrayList<>();
@@ -791,16 +928,19 @@ public final class AgentRunStore {
 	 * @throws SecurityException when {@code access} is missing
 	 */
 	public static Map<String, Object> getRunMapForAdmin(AdminAccess access, String runId) {
+		// Refused unless the caller holds the admin pass
 		AdminAccess.require(access);
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// Matched by the run id alone, so any user's run is read
 			String query = "SELECT " + ACTIVITY_LOG_COLUMNS + ", ar.REQUEST_JSON " + ACTIVITY_LOG_FROM
 					+ " WHERE ar.RUN_ID = ?";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, runId);
 			rs = ps.executeQuery();
+			// The run's details, or null when no run has this id
 			return rs.next() ? runMapFromRow(rs) : null;
 		} catch (Exception e) {
 			throw new IllegalStateException("Failed to load AGENT_RUN details for runId=" + runId, e);
@@ -818,36 +958,45 @@ public final class AgentRunStore {
 	 * @return the query, without an order or a page
 	 */
 	private static String roomsQuery(RoomFilter filter, List<Object> params) {
+		// Every run that is in a room, with its room joined for its name and state
 		StringBuilder query = new StringBuilder("SELECT ").append(ROOM_LIST_COLUMNS).append(' ')
 				.append(ACTIVITY_LOG_FROM).append(" WHERE ar.ROOM_ID IS NOT NULL");
+		// The placeholders in ROOM_LIST_COLUMNS come first: the three active statuses,
+		// then FAILED, then the false that marks a closed room
 		for (AgentRunStatus status : ACTIVE_STATUSES) {
 			params.add(status.name());
 		}
 		params.add(AgentRunStatus.FAILED.name());
 		params.add(Boolean.FALSE);
+		// One user's rooms: the id, and the login type when one is given
 		if (filter.userId() != null) {
-			String type = ValueUtils.trimToNull(filter.userType());
-			query.append(ownerCondition(type));
-			params.add(filter.userId());
-			if (type != null) {
-				params.add(type);
-			}
+			Pair<String, String> owner = Pair.with(filter.userId(), ValueUtils.trimToNull(filter.userType()));
+			query.append(" AND ").append(ModelInferenceLogsUtils.ownerCondition("ar.", owner));
+			params.addAll(ModelInferenceLogsUtils.ownerValues(owner));
 		}
+		// Rooms whose name or id contains the search text, in any case; containsPattern
+		// escapes LIKE wildcards in the text
 		String search = ValueUtils.trimToNull(filter.search());
 		if (search != null) {
 			query.append(" AND (LOWER(r.ROOM_NAME) LIKE ? ESCAPE '!' OR LOWER(ar.ROOM_ID) LIKE ? ESCAPE '!')");
 			params.add(containsPattern(search));
 			params.add(containsPattern(search));
 		}
+		// One group per room and user, since rooms are keyed per user
 		query.append(" GROUP BY ar.ROOM_ID, ar.USER_ID");
+		// The conditions below look across all of a room's runs, so they go in HAVING
+		// rather than WHERE
 		List<String> having = new ArrayList<>();
+		// The room holds at least one run that is not a subagent run
 		if (!filter.subagentRooms()) {
 			having.add("SUM(CASE WHEN ar.PARENT_RUN_ID IS NULL THEN 1 ELSE 0 END) > 0");
 		}
+		// The room holds at least one run of the agent
 		if (filter.agentId() != null) {
 			having.add("SUM(CASE WHEN ar.WORKSPACE_ID = ? THEN 1 ELSE 0 END) > 0");
 			params.add(filter.agentId());
 		}
+		// The room holds at least one run in one of the statuses
 		if (!filter.statuses().isEmpty()) {
 			having.add("SUM(CASE WHEN ar.STATUS IN ("
 					+ String.join(", ", Collections.nCopies(filter.statuses().size(), "?"))
@@ -878,16 +1027,22 @@ public final class AgentRunStore {
 	 */
 	public static List<Map<String, Object>> getRoomAgentsForAdmin(AdminAccess access, String search,
 			Collection<String> agentIds, long limit) {
+		// Refused unless the caller holds the admin pass
 		AdminAccess.require(access);
 		List<Object> params = new ArrayList<>();
+		// Each agent with a run in a room that is not a subagent run, and the latest
+		// activity of those runs
 		StringBuilder query = new StringBuilder("SELECT ar.WORKSPACE_ID AS AGENT_ID, ").append(LAST_ACTIVITY_COLUMN)
 				.append(" FROM AGENT_RUN ar WHERE ").append(ROOM_ROOT_RUN_CONDITION)
 				.append(" AND ar.WORKSPACE_ID IS NOT NULL");
 		String text = ValueUtils.trimToNull(search);
+		// The search matches the agent id in any case, or any agent passed in, such as
+		// one whose name holds the text
 		if (text != null) {
 			List<String> matches = new ArrayList<>();
 			matches.add("LOWER(ar.WORKSPACE_ID) LIKE ? ESCAPE '!'");
 			params.add(containsPattern(text));
+			// The agents passed in, matched by exact id
 			if (!agentIds.isEmpty()) {
 				matches.add(
 						"ar.WORKSPACE_ID IN (" + String.join(", ", Collections.nCopies(agentIds.size(), "?")) + ")");
@@ -895,8 +1050,11 @@ public final class AgentRunStore {
 			}
 			query.append(" AND (").append(String.join(" OR ", matches)).append(')');
 		}
+		// One row per agent, most recently active first
 		query.append(" GROUP BY ar.WORKSPACE_ID ORDER BY LAST_ACTIVITY_AT DESC, ar.WORKSPACE_ID");
+		// The first page of agents
 		return queryOptions(query, params, limit, rs -> {
+			// The agent's id, and when its rooms were last active
 			Map<String, Object> agent = new HashMap<>();
 			agent.put("agentId", rs.getString("AGENT_ID"));
 			agent.put("lastActivityAt", ValueUtils.toStringOrNull(rs.getTimestamp("LAST_ACTIVITY_AT")));
@@ -922,25 +1080,33 @@ public final class AgentRunStore {
 	 */
 	public static List<Map<String, Object>> getRoomUsersForAdmin(AdminAccess access, String search,
 			Collection<Pair<String, String>> users, long limit) {
+		// Refused unless the caller holds the admin pass
 		AdminAccess.require(access);
 		List<Object> params = new ArrayList<>();
+		// Each user with a run in a room that is not a subagent run, and the latest
+		// activity of those runs
 		StringBuilder query = new StringBuilder("SELECT ar.USER_ID, ar.USER_TYPE, ").append(LAST_ACTIVITY_COLUMN)
 				.append(" FROM AGENT_RUN ar WHERE ").append(ROOM_ROOT_RUN_CONDITION)
 				.append(" AND ar.USER_ID IS NOT NULL");
 		String text = ValueUtils.trimToNull(search);
+		// The search matches the user id in any case, or any user passed in, such as
+		// one whose name holds the text
 		if (text != null) {
 			List<String> matches = new ArrayList<>();
 			matches.add("LOWER(ar.USER_ID) LIKE ? ESCAPE '!'");
 			params.add(containsPattern(text));
+			// Each user passed in, matched by id and type
 			for (Pair<String, String> user : users) {
-				matches.add("(ar.USER_ID = ? AND (ar.USER_TYPE = ? OR ar.USER_TYPE IS NULL))");
-				params.add(user.getValue0());
-				params.add(user.getValue1());
+				matches.add("(" + ModelInferenceLogsUtils.ownerCondition("ar.", user) + ")");
+				params.addAll(ModelInferenceLogsUtils.ownerValues(user));
 			}
 			query.append(" AND (").append(String.join(" OR ", matches)).append(')');
 		}
+		// One row per id and login type, most recently active first
 		query.append(" GROUP BY ar.USER_ID, ar.USER_TYPE ORDER BY LAST_ACTIVITY_AT DESC, ar.USER_ID");
+		// The first page of users
 		return queryOptions(query, params, limit, rs -> {
+			// The user's id and login type, and when their rooms were last active
 			Map<String, Object> user = new HashMap<>();
 			user.put("userId", rs.getString("USER_ID"));
 			user.put("userType", rs.getString("USER_TYPE"));
@@ -964,13 +1130,16 @@ public final class AgentRunStore {
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// The first page only
 			db.getQueryUtil().addLimitOffsetToQuery(query, limit, 0);
 			ps = db.getPreparedStatement(query.toString());
+			// Bound in the order the caller added them
 			for (int i = 0; i < params.size(); i++) {
 				ps.setObject(i + 1, params.get(i));
 			}
 			rs = ps.executeQuery();
 			List<Map<String, Object>> options = new ArrayList<>();
+			// Each row read by the caller's mapper
 			while (rs.next()) {
 				options.add(mapper.map(rs));
 			}
@@ -990,39 +1159,27 @@ public final class AgentRunStore {
 	 * @return the pattern
 	 */
 	private static String containsPattern(String text) {
+		// ! is escaped first, so the ! added before % and _ is not doubled
 		return "%" + text.trim().toLowerCase(Locale.ROOT).replace("!", "!!").replace("%", "!%").replace("_", "!_")
 				+ "%";
 	}
 
-	/**
-	 * The condition a run's owner meets: the id, and the login type when one is
-	 * given. A run that stores no type matches the id alone, since its login type
-	 * is not known.
-	 *
-	 * @param userType the owner's login type, or null to match the id under any
-	 *                 type
-	 * @return the condition to append to a WHERE clause; it takes the id, then the
-	 *         type when one is given
-	 */
-	private static String ownerCondition(String userType) {
-		return userType == null ? " AND ar.USER_ID = ?"
-				: " AND ar.USER_ID = ? AND (ar.USER_TYPE = ? OR ar.USER_TYPE IS NULL)";
-	}
-
 	/** Internal durable inputs for detached-child delivery and repair. */
 	static List<Map<String, Object>> getTerminalChildCompletions(String childRunId, String parentRunId,
-			String parentRoomId, String userId, long limit) {
+			String parentRoomId, Pair<String, String> user, long limit) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// Each finished child run, completed, failed or cancelled, read with its
+			// parent's room and request
 			StringBuilder query = new StringBuilder(
 					"SELECT child.RUN_ID AS CHILD_RUN_ID, child.PARENT_RUN_ID, child.STATUS, child.FINAL_OUTPUT, "
-							+ "child.ERROR_MESSAGE, child.REQUEST_JSON, child.USER_ID, parent.ROOM_ID AS PARENT_ROOM_ID, "
-							+ "parent.REQUEST_JSON AS PARENT_REQUEST_JSON "
-							+ "FROM AGENT_RUN child JOIN AGENT_RUN parent ON child.PARENT_RUN_ID = parent.RUN_ID "
-							+ "AND child.USER_ID = parent.USER_ID WHERE child.PARENT_RUN_ID IS NOT NULL "
-							+ "AND child.STATUS IN (?, ?, ?)");
+							+ "child.ERROR_MESSAGE, child.REQUEST_JSON, child.USER_ID, child.USER_TYPE, "
+							+ "parent.ROOM_ID AS PARENT_ROOM_ID, " + "parent.REQUEST_JSON AS PARENT_REQUEST_JSON "
+							+ "FROM AGENT_RUN child JOIN AGENT_RUN parent ON " + CHILD_OF_PARENT_JOIN
+							+ " WHERE child.PARENT_RUN_ID IS NOT NULL AND child.STATUS IN (?, ?, ?)");
+			// Each optional value narrows the read: a child, parent, parent room or user
 			if (childRunId != null && !childRunId.isBlank()) {
 				query.append(" AND child.RUN_ID = ?");
 			}
@@ -1032,15 +1189,20 @@ public final class AgentRunStore {
 			if (parentRoomId != null && !parentRoomId.isBlank()) {
 				query.append(" AND parent.ROOM_ID = ?");
 			}
-			if (userId != null && !userId.isBlank()) {
-				query.append(" AND child.USER_ID = ?");
+			boolean byUser = user != null && !ValueUtils.isBlank(user.getValue0());
+			if (byUser) {
+				query.append(" AND ").append(ModelInferenceLogsUtils.ownerCondition("child.", user));
 			}
+			// Most recently finished first
 			query.append(" ORDER BY child.COMPLETED_AT DESC, child.RUN_ID DESC");
+			// A limit of 0 or less reads every match
 			if (limit > 0) {
 				db.getQueryUtil().addLimitOffsetToQuery(query, limit, 0);
 			}
 
 			ps = db.getPreparedStatement(query.toString());
+			// The three finished statuses, then each optional value in the order its
+			// condition was added
 			int idx = 1;
 			ps.setString(idx++, AgentRunStatus.COMPLETED.name());
 			ps.setString(idx++, AgentRunStatus.FAILED.name());
@@ -1054,11 +1216,12 @@ public final class AgentRunStore {
 			if (parentRoomId != null && !parentRoomId.isBlank()) {
 				ps.setString(idx++, parentRoomId.trim());
 			}
-			if (userId != null && !userId.isBlank()) {
-				ps.setString(idx++, userId.trim());
+			if (byUser) {
+				idx = ModelInferenceLogsUtils.bindOwner(ps, idx, user);
 			}
 
 			rs = ps.executeQuery();
+			// One map per child: what ChildRunCompletionService builds a delivery from
 			List<Map<String, Object>> completions = new ArrayList<>();
 			while (rs.next()) {
 				Map<String, Object> completion = new HashMap<>();
@@ -1071,6 +1234,7 @@ public final class AgentRunStore {
 				completion.put("requestJson", rs.getString("REQUEST_JSON"));
 				completion.put("parentRequestJson", rs.getString("PARENT_REQUEST_JSON"));
 				completion.put("userId", rs.getString("USER_ID"));
+				completion.put("userType", rs.getString("USER_TYPE"));
 				completions.add(completion);
 			}
 			return completions;
@@ -1082,19 +1246,22 @@ public final class AgentRunStore {
 	}
 
 	/**
-	 * Keeps the final text a cancelled run's thread still reached, without
-	 * touching its status, error or completion time, which the cancel set.
+	 * Keeps the final text a cancelled run's thread still reached, without touching
+	 * its status, error or completion time, which the cancel set.
 	 *
 	 * @param runId       the run
 	 * @param finalOutput its final text
 	 */
 	static void recordFinalOutputAfterCancel(String runId, String finalOutput) {
+		// No text, nothing to keep
 		if (finalOutput == null) {
 			return;
 		}
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
+			// Only the text column, and only while the run is CANCELLED, so the cancel's
+			// status, error and time stay. Any text the row holds is replaced
 			ps = db.getPreparedStatement("UPDATE AGENT_RUN SET FINAL_OUTPUT = ? WHERE RUN_ID = ? AND STATUS = ?");
 			setClob(db, ps, 1, finalOutput);
 			ps.setString(2, runId);
@@ -1119,6 +1286,7 @@ public final class AgentRunStore {
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// Only the error column of the run's row
 			ps = db.getPreparedStatement("SELECT ERROR_MESSAGE FROM AGENT_RUN WHERE RUN_ID = ?");
 			ps.setString(1, runId);
 			rs = ps.executeQuery();
@@ -1130,14 +1298,217 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Loads a run without a caller's identity, for the platform's own work on it,
+	 * such as saving a stopped run's turn from the run's thread or from the next
+	 * run in its room. Never use it to answer a user's request.
+	 *
+	 * @param runId the run
+	 * @return the run, with a request that has no insight, or null when it has no
+	 *         row
+	 */
+	static AgentRunRecord getRunForPlatform(String runId) {
+		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
+		PreparedStatement ps = null;
+		ResultSet rs = null;
+		try {
+			// The columns of an AgentRunRecord, matched by the run id alone
+			ps = db.getPreparedStatement("SELECT RUN_ID, PARENT_RUN_ID, ROOM_ID, WORKSPACE_ID, MODEL_ID, HARNESS_TYPE, "
+					+ "STATUS, INPUT, REQUEST_JSON, USER_ID, USER_TYPE, JOB_ID FROM AGENT_RUN WHERE RUN_ID = ?");
+			ps.setString(1, runId);
+			rs = ps.executeQuery();
+			// No row for this run
+			if (!rs.next()) {
+				return null;
+			}
+			// The request carries no insight: it is read for what the run was
+			// asked, never to act as its user
+			return new AgentRunRecord(rs.getString("RUN_ID"), rs.getString("ROOM_ID"),
+					parseRunStatus(rs.getString("STATUS")), requestFromRow(rs, null), rs.getString("USER_ID"),
+					rs.getString("USER_TYPE"), rs.getString("JOB_ID"));
+		} catch (Exception e) {
+			throw new IllegalStateException("Failed to load AGENT_RUN row for runId=" + runId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
+		}
+	}
+
+	/**
+	 * The final text a run's row holds: a finished run's answer, or the reply a
+	 * stopped run had streamed when it was stopped.
+	 *
+	 * @param runId the run
+	 * @return its final text, or null when it has none or no row
+	 */
+	static String getFinalOutput(String runId) {
+		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
+		PreparedStatement ps = null;
+		ResultSet rs = null;
+		try {
+			// Only the final text column of the run's row
+			ps = db.getPreparedStatement("SELECT FINAL_OUTPUT FROM AGENT_RUN WHERE RUN_ID = ?");
+			ps.setString(1, runId);
+			rs = ps.executeQuery();
+			return rs.next() ? rs.getString(1) : null;
+		} catch (Exception e) {
+			throw new IllegalStateException("Failed to load the AGENT_RUN final output for runId=" + runId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
+		}
+	}
+
+	/**
+	 * Keeps the reply a cancelled run had streamed when it was stopped, so any
+	 * server can save it to the room later. The first text kept stays: a later
+	 * call, such as from the run's own thread after it unwinds, changes nothing.
+	 * Only {@link #recordFinalOutputAfterCancel} replaces it, with the answer a run
+	 * reached as it was stopped.
+	 *
+	 * @param runId the run
+	 * @param text  the reply text the user saw
+	 */
+	static void recordStoppedText(String runId, String text) {
+		// No text, nothing to keep
+		if (text == null || text.isBlank()) {
+			return;
+		}
+		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
+		PreparedStatement ps = null;
+		try {
+			// Only a cancelled run, and only while it holds no text, so the first
+			// text kept stays
+			ps = db.getPreparedStatement(
+					"UPDATE AGENT_RUN SET FINAL_OUTPUT = ? WHERE RUN_ID = ? AND STATUS = ? AND FINAL_OUTPUT IS NULL");
+			setClob(db, ps, 1, text);
+			ps.setString(2, runId);
+			ps.setString(3, AgentRunStatus.CANCELLED.name());
+			ps.executeUpdate();
+			commitIfNeeded(ps);
+		} catch (Exception e) {
+			throw new IllegalStateException("Failed to record the stopped reply of runId=" + runId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, null);
+		}
+	}
+
+	/**
+	 * Whether a run's row says it was cancelled, which is how a run executing on
+	 * one server learns it was stopped from another.
+	 *
+	 * @param runId the run
+	 * @return true when its status is CANCELLED
+	 */
+	static boolean isCancelled(String runId) {
+		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
+		PreparedStatement ps = null;
+		ResultSet rs = null;
+		try {
+			// Only the status column; a run with no row is not cancelled
+			ps = db.getPreparedStatement("SELECT STATUS FROM AGENT_RUN WHERE RUN_ID = ?");
+			ps.setString(1, runId);
+			rs = ps.executeQuery();
+			return rs.next() && AgentRunStatus.CANCELLED.name().equals(rs.getString(1));
+		} catch (Exception e) {
+			throw new IllegalStateException("Failed to load the AGENT_RUN status for runId=" + runId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
+		}
+	}
+
+	/**
+	 * The run a user started in a room just before the given one, so the newer run
+	 * can make sure the older one's turn is saved before it adds its own.
+	 *
+	 * @param roomId the room
+	 * @param user   the id and login type of the user whose room it is
+	 * @param runId  the newer run
+	 * @return the run created just before it in the room, or null when there is
+	 *         none
+	 */
+	static String getPreviousRunId(String roomId, Pair<String, String> user, String runId) {
+		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
+		PreparedStatement ps = null;
+		ResultSet rs = null;
+		try {
+			// The user's other runs in the room created no later than this one,
+			// newest first; RUN_ID orders two runs created at the same instant
+			StringBuilder query = new StringBuilder("SELECT RUN_ID FROM AGENT_RUN WHERE ROOM_ID = ? "
+					+ "AND RUN_ID <> ? AND DATE_CREATED <= (SELECT DATE_CREATED FROM AGENT_RUN WHERE RUN_ID = ?) AND "
+					+ ModelInferenceLogsUtils.ownerCondition(user) + " ORDER BY DATE_CREATED DESC, RUN_ID DESC");
+			// Only the newest of them
+			db.getQueryUtil().addLimitOffsetToQuery(query, 1, 0);
+			ps = db.getPreparedStatement(query.toString());
+			// The room, then the run id twice: to leave the run out, and to read its
+			// creation time in the subquery; then the user
+			ps.setString(1, roomId);
+			ps.setString(2, runId);
+			ps.setString(3, runId);
+			ModelInferenceLogsUtils.bindOwner(ps, 4, user);
+			rs = ps.executeQuery();
+			return rs.next() ? rs.getString(1) : null;
+		} catch (Exception e) {
+			throw new IllegalStateException("Failed to load the run before runId=" + runId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
+		}
+	}
+
+	/**
+	 * The runs a user started in a room after the given one. A stopped run's turn
+	 * is not saved once one of them has written to the room, since it would land
+	 * after the newer messages.
+	 *
+	 * @param roomId the room
+	 * @param user   the id and login type of the user whose room it is
+	 * @param runId  the older run
+	 * @return the ids of the runs created after it in the room
+	 */
+	static Set<String> getLaterRunIds(String roomId, Pair<String, String> user, String runId) {
+		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
+		PreparedStatement ps = null;
+		ResultSet rs = null;
+		try {
+			// The user's other runs in the room created at the same instant or
+			// after, so a run that might be later is never missed
+			ps = db.getPreparedStatement("SELECT RUN_ID FROM AGENT_RUN WHERE ROOM_ID = ? "
+					+ "AND RUN_ID <> ? AND DATE_CREATED >= (SELECT DATE_CREATED FROM AGENT_RUN WHERE RUN_ID = ?) AND "
+					+ ModelInferenceLogsUtils.ownerCondition(user));
+			// The room, then the run id twice: to leave the run out, and to read its
+			// creation time in the subquery; then the user
+			ps.setString(1, roomId);
+			ps.setString(2, runId);
+			ps.setString(3, runId);
+			ModelInferenceLogsUtils.bindOwner(ps, 4, user);
+			rs = ps.executeQuery();
+			// Every match, in no particular order
+			Set<String> runIds = new HashSet<>();
+			while (rs.next()) {
+				runIds.add(rs.getString(1));
+			}
+			return runIds;
+		} catch (Exception e) {
+			throw new IllegalStateException("Failed to load the runs after runId=" + runId, e);
+		} finally {
+			ConnectionUtils.closeAllConnectionsIfPooling(db, null, ps, rs);
+		}
+	}
+
+	/**
+	 * The room of the run that started a child run, which a person's files go to
+	 * when they answer a delegation.
+	 *
+	 * @param childRunId the child run
+	 * @return the parent run's room, or null when there is none
+	 */
 	// Unscoped: the assignee answering a delegation is not the owner of either run.
 	static String getParentRoomId(String childRunId) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
-			ps = db.getPreparedStatement("SELECT parent.ROOM_ID FROM AGENT_RUN child JOIN AGENT_RUN parent "
-					+ "ON child.PARENT_RUN_ID = parent.RUN_ID AND child.USER_ID = parent.USER_ID WHERE child.RUN_ID = ?");
+			// The child's row joined to its parent's row, for the parent's room
+			ps = db.getPreparedStatement("SELECT parent.ROOM_ID FROM AGENT_RUN child JOIN AGENT_RUN parent ON "
+					+ CHILD_OF_PARENT_JOIN + " WHERE child.RUN_ID = ?");
 			ps.setString(1, childRunId);
 			rs = ps.executeQuery();
 			return rs.next() ? rs.getString(1) : null;
@@ -1148,11 +1519,18 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Whether a run with this id has a row, whoever owns it.
+	 *
+	 * @param runId the run
+	 * @return true when it has a row
+	 */
 	static boolean runExists(String runId) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// Any row with this id, whatever its user or status
 			String query = "SELECT 1 FROM AGENT_RUN WHERE RUN_ID = ?";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, runId);
@@ -1165,17 +1543,28 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Reads the runs waiting for a worker, oldest first, for the queue loop's scan.
+	 * It reads every user's runs: the worker serves every user on the node.
+	 *
+	 * @param limit   most runs to return, or 0 or less for every one
+	 * @param insight the insight each request is rebuilt with, or null
+	 * @return the waiting runs, oldest first
+	 */
 	public static List<AgentRunRecord> getSubmittedRuns(int limit, Insight insight) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// Every user's SUBMITTED runs, oldest first, RUN_ID breaking ties
 			String query = "SELECT RUN_ID, PARENT_RUN_ID, ROOM_ID, WORKSPACE_ID, MODEL_ID, HARNESS_TYPE, STATUS, INPUT, REQUEST_JSON, "
 					+ "USER_ID, USER_TYPE, JOB_ID FROM AGENT_RUN WHERE STATUS = ? ORDER BY DATE_CREATED ASC, RUN_ID ASC";
 			ps = db.getPreparedStatement(query);
 			ps.setString(1, AgentRunStatus.SUBMITTED.name());
 			rs = ps.executeQuery();
 			List<AgentRunRecord> records = new ArrayList<>();
+			// The query has no page: reading stops at the limit, and a limit of 0 or less
+			// reads every row
 			while (rs.next() && (limit <= 0 || records.size() < limit)) {
 				AgentRunRequest request = requestFromRow(rs, insight);
 				records.add(new AgentRunRecord(rs.getString("RUN_ID"), rs.getString("ROOM_ID"),
@@ -1190,20 +1579,31 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Whether a run is the oldest run waiting in its room. The worker starts only
+	 * that run, so a room's runs start in the order they were submitted.
+	 *
+	 * @param runId  the run
+	 * @param roomId its room
+	 * @return true when no run in the room has waited longer
+	 */
 	public static boolean isOldestSubmittedRunForRoom(String runId, String roomId) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		ResultSet rs = null;
 		try {
+			// The room's waiting runs, oldest first, RUN_ID breaking ties
 			String query = "SELECT RUN_ID FROM AGENT_RUN WHERE ROOM_ID = ? AND STATUS = ? "
 					+ "ORDER BY DATE_CREATED ASC, RUN_ID ASC";
 			ps = db.getPreparedStatement(query);
 			setNullableString(ps, 1, roomId);
 			ps.setString(2, AgentRunStatus.SUBMITTED.name());
 			rs = ps.executeQuery();
+			// No run waits in the room
 			if (!rs.next()) {
 				return false;
 			}
+			// Only the first row, the oldest, decides
 			return runId.equals(rs.getString(1));
 		} catch (Exception e) {
 			throw new IllegalStateException("Failed to inspect AGENT_RUN queue for roomId=" + roomId, e);
@@ -1212,19 +1612,49 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Marks a run RUNNING and records when it started, unless it is cancelled.
+	 *
+	 * @param runId the run
+	 * @param jobId the job that runs it
+	 */
 	public static void markRunning(String runId, String jobId) {
+		// Records the start time and leaves the completion time empty
 		updateStatus(runId, AgentRunStatus.RUNNING, jobId, null, null, true, false);
 	}
 
+	/**
+	 * Claims a waiting run: moves it from SUBMITTED to RUNNING and records when it
+	 * started. The update matches only a SUBMITTED row, so when two servers try to
+	 * claim the same run, one of them wins.
+	 *
+	 * @param runId the run
+	 * @param jobId the job that runs it
+	 * @return whether this call claimed the run; false when it is not SUBMITTED,
+	 *         such as when another server claimed it first or it was cancelled
+	 */
 	public static boolean markRunningIfSubmitted(String runId, String jobId) {
+		// Only from SUBMITTED, recording the start time
 		return updateStatusIfCurrent(runId, AgentRunStatus.SUBMITTED, AgentRunStatus.RUNNING, jobId, null, null, true,
 				false);
 	}
 
+	/**
+	 * Records the id of the room message that holds the run's question.
+	 *
+	 * @param runId     the run
+	 * @param messageId the message's id, or null
+	 */
 	public static void markInputMessage(String runId, String messageId) {
 		updateMessageId(runId, "INPUT_MESSAGE_ID", messageId);
 	}
 
+	/**
+	 * Records the id of the room message that holds the run's final reply.
+	 *
+	 * @param runId     the run
+	 * @param messageId the message's id, or null
+	 */
 	public static void markFinalOutputMessage(String runId, String messageId) {
 		updateMessageId(runId, "FINAL_OUTPUT_MESSAGE_ID", messageId);
 	}
@@ -1239,6 +1669,7 @@ public final class AgentRunStore {
 	 *         and stays cancelled
 	 */
 	public static boolean markCompleted(String runId, String jobId, String finalOutput) {
+		// Records the completion time; a cancelled run is left as it is
 		return updateStatus(runId, AgentRunStatus.COMPLETED, jobId, finalOutput, null, false, true);
 	}
 
@@ -1254,6 +1685,7 @@ public final class AgentRunStore {
 	 *         stays cancelled
 	 */
 	public static boolean markIncomplete(String runId, String jobId, String finalOutput, String errorMessage) {
+		// Records the completion time; a cancelled run is left as it is
 		return updateStatus(runId, AgentRunStatus.FAILED, jobId, finalOutput, errorMessage, false, true);
 	}
 
@@ -1267,10 +1699,21 @@ public final class AgentRunStore {
 	 *         stays cancelled
 	 */
 	public static boolean markFailed(String runId, String jobId, String errorMessage) {
+		// Records the completion time; a cancelled run is left as it is
 		return updateStatus(runId, AgentRunStatus.FAILED, jobId, null, errorMessage, false, true);
 	}
 
+	/**
+	 * Fails a run that has not started, such as one whose background user could not
+	 * be authorized.
+	 *
+	 * @param runId        the run
+	 * @param jobId        the job recorded for it
+	 * @param errorMessage why it failed
+	 * @return whether this call failed it; false when it is not SUBMITTED
+	 */
 	public static boolean markFailedIfSubmitted(String runId, String jobId, String errorMessage) {
+		// Only from SUBMITTED, recording the completion time
 		return updateStatusIfCurrent(runId, AgentRunStatus.SUBMITTED, AgentRunStatus.FAILED, jobId, null, errorMessage,
 				false, true);
 	}
@@ -1280,34 +1723,70 @@ public final class AgentRunStore {
 	 * the harness pauses on {@code SMSS_MCP_EXECUTION=ask} tools.
 	 */
 	public static void markInputRequired(String runId, String jobId) {
+		// Only a RUNNING run pauses, so a run cancelled meanwhile stays cancelled
 		updateStatusIfCurrent(runId, AgentRunStatus.RUNNING, AgentRunStatus.INPUT_REQUIRED, jobId, null, null, false,
 				false);
 	}
 
 	/**
 	 * Transition a run from INPUT_REQUIRED back to SUBMITTED so the worker picks it
-	 * up and resumes. Called by {@code RunMCPToolReactor} after the user's decision
-	 * has been written to the room.
+	 * up and resumes. Called by {@code AgentToolDecisionHandler} after the user's
+	 * decision has been written to the room.
 	 */
 	public static boolean markResumed(String runId, String jobId) {
+		// Only from INPUT_REQUIRED, so a repeated resume, or one for a cancelled run,
+		// changes nothing
 		return updateStatusIfCurrent(runId, AgentRunStatus.INPUT_REQUIRED, AgentRunStatus.SUBMITTED, jobId, null, null,
 				false, false);
 	}
 
+	/**
+	 * Completes a person's task with their answer, while it still waits for one.
+	 *
+	 * @param runId       the task's run
+	 * @param finalOutput the person's answer
+	 * @return whether this call completed it; false when it was not waiting for
+	 *         input
+	 */
 	static boolean markCompletedIfInputRequired(String runId, String finalOutput) {
+		// Only from INPUT_REQUIRED, recording the completion time; the run id is
+		// recorded as the job id, as it is when the row is made
 		return updateStatusIfCurrent(runId, AgentRunStatus.INPUT_REQUIRED, AgentRunStatus.COMPLETED, runId, finalOutput,
 				null, false, true);
 	}
 
+	/**
+	 * Fails a person's task they declined, while it still waits for their answer.
+	 *
+	 * @param runId        the task's run
+	 * @param errorMessage the decline, with its reason when given
+	 * @return whether this call failed it; false when it was not waiting for input
+	 */
 	static boolean markFailedIfInputRequired(String runId, String errorMessage) {
+		// Only from INPUT_REQUIRED, recording the completion time; the run id is
+		// recorded as the job id, as it is when the row is made
 		return updateStatusIfCurrent(runId, AgentRunStatus.INPUT_REQUIRED, AgentRunStatus.FAILED, runId, null,
 				errorMessage, false, true);
 	}
 
+	/**
+	 * Cancels a run that has not finished, recording why and when. A stop, a
+	 * cascade, a room closed under a waiting run, and the run's own thread when it
+	 * sees it was stopped all call it.
+	 *
+	 * @param runId        the run
+	 * @param jobId        the job recorded for it
+	 * @param errorMessage why it was cancelled
+	 * @return whether this call cancelled the run; false when it had already
+	 *         finished, was already cancelled, or has no row
+	 */
 	public static boolean markCancelledIfNotTerminal(String runId, String jobId, String errorMessage) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
+			// Only while the run is SUBMITTED, RUNNING or INPUT_REQUIRED: a finished run
+			// keeps its outcome, and a second cancel matches no row, so the first cancel's
+			// reason and time stay
 			String query = "UPDATE AGENT_RUN SET STATUS = ?, JOB_ID = ?, ERROR_MESSAGE = ?, COMPLETED_AT = ? "
 					+ "WHERE RUN_ID = ? AND STATUS IN (?, ?, ?)";
 			ps = db.getPreparedStatement(query);
@@ -1320,6 +1799,7 @@ public final class AgentRunStore {
 			ps.setString(idx++, AgentRunStatus.SUBMITTED.name());
 			ps.setString(idx++, AgentRunStatus.RUNNING.name());
 			ps.setString(idx++, AgentRunStatus.INPUT_REQUIRED.name());
+			// One row changed means this call cancelled the run
 			int updated = ps.executeUpdate();
 			commitIfNeeded(ps);
 			return updated > 0;
@@ -1334,9 +1814,6 @@ public final class AgentRunStore {
 	 * Sets a run's status, unless it was cancelled: a cancel is final, so a run
 	 * that fails or ends after it was stopped, or after its room closed under it,
 	 * keeps the reason and time it was cancelled with.
-	 */
-	/**
-	 * Sets a run's status, unless it is cancelled: a cancel is final.
 	 *
 	 * @return whether the row changed; false when the run is cancelled or has no
 	 *         row
@@ -1346,6 +1823,8 @@ public final class AgentRunStore {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
+			// Always the status and job; then the text, error and times the caller asks
+			// for. A null text or error leaves its column as it is
 			StringBuilder query = new StringBuilder("UPDATE AGENT_RUN SET STATUS = ?, JOB_ID = ?");
 			if (finalOutput != null) {
 				query.append(", FINAL_OUTPUT = ?");
@@ -1359,8 +1838,11 @@ public final class AgentRunStore {
 			if (setCompletedAt) {
 				query.append(", COMPLETED_AT = ?");
 			}
+			// Any status but CANCELLED, a row with no status included: a cancel is final,
+			// so a late outcome from the run's thread cannot overwrite it
 			query.append(" WHERE RUN_ID = ? AND (STATUS IS NULL OR STATUS <> ?)");
 
+			// Bound in the order the columns were added
 			ps = db.getPreparedStatement(query.toString());
 			int idx = 1;
 			ps.setString(idx++, status.name());
@@ -1377,8 +1859,10 @@ public final class AgentRunStore {
 			if (setCompletedAt) {
 				ps.setTimestamp(idx++, Utility.getCurrentSqlTimestampUTC());
 			}
+			// The WHERE values: the run, then the status it must not hold
 			ps.setString(idx++, runId);
 			ps.setString(idx++, AgentRunStatus.CANCELLED.name());
+			// Zero rows change when the run is cancelled or has no row
 			int changed = ps.executeUpdate();
 			commitIfNeeded(ps);
 			return changed > 0;
@@ -1389,11 +1873,29 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Moves a run to the next status only while it holds the current one. The
+	 * status condition makes the move a compare-and-set: of two callers making the
+	 * same move, one changes the row and the other changes nothing.
+	 *
+	 * @param runId          the run
+	 * @param currentStatus  the status the run must hold
+	 * @param nextStatus     the status it moves to
+	 * @param jobId          the job recorded for it
+	 * @param finalOutput    its final text, or null to leave the column as it is
+	 * @param errorMessage   its error, or null to leave the column as it is
+	 * @param setStartedAt   whether to record the start time
+	 * @param setCompletedAt whether to record the completion time
+	 * @return whether the row changed; false when the run holds another status or
+	 *         has no row
+	 */
 	private static boolean updateStatusIfCurrent(String runId, AgentRunStatus currentStatus, AgentRunStatus nextStatus,
 			String jobId, String finalOutput, String errorMessage, boolean setStartedAt, boolean setCompletedAt) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
+			// Always the status and job; then the text, error and times the caller asks
+			// for. A null text or error leaves its column as it is
 			StringBuilder query = new StringBuilder("UPDATE AGENT_RUN SET STATUS = ?, JOB_ID = ?");
 			if (finalOutput != null) {
 				query.append(", FINAL_OUTPUT = ?");
@@ -1407,8 +1909,11 @@ public final class AgentRunStore {
 			if (setCompletedAt) {
 				query.append(", COMPLETED_AT = ?");
 			}
+			// Only while the run holds currentStatus, so a run another caller moved, or
+			// cancelled, is left alone
 			query.append(" WHERE RUN_ID = ? AND STATUS = ?");
 
+			// Bound in the order the columns were added
 			ps = db.getPreparedStatement(query.toString());
 			int idx = 1;
 			ps.setString(idx++, nextStatus.name());
@@ -1425,8 +1930,10 @@ public final class AgentRunStore {
 			if (setCompletedAt) {
 				ps.setTimestamp(idx++, Utility.getCurrentSqlTimestampUTC());
 			}
+			// The WHERE values: the run, then the status it must hold
 			ps.setString(idx++, runId);
 			ps.setString(idx++, currentStatus.name());
+			// One row changed means this call made the move
 			int updated = ps.executeUpdate();
 			commitIfNeeded(ps);
 			return updated > 0;
@@ -1445,6 +1952,7 @@ public final class AgentRunStore {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
+			// Only the progress column, whatever the run's status
 			ps = db.getPreparedStatement("UPDATE AGENT_RUN SET PROGRESS_JSON = ? WHERE RUN_ID = ?");
 			setClob(db, ps, 1, GSON.toJson(progress));
 			ps.setString(2, runId);
@@ -1457,11 +1965,20 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Records a message id in one of the run's two message-id columns.
+	 *
+	 * @param runId      the run
+	 * @param columnName INPUT_MESSAGE_ID or FINAL_OUTPUT_MESSAGE_ID
+	 * @param messageId  the room message's id; null or blank stores NULL
+	 */
 	private static void updateMessageId(String runId, String columnName, String messageId) {
 		IRDBMSEngine db = SystemEngineRegistry.getModelInferenceLogsDb();
 		PreparedStatement ps = null;
 		try {
+			// The column name goes into the SQL text, so only the two known names pass
 			String safeColumnName = safeMessageIdColumn(columnName);
+			// Written whatever the run's status
 			String query = "UPDATE AGENT_RUN SET " + safeColumnName + " = ? WHERE RUN_ID = ?";
 			ps = db.getPreparedStatement(query);
 			setNullableString(ps, 1, messageId);
@@ -1475,7 +1992,16 @@ public final class AgentRunStore {
 		}
 	}
 
+	/**
+	 * Checks a column name against the two message-id columns, so only those names
+	 * reach the SQL text.
+	 *
+	 * @param columnName the column asked for
+	 * @return the matching column name
+	 * @throws IllegalArgumentException for any other name
+	 */
 	private static String safeMessageIdColumn(String columnName) {
+		// Each name returns a literal, so the SQL never holds the caller's string
 		if ("INPUT_MESSAGE_ID".equals(columnName)) {
 			return "INPUT_MESSAGE_ID";
 		}
@@ -1485,36 +2011,60 @@ public final class AgentRunStore {
 		throw new IllegalArgumentException("Unsupported AGENT_RUN message-id column: " + columnName);
 	}
 
-	@SuppressWarnings("unchecked")
+	/**
+	 * Rebuilds a run's request from its row: from REQUEST_JSON when the row holds
+	 * it, otherwise from the row's own columns with the default turn and reflection
+	 * limits.
+	 *
+	 * @param rs      the row
+	 * @param insight the insight the request carries, or null
+	 * @return the request
+	 * @throws Exception when a column cannot be read
+	 */
 	private static AgentRunRequest requestFromRow(ResultSet rs, Insight insight) throws Exception {
 		String requestJson = rs.getString("REQUEST_JSON");
+		// The row holds the request as submitted, as JSON
 		if (requestJson != null && !requestJson.trim().isEmpty()) {
-			Map<String, Object> persisted = GSON.fromJson(requestJson, Map.class);
+			Map<String, Object> persisted = GSON.fromJson(requestJson, REQUEST_MAP_TYPE);
 			AgentRunRequest request = AgentRunRequest.fromPersistedMap(persisted, insight);
 			if (request != null) {
+				// The row's PARENT_RUN_ID fills in a parent the stored request lacks
 				String parentRunId = rs.getString("PARENT_RUN_ID");
 				return request.getParentRunId() == null && parentRunId != null ? request.withParentRunId(parentRunId)
 						: request;
 			}
 		}
+		// No stored request: the row's own columns, with the default turn and
+		// reflection limits and no parameters or media
 		return new AgentRunRequest(rs.getString("ROOM_ID"), rs.getString("INPUT"), rs.getString("MODEL_ID"),
 				rs.getString("HARNESS_TYPE"), rs.getString("WORKSPACE_ID"), AgentRunContext.DEFAULT_MAX_TURNS,
 				AgentRunContext.DEFAULT_MAX_REFLECTIONS, null, null, null, null, insight)
 				.withParentRunId(rs.getString("PARENT_RUN_ID"));
 	}
 
-	@SuppressWarnings("unchecked")
+	/**
+	 * Rebuilds a run's request from a row read as a map, the same way
+	 * {@link #requestFromRow} reads a result set row.
+	 *
+	 * @param row     the row, keyed by the selector aliases
+	 * @param insight the insight the request carries, or null
+	 * @return the request
+	 */
 	private static AgentRunRequest requestFromMap(Map<String, Object> row, Insight insight) {
 		String requestJson = ValueUtils.toStringOrNull(row.get("requestJson"));
+		// The row holds the request as submitted, as JSON
 		if (requestJson != null) {
-			Map<String, Object> persisted = GSON.fromJson(requestJson, Map.class);
+			Map<String, Object> persisted = GSON.fromJson(requestJson, REQUEST_MAP_TYPE);
 			AgentRunRequest request = AgentRunRequest.fromPersistedMap(persisted, insight);
 			if (request != null) {
+				// The row's parent run id fills in a parent the stored request lacks
 				String parentRunId = ValueUtils.toStringOrNull(row.get("parentRunId"));
 				return request.getParentRunId() == null && parentRunId != null ? request.withParentRunId(parentRunId)
 						: request;
 			}
 		}
+		// No stored request: the row's own columns, with the default turn and
+		// reflection limits and no parameters or media
 		return new AgentRunRequest(ValueUtils.toStringOrNull(row.get("roomId")),
 				ValueUtils.toStringOrNull(row.get("input")), ValueUtils.toStringOrNull(row.get("modelId")),
 				ValueUtils.toStringOrNull(row.get("harnessType")), ValueUtils.toStringOrNull(row.get("workspaceId")),
@@ -1522,15 +2072,24 @@ public final class AgentRunStore {
 				insight).withParentRunId(ValueUtils.toStringOrNull(row.get("parentRunId")));
 	}
 
-	@SuppressWarnings("unchecked")
+	/**
+	 * Reads a run's stored request with no insight, for whether a person or an
+	 * agent carried the run out.
+	 *
+	 * @param json the stored request
+	 * @return the request, or null when there is none or it does not parse
+	 */
 	private static AgentRunRequest requestFromJson(String json) {
 		try {
-			return json == null ? null : AgentRunRequest.fromPersistedMap(GSON.fromJson(json, Map.class), null);
+			// A null column reads as no request
+			return json == null ? null : AgentRunRequest.fromPersistedMap(GSON.fromJson(json, REQUEST_MAP_TYPE), null);
 		} catch (RuntimeException e) {
+			// A request that does not parse reads as none rather than failing the list
 			return null;
 		}
 	}
 
+	/** Reads a status column; null when it is blank. */
 	private static AgentRunStatus parseRunStatus(String value) {
 		if (value == null || value.trim().isEmpty()) {
 			return null;
@@ -1546,6 +2105,8 @@ public final class AgentRunStore {
 	 * @throws SecurityException when the caller is not signed in
 	 */
 	private static AccessToken resolveInsightLogin(Insight insight) {
+		// The primary login, whose id and type the caller's runs store; a missing user,
+		// id or provider is refused
 		User user = insight == null ? null : insight.getUser();
 		AccessToken login = user == null ? null : user.getPrimaryLoginToken();
 		if (login == null || login.getId() == null || login.getId().isBlank() || login.getProvider() == null) {
@@ -1554,17 +2115,19 @@ public final class AgentRunStore {
 		return login;
 	}
 
-	private static String resolveInsightUserId(Insight insight) {
-		if (insight == null) {
-			throw new SecurityException("AGENT_RUN access requires an authenticated user");
-		}
-		String insightUserId = insight.getUserId();
-		if (insightUserId == null || insightUserId.trim().isEmpty() || "-1".equals(insightUserId)) {
-			throw new SecurityException("AGENT_RUN access requires an authenticated user");
-		}
-		return insightUserId;
+	/**
+	 * The caller's id and login type, from the primary login of the insight's user.
+	 *
+	 * @param insight the caller's insight
+	 * @return the user id and login type
+	 * @throws SecurityException when the caller is not signed in
+	 */
+	private static Pair<String, String> resolveInsightUser(Insight insight) {
+		AccessToken login = resolveInsightLogin(insight);
+		return Pair.with(login.getId(), login.getProvider().getLabel());
 	}
 
+	/** Binds a string, or SQL NULL when it is null or blank. */
 	private static void setNullableString(PreparedStatement ps, int idx, String value) throws Exception {
 		if (value == null || value.trim().isEmpty()) {
 			ps.setNull(idx, Types.VARCHAR);
@@ -1573,22 +2136,35 @@ public final class AgentRunStore {
 		}
 	}
 
+	/** Binds a CLOB the way the database takes one, or SQL NULL for null. */
 	private static void setClob(IRDBMSEngine db, PreparedStatement ps, int idx, String value) throws Exception {
 		if (value == null) {
 			ps.setNull(idx, Types.CLOB);
 		} else {
+			// Each database binds a CLOB its own way, through its query util
 			db.getQueryUtil().handleInsertionOfClob(ps, value, idx, GSON);
 		}
 	}
 
+	/** Commits the statement's write unless its connection auto-commits. */
 	private static void commitIfNeeded(PreparedStatement ps) throws Exception {
+		// A connection that does not auto-commit holds the write until it is committed
 		if (!ps.getConnection().getAutoCommit()) {
 			ps.getConnection().commit();
 		}
 	}
 
+	/**
+	 * Reads one run's row, selected with {@link #ACTIVITY_LOG_COLUMNS}, into the
+	 * map the run views and APIs return.
+	 *
+	 * @param rs the row
+	 * @return the run's details
+	 * @throws SQLException when a column cannot be read
+	 */
 	private static Map<String, Object> runMapFromRow(ResultSet rs) throws SQLException {
 		Map<String, Object> map = new HashMap<>();
+		// The run's ids and its room
 		map.put("runId", rs.getString("RUN_ID"));
 		map.put("parentRunId", rs.getString("PARENT_RUN_ID"));
 		map.put("roomId", rs.getString("ROOM_ID"));
@@ -1597,6 +2173,7 @@ public final class AgentRunStore {
 		// open
 		boolean roomActive = rs.getBoolean("ROOM_IS_ACTIVE");
 		map.put("isRoomClosed", !roomActive && !rs.wasNull());
+		// The agent, model, harness and job, then status, question, answer and error
 		map.put("workspaceId", rs.getString("WORKSPACE_ID"));
 		map.put("modelId", rs.getString("MODEL_ID"));
 		map.put("harnessType", rs.getString("HARNESS_TYPE"));
@@ -1607,22 +2184,28 @@ public final class AgentRunStore {
 		map.put("finalText", rs.getString("FINAL_OUTPUT"));
 		map.put("finalOutputMessageId", rs.getString("FINAL_OUTPUT_MESSAGE_ID"));
 		map.put("errorMessage", rs.getString("ERROR_MESSAGE"));
+		// The progress last stored on the row
 		String progressJson = rs.getString("PROGRESS_JSON");
 		if (progressJson != null && !progressJson.isBlank()) {
 			map.put("progress", GSON.fromJson(progressJson, Map.class));
 		}
+		// A run executing on this server has its live progress in memory, which
+		// replaces the stored copy
 		Map<String, Object> liveProgress = prerna.reactor.agent.runtime.AgentRunProgress
 				.activeSnapshot(rs.getString("RUN_ID"));
 		if (liveProgress != null) {
 			map.put("progress", liveProgress);
 		}
+		// Times as strings, and the run's user
 		map.put("dateCreated", ValueUtils.toStringOrNull(rs.getTimestamp("DATE_CREATED")));
 		map.put("startedAt", ValueUtils.toStringOrNull(rs.getTimestamp("STARTED_AT")));
 		map.put("completedAt", ValueUtils.toStringOrNull(rs.getTimestamp("COMPLETED_AT")));
 		map.put("userId", rs.getString("USER_ID"));
 		map.put("userType", rs.getString("USER_TYPE"));
+		// No artifacts unless the delivery details below list an available one
 		map.put("artifacts", new ArrayList<>());
 		addDeliveryMetadata(map);
+		// The outcome summary, read from the map built above
 		map.put("taskOutcome", AgentTaskOutcome.fromRun(map));
 		return map;
 	}
@@ -1632,16 +2215,20 @@ public final class AgentRunStore {
 	 * status.
 	 */
 	static void addDeliveryMetadata(Map<String, Object> run) {
+		// Only a run whose progress holds a workflow map has delivery details
 		if (!(run.get("progress") instanceof Map<?, ?> progress)
 				|| !(progress.get("workflow") instanceof Map<?, ?> workflow)) {
 			return;
 		}
+		// The review outcome, copied
 		if (workflow.get("reviewOutcome") instanceof Map<?, ?> review) {
 			run.put("reviewOutcome", new HashMap<>(review));
 		}
+		// A warning that is not blank becomes the run's warning list
 		if (workflow.get("warning") instanceof String warning && !warning.isBlank()) {
 			run.put("warnings", List.of(warning));
 		}
+		// An artifact the workflow marks available becomes the run's artifact list
 		if (workflow.get("artifact") instanceof Map<?, ?> artifact && "available".equals(artifact.get("status"))) {
 			run.put("artifacts", List.of(new HashMap<>(artifact)));
 		}

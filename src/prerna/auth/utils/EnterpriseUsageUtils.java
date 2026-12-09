@@ -51,6 +51,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.date.SemossDate;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.engine.impl.model.usage.ModelUsageReport;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -492,8 +493,7 @@ public final class EnterpriseUsageUtils {
 			String engineFilter, String dimension, List<Map<String, Object>> ranked) {
 		List<Object> params = new ArrayList<>();
 		StringBuilder scope = new StringBuilder(scope(Source.MODEL, from, to, user, app, engineFilter, params));
-		// A message logged before calls recorded their login type and cost has neither
-		scope.append(" AND m.USER_TYPE IS NULL AND m.COST_MICROS IS NULL");
+		scope.append(" AND ").append(ModelInferenceLogsUtils.loggedBeforeCost("m."));
 		String group = switch (view) {
 		case SUMMARY -> null;
 		case TREND -> day(Source.MODEL);

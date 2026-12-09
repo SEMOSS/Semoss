@@ -86,6 +86,7 @@ import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossMCPException;
@@ -508,15 +509,9 @@ public final class MCPUtility {
 					paramString.append(", ");
 				}
 
-				paramString.append(propName).append("=");
-
-				// handle json by simple tostring
-				if (propValue instanceof JSONObject || propValue instanceof JSONArray) {
-					paramString.append(propValue.toString());
-				} else {
-					// use GSON
-					paramString.append(GSON.toJson(propValue));
-				}
+				// the model can send any text, so the value is written for the reactor
+				// to read back unchanged
+				paramString.append(propName).append("=").append(PixelUtility.toPixelJson(propValue));
 			}
 		}
 

@@ -258,6 +258,27 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 
 	/**
 	 * The type of a catalog item, as the security database has it, for a user who
+	 * asks what it depends on: one they can view, or a discoverable one. An item
+	 * that does not exist and an item the user can neither view nor discover get
+	 * the same answer, so the answer does not say which ids exist.
+	 *
+	 * @param user      the user
+	 * @param catalogId an engine id or project id
+	 * @return its engine type or project type
+	 * @throws IllegalArgumentException when the item does not exist, or the user
+	 *                                  cannot view it and it is not discoverable
+	 */
+	public static String resolveVisibleCatalogType(User user, String catalogId) {
+		String stored = CatalogTypes.readTypeOf(catalogId);
+		if (stored == null || !(userCanView(user, catalogId, stored) || isDiscoverable(catalogId, stored))) {
+			throw new IllegalArgumentException(
+					"Engine or project " + catalogId + " does not exist or user does not have access to view it");
+		}
+		return stored;
+	}
+
+	/**
+	 * The type of a catalog item, as the security database has it, for a user who
 	 * asks to edit it or its dependencies. An item that does not exist and an item
 	 * the user cannot edit get the same answer, so the answer does not say which
 	 * ids exist.
@@ -278,6 +299,58 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	}
 
 	/**
+	 * The types of the engines and projects an editor of a catalog item asks to set
+	 * as its manual dependencies, as the security database has them. The editor can
+	 * set an engine or project they can view, and one the item already has as a
+	 * manual dependency, so they keep the ones another editor set: the item's
+	 * viewers see its dependencies whether or not they can view them. An id that
+	 * does not exist and an id the editor cannot set are both left out, so the
+	 * answer does not say which ids exist.
+	 *
+	 * @param user          the editor
+	 * @param catalogId     the engine id or project id that has the dependencies
+	 * @param dependencyIds the engine ids and project ids asked for
+	 * @return the engine type or project type of each id the editor can set, by id
+	 * @throws IllegalStateException when the item's manual dependencies cannot be
+	 *                               read
+	 */
+	public static Map<String, String> resolveDependencyTypesForEditor(User user, String catalogId,
+			Collection<String> dependencyIds) {
+		Map<String, String> storedTypeById = CatalogTypes.readTypesOf(dependencyIds);
+		Set<String> manualDependencyIds = readManualDependencyIds(catalogId);
+		Map<String, String> settableTypeById = new HashMap<>();
+		for (Map.Entry<String, String> stored : storedTypeById.entrySet()) {
+			String dependencyId = stored.getKey();
+			String dependencyType = stored.getValue();
+			if (manualDependencyIds.contains(dependencyId) || userCanView(user, dependencyId, dependencyType)) {
+				settableTypeById.put(dependencyId, dependencyType);
+			}
+		}
+		return settableTypeById;
+	}
+
+	/**
+	 * The ids of the manual dependencies a catalog item has, rows from before
+	 * IS_AUTOMATIC included, read from the security database so every server of a
+	 * cluster gives the same answer
+	 *
+	 * @param catalogId the engine id or project id
+	 * @return the ids
+	 * @throws IllegalStateException when they cannot be read
+	 */
+	private static Set<String> readManualDependencyIds(String catalogId) {
+		try {
+			return new HashSet<>(QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
+					"SELECT DEPENDENCYID FROM " + TABLE + " WHERE CATALOGID=? AND " + MANUAL_ROWS, ps -> {
+						ps.setString(1, catalogId);
+						ps.setBoolean(2, false);
+					}, rs -> rs.getString(1)));
+		} catch (Exception e) {
+			throw new IllegalStateException("Unable to read the manual dependencies of " + catalogId, e);
+		}
+	}
+
+	/**
 	 * Whether a user can view a catalog item
 	 *
 	 * @param user        the user
@@ -290,6 +363,21 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			return SecurityProjectUtils.userCanViewProject(user, catalogId);
 		}
 		return SecurityEngineUtils.userCanViewEngine(user, catalogId);
+	}
+
+	/**
+	 * Whether a catalog item is discoverable, so every user can find it and see
+	 * what it is
+	 *
+	 * @param catalogId   an engine id or project id
+	 * @param catalogType its engine type or project type
+	 * @return whether it is discoverable
+	 */
+	public static boolean isDiscoverable(String catalogId, String catalogType) {
+		if (CatalogTypes.isProjectType(catalogType)) {
+			return SecurityProjectUtils.projectIsDiscoverable(catalogId);
+		}
+		return SecurityEngineUtils.engineIsDiscoverable(catalogId);
 	}
 
 	/**
@@ -1251,11 +1339,11 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			if (isEngine) {
 				pendingLevelId = SecurityEngineUtils.getUserAccessRequestEnginePermission(newUserId, newUserType,
 						dependencyId);
-				newUserLevelId = SecurityEngineUtils.getUserEnginePermission(newUserId, dependencyId);
+				newUserLevelId = SecurityEngineUtils.getUserEnginePermission(newUserId, newUserType, dependencyId);
 			} else {
 				pendingLevelId = SecurityProjectUtils.getUserAccessRequestProjectPermission(newUserId, newUserType,
 						dependencyId);
-				newUserLevelId = SecurityProjectUtils.getUserProjectPermission(newUserId, dependencyId);
+				newUserLevelId = SecurityProjectUtils.getUserProjectPermission(newUserId, newUserType, dependencyId);
 			}
 			Integer requesterLevelId = CurrentPermissionLevel.levelIdOfOrNullOnError(requester, target);
 			Integer newUserLevelIdInEffect = levelIdInEffectOrNull(newUserId, newUserType, target);
@@ -1312,10 +1400,11 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 			} else {
 				try {
 					if (isEngine) {
-						giveEngineAccess(requester, newUserId, dependencyId, requestedPermission, endDate, modelLimit);
+						giveEngineAccess(requester, newUserId, newUserType, dependencyId, requestedPermission, endDate,
+								modelLimit);
 					} else {
-						SecurityProjectUtils.addProjectUser(requester, newUserId, dependencyId, requestedPermission,
-								endDate);
+						SecurityProjectUtils.addProjectUser(requester, newUserId, newUserType, dependencyId,
+								requestedPermission, endDate);
 					}
 					accessGranted.add(dependencyId);
 					classLogger.info("User has added {} to {}", newUserId, dependencyId);
@@ -1389,11 +1478,13 @@ public class SecurityCatalogDependencyUtils extends AbstractSecurityUtils {
 	 * Gives a person access to an engine a project depends on, with the usage limit
 	 * given, or none.
 	 *
-	 * @param limit on a model, the limit the propagation gives; null for none
+	 * @param newUserType the person's login type, such as {@code NATIVE}; null
+	 *                    takes the type of the id's sole login
+	 * @param limit       on a model, the limit the propagation gives; null for none
 	 */
-	private static void giveEngineAccess(User requester, String newUserId, String engineId, String level,
-			String endDate, PermissionGrant limit) throws IllegalAccessException {
-		SecurityEngineUtils.addEngineUser(requester, newUserId, engineId, level, endDate,
+	private static void giveEngineAccess(User requester, String newUserId, String newUserType, String engineId,
+			String level, String endDate, PermissionGrant limit) throws IllegalAccessException {
+		SecurityEngineUtils.addEngineUser(requester, newUserId, newUserType, engineId, level, endDate,
 				limit == null ? null : limit.getUsageLimit());
 	}
 

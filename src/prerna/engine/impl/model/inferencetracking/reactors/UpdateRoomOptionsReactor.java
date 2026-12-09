@@ -47,6 +47,7 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 
 public class UpdateRoomOptionsReactor extends AbstractReactor {
 
@@ -80,7 +81,7 @@ public class UpdateRoomOptionsReactor extends AbstractReactor {
 				preserveInternalOption(roomOptions, room.getOptionsMap(), key);
 			}
 			DeferredAgentTools.preserveLoadedState(room, roomOptions);
-			ModelInferenceLogsUtils.setRoomOptions(roomId, user.getPrimaryLoginToken().getId(), roomOptions);
+			ModelInferenceLogsUtils.setRoomOptions(roomId, User.getPrimaryUserIdAndTypePair(user), roomOptions);
 			room.setOptionsMap(roomOptions);
 		}
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
@@ -99,18 +100,17 @@ public class UpdateRoomOptionsReactor extends AbstractReactor {
 	 * 
 	 * @return
 	 */
-	@SuppressWarnings("unchecked")
 	private Map<String, Object> getRoomOptionsMap() {
 		GenRowStruct mapGrs = this.store.getGenRowStruct(keysToGet[1]);
 		if (mapGrs != null && !mapGrs.isEmpty()) {
 			List<NounMetadata> mapInputs = mapGrs.getNounsOfType(PixelDataType.MAP);
 			if (mapInputs != null && !mapInputs.isEmpty()) {
-				return (Map<String, Object>) mapInputs.get(0).getValue();
+				return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
 			}
 		}
 		List<NounMetadata> mapInputs = this.curRow.getNounsOfType(PixelDataType.MAP);
 		if (mapInputs != null && !mapInputs.isEmpty()) {
-			return (Map<String, Object>) mapInputs.get(0).getValue();
+			return ValueUtils.toStringKeyMap(mapInputs.get(0).getValue());
 		}
 		return null;
 	}

@@ -58,17 +58,17 @@ public class TwitterTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "username", "id" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
+	protected String getDefaultAuthorizeUrl(String providerKey) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
+	protected String getDefaultTokenUrl(String providerKey) {
 		return TOKEN_URL;
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return USER_INFO_URL;
 	}
 
@@ -93,17 +93,17 @@ public class TwitterTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	public String buildAuthorizeRedirect(String prefix, String state, String codeChallenge) {
-		return super.buildAuthorizeRedirect(prefix, state) + "&code_challenge=" + codeChallenge
+	public String buildAuthorizeRedirect(String providerKey, String state, String codeChallenge) {
+		return super.buildAuthorizeRedirect(providerKey, state) + "&code_challenge=" + codeChallenge
 				+ "&code_challenge_method=" + PKCEUtil.CODE_CHALLENGE_METHOD;
 	}
 
 	@Override
-	public AccessToken exchangeCodeForToken(String prefix, String code, String codeVerifier) {
-		String clientId = socialData.getProperty(prefix + "client_id");
-		String clientSecret = socialData.getProperty(prefix + "secret_key");
-		String redirectUri = resolveRedirectUri(prefix);
-		String tokenUrl = resolve(socialData.getProperty(prefix + "token_url"), TOKEN_URL);
+	public AccessToken exchangeCodeForToken(String providerKey, String code, String codeVerifier) {
+		String clientId = socialData.getProviderProperty(providerKey, "client_id");
+		String clientSecret = socialData.getProviderProperty(providerKey, "secret_key");
+		String redirectUri = resolveRedirectUri(providerKey);
+		String tokenUrl = resolve(socialData.getProviderProperty(providerKey, "token_url"), TOKEN_URL);
 
 		Map<String, String> params = new HashMap<>();
 		params.put("grant_type", "authorization_code");

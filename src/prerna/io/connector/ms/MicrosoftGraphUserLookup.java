@@ -77,19 +77,22 @@ public class MicrosoftGraphUserLookup {
 
 	private static final Gson GSON = new Gson();
 
-	/** Social property that makes the directory available and the default. */
-	public static final String LOOKUP_ENABLED_PROPERTY = "ms_graphapi_lookup";
-	/** Social property naming a Graph group that scopes every search. */
-	public static final String GROUP_ID_PROPERTY = "ms_graphapi_groupId";
 	/**
-	 * Social property that searches with the application credentials instead of the
-	 * signed in user's Microsoft login.
+	 * Microsoft setting that makes the directory available and the default, such as
+	 * {@code microsoft_graphapi_lookup}.
 	 */
-	public static final String APPLICATION_CREDENTIALS_PROPERTY = "ms_graphapi_application_credentials";
+	public static final String LOOKUP_ENABLED_PROPERTY = "graphapi_lookup";
+	/** Microsoft setting naming a Graph group that scopes every search. */
+	public static final String GROUP_ID_PROPERTY = "graphapi_groupId";
 	/**
-	 * Social property holding a JSON map of SEMOSS user key to Graph user key.
+	 * Microsoft setting that searches with the application credentials instead of
+	 * the signed in user's Microsoft login.
 	 */
-	public static final String JSON_PATTERN_PROPERTY = "ms_graphapi_jsonPattern";
+	public static final String APPLICATION_CREDENTIALS_PROPERTY = "graphapi_application_credentials";
+	/**
+	 * Microsoft setting holding a JSON map of SEMOSS user key to Graph user key.
+	 */
+	public static final String JSON_PATTERN_PROPERTY = "graphapi_jsonPattern";
 
 	/**
 	 * Request parameter choosing where a user search looks: {@code true} for the
@@ -151,7 +154,7 @@ public class MicrosoftGraphUserLookup {
 	 * @return whether the directory is available to user searches
 	 */
 	public static boolean isEnabled() {
-		return Boolean.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty(LOOKUP_ENABLED_PROPERTY));
+		return Boolean.parseBoolean(microsoftSetting(LOOKUP_ENABLED_PROPERTY));
 	}
 
 	/**
@@ -172,8 +175,7 @@ public class MicrosoftGraphUserLookup {
 	 *         signed in user's Microsoft login
 	 */
 	public static boolean usesApplicationCredentials() {
-		return Boolean
-				.parseBoolean("" + SocialPropertiesUtil.getInstance().getProperty(APPLICATION_CREDENTIALS_PROPERTY));
+		return Boolean.parseBoolean(microsoftSetting(APPLICATION_CREDENTIALS_PROPERTY));
 	}
 
 	/**
@@ -181,7 +183,18 @@ public class MicrosoftGraphUserLookup {
 	 *         tenant
 	 */
 	public static String getGroupId() {
-		return ValueUtils.trimToNull(SocialPropertiesUtil.getInstance().getProperty(GROUP_ID_PROPERTY));
+		return ValueUtils.trimToNull(microsoftSetting(GROUP_ID_PROPERTY));
+	}
+
+	/**
+	 * Reads one of the Microsoft settings this lookup uses, such as
+	 * {@code microsoft_graphapi_lookup}, then {@code ms_graphapi_lookup}.
+	 *
+	 * @param key the setting's name after the provider key
+	 * @return the value, or null when it is not set
+	 */
+	private static String microsoftSetting(String key) {
+		return SocialPropertiesUtil.getInstance().getProviderProperty(AuthProvider.MICROSOFT, key);
 	}
 
 	/**
@@ -315,8 +328,7 @@ public class MicrosoftGraphUserLookup {
 	 *         set
 	 */
 	public static Map<String, String> getFieldMapping() {
-		String jsonPattern = ValueUtils
-				.trimToNull(SocialPropertiesUtil.getInstance().getProperty(JSON_PATTERN_PROPERTY));
+		String jsonPattern = ValueUtils.trimToNull(microsoftSetting(JSON_PATTERN_PROPERTY));
 		if (jsonPattern == null) {
 			return null;
 		}
@@ -325,9 +337,10 @@ public class MicrosoftGraphUserLookup {
 	}
 
 	/**
-	 * Finds which users already have an account. A user has one when the security
-	 * database holds their id, or holds their email as an id or an email (an admin
-	 * can add a user under their email before they first sign in).
+	 * Finds which users already have a Microsoft account, so adding them adds no
+	 * account: one with their id, or one awaiting their first sign in, which that
+	 * sign in claims (an admin can add a user under their email before they first
+	 * sign in).
 	 *
 	 * @param users users in the SEMOSS user shape
 	 * @return the ids of the users that already have an account
@@ -350,7 +363,8 @@ public class MicrosoftGraphUserLookup {
 		if (ids.isEmpty() && emails.isEmpty()) {
 			return existingIds;
 		}
-		Set<String> matched = SecurityQueryUtils.findExistingUserIdsAndEmails(ids, emails);
+		Set<String> matched = SecurityQueryUtils.findExistingUserIdsAndEmails(ids, emails,
+				AuthProvider.MICROSOFT.getLabel());
 		for (Map<String, Object> user : users) {
 			String id = ValueUtils.trimToNull(user.get(Constants.USER_MAP_ID));
 			String email = normalizeEmail(user.get(Constants.USER_MAP_EMAIL));
@@ -362,10 +376,12 @@ public class MicrosoftGraphUserLookup {
 	}
 
 	/**
-	 * Adds the users in a permission request that are not in the security database
-	 * yet, as Microsoft users, so the permissions can be granted to them. Each
-	 * entry carries {@code userid}, the way the add permission endpoints receive
-	 * it; the users' details are read from the directory.
+	 * Adds the users in a permission request that have no Microsoft account in the
+	 * security database yet, as Microsoft users, so the permissions can be granted
+	 * to them. Each entry carries {@code userid}, and {@code type} when the request
+	 * names the login type, the way the add permission endpoints receive them; an
+	 * entry under another login type is not a directory user and is skipped. The
+	 * users' details are read from the directory.
 	 *
 	 * @param user            the signed in user making the request
 	 * @param userPermissions the permission request entries
@@ -383,6 +399,10 @@ public class MicrosoftGraphUserLookup {
 		}
 		int added = 0;
 		for (Map<String, ?> entry : userPermissions) {
+			String type = ValueUtils.trimToNull(entry.get(Constants.MAP_USER_TYPE));
+			if (type != null && !AuthProvider.MICROSOFT.getLabel().equals(AuthProvider.getProviderLabel(type))) {
+				continue;
+			}
 			if (addMissingUser(user, ValueUtils.trimToNull(entry.get(Constants.MAP_USERID)))) {
 				added++;
 			}
@@ -392,14 +412,15 @@ public class MicrosoftGraphUserLookup {
 
 	/**
 	 * Adds a directory user to the security database as a Microsoft user when they
-	 * are not in it yet, with the name, email and username the directory holds for
-	 * them.
+	 * have no Microsoft account in it yet, with the name, email and username the
+	 * directory holds for them. The account awaits their first sign in, and names
+	 * the signed in user as its creator.
 	 *
 	 * @param user   the signed in user adding them
 	 * @param userId the directory user's id
-	 * @return true when the user was added, including a user who was waiting under
-	 *         an admin added row keyed by their email; false when they were already
-	 *         in the security database
+	 * @return true when the user was added, including a user whose account awaited
+	 *         their first sign in under their email; false when they already had a
+	 *         Microsoft account
 	 * @throws IllegalArgumentException when the directory has no user with that id,
 	 *                                  the lookup fails, or the user could not be
 	 *                                  added
@@ -408,7 +429,7 @@ public class MicrosoftGraphUserLookup {
 	 */
 	public static boolean addMissingUser(User user, String userId) throws IllegalAccessException {
 		String id = ValueUtils.trimToNull(userId);
-		if (id == null || SecurityQueryUtils.checkUserExist(id)) {
+		if (id == null || SecurityQueryUtils.loginExists(id, AuthProvider.MICROSOFT.getLabel())) {
 			return false;
 		}
 
@@ -432,10 +453,11 @@ public class MicrosoftGraphUserLookup {
 		token.setEmail(ValueUtils.trimToNull(directoryUser.get(Constants.USER_MAP_EMAIL)));
 		token.setUsername(ValueUtils.trimToNull(directoryUser.get(Constants.USER_MAP_USERNAME)));
 		token.setProvider(AuthProvider.MICROSOFT);
-		// addOAuthUser returns false when it adopts a row an admin added under
-		// the user's email, so check the outcome rather than the return value
-		SecurityUpdateUtils.addOAuthUser(token);
-		if (SecurityQueryUtils.checkUserExist(id)) {
+		// addOAuthUser returns false when it claims an account made under the
+		// user's email, so check the outcome rather than the return value. The
+		// signed in user is recorded as the creator of an account added
+		SecurityUpdateUtils.addOAuthUser(token, user);
+		if (SecurityQueryUtils.loginExists(id, AuthProvider.MICROSOFT.getLabel())) {
 			return true;
 		}
 		classLogger.warn("Could not add directory user {} to the security database", id);
