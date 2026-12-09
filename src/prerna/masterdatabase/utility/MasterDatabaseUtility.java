@@ -89,6 +89,71 @@ public class MasterDatabaseUtility {
 			classLogger.error("Error initializing local master database schema.", e);
 			throw e;
 		}
+
+		// A failed cleanup leaves the duplicates in place and is tried again on the
+		// next start, so it does not stop the local master from loading
+		try {
+			QueryExecutionUtility.writeInStages(database, new JdbcStage("concept duplicates",
+					"Removing the duplicate CONCEPT rows earlier engine syncs added",
+					MasterDatabaseUtility::removeDuplicateConceptRows));
+		} catch (Exception e) {
+			classLogger.warn("Unable to remove the duplicate CONCEPT rows; the next start tries again", e);
+		}
+	}
+
+	/**
+	 * Keeps one CONCEPT row for each concept id, conceptual name and logical name,
+	 * with the logical name lower case.
+	 *
+	 * <p>
+	 * Engine syncs compared logical names in the case the OWL has them, while the
+	 * table holds them lower case. A name with an upper case letter never matched,
+	 * so each sync of an engine added another copy of its row. Rows whose logical
+	 * names differ only in case are copies of one another. Each repeated group is
+	 * deleted and written again as one row, keeping the group's smallest DOMAINNAME
+	 * and GLOBALID. Once the copies are gone the read finds no group and nothing is
+	 * written.
+	 *
+	 * @param conn connection whose transaction the stage owns
+	 * @throws Exception if the read, a delete or an insert fails
+	 */
+	static void removeDuplicateConceptRows(Connection conn) throws Exception {
+		List<String[]> repeated = QueryExecutionUtility.queryList(conn,
+				"SELECT LOCALCONCEPTID, CONCEPTUALNAME, LOWER(LOGICALNAME), MIN(DOMAINNAME), MIN(GLOBALID), COUNT(*) "
+						+ "FROM CONCEPT WHERE LOCALCONCEPTID IS NOT NULL AND CONCEPTUALNAME IS NOT NULL "
+						+ "AND LOGICALNAME IS NOT NULL GROUP BY LOCALCONCEPTID, CONCEPTUALNAME, LOWER(LOGICALNAME) "
+						+ "HAVING COUNT(*) > 1",
+				QueryExecutionUtility.NO_PARAMETERS, rs -> new String[] { rs.getString(1), rs.getString(2),
+						rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6) });
+		if (repeated.isEmpty()) {
+			return;
+		}
+
+		long removed = 0;
+		try (PreparedStatement delete = conn.prepareStatement(
+				"DELETE FROM CONCEPT WHERE LOCALCONCEPTID = ? AND CONCEPTUALNAME = ? AND LOWER(LOGICALNAME) = ?");
+				PreparedStatement insert = conn.prepareStatement(
+						"INSERT INTO CONCEPT (LOCALCONCEPTID, CONCEPTUALNAME, LOGICALNAME, DOMAINNAME, GLOBALID) "
+								+ "VALUES (?,?,?,?,?)")) {
+			for (String[] group : repeated) {
+				delete.setString(1, group[0]);
+				delete.setString(2, group[1]);
+				delete.setString(3, group[2]);
+				delete.addBatch();
+
+				insert.setString(1, group[0]);
+				insert.setString(2, group[1]);
+				insert.setString(3, group[2]);
+				insert.setString(4, group[3]);
+				insert.setString(5, group[4]);
+				insert.addBatch();
+
+				removed += Long.parseLong(group[5]) - 1;
+			}
+			delete.executeBatch();
+			insert.executeBatch();
+		}
+		classLogger.info("Removed {} duplicate CONCEPT rows from {} logical names", removed, repeated.size());
 	}
 
 	private static void executeInitLocalMaster(IRDBMSEngine engine, Connection conn,
