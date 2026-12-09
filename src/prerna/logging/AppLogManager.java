@@ -57,8 +57,10 @@ import org.apache.logging.log4j.core.config.LoggerConfig;
 import org.apache.logging.log4j.core.filter.AbstractFilter;
 import org.apache.logging.log4j.core.layout.PatternLayout;
 
+import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.git.GitRepoUtils;
 
 /**
  * Manages per-project Log4j2 {@link RollingFileAppender} instances.
@@ -75,8 +77,9 @@ import prerna.util.Utility;
  * an appender has been registered. This means appenders are automatically
  * re-registered if Log4j2 reloads its configuration at runtime.
  * <p>
- * Log files are written outside project content so project synchronization,
- * publication, and Git operations never copy runtime logs.
+ * Log files are written to {@code <project>/version/assets/logs/}, which is
+ * listed in the version folder's {@code .gitignore} so Git never commits them.
+ * {@code APP_LOG_DIRECTORY} can redirect them to a shared directory instead.
  */
 public final class AppLogManager {
 
@@ -84,6 +87,7 @@ public final class AppLogManager {
 	private static final String APP_LOG_DIRECTORY_PROPERTY = "APP_LOG_DIRECTORY";
 	private static final String APP_LOG_MAX_FILE_SIZE_PROPERTY = "APP_LOG_MAX_FILE_SIZE";
 	private static final String APP_LOG_MAX_FILES_PROPERTY = "APP_LOG_MAX_FILES";
+	private static final String APP_LOG_FOLDER = "logs";
 	private static final String DEFAULT_MAX_FILE_SIZE = "10MB";
 	private static final int DEFAULT_MAX_FILES = 5;
 	private static final int MAX_CONFIGURED_FILES = 20;
@@ -164,7 +168,12 @@ public final class AppLogManager {
 	 * @return absolute path, e.g. {@code .../logs/apps/{projectId}/app.log}
 	 */
 	public static String getLogFilePath(String projectId, String projectName) {
-		return getLogDirectory() + File.separator + projectId + File.separator + "app.log";
+		if (isDirectoryOverridden()) {
+			String configured = Utility.getDIHelperProperty(APP_LOG_DIRECTORY_PROPERTY);
+			return Utility.normalizePath(configured.trim()) + File.separator + projectId + File.separator + "app.log";
+		}
+		String assetsFolder = AssetUtility.getProjectAssetsFolder(projectName, projectId);
+		return Utility.normalizePath(assetsFolder + File.separator + APP_LOG_FOLDER + File.separator + "app.log");
 	}
 
 	/**
@@ -214,6 +223,11 @@ public final class AppLogManager {
 
 		if (!logDirFile.exists() && !logDirFile.mkdirs()) {
 			classLogger.warn("Could not create log directory '{}' for project '{}'", logDirFile, projectId);
+		}
+		if (!isDirectoryOverridden()) {
+			// logs live inside the project's git repo; keep them out of commits
+			GitRepoUtils.ensureGitIgnoreEntry(AssetUtility.getProjectVersionFolder(projectName, projectId),
+					Constants.ASSETS_FOLDER + "/" + APP_LOG_FOLDER + "/");
 		}
 
 		Configuration config = ctx.getConfiguration();
@@ -311,16 +325,9 @@ public final class AppLogManager {
 		root.setLevel(Level.INFO);
 	}
 
-	private static String getLogDirectory() {
+	private static boolean isDirectoryOverridden() {
 		String configured = Utility.getDIHelperProperty(APP_LOG_DIRECTORY_PROPERTY);
-		if (configured != null && !configured.isBlank()) {
-			return Utility.normalizePath(configured.trim());
-		}
-		String catalinaBase = System.getProperty("catalina.base");
-		String base = catalinaBase == null || catalinaBase.isBlank()
-				? Utility.getBaseFolder() + File.separator + "logs"
-				: catalinaBase.trim() + File.separator + "logs";
-		return Utility.normalizePath(base + File.separator + "apps");
+		return configured != null && !configured.isBlank();
 	}
 
 	private static String getMaxFileSize() {
