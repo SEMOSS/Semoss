@@ -78,6 +78,7 @@ import prerna.reactor.agent.exceptions.AgentCancelledException;
 import prerna.reactor.agent.exceptions.AgentInputRequiredException;
 import prerna.reactor.agent.exceptions.AgentMaxTurnsException;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.reactor.agent.mcp.ToolActivityDescription;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.AgentRunConversation;
 import prerna.reactor.agent.run.ChildRunCompletionService;
@@ -1295,7 +1296,7 @@ public class SemossAgentHarness implements IAgentHarness {
 			Object title = toolCall.get("title");
 			AgentRunStreamService.get().publishToolStarted(runId,
 					AgentStreamItems.toolItem(tc.toolCallId, tc.rawToolName, title != null ? title.toString() : null,
-							tc.toolParams, meta, AgentStreamItems.TOOL_QUEUED));
+							tc.activityDescription, tc.toolParams, meta, AgentStreamItems.TOOL_QUEUED));
 		}
 	}
 
@@ -1536,6 +1537,12 @@ public class SemossAgentHarness implements IAgentHarness {
 					}
 					meta.put(MCPUtility.SMSS_TOOL_TITLE, resolvedTitle);
 				}
+			}
+			// The model's line for the user, for the approval card and the decision's item
+			Object activityDescription = toolCall.get(ToolActivityDescription.FIELD);
+			if (activityDescription instanceof String line && !line.isBlank()) {
+				meta = meta == null ? new HashMap<>() : new HashMap<>(meta);
+				meta.put(MCPUtility.SMSS_TOOL_ACTIVITY_DESCRIPTION, line);
 			}
 			action.put("toolMeta", meta);
 			// The tool's UI settings and its execution mode, from the _meta

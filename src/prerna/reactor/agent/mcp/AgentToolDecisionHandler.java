@@ -162,7 +162,7 @@ public final class AgentToolDecisionHandler {
 					normalizedDecision, resolveToolParamsForDecision(pendingAction, callerParams), pendingAction,
 					actionOwner, true, automationAuthorized);
 			publishDecisionToolItem(runId, toolCallId, ValueUtils.trimToNull(pendingAction.get("toolName")),
-					resolveDisplayTitle(pendingAction), resolveToolParamsForDecision(pendingAction, callerParams),
+					pendingAction, resolveToolParamsForDecision(pendingAction, callerParams),
 					DECISION_REJECT.equals(normalizedDecision) ? AgentStreamItems.TOOL_REJECTED
 							: AgentStreamItems.TOOL_COMPLETED,
 					manualResult, null);
@@ -257,7 +257,7 @@ public final class AgentToolDecisionHandler {
 			AgentRunActionStore.releaseExecutionClaim(actionId, runId, actionOwner);
 			throw e;
 		}
-		publishDecisionToolItem(runId, toolCallId, toolName, resolveDisplayTitle(pendingAction), paramMap,
+		publishDecisionToolItem(runId, toolCallId, toolName, pendingAction, paramMap,
 				toolResult.isSuccess() ? AgentStreamItems.TOOL_COMPLETED : AgentStreamItems.TOOL_FAILED,
 				toolResult.isSuccess() ? resultStr : null, toolResult.isSuccess() ? null : resultStr);
 		return resultStr;
@@ -271,15 +271,7 @@ public final class AgentToolDecisionHandler {
 	 * ResponseMessage tool-call map.
 	 */
 	private static String resolveDisplayTitle(Map<String, Object> pendingAction) {
-		Object toolMetaObj = pendingAction.get("toolMeta");
-		Map<String, Object> toolMeta = ValueUtils.toStringKeyMap(toolMetaObj);
-		if (toolMeta == null && toolMetaObj instanceof String json && !json.isBlank()) {
-			try {
-				toolMeta = ValueUtils.toStringKeyMap(GSON.fromJson(json, Object.class));
-			} catch (Exception e) {
-				// fall through to raw toolName below
-			}
-		}
+		Map<String, Object> toolMeta = pendingToolMeta(pendingAction);
 		if (toolMeta != null) {
 			for (String key : List.of(MCPUtility.SMSS_TOOL_TITLE, MCPUtility.SMSS_ORIGINAL_TOOL_NAME)) {
 				Object title = toolMeta.get(key);
@@ -291,6 +283,30 @@ public final class AgentToolDecisionHandler {
 		return ValueUtils.trimToNull(pendingAction.get("toolName"));
 	}
 
+	/**
+	 * The model's line telling the user what the paused call does, persisted in
+	 * {@code toolMeta} by SemossAgentHarness#persistPendingActions; null when none.
+	 */
+	private static String resolveActivityDescription(Map<String, Object> pendingAction) {
+		Map<String, Object> toolMeta = pendingToolMeta(pendingAction);
+		return toolMeta == null ? null
+				: ValueUtils.trimToNull(toolMeta.get(MCPUtility.SMSS_TOOL_ACTIVITY_DESCRIPTION));
+	}
+
+	/** A pending action's {@code toolMeta}, stored as a map or as JSON text. */
+	private static Map<String, Object> pendingToolMeta(Map<String, Object> pendingAction) {
+		Object toolMetaObj = pendingAction.get("toolMeta");
+		Map<String, Object> toolMeta = ValueUtils.toStringKeyMap(toolMetaObj);
+		if (toolMeta == null && toolMetaObj instanceof String json && !json.isBlank()) {
+			try {
+				toolMeta = ValueUtils.toStringKeyMap(GSON.fromJson(json, Object.class));
+			} catch (Exception e) {
+				// no usable metadata
+			}
+		}
+		return toolMeta;
+	}
+
 	private static String toolResultContent(ToolExecutionResult result) {
 		if (!result.isSuccess() && result.getError() != null && !result.getError().isBlank()) {
 			return result.getError();
@@ -298,12 +314,13 @@ public final class AgentToolDecisionHandler {
 		return result.getOutput() != null ? result.getOutput().toString() : "";
 	}
 
-	private static void publishDecisionToolItem(String runId, String toolCallId, String toolName, String title,
-			Map<String, Object> args, String status, String output, String error) {
+	private static void publishDecisionToolItem(String runId, String toolCallId, String toolName,
+			Map<String, Object> pendingAction, Map<String, Object> args, String status, String output, String error) {
 		if (runId == null || runId.isBlank() || toolCallId == null || toolCallId.isBlank()) {
 			return;
 		}
-		Map<String, Object> item = AgentStreamItems.toolItem(toolCallId, toolName, title, args, null, status);
+		Map<String, Object> item = AgentStreamItems.toolItem(toolCallId, toolName, resolveDisplayTitle(pendingAction),
+				resolveActivityDescription(pendingAction), args, null, status);
 		String boundedOutput = AgentStreamItems.truncate(output, AgentStreamItems.MAX_TOOL_OUTPUT_CHARS);
 		if (boundedOutput != null && !boundedOutput.isBlank()) {
 			item.put("output", boundedOutput);
@@ -494,6 +511,18 @@ public final class AgentToolDecisionHandler {
 	}
 
 	private Map<String, Object> resolveToolParamsForDecision(Map<String, Object> pendingAction,
+			Map<String, Object> callerParams) {
+		// The model's line for the user is never passed to the tool
+		Map<String, Object> params = resolveRawToolParamsForDecision(pendingAction, callerParams);
+		if (params == null || !params.containsKey(ToolActivityDescription.ARGUMENT)) {
+			return params;
+		}
+		Map<String, Object> stripped = new HashMap<>(params);
+		ToolActivityDescription.strip(stripped);
+		return stripped;
+	}
+
+	private Map<String, Object> resolveRawToolParamsForDecision(Map<String, Object> pendingAction,
 			Map<String, Object> callerParams) {
 		// Prefer caller-supplied params: the UI may add args the model omitted
 		// (e.g. user-selected file_pks) or edit the model's proposed args.

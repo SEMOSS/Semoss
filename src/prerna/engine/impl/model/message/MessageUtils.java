@@ -54,6 +54,7 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.om.Insight;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.reactor.agent.mcp.ToolActivityDescription;
 import prerna.util.Utility;
 
 /**
@@ -530,7 +531,7 @@ public class MessageUtils {
 		for (int messageIndex = 0; messageIndex < msgs.size(); messageIndex++) {
 			AbstractMessage message = msgs.get(messageIndex);
 			String roomFolderPath = message == null ? null : message.getRoomFolderPath();
-			if (roomFolderPath == null || !serializedMessages.get(messageIndex).isJsonObject()) {
+			if (!serializedMessages.get(messageIndex).isJsonObject()) {
 				continue;
 			}
 
@@ -544,6 +545,15 @@ public class MessageUtils {
 					continue;
 				}
 				JsonObject part = partElement.getAsJsonObject();
+				// The model sees its earlier calls with the line it wrote for the user
+				JsonElement toolCallElement = part.get("toolCall");
+				if (toolCallElement != null && toolCallElement.isJsonObject()) {
+					ToolActivityDescription.restoreInHistory(toolCallElement.getAsJsonObject());
+					continue;
+				}
+				if (roomFolderPath == null) {
+					continue;
+				}
 				JsonElement toolResultElement = part.get("toolResult");
 				if (toolResultElement == null || !toolResultElement.isJsonObject()) {
 					continue;

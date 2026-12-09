@@ -118,6 +118,11 @@ public final class MCPUtility {
 	public static final String SMSS_ORIGINAL_TOOL_NAME = "SMSS_ORIGINAL_TOOL_NAME";
 	// Display-only label for a pending action; never used to execute the tool.
 	public static final String SMSS_TOOL_TITLE = "SMSS_TOOL_TITLE";
+	/**
+	 * Display-only: the model's line telling the user what a paused call does (see
+	 * {@link ToolActivityDescription}); never passed to the tool.
+	 */
+	public static final String SMSS_TOOL_ACTIVITY_DESCRIPTION = "SMSS_TOOL_ACTIVITY_DESCRIPTION";
 	public static final String SMSS_MCP_UI = "SMSS_MCP_UI";
 	public static final String SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY = "SEMOSSMultimodalToolResponse";
 
@@ -131,6 +136,11 @@ public final class MCPUtility {
 	public static final String UI_LOADING_MESSAGE = "loadingMessage";
 	public static final String UI_DISPLAY_LOCATION = "displayLocation";
 	public static final String UI_AUTO_OPEN = "autoOpen";
+	/**
+	 * {@code false} turns off the model's line telling the user what a call of the
+	 * tool does (see {@link ToolActivityDescription}); on when absent.
+	 */
+	public static final String UI_SHOW_ACTIVITY_DESCRIPTION = "showActivityDescription";
 	/**
 	 * Starts a {@link #UI_RESOURCE_URI} naming one of the client's own components
 	 * as the tool's view, such as {@code component://mail/list?provider=google},
@@ -879,6 +889,9 @@ public final class MCPUtility {
 		for (int toolResponseIndex = 0; toolResponseIndex < toolResponses.size(); toolResponseIndex++) {
 			Map<String, Object> responseToolMap = toolResponses.get(toolResponseIndex);
 			String llmFacingName = (String) responseToolMap.get("name");
+			// The model's line for the user comes out of the arguments before any tool
+			// sees them
+			ToolActivityDescription.extract(responseToolMap);
 
 			if (hasText(llmFacingName) && !hasText(responseToolMap.get("title"))) {
 				responseToolMap.put("title", llmFacingName);
@@ -1357,8 +1370,9 @@ public final class MCPUtility {
 	}
 
 	/**
-	 * Copies the {@link #UI_COMPONENT} and {@link #UI_AUTO_OPEN} hints, the UI keys
-	 * every tool builder passes through as they are.
+	 * Copies the {@link #UI_COMPONENT}, {@link #UI_AUTO_OPEN} and
+	 * {@link #UI_SHOW_ACTIVITY_DESCRIPTION} hints, the UI keys every tool builder
+	 * passes through as they are.
 	 */
 	public static void copyUiHints(Map<String, ?> from, JSONObject to) {
 		if (from == null) {
@@ -1371,6 +1385,10 @@ public final class MCPUtility {
 		Object autoOpen = from.get(UI_AUTO_OPEN);
 		if (autoOpen instanceof Boolean || autoOpen instanceof String) {
 			to.put(UI_AUTO_OPEN, Boolean.parseBoolean(String.valueOf(autoOpen)));
+		}
+		Object showActivity = from.get(UI_SHOW_ACTIVITY_DESCRIPTION);
+		if (showActivity instanceof Boolean || showActivity instanceof String) {
+			to.put(UI_SHOW_ACTIVITY_DESCRIPTION, Boolean.parseBoolean(String.valueOf(showActivity)));
 		}
 	}
 
