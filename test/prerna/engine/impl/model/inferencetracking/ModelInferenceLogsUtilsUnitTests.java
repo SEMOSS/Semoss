@@ -173,7 +173,12 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 	void initModelInferenceLogsDatabase() throws Exception {
 		try (MockedStatic<AbstractOwlCreator> schema = Mockito.mockStatic(AbstractOwlCreator.class);
 				MockedStatic<QueryExecutionUtility> jdbc = Mockito.mockStatic(QueryExecutionUtility.class,
-						Mockito.CALLS_REAL_METHODS)) {
+						Mockito.CALLS_REAL_METHODS);
+				MockedStatic<ModelInferenceLogsIdColumnsAndLoginTypeMigration> migration = Mockito.mockStatic(
+						ModelInferenceLogsIdColumnsAndLoginTypeMigration.class, Mockito.CALLS_REAL_METHODS)) {
+			// the login type fill starts on its own thread, which this test does not run
+			migration.when(() -> ModelInferenceLogsIdColumnsAndLoginTypeMigration.startInBackground(any()))
+					.thenAnswer(invocation -> null);
 			when(engine.getQueryUtil()).thenReturn(absQueryUtil);
 			when(engine.getOWLEngineFactory()).thenReturn(owlFactory);
 			when(owlFactory.getWriteOWL()).thenReturn(owlEngine);
@@ -201,75 +206,23 @@ public class ModelInferenceLogsUtilsUnitTests extends SemossUnitTest {
 			// declares, of which it has none
 			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), anyList()), times(4));
 			schema.verify(() -> AbstractOwlCreator.syncIndexes(eq(engine), eq(conn), eq(List.of())), times(2));
-			// each init commits its four stages one after another, and the login type fill
-			// commits its own write. The OWL index sync then commits its plain index and
-			// keyless row stages; the mock connection gives its duplicate read no result
-			// set, so that stage fails, which is logged, and the init goes on
-			verify(conn, times(14)).commit();
+			// each init commits its two stages one after another. The OWL index sync then
+			// commits its plain index and keyless row stages; the mock connection gives its
+			// duplicate read no result set, so that stage fails, which is logged, and the
+			// init goes on
+			verify(conn, times(8)).commit();
 			// each init runs its stages, then the OWL index sync's, in order on one
 			// connection
 			jdbc.verify(() -> QueryExecutionUtility.writeInStages(eq(engine), any(JdbcStage[].class)), times(4));
-			// no table exists, so the sync creates each with every column and neither id
-			// is backfilled
-			verify(stmt, never())
-					.executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
-			verify(stmt, never())
-					.executeUpdate("UPDATE ROOM SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''");
+			// no table exists, so the sync creates each with every column: each tables
+			// stage moves no id column, and each init starts the login type fill
+			migration.verify(
+					() -> ModelInferenceLogsIdColumnsAndLoginTypeMigration.moveToIdColumns(conn,
+							new ModelInferenceLogsIdColumnsAndLoginTypeMigration.MissingIdColumns(false, false)),
+					times(2));
+			migration.verify(() -> ModelInferenceLogsIdColumnsAndLoginTypeMigration.startInBackground(engine),
+					times(2));
 		}
-	}
-
-	@Test
-	void backfillsOnlyTheColumnsAnExistingTableLacksBeforeTheSync() throws Exception {
-		try (MockedStatic<AbstractOwlCreator> schema = Mockito.mockStatic(AbstractOwlCreator.class)) {
-			when(engine.getOWLEngineFactory()).thenReturn(owlFactory);
-			when(owlFactory.getWriteOWL()).thenReturn(owlEngine);
-			when(conn.createStatement()).thenReturn(stmt);
-			when(conn.getAutoCommit()).thenReturn(false);
-			// ROOM has MODEL_ID but not ROOM_ID; MESSAGE does not exist yet
-			when(absQueryUtil.tableExists(eq(conn), eq("ROOM"), any(), any())).thenReturn(true);
-			when(absQueryUtil.getTableColumns(eq(conn), eq("ROOM"), any(), any()))
-					.thenReturn(List.of("INSIGHT_ID", "AGENT_ID", "MODEL_ID"));
-			when(absQueryUtil.tableExists(eq(conn), eq("MESSAGE"), any(), any())).thenReturn(false);
-
-			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
-
-			verify(stmt).execute("ALTER TABLE MESSAGE DROP CONSTRAINT MESSAGE_INSIGHT_ID_ROOM_INSIGHT_ID_KEY");
-			verify(stmt).executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
-			verify(stmt).executeUpdate("UPDATE MESSAGE SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
-			verify(stmt, never())
-					.executeUpdate("UPDATE ROOM SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''");
-
-			// a table whose columns cannot be read is listed with none, and is not
-			// backfilled
-			Mockito.clearInvocations(stmt);
-			when(absQueryUtil.getTableColumns(eq(conn), eq("ROOM"), any(), any())).thenReturn(List.of());
-			ModelInferenceLogsUtils.initModelInferenceLogsDatabase();
-			verify(stmt, never()).execute("ALTER TABLE ROOM DROP CONSTRAINT ROOM_KEY");
-			verify(stmt, never())
-					.executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
-		}
-	}
-
-	@Test
-	void roomIdBackfillRunsAsOneAtomicWrite() throws Exception {
-		java.lang.reflect.Method migrate = ModelInferenceLogsUtils.class.getDeclaredMethod("migrateRoomAndMessageIds",
-				IRDBMSEngine.class);
-		migrate.setAccessible(true);
-		when(conn.createStatement()).thenReturn(stmt);
-		when(stmt.executeUpdate(anyString())).thenReturn(2).thenThrow(new SQLException("message backfill failed"));
-
-		migrate.invoke(null, engine);
-		verify(stmt).executeUpdate("UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
-		verify(stmt).executeUpdate("UPDATE MESSAGE SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
-		verify(conn).rollback();
-		verify(conn, never()).commit();
-
-		Mockito.doReturn(2, 3).when(stmt).executeUpdate(anyString());
-		migrate.invoke(null, engine);
-		verify(conn).commit();
-		verify(conn, times(1)).rollback();
-		verify(stmt, times(2)).close();
-		verify(conn, never()).close();
 	}
 
 	@Test
