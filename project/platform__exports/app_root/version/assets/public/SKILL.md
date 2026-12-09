@@ -87,7 +87,7 @@ A scheduled job runs a **pixel recipe** on a Quartz cron schedule, server-side, 
 ```typescript
 // every Monday 08:00 in the server default tz: refresh + email
 const job = await runPixel(
-  `ScheduleJob(jobName=["weekly-digest"], jobGroup=["${APP_ID}"], cronExpression=["0 0 8 ? * MON"], recipe=["<encode>SqlQuery(database=\\"${DATABASE_ID}\\", query=\\"...\\") | ToCsv(fileName=[\\"digest\\"]); SendEmail(to=[\\"team@example.com\\"], subject=[\\"Digest\\"], message=[\\"attached\\"], attachments=[\\"digest.csv\\"]);</encode>"], triggerOnLoad=[false]);`,
+  `ScheduleJob(jobName=["weekly-digest"], jobGroup=["${APP_ID}"], cronExpression=["0 0 8 ? * MON"], recipe=["<encode>SqlQuery(database="${DATABASE_ID}", query="...") | ToCsv(fileName=["digest"]); SendEmail(to=["team@example.com"], subject=["Digest"], message=["attached"], attachments=["digest.csv"]);</encode>"], triggerOnLoad=[false]);`,
   insightId,
 );
 // -> MAP with the job config including the server-generated jobId
@@ -96,6 +96,7 @@ const job = await runPixel(
 Essentials:
 
 - `jobGroup` **is the project id** - it scopes both permission checks and listing.
+- The recipe is plain pixel inside the `<encode>` block: write its quotes as they are, since the block keeps its text exactly as written.
 - `cronExpression` is Quartz syntax (6-7 fields, `?` for the unused day field); `cronTz` overrides the timezone.
 - `triggerNow=[true]` fires immediately in addition to scheduling; `triggerOnLoad=[true]` fires on server restart.
 - `recipeParameters` supplies parameter values when the recipe is parameterized; `jobTags` labels jobs for filtering.

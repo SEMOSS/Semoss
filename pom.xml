@@ -760,7 +760,7 @@
 			<dependency>
 				<groupId>io.netty</groupId>
 				<artifactId>netty-bom</artifactId>
-				<version>4.1.138.Final</version>
+				<version>4.1.139.Final</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
@@ -2531,7 +2531,7 @@
 		<dependency>
 			<groupId>io.github.classgraph</groupId>
 			<artifactId>classgraph</artifactId>
-			<version>4.8.184</version>
+			<version>4.8.201</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.janusgraph/janusgraph-core -->
 		<dependency>

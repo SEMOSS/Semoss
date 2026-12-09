@@ -134,14 +134,9 @@ What validating a batch finds (built while saving; saving works from these)
   type until their first sign in, is changed by their id alone.
 - Reads, writes and joins match a grant on its id and its login type together
   (`USERID = ? AND TYPE = ?`; `SecurityOwlCreator` relates `USERID` and `TYPE`
-  to `SMSS_USER.ID` and `TYPE`). Start up gives a row with no login type the
-  type of its id's login in `SMSS_USER` (`GrantLoginTypeFill`). A row whose id
-  has logins of several types, or no account, is removed with its usage limit,
-  a log line and a `PERMISSION_DELETE` audit event with SEMOSS as the actor and
-  `SEVERAL_LOGIN_TYPES` or `NO_ACCOUNT` as its reason; a Direct Limit with no
-  login type of such an id goes the same way. The first admin's rows wait for
-  that person's first sign in, which gives the account and its rows the type
-  of that login.
+  to `SMSS_USER.ID` and `TYPE`). The first admin's rows have no login type
+  until that person's first sign in, which gives the account and its rows the
+  type of that login.
 - A team subject always needs its type.
 - `TEAM` and `TEAM_MANAGERS` take only `ADD` and `REMOVE`; they have no level
   to change.
@@ -603,11 +598,8 @@ the batch's own transaction through `SecurityModelUsageLimitUtils.setLimit`.
   `ModelUsageLimitKey.publicUse(engineId)` and `modelTotal(engineId)`.
 - A person's grant keeps its limit with the grant's login type: the change's
   subject type, or else the one login type `SMSS_USER` has for the user id.
-  Start up gives a limit kept with no login type the type of its user id's one
-  login (`fillDirectLimitLoginTypes`), or removes it as it removes the grant
-  (`GrantLoginTypeFill`). Read a grant's limit with
-  `SecurityModelUsageLimitUtils.findDirectLimit`, which matches the login type
-  asked.
+  Read a grant's limit with `SecurityModelUsageLimitUtils.findDirectLimit`,
+  which matches the login type asked.
 - Removing a login's grant removes the limit kept with its login type. A change that leaves the limit as it is writes nothing.
 - A key has one `MODELUSAGELIMIT` row: `setLimit` deletes every row the
   key has, its rules first, and writes one new row. Should two writes at the

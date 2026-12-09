@@ -235,10 +235,12 @@ public enum AuditEventType {
 	ENGINE_EXPORT(ENGINE, HIGH),
 	/** A model engine was created */
 	MODEL_CREATE(ENGINE, LOW),
-	/** A model served by KServe was started (its InferenceService's stop annotation lifted) */
+	/** A model served by KServe or Run:ai was started */
 	MODEL_SERVING_START(ENGINE, MEDIUM),
-	/** A model served by KServe was stopped (its pods deleted, the GPU freed) */
+	/** A model served by KServe or Run:ai was stopped */
 	MODEL_SERVING_STOP(ENGINE, MEDIUM),
+	/** A served model's replicas or compute resources were scaled */
+	MODEL_SERVING_SCALE(ENGINE, MEDIUM),
 	/** A model was defined for KServe from the serving catalog */
 	MODEL_SERVING_DEFINE(ENGINE, MEDIUM),
 	/** A model SEMOSS defined for KServe was removed */
