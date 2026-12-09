@@ -85,6 +85,7 @@ import prerna.util.FileSystemUtil;
 import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.pptx.SemossPptxInspector;
+import prerna.util.sandbox.SandboxPaths;
 import prerna.util.sandbox.SandboxSettings;
 
 final class PlatformAgentToolHandlers {
@@ -476,9 +477,10 @@ final class PlatformAgentToolHandlers {
 				Files.deleteIfExists(copy);
 			}
 		}
+		// a sandboxed worker cannot open the host path, so it gets the deposited one
+		String workerPath = SandboxPaths.toWorkerPath(tc.ctx.getInsight().getUser(), file.getAbsolutePath(), true);
 		// pass the path as base64 so no quoting/escaping can break the script
-		String encodedPath = Base64.getEncoder()
-				.encodeToString(file.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+		String encodedPath = Base64.getEncoder().encodeToString(workerPath.getBytes(StandardCharsets.UTF_8));
 		String script = "from smssutil import get_document_markdown as _smss_doc_md\n" + "import base64 as _smss_b64\n"
 				+ "print(_smss_doc_md(_smss_b64.b64decode('" + encodedPath + "').decode('utf-8'), max_file_bytes="
 				+ documentReadMaxFileBytes() + "), end='')";

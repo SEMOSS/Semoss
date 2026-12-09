@@ -100,6 +100,7 @@ import prerna.util.MimeTypeUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
+import prerna.util.sandbox.SandboxPaths;
 
 public final class MCPUtility {
 
@@ -1262,7 +1263,7 @@ public final class MCPUtility {
 				import smssutil
 				filePath = '''%s'''
 				smssutil.get_all_function_names_from_file(filePath)
-				""".formatted(filePath.replace("'", "\\'"));
+				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath, true).replace("'", "\\'"));
 		List<String> functionNames = (List<String>) insight.getPyTranslator().runDirectPy(script);
 		return functionNames;
 	}
@@ -1281,7 +1282,8 @@ public final class MCPUtility {
 				filePath = '''%s'''
 				function_name = '%s'
 				smssutil.remove_function_from_file(filePath, function_name)
-				""".formatted(filePath.replace("\\", "/"), functionName);
+				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath.replace("\\", "/"), true),
+				functionName);
 		return (boolean) insight.getPyTranslator().runDirectPy(script);
 	}
 
