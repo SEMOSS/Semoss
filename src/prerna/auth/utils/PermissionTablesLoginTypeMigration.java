@@ -45,6 +45,7 @@ import prerna.auth.access.ModelUsageLimit;
 import prerna.auth.access.ModelUsageLimitKey;
 import prerna.auth.utils.ExpiredAccessRemoval.AccessTable;
 import prerna.auth.utils.SecurityUserUtils.Account;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
@@ -59,24 +60,46 @@ import prerna.util.SystemEngineRegistry;
  * account and its grants the type of that login.
  *
  * <p>
- * Runs at startup on every server, after the user tracking database is loaded
- * so the audit events are kept. A grant two servers type together gets the same
- * type, and a grant two servers remove together is recorded only by the server
- * whose delete removed it.
+ * Runs at startup on every server, in two calls.
+ * {@link #fillDirectLimitLoginTypes} types the usage limits when the security
+ * database is loaded. {@link #typeOrRemoveUntypedGrants()} types or removes the
+ * grants after the user tracking database is loaded, so the audit events are
+ * kept. A grant two servers type together gets the same type, and a grant two
+ * servers remove together is recorded only by the server whose delete removed
+ * it.
  * </p>
+ *
+ * @deprecated 2026-12-09. Serves security databases started on releases from
+ *             before grants stored a login type beside each user id. Every
+ *             grant is saved with the type, so no new grant needs it. Remove
+ *             it, with its two calls at startup, once no such database is left.
  */
-public final class GrantLoginTypeFill {
+@Deprecated
+public final class PermissionTablesLoginTypeMigration {
 
-	private static final Logger classLogger = LogManager.getLogger(GrantLoginTypeFill.class);
+	private static final Logger classLogger = LogManager.getLogger(PermissionTablesLoginTypeMigration.class);
 
 	/** The reason recorded for a grant whose id has logins of several types */
+	@Deprecated
 	static final String SEVERAL_LOGIN_TYPES = "SEVERAL_LOGIN_TYPES";
 	/** The reason recorded for a grant whose id has no account */
+	@Deprecated
 	static final String NO_ACCOUNT = "NO_ACCOUNT";
 
 	/** The tables of a person's grants, whose last key column is the login type */
 	private static final List<AccessTable> PERSON_GRANT_TABLES = List.of(AccessTable.USER_ON_ENGINE,
 			AccessTable.USER_ON_PROJECT, AccessTable.USER_ON_INSIGHT);
+
+	/**
+	 * Gives each Direct Limit kept with no login type the login type of its user
+	 * id, when the id has logins of exactly one type in SMSS_USER
+	 */
+	private static final String FILL_DIRECT_LOGIN_TYPES = "UPDATE MODELUSAGELIMIT SET SUBJECTTYPE = "
+			+ "(SELECT MIN(U.TYPE) FROM SMSS_USER U WHERE U.ID = MODELUSAGELIMIT.SUBJECTID "
+			+ "AND U.TYPE IS NOT NULL AND U.TYPE <> '') "
+			+ "WHERE LIMITTYPE = ? AND ENGINEID IS NOT NULL AND SUBJECTTYPE IS NULL "
+			+ "AND (SELECT COUNT(DISTINCT U.TYPE) FROM SMSS_USER U WHERE U.ID = MODELUSAGELIMIT.SUBJECTID "
+			+ "AND U.TYPE IS NOT NULL AND U.TYPE <> '') = 1";
 
 	/**
 	 * A person's grant kept with no login type.
@@ -144,8 +167,35 @@ public final class GrantLoginTypeFill {
 		}
 	}
 
-	private GrantLoginTypeFill() {
+	private PermissionTablesLoginTypeMigration() {
 
+	}
+
+	/**
+	 * Gives each Direct Limit kept with no login type the login type of its user
+	 * id, where the id has logins of exactly one type, in one write. Runs when
+	 * startup loads the security database, before the grants are typed. A limit
+	 * whose id has logins of several types or no account keeps no type until
+	 * {@link #typeOrRemoveUntypedGrants()} removes it, and one whose id has only an
+	 * account kept with no login type, as the first admin's is, waits for that
+	 * person's first sign in. A failure is logged, and the next start tries again.
+	 *
+	 * @param securityDb the security database
+	 */
+	@Deprecated
+	static void fillDirectLimitLoginTypes(IRDBMSEngine securityDb) {
+		try {
+			int filled = QueryExecutionUtility.write(securityDb,
+					connection -> QueryExecutionUtility.executeUpdate(connection, FILL_DIRECT_LOGIN_TYPES,
+							ps -> ps.setString(1, ModelUsageLimitKey.Type.USER.name())));
+			if (filled > 0) {
+				classLogger.info("Gave {} usage limits on people's grants their login type", filled);
+				// The limits cached on this server are read again
+				SecurityModelUsageLimitUtils.markChanged();
+			}
+		} catch (Exception e) {
+			classLogger.warn("Unable to give the usage limits on people's grants their login type", e);
+		}
 	}
 
 	/**
@@ -157,6 +207,7 @@ public final class GrantLoginTypeFill {
 	 *
 	 * @return what it did
 	 */
+	@Deprecated
 	public static Result typeOrRemoveUntypedGrants() {
 		List<UntypedGrant> grants = new ArrayList<>();
 		for (AccessTable table : PERSON_GRANT_TABLES) {
@@ -231,10 +282,10 @@ public final class GrantLoginTypeFill {
 	 * @return its grants with no login type
 	 * @throws Exception when the security database cannot be read
 	 */
+	@Deprecated
 	static List<UntypedGrant> readUntypedGrants(AccessTable table) throws Exception {
 		List<String> keyColumns = table.keyColumns();
-		// The key columns, the level and the end date, in the order toUntypedGrant
-		// reads them
+		// The key columns, the level and the end date, as toUntypedGrant reads them
 		String columns = String.join(", ", keyColumns) + ", PERMISSION, ENDDATE";
 		return QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
 				"SELECT " + columns + " FROM " + table.tableName() + " WHERE TYPE IS NULL AND USERID IS NOT NULL",
@@ -293,8 +344,7 @@ public final class GrantLoginTypeFill {
 				int count = QueryExecutionUtility.executeUpdate(connection,
 						"DELETE FROM " + table.tableName() + " WHERE " + untypedGrantMatches(grant),
 						ps -> bindKey(ps, grant, 1));
-				// Only the delete that removed the grant removes its limit, in the same
-				// transaction
+				// Only the delete that removed the grant removes its limit, in its transaction
 				if (count > 0) {
 					ExpiredAccessRemoval.deleteUsageLimit(connection, table, grant.key());
 				}

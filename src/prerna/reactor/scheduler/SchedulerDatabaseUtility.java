@@ -153,7 +153,7 @@ import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.impl.matchers.GroupMatcher;
 
-import prerna.auth.utils.LoginTypeFill;
+import prerna.auth.utils.RowsWithNoLoginTypeBackfill;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -332,7 +332,7 @@ public class SchedulerDatabaseUtility {
 	 * and foreign key constraints. Safe to call on every startup; statements are
 	 * gated by IF NOT EXISTS or by metadata lookups depending on the rdbms. Jobs
 	 * kept with no owner login type take the type of their owner id's oldest login
-	 * ({@link LoginTypeFill}).
+	 * ({@link RowsWithNoLoginTypeBackfill}).
 	 *
 	 * <p>
 	 * Each DDL statement runs and commits on its own through the engine, with no
@@ -357,7 +357,7 @@ public class SchedulerDatabaseUtility {
 		};
 		// the jobs kept with no owner login type take the type of their id's oldest
 		// login
-		JdbcStage.Work loginTypes = conn -> LoginTypeFill.fillFromOldestLogin(schedulerDb, SMSS_JOB_RECIPES, USER_ID,
+		JdbcStage.Work loginTypes = conn -> RowsWithNoLoginTypeBackfill.fillBeforeServing(schedulerDb, SMSS_JOB_RECIPES, USER_ID,
 				USER_TYPE);
 		// the Quartz primary and foreign keys
 		JdbcStage.Work constraints = conn -> {

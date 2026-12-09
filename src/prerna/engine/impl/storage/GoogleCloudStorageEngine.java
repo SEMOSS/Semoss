@@ -506,12 +506,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 			transfers.add(() -> {
 				try {
-					retryOperation(() -> {
-						// downloadTo streams to the file. getContent would pull the whole
-						// object into the heap, which does not survive several of these
-						// running at once
-						blob.downloadTo(localFilePath);
-					}, "Syncing file to local: " + blob.getName());
+					retryOperation(() -> downloadFile(blob, localFilePath), "Syncing file to local: " + blob.getName());
 					classLogger.debug(fileExists ? "Updated file: {}" : "Downloaded new file: {}", localFilePath);
 					return new TransferOutcome(blob.getName(), null);
 				} catch (Exception e) {
@@ -1085,11 +1080,16 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	 * whole object as a byte array first, which does not survive several concurrent
 	 * downloads of large files.
 	 *
+	 * The file is then given the blob's update time, so a named generation gets its
+	 * own time rather than the time of the download.
+	 *
 	 * @param blob          the blob to fetch
 	 * @param localFilePath where to write it
 	 */
 	private void downloadFile(Blob blob, Path localFilePath) {
 		blob.downloadTo(localFilePath);
+		applyStoredLastModified(localFilePath, blob.getUpdateTimeOffsetDateTime() == null ? null
+				: blob.getUpdateTimeOffsetDateTime().toInstant().toEpochMilli());
 	}
 
 	@Override
