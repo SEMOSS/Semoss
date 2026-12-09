@@ -174,7 +174,7 @@ final class WorkRoutine {
 		}
 
 		String failed() {
-			return "The " + label + " failed. Check your Microsoft connection and Teamwork model, then "
+			return "The " + label + " failed. Check your Microsoft connection and " + CollaborationBrand.name() + " model, then "
 					+ (scheduled() ? "run it again, or wait for its next scheduled run."
 							: "it runs again on the next request.");
 		}
@@ -302,7 +302,7 @@ final class WorkRoutine {
 				: !mailboxAvailable ? mailboxUnavailable(mailboxId)
 						: !pythonAvailable ? kind.pythonDisabled()
 								: !assistantAvailable
-										? "Ask your administrator to configure a Teamwork text model and grant your primary account access."
+										? "Ask your administrator to configure a " + CollaborationBrand.name() + " text model and grant your primary account access."
 										: null);
 		// a routine the daily brief runs has no run of its own to come
 		result.put("nextRunAt", enabled && schedulerAvailable && kind.scheduled()
@@ -338,7 +338,7 @@ final class WorkRoutine {
 				throw new IllegalArgumentException(kind.pythonDisabled());
 			}
 			if (model(user) == null) {
-				throw new IllegalArgumentException("A Teamwork text model is required for " + kind.label() + "s");
+				throw new IllegalArgumentException("A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s");
 			}
 		}
 		synchronized (CollaborationDbUtils.ownerLock(kind.id(), owner.getValue0(), owner.getValue1())) {
@@ -658,7 +658,7 @@ final class WorkRoutine {
 			}
 			String engine = model(user);
 			if (engine == null) {
-				throw new RoutineFailure(CAUSE_MODEL, "A Teamwork text model is required for " + kind.label() + "s.");
+				throw new RoutineFailure(CAUSE_MODEL, "A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s.");
 			}
 			// a kind's agent step can need the routine's
 			// own id, such as for its reference documents
@@ -670,6 +670,8 @@ final class WorkRoutine {
 					kind.agent() == null ? null : kind.agent().config(user, agentSettings));
 			Map<String, Object> inputs = new LinkedHashMap<>();
 			inputs.put("owner_email", recipient);
+			// the name, draft folder and email styling the Python steps use
+			inputs.put("brand", CollaborationBrand.asInputs());
 			inputs.put("timezone", config.get("timezone"));
 			inputs.putAll(kind.inputs().apply(row, config));
 			if (kind == WorkInboxRoutine.KIND) {

@@ -42,6 +42,7 @@ import org.json.JSONObject;
 
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.collaboration.CollaborationBrand;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.pipeline.PlatformOperation;
@@ -213,7 +214,7 @@ public class SystemAgentSeeder {
 			return "App Building Agent";
 		}
 		if (Constants.AGENT_COLLABORATION.equals(agentId)) {
-			return "Teamwork Agent";
+			return CollaborationBrand.name() + " Agent";
 		}
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return "Automation Building Agent";
@@ -241,7 +242,7 @@ public class SystemAgentSeeder {
 			return "System agent for building platform apps.";
 		}
 		if (Constants.AGENT_COLLABORATION.equals(agentId)) {
-			return "System agent for Teamwork: the owner's assistant for mail, chats, meetings and files.";
+			return "System agent for " + CollaborationBrand.name() + ": the owner's assistant for mail, chats, meetings and files.";
 		}
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return "System agent for authoring and troubleshooting Automation workflows.";
