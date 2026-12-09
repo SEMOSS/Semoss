@@ -1038,6 +1038,8 @@ public abstract class AbstractReactor implements IReactor {
 	 * <li>{@code resourceURI} - portal page path for the tool's UI</li>
 	 * <li>{@code component} - native element name for the tool call</li>
 	 * <li>{@code autoOpen} - "true" to open the tool view automatically</li>
+	 * <li>{@code showActivityDescription} - "false" to show the tool's name instead
+	 * of the model's line for each call</li>
 	 * </ul>
 	 * {@code SMSS_MCP_DEFERRED} is not read here; set it through mcpMetadata.
 	 *

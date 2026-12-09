@@ -1036,6 +1036,11 @@ def generate_mcp(
                     if key == "autoOpen" and isinstance(value, (bool, str)):
                         cleaned_mcp_ui_map[key] = str(value).lower() == "true"
 
+                    if key == "showActivityDescription" and isinstance(
+                        value, (bool, str)
+                    ):
+                        cleaned_mcp_ui_map[key] = str(value).lower() == "true"
+
             this_function = node.name
             if (
                 function_name is None
@@ -1372,7 +1377,7 @@ def mcp_execution(arg: str):
 def mcp_metadata(_mcp_metadata: dict):
     """
     Decorator factory to add metadata to MCP functions.
-    Usage: @mcp_metadata({'loadingMessage': 'Loading...', 'resourceURI': null, 'execution':'auto'|'ask'|'disabled', 'displayLocation': 'inline'|'sidebar'|'hidden', 'component': 'email-compose', 'autoOpen': True, 'deferred': True})
+    Usage: @mcp_metadata({'loadingMessage': 'Loading...', 'resourceURI': null, 'execution':'auto'|'ask'|'disabled', 'displayLocation': 'inline'|'sidebar'|'hidden', 'component': 'email-compose', 'autoOpen': True, 'showActivityDescription': False, 'deferred': True})
     """
 
     def _decorator(func):

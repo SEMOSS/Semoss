@@ -75,6 +75,7 @@ import prerna.reactor.agent.exceptions.AgentCancelledException;
 import prerna.reactor.agent.exceptions.AgentInputRequiredException;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.RunMCPToolReactor;
+import prerna.reactor.agent.mcp.ToolActivityDescription;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
 import prerna.reactor.agent.stream.AgentRunStreamService;
@@ -625,7 +626,7 @@ final class HarnessToolExecutor {
 		Map<String, Object> meta = ValueUtils.toStringKeyMap(tc.toolCall.get("_meta"));
 		Object title = tc.toolCall.get("title");
 		Map<String, Object> item = AgentStreamItems.toolItem(tc.toolCallId, tc.rawToolName,
-				title != null ? title.toString() : null, tc.toolParams, meta, status);
+				title != null ? title.toString() : null, tc.activityDescription, tc.toolParams, meta, status);
 		// The output of a tool that succeeded, cut to the live stream's limit
 		String boundedOutput = truncate(output, MAX_LIVE_TOOL_RESULT_CHARS);
 		if (boundedOutput != null && !boundedOutput.isBlank()) {
@@ -1155,6 +1156,8 @@ final class HarnessToolExecutor {
 		final Map<String, Object> toolParams;
 		/** A copy of the call's map, as the reply holds it. */
 		final Map<String, Object> toolCall;
+		/** The model's line telling the user what the call does; null when none. */
+		final String activityDescription;
 
 		/** Reads one tool call map from a model reply. */
 		ParsedToolCall(Map<String, Object> toolCall) {
@@ -1188,7 +1191,13 @@ final class HarnessToolExecutor {
 				}
 			}
 			// Never null: no arguments or a failed parse give an empty map
-			this.toolParams = parsed != null ? parsed : new HashMap<>();
+			Map<String, Object> params = parsed != null ? parsed : new HashMap<>();
+			// The reserved line never reaches the tool, even when the call skipped
+			// MCPUtility.updateToolResponseWithProjectMeta
+			String stripped = ToolActivityDescription.strip(params);
+			this.toolParams = params;
+			String kept = ValueUtils.trimToNull(this.toolCall.get(ToolActivityDescription.FIELD));
+			this.activityDescription = kept != null ? kept : stripped;
 		}
 	}
 

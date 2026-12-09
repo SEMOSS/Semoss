@@ -87,6 +87,7 @@ import prerna.reactor.agent.AgentUseAccess;
 import prerna.reactor.agent.exceptions.AgentCancelledException;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.reactor.agent.mcp.ToolActivityDescription;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.comm.PixelJobManager;
@@ -1561,6 +1562,11 @@ public class Room implements Serializable {
 		} else {
 			// A tools value that is not a list is replaced by the room's tools
 			params.put("tools", new ArrayList<>(newTools));
+		}
+		// Each tool takes a line telling the user what its call does, unless the room
+		// turns it off; MCPUtility.updateToolResponseWithProjectMeta takes it back out
+		if (ToolActivityDescription.isEnabled(getOptionsMap())) {
+			params.put("tools", ToolActivityDescription.addToTools(toolMaps(params.get("tools"))));
 		}
 	}
 

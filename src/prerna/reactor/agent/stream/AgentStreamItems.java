@@ -98,12 +98,27 @@ public final class AgentStreamItems {
 	 */
 	public static Map<String, Object> toolItem(String toolCallId, String name, String title,
 			Map<String, Object> arguments, Map<String, Object> metadata, String status) {
+		return toolItem(toolCallId, name, title, null, arguments, metadata, status);
+	}
+
+	/**
+	 * @param activityDescription the model's line telling the user what this call
+	 *                            does (see
+	 *                            {@code ToolActivityDescription}); display-only
+	 *                            and omitted when blank
+	 */
+	public static Map<String, Object> toolItem(String toolCallId, String name, String title,
+			String activityDescription, Map<String, Object> arguments, Map<String, Object> metadata,
+			String status) {
 		Map<String, Object> item = new LinkedHashMap<>();
 		item.put("id", toolCallId);
 		item.put("kind", KIND_TOOL);
 		item.put("name", name);
 		if (title != null && !title.isBlank()) {
 			item.put("title", title);
+		}
+		if (activityDescription != null && !activityDescription.isBlank()) {
+			item.put("activityDescription", activityDescription);
 		}
 		item.put("arguments", arguments == null ? new LinkedHashMap<>() : arguments);
 		if (metadata != null && !metadata.isEmpty()) {
