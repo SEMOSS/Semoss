@@ -21,6 +21,21 @@ def _ensure_home_dir() -> None:
     os.environ["HOME"] = tempfile.mkdtemp(prefix="smss-home-")
 
 
+def _use_real_hf_cache() -> None:
+    # a sandbox relocates HOME, so docling would download its models into it; reuse the account's own cache
+    if os.environ.get("HF_HUB_CACHE") or os.environ.get("HF_HOME"):
+        return
+    try:
+        import pwd
+
+        real_home = pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError):
+        return
+    hub = os.path.join(real_home, ".cache", "huggingface", "hub")
+    if os.path.expanduser("~") != real_home and os.access(hub, os.R_OK):
+        os.environ["HF_HUB_CACHE"] = hub
+
+
 def get_document_markdown(
     file_path: str | os.PathLike,
     *,
@@ -42,6 +57,7 @@ def get_document_markdown(
 
     # docling resolves Path.home() on import; give it a private temp home when there is none
     _ensure_home_dir()
+    _use_real_hf_cache()
     from genai_client.message_builders.semoss_base.document_input import (
         DocumentInputProcessor,
     )
