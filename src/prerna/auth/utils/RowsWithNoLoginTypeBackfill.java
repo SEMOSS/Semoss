@@ -27,7 +27,10 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -35,6 +38,7 @@ import java.util.Objects;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.utils.SecurityUserUtils.Account;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
 
@@ -42,24 +46,43 @@ import prerna.util.QueryExecutionUtility;
  * Fills the login type on rows that store a user id without one. A user is an
  * id and a login type, and rows written before a table stored the type keep
  * only the id. Each id takes the type of its oldest login in SMSS_USER
- * ({@link SecurityUserUtils#getOldestLoginTypes}), which is its only login when
- * it has one. An id with no login keeps no type.
+ * ({@link #oldestLoginTypes(Collection)}), which is its only login when it has
+ * one. An id with no login keeps no type.
+ *
+ * <p>
+ * The caller picks the fill by whether the server serves requests while it
+ * runs. {@link #fillBeforeServing} types a table startup fills before the first
+ * request, in one commit. {@link #fillWhileServing} types a table that requests
+ * use while it runs, one user at a time in commits of a few hundred rows, so a
+ * request waits for one commit at most.
+ * </p>
  *
  * <p>
  * Only rows with no type change, and every server gives a row the same type, so
  * a fill can run on every startup and on several servers at once: a row two
  * servers reach together is typed once, the same way.
  * </p>
+ *
+ * @deprecated 2026-12-09. Serves databases started on releases from before
+ *             their tables stored a login type beside each user id. Every write
+ *             stores the type with the id, so no new row needs it. Remove it,
+ *             with its calls at startup, once no such database is left.
  */
-public final class LoginTypeFill {
+@Deprecated
+public final class RowsWithNoLoginTypeBackfill {
 
-	private static final Logger classLogger = LogManager.getLogger(LoginTypeFill.class);
+	private static final Logger classLogger = LogManager.getLogger(RowsWithNoLoginTypeBackfill.class);
 
 	/**
 	 * The most rows a background fill types in one commit; also within the 1000
 	 * values some databases allow in an IN list
 	 */
 	private static final int ROWS_PER_COMMIT = 500;
+
+	// the oldest account first, by when it was made, then by login type, so every
+	// server picks the same one; an account with no creation time comes last
+	private static final Comparator<Account> OLDEST_FIRST = Comparator
+			.comparing(Account::created, Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Account::type);
 
 	/**
 	 * What a fill did.
@@ -70,14 +93,16 @@ public final class LoginTypeFill {
 	public record Result(int filled, int untyped) {
 	}
 
-	private LoginTypeFill() {
+	private RowsWithNoLoginTypeBackfill() {
 
 	}
 
 	/**
 	 * Gives each row of a table whose login type is empty the type of its id's
-	 * oldest login, in one pass. For the tables startup fills before it serves
-	 * requests. A failure is logged and the rows keep no type.
+	 * oldest login, in one commit, for a table startup fills before the server
+	 * serves requests. Every row it types stays locked until that commit, so a
+	 * table that requests use while it runs takes {@link #fillWhileServing}
+	 * instead. A failure is logged and the rows keep no type.
 	 *
 	 * @param engine     the database that holds the table
 	 * @param table      the table, such as ROOM
@@ -86,7 +111,8 @@ public final class LoginTypeFill {
 	 * @return the rows filled and the rows still without a type; both are 0 when
 	 *         the fill failed
 	 */
-	public static Result fillFromOldestLogin(IRDBMSEngine engine, String table, String idColumn, String typeColumn) {
+	@Deprecated
+	public static Result fillBeforeServing(IRDBMSEngine engine, String table, String idColumn, String typeColumn) {
 		String untypedRows = untypedRows(table, idColumn, typeColumn);
 		try {
 			List<String> ids = QueryExecutionUtility.queryList(engine, "SELECT DISTINCT " + idColumn + untypedRows,
@@ -97,7 +123,7 @@ public final class LoginTypeFill {
 			}
 
 			int filled = 0;
-			Map<String, String> oldestTypes = SecurityUserUtils.getOldestLoginTypes(ids);
+			Map<String, String> oldestTypes = oldestLoginTypes(ids);
 			if (!oldestTypes.isEmpty()) {
 				int[] counts = QueryExecutionUtility
 						.executeBatch(
@@ -128,8 +154,9 @@ public final class LoginTypeFill {
 
 	/**
 	 * Gives the rows of a large table whose login type is empty the type of their
-	 * id's oldest login, on a thread of its own, so startup does not wait for it.
-	 * Rows wait for their type until the thread reaches their user.
+	 * id's oldest login ({@link #fillWhileServing}), on a thread of its own, so
+	 * startup does not wait for it. Rows wait for their type until the thread
+	 * reaches their user.
 	 *
 	 * @param engine     the database that holds the table
 	 * @param table      the table, such as MESSAGE
@@ -142,21 +169,25 @@ public final class LoginTypeFill {
 	 *                   update, so readers can still tell the rows logged with no
 	 *                   login type, such as LOGGED_BEFORE_COST; null for none
 	 */
+	@Deprecated
 	public static void fillInBackground(IRDBMSEngine engine, String table, String idColumn, String typeColumn,
 			String keyColumn, String markColumn) {
-		Thread thread = new Thread(() -> fillEachUser(engine, table, idColumn, typeColumn, keyColumn, markColumn),
-				"login-type-fill-" + table.toLowerCase());
+		Thread thread = new Thread(() -> fillWhileServing(engine, table, idColumn, typeColumn, keyColumn, markColumn),
+				"rows-with-no-login-type-backfill-" + table.toLowerCase());
 		thread.setDaemon(true);
 		thread.start();
 	}
 
 	/**
-	 * Types a table's rows one user at a time. The ids with rows to type are read
-	 * once and shuffled, so servers that start together mostly work on different
-	 * users; a user two servers reach together is typed once, since only rows with
-	 * no type change. A user's rows are typed in commits of at most
-	 * {@value #ROWS_PER_COMMIT} rows when the table has a key column. A user whose
-	 * rows cannot be typed is logged and skipped, and the next startup tries again.
+	 * Gives each row of a table whose login type is empty the type of its id's
+	 * oldest login, one user at a time on the caller's thread, for a table that
+	 * requests use while it runs. A user's rows are typed in commits of at most
+	 * {@value #ROWS_PER_COMMIT} rows when the table has a key column, so a request
+	 * waits for one commit at most, and a stop keeps every commit made. The ids
+	 * with rows to type are read once and shuffled, so servers that start together
+	 * mostly work on different users; a user two servers reach together is typed
+	 * once, since only rows with no type change. A user whose rows cannot be typed
+	 * is logged and skipped, and the next startup tries again.
 	 *
 	 * @param engine     the database that holds the table
 	 * @param table      the table, such as MESSAGE
@@ -166,15 +197,16 @@ public final class LoginTypeFill {
 	 * @param markColumn a boolean column set to true on each row typed, or null
 	 * @return the rows typed
 	 */
-	static int fillEachUser(IRDBMSEngine engine, String table, String idColumn, String typeColumn, String keyColumn,
-			String markColumn) {
+	@Deprecated
+	public static int fillWhileServing(IRDBMSEngine engine, String table, String idColumn, String typeColumn,
+			String keyColumn, String markColumn) {
 		List<String> ids;
 		Map<String, String> oldestTypes;
 		try {
 			ids = QueryExecutionUtility.queryList(engine,
 					"SELECT DISTINCT " + idColumn + untypedRows(table, idColumn, typeColumn), ps -> {
 					}, rs -> rs.getString(1));
-			oldestTypes = SecurityUserUtils.getOldestLoginTypes(ids);
+			oldestTypes = oldestLoginTypes(ids);
 		} catch (Exception e) {
 			classLogger.warn("Unable to read the users of the {} rows with no login type", table, e);
 			return 0;
@@ -199,6 +231,31 @@ public final class LoginTypeFill {
 					+ "have no login", filled, table, usersWithoutLogin);
 		}
 		return filled;
+	}
+
+	/**
+	 * The login type of each id's oldest account in SMSS_USER, by when the account
+	 * was made: the type of its only login when it has one. Accounts kept with no
+	 * login type are passed over, so a row of an id two providers issued goes to
+	 * the login the id had first.
+	 *
+	 * @param userIds the ids to look up
+	 * @return each id that has a login, with the type of its oldest; an id with no
+	 *         login is left out
+	 * @throws IllegalStateException when the security database cannot be read
+	 */
+	@Deprecated
+	static Map<String, String> oldestLoginTypes(Collection<String> userIds) {
+		Map<String, Account> oldest = new HashMap<>();
+		for (Account account : SecurityUserUtils.readAccounts(userIds)) {
+			if (account.hasLoginType()) {
+				oldest.merge(account.id(), account,
+						(kept, other) -> OLDEST_FIRST.compare(kept, other) <= 0 ? kept : other);
+			}
+		}
+		Map<String, String> types = new HashMap<>();
+		oldest.forEach((id, account) -> types.put(id, account.type()));
+		return types;
 	}
 
 	/**

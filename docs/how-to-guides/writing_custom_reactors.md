@@ -361,6 +361,30 @@ try (ExecutorService llmExecutor = SignedInTasks.newVirtualThreadExecutor()) {
 -   **How many wait**: Either executor holds the tasks past the ones it runs, up to `SignedInTasks.MOST_WAITING` (1024), and starts them in the order they were submitted. A task past these limits makes `submit` throw `RejectedExecutionException`.
 -   **Failures**: A task's exception comes back from `get` as the cause of an `ExecutionException`.
 
+## Caching Values
+
+A reactor keeps values between calls, such as a lookup it would otherwise repeat, in a [Caffeine](https://github.com/ben-manes/caffeine) cache. The platform shares its own Caffeine with every project, so the project's `pom.xml` needs no dependency for it:
+
+```java
+private static final Cache<String, Map<String, Object>> RATES = Caffeine.newBuilder()
+        .maximumSize(100)
+        .expireAfterWrite(Duration.ofMinutes(15))
+        .executor(Runnable::run)
+        .build();
+
+@Override
+public NounMetadata execute() {
+    organizeKeys();
+    String currency = this.keyValue.get(this.keysToGet[0]);
+    Map<String, Object> rates = RATES.get(currency, this::fetchRates);
+    return new NounMetadata(rates, PixelDataType.MAP);
+}
+```
+
+-   **Who shares the values**: A cache in a static field holds its values for every user of the app, for as long as the app's classes are loaded; compiling its reactors again starts with an empty cache. A value that depends on what the user may see goes under a key that holds the user's id and login type, or in a cache the reactor makes for one call.
+-   **Where the cache runs code**: The function given to `get` runs on the thread that calls the cache. `.executor(Runnable::run)` runs the cache's refreshes, removal listeners and other background work on that thread too, as its signed in user, so their engine calls and files follow that user's rules. Caffeine's default executor, `ForkJoinPool.commonPool()`, has no signed in user, so the engine refuses calls made there.
+-   **Size and time**: A cache's values stay in the server's memory, so give every cache a `maximumSize` or `maximumWeight` and an expiry.
+
 ## Best Practices
 
 -   **Clear Naming**: Use descriptive class names. The class name without `Reactor` is the reactor's Pixel name and its MCP tool name.

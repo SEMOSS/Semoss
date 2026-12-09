@@ -439,7 +439,7 @@ public abstract class AbstractSecurityUtils {
 			SecurityUpdateUtils.fillAwaitingFirstLogin(securityDb);
 			// a person's limit on a model is kept with their login type; the limits kept
 			// with none get it from SMSS_USER where the user id has one login
-			SecurityModelUsageLimitUtils.fillDirectLimitLoginTypes(securityDb);
+			PermissionTablesLoginTypeMigration.fillDirectLimitLoginTypes(securityDb);
 
 			// SMSS_USER_ACCESS_KEYS
 			{
@@ -673,7 +673,6 @@ public abstract class AbstractSecurityUtils {
 	 *
 	 * @param table ENGINEPERMISSION or SMSS_USER
 	 */
-	@SuppressWarnings("deprecation")
 	private static void moveModelUsageLimitColumns(IRDBMSEngine securityDb, Connection conn, String table,
 			List<String> columns, boolean allowIfExistsIndexs, String database, String schema) throws Exception {
 		ModelUsageLimitColumnMigration.move(securityDb, conn, table, columns, allowIfExistsIndexs, database, schema);
