@@ -101,6 +101,10 @@ public class MasterDatabaseUtility {
 				OwlIndex.of("ENGINECONCEPT_ENGINE_LOCALCONCEPTID_INDEX", "ENGINECONCEPT", "ENGINE", "LOCALCONCEPTID"),
 				OwlIndex.of("ENGINECONCEPT_PHYSICALNAMEID_INDEX", "ENGINECONCEPT", "PHYSICALNAMEID"),
 				OwlIndex.of("CONCEPT_ID_INDEX", "CONCEPT", "LOCALCONCEPTID"),
+				// lookups by conceptual name run when an engine is synchronized
+				// (getAllLogicalNamesFromConceptualRDBMS) - without this index each one is a
+				// scan of the whole concept table
+				OwlIndex.of("CONCEPT_CONCEPTUALNAME_INDEX", "CONCEPT", "CONCEPTUALNAME", "LOGICALNAME"),
 				OwlIndex.of("RELATION_TARGETID_INDEX", "RELATION", "TARGETID"),
 				OwlIndex.of("RELATION_SOURCEID_INDEX", "RELATION", "SOURCEID"),
 				OwlIndex.of("ENGINERELATION_ENGINE_INDEX", "ENGINERELATION", "ENGINE"),
