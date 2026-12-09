@@ -34,6 +34,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -282,9 +283,7 @@ public abstract class AbstractSecurityUtils {
 				// Drop TOOL_APP when the table has it, as SecurityOwlCreator does not declare
 				// it
 				if (allCols.stream().anyMatch("TOOL_APP"::equalsIgnoreCase)) {
-					String dropToolAppColumn = queryUtil.alterTableDropColumn("ENGINE", "TOOL_APP");
-					classLogger.info("Running sql {}", dropToolAppColumn);
-					securityDb.insertData(dropToolAppColumn);
+					dropRemovedColumn(securityDb, conn, queryUtil, "ENGINE", "TOOL_APP", database, schema);
 				}
 
 				// engines with no type are databases, and existing rows get their display name
@@ -453,9 +452,7 @@ public abstract class AbstractSecurityUtils {
 							"DELETE FROM SMSS_USER_ACCESS_KEYS WHERE USERID IS NULL",
 							QueryExecutionUtility.NO_PARAMETERS);
 					classLogger.info("Deleted {} access keys with no USERID", deleted);
-					String dropIdColumn = queryUtil.alterTableDropColumn("SMSS_USER_ACCESS_KEYS", "ID");
-					classLogger.info("Running sql {}", dropIdColumn);
-					securityDb.insertData(dropIdColumn);
+					dropRemovedColumn(securityDb, conn, queryUtil, "SMSS_USER_ACCESS_KEYS", "ID", database, schema);
 				}
 			}
 
@@ -626,6 +623,45 @@ public abstract class AbstractSecurityUtils {
 		} catch (Exception e) {
 			classLogger.warn("Unable to create the unique keys SecurityOwlCreator declares; the next start tries again",
 					e);
+		}
+	}
+
+	/**
+	 * Drops a column SecurityOwlCreator no longer declares, once a stage has found
+	 * it in the table. Several servers can start on one security database at the
+	 * same time and each finds the column before any of them drops it, so a column
+	 * another server dropped first is no failure. A database with IF EXISTS column
+	 * syntax drops it with IF EXISTS. On another database a failed drop is ignored
+	 * when the column is no longer in the table.
+	 *
+	 * @param securityDb the security database
+	 * @param conn       the connection of the stage, used to look up the columns
+	 * @param queryUtil  its query utility
+	 * @param table      the table
+	 * @param column     the column to drop
+	 * @param database   its database name
+	 * @param schema     its schema
+	 * @throws Exception when the drop fails and the column is still in the table
+	 */
+	private static void dropRemovedColumn(IRDBMSEngine securityDb, Connection conn, AbstractSqlQueryUtil queryUtil,
+			String table, String column, String database, String schema) throws Exception {
+		if (queryUtil.allowIfExistsModifyColumnSyntax()) {
+			String dropColumnSql = queryUtil.alterTableDropColumnIfExists(table, column);
+			classLogger.info("Running sql {}", dropColumnSql);
+			securityDb.insertData(dropColumnSql);
+			return;
+		}
+		String dropColumnSql = queryUtil.alterTableDropColumn(table, column);
+		classLogger.info("Running sql {}", dropColumnSql);
+		try {
+			securityDb.insertData(dropColumnSql);
+		} catch (SQLException e) {
+			// another server starting on this database dropped the column first
+			if (queryUtil.getTableColumns(conn, table, database, schema).stream().anyMatch(column::equalsIgnoreCase)) {
+				throw e;
+			}
+			classLogger.info("Column {} of {} is already dropped, by another server starting on this database", column,
+					table);
 		}
 	}
 
