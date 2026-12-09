@@ -45,6 +45,7 @@ import com.google.gson.annotations.SerializedName;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.util.MimeTypeUtility;
+import prerna.util.Utility;
 
 public class MessageInputMedia {
 
@@ -200,10 +201,34 @@ public class MessageInputMedia {
 	public String getBase64Data() {
 		// Lazy load if needed (e.g. restored from DB without base64)
 		if (base64Data == null && roomFolder != null && fileName != null) {
-			String fullImageFilePath = roomFolder + "/" + fileName;
-			base64Data = encodeFileToBase64(fullImageFilePath);
+			// Where fromFile read it. Media saved without a location, or whose location
+			// holds no file, is read by name from the top of the room folder
+			Path file = roomFile(fileLocation);
+			if (file == null) {
+				file = roomFile(fileName);
+			}
+			if (file == null) {
+				classLogger.warn("No file in the room folder for media " + Utility.cleanLogString(fileName));
+			}
+			base64Data = file == null ? "" : encodeFileToBase64(file.toString());
 		}
 		return base64Data;
+	}
+
+	/**
+	 * The file at a path inside the room folder, or null when there is none. The
+	 * path is saved with the message, so it is never trusted to stay inside the
+	 * room folder.
+	 */
+	private Path roomFile(String relativePath) {
+		if (relativePath == null || relativePath.isBlank()) {
+			return null;
+		}
+		try {
+			return Utility.resolveContainedFile(roomFolder, relativePath.replaceFirst("^[/\\\\]+", ""));
+		} catch (IOException | IllegalArgumentException e) {
+			return null;
+		}
 	}
 
 	public void setBase64Data(String base64Data) {
