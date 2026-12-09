@@ -86,6 +86,7 @@ import prerna.reactor.automation.run.AutomationRunStore;
 import prerna.reactor.automation.run.RunAutomationDefinitionReactor;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
 import prerna.reactor.scheduler.ScheduleJobReactor;
+import prerna.reactor.scheduler.SchedulerConstants;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.reactor.scheduler.SchedulerFactorySingleton;
 import prerna.rpa.config.JobConfigKeys;
@@ -140,7 +141,7 @@ final class WorkRoutine {
 	 * hold.
 	 */
 	static final int MAX_PREFERENCES = 2000;
-	private static final String GROUP = "SYSTEM__COLLABORATION_ROUTINES";
+	private static final String GROUP = SchedulerConstants.COLLABORATION_ROUTINES_GROUP;
 	// an unscheduled routine keeps a durable job for
 	// trigger(); its cron trigger never comes due
 	private static final String NEVER = "0 0 0 1 1 ? 2099";
@@ -174,8 +175,8 @@ final class WorkRoutine {
 		}
 
 		String failed() {
-			return "The " + label + " failed. Check your Microsoft connection and " + CollaborationBrand.name() + " model, then "
-					+ (scheduled() ? "run it again, or wait for its next scheduled run."
+			return "The " + label + " failed. Check your Microsoft connection and " + CollaborationBrand.name()
+					+ " model, then " + (scheduled() ? "run it again, or wait for its next scheduled run."
 							: "it runs again on the next request.");
 		}
 
@@ -297,13 +298,14 @@ final class WorkRoutine {
 		result.put("schedulerAvailable", schedulerAvailable);
 		result.put("mailboxAvailable", mailboxAvailable);
 		result.put("assistantAvailable", assistantAvailable);
-		result.put("availabilityMessage", !schedulerAvailable
-				? "The SEMOSS scheduler is unavailable. Ask your administrator to enable it."
-				: !mailboxAvailable ? mailboxUnavailable(mailboxId)
-						: !pythonAvailable ? kind.pythonDisabled()
-								: !assistantAvailable
-										? "Ask your administrator to configure a " + CollaborationBrand.name() + " text model and grant your primary account access."
-										: null);
+		result.put("availabilityMessage",
+				!schedulerAvailable ? "The SEMOSS scheduler is unavailable. Ask your administrator to enable it."
+						: !mailboxAvailable ? mailboxUnavailable(mailboxId)
+								: !pythonAvailable ? kind.pythonDisabled()
+										: !assistantAvailable
+												? "Ask your administrator to configure a " + CollaborationBrand.name()
+														+ " text model and grant your primary account access."
+												: null);
 		// a routine the daily brief runs has no run of its own to come
 		result.put("nextRunAt", enabled && schedulerAvailable && kind.scheduled()
 				&& !WorkCustomRoutine.BRIEF.equals(result.get("delivery")) ? nextRun(slot) : null);
@@ -338,7 +340,8 @@ final class WorkRoutine {
 				throw new IllegalArgumentException(kind.pythonDisabled());
 			}
 			if (model(user) == null) {
-				throw new IllegalArgumentException("A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s");
+				throw new IllegalArgumentException(
+						"A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s");
 			}
 		}
 		synchronized (CollaborationDbUtils.ownerLock(kind.id(), owner.getValue0(), owner.getValue1())) {
@@ -658,7 +661,8 @@ final class WorkRoutine {
 			}
 			String engine = model(user);
 			if (engine == null) {
-				throw new RoutineFailure(CAUSE_MODEL, "A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s.");
+				throw new RoutineFailure(CAUSE_MODEL,
+						"A " + CollaborationBrand.name() + " text model is required for " + kind.label() + "s.");
 			}
 			// a kind's agent step can need the routine's
 			// own id, such as for its reference documents
@@ -1043,7 +1047,7 @@ final class WorkRoutine {
 			boolean saved = existing
 					? SchedulerDatabaseUtility.updateJobRecipesTable(owner.getValue0(), owner.getValue1(),
 							key.getName(), jobName, GROUP, expression, zone, slot.recipe(), "", "Routine", false, null,
-							jobName, GROUP, List.of("collaboration", kind.id()))
+							GROUP, List.of("collaboration", kind.id()))
 					: SchedulerDatabaseUtility.insertIntoJobRecipesTable(owner.getValue0(), owner.getValue1(),
 							key.getName(), jobName, GROUP, expression, zone, slot.recipe(), "", "Routine", false, null,
 							List.of("collaboration", kind.id()));
