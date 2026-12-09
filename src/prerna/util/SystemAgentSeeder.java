@@ -213,7 +213,7 @@ public class SystemAgentSeeder {
 			return "App Building Agent";
 		}
 		if (Constants.AGENT_COLLABORATION.equals(agentId)) {
-			return "Teamwork Agent";
+			return "Collaboration Agent";
 		}
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return "Automation Building Agent";
@@ -241,7 +241,7 @@ public class SystemAgentSeeder {
 			return "System agent for building platform apps.";
 		}
 		if (Constants.AGENT_COLLABORATION.equals(agentId)) {
-			return "System agent for Teamwork: the owner's assistant for mail, chats, meetings and files.";
+			return "System agent for Collaboration: the owner's assistant for mail, chats, meetings and files.";
 		}
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return "System agent for authoring and troubleshooting Automation workflows.";
