@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 import com.google.gson.Gson;
@@ -150,6 +151,7 @@ public class Insight implements Serializable {
 	 * full databases if the insight is saved
 	 */
 	private transient String insightFolder;
+	private transient boolean insightFolderGranted;
 	private transient String appFolder;
 	private transient String userFolder;
 	private transient List<InsightFile> loadInsightFiles = new Vector<>();
@@ -253,10 +255,9 @@ public class Insight implements Serializable {
 			this.pragmap.put("xCache", Utility.getDIHelperProperty("X_CACHE").trim());
 		}
 		// put the pragmap
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
-			if (this.user != null) {
-				this.user.getSandbox().grantFolder(getInsightFolder());
-			}
+		if (this.user != null) {
+			// asks for the folder, which grants it to the user's sandbox
+			getInsightFolder();
 		}
 	}
 
@@ -906,16 +907,28 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Returns the user's ID using the primary login provider. Returns "-1" when
-	 * there is no user.
+	 * Returns the id of the user's primary login. Returns "-1" when there is no
+	 * user.
 	 *
 	 * @return the user ID string
 	 */
 	public String getUserId() {
-		if (this.user == null) {
-			return "-1";
+		return getUserIdAndType().getValue0();
+	}
+
+	/**
+	 * Returns the id and login type of the user's primary login, the user that rows
+	 * written for this insight belong to. Returns "-1" with no type when there is
+	 * no user or the user has no login.
+	 *
+	 * @return the user id and login type
+	 */
+	public Pair<String, String> getUserIdAndType() {
+		AuthProvider login = this.user == null ? null : this.user.getPrimaryLogin();
+		if (login == null) {
+			return Pair.with("-1", null);
 		}
-		return user.getAccessToken(user.getLogins().get(0)).getId();
+		return Pair.with(this.user.getAccessToken(login).getId(), login.getLabel());
 	}
 
 	////////////////////////////////////////////////////////////////
@@ -1657,8 +1670,39 @@ public class Insight implements Serializable {
 		if (!f.exists() || !f.isDirectory()) {
 			f.mkdirs();
 		}
+		grantInsightFolderOnce();
 
 		return this.insightFolder;
+	}
+
+	/**
+	 * Gives the user's sandbox this insight's own folder under the shared insight
+	 * cache, the first time the folder is asked for with a user known. Nothing else
+	 * under the cache is ever granted, so this is the only way the worker reaches
+	 * it. An insight is built before its user is set, so this cannot be done in the
+	 * constructor. A saved insight's folder is inside its project, which is granted
+	 * by the user's permission on the project.
+	 */
+	private void grantInsightFolderOnce() {
+		if (this.insightFolderGranted || isSavedInsight()
+				|| !Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE) + "")) {
+			return;
+		}
+		User folderUser = getUser();
+		if (folderUser == null) {
+			return;
+		}
+		// set first so a grant that asks for the folder again does not recurse
+		this.insightFolderGranted = true;
+		try {
+			if (!folderUser.getSandbox().grantFolder(this.insightFolder)) {
+				// the next time the folder is asked for, try again
+				this.insightFolderGranted = false;
+			}
+		} catch (RuntimeException e) {
+			this.insightFolderGranted = false;
+			classLogger.warn("Could not give the user's sandbox the insight folder {}", this.insightFolder, e);
+		}
 	}
 
 	/**
@@ -1669,6 +1713,7 @@ public class Insight implements Serializable {
 	 */
 	public void setInsightFolder(String insightFolder) {
 		this.insightFolder = insightFolder;
+		this.insightFolderGranted = false;
 	}
 
 	/**

@@ -33,8 +33,8 @@ package prerna.engine.impl.model.inferencetracking;
  *
  * @param engineId          the model ({@code AGENT_ID}), or null for any model
  * @param userId            the person's primary login id, or null for anyone
- * @param userType          the person's primary login type; rows written before
- *                          {@code USER_TYPE} existed match any type
+ * @param userType          the person's primary login type, or null for any
+ *                          type
  * @param billedSourceType  the type of source the rows were billed to
  *                          ({@code BILLED_SOURCE_TYPE}), such as {@code TEAM}
  * @param billedSubjectId   the id of the source billed, such as the team id

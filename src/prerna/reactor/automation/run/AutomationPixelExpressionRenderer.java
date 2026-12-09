@@ -50,8 +50,8 @@ final class AutomationPixelExpressionRenderer {
 	}
 
 	static String databaseQuery(String databaseId, String query, int limit) {
-		return "SqlQuery(database=" + AutomationRuntimeUtils.GSON.toJson(databaseId)
-				+ ",query=" + AutomationRuntimeUtils.GSON.toJson(query)
+		return "SqlQuery(database=" + AutomationRuntimeUtils.toPixelJson(databaseId)
+				+ ",query=" + AutomationRuntimeUtils.toPixelJson(query)
 				+ ",limit=" + limit + ");";
 	}
 
@@ -66,8 +66,8 @@ final class AutomationPixelExpressionRenderer {
 		if (!(arguments instanceof Map<?, ?>)) {
 			throw new IllegalArgumentException("Function node '" + nodeId + "' arguments must resolve to a map.");
 		}
-		return "ExecuteFunctionEngine(engine=" + AutomationRuntimeUtils.GSON.toJson(engineId) + ", map=["
-				+ AutomationRuntimeUtils.GSON.toJson(arguments) + "]);";
+		return "ExecuteFunctionEngine(engine=" + AutomationRuntimeUtils.toPixelJson(engineId) + ", map=["
+				+ AutomationRuntimeUtils.toPixelJson(arguments) + "]);";
 	}
 
 	static String storageList(Map<String, Object> config, Map<String, Object> scope, String nodeId) {
@@ -75,16 +75,155 @@ final class AutomationPixelExpressionRenderer {
 		Object pathValue = AutomationScopeResolver.resolveExactOrLiteral(config.getOrDefault("path", ""), scope,
 				"Storage node '" + nodeId + "' path");
 		String path = pathValue == null ? "" : pathValue.toString();
-		return "Storage(" + AutomationRuntimeUtils.GSON.toJson(engineId)
-				+ ")|ListStoragePathDetails(storagePath=" + AutomationRuntimeUtils.GSON.toJson(path) + ");";
+		return "Storage(" + AutomationRuntimeUtils.toPixelJson(engineId)
+				+ ")|ListStoragePathDetails(storagePath=" + AutomationRuntimeUtils.toPixelJson(path) + ");";
+	}
+
+	/**
+	 * Renders the {@code TemplatePPTX} call. The template and every image are
+	 * passed as relative paths, which the reactor looks up in the run Insight's
+	 * workspace and then in the project assets, and the replacement list is
+	 * translated into the reactor's payload keyed by shape name.
+	 */
+	static String templatePptx(Map<String, Object> config, Map<String, Object> scope, String nodeId) {
+		String label = "PowerPoint template node '" + nodeId + "'";
+		String templateFile = workspaceRelativePath(
+				requiredString(config.get("templateFile"), scope, label + " templateFile"), label + " templateFile");
+		Object configured = config.get("replacements");
+		List<?> replacements = configured instanceof List<?> list ? list : List.of();
+		Map<String, Object> payload = new LinkedHashMap<>();
+		for (int index = 0; index < replacements.size(); index++) {
+			String replacementLabel = label + " replacements[" + index + "]";
+			if (!(replacements.get(index) instanceof Map<?, ?> replacement)) {
+				throw new IllegalArgumentException(replacementLabel + " must be an object.");
+			}
+			String shapeName = requiredString(replacement.get("shapeName"), scope, replacementLabel + ".shapeName");
+			if (payload.containsKey(shapeName)) {
+				throw new IllegalArgumentException(
+						label + " has more than one replacement for shape '" + shapeName + "'.");
+			}
+			payload.put(shapeName, templatePptxOperation(replacement, scope, replacementLabel));
+		}
+		Object fileNameRaw = config.get("outputFileName");
+		String fileName = fileNameRaw != null ? interpolatedText(fileNameRaw, scope, label + " fileName") : null;
+		if (fileName != null && fileName.isBlank()) {
+			fileName = null;
+		}
+		String expression = "TemplatePPTX(template_file=" + json(templateFile) + ",payload="
+				+ json(AutomationRuntimeUtils.GSON.toJson(payload));
+		if (fileName != null) {
+			expression += ",fileName=" + json(fileName);
+		}
+		return expression + ");";
+	}
+
+	private static Map<String, Object> templatePptxOperation(Map<?, ?> replacement, Map<String, Object> scope,
+			String label) {
+		Map<String, Object> operation = new LinkedHashMap<>();
+		Object type = replacement.get("type");
+		operation.put("type", type);
+		if ("text".equals(type)) {
+			Object value = replacement.get("value");
+			operation.put("value", value instanceof String text && text.isBlank() ? "" : interpolatedText(value, scope,
+					label + ".value"));
+		} else if ("image".equals(type)) {
+			String imagePath = workspaceRelativePath(
+					requiredString(replacement.get("value"), scope, label + ".value"), label + ".value");
+			// Relative, like the template: the reactor resolves it and opens nothing else.
+			operation.put("path", imagePath);
+		} else if ("chart".equals(type)) {
+			operation.put("categories", chartCategories(
+					AutomationScopeResolver.resolveConfig(replacement.get("categories"), scope, label + ".categories"),
+					label));
+			operation.put("series", chartSeries(
+					AutomationScopeResolver.resolveConfig(replacement.get("series"), scope, label + ".series"),
+					label));
+		} else {
+			throw new IllegalArgumentException(label + ".type must be text, image, or chart.");
+		}
+		return operation;
+	}
+
+	private static List<String> chartCategories(Object resolved, String label) {
+		if (!(resolved instanceof List<?> categories)) {
+			throw new IllegalArgumentException(label + ".categories must resolve to a list.");
+		}
+		List<String> values = new ArrayList<>(categories.size());
+		for (Object category : categories) {
+			if (!(category instanceof String) && !(category instanceof Number)) {
+				throw new IllegalArgumentException(label + ".categories must contain only text or numbers.");
+			}
+			values.add(category.toString());
+		}
+		return values;
+	}
+
+	private static List<Map<String, Object>> chartSeries(Object resolved, String label) {
+		if (!(resolved instanceof List<?> seriesList)) {
+			throw new IllegalArgumentException(label + ".series must resolve to a list.");
+		}
+		List<Map<String, Object>> series = new ArrayList<>(seriesList.size());
+		for (int index = 0; index < seriesList.size(); index++) {
+			String seriesLabel = label + ".series[" + index + "]";
+			if (!(seriesList.get(index) instanceof Map<?, ?> entry) || !(entry.get("name") instanceof String name)
+					|| name.isBlank()) {
+				throw new IllegalArgumentException(seriesLabel + " must be an object with a nonblank name.");
+			}
+			if (!(entry.get("values") instanceof List<?> values) || !values.stream()
+					.allMatch(value -> value instanceof Number number && Double.isFinite(number.doubleValue()))) {
+				throw new IllegalArgumentException(seriesLabel + ".values must resolve to a list of numbers.");
+			}
+			Map<String, Object> normalized = new LinkedHashMap<>();
+			normalized.put("name", name);
+			normalized.put("values", values);
+			series.add(normalized);
+		}
+		return series;
+	}
+
+	/**
+	 * Keeps a template or image reference relative, so the reactor can only look
+	 * it up in the run Insight's workspace or the project assets: leading
+	 * separators are dropped, and parent-directory or drive references are
+	 * rejected.
+	 */
+	private static String workspaceRelativePath(String path, String label) {
+		String normalized = path.trim().replace('\\', '/');
+		if (normalized.startsWith("//") || normalized.matches("^[A-Za-z]:.*")
+				|| List.of(normalized.split("/")).contains("..")) {
+			throw new IllegalArgumentException(label + " must be a path inside the run workspace.");
+		}
+		String relative = normalized.replaceFirst("^/+", "");
+		if (relative.isBlank()) {
+			throw new IllegalArgumentException(label + " must be a path inside the run workspace.");
+		}
+		return relative;
+	}
+
+	/**
+	 * Describes the generated deck as an Insight-relative file, since the reactor
+	 * writes it into the run Insight's folder.
+	 */
+	static Map<String, Object> templatePptxResult(Object downloadKey, String absoluteFilePath, String nodeId) {
+		if (!(downloadKey instanceof String key) || key.isBlank() || absoluteFilePath == null) {
+			throw new IllegalStateException(
+					"PowerPoint template node '" + nodeId + "' did not return a generated file.");
+		}
+		String fileName = java.nio.file.Path.of(absoluteFilePath).getFileName().toString();
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("success", true);
+		result.put("fileName", fileName);
+		result.put("filePath", fileName);
+		result.put("downloadKey", key);
+		return result;
 	}
 
 	static String databaseWrite(Map<String, Object> config, Map<String, Object> scope, String nodeId) {
 		String engineId = requiredString(config.get("engineId"), scope,
 				"Database write node '" + nodeId + "' engineId");
 		String query = requiredString(config.get("query"), scope, "Database write node '" + nodeId + "' query");
-		return "Database(" + AutomationRuntimeUtils.GSON.toJson(engineId) + ")|Query("
-				+ AutomationRuntimeUtils.GSON.toJson(query) + ")|ExecQuery(commit=true);";
+		return "Database(" + AutomationRuntimeUtils.toPixelJson(engineId) + ")|Query("
+				+ AutomationRuntimeUtils.toPixelJson(query) + ")|ExecQuery(commit=true);";
 	}
 
 	static String vectorWrite(String nodeType, Map<String, Object> config, Map<String, Object> scope, String nodeId) {
@@ -100,19 +239,19 @@ final class AutomationPixelExpressionRenderer {
 		if (!(parameters instanceof Map<?, ?>)) {
 			throw new IllegalArgumentException("Vector node '" + nodeId + "' paramValues must resolve to a map.");
 		}
-		String arguments = "engine=" + AutomationRuntimeUtils.GSON.toJson(engineId);
+		String arguments = "engine=" + AutomationRuntimeUtils.toPixelJson(engineId);
 		if (AutomationConstants.NODE_VECTOR_ADD.equals(nodeType)) {
-			arguments += ",filePaths=" + AutomationRuntimeUtils.GSON.toJson(values);
+			arguments += ",filePaths=" + AutomationRuntimeUtils.toPixelJson(values);
 			Object spaceValue = AutomationScopeResolver.resolveExactOrLiteral(config.getOrDefault("space", ""), scope,
 					"Vector node '" + nodeId + "' space");
 			if (spaceValue != null && !spaceValue.toString().isBlank()) {
-				arguments += ",space=[" + AutomationRuntimeUtils.GSON.toJson(spaceValue.toString()) + "]";
+				arguments += ",space=[" + AutomationRuntimeUtils.toPixelJson(spaceValue.toString()) + "]";
 			}
-			arguments += ",paramValues=[" + AutomationRuntimeUtils.GSON.toJson(parameters) + "]";
+			arguments += ",paramValues=[" + AutomationRuntimeUtils.toPixelJson(parameters) + "]";
 			return "CreateEmbeddingsFromDocuments(" + arguments + ");";
 		}
-		arguments += ",fileNames=" + AutomationRuntimeUtils.GSON.toJson(values);
-		arguments += ",paramValues=[" + AutomationRuntimeUtils.GSON.toJson(parameters) + "]";
+		arguments += ",fileNames=" + AutomationRuntimeUtils.toPixelJson(values);
+		arguments += ",paramValues=[" + AutomationRuntimeUtils.toPixelJson(parameters) + "]";
 		return "RemoveDocumentFromVectorDatabase(" + arguments + ");";
 	}
 
@@ -473,7 +612,7 @@ final class AutomationPixelExpressionRenderer {
 
 	private static String json(Object value) {
 		rejectImplicitTable(value);
-		return AutomationRuntimeUtils.GSON.toJson(value);
+		return AutomationRuntimeUtils.toPixelJson(value);
 	}
 
 	private static void rejectImplicitTable(Object value) {

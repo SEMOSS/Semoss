@@ -115,6 +115,14 @@ public class ExternalDatabaseProfileReactor extends AbstractReactor {
 					while (columns.next()) {
 						String colName = columns.getString("column_name");
 						String type = columns.getString("type_name");
+						// names come from the remote database: quote them, and skip any that could break out of the quotes
+						String qTable = quoteIdentifier(queryUtil, table);
+						String qCol = quoteIdentifier(queryUtil, colName);
+						if (qTable == null || qCol == null) {
+							classLogger.warn("Skipping {}.{} in the profile because its name is not a plain identifier",
+									Utility.cleanLogString(table), Utility.cleanLogString(colName));
+							continue;
+						}
 						if (Utility.isNumericType(type)) {
 							// will need to get min, average, max, sum
 							String[] cells = new String[9];
@@ -123,31 +131,31 @@ public class ExternalDatabaseProfileReactor extends AbstractReactor {
 							// column name
 							cells[1] = colName;
 							// # of blanks
-							String query = "SELECT COUNT(*) FROM " + table + " WHERE " + colName + " in('');";
+							String query = "SELECT COUNT(*) FROM " + qTable + " WHERE " + qCol + " in('');";
 							long count = execAndClose(con, query);
 							cells[2] = count + "";
 							// # of unique values
-							query = "SELECT DISTINCT COUNT(" + colName + ") FROM " + table + ";";
+							query = "SELECT DISTINCT COUNT(" + qCol + ") FROM " + qTable + ";";
 							long uniqueNRow = execAndClose(con, query);
 							cells[3] = uniqueNRow + "";
 							// min
-							query = "SELECT MIN(" + colName + ") FROM " + table + ";";
+							query = "SELECT MIN(" + qCol + ") FROM " + qTable + ";";
 							long min = execAndClose(con, query);
 							cells[4] = min + "";
 							// average
-							query = "SELECT AVG(" + colName + ") FROM " + table + ";";
+							query = "SELECT AVG(" + qCol + ") FROM " + qTable + ";";
 							long avg = execAndClose(con, query);
 							cells[5] = avg + "";
 							// max
-							query = "SELECT MAX(" + colName + ") FROM " + table + ";";
+							query = "SELECT MAX(" + qCol + ") FROM " + qTable + ";";
 							long max = execAndClose(con, query);
 							cells[6] = max + "";
 							// sum
-							query = "SELECT SUM(" + colName + ") FROM " + table + ";";
+							query = "SELECT SUM(" + qCol + ") FROM " + qTable + ";";
 							long sum = execAndClose(con, query);
 							cells[7] = sum + "";
 							// # of null values
-							query = "SELECT COUNT(*) FROM " + table + " WHERE " + colName + " is null;";
+							query = "SELECT COUNT(*) FROM " + qTable + " WHERE " + qCol + " is null;";
 							long countNull = execAndClose(con, query);
 							cells[8] = countNull + "";
 							// add data to frame
@@ -160,15 +168,15 @@ public class ExternalDatabaseProfileReactor extends AbstractReactor {
 								cells[0] = table;
 								// column name
 								cells[1] = colName;
-								String query = "SELECT COUNT(*) FROM " + table + " WHERE " + colName + " in('');";
+								String query = "SELECT COUNT(*) FROM " + qTable + " WHERE " + qCol + " in('');";
 								long count = execAndClose(con, query);
 								cells[2] = count + "";
 								// # of unique values
-								query = "SELECT DISTINCT COUNT(" + colName + ") FROM " + table + ";";
+								query = "SELECT DISTINCT COUNT(" + qCol + ") FROM " + qTable + ";";
 								long uniqueNRow = execAndClose(con, query);
 								cells[3] = uniqueNRow + "";
 								// # of null values
-								query = "SELECT COUNT(*) FROM " + table + " WHERE " + colName + " is null;";
+								query = "SELECT COUNT(*) FROM " + qTable + " WHERE " + qCol + " is null;";
 								long countNull = execAndClose(con, query);
 								cells[8] = countNull + "";
 								// add data to frame
@@ -183,6 +191,20 @@ public class ExternalDatabaseProfileReactor extends AbstractReactor {
 			classLogger.error("Failed to profile the {} database at {}", dbType, host, e);
 		}
 		return new NounMetadata(frame, PixelDataType.FRAME, PixelOperationType.FRAME_HEADERS_CHANGE);
+	}
+
+	// the dialect's quoting, or null when the name holds a character that could end the quoting early
+	private static String quoteIdentifier(AbstractSqlQueryUtil queryUtil, String name) {
+		if (name == null || name.isEmpty()) {
+			return null;
+		}
+		for (int i = 0; i < name.length(); i++) {
+			char c = name.charAt(i);
+			if (c == '"' || c == '\'' || c == '`' || c == ';' || c == '[' || c == ']' || c == '\\' || c == 0) {
+				return null;
+			}
+		}
+		return queryUtil.getEscapeKeyword(name);
 	}
 
 	/**

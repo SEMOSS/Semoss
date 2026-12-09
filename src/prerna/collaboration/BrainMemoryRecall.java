@@ -100,8 +100,10 @@ public final class BrainMemoryRecall {
 			if (!BrainProfileUtils.usesMemory(owner.getValue0(), owner.getValue1())) {
 				return null;
 			}
-			return render(recall(owner.getValue0(), owner.getValue1(), threadId,
-					BrainTopicBrief.chatTopics(user, room), promptChars()), CollaborationRunMode.isRoutine(room));
+			List<String> chatTopics = CollaborationUtils.brainEnabled() ? BrainTopicBrief.chatTopics(user, room)
+					: List.of();
+			return render(recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, promptChars()),
+					CollaborationRunMode.isRoutine(room));
 		} catch (RuntimeException e) {
 			classLogger.warn("Could not recall memories for room {}; the run goes on without them", room.getId(), e);
 			return null;
@@ -124,10 +126,12 @@ public final class BrainMemoryRecall {
 			result.put("prompt", null);
 			return result;
 		}
-		List<String> chatTopics = null;
+		List<String> chatTopics = CollaborationUtils.brainEnabled() ? null : List.of();
 		if (roomId != null) {
 			threadId = threadId != null ? threadId : BrainTopicRoomUtils.requireChat(user, roomId).threadId();
-			chatTopics = BrainTopicBrief.chatTopics(user, roomId);
+			if (CollaborationUtils.brainEnabled()) {
+				chatTopics = BrainTopicBrief.chatTopics(user, roomId);
+			}
 		}
 		Recall recall = recall(owner.getValue0(), owner.getValue1(), threadId, chatTopics, promptChars());
 		for (Line line : recall.lines()) {

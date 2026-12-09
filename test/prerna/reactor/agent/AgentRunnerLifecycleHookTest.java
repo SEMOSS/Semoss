@@ -45,6 +45,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -104,7 +105,7 @@ class AgentRunnerLifecycleHookTest {
 
 		when(room.getId()).thenReturn(ROOM_ID);
 		when(room.getModelId()).thenReturn(MODEL_ID);
-		when(room.getUserId()).thenReturn("user-1");
+		when(room.getUserIdAndType()).thenReturn(Pair.with("user-1", "NATIVE"));
 		when(room.getOptionsMap()).thenReturn(new HashMap<>());
 		when(room.getRoomFolderPath()).thenReturn(System.getProperty("java.io.tmpdir"));
 

@@ -34,7 +34,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
 
 import java.sql.Connection;
@@ -409,6 +412,46 @@ class EngineGranteePermissionUnitTests extends AbstractSecurityUtilsUnitTestsSet
 		SecurityAccessPermissionBatchUtils.saveBatches(owner, List.of(batch));
 
 		assertEquals(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS, problemOf(owner, batch).getErrorCode());
+	}
+
+	@Test
+	void anAddAnotherOwnerSavesFirstIsRefusedAsAlreadyHavingAccess() throws Exception {
+		// the other owner's save gives the app access between this save's check and
+		// its write: the check reads no access, and the write meets the other row
+		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
+		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID), List
+				.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("EDIT", null))));
+		try (MockedStatic<SecurityEngine2EngineUtils> lookups = mockStatic(SecurityEngine2EngineUtils.class,
+				CALLS_REAL_METHODS)) {
+			lookups.when(() -> SecurityEngine2EngineUtils.getGranteePermission(any(EngineGrantee.class), eq(ENGINE_ID),
+					eq(false))).thenReturn(null).thenCallRealMethod();
+
+			assertEquals(PermissionProblem.ErrorCode.ALREADY_HAS_ACCESS, problemOf(owner, batch).getErrorCode());
+		}
+		// the other owner's level stays
+		assertEquals(AccessPermissionEnum.READ_ONLY,
+				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
+		assertEquals(1, SecurityEngine2EngineUtils.getEngineGrantees(ENGINE_ID).size());
+	}
+
+	@Test
+	void aRefusedRowTheSecondCheckCannotExplainIsThrownAsTheWriteFailed() throws Exception {
+		SecurityEngineUtils.setEngineGranteePermission(owner, APP_ID, APP, ENGINE_ID, "READ_ONLY", null);
+		PermissionBatch batch = new PermissionBatch(PermissionTargetResource.engine(ENGINE_ID), List
+				.of(PermissionChange.add(PermissionSubject.ofEngine(APP_ID, APP), new PermissionGrant("EDIT", null))));
+		try (MockedStatic<SecurityEngine2EngineUtils> lookups = mockStatic(SecurityEngine2EngineUtils.class,
+				CALLS_REAL_METHODS)) {
+			// both checks read no access, so neither explains the refused row
+			lookups.when(() -> SecurityEngine2EngineUtils.getGranteePermission(any(EngineGrantee.class), eq(ENGINE_ID),
+					eq(false))).thenReturn(null);
+
+			Exception failure = assertThrows(Exception.class,
+					() -> SecurityAccessPermissionBatchUtils.saveBatches(owner, List.of(batch)));
+			assertFalse(failure instanceof PermissionBatchException);
+			assertTrue(QueryExecutionUtility.isDuplicateKey(failure));
+		}
+		assertEquals(AccessPermissionEnum.READ_ONLY,
+				SecurityEngineAccessUtils.getGranteePermission(EngineGrantee.ofApp(APP_ID), ENGINE_ID));
 	}
 
 	@Test

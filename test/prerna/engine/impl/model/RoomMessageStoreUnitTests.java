@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 
 import prerna.engine.impl.model.message.AbstractMessage;
@@ -71,7 +72,7 @@ class RoomMessageStoreUnitTests {
 		Room room = roomWithId();
 		room.setMessages(RoomMessageStore.loadFromPersistedJson(room, INVALID_PARENT_JSON));
 
-		assertThrows(IllegalStateException.class, () -> RoomMessageStore.persist(room, "user-id"));
+		assertThrows(IllegalStateException.class, () -> RoomMessageStore.persist(room, Pair.with("user-id", "NATIVE")));
 	}
 
 	@Test

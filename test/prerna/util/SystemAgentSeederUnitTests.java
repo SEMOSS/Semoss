@@ -27,36 +27,45 @@
  *******************************************************************************/
 package prerna.util;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 
-import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.javatuples.Pair;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatcher;
+import org.mockito.MockedStatic;
 
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.agent.config.AgentConfigLoader;
+import prerna.reactor.security.CatalogDependencySync;
 
 class SystemAgentSeederUnitTests {
+
+	// system agents belong to no user
+	private static final Pair<String, String> SYSTEM_OWNER = Pair.with(null, null);
+
+	// the resource types a system agent's definition lists completely: its tools
+	// and its skills
+	private static final Set<String> MANAGED_TYPES = Set.of("PROJECT", "SKILL");
 
 	@Test
 	void officeAgentSeedsItsNameAndSkillsWithoutForcingAPresentationWorkflow() throws Exception {
@@ -64,21 +73,15 @@ class SystemAgentSeederUnitTests {
 		try (var registry = mockStatic(SystemEngineRegistry.class);
 				var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
 			SystemAgentSeeder.seed(id);
 
-			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
-			JSONObject config = configCaptor.getValue();
-			String prompt = config.getString("system_prompt");
-			assertFalse(prompt.isBlank());
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(), eq("Office Agent"),
-					anyString(), eq(prompt), argThat(resources -> resources.size() == 3
+			JSONObject config = savedConfig(workspaces, id, "Office Agent",
+					resources -> resources.size() == 3
 							&& resources.stream().allMatch(resource -> "SKILL".equals(resource.get("resource_type")))
 							&& resources.stream().map(resource -> resource.get("resource_id")).toList()
-									.equals(List.of("docx", "pptx", "xlsx")))));
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("Office Agent"),
-					anyString(), eq(prompt)));
+									.equals(List.of("docx", "pptx", "xlsx")));
+			String prompt = config.getString("system_prompt");
+			assertFalse(prompt.isBlank());
 			assertFalse(config.has("model_id"));
 			assertFalse(config.getBoolean("greeting_enabled"));
 			assertTrue(config.getBoolean("use_default_agent_tools"));
@@ -86,7 +89,8 @@ class SystemAgentSeederUnitTests {
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
 					.thenReturn(Map.of("name", "Office Agent", "system_prompt", prompt));
 			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(id)).thenReturn(config);
-			var loaded = AgentConfigLoader.load(mock(Room.class), null, "selected-model", Map.of(), Map.of(), 30, 0, id);
+			var loaded = AgentConfigLoader.load(mock(Room.class), null, "selected-model", Map.of(), Map.of(), 30, 0,
+					id);
 			assertEquals(prompt, loaded.getAuthoredPrompt());
 			assertEquals("selected-model", loaded.getModelId());
 			assertEquals(List.of("docx", "pptx", "xlsx"),
@@ -108,17 +112,11 @@ class SystemAgentSeederUnitTests {
 					var workspaces = mockStatic(ModelInferenceLogsUtils.class);
 					var projects = mockStatic(SecurityProjectUtils.class)) {
 				registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
-				workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
 				projects.when(() -> SecurityProjectUtils.getProjectTypeForId(anyString())).thenReturn("CODE");
 				SystemAgentSeeder.seed(id);
-				var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
-				workspaces.verify(
-						() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
-				JSONObject config = configCaptor.getValue();
+				JSONObject config = savedConfig(workspaces, id, agent.getValue(), resources -> resources.stream()
+						.anyMatch(resource -> "python".equals(resource.get("resource_id"))));
 				String prompt = config.getString("system_prompt");
-				workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(),
-						eq(agent.getValue()), anyString(), eq(prompt), argThat(resources -> resources.stream()
-								.anyMatch(resource -> "python".equals(resource.get("resource_id"))))));
 				assertTrue(prompt.contains("Load") && prompt.contains("python"));
 				if (Constants.AGENT_NOTEBOOK_ANALYST.equals(id)) {
 					assertTrue(prompt.contains("public/main.ipynb"));
@@ -147,24 +145,19 @@ class SystemAgentSeederUnitTests {
 				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
 				var projects = mockStatic(SecurityProjectUtils.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
 			projects.when(() -> SecurityProjectUtils.getProjectTypeForId(Constants.MCP_PIXABAY)).thenReturn("CODE");
 			SystemAgentSeeder.seed(id);
 
-			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
-			JSONObject config = configCaptor.getValue();
+			JSONObject config = savedConfig(workspaces, id, "PPTX Agent",
+					resources -> resources.size() == 2
+							&& resources.stream()
+									.anyMatch(resource -> Constants.SKILL_PPTX.equals(resource.get("resource_id"))
+											&& "SKILL".equals(resource.get("resource_type")))
+							&& resources.stream()
+									.anyMatch(resource -> Constants.MCP_PIXABAY.equals(resource.get("resource_id"))
+											&& "PROJECT".equals(resource.get("resource_type"))
+											&& "CODE".equals(resource.get("resource_subtype"))));
 			String prompt = config.getString("system_prompt");
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(), eq("PPTX Agent"),
-					anyString(), eq(prompt),
-					argThat(resources -> resources.size() == 2
-							&& resources.stream().anyMatch(resource -> Constants.SKILL_PPTX.equals(resource.get("resource_id"))
-									&& "SKILL".equals(resource.get("resource_type")))
-							&& resources.stream().anyMatch(resource -> Constants.MCP_PIXABAY.equals(resource.get("resource_id"))
-									&& "PROJECT".equals(resource.get("resource_type"))
-									&& "CODE".equals(resource.get("resource_subtype"))))));
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Agent"),
-					anyString(), eq(prompt)));
 			projects.verify(() -> SecurityProjectUtils.getProjectTypeForId(Constants.MCP_PIXABAY));
 			assertFalse(config.has("model_id"));
 
@@ -202,43 +195,37 @@ class SystemAgentSeederUnitTests {
 	@Test
 	void existingPptxAuthorRestoresPixabayAndItsSkillAndRemovesUnbundledResources() throws Exception {
 		String id = Constants.AGENT_PPTX;
-		try (var registry = mockStatic(SystemEngineRegistry.class);
-				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
-				var projects = mockStatic(SecurityProjectUtils.class)) {
-			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+		try (var db = new JdbcTestDatabase(); var projects = mockStatic(SecurityProjectUtils.class)) {
+			workspaceTables(db);
+			db.registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
 			projects.when(() -> SecurityProjectUtils.getProjectTypeForId(Constants.MCP_PIXABAY)).thenReturn("CODE");
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
-					.thenReturn(Map.of("name", "Drifted author", "system_prompt", "Old prompt"));
-			workspaces.when(() -> ModelInferenceLogsUtils.findWorkspaceResource(id, Constants.SKILL_PPTX, "SKILL"))
-					.thenReturn(null);
-			workspaces.when(() -> ModelInferenceLogsUtils.findWorkspaceResource(id, Constants.MCP_PIXABAY, "PROJECT"))
-					.thenReturn(null);
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType(id, List.of("PROJECT")))
-					.thenReturn(List.of(Map.of("resource_id", "local-image-mcp")));
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType(id, List.of("SKILL"))).thenReturn(
-					List.of(Map.of("resource_id", Constants.SKILL_PPTX), Map.of("resource_id", "app-bootstrap")));
+			db.execute(
+					"INSERT INTO WORKSPACE (WORKSPACE_ID, NAME, SYSTEM_PROMPT, IS_ACTIVE) VALUES ('" + id
+							+ "', 'Drifted author', 'Old prompt', TRUE)",
+					"INSERT INTO WORKSPACE_RESOURCE VALUES ('kept', '" + id + "', '" + Constants.SKILL_PPTX
+							+ "', 'SKILL', NULL), ('unbundled-tool', '" + id
+							+ "', 'local-image-mcp', 'PROJECT', 'CODE'), ('unbundled-skill', '" + id
+							+ "', 'app-bootstrap', 'SKILL', NULL), ('prompt', '" + id
+							+ "', 'saved-prompt', 'PROMPT', NULL)");
 
 			SystemAgentSeeder.seed(id);
 
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(anyString(), nullable(String.class),
-					anyString(), anyString(), anyString(), anyList()), never());
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceResource(anyString(), eq(id),
-					eq(Constants.SKILL_PPTX), eq("SKILL"), isNull()));
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceResource(anyString(), eq(id),
-					eq(Constants.MCP_PIXABAY), eq("PROJECT"), eq("CODE")));
-			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "local-image-mcp", "PROJECT"));
-			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "app-bootstrap", "SKILL"));
-			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, Constants.SKILL_PPTX, "SKILL"),
-					never());
-			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
-			JSONObject config = configCaptor.getValue();
+			assertEquals(1, db.count("WORKSPACE"));
+			assertEquals("PPTX Agent", db.value("SELECT NAME FROM WORKSPACE"));
+			JSONObject config = new JSONObject((String) db.value("SELECT CONFIG_JSON FROM WORKSPACE"));
+			assertEquals(config.getString("system_prompt"), db.value("SELECT SYSTEM_PROMPT FROM WORKSPACE"));
 			assertEquals(Constants.AGENT_PPTX_REVIEWER,
 					config.getJSONArray("subagents").getJSONObject(0).getString("workspaceId"));
 			assertEquals(1, config.getJSONArray("mcps").length());
 			assertEquals("pixabay", config.getJSONArray("mcps").getJSONObject(0).getString("id"));
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Agent"),
-					anyString(), eq(config.getString("system_prompt"))));
+			// the bundled skill keeps its row, Pixabay comes back, the unbundled tool and
+			// skill are removed, and the saved prompt, a type the seed does not manage,
+			// stays
+			assertEquals("kept", db.value("SELECT WORKSPACE_RESOURCE_ID FROM WORKSPACE_RESOURCE WHERE RESOURCE_ID = '"
+					+ Constants.SKILL_PPTX + "'"));
+			assertEquals("CODE", db.value("SELECT RESOURCE_SUBTYPE FROM WORKSPACE_RESOURCE WHERE RESOURCE_ID = '"
+					+ Constants.MCP_PIXABAY + "'"));
+			assertEquals(Set.of(Constants.SKILL_PPTX, Constants.MCP_PIXABAY, "saved-prompt"), resourceIds(db));
 		}
 	}
 
@@ -250,17 +237,10 @@ class SystemAgentSeederUnitTests {
 				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
 				var projects = mockStatic(SecurityProjectUtils.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
 			SystemAgentSeeder.seed(id);
 
-			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
-			JSONObject config = configCaptor.getValue();
+			JSONObject config = savedConfig(workspaces, id, "PPTX Reviewer", resources -> resources.isEmpty());
 			String prompt = config.getString("system_prompt");
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(),
-					eq("PPTX Reviewer"), anyString(), eq(prompt), eq(List.of())));
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Reviewer"),
-					anyString(), eq(prompt)));
 			projects.verifyNoInteractions();
 			assertFalse(config.has("model_id"));
 			assertFalse(config.getJSONObject("tool_policy").has("parameter_defaults"));
@@ -294,44 +274,26 @@ class SystemAgentSeederUnitTests {
 	@Test
 	void repeatedReviewerSeedingRepairsConfigAndPrunesUnwantedResources() throws Exception {
 		String id = Constants.AGENT_PPTX_REVIEWER;
-		try (var registry = mockStatic(SystemEngineRegistry.class);
-				var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
-			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id))
-					.thenReturn(Map.of("name", "Drifted reviewer", "system_prompt", "Drifted prompt"));
-			List<Map<String, Object>> staleTools = new ArrayList<>(List.of(Map.of("resource_id", "node-builder")));
-			List<Map<String, Object>> staleSkills = new ArrayList<>(List.of(Map.of("resource_id", "pptx")));
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType(id, List.of("PROJECT")))
-					.thenAnswer(call -> new ArrayList<>(staleTools));
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceResourcesByType(id, List.of("SKILL")))
-					.thenAnswer(call -> new ArrayList<>(staleSkills));
-			workspaces.when(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "node-builder", "PROJECT"))
-					.thenAnswer(call -> {
-						staleTools.clear();
-						return 1;
-					});
-			workspaces.when(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "pptx", "SKILL"))
-					.thenAnswer(call -> {
-						staleSkills.clear();
-						return 1;
-					});
+		try (var db = new JdbcTestDatabase()) {
+			workspaceTables(db);
+			db.registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			db.execute("INSERT INTO WORKSPACE (WORKSPACE_ID, NAME, SYSTEM_PROMPT, CONFIG_JSON, IS_ACTIVE) VALUES ('"
+					+ id + "', 'Drifted reviewer', 'Drifted prompt', '{\"mcps\":[{\"id\":\"node-builder\"}]}', TRUE)",
+					"INSERT INTO WORKSPACE_RESOURCE VALUES ('tool', '" + id
+							+ "', 'node-builder', 'PROJECT', 'CODE'), ('skill', '" + id + "', 'pptx', 'SKILL', NULL)");
 
 			SystemAgentSeeder.seed(id);
+			JSONObject first = new JSONObject((String) db.value("SELECT CONFIG_JSON FROM WORKSPACE"));
 			SystemAgentSeeder.seed(id);
+			JSONObject second = new JSONObject((String) db.value("SELECT CONFIG_JSON FROM WORKSPACE"));
 
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(anyString(), nullable(String.class),
-					anyString(), anyString(), anyString(), anyList()), never());
-			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "node-builder", "PROJECT"));
-			workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceResource(id, "pptx", "SKILL"));
-			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()),
-					times(2));
-			JSONObject first = configCaptor.getAllValues().get(0);
-			assertTrue(first.similar(configCaptor.getAllValues().get(1)));
+			assertTrue(first.similar(second));
 			assertEquals(0, first.getJSONArray("mcps").length());
 			assertEquals(0, first.getJSONArray("skills").length());
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceCoreFields(eq(id), eq("PPTX Reviewer"),
-					anyString(), eq(first.getString("system_prompt"))), times(2));
+			assertEquals(1, db.count("WORKSPACE"));
+			assertEquals("PPTX Reviewer", db.value("SELECT NAME FROM WORKSPACE"));
+			assertEquals(first.getString("system_prompt"), db.value("SELECT SYSTEM_PROMPT FROM WORKSPACE"));
+			assertEquals(0, db.count("WORKSPACE_RESOURCE"));
 		}
 	}
 
@@ -345,19 +307,14 @@ class SystemAgentSeederUnitTests {
 				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
 				var projects = mockStatic(SecurityProjectUtils.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
-			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(id)).thenReturn(null);
 			projects.when(() -> SecurityProjectUtils.getProjectTypeForId(anyString())).thenReturn("CODE");
 			SystemAgentSeeder.seed(id);
 
-			var configCaptor = ArgumentCaptor.forClass(JSONObject.class);
-			workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceConfigJson(eq(id), configCaptor.capture()));
-			JSONObject config = configCaptor.getValue();
-			workspaces.verify(() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(id), isNull(),
-					eq("App Building Agent"), anyString(), eq(config.getString("system_prompt")),
-					argThat(resources -> resources.size() == SystemDefaultEngines.getSystemAgentMCPs(id).size()
+			JSONObject config = savedConfig(workspaces, id, "App Building Agent",
+					resources -> resources.size() == SystemDefaultEngines.getSystemAgentMCPs(id).size()
 							+ expectedSkills.size()
 							&& resources.stream()
-									.noneMatch(resource -> Constants.SKILL_PPTX.equals(resource.get("resource_id"))))));
+									.noneMatch(resource -> Constants.SKILL_PPTX.equals(resource.get("resource_id"))));
 			assertEquals(SystemDefaultEngines.getSystemAgentMCPs(id),
 					config.getJSONArray("mcps").toList().stream().map(value -> ((Map<?, ?>) value).get("id")).toList());
 			assertEquals(expectedSkills, config.getJSONArray("skills").toList().stream()
@@ -371,10 +328,79 @@ class SystemAgentSeederUnitTests {
 	@Test
 	void disabledInferenceLogsDatabaseDoesNotWriteWorkspaceData() {
 		try (var registry = mockStatic(SystemEngineRegistry.class);
-				var workspaces = mockStatic(ModelInferenceLogsUtils.class)) {
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
 			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(false);
 			SystemAgentSeeder.seed(Constants.AGENT_PPTX_REVIEWER);
+			SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX_REVIEWER);
 			workspaces.verifyNoInteractions();
+			syncs.verifyNoInteractions();
 		}
+	}
+
+	@Test
+	void aSeededAgentsDependenciesAreRecordedAfterTheSeedWithNoUser() {
+		String id = Constants.AGENT_PPTX_REVIEWER;
+		try (var registry = mockStatic(SystemEngineRegistry.class);
+				var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
+			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+
+			SystemAgentSeeder.seed(id);
+			workspaces.verify(() -> ModelInferenceLogsUtils.saveWorkspace(eq(id), eq(SYSTEM_OWNER), anyString(),
+					anyString(), anyString(), any(), anyList(), eq(MANAGED_TYPES)));
+			syncs.verifyNoInteractions();
+
+			SystemAgentSeeder.recordDependencies(id);
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, id));
+		}
+	}
+
+	@Test
+	void aDependencyWriteThatFailsIsLoggedAndTheNextAgentIsStillRecorded() {
+		try (var registry = mockStatic(SystemEngineRegistry.class);
+				var syncs = mockStatic(CatalogDependencySync.class)) {
+			registry.when(SystemEngineRegistry::isModelInferenceLogsDbLoaded).thenReturn(true);
+			syncs.when(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX))
+					.thenThrow(new IllegalStateException("The resources of agent could not be read"));
+
+			assertDoesNotThrow(() -> SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX));
+			SystemAgentSeeder.recordDependencies(Constants.AGENT_PPTX_REVIEWER);
+
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX));
+			syncs.verify(() -> CatalogDependencySync.syncWorkspace(null, Constants.AGENT_PPTX_REVIEWER));
+		}
+	}
+
+	/**
+	 * Verifies the one save of a seeded agent's workspace and returns the
+	 * CONFIG_JSON it stored, after checking the SYSTEM_PROMPT column gets the
+	 * config's prompt.
+	 */
+	private static JSONObject savedConfig(MockedStatic<ModelInferenceLogsUtils> workspaces, String id, String name,
+			ArgumentMatcher<List<Map<String, String>>> resources) {
+		ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+		ArgumentCaptor<JSONObject> config = ArgumentCaptor.forClass(JSONObject.class);
+		workspaces.verify(() -> ModelInferenceLogsUtils.saveWorkspace(eq(id), eq(SYSTEM_OWNER), eq(name), anyString(),
+				prompt.capture(), config.capture(), argThat(resources), eq(MANAGED_TYPES)));
+		assertEquals(config.getValue().getString("system_prompt"), prompt.getValue());
+		return config.getValue();
+	}
+
+	private static void workspaceTables(JdbcTestDatabase db) throws Exception {
+		db.execute(
+				"CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR, NAME VARCHAR, DESCRIPTION CLOB, SYSTEM_PROMPT CLOB, OWNER VARCHAR, OWNER_TYPE VARCHAR, IS_ACTIVE BOOLEAN, DATE_CREATED TIMESTAMP, DATE_UPDATED TIMESTAMP, CONFIG_JSON CLOB)",
+				"CREATE TABLE WORKSPACE_RESOURCE (WORKSPACE_RESOURCE_ID VARCHAR, WORKSPACE_ID VARCHAR, RESOURCE_ID VARCHAR, RESOURCE_TYPE VARCHAR, RESOURCE_SUBTYPE VARCHAR)");
+	}
+
+	private static Set<Object> resourceIds(JdbcTestDatabase db) throws Exception {
+		Set<Object> ids = new HashSet<>();
+		try (var statement = db.connection.createStatement();
+				var result = statement.executeQuery("SELECT RESOURCE_ID FROM WORKSPACE_RESOURCE")) {
+			while (result.next()) {
+				ids.add(result.getObject(1));
+			}
+		}
+		return ids;
 	}
 }

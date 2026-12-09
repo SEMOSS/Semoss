@@ -49,6 +49,7 @@ public class MicrosoftOutlookMoveMailReactor extends AbstractMoveMailReactor {
 
 	@Override
 	protected String moveMail(User user, String id, String folder) throws Exception {
+		MicrosoftOutlookArchive.requireMain(id);
 		String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 		MicrosoftOutlookMailHelper helper = new MicrosoftOutlookMailHelper();
 		String destination = helper.resolveDestination(accessToken, null, folder);

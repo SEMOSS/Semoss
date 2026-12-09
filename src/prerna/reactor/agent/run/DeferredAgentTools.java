@@ -45,6 +45,7 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.util.ValueUtils;
 
 /**
  * Discovery and room-persistent schema loading for the native RunAgent harness.
@@ -162,12 +163,15 @@ public final class DeferredAgentTools {
 		}
 	}
 
-	@SuppressWarnings("unchecked")
 	private static Map<String, Map<String, Object>> availableTools(Room room, Map<String, Object> harnessParams) {
 		List<Map<String, Object>> tools = new ArrayList<>();
-		Object harnessTools = harnessParams.get("tools");
-		if (harnessTools instanceof List<?>) {
-			tools.addAll((List<Map<String, Object>>) harnessTools);
+		if (harnessParams.get("tools") instanceof List<?> harnessTools) {
+			for (Object harnessTool : harnessTools) {
+				Map<String, Object> tool = ValueUtils.toStringKeyMap(harnessTool);
+				if (tool != null) {
+					tools.add(tool);
+				}
+			}
 		}
 		// The full lookup survives schema filtering, including shortened provider
 		// aliases.
@@ -248,7 +252,7 @@ public final class DeferredAgentTools {
 			persisted.put(LOADED_OPTION, new ArrayList<>(loaded));
 			// Loads must acknowledge a durable write and must never save the runtime
 			// option overlays, so write the persisted map with the strict setter.
-			int updated = ModelInferenceLogsUtils.updateRoomOptions(room.getId(), room.getUserId(), persisted);
+			int updated = ModelInferenceLogsUtils.updateRoomOptions(room.getId(), room.getUserIdAndType(), persisted);
 			if (updated != 1) {
 				throw new IllegalStateException("Unable to persist loaded tools for this room");
 			}
@@ -260,9 +264,8 @@ public final class DeferredAgentTools {
 		return ToolExecutionResult.success(new JSONObject(Map.of("tools", confirmation)).toString());
 	}
 
-	@SuppressWarnings("unchecked")
 	private static Map<String, Object> persistedOptions(Room room) {
-		List<Map<String, Object>> rows = ModelInferenceLogsUtils.getRoomOptions(room.getId(), room.getUserId());
+		List<Map<String, Object>> rows = ModelInferenceLogsUtils.getRoomOptions(room.getId(), room.getUserIdAndType());
 		if (rows.size() != 1) {
 			throw new IllegalStateException("Unable to read persisted options for this room");
 		}
@@ -273,7 +276,7 @@ public final class DeferredAgentTools {
 		if (!(options instanceof Map<?, ?>)) {
 			throw new IllegalStateException("Persisted room options must be an object");
 		}
-		return new LinkedHashMap<>((Map<String, Object>) options);
+		return ValueUtils.toStringKeyMap(options);
 	}
 
 	private static void applyLoadedState(Room room, Map<String, Object> persisted) {
@@ -326,8 +329,8 @@ public final class DeferredAgentTools {
 		return String.valueOf(metadata(tool).getOrDefault(MCPUtility.SMSS_ORIGINAL_TOOL_NAME, tool.get("name")));
 	}
 
-	@SuppressWarnings("unchecked")
 	private static Map<String, Object> metadata(Map<String, Object> tool) {
-		return tool.get("_meta") instanceof Map<?, ?> meta ? (Map<String, Object>) meta : Map.of();
+		Map<String, Object> meta = ValueUtils.toStringKeyMap(tool.get("_meta"));
+		return meta == null ? Map.of() : meta;
 	}
 }

@@ -28,15 +28,13 @@
 package prerna.auth.utils;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Map.Entry;
-import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
@@ -61,108 +59,21 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserEngineUtils.class);
 
 	/**
-	 * Get what permission the user has for a given engine
-	 * 
-	 * @param userId
-	 * @param engineId
-	 * @return
+	 * Get one login's own grant level on an engine: the grant with its id and its
+	 * login type.
+	 *
+	 * @param userId   the login's id
+	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
+	 *                 under any type
+	 * @param engineId the engine
+	 * @return the level's id, or null when the login holds no grant
 	 */
-	public static String getActualUserEnginePermission(User user, String engineId) {
+	public static Integer getUserEnginePermission(String userId, String userType, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
-		String userPermission = null;
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					int permission = ((Number) val).intValue();
-					userPermission = AccessPermissionEnum.getPermissionValueById(permission);
-					break;
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve the user's effective engine permission.", e);
-		}
-		if (userPermission != null) {
-			return userPermission;
-		}
-
-		// see if engine is public
-		if (SecurityEngineUtils.engineIsGlobal(engineId)) {
-			return AccessPermissionEnum.READ_ONLY.getPermission();
-		}
-
-		return null;
-	}
-
-	public static List<String> getActualGroupUserEnginePermission(User user, String engineId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("GROUPENGINEPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("GROUPENGINEPERMISSION__ENGINEID", "==", engineId));
-
-		qs.addExplicitFilter(getUserGroupPermissionFilter(user, "GROUPENGINEPERMISSION__"));
-
-		List<String> permissions = new ArrayList<>();
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			while (wrapper.hasNext()) {
-				Object val = wrapper.next().getValues()[0];
-				if (val != null) {
-					int permission = ((Number) val).intValue();
-					permissions.add(AccessPermissionEnum.getPermissionValueById(permission));
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Unable to retrieve the user's effective group-based engine permission.", e);
-			throw new IllegalArgumentException("Error during getting the engine permission");
-		}
-
-		// see if engine is public
-		if (SecurityEngineUtils.engineIsGlobal(engineId)) {
-			permissions.add(AccessPermissionEnum.READ_ONLY.getPermission());
-		}
-
-		return permissions;
-	}
-
-	public static String getHighestEnginePermission(String userPermission, List<String> groupUserPermissions) {
-		Map<Integer, String> map = new HashMap<>();
-		if (userPermission != null) {
-			map.put(AccessPermissionEnum.getIdByPermission(userPermission), userPermission);
-		}
-		if (groupUserPermissions != null) {
-			for (String permission : groupUserPermissions) {
-				map.put(AccessPermissionEnum.getIdByPermission(permission), permission);
-			}
-		}
-		if (map.isEmpty()) {
-			return null;
-		}
-		Set<Entry<Integer, String>> mpset = map.entrySet();
-		int minPermissionId = Integer.MAX_VALUE;
-		for (Entry<Integer, String> i : mpset) {
-			minPermissionId = Math.min(minPermissionId, i.getKey());
-		}
-		return map.get(minPermissionId);
-	}
-
-	/**
-	 * Get the engine permissions for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param engineId
-	 * @return
-	 */
-	public static Integer getUserEnginePermission(String singleUserId, String engineId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", singleUserId));
+		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
 		Integer permission = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -191,8 +102,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
 		// TODO: account for different logins with different levels of access
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		Integer permission = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -209,23 +119,22 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Determine if the user is the owner of an engine
-	 * 
-	 * @param userFilters
-	 * @param engineId
-	 * @return
+	 * Determine if the user is the owner of an engine: one of their logins holds
+	 * OWNER on it.
+	 *
+	 * @param user     the user; their logins come from the session
+	 * @param engineId the engine
+	 * @return true when one of the user's logins owns the engine
 	 */
 	public static boolean userIsOwner(User user, String engineId) {
-		return userIsOwner(getUserFiltersQs(user), engineId);
-	}
-
-	static boolean userIsOwner(Collection<String> userIds, String engineId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		boolean isOwner = false;
+		// Any of the logins holding OWNER is enough; the grant's end date is not
+		// checked here
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
 				Object val = wrapper.next().getValues()[0];
@@ -256,11 +165,12 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINE__ENGINEID"));
+		// The outer join keeps a public engine that has no grants, and the OR
+		// keeps it whether or not one of the user's ids holds a grant
 		OrQueryFilter orFilter = new OrQueryFilter();
 		orFilter.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINE__GLOBAL", "==", true, PixelDataType.BOOLEAN));
 		AndQueryFilter directAccess = new AndQueryFilter();
-		directAccess.addFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		directAccess.addFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		directAccess.addFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "!=", null,
 				PixelDataType.CONST_INT));
 		orFilter.addFilter(directAccess);
@@ -290,8 +200,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		boolean canEdit = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			while (wrapper.hasNext()) {
@@ -324,9 +233,10 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(
-				SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", getUserFiltersQs(user)));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "ENGINEPERMISSION"));
 		qs.addOrderBy(new QueryColumnOrderBySelector("ENGINEPERMISSION__PERMISSION"));
+		// Sorted by level id, lowest first, so the first row is the highest level
+		// the user's ids hold; with no row the answer is Read-Only
 		int maxPermission = AccessPermissionEnum.READ_ONLY.getId();
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -342,20 +252,23 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Check if the user has access to the engine
-	 * 
-	 * @param engineId
-	 * @param userId
-	 * @return
-	 * @throws Exception
+	 * Checks whether a login holds a grant on an engine: one with its id and its
+	 * login type.
+	 *
+	 * @param engineId the engine
+	 * @param userId   the login's id
+	 * @param userType the login's type, such as {@code NATIVE}; null matches the id
+	 *                 under any type
+	 * @return whether the login holds a grant
+	 * @throws Exception when the query fails
 	 */
-	public static boolean checkUserHasAccessToEngine(String engineId, String userId) throws Exception {
+	public static boolean checkUserHasAccessToEngine(String engineId, String userId, String userType) throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__ENGINEID"));
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userId));
+		qs.addExplicitFilter(getLoginGrantsFilter("ENGINEPERMISSION", userId, userType));
 
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			return wrapper.hasNext();
@@ -366,43 +279,42 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Get the engine permissions for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param engineId
-	 * @return
+	 * Reads the level each login holds on an engine, from the grant with its id and
+	 * its login type.
+	 *
+	 * @param logins   the logins, each its id and its login type; a null type
+	 *                 matches the id under any type
+	 * @param engineId the engine
+	 * @return each login's level id, for the logins with a grant
 	 */
-	public static Map<String, Integer> getUserEnginePermissions(List<String> userIds, String engineId) {
-		Map<String, Integer> retMap = new HashMap<String, Integer>();
-		try (IRawSelectWrapper wrapper = getUserEnginePermissionsWrapper(userIds, engineId)) {
-			while (wrapper.hasNext()) {
-				Object[] data = wrapper.next().getValues();
-				String userId = (String) data[0];
-				Integer permission = (Integer) data[1];
-				retMap.put(userId, permission);
-			}
+	public static Map<Pair<String, String>, Integer> getUserEnginePermissions(List<Pair<String, String>> logins,
+			String engineId) {
+		try (IRawSelectWrapper wrapper = getUserEnginePermissionsWrapper(logins, engineId)) {
+			return readLevelsOfLogins(logins, wrapper);
 		} catch (Exception e) {
 			classLogger.error("Unable to retrieve user engine permissions.", e);
 		}
-
-		return retMap;
+		return new HashMap<>();
 	}
 
 	/**
-	 * Get the engine permissions for a specific user
-	 * 
-	 * @param singleUserId
-	 * @param engineId
-	 * @return
+	 * Reads the grants that some logins hold on an engine.
+	 *
+	 * @param logins   the logins, each its id and its login type; a null type
+	 *                 matches the id under any type
+	 * @param engineId the engine
+	 * @return rows of USERID, TYPE and PERMISSION
+	 * @throws Exception when the query fails
 	 */
-	public static IRawSelectWrapper getUserEnginePermissionsWrapper(List<String> userIds, String engineId)
+	public static IRawSelectWrapper getUserEnginePermissionsWrapper(List<Pair<String, String>> logins, String engineId)
 			throws Exception {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__USERID"));
+		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__TYPE"));
 		qs.addSelector(new QueryColumnSelector("ENGINEPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__ENGINEID", "==", engineId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getLoginsGrantsFilter("ENGINEPERMISSION", logins));
 		IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs);
 		return wrapper;
 	}
@@ -495,6 +407,7 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ENGINEPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
+		// Each login shows its own grant
 		qs.addRelation("SMSS_USER", "ENGINEPERMISSION", "inner.join");
 		qs.addRelation("ENGINEPERMISSION", "PERMISSION", "inner.join");
 		qs.addOrderBy(new QueryColumnOrderBySelector("PERMISSION__ID"));
@@ -522,6 +435,8 @@ class SecurityUserEngineUtils extends AbstractSecurityUtils {
 			return;
 		}
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = SecurityModelUsageLimitUtils.getEngineLimits(engineId);
+		// The engine's limits are read once, and each row's limit is found by the
+		// person's id and login type as findDirectLimit matches them
 		for (Map<String, Object> row : users) {
 			Object userId = row.get("id");
 			Object type = row.get("type");

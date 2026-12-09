@@ -51,8 +51,10 @@ import java.util.function.LongSupplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import prerna.algorithm.api.ITableDataFrame;
+import prerna.auth.AccessToken;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.WorkRoutineDocuments;
@@ -115,7 +117,7 @@ final class AutomationRunExecutionService {
 
 	private enum Handler {
 		START, CONDITION, JEV, LOOP, WAIT, APP_PIXEL, FUNCTION, STORAGE_LIST, DATABASE_WRITE, VECTOR_WRITE, MODEL,
-		STORAGE, AGENT, DATABASE_QUERY, VECTOR_SEARCH, STORAGE_DOWNLOAD, DATA_EXTRACT, PYTHON, API_REQUEST
+		STORAGE, AGENT, DATABASE_QUERY, VECTOR_SEARCH, STORAGE_DOWNLOAD, DATA_EXTRACT, PYTHON, API_REQUEST, TEMPLATE_PPTX
 	}
 
 	private final Insight requestInsight;
@@ -175,8 +177,8 @@ final class AutomationRunExecutionService {
 
 		String normalizedTriggerType = triggerType(triggerType);
 		AutomationRunStore.initializeRun(runId, runScope, automationId, AutomationConstants.PYTHON_DOC_CURRENT_VERSION,
-				definition.hash(), definition.snapshot(), effectiveInputs, normalizedTriggerType,
-				service.currentUserId(), runNodes, traceRoomIds, files.nodeSources());
+				definition.hash(), definition.snapshot(), effectiveInputs, normalizedTriggerType, service.currentUser(),
+				runNodes, traceRoomIds, files.nodeSources());
 		UserAuditTrailUtils.recordAutomationEvent(insight.getUser(), AuditEventType.AUTOMATION_RUN_START, runScope,
 				runId, null, Map.of("triggerType", normalizedTriggerType, "nodeCount", runNodes.size(), "inputKeys",
 						new ArrayList<>(effectiveInputs.keySet())));
@@ -353,6 +355,7 @@ final class AutomationRunExecutionService {
 			case VECTOR_SEARCH -> executeVectorSearchNode(projectId, runId, node, context, pixelExecutor);
 			case STORAGE_DOWNLOAD -> executeStorageDownloadNode(projectId, runId, node, context, pixelExecutor);
 			case DATA_EXTRACT -> executeDataExtractNode(projectId, runId, node, context, pixelExecutor);
+			case TEMPLATE_PPTX -> executeTemplatePptxNode(projectId, runId, node, context, pixelExecutor);
 			case PYTHON -> executeNodeSource(projectId, runId, node, node, nodeSources.get(nodeId), context,
 					pythonExecutor, traceRoomIds.get(nodeId),
 					controlTargets.getOrDefault(nodeId, Map.of()).get(AutomationConstants.CONTROL_PORT_OUT));
@@ -416,6 +419,7 @@ final class AutomationRunExecutionService {
 		case AutomationConstants.NODE_VECTOR_SEARCH -> Handler.VECTOR_SEARCH;
 		case AutomationConstants.NODE_STORAGE_DOWNLOAD -> Handler.STORAGE_DOWNLOAD;
 		case AutomationConstants.NODE_DATA_EXTRACT -> Handler.DATA_EXTRACT;
+		case AutomationConstants.NODE_EXPORT_TEMPLATE_PPTX -> Handler.TEMPLATE_PPTX;
 		case AutomationConstants.NODE_DEVELOPER_PYTHON -> Handler.PYTHON;
 		default -> throw new IllegalArgumentException("Unsupported Automation node type: " + type);
 		};
@@ -596,6 +600,8 @@ final class AutomationRunExecutionService {
 								iterationContext, pixelExecutor);
 						case DATA_EXTRACT ->
 							executeDataExtractNode(projectId, runId, executionNode, iterationContext, pixelExecutor);
+						case TEMPLATE_PPTX ->
+							executeTemplatePptxNode(projectId, runId, executionNode, iterationContext, pixelExecutor);
 						case PYTHON ->
 							executeNodeSource(projectId, runId, executionNode, executionNode, nodeSources.get(current),
 									iterationContext, pythonExecutor, bodyTraceRoomIds.get(current), null);
@@ -769,7 +775,7 @@ final class AutomationRunExecutionService {
 		try {
 			Map<String, Object> config = (Map<String, Object>) node.get(AutomationConstants.NODE_FIELD_CONFIG);
 			Object value = AutomationDataExtractExecutor.execute(config, context.values(), nodeId, path -> {
-				String expression = "GetInsightAssetsBase64(filePath=" + AutomationRuntimeUtils.GSON.toJson(path)
+				String expression = "GetInsightAssetsBase64(filePath=" + AutomationRuntimeUtils.toPixelJson(path)
 						+ ");";
 				Object encoded = pixelExecutor.execute(expression);
 				if (!(encoded instanceof String text)) {
@@ -779,6 +785,32 @@ final class AutomationRunExecutionService {
 				return new String(Base64.getDecoder().decode(text), StandardCharsets.UTF_8);
 			});
 			return persistNativeNodeResult(runId, projectId, node, value, started, startedMs, null, null,
+					context.values(), null);
+		} catch (Exception e) {
+			long duration = System.currentTimeMillis() - startedMs;
+			String message = safeMessage(e);
+			AutomationRunStore.updateNodeFailed(runId, nodeId, started, duration, message);
+			streamNodeProgress(runId, node, AutomationConstants.NODE_STATUS_FAILED, duration, null, message);
+			throw e instanceof RuntimeException runtimeException ? runtimeException : new RuntimeException(e);
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private Map<String, Object> executeTemplatePptxNode(String projectId, String runId, Map<String, Object> node,
+			AutomationExecutionContext context, AutomationPixelExecutor pixelExecutor) {
+		String nodeId = (String) node.get(AutomationConstants.NODE_FIELD_ID);
+		Timestamp started = Utility.getSqlTimestampUTC(LocalDateTime.ofInstant(Instant.now(), ZoneOffset.UTC));
+		long startedMs = System.currentTimeMillis();
+		AutomationRunStore.markNodeRunning(runId, nodeId);
+		streamNodeProgress(runId, node, AutomationConstants.NODE_STATUS_RUNNING, null, null, null);
+		try {
+			Map<String, Object> config = (Map<String, Object>) node.get(AutomationConstants.NODE_FIELD_CONFIG);
+			Insight insight = context.insight();
+			String expression = AutomationPixelExpressionRenderer.templatePptx(config, context.values(), nodeId);
+			Object downloadKey = pixelExecutor.execute(expression);
+			Map<String, Object> deck = AutomationPixelExpressionRenderer.templatePptxResult(downloadKey,
+					downloadKey instanceof String key ? insight.getExportFileLocation(key) : null, nodeId);
+			return persistNativeNodeResult(runId, projectId, node, deck, started, startedMs, null, null,
 					context.values(), null);
 		} catch (Exception e) {
 			long duration = System.currentTimeMillis() - startedMs;
@@ -1460,7 +1492,7 @@ final class AutomationRunExecutionService {
 					"App Pixel node '" + nodeId + "' appId");
 			String expression = (String) config.get(AutomationConstants.CONFIG_PIXEL);
 			if (appIdValue != null && !appIdValue.toString().isBlank()) {
-				expression = "LoadApp(project=" + AutomationRuntimeUtils.GSON.toJson(appIdValue.toString()) + "); "
+				expression = "LoadApp(project=" + AutomationRuntimeUtils.toPixelJson(appIdValue.toString()) + "); "
 						+ expression;
 			}
 			Object value = pixelExecutor.execute(expression);
@@ -1657,7 +1689,8 @@ final class AutomationRunExecutionService {
 		String workspaceId = stringValue(config.get(AutomationConstants.CONFIG_WORKSPACE_ID));
 		RoomUtils.createRoomIfNotExists(roomId, executionInsight, null, null,
 				workspaceId == null ? null : workspaceId.trim(), generatedAgentRoomOptions(config), null, null, null);
-		// a Collaboration routine's reference documents go into the room before its agent starts
+		// a Collaboration routine's reference documents
+		// go into the room before its agent starts
 		String routineId = stringValue(config.get(AutomationConstants.CONFIG_ROUTINE_ID));
 		if (routineId != null && Boolean.TRUE.equals(config.get(AutomationConstants.CONFIG_COLLABORATION_ROUTINE))) {
 			try {
@@ -1669,8 +1702,9 @@ final class AutomationRunExecutionService {
 	}
 
 	/**
-	 * Room options a generated agent node asks for: extra skills and MCP tools (access is checked when the run loads
-	 * them) and the Collaboration routine flag, which only narrows what the run may do.
+	 * Room options a generated agent node asks for: extra skills and MCP tools
+	 * (access is checked when the run loads them) and the Collaboration routine
+	 * flag, which only narrows what the run may do.
 	 */
 	static Map<String, Object> generatedAgentRoomOptions(Map<String, Object> config) {
 		Map<String, Object> options = new LinkedHashMap<>();
@@ -1689,7 +1723,8 @@ final class AutomationRunExecutionService {
 			for (Object mcp : mcps) {
 				String mcpId = mcp instanceof Map<?, ?> ref ? stringValue(ref.get("id")) : null;
 				if (mcpId != null && !mcpId.isBlank()) {
-					// the room's own mcp shape: a run reads the id, the room's settings show the name and type
+					// the room's own mcp shape: a run reads the id,
+					// the room's settings show the name and type
 					Map<?, ?> ref = (Map<?, ?>) mcp;
 					refs.add(Map.of("id", mcpId.trim(), "name", String.valueOf(ref.get("name")), "type",
 							String.valueOf(ref.get("type"))));
@@ -2203,7 +2238,7 @@ final class AutomationRunExecutionService {
 				String preview = AutomationRuntimeUtils.generatePreview(output);
 				AutomationRunStore.persistAgentWait(runId, projectId, nodeId,
 						(String) node.get(AutomationConstants.NODE_FIELD_OUTPUT_VAR), output, preview, agentRunId,
-						traceRoomId, resumeNodeId, currentUserId(),
+						traceRoomId, resumeNodeId, currentUser(),
 						Instant.now().plus(DEFAULT_AGENT_APPROVAL_TIMEOUT_HOURS, ChronoUnit.HOURS), duration);
 				streamNodeProgress(runId, node, AutomationConstants.NODE_STATUS_WAITING_FOR_INPUT, duration, preview,
 						null, traceForNode(node, traceRoomId, null, agentRunId, "INPUT_REQUIRED"));
@@ -2270,7 +2305,7 @@ final class AutomationRunExecutionService {
 		String waitingNodeId = stringValue(wait.get(AutomationConstants.NODE_ID));
 		String message = "Run cancelled by user";
 		AutomationRunStore.updateNodeFailed(runId, waitingNodeId, utcNow(), 0, message);
-		AutomationRunStore.resolveWait(runId, stringValue(wait.get(AutomationConstants.WAIT_ID)), currentUserId());
+		AutomationRunStore.resolveWait(runId, stringValue(wait.get(AutomationConstants.WAIT_ID)), currentUser());
 		AutomationRunStore.skipPendingNodes(runId, message);
 		AutomationRunStore.completeRun(runId, projectId, AutomationConstants.STATUS_CANCELLED, waitingNodeId, message);
 		return buildResult(runId, projectId, Map.of("error", message));
@@ -2340,7 +2375,7 @@ final class AutomationRunExecutionService {
 			AutomationRunStore.updateNodeSuccess(runId, waitingNodeId, utcNow(), 0,
 					(String) waitingNode.get(AutomationConstants.NODE_FIELD_OUTPUT_VAR), output,
 					AutomationRuntimeUtils.generatePreview(output), null, agentRunId);
-			AutomationRunStore.resolveWait(runId, waitId, currentUserId());
+			AutomationRunStore.resolveWait(runId, waitId, currentUser());
 
 			executionInsightLease = openExecutionInsight(projectId, runId);
 			executionInsight = executionInsightLease.insight();
@@ -2393,7 +2428,7 @@ final class AutomationRunExecutionService {
 				AutomationConstants.NODE_OUTPUT_MAX_BYTES, "Automation agent terminal result");
 		AutomationRunStore.updateNodeFailedWithResult(runId, waitingNodeId, utcNow(), 0, null, output,
 				AutomationRuntimeUtils.generatePreview(output), agentRunId, message);
-		AutomationRunStore.resolveWait(runId, waitId, currentUserId());
+		AutomationRunStore.resolveWait(runId, waitId, currentUser());
 		AutomationRunStore.skipPendingNodes(runId, "Skipped because the agent run did not complete");
 		AutomationRunStore.completeRun(runId, projectId,
 				"CANCELLED".equalsIgnoreCase(agentStatus) ? AutomationConstants.STATUS_CANCELLED
@@ -2484,12 +2519,13 @@ final class AutomationRunExecutionService {
 	}
 
 	/**
-	 * Returns the acting user's ID, or the system user when the request carries no
-	 * login token.
+	 * Returns the acting user's primary login, as its user id and login type, or
+	 * the system user, with no login type, when the request carries no login token.
 	 */
-	private String currentUserId() {
-		return requestInsight.getUser().getPrimaryLoginToken() == null ? AutomationConstants.SYSTEM_USER_ID
-				: requestInsight.getUser().getPrimaryLoginToken().getId();
+	private Pair<String, String> currentUser() {
+		AccessToken token = requestInsight.getUser().getPrimaryLoginToken();
+		return token == null ? Pair.with(AutomationConstants.SYSTEM_USER_ID, (String) null)
+				: Pair.with(token.getId(), token.getProvider().getLabel());
 	}
 
 	/**

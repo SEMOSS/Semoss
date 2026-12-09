@@ -86,6 +86,7 @@ import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossMCPException;
@@ -350,6 +351,7 @@ public final class MCPUtility {
 		}
 
 		PyTranslator pyt = null;
+		boolean useUserSandbox = false;
 		if (engine instanceof IProject) {
 			String pyEngine = "user";
 			if (engine.getSmssProp().containsKey(Constants.USE_PYTHON)) {
@@ -364,10 +366,15 @@ public final class MCPUtility {
 			User user = insight.getUser();
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 				user.getSandbox().grantProject(user, engine.getEngineId());
+				useUserSandbox = (pyt == null);
 			}
 		}
 		if (pyt == null) {
 			pyt = insight.getPyTranslator();
+		}
+		// Resolve after the worker is started so cold-start deposits have been replayed.
+		if (useUserSandbox) {
+			pyFolderLoc = insight.getUser().getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
 		}
 
 		// Use a scope-namespaced alias so concurrent calls for different scopes
@@ -502,15 +509,9 @@ public final class MCPUtility {
 					paramString.append(", ");
 				}
 
-				paramString.append(propName).append("=");
-
-				// handle json by simple tostring
-				if (propValue instanceof JSONObject || propValue instanceof JSONArray) {
-					paramString.append(propValue.toString());
-				} else {
-					// use GSON
-					paramString.append(GSON.toJson(propValue));
-				}
+				// the model can send any text, so the value is written for the reactor
+				// to read back unchanged
+				paramString.append(propName).append("=").append(PixelUtility.toPixelJson(propValue));
 			}
 		}
 

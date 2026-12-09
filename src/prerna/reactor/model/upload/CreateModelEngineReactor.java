@@ -39,6 +39,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
@@ -47,7 +50,9 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
@@ -67,7 +72,8 @@ public class CreateModelEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateModelEngineReactor.class);
 
-	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.MODEL.getKey();
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
+			+ ReactorKeysEnum.MODEL.getKey();
 
 	public CreateModelEngineReactor() {
 		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.MODEL_DETAILS.getKey(),
@@ -83,7 +89,9 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyModelAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding model engines is kept for admins, a user who is not an admin
+		// is refused
+		if (CatalogAdminSettings.adminOnly(Resource.MODEL, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -97,6 +105,9 @@ public class CreateModelEngineReactor extends AbstractReactor {
 					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 
+		// The static catalog fills in what the caller left out and the values are
+		// validated; the description is saved as engine metadata, everything else
+		// goes to MODELMETADATA, and the smss gets only the properties it keeps
 		Map<String, Object> suppliedModelDetails = new LinkedHashMap<>(getModelDetails());
 		StaticModelMetadataCatalog.applyStaticDefaults(suppliedModelDetails);
 		Map<String, Object> modelMetadata = SecurityModelMetadataUtils.normalizeModelDetails(suppliedModelDetails);
@@ -105,8 +116,10 @@ public class CreateModelEngineReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
 		NounMetadata warning = null;
+		// When making models public is kept for admins, a public request from a
+		// user who is not an admin creates a private engine and returns a warning
 		if (global) {
-			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.MODEL)
+			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.MODEL, Operation.SET_PUBLIC)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -163,8 +176,15 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			model.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(modelId, modelName, model, smssFile);
 			SecurityEngineUtils.addEngine(modelId, global, user);
+			Object routerConfig = modelDetails.get(ModelRouterEngine.ROUTER_CONFIG_JSON);
+			// A router's config names the models it sends to, which are saved as
+			// its dependencies
+			if (routerConfig instanceof String routerJson) {
+				CatalogDependencyDerivation.syncRouterJson(user, modelId, routerJson);
+			}
 			if (modelDescription != null) {
-				SecurityEngineUtils.updateEngineMetadata(user, modelId, Map.of(Constants.DESCRIPTION, modelDescription));
+				SecurityEngineUtils.updateEngineMetadata(user, modelId,
+						Map.of(Constants.DESCRIPTION, modelDescription));
 			}
 
 			SecurityEngineUtils.addEngineOwner(user, modelId);
@@ -175,6 +195,8 @@ public class CreateModelEngineReactor extends AbstractReactor {
 		} catch (Exception e) {
 			classLogger.error("Failed to create model engine {} ({})", modelName, modelId, e);
 			UploadUtilities.cleanUpCreateNewError(model, modelId, tempSmss, smssFile, specificEngineFolder);
+			// cleanUpCreateNewError leaves the security database alone, so the
+			// engine's rows there, its model metadata included, are deleted here
 			if (SecurityEngineUtils.containsEngineId(modelId)) {
 				SecurityEngineUtils.deleteEngine(user, modelId);
 			}

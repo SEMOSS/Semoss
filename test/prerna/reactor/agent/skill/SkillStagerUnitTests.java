@@ -28,10 +28,15 @@
 package prerna.reactor.agent.skill;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.List;
 import java.util.Map;
 
@@ -44,12 +49,22 @@ import prerna.auth.utils.SecurityProjectUtils;
 
 /**
  * Which attached skills a run stages: only one the person can view or the agent
- * was given, checked before the skill is loaded.
+ * was given, checked before the skill is loaded. A staged skill is copied again
+ * whenever its folder no longer matches the copy, whatever the files'
+ * timestamps.
  */
 class SkillStagerUnitTests {
 
+	private static final String SKILL_ID = "myskill";
+	private static final String SLUG = "my-skill";
+	private static final FileTime OLDER = FileTime.fromMillis(1_700_000_000_000L);
+	private static final FileTime NEWER = FileTime.fromMillis(1_700_000_100_000L);
+
 	@TempDir
 	Path workingDir;
+
+	@TempDir
+	Path skillSource;
 
 	@Test
 	void aSkillThePersonCannotViewAndTheAgentWasNotGivenIsLeftOutWithoutBeingLoaded() {
@@ -77,6 +92,108 @@ class SkillStagerUnitTests {
 			security.verifyNoInteractions();
 			skills.verifyNoInteractions();
 		}
+	}
+
+	@Test
+	void anUnchangedSkillIsNotCopiedAgain() throws IOException {
+		writeSkill();
+		stageMySkill();
+		Path marker = Files.writeString(staged("marker.txt"), "left by the last run");
+
+		stageMySkill();
+
+		assertTrue(Files.exists(marker));
+	}
+
+	@Test
+	void deletingAFileThatIsNotTheNewestCopiesTheSkillAgain() throws IOException {
+		writeSkill();
+		stageMySkill();
+		Files.delete(skillSource.resolve("references/older.md"));
+
+		stageMySkill();
+
+		assertFalse(Files.exists(staged("references/older.md")));
+		assertTrue(Files.exists(staged("SKILL.md")));
+	}
+
+	@Test
+	void renamingAFileCopiesTheSkillAgain() throws IOException {
+		writeSkill();
+		stageMySkill();
+		Files.move(skillSource.resolve("references/older.md"), skillSource.resolve("references/renamed.md"));
+
+		stageMySkill();
+
+		assertFalse(Files.exists(staged("references/older.md")));
+		assertEquals("older reference", Files.readString(staged("references/renamed.md")));
+	}
+
+	@Test
+	void aFileAddedWithAnOldTimestampCopiesTheSkillAgain() throws IOException {
+		writeSkill();
+		stageMySkill();
+		write("references/uploaded.md", "uploaded reference", OLDER);
+
+		stageMySkill();
+
+		assertEquals("uploaded reference", Files.readString(staged("references/uploaded.md")));
+	}
+
+	@Test
+	void anEditThatKeepsTheSizeAndTimestampCopiesTheSkillAgain() throws IOException {
+		writeSkill();
+		stageMySkill();
+		write("references/older.md", "newer reference", OLDER);
+
+		stageMySkill();
+
+		assertEquals("newer reference", Files.readString(staged("references/older.md")));
+	}
+
+	/**
+	 * Writes a skill whose SKILL.md is the newest file and whose reference is
+	 * older.
+	 */
+	private void writeSkill() throws IOException {
+		write("SKILL.md", "---\nname: my-skill\n---\nBody", NEWER);
+		write("references/older.md", "older reference", OLDER);
+	}
+
+	/**
+	 * Writes a file into the skill's source folder and sets its last-modified time.
+	 */
+	private void write(String relativePath, String content, FileTime modified) throws IOException {
+		Path file = skillSource.resolve(relativePath);
+		Files.createDirectories(file.getParent());
+		Files.writeString(file, content);
+		Files.setLastModifiedTime(file, modified);
+	}
+
+	/**
+	 * Stages the skill for a person who can view it, and checks nothing was left
+	 * out.
+	 */
+	private void stageMySkill() {
+		User person = mock(User.class);
+		try (MockedStatic<SecurityProjectUtils> security = mockStatic(SecurityProjectUtils.class);
+				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
+			security.when(() -> SecurityProjectUtils.userCanViewProject(person, SKILL_ID)).thenReturn(true);
+			skills.when(() -> SkillProjects.resolve(SKILL_ID))
+					.thenReturn(new SkillProjects.SkillInfo(SKILL_ID, SLUG, SLUG, null, SLUG, skillSource, true));
+
+			List<SkillStager.SkillNotLoaded> notLoaded = SkillStager.stage(workingDir.toString(),
+					List.of(Map.of("skill_id", SKILL_ID)), person);
+
+			assertEquals(List.of(), notLoaded);
+		}
+	}
+
+	/**
+	 * Where a file of the skill sits in the run's working directory.
+	 */
+	private Path staged(String relativePath) {
+		return workingDir.resolve(".claude/skills").resolve(SLUG).resolve(relativePath);
 	}
 
 }

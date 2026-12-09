@@ -31,10 +31,11 @@ import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.util.Collection;
 
+import org.javatuples.Pair;
+
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.AccessToken;
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.AbstractModelEngine;
@@ -215,9 +216,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 
 		// usage belongs to the primary login, by its id and type
 		AccessToken userToken = user.getPrimaryLoginToken();
-		String userId = userToken.getId();
-		AuthProvider primaryLogin = user.getPrimaryLogin();
-		String userType = primaryLogin == null ? null : primaryLogin.getLabel();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 		String userName = userToken.getName();
 		String userUsername = userToken.getUsername();
 		String userEmail = userToken.getEmail();
@@ -251,7 +250,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 		// TODO this needs to be moved to wherever we "publish" a new LLM/agent
 		if (!ModelInferenceLogsUtils.doModelIsRegistered(engine.getEngineId())) {
 			ModelInferenceLogsUtils.doCreateNewAgent(engine.getEngineId(), engine.getEngineName(), null, agentType,
-					user.getPrimaryLoginToken().getId());
+					userIdAndType);
 		}
 
 		// @formatter:off
@@ -262,7 +261,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 				roomId,
 				roomName, 
 				null, 
-				userId,
+				userIdAndType,
 				userName,
 				userEmail,
 				agentType,
@@ -277,7 +276,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 
 		if (this.context != null) {
 			// set the context for the room / insight
-			ModelInferenceLogsUtils.setRoomContext(roomId, userId, context);
+			ModelInferenceLogsUtils.setRoomContext(roomId, userIdAndType, context);
 		}
 
 		boolean keepInputOutput = false;
@@ -316,8 +315,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 			insightId,
 			this.sessionId,
 			this.roomId,
-			userId,
-			userType,
+			userIdAndType,
 			userName,
 			userEmail,
 			this.billedSourceType,
@@ -343,8 +341,7 @@ public class ModelEngineInferenceLogsWorker implements Runnable {
 			insightId,
 			this.sessionId,
 			this.roomId,
-			userId,
-			userType,
+			userIdAndType,
 			userName,
 			userEmail,
 			this.billedSourceType,

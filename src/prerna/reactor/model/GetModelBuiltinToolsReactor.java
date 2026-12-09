@@ -72,11 +72,10 @@ public class GetModelBuiltinToolsReactor extends AbstractReactor {
 
 	static final String SERVING_PROVIDER_KEY = "servingProvider";
 	static final String MODEL_PROVIDER_KEY = "modelProvider";
-	static final String MODEL_ID_KEY = "modelId";
 
 	public GetModelBuiltinToolsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ENGINE.getKey(), SERVING_PROVIDER_KEY, MODEL_PROVIDER_KEY,
-				MODEL_ID_KEY };
+				ReactorKeysEnum.MODEL_ID.getKey() };
 		this.keyRequired = new int[] { 0, 0, 0, 0 };
 	}
 
@@ -86,7 +85,7 @@ public class GetModelBuiltinToolsReactor extends AbstractReactor {
 		String engineId = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.ENGINE.getKey()));
 		String servingProviderInput = ValueUtils.trimToNull(this.keyValue.get(SERVING_PROVIDER_KEY));
 		String modelProviderInput = ValueUtils.trimToNull(this.keyValue.get(MODEL_PROVIDER_KEY));
-		String modelIdInput = ValueUtils.trimToNull(this.keyValue.get(MODEL_ID_KEY));
+		String modelIdInput = ValueUtils.trimToNull(this.keyValue.get(ReactorKeysEnum.MODEL_ID.getKey()));
 
 		// an existing engine resolves everything itself; the explicit inputs
 		// serve the import flow, where the engine does not exist yet
@@ -203,7 +202,7 @@ public class GetModelBuiltinToolsReactor extends AbstractReactor {
 						"Who hosts the model (openai, anthropic, google, bedrock, azure); the SMSS MODEL_TYPE values are also accepted")
 				.key(MODEL_PROVIDER_KEY,
 						"Who made the model (openai, anthropic, google); inferred from the model id when omitted")
-				.key(MODEL_ID_KEY,
+				.key(ReactorKeysEnum.MODEL_ID,
 						"The provider model id, used to infer the model provider and evaluate per-tool model constraints");
 	}
 }

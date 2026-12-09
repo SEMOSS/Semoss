@@ -43,7 +43,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
+
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
 
 import prerna.om.Insight;
 import prerna.om.Pixel;
@@ -110,6 +114,56 @@ public class PixelUtilityUnitTests {
 		assertEquals("a\\u004", PixelUtility.decodeEscapedString("a\\u004"));
 		// exactly 4 hex characters is decodable even at the very end of the input
 		assertEquals("aA", PixelUtility.decodeEscapedString("a\\u0041"));
+	}
+
+	////////////////////////////////////////////////////////////////////////////////
+	// pixel value writing
+	////////////////////////////////////////////////////////////////////////////////
+
+	@Test
+	void toPixelJson_writesStringsWithJsonEscapes() {
+		assertEquals("\"say \\\"hi\\\"\\nC:\\\\temp\\\\\"", PixelUtility.toPixelJson("say \"hi\"\nC:\\temp\\"));
+	}
+
+	@Test
+	void toPixelJson_escapesOnlyALeadingAngleBracket() {
+		String escapedLessThan = "\\" + "u003c";
+		assertEquals("\"" + escapedLessThan + "encode>x</encode>\"", PixelUtility.toPixelJson("<encode>x</encode>"));
+		assertEquals("\"a < b\"", PixelUtility.toPixelJson("a < b"));
+	}
+
+	@Test
+	void toPixelJson_writesListsMapsNumbersAndNull() {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("<key>", List.of("a", 1, true));
+		map.put("n", 2.5);
+
+		assertEquals("{\"" + "\\" + "u003ckey>\":[\"a\",1,true],\"n\":2.5}", PixelUtility.toPixelJson(map));
+		assertEquals("null", PixelUtility.toPixelJson(null));
+	}
+
+	@Test
+	void toPixelJson_writesOrgJsonValues() {
+		JSONObject json = new JSONObject().put("path", "C:\\temp\\");
+
+		assertEquals("{\"path\":\"C:\\\\temp\\\\\"}", PixelUtility.toPixelJson(json));
+	}
+
+	@Test
+	void toPixelJson_writesAGsonTreeAsItIs() {
+		JsonObject tree = new JsonObject();
+		tree.add("empty", JsonNull.INSTANCE);
+
+		assertEquals("{\"empty\":null}", PixelUtility.toPixelJson(tree));
+	}
+
+	@Test
+	void toPixelJson_decodesBackToTheSameText() {
+		List<String> texts = List.of("plain", "C:\\temp\\", "say \"hi\"", "<encode>x</encode>",
+				"tab\tand" + (char) 1 + "control", "a < b > c");
+		for (String text : texts) {
+			assertEquals(text, PixelUtility.decodePixelStringLiteral(PixelUtility.toPixelJson(text)));
+		}
 	}
 
 	////////////////////////////////////////////////////////////////////////////////
@@ -253,6 +307,23 @@ public class PixelUtilityUnitTests {
 		assertEquals(2, parsed.size());
 		assertTrue(parsed.get(0).contains("AddPanel"));
 		assertTrue(parsed.get(1).contains("<encode>a b</encode>"));
+	}
+
+	@Test
+	void parsePixel_endsAStringAtTheQuoteAfterAnEscapedBackslash() throws Exception {
+		List<String> parsed = PixelUtility.parsePixel("Foo(a=[\"C:\\\\temp\\\\\"], b=[\"y\"]); Bar(c=[1]);");
+
+		assertEquals(2, parsed.size());
+		assertTrue(parsed.get(0).contains("Foo"));
+		assertTrue(parsed.get(1).contains("Bar"));
+	}
+
+	@Test
+	void parsePixel_readsValuesWrittenByToPixelJson() throws Exception {
+		String pixel = "Foo(a=[" + PixelUtility.toPixelJson("ends with \\") + "], b=["
+				+ PixelUtility.toPixelJson("<encode>x") + "]);";
+
+		assertEquals(1, PixelUtility.parsePixel(pixel).size());
 	}
 
 	@Test
