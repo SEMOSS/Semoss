@@ -997,6 +997,54 @@ public class ClientProcessWrapper {
 	}
 
 	/**
+	 * A folder the host writes a file into for a jailed worker to read and delete, as the host
+	 * and the worker each name it.
+	 *
+	 * @param host     the folder on the host
+	 * @param inWorker the same folder as the worker sees it
+	 */
+	public record WorkerScratchFolder(java.nio.file.Path host, String inWorker) {
+	}
+
+	/**
+	 * Returns the folder an engine query's result file goes in for a fakechroot or namespace
+	 * worker: the worker's own server folder, which the worker can always read and write. The
+	 * insight's folder is not always in the jail: a user who can only view a project gets a
+	 * read-only copy of it, so a file written later into a saved insight's folder never shows up
+	 * there.
+	 *
+	 * @return the folder, or null when the worker is in neither jail, is not started by this
+	 *         wrapper (debug), or has no server folder
+	 */
+	public WorkerScratchFolder jailedWorkerScratchFolder() {
+		SymlinkHelper helper = this.chrootSymlinkHelper;
+		String dir = this.serverDirectory;
+		if (helper == null || this.debug || this.openshell != null || dir == null || dir.isBlank()) {
+			return null;
+		}
+		java.nio.file.Path host = Paths.get(dir).toAbsolutePath().normalize();
+		switch (helper.getSandboxMode()) {
+		case NAMESPACE:
+			// the launcher binds the server folder read-write at the same path
+			return new WorkerScratchFolder(host, host.toString().replace("\\", "/"));
+		case FAKECHROOT: {
+			// the server folder is made inside the user's chroot folder, which is the worker's /
+			String chroot = helper.getUserChrootFolder();
+			if (chroot == null) {
+				return null;
+			}
+			java.nio.file.Path root = Paths.get(chroot).toAbsolutePath().normalize();
+			if (!host.startsWith(root) || host.equals(root)) {
+				return null;
+			}
+			return new WorkerScratchFolder(host, "/" + root.relativize(host).toString().replace("\\", "/"));
+		}
+		default:
+			return null;
+		}
+	}
+
+	/**
 	 * @return the socket client connected to the server process, or null if not yet
 	 *         created
 	 */

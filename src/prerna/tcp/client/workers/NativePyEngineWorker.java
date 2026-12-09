@@ -73,8 +73,9 @@ public class NativePyEngineWorker implements Runnable {
 	}
 
 	/**
-	 * Creates a worker that writes the query results to a file in the insight's
-	 * folder, unless the request asks for JSON.
+	 * Creates a worker that writes the query results to a file the asking process
+	 * can read (the insight's folder, unless that process runs in a sandbox that may
+	 * not see it), unless the request asks for JSON.
 	 *
 	 * @param user    the user the query runs as
 	 * @param ps      the request from the Python process
@@ -106,6 +107,15 @@ public class NativePyEngineWorker implements Runnable {
 			String fileLocation = nonoDir.resolve(name).toString();
 			Utility.writeResultToJson(fileLocation, wrapper, null, ESCAPE_QUOTES);
 			ps.payload = new Object[] { fileLocation.replace("\\", "/") };
+			return;
+		}
+		ClientProcessWrapper.WorkerScratchFolder jailDir = this.sandbox == null ? null
+				: this.sandbox.jailedWorkerScratchFolder();
+		if (jailDir != null) {
+			// a fakechroot or namespace worker may not see the insight folder (a view-only user's
+			// saved insight is a read-only copy in the jail), so write where it can read and delete
+			Utility.writeResultToJson(jailDir.host().resolve(name).toString(), wrapper, null, ESCAPE_QUOTES);
+			ps.payload = new Object[] { jailDir.inWorker() + "/" + name };
 			return;
 		}
 		if (this.sandbox == null || !this.sandbox.isOpenShell()) {
