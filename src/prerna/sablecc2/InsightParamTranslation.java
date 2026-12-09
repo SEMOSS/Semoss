@@ -68,88 +68,90 @@ public class InsightParamTranslation extends DepthFirstAdapter {
 
 	// require a single panel
 	private Set<String> panelsCreated = new HashSet<String>();
-	
+
 	@Override
 	public void caseARoutineConfiguration(ARoutineConfiguration node) {
-        List<PRoutine> copy = new ArrayList<PRoutine>(node.getRoutine());
-        for(PRoutine e : copy) {
+		List<PRoutine> copy = new ArrayList<PRoutine>(node.getRoutine());
+		for (PRoutine e : copy) {
 //        	String expression = e.toString();
 //        	LOGGER.info("Processing " + expression);
-        	e.apply(this);
-        }
+			e.apply(this);
+		}
 	}
-	
+
 	@Override
 	public void inAOperation(AOperation node) {
 		defaultIn(node);
-        
-        String reactorId = node.getId().toString().trim();
-        if(reactorId.equals("AddPanel")) {
+
+		String reactorId = node.getId().toString().trim();
+		if (reactorId.equals("AddPanel")) {
 			// store order of panel creation
 			POpInput input = node.getOpInput();
-			if(input == null) {
+			if (input == null) {
 				// person is doing AddPanel() by itself
-	        	panelsCreated.add("randomPanel_" + UUID.randomUUID().toString());
+				panelsCreated.add("randomPanel_" + UUID.randomUUID().toString());
 			} else {
-	        	String panel = input.toString().trim();
-	        	panelsCreated.add(panel);
+				String panel = input.toString().trim();
+				panelsCreated.add(panel);
 			}
-			
-        } else if (reactorId.equals("Clone")) {
+
+		} else if (reactorId.equals("Clone")) {
 			POpInput closePanelInput = node.getOpInput();
 			String panel = closePanelInput.toString().trim();
-        	panelsCreated.add(panel);
+			panelsCreated.add(panel);
 
-		} else if(reactorId.equals("SetPanelView")) {
-        	String view = node.getOpInput().toString().trim();
-        	if(view.equals("\"param\"")) {
-        		notCacheable = true;
+		} else if (reactorId.equals("SetPanelView")) {
+			String view = node.getOpInput().toString().trim();
+			if (view.equals("\"param\"")) {
+				notCacheable = true;
 
-        		isParam = true;
-        		// need to parse to get the json view
-        		// which is sent as a string
-        		String viewOptions = null;
-    			String encodedViewOptions = null;
-        		LinkedList<POtherOpInput> otherInputs = node.getOtherOpInput();
-        		if(!otherInputs.isEmpty()) {
-        			POtherOpInput otherIn = otherInputs.get(0);
-        			if(otherIn instanceof AOtherOpInput) {
-        				AOtherOpInput otherOpInput = (AOtherOpInput) otherIn;
-        				encodedViewOptions = otherOpInput.getOpInput().toString();
-        			}
-        			if(encodedViewOptions != null) {
-        				encodedViewOptions = PixelUtility.removeSurroundingQuotes(encodedViewOptions);
-        				viewOptions = Utility.decodeURIComponent(encodedViewOptions);
-        				if(viewOptions != null && !viewOptions.isEmpty()) {
-        					try {
-        						this.viewOptionsMap = GSON.fromJson(viewOptions, Map.class);
-        					} catch(JsonSyntaxException e) {
-        						throw new SemossPixelException(new NounMetadata("Panel view is not in a valid JSON format after decoding", 
-        								PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-        					}
-        				}
-        			}
-        		}
-        	} else if(view.equals("\"default-handle\"")) {
-        		notCacheable = true;
-        	} else if(view.equals("\"grid-delta\"")) {
-        		notCacheable = true;
-        	}
-        }
+				isParam = true;
+				// need to parse to get the json view
+				// which is sent as a string
+				String viewOptions = null;
+				String encodedViewOptions = null;
+				LinkedList<POtherOpInput> otherInputs = node.getOtherOpInput();
+				if (!otherInputs.isEmpty()) {
+					POtherOpInput otherIn = otherInputs.get(0);
+					if (otherIn instanceof AOtherOpInput) {
+						AOtherOpInput otherOpInput = (AOtherOpInput) otherIn;
+						encodedViewOptions = otherOpInput.getOpInput().toString();
+					}
+					if (encodedViewOptions != null) {
+						encodedViewOptions = PixelUtility.removeSurroundingQuotes(encodedViewOptions);
+						// an <encode> block is still URI-encoded here; JSON written as text is kept
+						viewOptions = Utility.decodeURIComponentWhenEncoded(encodedViewOptions);
+						if (viewOptions != null && !viewOptions.isEmpty()) {
+							try {
+								this.viewOptionsMap = GSON.fromJson(viewOptions, Map.class);
+							} catch (JsonSyntaxException e) {
+								throw new SemossPixelException(
+										new NounMetadata("Panel view is not in a valid JSON format after decoding",
+												PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+							}
+						}
+					}
+				}
+			} else if (view.equals("\"default-handle\"")) {
+				notCacheable = true;
+			} else if (view.equals("\"grid-delta\"")) {
+				notCacheable = true;
+			}
+		}
 	}
 
 	public boolean notCacheable() {
-		if(panelsCreated.size() == 1 && notCacheable) {
+		if (panelsCreated.size() == 1 && notCacheable) {
 			return true;
 		}
 		return false;
 	}
-	
+
 	public Map<String, Object> getPanelViewJson() {
-		if(panelsCreated.size() == 1 && isParam) {
+		if (panelsCreated.size() == 1 && isParam) {
 			return this.viewOptionsMap;
 		}
-		
+
 		return null;
 	}
 
