@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
@@ -89,38 +90,54 @@ public final class ExpiredAccessRemoval {
 	 * name one of its rows. The resource the access is on comes first.
 	 */
 	enum AccessTable {
-		/** A person's access to an engine: engine id, user id */
-		USER_ON_ENGINE("ENGINEPERMISSION", true, "ENGINEID", "USERID"),
+		/** A person's access to an engine: engine id, user id, login type */
+		USER_ON_ENGINE("ENGINEPERMISSION", true, true, "ENGINEID", "USERID", "TYPE"),
 		/** A team's access to an engine: engine id, team id, team type */
-		TEAM_ON_ENGINE("GROUPENGINEPERMISSION", true, "ENGINEID", "ID", "TYPE"),
+		TEAM_ON_ENGINE("GROUPENGINEPERMISSION", true, false, "ENGINEID", "ID", "TYPE"),
 		/**
 		 * An app's or an engine's access to an engine or a project: the target's id,
 		 * the grantee's id, its catalog type
 		 */
-		ENGINE_ON_ENGINE("ENGINE2ENGINEPERMISSION", true, "ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE"),
-		/** A person's access to a project: project id, user id */
-		USER_ON_PROJECT("PROJECTPERMISSION", true, "PROJECTID", "USERID"),
+		ENGINE_ON_ENGINE("ENGINE2ENGINEPERMISSION", true, false, "ENGINEID", "GRANTEEENGINEID", "GRANTEEENGINETYPE"),
+		/** A person's access to a project: project id, user id, login type */
+		USER_ON_PROJECT("PROJECTPERMISSION", true, true, "PROJECTID", "USERID", "TYPE"),
 		/** A team's access to a project: project id, team id, team type */
-		TEAM_ON_PROJECT("GROUPPROJECTPERMISSION", true, "PROJECTID", "ID", "TYPE"),
-		/** A person's access to an insight: project id, insight id, user id */
-		USER_ON_INSIGHT("USERINSIGHTPERMISSION", true, "PROJECTID", "INSIGHTID", "USERID"),
+		TEAM_ON_PROJECT("GROUPPROJECTPERMISSION", true, false, "PROJECTID", "ID", "TYPE"),
+		/**
+		 * A person's access to an insight: project id, insight id, user id, login type
+		 */
+		USER_ON_INSIGHT("USERINSIGHTPERMISSION", true, true, "PROJECTID", "INSIGHTID", "USERID", "TYPE"),
 		/** A team's access to an insight: project id, insight id, team id, team type */
-		TEAM_ON_INSIGHT("GROUPINSIGHTPERMISSION", true, "PROJECTID", "INSIGHTID", "ID", "TYPE"),
+		TEAM_ON_INSIGHT("GROUPINSIGHTPERMISSION", true, false, "PROJECTID", "INSIGHTID", "ID", "TYPE"),
 		/** A person's place in a custom team: team id, user id, login type */
-		MEMBER_OF_TEAM("CUSTOMGROUPASSIGNMENT", false, "GROUPID", "USERID", "TYPE");
+		MEMBER_OF_TEAM("CUSTOMGROUPASSIGNMENT", false, false, "GROUPID", "USERID", "TYPE");
 
 		private final String tableName;
 		private final boolean hasLevel;
+		/**
+		 * Whether the last key column is a person's login type, which is empty on a
+		 * grant kept with none
+		 */
+		private final boolean hasLoginType;
 		private final List<String> keyColumns;
 
-		AccessTable(String tableName, boolean hasLevel, String... keyColumns) {
+		AccessTable(String tableName, boolean hasLevel, boolean hasLoginType, String... keyColumns) {
 			this.tableName = tableName;
 			this.hasLevel = hasLevel;
+			this.hasLoginType = hasLoginType;
 			this.keyColumns = List.of(keyColumns);
 		}
 
 		String tableName() {
 			return this.tableName;
+		}
+
+		/**
+		 * The columns that name one of the table's rows, the resource the access is on
+		 * first.
+		 */
+		List<String> keyColumns() {
+			return this.keyColumns;
 		}
 	}
 
@@ -194,13 +211,16 @@ public final class ExpiredAccessRemoval {
 
 	/**
 	 * Reads the rows of one table whose end date has passed. A row with a key
-	 * column left empty cannot be named for its removal and is left out.
+	 * column left empty cannot be named for its removal and is left out, apart from
+	 * a person's login type, which a grant kept with none leaves empty.
 	 *
 	 * @param table the table
 	 * @return its ended rows
 	 * @throws Exception when the security database cannot be read
 	 */
 	static List<EndedRow> readEndedRows(AccessTable table) throws Exception {
+		// The key columns, then the level on a table that keeps one, then the end
+		// date, in the order toEndedRow reads them
 		String columns = String.join(", ", table.keyColumns) + (table.hasLevel ? ", PERMISSION" : "") + ", ENDDATE";
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
 		List<EndedRow> rows = QueryExecutionUtility.queryList(SystemEngineRegistry.getSecurityDb(),
@@ -208,7 +228,8 @@ public final class ExpiredAccessRemoval {
 				ps -> ps.setTimestamp(1, now), result -> toEndedRow(table, result));
 		List<EndedRow> named = new ArrayList<>();
 		for (EndedRow row : rows) {
-			if (!row.key().contains(null)) {
+			List<String> required = table.hasLoginType ? row.key().subList(0, row.key().size() - 1) : row.key();
+			if (!required.contains(null)) {
 				named.add(row);
 			}
 		}
@@ -239,10 +260,14 @@ public final class ExpiredAccessRemoval {
 	 */
 	static boolean removeEndedRow(EndedRow row) {
 		AccessTable table = row.table();
+		// Read before the delete takes them away, so the audit trail can name them
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = readUsageLimits(table, row.key());
+		// The row's key, and its end date checked again, so access given again
+		// since the row was read is left in place. An empty key value, only ever a
+		// person's login type, matches an empty column.
 		StringBuilder where = new StringBuilder();
-		for (String column : table.keyColumns) {
-			where.append(column).append(" = ? AND ");
+		for (int i = 0; i < table.keyColumns.size(); i++) {
+			where.append(table.keyColumns.get(i)).append(row.key().get(i) == null ? " IS NULL AND " : " = ? AND ");
 		}
 		where.append("ENDDATE IS NOT NULL AND ENDDATE <= ?");
 		Timestamp now = Utility.getCurrentSqlTimestampUTC();
@@ -253,10 +278,14 @@ public final class ExpiredAccessRemoval {
 						"DELETE FROM " + table.tableName + " WHERE " + where, ps -> {
 							int index = 1;
 							for (String value : row.key()) {
-								ps.setString(index++, value);
+								if (value != null) {
+									ps.setString(index++, value);
+								}
 							}
 							ps.setTimestamp(index, now);
 						});
+				// Only the delete that removed the row removes its limit, in the same
+				// transaction
 				if (count > 0) {
 					deleteUsageLimit(connection, table, row.key());
 				}
@@ -266,20 +295,40 @@ public final class ExpiredAccessRemoval {
 			classLogger.error("Failed to remove the ended access {}", row.describe(), e);
 			return false;
 		}
+		// Another server removed the row first, or it was given again; either way
+		// this call records nothing
 		if (deleted == 0) {
 			return false;
 		}
+		// After the commit, so the limits cached on this server are read again
 		SecurityModelUsageLimitUtils.markChanged();
-		recordRemoval(table, row.key(), row.level(), row.endDate());
+		recordRemoval(table, row.key(), row.level(), row.endDate(), UserAuditTrailUtils.PERMISSION_EXPIRED_ACTION,
+				EXPIRED);
 		if (!limits.isEmpty()) {
-			ModelUsageLimitAudit.recordRemovedWithExpiredGrant(row.key().get(0), limits);
+			ModelUsageLimitAudit.recordRemovedBySemoss(row.key().get(0), limits, EXPIRED, true);
 		}
 		return true;
 	}
 
-	private static void deleteUsageLimit(Connection connection, AccessTable table, List<String> key) throws Exception {
+	/**
+	 * Removes the usage limit on a grant to a model that is being removed, in the
+	 * caller's transaction: a person's Direct Limits of the grant's login type, or
+	 * of none for a grant kept with none, a team's Team Limit, or an app's or an
+	 * engine's limit. A grant on a project or an insight, or a team membership, has
+	 * none.
+	 *
+	 * @param connection the security database connection, in the caller's
+	 *                   transaction
+	 * @param table      the table the grant is in
+	 * @param key        the grant's key, the engine id first
+	 * @throws Exception when the limit cannot be removed
+	 */
+	static void deleteUsageLimit(Connection connection, AccessTable table, List<String> key) throws Exception {
+		// A person's limit goes with the grant of its login. A person's or a team's
+		// grant on a project or an insight, and a team membership, have no limit
 		switch (table) {
-		case USER_ON_ENGINE -> SecurityModelUsageLimitUtils.deleteDirectLimits(connection, key.get(0), key.get(1));
+		case USER_ON_ENGINE ->
+			SecurityModelUsageLimitUtils.deleteDirectLimits(connection, key.get(0), key.get(1), key.get(2));
 		case TEAM_ON_ENGINE -> SecurityModelUsageLimitUtils.setLimit(connection,
 				ModelUsageLimitKey.team(key.get(0), key.get(1), key.get(2)), null, null);
 		case ENGINE_ON_ENGINE -> SecurityModelUsageLimitUtils.setLimit(connection,
@@ -300,7 +349,7 @@ public final class ExpiredAccessRemoval {
 	 * @param key   the grant's key, the engine id first
 	 * @return the limits on the grant, by key
 	 */
-	private static Map<ModelUsageLimitKey, ModelUsageLimit> readUsageLimits(AccessTable table, List<String> key) {
+	static Map<ModelUsageLimitKey, ModelUsageLimit> readUsageLimits(AccessTable table, List<String> key) {
 		ModelUsageLimitKey.Type type = switch (table) {
 		case USER_ON_ENGINE -> ModelUsageLimitKey.Type.USER;
 		case TEAM_ON_ENGINE -> ModelUsageLimitKey.Type.TEAM;
@@ -312,49 +361,57 @@ public final class ExpiredAccessRemoval {
 		}
 		String engineId = key.get(0);
 		String subjectId = key.get(1);
-		String subjectType = table == AccessTable.TEAM_ON_ENGINE || table == AccessTable.ENGINE_ON_ENGINE ? key.get(2)
-				: null;
+		// A person, a team or a grantee is matched on its type too: a person's grant
+		// kept with no login type has the limit kept with none
+		String subjectType = key.get(2);
 		Map<ModelUsageLimitKey, ModelUsageLimit> limits = new LinkedHashMap<>();
 		try {
 			SecurityModelUsageLimitUtils.getEngineLimits(engineId).forEach((limitKey, limit) -> {
 				if (limitKey.type() == type && engineId.equals(limitKey.engineId())
 						&& subjectId.equals(limitKey.subjectId())
-						&& (subjectType == null || subjectType.equals(limitKey.subjectType()))) {
+						&& Objects.equals(subjectType, limitKey.subjectType())) {
 					limits.put(limitKey, limit);
 				}
 			});
 		} catch (RuntimeException e) {
-			classLogger.warn("Unable to read the usage limits on the ended access {} {}", table.tableName, key, e);
+			classLogger.warn("Unable to read the usage limits on the access {} {}", table.tableName, key, e);
 			return Map.of();
 		}
 		return limits;
 	}
 
 	/**
-	 * Records access SEMOSS removed because its end date passed, with SEMOSS as the
-	 * actor: Access Ended on the engine, project or insight, naming the person,
-	 * team, app or engine that had it and the level it gave, or a team member
-	 * removed for a place in a custom team. A failure to record is logged, since
-	 * the access is already removed.
+	 * Records access SEMOSS removed itself, with SEMOSS as the actor, on the
+	 * engine, project or insight, naming the person, team, app or engine that had
+	 * it and the level it gave, or a team member removed for a place in a custom
+	 * team. Access whose end date passed is recorded as Access Ended. A failure to
+	 * record is logged, since the access is already removed.
 	 *
 	 * @param table   the table the access was in
 	 * @param key     the values of the table's key columns, in their order
 	 * @param level   the access level it gave, or null when it is not known or is a
 	 *                team membership
-	 * @param endDate when it ended, or null when it is not known
+	 * @param endDate when it ended, or null when it had no end date
+	 * @param action  the action to record, such as
+	 *                {@link UserAuditTrailUtils#PERMISSION_EXPIRED_ACTION}, or null
+	 *                for the event type's name
+	 * @param reason  why SEMOSS removed it, such as EXPIRED
 	 */
-	private static void recordRemoval(AccessTable table, List<String> key, Integer level, Timestamp endDate) {
+	static void recordRemoval(AccessTable table, List<String> key, Integer level, Timestamp endDate, String action,
+			String reason) {
 		try {
 			AuditEvent event = new AuditEvent()
 					.eventType(table == AccessTable.MEMBER_OF_TEAM ? AuditEventType.GROUP_MEMBER_REMOVE
 							: AuditEventType.PERMISSION_DELETE)
-					.action(UserAuditTrailUtils.PERMISSION_EXPIRED_ACTION).status(AuditStatus.SUCCESS).systemActor();
+					.action(action).status(AuditStatus.SUCCESS).systemActor();
 			Map<String, Object> details = new LinkedHashMap<>();
 			switch (table) {
 			case USER_ON_ENGINE, TEAM_ON_ENGINE ->
 				event.target(SecurityEngineUtils.getAuditTargetType(key.get(0)), key.get(0), null).context(null,
 						key.get(0), null, null);
 			case ENGINE_ON_ENGINE -> {
+				// ENGINE2ENGINEPERMISSION also holds the grants a project gives, so an id
+				// that is no engine but is a project is recorded on the project
 				if (!SecurityEngineUtils.engineExists(key.get(0)) && SecurityProjectUtils.projectExists(key.get(0))) {
 					event.target(AuditTargetType.PROJECT, key.get(0), null).context(key.get(0), null, null, null);
 				} else {
@@ -368,13 +425,15 @@ public final class ExpiredAccessRemoval {
 				event.target(AuditTargetType.INSIGHT, key.get(1), null).context(key.get(0), null, key.get(1), null);
 			case MEMBER_OF_TEAM -> event.target(AuditTargetType.GROUP, key.get(0), key.get(0));
 			}
+			// A person is named by their id and login type, which a grant kept with
+			// none leaves empty
 			switch (table) {
 			case USER_ON_ENGINE, USER_ON_PROJECT -> {
-				event.subject(key.get(1), null, null);
+				event.subject(key.get(1), key.get(2), null);
 				details.put("granteeId", key.get(1));
 			}
 			case USER_ON_INSIGHT -> {
-				event.subject(key.get(2), null, null);
+				event.subject(key.get(2), key.get(3), null);
 				details.put("granteeId", key.get(2));
 			}
 			case TEAM_ON_ENGINE, TEAM_ON_PROJECT -> {
@@ -394,7 +453,7 @@ public final class ExpiredAccessRemoval {
 				details.put("groupType", SecurityGroupManagerUtils.CUSTOM_GROUP_TYPE);
 			}
 			}
-			details.put("reason", EXPIRED);
+			details.put("reason", reason);
 			if (endDate != null) {
 				details.put("endDate", endDate.toLocalDateTime().toString());
 			}
@@ -403,7 +462,7 @@ public final class ExpiredAccessRemoval {
 			}
 			UserAuditTrailUtils.recordEvent(event.details(details));
 		} catch (RuntimeException e) {
-			classLogger.warn("Unable to audit the ended access {} {}", table.tableName, key, e);
+			classLogger.warn("Unable to audit the removed access {} {}", table.tableName, key, e);
 		}
 	}
 }

@@ -82,6 +82,7 @@ public final class AutomationConstants {
 	public static final String TOTAL_NODES = "TOTAL_NODES";
 	public static final String COMPLETED_NODES = "COMPLETED_NODES";
 	public static final String CREATED_BY = "CREATED_BY";
+	public static final String CREATED_BY_TYPE = "CREATED_BY_TYPE";
 	public static final String CANCEL_REQUESTED = "CANCEL_REQUESTED";
 	public static final String RESULT_SUMMARY_COL = "RESULT_SUMMARY";
 
@@ -100,7 +101,10 @@ public final class AutomationConstants {
 	public static final String OUTPUT_VAR_NAME = "OUTPUT_VAR_NAME";
 	/** Internal durable discriminator for node output storage semantics. */
 	public static final String OUTPUT_KIND = "OUTPUT_KIND";
-	/** Output kind for an immutable Java table value with independent durable capture. */
+	/**
+	 * Output kind for an immutable Java table value with independent durable
+	 * capture.
+	 */
 	public static final String OUTPUT_KIND_TABLE = "TABLE";
 	public static final String OUTPUT_VALUE = "OUTPUT_VALUE";
 	public static final String OUTPUT_PREVIEW = "OUTPUT_PREVIEW";
@@ -110,7 +114,9 @@ public final class AutomationConstants {
 	public static final String AGENT_RUN_ID = "AGENT_RUN_ID";
 	/** Owning loop node for a dynamically materialized loop-body execution row. */
 	public static final String PARENT_NODE_ID = "PARENT_NODE_ID";
-	/** Zero-based loop iteration for a dynamically materialized body execution row. */
+	/**
+	 * Zero-based loop iteration for a dynamically materialized body execution row.
+	 */
 	public static final String ITERATION_INDEX = "ITERATION_INDEX";
 	/** Canonical graph node represented by a dynamic execution row. */
 	public static final String SOURCE_NODE_ID = "SOURCE_NODE_ID";
@@ -123,6 +129,7 @@ public final class AutomationConstants {
 	public static final String EXPIRES_AT = "EXPIRES_AT";
 	public static final String RESOLVED_AT = "RESOLVED_AT";
 	public static final String RESOLVED_BY = "RESOLVED_BY";
+	public static final String RESOLVED_BY_TYPE = "RESOLVED_BY_TYPE";
 	public static final String WAIT_TYPE_AGENT_ACTION = "AGENT_ACTION";
 	public static final String WAIT_STATUS_PENDING = "PENDING";
 	public static final String WAIT_STATUS_RESUMING = "RESUMING";
@@ -211,6 +218,7 @@ public final class AutomationConstants {
 	public static final String NODE_VECTOR_DELETE = "vector.delete";
 	public static final String NODE_FUNCTION_EXECUTE = "function.execute";
 	public static final String NODE_APP_PIXEL = "app.pixel";
+	public static final String NODE_EXPORT_TEMPLATE_PPTX = "export.template_pptx";
 	public static final String NODE_AGENT_RUN = "agent.run";
 	public static final String NODE_CONTROL_WAIT = "control.wait";
 	public static final String NODE_CONTROL_IF = "control.if";
@@ -288,7 +296,10 @@ public final class AutomationConstants {
 	public static final String CONFIG_HARNESS_TYPE = "harnessType";
 	public static final String CONFIG_WORKSPACE_ID = "workspaceId";
 	public static final String CONFIG_SKILLS = "skills";
-	/** Extra MCP engines or projects for an agent node's room, as {id, name, type} like a room's own mcp option. */
+	/**
+	 * Extra MCP engines or projects for an agent node's room, as {id, name, type}
+	 * like a room's own mcp option.
+	 */
 	public static final String CONFIG_MCPS = "mcps";
 	public static final String CONFIG_COLLABORATION_ROUTINE = "collaborationRoutine";
 	public static final String CONFIG_ROUTINE_ID = "routineId";
@@ -363,7 +374,9 @@ public final class AutomationConstants {
 	public static final String NODE_FIELD_TYPE = "type";
 	public static final String NODE_FIELD_LABEL = "label";
 	public static final String NODE_FIELD_CONFIG = "config";
-	/** Nested acyclic graph owned by a container node such as {@code control.loop}. */
+	/**
+	 * Nested acyclic graph owned by a container node such as {@code control.loop}.
+	 */
 	public static final String NODE_FIELD_BODY = "body";
 	public static final String NODE_FIELD_OUTPUT_VAR = "outputVar";
 	public static final String EDGE_FIELD_SOURCE = "source";
@@ -398,7 +411,9 @@ public final class AutomationConstants {
 
 	public static final String RESULT_NODE_RESULTS = "nodeResults";
 	public static final String RESULT_SAVED_RESULTS = "savedResults";
-	/** Ephemeral Insight workspace for an active or recently completed local run. */
+	/**
+	 * Ephemeral Insight workspace for an active or recently completed local run.
+	 */
 	public static final String RESULT_EXECUTION_INSIGHT_ID = "executionInsightId";
 	public static final String RESULT_CANCEL_REQUESTED = "cancelRequested";
 	public static final String RESULT_SIGNALLED_LOCALLY = "signalledLocally";

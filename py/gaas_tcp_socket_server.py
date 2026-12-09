@@ -3,6 +3,7 @@ import logging
 import sys
 import socket
 import socketserver
+import struct
 import threading
 import asyncio
 import os
@@ -45,6 +46,7 @@ class Server(socketserver.ThreadingTCPServer):
         blocking=False,
         logger_level: str = "INFO",
         uds_path=None,
+        allowed_client_pid=None,
         engine_owned=False,
         persist=False,
     ):
@@ -53,6 +55,7 @@ class Server(socketserver.ThreadingTCPServer):
         self.stop = False
         self.port = port
         self.uds_path = uds_path
+        self.allowed_client_pid = allowed_client_pid
         self.max_count = max_count
         self.cur_count = 0
         # A persistent worker belongs to a user, not to a connection: it outlives any
@@ -95,6 +98,11 @@ class Server(socketserver.ThreadingTCPServer):
         socketserver.ThreadingTCPServer.__init__(
             self, self.server_address, handler_class
         )
+        if self.uds_path:
+            try:
+                os.chmod(self.uds_path, 0o600)
+            except OSError:
+                pass
         # Set up a TCP/IP server
         self.logger.info("Ready to start server")
         if timeout > 0:
@@ -161,12 +169,48 @@ class Server(socketserver.ThreadingTCPServer):
             self.stop_it()
         return
 
+    def verify_request(self, request, client_address):
+        if self.uds_path and self.allowed_client_pid is not None:
+            peer_pid = self._get_uds_peer_pid(request)
+            if peer_pid is None or peer_pid != self.allowed_client_pid:
+                self.logger.warning(
+                    "Rejecting unauthorized UDS client pid=%s (expected %s)",
+                    peer_pid,
+                    self.allowed_client_pid,
+                )
+                return False
+        return True
+
+    @staticmethod
+    def _get_uds_peer_pid(sock):
+        try:
+            if hasattr(socket, "SO_PEERCRED"):
+                creds = sock.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+                )
+                peer_pid, _, _ = struct.unpack("3i", creds)
+                return peer_pid
+            if sys.platform == "darwin":
+                # SOL_LOCAL = 0, LOCAL_PEERPID = 0x002 on macOS
+                raw = sock.getsockopt(0, 0x002, struct.calcsize("i"))
+                return struct.unpack("i", raw)[0]
+        except OSError:
+            return None
+        return None
+
     def process_request(self, request, client_address):
         # Count the connection here, not after handle_request() returns: that also
         # returns on a timeout with no client, which used to count a phantom one.
         with self.monitor:
             self.timed_out = False
             self.cur_count += 1
+        if self.uds_path and self.user_mode:
+            # Remove the socket path once our single authorized client connects so no
+            # other process in the container can discover or connect to it.
+            try:
+                os.unlink(self.uds_path)
+            except OSError:
+                pass
         socketserver.ThreadingTCPServer.process_request(self, request, client_address)
 
     def remove_handler(self):
@@ -285,6 +329,13 @@ def parse_args():
         "(used by the namespace sandbox, whose empty netns makes TCP "
         "loopback unreachable)",
     )
+    parser.add_argument(
+        "--allowed-client-pid",
+        type=int,
+        default=None,
+        help="When set with --uds-path, only accept AF_UNIX connections whose "
+        "kernel-verified peer PID (SO_PEERCRED / LOCAL_PEERPID) matches this PID.",
+    )
     return parser.parse_args()
 
 
@@ -342,6 +393,7 @@ if __name__ == "__main__":
         timeout=args.timeout,
         start=args.start,
         uds_path=args.uds_path,
+        allowed_client_pid=args.allowed_client_pid,
         engine_owned=args.engine_owned,
         persist=args.persist,
     )

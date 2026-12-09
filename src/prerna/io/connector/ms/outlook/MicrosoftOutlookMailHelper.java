@@ -184,14 +184,15 @@ public class MicrosoftOutlookMailHelper {
 	private static final Set<String> KEYWORD_JOINS = Set.of("AND", "OR", "NOT", "NEAR", "ONEAR");
 
 	/** What a walk of the folder tree reads of each folder. */
-	private static final String TREE_FOLDER_FIELDS = "id,displayName,totalItemCount,unreadItemCount,childFolderCount";
+	private static final String TREE_FOLDER_FIELDS = "id,displayName,parentFolderId,totalItemCount,unreadItemCount,"
+			+ "childFolderCount";
 
 	/** How many folders one read of a level of the folder tree asks for. */
 	private static final int FOLDER_PAGE_SIZE = 100;
 
 	/**
-	 * The most folders a walk of the folder tree reads, so a huge mailbox cannot
-	 * stall a listing.
+	 * The most folders a walk of the folder tree reads when its caller sets no
+	 * limit of its own, so a huge mailbox cannot stall a look up by name.
 	 */
 	private static final int MAX_TREE_FOLDERS = 1000;
 
@@ -1272,8 +1273,29 @@ public class MicrosoftOutlookMailHelper {
 	 * @return the folders, in the order a folder tree shows them
 	 */
 	public List<FolderNode> listFolderTree(String accessToken, String mailbox) {
+		// one past the limit says whether the walk stopped short
+		List<FolderNode> tree = listFolderTree(accessToken, mailbox, MAX_TREE_FOLDERS + 1);
+		if (tree.size() > MAX_TREE_FOLDERS) {
+			classLogger.warn("Stopped listing mail folders after {}", MAX_TREE_FOLDERS);
+			return tree.subList(0, MAX_TREE_FOLDERS);
+		}
+		return tree;
+	}
+
+	/**
+	 * List the folders of a mailbox from the top of its tree, as
+	 * {@link #listFolderTree(String, String)} does, and stop once it has as many as
+	 * the caller asked for, so a listing read a batch at a time reads no further
+	 * than the batch it is on.
+	 *
+	 * @param accessToken the token to read with
+	 * @param mailbox     the mailbox, or null for the signed in user
+	 * @param max         the most folders to read
+	 * @return the first folders of the tree, in the order a folder tree shows them
+	 */
+	public List<FolderNode> listFolderTree(String accessToken, String mailbox, int max) {
 		List<FolderNode> tree = new ArrayList<>();
-		appendFolderLevel(accessToken, mailbox, null, null, 0, tree);
+		appendFolderLevel(accessToken, mailbox, null, null, 0, max, tree);
 		return tree;
 	}
 
@@ -1287,14 +1309,16 @@ public class MicrosoftOutlookMailHelper {
 	 *                    the mailbox
 	 * @param parentPath  the parent's path, or null for the top of the mailbox
 	 * @param depth       how many folders the children sit in
+	 * @param max         the most folders the tree holds before the walk stops
 	 * @param tree        the folders read so far, added to
 	 */
 	private void appendFolderLevel(String accessToken, String mailbox, String parentId, String parentPath, int depth,
-			List<FolderNode> tree) {
+			int max, List<FolderNode> tree) {
 		String base = userPath(mailbox) + "/mailFolders";
 		String url = (parentId == null ? base : base + "/" + encode(parentId) + "/childFolders") + "?$top="
 				+ FOLDER_PAGE_SIZE + "&$select=" + TREE_FOLDER_FIELDS;
-		while (url != null) {
+		// a full tree asks Graph for nothing more, at this level or inside the folder it stopped on
+		while (url != null && tree.size() < max) {
 			Map<String, Object> page;
 			try {
 				String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
@@ -1308,8 +1332,7 @@ public class MicrosoftOutlookMailHelper {
 				return;
 			}
 			for (Map<String, Object> folder : values(page)) {
-				if (tree.size() >= MAX_TREE_FOLDERS) {
-					classLogger.warn("Stopped listing mail folders after {}", MAX_TREE_FOLDERS);
+				if (tree.size() >= max) {
 					return;
 				}
 				String name = folder.get("displayName") instanceof String displayName ? displayName : "";
@@ -1317,7 +1340,7 @@ public class MicrosoftOutlookMailHelper {
 				tree.add(new FolderNode(folder, parentId, path, depth));
 				if (folder.get("id") instanceof String id && depth + 1 < MAX_TREE_DEPTH
 						&& folder.get("childFolderCount") instanceof Number children && children.intValue() > 0) {
-					appendFolderLevel(accessToken, mailbox, id, path, depth + 1, tree);
+					appendFolderLevel(accessToken, mailbox, id, path, depth + 1, max, tree);
 				}
 			}
 			url = page != null && page.get("@odata.nextLink") instanceof String next
@@ -1358,6 +1381,29 @@ public class MicrosoftOutlookMailHelper {
 		}
 		Map<String, Object> folder = readMap(response);
 		return folder == null ? null : (String) folder.get("id");
+	}
+
+	/**
+	 * The id Graph knows the signed in user's Online Archive by: the In-Place
+	 * Archive mailbox Exchange keeps beside the main one. It goes where the mailbox
+	 * does in a read.
+	 *
+	 * <p>
+	 * Only Graph's beta endpoint names the archive and reads it, so this is asked
+	 * of a helper made with that address. Graph asks for {@code User.Read.All} to
+	 * read these settings.
+	 * </p>
+	 *
+	 * @param accessToken the signed in user's token
+	 * @return the archive mailbox's id, or null when the user has no archive
+	 */
+	public String archiveMailboxId(String accessToken) {
+		String response = HttpHelperUtility.getRequest(userPath(null) + "/settings/exchange", headers(accessToken),
+				null, null, null);
+		throwOnError(response, "find the Online Archive");
+		Map<String, Object> settings = readMap(response);
+		return settings != null && settings.get("inPlaceArchiveMailboxId") instanceof String id && !id.isBlank() ? id
+				: null;
 	}
 
 	/**

@@ -59,7 +59,6 @@ import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Constants;
 import prerna.util.EngineSyncUtility;
-import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
 /**
@@ -220,7 +219,7 @@ public class UpdateRestFunctionEngineReactor extends AbstractReactor {
 		for (String key : MANAGED_KEYS.stream().sorted().toList()) {
 			String value = merged.getProperty(key);
 			if (value != null) {
-				result.append(key).append('\t').append(UploadUtilities.escapeSmssPropertyValue(value)).append('\n');
+				result.append(key).append('\t').append(Utility.escapePropertyValue(value)).append('\n');
 			}
 		}
 		return result.toString();

@@ -4,6 +4,7 @@ ARG BASE_IMAGE=amazonlinux
 ARG BASE_TAG=2023
 
 ARG COPILOT_VERSION=latest
+ARG NONO_VERSION=latest
 
 #global argument for tomcat
 ARG TOMCAT_VERSION=11.0.29
@@ -43,6 +44,17 @@ RUN apt-get update -y \
 	&& install -m 0755 "$tmp/copilot" /usr/local/bin/copilot \
 	&& rm -rf "$tmp" \
 	&& chown 1001:0 /usr/local/bin/copilot
+
+# nono CLI for SANDBOX_MODE=NONO: the latest release, or NONO_VERSION (for example v0.83.0). x86_64 gets the
+# static musl build (the glibc one needs glibc 2.34, ubi8 has 2.28); arm64 only ships a glibc build.
+ARG NONO_VERSION
+RUN case "${TARGETARCH:-amd64}" in arm64) t="aarch64-unknown-linux-gnu" ;; *) t="x86_64-unknown-linux-musl" ;; esac \
+	&& repo="https://github.com/nolabs-ai/nono" && v="${NONO_VERSION:-latest}" \
+	&& if [ "$v" = latest ]; then v="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$repo/releases/latest" | sed 's#.*/##')"; fi \
+	&& f="nono-$v-$t.tar.gz" && cd "$(mktemp -d)" \
+	&& curl -fsSLO "$repo/releases/download/$v/$f" -O "$repo/releases/download/$v/SHA256SUMS.txt" \
+	&& grep " $f\$" SHA256SUMS.txt | sha256sum -c - \
+	&& tar -xzf "$f" nono && install -m 0755 -o 1001 -g 0 nono /usr/local/bin/nono && nono --version
 
 # FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG} AS base
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG} AS mavenpuller
@@ -131,6 +143,7 @@ ENV LC_ALL=en_US.UTF-8
 
 COPY --from=tomcat_builder /usr/lib/jvm/zulu25 /usr/lib/jvm/zulu25
 COPY --from=tomcat_builder /usr/local/bin/copilot /usr/local/bin/copilot
+COPY --from=tomcat_builder /usr/local/bin/nono /usr/local/bin/nono
 COPY --from=tomcat_builder /usr/bin/openshell /usr/local/bin/openshell
 COPY --from=fakechroot_builder /usr/local/bin/fakechroot /usr/local/bin/fakechroot
 COPY --from=fakechroot_builder /usr/local/lib/fakechroot /usr/local/lib/fakechroot

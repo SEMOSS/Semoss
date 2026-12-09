@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.usertracking;
 
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -59,6 +60,13 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 
 	private static String VOTE_TN = "USER_CATALOG_VOTES";
 	private static String VOTE_PRE = "USER_CATALOG_VOTES__";
+	// a login's vote on a catalog entry, a first vote, and a changed vote
+	private static final String SELECT_VOTE = "SELECT VOTE FROM " + VOTE_TN
+			+ " WHERE USERID = ? AND TYPE = ? AND ENGINEID = ?";
+	private static final String INSERT_VOTE = "INSERT INTO " + VOTE_TN
+			+ " (USERID, TYPE, ENGINEID, VOTE, LAST_MODIFIED) VALUES (?, ?, ?, ?, ?)";
+	private static final String UPDATE_VOTE = "UPDATE " + VOTE_TN
+			+ " SET VOTE = ?, LAST_MODIFIED = ? WHERE USERID = ? AND TYPE = ? AND ENGINEID = ?";
 
 	/**
 	 * Fetches the vote each of the given user credentials has cast on a single
@@ -272,64 +280,65 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 	}
 
 	/**
-	 * Records the given vote for the user on a catalog entry, inserting a row for
-	 * credentials that have not yet voted and updating those whose vote changed.
+	 * Records the given vote for the user on a catalog entry in one write. Each
+	 * credential's current vote is read on the write's connection: a credential
+	 * with no vote gets a row, one whose vote differs is updated, and one that
+	 * already has this vote is left as it is. When another vote inserts a row
+	 * first, USER_CATALOG_VOTES_USER_ENGINE_UNIQUE refuses this insert and the
+	 * write runs once more, reading that row.
 	 *
 	 * @param creds     the user's (userId, type) credential pairs
 	 * @param catalogId the engine/catalog id being voted on
 	 * @param vote      the vote value to record (e.g. 1 for an upvote, -1 for a
 	 *                  downvote)
+	 * @throws IllegalArgumentException when the read or a write fails; no vote is
+	 *                                  saved
 	 */
 	public static void vote(List<Pair<String, String>> creds, String catalogId, int vote) {
-		Map<Pair<String, String>, Integer> votes = getVote(creds, catalogId);
-
-		List<Pair<String, String>> toUpdate = new ArrayList<>();
-		List<Pair<String, String>> toInsert = new ArrayList<>();
-
-		for (Pair<String, String> cred : creds) {
-			if (votes.containsKey(cred)) {
-				int existing = votes.get(cred);
-				if (existing != vote) {
-					toUpdate.add(cred);
-				}
-			} else {
-				toInsert.add(cred);
-			}
-		}
-
-		if (toInsert.size() != 0) {
-			insert(toInsert, catalogId, vote);
-		}
-
-		if (toUpdate.size() != 0) {
-			update(toUpdate, catalogId, vote);
-		}
-	}
-
-	/**
-	 * Updates the existing vote rows for the given credentials on a catalog entry.
-	 *
-	 * @param creds     the credentials whose vote rows should be updated
-	 * @param catalogId the engine/catalog id being voted on
-	 * @param vote      the new vote value
-	 */
-	private static void update(List<Pair<String, String>> creds, String catalogId, int vote) {
-		String query = "UPDATE " + VOTE_TN
-				+ " SET VOTE = ?, LAST_MODIFIED = ? WHERE USERID = ? AND TYPE = ? AND ENGINEID = ?";
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
 		try {
-			QueryExecutionUtility.executeBatch(userTrackingDb, query, creds, (ps, cred) -> {
-				int index = 1;
-				ps.setInt(index++, vote);
-				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
-				ps.setString(index++, cred.getValue0());
-				ps.setString(index++, cred.getValue1());
-				ps.setString(index++, catalogId);
+			QueryExecutionUtility.writeRetryingOnDuplicateKey(userTrackingDb, connection -> {
+				List<Pair<String, String>> toInsert = new ArrayList<>();
+				List<Pair<String, String>> toUpdate = new ArrayList<>();
+				for (Pair<String, String> cred : creds) {
+					// a row with no vote reads as 0, which is a vote to change
+					List<Integer> current = QueryExecutionUtility.queryList(connection, SELECT_VOTE, ps -> {
+						ps.setString(1, cred.getValue0());
+						ps.setString(2, cred.getValue1());
+						ps.setString(3, catalogId);
+					}, rs -> rs.getInt(1));
+					if (current.isEmpty()) {
+						toInsert.add(cred);
+					} else if (current.stream().anyMatch(existing -> existing != vote)) {
+						toUpdate.add(cred);
+					}
+				}
+				Timestamp now = Utility.getCurrentSqlTimestampUTC();
+				if (!toInsert.isEmpty()) {
+					QueryExecutionUtility.executeBatch(connection, INSERT_VOTE, toInsert, (ps, cred) -> {
+						int index = 1;
+						ps.setString(index++, cred.getValue0());
+						ps.setString(index++, cred.getValue1());
+						ps.setString(index++, catalogId);
+						ps.setInt(index++, vote);
+						ps.setTimestamp(index++, now);
+					});
+				}
+				if (!toUpdate.isEmpty()) {
+					QueryExecutionUtility.executeBatch(connection, UPDATE_VOTE, toUpdate, (ps, cred) -> {
+						int index = 1;
+						ps.setInt(index++, vote);
+						ps.setTimestamp(index++, now);
+						ps.setString(index++, cred.getValue0());
+						ps.setString(index++, cred.getValue1());
+						ps.setString(index++, catalogId);
+					});
+				}
+				return null;
 			});
 		} catch (Exception e) {
-			classLogger.error("Failed to update votes for catalog {}", catalogId, e);
-			throw new IllegalArgumentException(
-					"An error occurred while updating the user's vote. See logs for details.");
+			classLogger.error("Failed to save votes for catalog {}", catalogId, e);
+			throw new IllegalArgumentException("An error occurred while saving the user's vote. See logs for details.");
 		}
 	}
 
@@ -351,32 +360,6 @@ public class UserCatalogVoteUtils extends UserTrackingUtils {
 			});
 		} catch (Exception e) {
 			classLogger.error("Failed to delete votes for catalog {}", catalogId, e);
-		}
-	}
-
-	/**
-	 * Inserts new vote rows for the given credentials on a catalog entry.
-	 *
-	 * @param creds the credentials that have not yet voted
-	 * @param cid   the engine/catalog id being voted on
-	 * @param vote  the vote value to record
-	 */
-	private static void insert(List<Pair<String, String>> creds, String cid, int vote) {
-		String query = "INSERT INTO " + VOTE_TN
-				+ " (USERID, TYPE, ENGINEID, VOTE, LAST_MODIFIED) VALUES (?, ?, ?, ?, ?)";
-		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		try {
-			QueryExecutionUtility.executeBatch(userTrackingDb, query, creds, (ps, cred) -> {
-				int index = 1;
-				ps.setString(index++, cred.getValue0());
-				ps.setString(index++, cred.getValue1());
-				ps.setString(index++, cid);
-				ps.setInt(index++, vote);
-				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
-			});
-		} catch (Exception e) {
-			classLogger.error("Failed to insert votes for catalog {}", cid, e);
-			throw new IllegalArgumentException("An error occurred while saving the user's vote. See logs for details.");
 		}
 	}
 }

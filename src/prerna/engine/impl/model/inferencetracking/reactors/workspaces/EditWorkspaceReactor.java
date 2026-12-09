@@ -39,6 +39,7 @@ import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -68,10 +69,9 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 	 * Presence-detects {@code reactorKey} (via {@link #getGenRowStruct(String)});
 	 * if present, stages it into {@code updates} under {@code jsonKey}. A
 	 * present-but-blank value stages a {@code null}, which
-	 * {@link AbstractWorkspaceReactor#mirrorCoreFieldsIntoConfigJson} reads as
-	 * "clear this field" (falls back to the run-time default/cap) rather than a
-	 * validation failure - mirrors the blank-clears-{@code modelId} convention
-	 * above.
+	 * {@link AbstractWorkspaceReactor#configJsonWithCoreFields} reads as "clear
+	 * this field" (falls back to the run-time default/cap) rather than a validation
+	 * failure - mirrors the blank-clears-{@code modelId} convention above.
 	 *
 	 * @throws IllegalArgumentException if a non-blank value isn't a parseable
 	 *                                  integer &gt;= minValue
@@ -119,37 +119,27 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 			throw new IllegalArgumentException("Workspace not found");
 		}
 
-		Boolean currentlyActive = (Boolean) current.get("is_active");
+		boolean currentlyActive = Boolean.TRUE.equals(current.get("is_active"));
 
 		if (!SecurityProjectUtils.userCanEditProject(user, workspaceId)) {
 			throw new IllegalArgumentException(
 					"Workspace " + workspaceId + " does not exist or user does not have access to the workspace");
 		}
 
-		if (!currentlyActive && isActive) {
-			if (SecurityProjectUtils.userIsOwner(user, workspaceId)) {
-				ModelInferenceLogsUtils.doSetWorksapceToActive(workspaceId);
-			} else {
-				throw new IllegalArgumentException("User must be an owner to set the workspace to active");
-			}
+		// only an owner can turn the workspace on or off; the new state is saved
+		// with the rest of the edit in updateWorkspaceEntry
+		if (currentlyActive != isActive && !SecurityProjectUtils.userIsOwner(user, workspaceId)) {
+			throw new IllegalArgumentException(
+					"User must be an owner to set the workspace to " + (isActive ? "active" : "inactive"));
 		}
 
-		if (currentlyActive && !isActive) {
-			if (SecurityProjectUtils.userIsOwner(user, workspaceId)) {
-				ModelInferenceLogsUtils.doSetWorksapceToActive(workspaceId);
-			} else {
-				throw new IllegalArgumentException("User must be an owner to set the workspace to inactive");
-			}
-		}
-
-		Set<String> curDepList = SecurityProjectUtils.getProjectDependencies(workspaceId, false).stream()
-				.map(map -> (String) map.get("engine_id")).collect(Collectors.toSet());
+		Set<String> curDepList = SecurityCatalogDependencyUtils.getDependencies(workspaceId).stream()
+				.map(map -> (String) map.get("catalog_id")).collect(Collectors.toSet());
 		Set<String> curSkillList = ModelInferenceLogsUtils.getWorkspaceResources(workspaceId, SKILL_RESOURCE_TYPE, null)
 				.stream().map(map -> map.get("resource_id")).collect(Collectors.toSet());
 
 		Set<String> engines = new HashSet<>();
 		Set<String> projectDependencies = new HashSet<>();
-		List<Map<String, Object>> dependencyList = new ArrayList<>();
 		List<Map<String, String>> workspaceResources = new ArrayList<>();
 		Set<String> skillIds = new LinkedHashSet<>();
 		Map<String, Integer> budgetUpdates = new HashMap<>();
@@ -160,7 +150,7 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		List<Map<String, Object>> hookUpdates = null;
 		try {
 			validateWorkspaceInputs(user, workspaceId, curDepList, curSkillList, engines, projectDependencies,
-					dependencyList, workspaceResources, skillIds);
+					workspaceResources, skillIds);
 			stageIntUpdate(budgetUpdates, MAX_TURNS, "max_turns", 1);
 			stageIntUpdate(budgetUpdates, MAX_REFLECTIONS, "max_reflections", 0);
 			stageIntUpdate(budgetUpdates, MAX_SECONDS, "max_seconds", 0);
@@ -177,8 +167,6 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		} catch (IllegalArgumentException e) {
 			return getError(e.getMessage());
 		}
-
-		SecurityProjectUtils.updateProjectDependencies(user, workspaceId, dependencyList);
 
 		// Default/fallback model engine for the agent. Presence-detected so omitting
 		// the key leaves any existing CONFIG_JSON.model_id untouched; passing it blank
@@ -217,40 +205,26 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 			greetingEnabled = Boolean.valueOf(raw);
 		}
 
+		// the workspace row, its resources and CONFIG_JSON (system prompt, MCP and
+		// skill refs, plus the other fields of this edit, keeping any field the edit
+		// does not name) are saved in one write
 		try {
 			ModelInferenceLogsUtils.updateWorkspaceEntry(workspaceId, workspaceName, workspaceDescription,
-					workspaceSystemPrompt, isActive, workspaceResources);
+					workspaceSystemPrompt, isActive, workspaceResources,
+					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
+							modelIdProvided, workspaceModelId, budgetUpdates, spawnPolicyUpdates, subagentsProvided,
+							subagentUpdates, hooksProvided, hookUpdates, useDefaultToolsProvided, useDefaultTools,
+							disabledDefaultToolsProvided, disabledDefaultTools, greetingProvided, greeting,
+							greetingEnabledProvided, greetingEnabled));
 		} catch (Exception e) {
 			classLogger.error("Failed to update workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			return getError("Error during workspace update: " + e.getMessage());
 		}
 
-		// Dual-write CONFIG_JSON: mirror system_prompt + MCP engine/project refs +
-		// skill refs into WORKSPACE.CONFIG_JSON. Preserve any other CONFIG_JSON fields
-		// (e.g. hooks) the workspace already has. Best-effort - a failure here is
-		// logged
-		// but does not fail the reactor, since the legacy SYSTEM_PROMPT column +
-		// WORKSPACE_RESOURCE rows already landed and AgentConfigLoader still resolves
-		// correctly from those.
-		try {
-			mirrorCoreFieldsIntoConfigJson(workspaceId, workspaceSystemPrompt, engines, projectDependencies, skillIds,
-					modelIdProvided, workspaceModelId, budgetUpdates, spawnPolicyUpdates, subagentsProvided,
-					subagentUpdates, hooksProvided, hookUpdates, useDefaultToolsProvided, useDefaultTools,
-					disabledDefaultToolsProvided, disabledDefaultTools, greetingProvided, greeting,
-					greetingEnabledProvided, greetingEnabled);
-		} catch (Exception e) {
-			classLogger.warn(
-					"Failed to mirror system_prompt/mcps/skills into CONFIG_JSON for workspaceId '{}' (legacy writes already succeeded)",
-					workspaceId, e);
-			Map<String, Object> partial = new HashMap<>();
-			partial.put("success", true);
-			partial.put("warning", "Workspace saved but CONFIG_JSON sync failed: " + e.getMessage());
-			return new NounMetadata(partial, PixelDataType.MAP);
-		}
-
+		recordWorkspaceDependencies(user, workspaceId);
 		UserAuditTrailUtils.recordWorkspaceLifecycle(user, AuditEventType.WORKSPACE_UPDATE, workspaceId, workspaceName,
 				Map.of("isActive", isActive, "resourceCount", workspaceResources.size(), "dependencyCount",
-						dependencyList.size()));
+						engines.size() + projectDependencies.size() + skillIds.size()));
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 

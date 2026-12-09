@@ -38,6 +38,7 @@ import java.util.Set;
 import org.javatuples.Pair;
 
 import prerna.auth.User;
+import prerna.io.connector.ms.outlook.MicrosoftOutlookArchive;
 import prerna.om.Insight;
 
 /**
@@ -244,6 +245,11 @@ public final class BrainAgentEdits {
 			if (ref.startsWith("th-") || ref.startsWith("email:")) {
 				throw new IllegalArgumentException("No email or thread has the id " + ref
 						+ "; copy it exactly from the search or read that found it");
+			}
+			// Brain reads the main mailbox only, so it could never read this email again
+			if (MicrosoftOutlookArchive.isArchiveId(ref)) {
+				throw new IllegalArgumentException("An email in the Online Archive cannot be added to a topic. "
+						+ "Move it into the mailbox in Outlook first");
 			}
 			Map<String, Object> header;
 			try {

@@ -110,6 +110,7 @@ import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_STATE;
 import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_TYPE;
 import static prerna.reactor.scheduler.SchedulerConstants.UI_STATE;
 import static prerna.reactor.scheduler.SchedulerConstants.USER_ID;
+import static prerna.reactor.scheduler.SchedulerConstants.USER_TYPE;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_120;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_16;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_200;
@@ -152,10 +153,12 @@ import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.impl.matchers.GroupMatcher;
 
+import prerna.auth.utils.LoginTypeFill;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -187,6 +190,7 @@ public class SchedulerDatabaseUtility {
 	// retrieveUsersJobs, and retrieveAllJobs.
 	private static final String BASE_JOB_DETAILS_QUERY = """
 			SELECT SMSS_JOB_RECIPES.USER_ID, \
+			SMSS_JOB_RECIPES.USER_TYPE, \
 			SMSS_JOB_RECIPES.JOB_ID, \
 			SMSS_JOB_RECIPES.JOB_NAME, \
 			SMSS_JOB_RECIPES.JOB_GROUP, \
@@ -223,12 +227,12 @@ public class SchedulerDatabaseUtility {
 	// SMSS_JOB_RECIPES CRUD
 	private static final String INSERT_JOB_RECIPES_QUERY = """
 			INSERT INTO SMSS_JOB_RECIPES \
-			(USER_ID, JOB_ID, JOB_NAME, JOB_GROUP, CRON_EXPRESSION, CRON_TIMEZONE, \
+			(USER_ID, USER_TYPE, JOB_ID, JOB_NAME, JOB_GROUP, CRON_EXPRESSION, CRON_TIMEZONE, \
 			PIXEL_RECIPE, PIXEL_RECIPE_PARAMETERS, JOB_CATEGORY, TRIGGER_ON_LOAD, UI_STATE) \
-			VALUES (?,?,?,?,?,?,?,?,?,?,?)""";
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""";
 	private static final String UPDATE_JOB_RECIPES_QUERY = """
 			UPDATE SMSS_JOB_RECIPES SET \
-			USER_ID = ?, JOB_NAME = ?, JOB_GROUP = ?, \
+			USER_ID = ?, USER_TYPE = ?, JOB_NAME = ?, JOB_GROUP = ?, \
 			CRON_EXPRESSION = ?, CRON_TIMEZONE = ?, \
 			PIXEL_RECIPE = ?, PIXEL_RECIPE_PARAMETERS = ?, \
 			JOB_CATEGORY = ?, TRIGGER_ON_LOAD = ?, UI_STATE = ? \
@@ -326,36 +330,44 @@ public class SchedulerDatabaseUtility {
 	/**
 	 * Creates the Quartz and SMSS scheduler tables (idempotent) and adds primary
 	 * and foreign key constraints. Safe to call on every startup; statements are
-	 * gated by IF NOT EXISTS or by metadata lookups depending on the rdbms.
+	 * gated by IF NOT EXISTS or by metadata lookups depending on the rdbms. Jobs
+	 * kept with no owner login type take the type of their owner id's oldest login
+	 * ({@link LoginTypeFill}).
 	 *
 	 * <p>
 	 * Each DDL statement runs and commits on its own through the engine, with no
 	 * transaction across statements, since several dialects commit DDL implicitly.
-	 * The metadata lookups share one connection held for the call.
+	 * The metadata lookups share one connection, and the work runs on it in three
+	 * stages through {@link QueryExecutionUtility#writeInStages}, each logged as it
+	 * starts and committed when it finishes: the tables, the login type fill, then
+	 * the constraints.
 	 *
-	 * @throws SQLException when the lookup connection cannot be acquired, committed
-	 *                      or released
+	 * @throws Exception when a stage fails, or the lookup connection cannot be
+	 *                   acquired, committed or released
 	 */
-	public static void initialize() throws SQLException {
+	public static void initialize() throws Exception {
 		IRDBMSEngine schedulerDb = SystemEngineRegistry.getSchedulerDb();
 		String database = schedulerDb.getDatabase();
 		String schema = schedulerDb.getSchema();
-		Connection conn = schedulerDb.getConnection();
-		try {
+		// the Quartz and SMSS tables, with the Quartz integer columns repaired
+		JdbcStage.Work tables = conn -> {
 			createQuartzTables(conn, database, schema);
 			repairQuartzIntegerColumns(conn, database, schema);
 			createSemossTables(conn, database, schema);
+		};
+		// the jobs kept with no owner login type take the type of their id's oldest
+		// login
+		JdbcStage.Work loginTypes = conn -> LoginTypeFill.fillFromOldestLogin(schedulerDb, SMSS_JOB_RECIPES, USER_ID,
+				USER_TYPE);
+		// the Quartz primary and foreign keys
+		JdbcStage.Work constraints = conn -> {
 			addConstraints(QUARTZ_PRIMARY_KEYS, conn, database, schema);
 			addConstraints(QUARTZ_FOREIGN_KEYS, conn, database, schema);
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			if (schedulerDb.isConnectionPooling()) {
-				conn.close();
-			}
-		}
+		};
+		QueryExecutionUtility.writeInStages(schedulerDb,
+				new JdbcStage("tables", "Creating the Quartz and SMSS scheduler tables", tables),
+				new JdbcStage("login types", "Filling the owner login types of jobs stored without one", loginTypes),
+				new JdbcStage("constraints", "Adding the Quartz primary and foreign keys", constraints));
 	}
 
 	/**
@@ -518,7 +530,8 @@ public class SchedulerDatabaseUtility {
 	 * upserts its tags via {@link #updateJobTags(String, List)}. Called by
 	 * {@code ScheduleJobReactor} after the corresponding Quartz job is added.
 	 *
-	 * @param userId           owner of the schedule
+	 * @param userId           user id of the login that owns the schedule
+	 * @param userType         login type of that login, such as {@code NATIVE}
 	 * @param jobId            unique job id
 	 * @param jobName          user-facing job name
 	 * @param jobGroup         job group (typically the project/app id)
@@ -532,9 +545,9 @@ public class SchedulerDatabaseUtility {
 	 * @param jobTags          tags to associate with this job, or null for none
 	 * @return true on success, false on SQL failure (error logged)
 	 */
-	public static boolean insertIntoJobRecipesTable(String userId, String jobId, String jobName, String jobGroup,
-			String cronExpression, TimeZone cronTimeZone, String recipe, String recipeParameters, String jobCategory,
-			boolean triggerOnLoad, String uiState, List<String> jobTags) {
+	public static boolean insertIntoJobRecipesTable(String userId, String userType, String jobId, String jobName,
+			String jobGroup, String cronExpression, TimeZone cronTimeZone, String recipe, String recipeParameters,
+			String jobCategory, boolean triggerOnLoad, String uiState, List<String> jobTags) {
 		IRDBMSEngine schedulerDb = SystemEngineRegistry.getSchedulerDb();
 
 		try {
@@ -542,6 +555,7 @@ public class SchedulerDatabaseUtility {
 				QueryExecutionUtility.executeUpdate(conn, INSERT_JOB_RECIPES_QUERY, statement -> {
 					int index = 1;
 					statement.setString(index++, userId);
+					queryUtil.setNullableString(statement, index++, userType);
 					statement.setString(index++, jobId);
 					statement.setString(index++, jobName);
 					statement.setString(index++, jobGroup);
@@ -626,7 +640,8 @@ public class SchedulerDatabaseUtility {
 	 * jobId and jobGroup) and refreshes its tags. Called by
 	 * {@code EditScheduledJobReactor} when an existing schedule is rewritten.
 	 *
-	 * @param userId           owner of the schedule
+	 * @param userId           user id of the login that owns the schedule
+	 * @param userType         login type of that login, such as {@code NATIVE}
 	 * @param jobId            stable job id used as the WHERE-clause anchor
 	 * @param jobName          new user-facing name
 	 * @param jobGroup         new job group
@@ -642,9 +657,9 @@ public class SchedulerDatabaseUtility {
 	 * @param jobTags          new set of tags (may be null to clear)
 	 * @return true on success, false on SQL failure (error logged)
 	 */
-	public static boolean updateJobRecipesTable(String userId, String jobId, String jobName, String jobGroup,
-			String cronExpression, TimeZone cronTimeZone, String recipe, String recipeParameters, String jobCategory,
-			boolean triggerOnLoad, String uiState, String existingJobName, String existingJobGroup,
+	public static boolean updateJobRecipesTable(String userId, String userType, String jobId, String jobName,
+			String jobGroup, String cronExpression, TimeZone cronTimeZone, String recipe, String recipeParameters,
+			String jobCategory, boolean triggerOnLoad, String uiState, String existingJobName, String existingJobGroup,
 			List<String> jobTags) {
 		IRDBMSEngine schedulerDb = SystemEngineRegistry.getSchedulerDb();
 
@@ -653,6 +668,7 @@ public class SchedulerDatabaseUtility {
 				QueryExecutionUtility.executeUpdate(conn, UPDATE_JOB_RECIPES_QUERY, statement -> {
 					int index = 1;
 					statement.setString(index++, userId);
+					queryUtil.setNullableString(statement, index++, userType);
 					statement.setString(index++, jobName);
 					statement.setString(index++, jobGroup);
 					statement.setString(index++, cronExpression);
@@ -821,23 +837,25 @@ public class SchedulerDatabaseUtility {
 	}
 
 	/**
-	 * Returns the scheduled jobs owned by a specific user within a single project,
+	 * Returns the scheduled jobs owned by one login within a single project,
 	 * optionally narrowed by tags. The rows are read as described in
 	 * {@link #readJobDetails(Map, String, String...)}; a failed read is logged and
 	 * the jobs read before it are returned.
 	 *
-	 * @param appId   project id (matched against JOB_GROUP)
-	 * @param userId  owner id (matched against USER_ID)
-	 * @param jobTags optional tag filter; pass null to skip tag filtering
+	 * @param appId    project id (matched against JOB_GROUP)
+	 * @param userId   owner id (matched against USER_ID)
+	 * @param userType owner login type (matched against USER_TYPE, where a job with
+	 *                 none matches too); null matches the id under any login type
+	 * @param jobTags  optional tag filter; pass null to skip tag filtering
 	 * @return map keyed by Quartz JobKey toString -> flattened job-details map
 	 */
 	public static Map<String, Map<String, String>> retrieveUsersJobsForProject(String appId, String userId,
-			List<String> jobTags) {
+			String userType, List<String> jobTags) {
 		Map<String, Map<String, String>> jobMap = new HashMap<>();
 		try {
 			readJobDetails(jobMap,
-					createJobQuery(" WHERE SMSS_JOB_RECIPES.USER_ID=? AND SMSS_JOB_RECIPES.JOB_GROUP=?", jobTags),
-					userId, appId);
+					createJobQuery(" WHERE " + ownerCondition(userType) + " AND SMSS_JOB_RECIPES.JOB_GROUP=?", jobTags),
+					ownerValues(userId, userType, appId));
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
@@ -848,25 +866,61 @@ public class SchedulerDatabaseUtility {
 	}
 
 	/**
-	 * Returns every scheduled job owned by a user across all projects, optionally
-	 * narrowed by tags. The rows are read as described in
+	 * Returns every scheduled job owned by one login across all projects,
+	 * optionally narrowed by tags. The rows are read as described in
 	 * {@link #readJobDetails(Map, String, String...)}; a failed read is logged and
 	 * the jobs read before it are returned.
 	 *
-	 * @param userId  owner id (matched against USER_ID)
-	 * @param jobTags optional tag filter; pass null to skip tag filtering
+	 * @param userId   owner id (matched against USER_ID)
+	 * @param userType owner login type (matched against USER_TYPE, where a job with
+	 *                 none matches too); null matches the id under any login type
+	 * @param jobTags  optional tag filter; pass null to skip tag filtering
 	 * @return map keyed by Quartz JobKey toString -> flattened job-details map
 	 */
-	public static Map<String, Map<String, String>> retrieveUsersJobs(String userId, List<String> jobTags) {
+	public static Map<String, Map<String, String>> retrieveUsersJobs(String userId, String userType,
+			List<String> jobTags) {
 		Map<String, Map<String, String>> jobMap = new HashMap<>();
 		try {
-			readJobDetails(jobMap, createJobQuery(" WHERE SMSS_JOB_RECIPES.USER_ID=?", jobTags), userId);
+			readJobDetails(jobMap, createJobQuery(" WHERE " + ownerCondition(userType), jobTags),
+					ownerValues(userId, userType));
 		} catch (RuntimeException e) {
 			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to retrieve scheduled jobs for user '{}': {}", userId, e.getMessage(), e);
 		}
 		return jobMap;
+	}
+
+	/**
+	 * The condition on a job's owner: the id and the login type, or the id alone
+	 * when no type is given. {@link #ownerValues} gives its values.
+	 *
+	 * @param userType the owner's login type, or null
+	 * @return the condition, with a parameter for the id and one for the type when
+	 *         it is given
+	 */
+	private static String ownerCondition(String userType) {
+		return userType == null ? "SMSS_JOB_RECIPES.USER_ID=?"
+				: "SMSS_JOB_RECIPES.USER_ID=? AND SMSS_JOB_RECIPES.USER_TYPE=?";
+	}
+
+	/**
+	 * The values of {@link #ownerCondition}, in order, then the values of the
+	 * conditions after it.
+	 *
+	 * @param userId   the owner's id
+	 * @param userType the owner's login type, or null
+	 * @param others   the values of the conditions after the owner's
+	 * @return the values to bind, in order
+	 */
+	private static String[] ownerValues(String userId, String userType, String... others) {
+		List<String> values = new ArrayList<>();
+		values.add(userId);
+		if (userType != null) {
+			values.add(userType);
+		}
+		values.addAll(List.of(others));
+		return values.toArray(String[]::new);
 	}
 
 	/**
@@ -1202,6 +1256,7 @@ public class SchedulerDatabaseUtility {
 		Map<String, String> jobDetailsMap = new HashMap<>();
 
 		String userId = result.getString(USER_ID);
+		String userType = result.getString(USER_TYPE);
 		String jobId = result.getString(JOB_ID);
 		String jobTags = result.getString(JOB_TAGS);
 		String jobName = result.getString(JOB_NAME);
@@ -1222,6 +1277,7 @@ public class SchedulerDatabaseUtility {
 		String uiState = readLobField(result, UI_STATE, jobId);
 
 		jobDetailsMap.put(USER_ID, userId);
+		jobDetailsMap.put(USER_TYPE, userType);
 		jobDetailsMap.put(ReactorKeysEnum.JOB_ID.getKey(), jobId);
 		jobDetailsMap.put(ReactorKeysEnum.JOB_GROUP.getKey(), jobGroup);
 		jobDetailsMap.put(ReactorKeysEnum.JOB_NAME.getKey(), jobName);
@@ -1647,8 +1703,8 @@ public class SchedulerDatabaseUtility {
 	/**
 	 * Changes back to INTEGER the Quartz columns that scheduler databases created
 	 * from 2026-09-19 made BOOLEAN. Postgres rejects Quartz's integer write to
-	 * them, so no trigger could be stored there, which also means those tables
-	 * hold no rows; other databases coerce the value, so only Postgres is changed.
+	 * them, so no trigger could be stored there, which also means those tables hold
+	 * no rows; other databases coerce the value, so only Postgres is changed.
 	 *
 	 * @param connection live JDBC connection to the scheduler db
 	 * @param database   database name (used for metadata lookups)
@@ -1664,7 +1720,8 @@ public class SchedulerDatabaseUtility {
 		for (String[] column : columns) {
 			String table = column[0];
 			String name = column[1];
-			// unquoted names are stored lowercase, and pgjdbc reports a boolean column as BIT
+			// unquoted names are stored lowercase, and
+			// pgjdbc reports a boolean column as BIT
 			try (ResultSet rs = connection.getMetaData().getColumns(database, schema, table.toLowerCase(),
 					name.toLowerCase())) {
 				if (rs.next() && (rs.getInt("DATA_TYPE") == Types.BIT || rs.getInt("DATA_TYPE") == Types.BOOLEAN)) {
@@ -1681,8 +1738,9 @@ public class SchedulerDatabaseUtility {
 	/**
 	 * Creates the SMSS-side scheduler tables (SMSS_JOB_RECIPES, SMSS_JOB_TAGS,
 	 * SMSS_AUDIT_TRAIL, SMSS_EXECUTION). Each table is created by one DDL statement
-	 * gated by IF NOT EXISTS or a table existence check, so the method can be
-	 * re-run on every startup. It copies or backfills no rows.
+	 * gated by IF NOT EXISTS or a table existence check, and SMSS_JOB_RECIPES gets
+	 * its USER_TYPE column when it has none, so the method can be re-run on every
+	 * startup. It copies or backfills no rows.
 	 *
 	 * @param connection live JDBC connection to the scheduler db
 	 * @param database   database name (used for metadata lookups)
@@ -1704,12 +1762,12 @@ public class SchedulerDatabaseUtility {
 
 		try {
 			// SMSS_JOB_RECIPES
-			colNames = new String[] { USER_ID, JOB_ID, JOB_NAME, JOB_GROUP, CRON_EXPRESSION, CRON_TIMEZONE,
+			colNames = new String[] { USER_ID, USER_TYPE, JOB_ID, JOB_NAME, JOB_GROUP, CRON_EXPRESSION, CRON_TIMEZONE,
 					PIXEL_RECIPE, PIXEL_RECIPE_PARAMETERS, JOB_CATEGORY, TRIGGER_ON_LOAD, UI_STATE };
-			types = new String[] { VARCHAR_120, VARCHAR_200, VARCHAR_200, VARCHAR_200, VARCHAR_250, VARCHAR_120,
-					BLOB_DATATYPE, BLOB_DATATYPE, VARCHAR_200, BOOLEAN_DATATYPE, BLOB_DATATYPE };
-			constraints = new String[] { NOT_NULL, NOT_NULL, NOT_NULL, NOT_NULL, null, null, null, null, null, null,
-					null };
+			types = new String[] { VARCHAR_120, VARCHAR_120, VARCHAR_200, VARCHAR_200, VARCHAR_200, VARCHAR_250,
+					VARCHAR_120, BLOB_DATATYPE, BLOB_DATATYPE, VARCHAR_200, BOOLEAN_DATATYPE, BLOB_DATATYPE };
+			constraints = new String[] { NOT_NULL, null, NOT_NULL, NOT_NULL, NOT_NULL, null, null, null, null, null,
+					null, null };
 
 			if (allowIfExistsTable) {
 				String sql = queryUtil.createTableIfNotExistsWithCustomConstraints(SMSS_JOB_RECIPES, colNames, types,
@@ -1725,6 +1783,13 @@ public class SchedulerDatabaseUtility {
 					classLogger.info("Running sql: {}", sql);
 					schedulerDb.insertData(sql);
 				}
+			}
+			// a table made without the owner's login type gets the column, with no type on
+			// its jobs until the fill gives them one
+			if (!queryUtil.getTableColumns(connection, SMSS_JOB_RECIPES, database, schema).contains(USER_TYPE)) {
+				String sql = queryUtil.alterTableAddColumn(SMSS_JOB_RECIPES, USER_TYPE, VARCHAR_120);
+				classLogger.info("Running sql: {}", sql);
+				schedulerDb.insertData(sql);
 			}
 
 			// SMSS_JOB_TAGS

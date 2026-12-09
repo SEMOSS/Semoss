@@ -128,6 +128,7 @@ public final class WorkAgendaRoutine {
 		Map<String, Object> inputs = new LinkedHashMap<>();
 		inputs.put("meetings", config.get("meetings"));
 		inputs.put("days_ahead", DAYS_AHEAD);
+		inputs.put("brain_enabled", CollaborationUtils.brainEnabled());
 		return inputs;
 	}
 }

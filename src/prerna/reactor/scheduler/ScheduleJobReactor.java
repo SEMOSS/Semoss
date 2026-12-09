@@ -93,6 +93,7 @@ public class ScheduleJobReactor extends AbstractReactor {
 		organizeKeys();
 
 		String userId = null;
+		String userType = null;
 		// Get inputs
 		String jobId = UUID.randomUUID().toString();
 		String jobName = this.keyValue.get(ReactorKeysEnum.JOB_NAME.getKey());
@@ -155,8 +156,9 @@ public class ScheduleJobReactor extends AbstractReactor {
 			for (int i = 0; i < authProviders.size(); i++) {
 				AuthProvider authProvider = authProviders.get(i);
 				AccessToken token = user.getAccessToken(authProvider);
-				// save user id for later insertion
+				// the job's owner is the last login, by its id and login type
 				userId = token.getId();
+				userType = authProvider.getLabel();
 				providerInfo.append(authProvider.name()).append(":").append(token.getId());
 				if (i != authProviders.size() - 1) {
 					providerInfo.append(",");
@@ -184,8 +186,8 @@ public class ScheduleJobReactor extends AbstractReactor {
 
 			// insert into SMOSS_JOB_RECIPES table
 			classLogger.info("Saving JobId to database: {}", jobId);
-			SchedulerDatabaseUtility.insertIntoJobRecipesTable(userId, jobId, jobName, jobGroup, cronExpression,
-					cronTimeZone, recipe, recipeParameters, "Default", triggerOnLoad, uiState, jobTags);
+			SchedulerDatabaseUtility.insertIntoJobRecipesTable(userId, userType, jobId, jobName, jobGroup,
+					cronExpression, cronTimeZone, recipe, recipeParameters, "Default", triggerOnLoad, uiState, jobTags);
 
 			Map<String, Object> retMap = createRetMap(jobId, jobName, jobGroup, cronExpression, cronTimeZone, recipe,
 					recipeParameters, triggerOnLoad, uiState, providerInfo.toString());

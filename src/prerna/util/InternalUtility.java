@@ -30,7 +30,6 @@ package prerna.util;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -42,11 +41,14 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.net.URLConnection;
 import java.net.URLDecoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -285,6 +287,39 @@ public final class InternalUtility {
 	}
 
 	/**
+	 * Removes an engine from this server's memory and disk, and from nowhere else.
+	 * When this server loaded the engine, it is closed first, so a connection or a
+	 * file it holds is let go. Then its registration is forgotten (the loaded
+	 * object, its smss path and its id among the cataloged ids), and its folder and
+	 * smss file are deleted. Its catalog rows, its permissions and its copy in
+	 * cloud storage stay, so a cluster node pulls it again the next time it is
+	 * used. A step that fails is logged and the steps after it still run.
+	 *
+	 * <p>
+	 * Use it to free a server of an engine it does not need, such as one pulled
+	 * only to read its files. Hold the engine's lock
+	 * ({@link EngineSyncUtility#getEngineLock(String)}) around the call, so nobody
+	 * opens the engine while it is removed.
+	 * </p>
+	 *
+	 * @param engineId the engine
+	 * @param folder   its folder on this server, beside its smss file under the
+	 *                 base directory of its type
+	 * @param smss     its smss file on this server
+	 */
+	public static void removeEngineLocally(String engineId, File folder, File smss) {
+		classLogger.info("Removing engine {} from this server", Utility.cleanLogString(engineId));
+		closeBeforeRemoving(getLoadedEngine(engineId), engineId);
+		try {
+			UploadUtilities.removeEngineFromDIHelper(engineId);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not unregister engine {} on this server", Utility.cleanLogString(engineId), e);
+		}
+		deleteLocalFile(folder, engineId);
+		deleteLocalFile(smss, engineId);
+	}
+
+	/**
 	 * The path of the smss file this server registered for a project.
 	 *
 	 * @param projectId the project
@@ -366,6 +401,40 @@ public final class InternalUtility {
 		addProjectId(projectId);
 	}
 
+	/**
+	 * Removes a project from this server's memory and disk, and from nowhere else.
+	 * When this server loaded the project, it is closed first, so a connection or a
+	 * file it holds is let go. Then its registration is forgotten (the loaded
+	 * object, its smss path and its id among the cataloged ids), and its folder and
+	 * smss file are deleted. Its catalog rows, its permissions and its copy in
+	 * cloud storage stay, so a cluster node pulls it again the next time it is
+	 * used. A step that fails is logged and the steps after it still run.
+	 *
+	 * <p>
+	 * Use it to free a server of a project it does not need, such as one pulled
+	 * only to read its files. Hold the project's lock
+	 * ({@link ProjectSyncUtility#getProjectLock(String)}) around the call, so
+	 * nobody opens the project while it is removed.
+	 * </p>
+	 *
+	 * @param projectId the project
+	 * @param folder    its folder on this server, beside its smss file under the
+	 *                  project base directory
+	 * @param smss      its smss file on this server
+	 */
+	public static void removeProjectLocally(String projectId, File folder, File smss) {
+		classLogger.info("Removing project {} from this server", Utility.cleanLogString(projectId));
+		Object loaded = DIHelper.getInstance().getProjectProperty(projectId);
+		closeBeforeRemoving(loaded instanceof IProject project ? project : null, projectId);
+		try {
+			UploadUtilities.removeProjectFromDIHelper(projectId);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not unregister project {} on this server", Utility.cleanLogString(projectId), e);
+		}
+		deleteLocalFile(folder, projectId);
+		deleteLocalFile(smss, projectId);
+	}
+
 	private static boolean isListed(String ids, String id) {
 		if (ids == null || ids.isEmpty()) {
 			return false;
@@ -376,6 +445,38 @@ public final class InternalUtility {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Closes an engine or project this server loaded, before it is removed from the
+	 * server. A close that fails is logged, and the removal goes on.
+	 */
+	private static void closeBeforeRemoving(IEngine loaded, String catalogId) {
+		if (loaded == null) {
+			return;
+		}
+		try {
+			loaded.close();
+		} catch (IOException | RuntimeException e) {
+			classLogger.warn("Could not close {} before removing it from this server",
+					Utility.cleanLogString(catalogId), e);
+		}
+	}
+
+	/**
+	 * Deletes a file or folder an engine or project keeps on this server. One that
+	 * cannot be deleted is logged.
+	 */
+	private static void deleteLocalFile(File file, String catalogId) {
+		if (file == null || !file.exists()) {
+			return;
+		}
+		try {
+			FileUtils.forceDelete(file);
+		} catch (IOException e) {
+			classLogger.warn("Could not delete {} of {} from this server", file.getAbsolutePath(),
+					Utility.cleanLogString(catalogId), e);
+		}
 	}
 
 	/**
@@ -752,12 +853,14 @@ public final class InternalUtility {
 	}
 
 	/**
-	 * Changes a value within the properties file for a given key
-	 * 
-	 * @param filePath
-	 * @param keyToAlter
-	 * @param valueToProvide
-	 * @throws IOException
+	 * Changes the value for one key in a properties file, adding the key at the end
+	 * when no line starts with it.
+	 *
+	 * @param filePath       the properties file
+	 * @param keyToAlter     the key to change
+	 * @param valueToProvide the key's new value as plain text, written escaped
+	 * @throws IOException when the file cannot be read or replaced
+	 * @see #changePropertiesFileValue(String, Map, boolean)
 	 */
 	public static void changePropertiesFileValue(String filePath, String keyToAlter, String valueToProvide)
 			throws IOException {
@@ -767,12 +870,14 @@ public final class InternalUtility {
 	/**
 	 * Changes the value for one key in a properties file, adding the key at the end
 	 * when no line has it.
-	 * 
-	 * @param filePath
-	 * @param keyToAlter
-	 * @param valueToProvide
-	 * @param contains
-	 * @throws IOException
+	 *
+	 * @param filePath       the properties file
+	 * @param keyToAlter     the key to change
+	 * @param valueToProvide the key's new value as plain text, written escaped
+	 * @param contains       whether a line matches when it contains the key
+	 *                       anywhere, rather than when it starts with the key
+	 * @throws IOException when the file cannot be read or replaced
+	 * @see #changePropertiesFileValue(String, Map, boolean)
 	 */
 	public static void changePropertiesFileValue(String filePath, String keyToAlter, String valueToProvide,
 			boolean contains) throws IOException {
@@ -784,162 +889,167 @@ public final class InternalUtility {
 	/**
 	 * Changes the values for several keys in a properties file. A line for a key is
 	 * rewritten as the key, a tab and the new value; a key no line has is added at
-	 * the end. With {@code contains}, a line matches when it contains the key,
-	 * otherwise when it starts with the key and a tab or space.
-	 * 
-	 * @param filePath
-	 * @param keyToNewValue
-	 * @param contains
-	 * @throws IOException
+	 * the end. Each value is written escaped ({@link Utility#escapePropertyValue}),
+	 * so it reads back exactly as given and can never add a line of its own. With
+	 * {@code contains}, a line matches when it contains the key, otherwise when it
+	 * starts with the key and a tab or space. The file is replaced whole, so a
+	 * write that fails leaves it as it was.
+	 *
+	 * @param filePath      the properties file
+	 * @param keyToNewValue the keys to change, with their new values as plain text
+	 * @param contains      whether a line matches when it contains a key anywhere,
+	 *                      rather than when it starts with the key
+	 * @throws IOException when the file cannot be read or replaced
 	 */
 	public static void changePropertiesFileValue(String filePath, Map<String, String> keyToNewValue, boolean contains)
 			throws IOException {
 		File file = new File(filePath);
+		List<String> lines = readPropertiesFileLines(file);
 
-		/*
-		 * 1) Loop through the smss file and add each line as a list of strings 2) For
-		 * each line, see if it starts with the key to alter 3) if yes, write out the
-		 * key with the new value passed in 4) if no, just write out the line as is
-		 * 
-		 */
-		List<String> content = new ArrayList<>();
+		List<String> newLines = new ArrayList<>(lines.size() + keyToNewValue.size());
 		Set<String> updatedKeys = new HashSet<>();
-		try (FileReader fr = new FileReader(file); BufferedReader reader = new BufferedReader(fr);) {
-			String line;
-			// 1) add each line as a different string in list
-			while ((line = reader.readLine()) != null) {
-				content.add(line);
+		for (String line : lines) {
+			// A line takes the value of the first key it matches; every other line is
+			// kept as it is
+			String matchedKey = keyToNewValue.keySet().stream()
+					.filter(key -> contains ? line.contains(key) : lineStartsWithKey(line, key)).findFirst()
+					.orElse(null);
+			if (matchedKey == null) {
+				newLines.add(line);
+			} else {
+				newLines.add(propertyLine(matchedKey, keyToNewValue.get(matchedKey)));
+				updatedKeys.add(matchedKey);
 			}
-		} catch (IOException ioe) {
-			classLogger.error("Failed to update properties file values: {}", ioe.getMessage(), ioe);
-			throw ioe;
+		}
+		for (Map.Entry<String, String> entry : keyToNewValue.entrySet()) {
+			if (!updatedKeys.contains(entry.getKey())) {
+				newLines.add(propertyLine(entry.getKey(), entry.getValue()));
+			}
 		}
 
-		try (FileOutputStream fileOut = new FileOutputStream(file);) {
-			byte[] lineBreak = "\n".getBytes();
-			// 2) iterate through each line if the smss file
-			for (int i = 0; i < content.size(); i++) {
-
-				// separate out logic for contains vs exact match
-				if (contains) {
-					boolean updated = false;
-					// 3) if this line starts with the key to alter
-					FOUND_LOOP: for (String keyToAlter : keyToNewValue.keySet()) {
-						if (content.get(i).contains(keyToAlter)) {
-							// create new line to write using the key and the new value
-							String newKeyValue = keyToAlter + "\t" + keyToNewValue.get(keyToAlter);
-							fileOut.write(newKeyValue.getBytes());
-							updated = true;
-							updatedKeys.add(keyToAlter);
-							break FOUND_LOOP;
-						}
-					}
-
-					// 4) if it doesn't, just write the next line as is
-					if (!updated) {
-						byte[] contentInBytes = content.get(i).getBytes();
-						fileOut.write(contentInBytes);
-					}
-					// after each line, write a line break into the file
-					fileOut.write(lineBreak);
-				} else {
-					boolean updated = false;
-					for (String keyToAlter : keyToNewValue.keySet()) {
-						FOUND_LOOP: if (content.get(i).startsWith(keyToAlter + "\t")
-								|| content.get(i).startsWith(keyToAlter + " ")) {
-							// create new line to write using the key and the new value
-							String newKeyValue = keyToAlter + "\t" + keyToNewValue.get(keyToAlter);
-							fileOut.write(newKeyValue.getBytes());
-							updated = true;
-							updatedKeys.add(keyToAlter);
-							break FOUND_LOOP;
-						}
-					}
-
-					// 4) if it doesn't, just write the next line as is
-					if (!updated) {
-						byte[] contentInBytes = content.get(i).getBytes();
-						fileOut.write(contentInBytes);
-					}
-					// after each line, write a line break into the file
-					fileOut.write(lineBreak);
-				}
-			}
-
-			// if we have not updated the key
-			// we will append at the end
-			for (String key : keyToNewValue.keySet()) {
-				if (!updatedKeys.contains(key)) {
-					String newKeyValue = key + "\t" + keyToNewValue.get(key);
-					fileOut.write(newKeyValue.getBytes());
-					fileOut.write(lineBreak);
-				}
-			}
-		} catch (IOException ioe) {
-			classLogger.error("Failed to update properties file values: {}", ioe.getMessage(), ioe);
-			throw ioe;
-		}
+		replacePropertiesFileLines(file, newLines);
 	}
 
 	/**
-	 * Adds a new key-value pair into a properties file
-	 * 
-	 * @param propertiesFile
-	 * @param locInFile
-	 * @param mods
-	 * @throws IOException
+	 * Adds keys to a properties file, each written as the key, a tab and its
+	 * escaped value ({@link Utility#escapePropertyValue}), right after the line for
+	 * another key, or after a blank line at the end when no line has that key.
+	 * Every line already in the file is kept. The file is replaced whole, so a
+	 * write that fails leaves it as it was.
+	 *
+	 * @param propertiesFile the properties file
+	 * @param locInFile      the key whose line the new keys follow, or null to add
+	 *                       them at the end
+	 * @param mods           the keys to add, with their values as plain text
+	 * @throws IOException when the file cannot be read or replaced
 	 */
 	public static void addKeysAtLocationIntoPropertiesFile(String propertiesFile, String locInFile,
 			Map<String, String> mods) throws IOException {
 		File file = new File(propertiesFile);
+		List<String> lines = readPropertiesFileLines(file);
+		List<String> addedLines = mods.entrySet().stream().map(entry -> propertyLine(entry.getKey(), entry.getValue()))
+				.toList();
 
-		/*
-		 * 1) Loop through the properties file and add each line as a list of strings 2)
-		 * iterate through the list of strings and write out each line 3) if the current
-		 * line being printed starts with locInFile then the new key-value pair will be
-		 * written right after it 4) if locInFile was never found, print at end of file
-		 */
+		List<String> newLines = new ArrayList<>(lines.size() + addedLines.size() + 1);
+		boolean found = false;
+		for (String line : lines) {
+			newLines.add(line);
+			if (locInFile != null && lineStartsWithKey(line, locInFile)) {
+				found = true;
+				newLines.addAll(addedLines);
+			}
+		}
+		if (!found) {
+			newLines.add("");
+			newLines.addAll(addedLines);
+		}
 
-		List<String> content = new ArrayList<>();
-		try (FileReader fr = new FileReader(file);
-				BufferedReader reader = new BufferedReader(fr);
-				FileOutputStream fileOut = new FileOutputStream(file);) {
+		replacePropertiesFileLines(file, newLines);
+	}
+
+	/**
+	 * One line of a properties file: the key, a tab and the escaped value.
+	 *
+	 * @param key   the key
+	 * @param value the value as plain text
+	 * @return the line
+	 */
+	private static String propertyLine(String key, String value) {
+		return key + "\t" + Utility.escapePropertyValue(value);
+	}
+
+	/**
+	 * Whether a properties file line is the line for a key: it starts with the key
+	 * and a tab or space.
+	 */
+	private static boolean lineStartsWithKey(String line, String key) {
+		return line.startsWith(key + "\t") || line.startsWith(key + " ");
+	}
+
+	/**
+	 * Reads every line of a properties file, in the default charset.
+	 *
+	 * @throws IOException when the file cannot be read
+	 */
+	private static List<String> readPropertiesFileLines(File file) throws IOException {
+		List<String> lines = new ArrayList<>();
+		try (FileReader fr = new FileReader(file); BufferedReader reader = new BufferedReader(fr)) {
 			String line;
-			// 1) add each line as a different string in list
 			while ((line = reader.readLine()) != null) {
-				content.add(line);
+				lines.add(line);
+			}
+		} catch (IOException e) {
+			classLogger.error("Failed to read properties file {}: {}", file, e.getMessage(), e);
+			throw e;
+		}
+		return lines;
+	}
+
+	/**
+	 * Replaces a properties file with these lines, each ending in a line feed, in
+	 * the default charset. The lines go to a temporary file in the same folder,
+	 * which is then moved over the file, so the file is always either all old or
+	 * all new: a write that fails part way, such as on a full disk, leaves the old
+	 * file as it was. The file keeps its POSIX permissions, and a symbolic link to
+	 * it stays a link.
+	 *
+	 * @throws IOException when the temporary file cannot be written or moved
+	 */
+	private static void replacePropertiesFileLines(File file, List<String> lines) throws IOException {
+		// The real path, so a symbolic link is followed and not replaced
+		Path target = file.toPath().toRealPath();
+		Path temporary = null;
+		try {
+			// The name ends in .tmp, so the smss file watchers ignore it
+			temporary = Files.createTempFile(target.getParent(), target.getFileName() + ".", ".tmp");
+			StringBuilder content = new StringBuilder();
+			for (String line : lines) {
+				content.append(line).append('\n');
+			}
+			Files.write(temporary, content.toString().getBytes(Charset.defaultCharset()));
+			// A new temporary file can be read by its owner only
+			if (target.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+				Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(target));
 			}
 
-			boolean found = false;
-			for (int i = 0; i < content.size(); i++) {
-				// 2) write out each line into the file
-				byte[] contentInBytes = content.get(i).getBytes();
-				fileOut.write(contentInBytes);
-				fileOut.write("\n".getBytes());
-
-				// 3) if the last line printed matches that in locInFile, then write the new
-				// key-value pair after
-				if (content.get(i).startsWith(locInFile + "\t") || content.get(i).startsWith(locInFile + " ")) {
-					found = true;
-					for (String keyToAdd : mods.keySet()) {
-						String newProp = keyToAdd + "\t" + mods.get(keyToAdd);
-						fileOut.write(newProp.getBytes());
-						fileOut.write("\n".getBytes());
-					}
+			try {
+				Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} catch (IOException e) {
+			classLogger.error("Failed to write properties file {}: {}", file, e.getMessage(), e);
+			throw e;
+		} finally {
+			// The move took the temporary file when it worked, so this only clears up
+			// after a failure
+			if (temporary != null) {
+				try {
+					Files.deleteIfExists(temporary);
+				} catch (IOException e) {
+					classLogger.warn("Failed to delete temporary file {}: {}", temporary, e.getMessage(), e);
 				}
 			}
-
-			if (!found) {
-				fileOut.write("\n".getBytes());
-				for (String keyToAdd : mods.keySet()) {
-					String newProp = keyToAdd + "\t" + mods.get(keyToAdd);
-					fileOut.write(newProp.getBytes());
-					fileOut.write("\n".getBytes());
-				}
-			}
-		} catch (IOException ioe) {
-			classLogger.error("Failed to update properties file values: {}", ioe.getMessage(), ioe);
-			throw ioe;
 		}
 	}
 

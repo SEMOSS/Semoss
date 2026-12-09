@@ -59,12 +59,15 @@ its factories:
 `isDirect()` is a `USER` key with a model. `isCeiling()` is the Model Total and
 the Team Total.
 
-**Direct Limits and login types.** A grant in `ENGINEPERMISSION` keeps only the
-user id, but its Direct Limit keeps the login type: the change's subject type,
-or else the one login type `SMSS_USER` has for that user id. When the login type
-is not known, the limit is stored with a null type and applies to that user id
-on any login. At startup, untyped Direct Limits get a type wherever the user id
-has a single login.
+**Direct Limits and login types.** A grant in `ENGINEPERMISSION` keeps the user
+id and login type, and its Direct Limit keeps the same login type: the change's
+subject type, or else the one login type `SMSS_USER` has for that user id. The
+first admin's grants and limits, given before their first sign in, keep a null
+type until that sign in gives them its login type. At startup, a grant or Direct
+Limit with no type takes the login type of its user id when the id has one, and
+is removed, with a log line and an audit event giving the reason, when the id
+has logins of several types or no account
+([GrantLoginTypeFill](../../src/prerna/auth/utils/GrantLoginTypeFill.java)).
 
 ## Tables
 
@@ -84,7 +87,9 @@ The inference logs' `MESSAGE` table records each call's usage with
 `USER_TYPE`, the source billed (`BILLED_SOURCE_TYPE`, `BILLED_SUBJECT_ID`,
 `BILLED_SUBJECT_TYPE`) and `COST_MICROS`, with indexes on
 `(USER_ID, AGENT_ID, DATE_CREATED)` and
-`(BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, AGENT_ID, DATE_CREATED)`. These rows
+`(BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, AGENT_ID, DATE_CREATED)`. A row logged
+before calls recorded their login type and cost has `LOGGED_BEFORE_COST` set once
+startup gives it a login type ([cost and prices](cost_and_prices.md)). These rows
 fill cold counters ([enforcement](enforcement.md#filling-a-counter-from-the-logs)).
 
 ## Reading and writing: `SecurityModelUsageLimitUtils`
@@ -109,8 +114,7 @@ limit on a grant is written only by
 in the same transaction as the grant it belongs to (see
 [who sets limits](who_sets_limits.md)). `setLimit` deletes every row of the key
 and inserts one new row with its rules, keeping who first added the limit. A
-`null` limit deletes the key and writes nothing. Writing a typed Direct Limit
-also replaces that user's untyped one.
+`null` limit deletes the key and writes nothing.
 
 **The change version.** Each server keeps a counter in memory. A write commits
 first, then calls `markChanged()`, which moves the version. The guard caches
@@ -119,9 +123,9 @@ as the version differs, so a change applies on the next call on that server.
 Other servers of a cluster read it within 30 seconds, when their cached path
 expires.
 
-**Finding a Direct Limit.** `findDirectLimit` looks up the typed limit first,
-then the untyped one. With no type asked, it returns the untyped limit, or the
-only Direct Limit the user id has. When the user id has typed limits on several
+**Finding a Direct Limit.** `findDirectLimit` looks up the limit kept with the
+login type asked. With no type asked, it returns the untyped limit, or the only
+Direct Limit the user id has. When the user id has typed limits on several
 logins and none is untyped, it returns null, since it cannot tell which one
 applies.
 

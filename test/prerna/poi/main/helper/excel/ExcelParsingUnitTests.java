@@ -32,8 +32,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Calendar;
+import java.util.TimeZone;
 
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -247,12 +249,12 @@ public class ExcelParsingUnitTests extends SemossUnitTest {
 		{
 			String datePattern = "MM/dd/yyyy";
 
-			// create date
-			Calendar cal = Calendar.getInstance();
+			// create midnight in the zone the date is read in
+			ZoneId id = ZoneId.of("UTC");
+			Calendar cal = Calendar.getInstance(TimeZone.getTimeZone(id));
 			cal.clear();
 			cal.set(2025, 1, 15, 0, 0, 0);
 
-			ZoneId id = ZoneId.of("UTC");
 			// validate
 			testValue = new SemossDate(cal.getTime(), datePattern, id);
 			assertEquals(SemossDataType.DATE, ExcelParsing.getTypeByCast(testValue));
@@ -263,12 +265,12 @@ public class ExcelParsingUnitTests extends SemossUnitTest {
 		{
 			String datePattern = "MM/dd/yyyy hh:mm:ss";
 
-			// create date
-			Calendar cal = Calendar.getInstance();
+			// create 12:30:45 in the zone the date is read in
+			ZoneId id = ZoneId.of("UTC");
+			Calendar cal = Calendar.getInstance(TimeZone.getTimeZone(id));
 			cal.clear();
 			cal.set(2025, 1, 15, 12, 30, 45);
 
-			ZoneId id = ZoneId.of("UTC");
 			// validate
 			testValue = new SemossDate(cal.getTime(), datePattern, id);
 			assertEquals(SemossDataType.TIMESTAMP, ExcelParsing.getTypeByCast(testValue));
@@ -495,8 +497,63 @@ public class ExcelParsingUnitTests extends SemossUnitTest {
 			// validate timestamp
 			Object[][] predicted = ExcelParsing.predictTypes(sheet, "A1:A3");
 			assertEquals(SemossDataType.TIMESTAMP, predicted[0][0]);
-			assertEquals(timestampFmt, predicted[0][1]);
+			assertEquals("yyyy-MM-dd HH:mm:ss", predicted[0][1]);
 		}
+	}
+
+	@Test
+	void getDateCell_excelOnlyFormat_readsWithItsOwnPattern() throws IOException {
+		try (Workbook wb = new XSSFWorkbook()) {
+			// Excel shows this as Mar 15, 2026; as a Java pattern, mmm is three
+			// minute letters, which Java refuses
+			Cell cell = dateCell(wb, LocalDateTime.of(2026, 3, 15, 0, 0), "mmm\\ d\", \"yyyy");
+
+			SemossDate date = (SemossDate) ExcelParsing.getCell(cell);
+			assertEquals("yyyy-MM-dd", date.getPattern());
+			assertEquals("2026-03-15", date.toString());
+			assertEquals(SemossDataType.DATE, ExcelParsing.getTypeByCast(date));
+		}
+	}
+
+	@Test
+	void getDateCell_shortDate_readsTheMonth() throws IOException {
+		try (Workbook wb = new XSSFWorkbook()) {
+			// Excel's built-in Short Date, where m is the month; as a Java pattern
+			// it is the minute
+			Cell cell = dateCell(wb, LocalDateTime.of(2026, 3, 15, 0, 0), "m/d/yy");
+
+			assertEquals("2026-03-15", ExcelParsing.getCell(cell).toString());
+		}
+	}
+
+	@Test
+	void getDateCell_timeOnTheHalfHour_isATimestamp() throws IOException {
+		try (Workbook wb = new XSSFWorkbook()) {
+			Cell cell = dateCell(wb, LocalDateTime.of(2026, 3, 15, 9, 30), "m/d/yy h:mm AM/PM");
+
+			SemossDate date = (SemossDate) ExcelParsing.getCell(cell);
+			assertEquals("yyyy-MM-dd HH:mm:ss", date.getPattern());
+			assertEquals("2026-03-15 09:30:00", date.toString());
+			assertEquals(SemossDataType.TIMESTAMP, ExcelParsing.getTypeByCast(date));
+		}
+	}
+
+	/**
+	 * Creates a cell on a new sheet holding the clock time, shown with an Excel
+	 * number format.
+	 *
+	 * @param wb          the workbook
+	 * @param value       the clock time
+	 * @param excelFormat the number format, in Excel's format language
+	 * @return the cell
+	 */
+	private static Cell dateCell(Workbook wb, LocalDateTime value, String excelFormat) {
+		CellStyle style = wb.createCellStyle();
+		style.setDataFormat(wb.createDataFormat().getFormat(excelFormat));
+		Cell cell = wb.createSheet().createRow(0).createCell(0);
+		cell.setCellStyle(style);
+		cell.setCellValue(value);
+		return cell;
 	}
 
 	@Test

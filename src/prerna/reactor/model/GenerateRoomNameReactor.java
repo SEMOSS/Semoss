@@ -30,6 +30,8 @@ package prerna.reactor.model;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IModelEngine;
@@ -63,13 +65,13 @@ public class GenerateRoomNameReactor extends AbstractReactor {
 		organizeKeys();
 
 		User user = requireUser();
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		String prompt = this.keyValue.get(ReactorKeysEnum.PROMPT.getKey());
 		String engineId = this.keyValue.get(ReactorKeysEnum.ENGINE.getKey());
 
-		ModelInferenceLogsUtils.validUserRoom(roomId, userId);
+		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
 
 		Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
 
@@ -111,7 +113,7 @@ public class GenerateRoomNameReactor extends AbstractReactor {
 			throw new IllegalStateException("Model returned an empty room name");
 		}
 
-		ModelInferenceLogsUtils.doSetNameForRoom(userId, roomId, generatedName);
+		ModelInferenceLogsUtils.doSetNameForRoom(userIdAndType, roomId, generatedName);
 
 		return new NounMetadata(generatedName, PixelDataType.CONST_STRING);
 	}

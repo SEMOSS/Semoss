@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.agent.skill;
 
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,13 +34,13 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.github.f4b6a3.uuid.alt.GUID;
-
 import prerna.auth.User;
+import prerna.auth.utils.CatalogDependencyRole;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.project.api.IProject;
 import prerna.auth.utils.SecurityProjectUtils;
-import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.model.inferencetracking.reactors.workspaces.AbstractWorkspaceReactor;
+import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils.SkillAttachment;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
@@ -58,8 +57,12 @@ import prerna.util.ValueUtils;
  * (this includes the built-in platform skill projects, whose ids are their
  * folder names, e.g. {@code database}). Inserts a {@code WORKSPACE_RESOURCE__}
  * row with {@code RESOURCE_TYPE='SKILL'} and mirrors it into
- * {@code CONFIG_JSON.skills[]}. Authorization piggybacks on project
- * permissions: edit on the workspace, view on the skill. Idempotent.
+ * {@code CONFIG_JSON.skills[]} in one write
+ * ({@link ModelInferenceLogsUtils#attachSkillToWorkspace(String, String, String)}),
+ * then records it in CATALOGDEPENDENCIES, as an automatic dependency of the
+ * workspace with the role {@code SKILL}; a dependency write that fails is a
+ * warning in the reply. Authorization piggybacks on project permissions: edit
+ * on the workspace, view on the skill. Idempotent.
  *
  * <p>
  * Inputs:
@@ -102,7 +105,10 @@ public class AttachSkillToWorkspaceReactor extends AbstractReactor {
 		return attachSkill(user, workspaceId, skillId);
 	}
 
-	/** Insert the WORKSPACE_RESOURCE__ row and mirror into CONFIG_JSON.skills[]. */
+	/**
+	 * Inserts the WORKSPACE_RESOURCE__ row and mirrors it into CONFIG_JSON.skills[]
+	 * in one write, then records the dependency.
+	 */
 	private NounMetadata attachSkill(User user, String workspaceId, String skillId) {
 		if (!SkillProjects.isSkillProject(skillId)) {
 			throw new IllegalArgumentException("Skill not found: " + skillId);
@@ -112,65 +118,23 @@ public class AttachSkillToWorkspaceReactor extends AbstractReactor {
 		}
 
 		try {
-			Map<String, Object> existing = ModelInferenceLogsUtils.findWorkspaceResource(workspaceId, skillId,
-					AbstractWorkspaceReactor.SKILL_RESOURCE_TYPE);
-			String workspaceResourceId;
-			boolean created;
-			if (existing != null) {
-				workspaceResourceId = (String) existing.get("workspace_resource_id");
-				created = false;
-			} else {
-				workspaceResourceId = GUID.v7().toString();
-				ModelInferenceLogsUtils.createNewWorkspaceResource(workspaceResourceId, workspaceId, skillId,
-						AbstractWorkspaceReactor.SKILL_RESOURCE_TYPE, null);
-				created = true;
-			}
+			SkillAttachment attachment = ModelInferenceLogsUtils.attachSkillToWorkspace(workspaceId, skillId, null);
 
 			Map<String, Object> response = new HashMap<>();
-			response.put("workspace_resource_id", workspaceResourceId);
+			response.put("workspace_resource_id", attachment.workspaceResourceId());
 			response.put("workspace_id", workspaceId);
 			response.put("skill_id", skillId);
-			response.put("created", created);
+			response.put("created", attachment.created());
 
 			try {
-				ModelInferenceLogsUtils.addSkillToWorkspaceConfigJson(workspaceId, skillId, null);
-			} catch (Exception mirrorEx) {
-				classLogger.warn("Attached skill '{}' to workspace '{}' but failed to mirror into CONFIG_JSON.skills",
-						skillId, workspaceId, mirrorEx);
-				response.put("warning", "Skill attached but CONFIG_JSON sync failed: " + mirrorEx.getMessage());
-			}
-
-			// Mirror the attachment into PROJECTDEPENDENCIES so the skill shows up as a
-			// project dependency alongside MCP engines/projects. Bulk update via merge:
-			// read current deps, append the skill if not already present, rewrite.
-			// Best-effort - WORKSPACE_RESOURCE row is the source of truth.
-			try {
-				List<Map<String, Object>> current = SecurityProjectUtils.getProjectDependencies(workspaceId, false);
-				List<Map<String, Object>> merged = new ArrayList<>();
-				boolean alreadyPresent = false;
-				for (Map<String, Object> row : current) {
-					String existingId = (String) row.get("engine_id");
-					String existingType = (String) row.get("engine_type");
-					Map<String, Object> entry = new HashMap<>();
-					entry.put("ENGINEID", existingId);
-					entry.put("ENGINETYPE", existingType);
-					merged.add(entry);
-					if (skillId.equals(existingId)) {
-						alreadyPresent = true;
-					}
-				}
-				if (!alreadyPresent) {
-					Map<String, Object> skillDep = new HashMap<>();
-					skillDep.put("ENGINEID", skillId);
-					skillDep.put("ENGINETYPE", CATALOG_TYPE.PROJECT.name());
-					merged.add(skillDep);
-					SecurityProjectUtils.updateProjectDependencies(user, workspaceId, merged);
-				}
+				SecurityCatalogDependencyUtils.addAutomaticDependencies(user, workspaceId,
+						IProject.PROJECT_TYPE.WORKSPACE.name(), List.of(SecurityCatalogDependencyUtils.Dependency
+								.automatic(skillId, IProject.PROJECT_TYPE.SKILL.name(), CatalogDependencyRole.SKILL)));
 			} catch (Exception depEx) {
-				classLogger.warn("Attached skill '{}' to workspace '{}' but failed to record PROJECTDEPENDENCIES entry",
+				classLogger.warn("Attached skill '{}' to workspace '{}' but failed to record CATALOGDEPENDENCIES entry",
 						skillId, workspaceId, depEx);
 				response.put("dependency_warning",
-						"Skill attached but PROJECTDEPENDENCIES sync failed: " + depEx.getMessage());
+						"Skill attached but CATALOGDEPENDENCIES sync failed: " + depEx.getMessage());
 			}
 
 			UserAuditTrailUtils.recordResourceEvent(user, AuditEventType.SKILL_ATTACH, AuditTargetType.SKILL, skillId,

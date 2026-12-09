@@ -118,6 +118,8 @@ public class AdminDeleteProjectReactor extends AbstractReactor {
 			deleteProject(project);
 			UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_DELETE, projectId, projectName,
 					projectType == null ? null : Map.of("projectType", projectType.name()));
+			// When the deleted project is this insight's context project, the
+			// insight drops it as its context
 			if (projectId.equals(this.insight.getContextProjectId())) {
 				this.insight.setContextProjectId(null);
 				this.insight.setContextProjectName(null);

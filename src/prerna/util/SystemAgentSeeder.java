@@ -28,9 +28,7 @@
 package prerna.util;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,12 +36,16 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.engine.impl.pipeline.PlatformOperation;
+import prerna.reactor.security.CatalogDependencySync;
 
 /**
  * Seeds the immutable, global "system agent" workspaces (e.g. the App Building
@@ -59,9 +61,9 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
  *
  * <p>
  * {@link #seed(String)} is idempotent and self-healing in both directions: it
- * is safe to run on every boot. It creates the {@code WORKSPACE} row once,
- * back-fills any missing resource rows on subsequent boots, prunes resource
- * rows that are no longer in the seeded set, and always rewrites both
+ * is safe to run on every boot. In one write it creates the {@code WORKSPACE}
+ * row once, back-fills any missing resource rows on subsequent boots, prunes
+ * resource rows that are no longer in the seeded set, and always rewrites both
  * {@code CONFIG_JSON} (the runtime source read by {@code AgentConfigLoader})
  * and the legacy NAME/DESCRIPTION/SYSTEM_PROMPT columns (the display source
  * surfaced to the Agent UI by GetWorkspace/ListWorkspaces) so a drifted mirror
@@ -69,6 +71,12 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
  * therefore intentionally clobbered on the next boot. If the
  * ModelInferenceLogsDatabase feature is disabled it no-ops (the project itself
  * still catalogs).
+ *
+ * <p>
+ * {@link #recordDependencies(String)} records what a seeded agent uses (its
+ * tools, skills and subagents) as its automatic catalog dependencies, the way
+ * an agent's create and edit do, so the Ontology shows a system agent's links
+ * like any other agent's.
  *
  * <p>
  * The App Building Agent uses explicit lists of tools and skills from
@@ -91,12 +99,12 @@ public class SystemAgentSeeder {
 	private static final String SKILL_RESOURCE_TYPE = "SKILL";
 
 	/**
-	 * System agents carry no real owner. WORKSPACE.OWNER is only read for the
-	 * {@code is_creator} display flag, never for access control, so a null owner
-	 * keeps {@code is_creator=false} for every user and matches the null
+	 * System agents carry no real owner. WORKSPACE.OWNER and OWNER_TYPE are only
+	 * read for the {@code is_creator} display flag, never for access control, so a
+	 * null owner keeps {@code is_creator=false} for every user and matches the null
 	 * {@code PROJECT.CREATEDBY} produced by the global catalog path.
 	 */
-	private static final String SYSTEM_OWNER = null;
+	private static final Pair<String, String> SYSTEM_OWNER = Pair.with(null, null);
 
 	private static final int CONFIG_SCHEMA_VERSION = 1;
 
@@ -106,12 +114,22 @@ public class SystemAgentSeeder {
 	 */
 	private static final String GIT_COMMIT_HOOK_KIND = "git_commit";
 
+	/** The platform operation that records the seeded agents' dependencies */
+	private static final String DEPENDENCY_OPERATION = "system agent dependencies";
+
 	private SystemAgentSeeder() {
 	}
 
 	/**
 	 * Idempotently seed the WORKSPACE row + resource rows + CONFIG_JSON for a
-	 * system agent. Never throws; failures are logged so they do not block boot.
+	 * system agent, in one write through
+	 * {@link ModelInferenceLogsUtils#saveWorkspace}. The agent's tools (PROJECT
+	 * rows) and skills (SKILL rows) are the complete set of those types: a missing
+	 * row is added and a row no longer in the seeded set is pruned, so removing an
+	 * entry from {@link SystemDefaultEngines} takes effect on an already-seeded
+	 * install. System agents are immutable, so every row of those types is
+	 * seeder-owned; PROMPT and any other type is left untouched. Never throws; a
+	 * failure is logged, saves nothing, and does not block boot.
 	 *
 	 * @param agentId the platform agent id (e.g.
 	 *                {@link Constants#AGENT_APP_BUILDER})
@@ -133,88 +151,38 @@ public class SystemAgentSeeder {
 				resources.add(skillResourceRow(agentId, skillId));
 			}
 
-			Map<String, Object> existing = ModelInferenceLogsUtils.getWorkspaceEntry(agentId);
-			if (existing == null) {
-				try {
-					ModelInferenceLogsUtils.createNewWorkspaceEntry(agentId, SYSTEM_OWNER, displayName(agentId),
-							description(agentId), systemPrompt(agentId), resources);
-					classLogger.info("Seeded system agent workspace '{}' with {} tool(s) and {} skill(s).", agentId,
-							tools.size(), skills.size());
-				} catch (Exception e) {
-					if (ModelInferenceLogsUtils.getWorkspaceEntry(agentId) == null) {
-						throw e;
-					}
-					classLogger.warn("WORKSPACE row for system agent '{}' was created concurrently; continuing.",
-							agentId);
-				}
-			} else {
-				for (Map<String, String> res : resources) {
-					if (ModelInferenceLogsUtils.findWorkspaceResource(agentId, res.get("resource_id"),
-							res.get("resource_type")) == null) {
-						ModelInferenceLogsUtils.createNewWorkspaceResource(res.get("workspace_resource_id"), agentId,
-								res.get("resource_id"), res.get("resource_type"), res.get("resource_subtype"));
-					}
-				}
-				pruneStaleResources(agentId, tools, skills);
+			boolean created = ModelInferenceLogsUtils.saveWorkspace(agentId, SYSTEM_OWNER, displayName(agentId),
+					description(agentId), systemPrompt(agentId), buildConfigJson(agentId, tools, skills), resources,
+					Set.of(CATALOG_TYPE.PROJECT.name(), SKILL_RESOURCE_TYPE));
+			if (created) {
+				classLogger.info("Seeded system agent workspace '{}' with {} tool(s) and {} skill(s).", agentId,
+						tools.size(), skills.size());
 			}
-
-			ModelInferenceLogsUtils.updateWorkspaceCoreFields(agentId, displayName(agentId), description(agentId),
-					systemPrompt(agentId));
-			ModelInferenceLogsUtils.updateWorkspaceConfigJson(agentId, buildConfigJson(agentId, tools, skills));
 		} catch (Exception e) {
 			classLogger.error("Failed to seed system agent workspace '{}'", agentId, e);
 		}
 	}
 
 	/**
-	 * Drop WORKSPACE_RESOURCE rows no longer in the desired set, so removing an
-	 * entry from {@link SystemDefaultEngines} takes effect on an already-seeded
-	 * install.
+	 * Records the automatic catalog dependencies of a seeded system agent: its
+	 * tools, skills and subagents, read from the resource rows and CONFIG_JSON the
+	 * seed saved, through the same {@link CatalogDependencySync#syncWorkspace} an
+	 * agent's create and edit use. Call it once every system agent is cataloged and
+	 * seeded, so a subagent seeded after the agent that uses it, such as the PPTX
+	 * Reviewer, is found. No one signs in to seed an agent, so the write is the
+	 * platform's own work ({@link PlatformOperation}) and the rows name no user, as
+	 * the agent names no owner. Never throws: a read or a write that fails is
+	 * logged and boot goes on.
 	 *
-	 * <p>
-	 * Only the two resource types this seeder creates are considered (PROJECT for
-	 * tools, SKILL for skills), leaving PROMPT and any other type untouched. System
-	 * agents are immutable, so every row of those types is seeder-owned.
-	 *
-	 * @param agentId the platform agent id whose workspace is being reconciled
-	 * @param tools   the desired tool project ids
-	 * @param skills  the desired skill project ids
+	 * @param agentId the platform agent id
 	 */
-	private static void pruneStaleResources(String agentId, List<String> tools, List<String> skills) {
-		Map<String, Set<String>> desiredByType = new HashMap<>();
-		desiredByType.put(CATALOG_TYPE.PROJECT.name(), new HashSet<>(tools));
-		desiredByType.put(SKILL_RESOURCE_TYPE, new HashSet<>(skills));
-
-		for (Map.Entry<String, Set<String>> entry : desiredByType.entrySet()) {
-			String resourceType = entry.getKey();
-			Set<String> desired = entry.getValue();
-			try {
-				List<Map<String, Object>> existing = ModelInferenceLogsUtils.getWorkspaceResourcesByType(agentId,
-						Arrays.asList(resourceType));
-				if (existing == null) {
-					continue;
-				}
-				for (Map<String, Object> row : existing) {
-					Object rawId = row.get("resource_id");
-					if (rawId == null) {
-						continue;
-					}
-					String resourceId = rawId.toString();
-					if (desired.contains(resourceId)) {
-						continue;
-					}
-					int removed = ModelInferenceLogsUtils.deleteWorkspaceResource(agentId, resourceId, resourceType);
-					if (removed > 0) {
-						classLogger.info(
-								"Pruned stale {} resource '{}' from system agent workspace '{}'; it is no longer in the seeded set.",
-								resourceType, resourceId, agentId);
-					}
-				}
-			} catch (Exception e) {
-				// never block boot over reconciliation
-				classLogger.warn("Failed to prune stale {} resources for system agent '{}': {}", resourceType, agentId,
-						e.getMessage());
-			}
+	public static void recordDependencies(String agentId) {
+		if (!SystemEngineRegistry.isModelInferenceLogsDbLoaded()) {
+			return;
+		}
+		try (PlatformOperation operation = PlatformOperation.begin(DEPENDENCY_OPERATION)) {
+			SecurityCatalogDependencyUtils.recordAfterSave(agentId,
+					() -> CatalogDependencySync.syncWorkspace(null, agentId));
 		}
 	}
 
@@ -245,7 +213,7 @@ public class SystemAgentSeeder {
 			return "App Building Agent";
 		}
 		if (Constants.AGENT_COLLABORATION.equals(agentId)) {
-			return "Collaboration Agent";
+			return "Teamwork Agent";
 		}
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return "Automation Building Agent";
@@ -273,7 +241,7 @@ public class SystemAgentSeeder {
 			return "System agent for building platform apps.";
 		}
 		if (Constants.AGENT_COLLABORATION.equals(agentId)) {
-			return "System agent for Collaboration: the owner's assistant for mail, chats, meetings and files.";
+			return "System agent for Teamwork: the owner's assistant for mail, chats, meetings and files.";
 		}
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return "System agent for authoring and troubleshooting Automation workflows.";
@@ -300,8 +268,9 @@ public class SystemAgentSeeder {
 		if (Constants.AGENT_APP_BUILDER.equals(agentId)) {
 			return APP_BUILDER_SYSTEM_PROMPT;
 		}
-		// the Collaboration Agent has none of its own: the harness gives every Collaboration
-		// chat and routine CollaborationPrompts.BASE_PROMPT, whichever agent runs it
+		// the Collaboration Agent has none of its own: the harness
+		// gives every Collaboration chat and routine
+		// CollaborationPrompts.BASE_PROMPT, whichever agent runs it
 		if (Constants.AGENT_WORKFLOW_AUTOMATION_BUILDER.equals(agentId)) {
 			return WORKFLOW_AUTOMATION_BUILDER_SYSTEM_PROMPT;
 		}
@@ -350,7 +319,7 @@ public class SystemAgentSeeder {
 	 * {@code AgentConfigLoader.resolveMcps}/{@code resolveSkills}: top-level
 	 * {@code system_prompt}, {@code mcps[]} of {@code {id,name}}, and
 	 * {@code skills[]} of {@code {skill_id}}. Matches
-	 * {@code AbstractWorkspaceReactor.mirrorCoreFieldsIntoConfigJson}.
+	 * {@code AbstractWorkspaceReactor.configJsonWithCoreFields}.
 	 */
 	private static JSONObject buildConfigJson(String agentId, List<String> tools, List<String> skills) {
 		JSONObject config = new JSONObject();
@@ -430,7 +399,10 @@ public class SystemAgentSeeder {
 		return config;
 	}
 
-	/** Office Agent uses the general runtime so one request can produce several formats. */
+	/**
+	 * Office Agent uses the general runtime so one request can produce several
+	 * formats.
+	 */
 	private static final String OFFICE_SYSTEM_PROMPT = """
 			You are Office Agent. Create, read, edit, and verify Word documents, PowerPoint presentations, and Excel workbooks. Complete the user's requested files with clear content, purposeful formatting, and native editable elements. Preserve their filenames, formats, source data, audience, templates, and branding.
 

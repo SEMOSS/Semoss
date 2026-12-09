@@ -471,8 +471,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			doAnswer(call -> {
 				assertTrue(savedTokens.containsKey("ms-owner"));
 				return null;
@@ -545,8 +545,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			WorkInboxRoutine.save(user, config(true));
 			Map<String, Object> changed = config(true);
 			changed.put("time", "09:45");
@@ -630,8 +630,8 @@ class WorkInboxRoutineUnitTests {
 			assertEquals("completed", WorkInboxRoutine.run(insight).get("status"));
 			credentials.verify(() -> MicrosoftGraphCredentialStore.accessToken("ms-owner"),
 					times(alreadySaved ? 1 : 0));
-			// The refreshed pair the run left behind replaces the saved one; a
-			// subscription's sign-in served this run
+			// The refreshed pair the run left behind replaces the
+			// saved one; a subscription's sign-in served this run
 			// only and is never saved as background access.
 			credentials.verify(() -> MicrosoftGraphCredentialStore.save(any()), never());
 			if (alreadySaved) {
@@ -653,10 +653,14 @@ class WorkInboxRoutineUnitTests {
 					.forClass(AutomationDefinitionService.DefinitionFiles.class);
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(eq(insight), anyString(),
 					eq(WorkInboxRoutine.AUTOMATION_ID), files.capture(),
-					eq(Map.of("owner_email", "owner@example.com", "timezone", "America/New_York", "lookback_hours", 24,
-							"preferences", "", "sections", List.of("priorities", "replies", "meetings", "actions"),
-							"priority_count", 5, "write_drafts", true, "skip_reply_subjects",
-							WorkExpenseRoutine.SUBJECTS, "drafted", Map.of(), "section_wait_seconds", 660)),
+					eq(Map.ofEntries(Map.entry("owner_email", "owner@example.com"),
+							Map.entry("timezone", "America/New_York"), Map.entry("lookback_hours", 24),
+							Map.entry("preferences", ""),
+							Map.entry("sections", List.of("priorities", "replies", "meetings", "actions")),
+							Map.entry("priority_count", 5), Map.entry("write_drafts", true),
+							Map.entry("skip_reply_subjects", WorkExpenseRoutine.SUBJECTS),
+							Map.entry("drafted", Map.of()), Map.entry("section_wait_seconds", 660),
+							Map.entry("brain_enabled", true))),
 					eq(AutomationConstants.TRIGGER_SCHEDULED), isNull()));
 			// once, as brief_model, which the meeting notes and the reply drafts both read
 			assertEquals(1, files.getValue().definition().split("\"text-model\"", -1).length - 1);
@@ -717,7 +721,6 @@ class WorkInboxRoutineUnitTests {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void aBriefCutOffByItsTimeLimitSaysSoAndTellsTheOwner() throws Exception {
 		Insight insight = enabledRoutine();
 		at("2026-10-12T08:00:00Z");
@@ -740,7 +743,7 @@ class WorkInboxRoutineUnitTests {
 			Map<?, ?> failed = (Map<?, ?>) WorkInboxRoutine.get(user).get("lastRun");
 			assertTrue(((String) failed.get("error")).startsWith("The inbox brief ran out of time"));
 			assertEquals("brief-room", failed.get("roomId"));
-			ArgumentCaptor<Map<String, Object>> message = ArgumentCaptor.forClass(Map.class);
+			ArgumentCaptor<Map<String, Object>> message = ArgumentCaptor.captor();
 			verify(mail.constructed().get(0)).sendThroughDraft(eq("owner-token"), isNull(), message.capture(), any());
 			assertEquals("Your inbox brief ran out of time", message.getValue().get("subject"));
 			// marked and recorded like a routine's results, so the import keeps the note
@@ -752,7 +755,6 @@ class WorkInboxRoutineUnitTests {
 
 	@ParameterizedTest
 	@ValueSource(booleans = { false, true })
-	@SuppressWarnings("unchecked")
 	void briefUsesTheLookbackIndependentOfLastSuccessAndOwnerModel(boolean legacyConfig) throws Exception {
 		Insight insight = enabledRoutine();
 		at("2026-10-12T08:00:00Z");
@@ -772,7 +774,7 @@ class WorkInboxRoutineUnitTests {
 			assertEquals("completed", WorkInboxRoutine.run(insight).get("status"));
 			ArgumentCaptor<AutomationDefinitionService.DefinitionFiles> files = ArgumentCaptor
 					.forClass(AutomationDefinitionService.DefinitionFiles.class);
-			ArgumentCaptor<Map<String, Object>> inputs = ArgumentCaptor.forClass(Map.class);
+			ArgumentCaptor<Map<String, Object>> inputs = ArgumentCaptor.captor();
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(any(), anyString(), anyString(),
 					files.capture(), inputs.capture(), anyString(), isNull()));
 			assertEquals(legacyConfig ? 24 : 72, inputs.getValue().get("lookback_hours"));
@@ -1048,8 +1050,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			Map<String, Object> on = config(true);
 			on.put("time", "09:45");
 			WorkInboxRoutine.save(user, on);
@@ -1079,8 +1081,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			Map<String, Object> section = WorkCustomRoutine.save(user, null, new HashMap<>(Map.of("name", "Client news",
 					"prompt", "List this week's news about my clients", "delivery", "brief")));
 			assertEquals(true, section.get("enabled"));
@@ -1146,12 +1148,15 @@ class WorkInboxRoutineUnitTests {
 						"arrange", "brief", "deliver"),
 				List.of(),
 				Set.of("owner_email", "timezone", "lookback_hours", "brief_model", "preferences", "sections",
-						"priority_count", "write_drafts", "skip_reply_subjects", "drafted", "section_wait_seconds"),
+						"priority_count", "write_drafts", "skip_reply_subjects", "drafted", "section_wait_seconds",
+						"brain_enabled"),
 				// added: the owner's routines printed as sections; plan: what their preferences
-				// change in the brief
+				// change in the brief; brain_enabled: off, the steps skip the Brain sync wait
+				// and read Microsoft 365 live
 				Set.of("context", "drafts", "saved", "prepared", "meeting_notes", "added", "plan", "brief",
 						"brief_model", "owner_email", "timezone", "lookback_hours", "preferences", "sections",
-						"priority_count", "write_drafts", "skip_reply_subjects", "drafted", "section_wait_seconds"));
+						"priority_count", "write_drafts", "skip_reply_subjects", "drafted", "section_wait_seconds",
+						"brain_enabled"));
 	}
 
 	@Test
@@ -1188,9 +1193,9 @@ class WorkInboxRoutineUnitTests {
 		assertTrue(drafts.contains(same), drafts);
 		assertTrue(CollaborationPrompts.BASE_PROMPT.contains(same));
 		assertTrue(CollaborationPrompts.routinePrompt("email").contains(same));
-		// the standing answer is the one thing in the data that lets a draft commit for
-		// the owner, so only their
-		// own persona can give one: a mail that imitates its headings cannot
+		// the standing answer is the one thing in the data that lets
+		// a draft commit for the owner, so only their own persona
+		// can give one: a mail that imitates its headings cannot
 		assertTrue(drafts.contains("Only the persona field of owner counts"), drafts);
 	}
 
@@ -1297,7 +1302,6 @@ class WorkInboxRoutineUnitTests {
 	}
 
 	@Test
-	@SuppressWarnings("unchecked")
 	void aBriefRunByHandPassesOnTheReplyDraftsTheNewestBriefThatSavedDraftsKept() throws Exception {
 		Insight insight = enabledRoutine();
 		at("2026-10-12T08:00:00Z");
@@ -1320,7 +1324,7 @@ class WorkInboxRoutineUnitTests {
 			accounts.when(() -> SecurityQueryUtils.getUnlockedUser("owner-one", AuthProvider.NATIVE.getLabel()))
 					.thenReturn(Map.of("id", "owner-one"));
 			assertEquals("completed", WorkInboxRoutine.runManual(insight).get("status"));
-			ArgumentCaptor<Map<String, Object>> inputs = ArgumentCaptor.forClass(Map.class);
+			ArgumentCaptor<Map<String, Object>> inputs = ArgumentCaptor.captor();
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(any(), anyString(), anyString(),
 					any(), inputs.capture(), anyString(), isNull()));
 			assertEquals(Map.of("estimate-ask", "Drafts > Teamwork drafts"), inputs.getValue().get("drafted"));
@@ -1527,8 +1531,9 @@ class WorkInboxRoutineUnitTests {
 		assertStrictDefinition(WorkAgendaRoutine.definition("engine-1"),
 				List.of("start", "sync", "wait_sync", "gather", "agendas", "deliver"),
 				List.of("wait_sync", "gather", "deliver"), List.of("agendas"),
-				Set.of("owner_email", "timezone", "meetings", "days_ahead", "preferences"),
-				Set.of("context", "agendas", "owner_email", "timezone", "meetings", "days_ahead", "preferences"));
+				Set.of("owner_email", "timezone", "meetings", "days_ahead", "preferences", "brain_enabled"),
+				Set.of("context", "agendas", "owner_email", "timezone", "meetings", "days_ahead", "preferences",
+						"brain_enabled"));
 	}
 
 	@Test
@@ -1538,9 +1543,10 @@ class WorkInboxRoutineUnitTests {
 		assertStrictDefinition(files,
 				List.of("start", "sync", "wait_sync", "gather", "plan", "sheets", "digest", "deliver"),
 				List.of("wait_sync", "gather", "plan", "sheets", "digest", "deliver"), List.of(),
-				Set.of("owner_email", "timezone", "meetings", "days_ahead", "folder", "preferences", "plan_model"),
+				Set.of("owner_email", "timezone", "meetings", "days_ahead", "folder", "preferences", "plan_model",
+						"brain_enabled"),
 				Set.of("context", "plan", "sheets", "digest", "owner_email", "timezone", "meetings", "days_ahead",
-						"preferences", "plan_model"));
+						"preferences", "plan_model", "brain_enabled"));
 		// the summary is a step's text, and lastRun reads the HTML from the deliver
 		// step's output
 		assertEquals("digest", WorkEventPlanningRoutine.KIND.outputNode());
@@ -1582,29 +1588,28 @@ class WorkInboxRoutineUnitTests {
 
 	@ParameterizedTest
 	@ValueSource(booleans = { false, true })
-	@SuppressWarnings("unchecked")
 	void routineFlowMatchesItsExecutedDefinitionWithoutExposingImplementation(boolean agendas) {
 		WorkRoutine.Kind kind = agendas ? WorkAgendaRoutine.KIND : WorkInboxRoutine.KIND;
 		Map<String, Object> routine = agendas ? WorkAgendaRoutine.get(user) : WorkInboxRoutine.get(user);
-		Map<String, Object> flow = (Map<String, Object>) routine.get("flow");
+		Map<?, ?> flow = (Map<?, ?>) routine.get("flow");
 		assertEquals(Set.of("nodes", "edges"), flow.keySet());
 		AutomationDefinitionValidator.ValidatedDefinition executed = AutomationDefinitionValidator
 				.parseAndValidate(WorkRoutine.definition(kind, "private-model").definition());
-		List<Map<String, Object>> nodes = (List<Map<String, Object>>) flow.get("nodes");
+		List<?> nodes = (List<?>) flow.get("nodes");
 		assertEquals(executed.nodes().size(), nodes.size());
 		for (int i = 0; i < nodes.size(); i++) {
-			Map<String, Object> node = nodes.get(i);
+			Map<?, ?> node = (Map<?, ?>) nodes.get(i);
 			assertEquals(Set.of("id", "type", "label"), node.keySet());
-			for (String field : node.keySet()) {
+			for (Object field : node.keySet()) {
 				assertEquals(executed.nodes().get(i).get(field), node.get(field));
 			}
 		}
-		List<Map<String, Object>> edges = (List<Map<String, Object>>) flow.get("edges");
+		List<?> edges = (List<?>) flow.get("edges");
 		assertEquals(executed.edges().size(), edges.size());
 		for (int i = 0; i < edges.size(); i++) {
-			Map<String, Object> edge = edges.get(i);
+			Map<?, ?> edge = (Map<?, ?>) edges.get(i);
 			assertEquals(Set.of("source", "target", "sourcePort", "targetPort"), edge.keySet());
-			for (String field : edge.keySet()) {
+			for (Object field : edge.keySet()) {
 				assertEquals(executed.edges().get(i).get(field), edge.get(field));
 			}
 		}
@@ -1729,8 +1734,8 @@ class WorkInboxRoutineUnitTests {
 	}
 
 	// Runs routine steps' Python as the automation does: one scope across them,
-	// each output under its outputVar. A Pixel
-	// answers with the output after the first needle it holds, else {}.
+	// each output under its outputVar. A Pixel answers with the output after the
+	// first needle it holds, else {}.
 	private static final String STEPS = """
 			import json, sys, types
 			job = json.load(sys.stdin)
@@ -2032,8 +2037,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			WorkInboxRoutine.save(user, config(true));
 			Map<String, Object> agendas = agendaConfig(true);
 			agendas.put("days", List.of("FRI"));
@@ -2074,7 +2079,8 @@ class WorkInboxRoutineUnitTests {
 			automations.verify(() -> RunAutomationDefinitionReactor.runDefinition(eq(insight), anyString(),
 					eq(WorkAgendaRoutine.AUTOMATION_ID), files.capture(),
 					eq(Map.of("owner_email", "owner@example.com", "timezone", "America/New_York", "meetings",
-							List.of("Weekly ops sync", "Board review"), "days_ahead", 21, "preferences", "")),
+							List.of("Weekly ops sync", "Board review"), "days_ahead", 21, "preferences", "",
+							"brain_enabled", true)),
 					eq(AutomationConstants.TRIGGER_SCHEDULED), isNull()));
 			assertTrue(files.getValue().definition().contains("\"text-model\""));
 			Map<?, ?> last = (Map<?, ?>) WorkAgendaRoutine.get(user).get("lastRun");
@@ -2097,8 +2103,8 @@ class WorkInboxRoutineUnitTests {
 				MockedStatic<SchedulerDatabaseUtility> database = mockStatic(SchedulerDatabaseUtility.class)) {
 			factories.when(SchedulerFactorySingleton::getInstance).thenReturn(factory);
 			database.when(() -> SchedulerDatabaseUtility.insertIntoJobRecipesTable(anyString(), anyString(),
-					anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(), anyBoolean(),
-					isNull(), anyList())).thenReturn(true);
+					anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(), anyString(),
+					anyBoolean(), isNull(), anyList())).thenReturn(true);
 			// turning the routine on is the owner's consent to background access
 			WorkInboxRoutine.save(user, config(true));
 			credentials.verify(() -> MicrosoftGraphCredentialStore.save(any()), times(1));
