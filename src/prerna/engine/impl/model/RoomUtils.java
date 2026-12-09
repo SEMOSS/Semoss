@@ -824,17 +824,15 @@ public final class RoomUtils {
 			return roomFilePaths;
 		}
 		for (String relPath : relativePathToFiles) {
-			File srcFile = new File(insightFolder, relPath);
-			if (!srcFile.exists() || !srcFile.isFile()) {
-				classLogger.info("Source file does not exist in insight folder: " + srcFile.getAbsolutePath());
+			Path source = insightFile(insightFolder, relPath);
+			if (source == null) {
 				continue;
 			}
-			String fileName = srcFile.getName();
-			Path destination = targetDir.resolve(fileName);
+			Path destination = targetDir.resolve(source.getFileName());
 			try {
-				Files.move(srcFile.toPath(), destination, StandardCopyOption.REPLACE_EXISTING);
+				Files.move(source, destination, StandardCopyOption.REPLACE_EXISTING);
 			} catch (IOException e) {
-				classLogger.warn("Failed to move file: " + srcFile.getAbsolutePath() + " to " + destination, e);
+				classLogger.warn("Failed to move file: " + source + " to " + destination, e);
 				continue;
 			}
 			roomFilePaths.add(destination.toString());
@@ -843,7 +841,9 @@ public final class RoomUtils {
 	}
 
 	/**
-	 * Copies files (or supported base64 data URIs) into the room folder.
+	 * Copies files (or supported base64 data URIs) into the room folder. A file
+	 * never replaces a different file of the same name: it takes a free name, so
+	 * the names returned are the ones to use.
 	 *
 	 * @param relativePathToFiles source relative file paths or data URI strings
 	 * @param room                destination room context
@@ -876,24 +876,50 @@ public final class RoomUtils {
 				}
 				continue;
 			}
-			// Any other entry is a path relative to the insight folder; a missing file is
-			// skipped
-			File srcFile = new File(insightFolder, relPath);
-			if (!srcFile.exists() || !srcFile.isFile()) {
-				classLogger.info("Source file does not exist in insight folder: " + srcFile.getAbsolutePath());
+			// Any other entry is a path inside the insight folder; one that leads outside
+			// it, or holds no file, is skipped
+			Path source = insightFile(insightFolder, relPath);
+			if (source == null) {
 				continue;
 			}
-			// Copied under its own name, replacing a file of that name in the room folder
-			String fileName = srcFile.getName();
-			Path destination = targetDir.resolve(fileName);
 			try {
-				Files.copy(srcFile.toPath(), destination, StandardCopyOption.REPLACE_EXISTING);
-				copiedFileNames.add(fileName); // only add if copy succeeded
+				// Copied under its own name. A different file that already has the name is
+				// what an earlier message holds, so this one takes the next name that is free
+				// or already holds these bytes: name (2).ext, name (3).ext
+				String name = source.getFileName().toString();
+				int dot = name.lastIndexOf('.');
+				String base = dot > 0 ? name.substring(0, dot) : name;
+				String extension = dot > 0 ? name.substring(dot) : "";
+				Path destination = targetDir.resolve(name);
+				for (int copy = 2; Files.exists(destination) && Files.mismatch(source, destination) != -1; copy++) {
+					destination = targetDir.resolve(base + " (" + copy + ")" + extension);
+				}
+				if (!Files.exists(destination)) {
+					Files.copy(source, destination);
+				}
+				copiedFileNames.add(destination.getFileName().toString()); // only add if copy succeeded
 			} catch (IOException e) {
-				classLogger.warn("Failed to copy file: " + srcFile.getAbsolutePath() + " to " + destination, e);
+				classLogger.warn("Failed to copy file: " + source + " to the room folder", e);
 			}
 		}
 		return copiedFileNames;
+	}
+
+	/**
+	 * The file at a caller's path inside the insight folder, or null when the path
+	 * leads outside the folder or holds no file. The path comes with the request,
+	 * so it is never trusted to stay inside the folder.
+	 */
+	private static Path insightFile(String insightFolder, String relPath) {
+		try {
+			return Utility.resolveContainedFile(insightFolder, relPath.replaceFirst("^[/\\\\]+", ""));
+		} catch (IOException e) {
+			classLogger.info("No file in the insight folder at " + Utility.cleanLogString(relPath));
+		} catch (IllegalArgumentException e) {
+			classLogger.warn("Refused the media path " + Utility.cleanLogString(relPath)
+					+ ": it is not a file inside the insight folder");
+		}
+		return null;
 	}
 
 	/**
