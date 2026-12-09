@@ -226,7 +226,7 @@ public final class WorkTwinSuggest {
 		String engine = BrainTopicModel.engine(user);
 		IModelEngine model = engine == null ? null : Utility.getModel(engine);
 		if (model == null) {
-			throw new IllegalArgumentException("Suggestions need Teamwork's text model; an admin sets "
+			throw new IllegalArgumentException("Suggestions need " + CollaborationBrand.name() + "'s text model; an admin sets "
 					+ Constants.COLLAB_LLM_ENGINE_ID + " in RDF_Map.prop");
 		}
 		// before any model call
