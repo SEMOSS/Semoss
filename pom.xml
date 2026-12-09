@@ -75,7 +75,7 @@
 		     for the full accepted-risk writeups. dev independently bumped to 3.1.7
 		     (#3097) before this fix landed; kept IL4-dev's higher, CVE-driven value
 		     on merge. -->
-		<jackson3.version>3.2.3</jackson3.version>
+		<jackson3.version>3.2.4</jackson3.version>
 		<!-- Keep this security pin in sync with Monolith/pom.xml. -->
 		<lz4.version>1.11.4</lz4.version>
 		<!-- rabbitmq.version intentionally not carried over from dev: the existing
