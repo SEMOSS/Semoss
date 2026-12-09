@@ -115,7 +115,8 @@ public class SearchAppLogsReactor extends AbstractReactor {
 		}
 
 		String userId = user.getPrimaryLoginToken().getId();
-		Integer permissionLvl = SecurityProjectUtils.getUserProjectPermission(userId, projectId);
+		String userType = user.getPrimaryLoginToken().getProvider().toString();
+		Integer permissionLvl = SecurityProjectUtils.getUserProjectPermission(userId, userType, projectId);
 		if (permissionLvl == null || !AccessPermissionEnum.isOwner(permissionLvl)) {
 			throw new IllegalArgumentException("Only project owners can search app logs");
 		}

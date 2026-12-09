@@ -136,22 +136,39 @@ class AppLogManagerTest {
 	}
 
 	@Test
-	void defaultsToTomcatRuntimeLogDirectory() {
-		String previous = System.getProperty("catalina.base");
+	void defaultsToProjectVersionAssetsLogsAndGitIgnoresIt() throws Exception {
+		Properties properties = InternalUtility.getCoreProp();
+		String prevDir = properties.getProperty("APP_LOG_DIRECTORY");
+		String prevBase = prop(Constants.BASE_FOLDER);
 		try {
-			System.setProperty("catalina.base", tempDir.getAbsolutePath());
+			properties.remove("APP_LOG_DIRECTORY");
+			prop(Constants.BASE_FOLDER, tempDir.getAbsolutePath());
+			Files.createDirectories(tempDir.toPath().resolve("project").resolve("Project One__project-1")
+					.resolve("app_root").resolve("version").resolve("assets"));
 
-			assertEquals(
-					tempDir.toPath().resolve("logs").resolve("apps").resolve("project-1").resolve("app.log")
-							.toString(),
-					AppLogManager.getLogFilePath("project-1", "Project One"));
+			String logPath = AppLogManager.getLogFilePath("project-1", "Project One");
+			String normalized = logPath.replace('\\', '/');
+			assertTrue(normalized.endsWith("/version/assets/logs/app.log"), normalized);
+
+			prerna.util.git.GitRepoUtils.ensureGitIgnoreEntry(
+					new java.io.File(logPath).getParentFile().getParentFile().getParent(), "assets/logs/");
+			prerna.util.git.GitRepoUtils.ensureGitIgnoreEntry(
+					new java.io.File(logPath).getParentFile().getParentFile().getParent(), "assets/logs/");
+			java.util.List<String> lines = java.nio.file.Files.readAllLines(new java.io.File(
+					new java.io.File(logPath).getParentFile().getParentFile().getParent(), ".gitignore").toPath());
+			assertEquals(1, lines.stream().filter("assets/logs/"::equals).count());
 		} finally {
-			if (previous == null) {
-				System.clearProperty("catalina.base");
-			} else {
-				System.setProperty("catalina.base", previous);
-			}
+			restore(properties, "APP_LOG_DIRECTORY", prevDir);
+			prop(Constants.BASE_FOLDER, prevBase);
 		}
+	}
+
+	private static String prop(String key) {
+		return InternalUtility.getCoreProp().getProperty(key);
+	}
+
+	private static void prop(String key, String value) {
+		restore(InternalUtility.getCoreProp(), key, value);
 	}
 
 	@Test
@@ -167,9 +184,9 @@ class AppLogManagerTest {
 
 	@Test
 	void returnsDatedAndLegacyArchivesNewestFirst() throws Exception {
-		String previousCatalinaBase = System.getProperty("catalina.base");
+		String previousDir = prop("APP_LOG_DIRECTORY");
 		try {
-			System.setProperty("catalina.base", tempDir.getAbsolutePath());
+			prop("APP_LOG_DIRECTORY", tempDir.getAbsolutePath());
 			File active = writeLog("app.log", "active", Instant.parse("2026-09-24T12:03:00Z"));
 			File newest = writeLog("app.log.2026-09-24.1", "newest", Instant.parse("2026-09-24T12:02:00Z"));
 			File older = writeLog("app.log.2026-09-23.2", "older", Instant.parse("2026-09-23T12:00:00Z"));
@@ -179,16 +196,12 @@ class AppLogManagerTest {
 			assertEquals(List.of(active, newest, older, legacy),
 					AppLogManager.getLogFiles("project-1", "Project One"));
 		} finally {
-			if (previousCatalinaBase == null) {
-				System.clearProperty("catalina.base");
-			} else {
-				System.setProperty("catalina.base", previousCatalinaBase);
-			}
+			prop("APP_LOG_DIRECTORY", previousDir);
 		}
 	}
 
 	private File writeLog(String name, String content, Instant modified) throws Exception {
-		File directory = tempDir.toPath().resolve("logs").resolve("apps").resolve("project-1").toFile();
+		File directory = tempDir.toPath().resolve("project-1").toFile();
 		assertTrue(directory.mkdirs() || directory.isDirectory());
 		File file = new File(directory, name);
 		Files.writeString(file.toPath(), content);
