@@ -82,7 +82,7 @@ public final class AuditSanitizer {
 	 * as a key whose value runs over the first parameter.
 	 */
 	private static final Pattern QUERY_PARAMETER = Pattern
-			.compile("([?&])([A-Za-z][A-Za-z0-9_.-]*)(=)([^&#\\s\"'<>]*)");
+			.compile("([?&])(\\$?[A-Za-z][A-Za-z0-9_.-]*)(=)([^&#\\s\"'<>\\\\]*)");
 	private static final Pattern STACK_FRAME = Pattern.compile("\\r?\\n\\s*at\\s");
 
 	private AuditSanitizer() {

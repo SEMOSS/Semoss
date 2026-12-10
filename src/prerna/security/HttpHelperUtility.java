@@ -527,7 +527,7 @@ public final class HttpHelperUtility {
 	 */
 	public static String getRequest(CloseableHttpClient httpClient, String url, Map<String, String> headerMap) {
 		try (httpClient) {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(requireSafeHeaderValue(key), requireSafeHeaderValue(headerMap.get(key)));
@@ -592,7 +592,7 @@ public final class HttpHelperUtility {
 			Map<String, String> headerMap) {
 		ClassicHttpResponse response = null;
 		try {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null) {
 				for (Map.Entry<String, String> header : headerMap.entrySet()) {
 					httpGet.addHeader(requireSafeHeaderValue(header.getKey()),
@@ -717,7 +717,7 @@ public final class HttpHelperUtility {
 			String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(key, headerMap.get(key));
@@ -802,7 +802,7 @@ public final class HttpHelperUtility {
 
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(key, headerMap.get(key));
@@ -917,7 +917,7 @@ public final class HttpHelperUtility {
 			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPost httpPost = new HttpPost(url);
+			HttpPost httpPost = new HttpPost(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(key, headersMap.get(key));
@@ -1012,7 +1012,7 @@ public final class HttpHelperUtility {
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPost httpPost = new HttpPost(url);
+			HttpPost httpPost = new HttpPost(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(requireSafeHeaderValue(key), requireSafeHeaderValue(headersMap.get(key)));
@@ -1099,7 +1099,7 @@ public final class HttpHelperUtility {
 	public static String postRequestBytesBody(CloseableHttpClient httpClient, String url,
 			Map<String, String> headersMap, byte[] bodyBytes, ContentType contentType) {
 		try (httpClient) {
-			HttpPost httpPost = new HttpPost(url);
+			HttpPost httpPost = new HttpPost(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (Map.Entry<String, String> entry : headersMap.entrySet()) {
 					httpPost.addHeader(entry.getKey(), entry.getValue());
@@ -1166,7 +1166,7 @@ public final class HttpHelperUtility {
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPut httpPut = new HttpPut(url);
+			HttpPut httpPut = new HttpPut(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPut.addHeader(key, headersMap.get(key));
@@ -1233,7 +1233,7 @@ public final class HttpHelperUtility {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
 
-			HttpPut httpPut = new HttpPut(url);
+			HttpPut httpPut = new HttpPut(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (Map.Entry<String, String> entry : headersMap.entrySet()) {
 					httpPut.addHeader(entry.getKey(), entry.getValue());
@@ -1299,7 +1299,7 @@ public final class HttpHelperUtility {
 			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPut httpPost = new HttpPut(url);
+			HttpPut httpPost = new HttpPut(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(key, headersMap.get(key));
@@ -1369,7 +1369,7 @@ public final class HttpHelperUtility {
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPatch httpPatch = new HttpPatch(url);
+			HttpPatch httpPatch = new HttpPatch(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPatch.addHeader(key, headersMap.get(key));
@@ -1429,7 +1429,7 @@ public final class HttpHelperUtility {
 			String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpHead httpHead = new HttpHead(url);
+			HttpHead httpHead = new HttpHead(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1491,7 +1491,7 @@ public final class HttpHelperUtility {
 			String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpHead httpHead = new HttpHead(url);
+			HttpHead httpHead = new HttpHead(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1545,7 +1545,7 @@ public final class HttpHelperUtility {
 			String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpDelete httpHead = new HttpDelete(url);
+			HttpDelete httpHead = new HttpDelete(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1629,7 +1629,7 @@ public final class HttpHelperUtility {
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
 			// this is a post
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			if (headers != null) {
 				headers.forEach(httppost::addHeader);
 			}
@@ -1731,7 +1731,7 @@ public final class HttpHelperUtility {
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
 			// this is a post
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			// loop through all keys and add as basic name value pair
 			List<NameValuePair> paramList = new ArrayList<NameValuePair>();
 			params.keySet().stream().forEach(param -> paramList.add(new BasicNameValuePair(param, params.get(param))));
@@ -1979,7 +1979,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			httppost.addHeader("Authorization", "Bearer " + accessToken);
 			httppost.addHeader("Content-Type", "application/json; charset=utf-8");
 			List<NameValuePair> paramList = new ArrayList<NameValuePair>();
@@ -2060,7 +2060,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPut httpput = new HttpPut(url);
+			HttpPut httpput = new HttpPut(toUri(url));
 			httpput.addHeader("Authorization", "Bearer " + accessToken);
 			httpput.addHeader("Content-Type", "application/json; charset=utf-8");
 			File fileupload = new File(callerPath(localPath));
@@ -2129,7 +2129,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			httppost.addHeader("Authorization", "Bearer " + accessToken);
 			httppost.addHeader("Content-Type", "application/octet-stream");
 			httppost.addHeader("Dropbox-API-Arg",
@@ -2196,7 +2196,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPatch httppatch = new HttpPatch(url);
+			HttpPatch httppatch = new HttpPatch(toUri(url));
 			httppatch.addHeader("Authorization", "Bearer " + accessToken);
 
 			File fileupload = new File(callerPath(filepath));
@@ -2279,6 +2279,29 @@ public final class HttpHelperUtility {
 	 */
 	static String forMessage(String url) {
 		return SecretRedactor.redactError(url);
+	}
+
+	/**
+	 * The url as the request takes it. A url that is not a valid URI is refused
+	 * here, with a message that leaves the query string out: the HTTP request
+	 * classes quote the whole url in theirs, and the query string of a
+	 * pre-authenticated url is its credential, which no pattern can find reliably in
+	 * a url that does not parse, such as one with a space in it.
+	 *
+	 * @param url the url of the request
+	 * @return the url as a URI
+	 * @throws IllegalArgumentException if the url is not a valid URI
+	 */
+	static URI toUri(String url) {
+		try {
+			return URI.create(url);
+		} catch (IllegalArgumentException e) {
+			int query = url.indexOf('?');
+			String address = query < 0 ? url : url.substring(0, query) + "?[query omitted]";
+			String reason = e.getCause() instanceof java.net.URISyntaxException syntax ? syntax.getReason() : null;
+			throw new IllegalArgumentException("Invalid request URL " + forMessage(address)
+					+ (reason == null ? "" : ": " + reason));
+		}
 	}
 
 	/**

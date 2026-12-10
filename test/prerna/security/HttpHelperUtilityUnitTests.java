@@ -235,6 +235,18 @@ class HttpHelperUtilityUnitTests {
 	}
 
 	@Test
+	void aSignedUrlThatIsNotAValidUriDoesNotQuoteItsQueryString() {
+		// the space keeps the url from parsing, and the signature has one in it
+		IllegalArgumentException failed = assertThrows(IllegalArgumentException.class,
+				() -> HttpHelperUtility.getRequest(baseUrl + "/download?tempauth=SECRET SIGNATURE&chunk=1", null, LIMIT));
+
+		assertFalse(failed.getMessage().contains("SECRET"), failed.getMessage());
+		assertFalse(failed.getMessage().contains("SIGNATURE"), failed.getMessage());
+		assertFalse(failed.getCause() != null && String.valueOf(failed.getCause().getMessage()).contains("SECRET"));
+		assertTrue(failed.getMessage().contains("/download?[query omitted]"), failed.getMessage());
+	}
+
+	@Test
 	void aConnectionFailureToASignedUrlDoesNotQuoteItsSignature() throws IOException {
 		int closedPort;
 		try (java.net.ServerSocket socket = new java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {

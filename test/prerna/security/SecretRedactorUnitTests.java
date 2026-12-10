@@ -289,6 +289,19 @@ class SecretRedactorUnitTests {
 	}
 
 	@Test
+	void aPagingTokenThatIsTheFirstParameterIsRedactedToo() {
+		assertEquals("GET request to https://graph.microsoft.com/v1.0/me/messages?$skiptoken=" + REDACTED
+				+ "&$top=5 failed", SecretRedactor.redactError(
+						"GET request to https://graph.microsoft.com/v1.0/me/messages?$skiptoken=abc123&$top=5 failed"));
+	}
+
+	@Test
+	void aSecretInUrlInsideEscapedJsonKeepsTheEscapedQuote() {
+		assertEquals("{\"url\":\"https://x/f?tempauth=" + REDACTED + "\\\"}", SecretRedactor
+				.redactError("{\"url\":\"https://x/f?tempauth=abc\\\"}"));
+	}
+
+	@Test
 	void aGraphErrorWithoutTokensIsLeftAlone() {
 		String error = "GET request to https://graph.microsoft.com/v1.0/me/messages?$select=id,subject returned "
 				+ "HTTP 404. Response body: {\"error\":{\"code\":\"ErrorItemNotFound\"}}";
