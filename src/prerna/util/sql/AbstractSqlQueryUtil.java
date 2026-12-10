@@ -62,6 +62,7 @@ import org.apache.logging.log4j.Logger;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.gson.Gson;
+import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
@@ -294,6 +295,14 @@ public abstract class AbstractSqlQueryUtil {
 	 * @param con
 	 */
 	public abstract void enhanceConnection(Connection con);
+
+	/**
+	 * Use this when we need to set any properties on the connection pool for this
+	 * RDBMS type Example ::: A driver that only opens read only connections
+	 * 
+	 * @param dataSource
+	 */
+	public abstract void enhanceDataSource(HikariDataSource dataSource);
 
 	/**
 	 * Initialize the type conversion map to account for sql discrepancies in type
@@ -1155,6 +1164,16 @@ public abstract class AbstractSqlQueryUtil {
 	 */
 	public String getArithmeticDataTypeName() {
 		return "DECIMAL";
+	}
+
+	/**
+	 * Get the RDBMS type that a column which is not text is cast to when it is
+	 * searched with LIKE
+	 * 
+	 * @return the type name used in the CAST of the searched column
+	 */
+	public String getTextSearchDataTypeName() {
+		return "CHAR(50)";
 	}
 
 	/**

@@ -185,7 +185,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 		StringBuilder query = new StringBuilder("SELECT ");
 		String distinct = "";
-		if (((SelectQueryStruct) this.qs).isDistinct()) {
+		if (selectsDistinctRows()) {
 			distinct = "DISTINCT ";
 		}
 
@@ -259,6 +259,15 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 
 		return query.toString();
+	}
+
+	/**
+	 * Whether the query removes repeated rows with DISTINCT.
+	 * 
+	 * @return true to write SELECT DISTINCT
+	 */
+	protected boolean selectsDistinctRows() {
+		return ((SelectQueryStruct) this.qs).isDistinct();
 	}
 
 	//////////////////////////// adding selectors
@@ -1080,7 +1089,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				filterBuilder.append("( LOWER(");
 				boolean cast = SemossDataType.convertStringToDataType(leftDataType) != SemossDataType.STRING;
 				if (cast) {
-					filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as CHAR(50))");
+					filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as ")
+							.append(this.queryUtil.getTextSearchDataTypeName()).append(")");
 				} else {
 					filterBuilder.append(leftSelectorExpression);
 				}
@@ -1094,7 +1104,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
 					filterBuilder.append(" OR LOWER(");
 					if (cast) {
-						filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as CHAR(50))");
+						filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as ")
+								.append(this.queryUtil.getTextSearchDataTypeName()).append(")");
 					} else {
 						filterBuilder.append(leftSelectorExpression);
 					}
@@ -1567,7 +1578,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 				StringBuilder thisSort = createCustomOrderBy(identifier, customOrder);
 				this.orderBys.add(thisSort);
-				if (((SelectQueryStruct) this.qs).isDistinct()) {
+				if (selectsDistinctRows()) {
 					this.orderBySelectors.add(thisSort);
 				}
 			}
