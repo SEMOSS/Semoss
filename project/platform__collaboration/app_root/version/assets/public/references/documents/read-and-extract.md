@@ -30,7 +30,8 @@ Prefer `from smssutil import get_document_markdown` for structured Markdown
 extraction when the supplied text or downloaded sidecar is missing or insufficient.
 The wrapper uses the base image's Docling for PDF, DOCX, PPTX, XLSX, HTML, CSV,
 Markdown, AsciiDoc, and images. PDF/image conversion needs available local models.
-Use direct text readers for already readable text, and native format readers when
+Read DOC, PPT, XLS, and RTF files with `ReadFile`, which converts them to DOCX,
+PPTX, or XLSX first when the platform's UnoServer is set up. Use direct text readers for already readable text, and native format readers when
 the task needs details that Markdown does not preserve.
 
 | Format | Reading route, when available | Checks to make |

@@ -19,6 +19,7 @@ from .semoss_models import (
     SEMOSSToolResultMessagePart,
     SEMOSSUnknownMessagePart,
 )
+from .media_types import read_file_base64
 
 
 class SEMOSSMessageBuilder:
@@ -30,6 +31,7 @@ class SEMOSSMessageBuilder:
         model_settings: ModelSettings,
     ) -> List[SEMOSSMessage]:
         """Convert a list of input messages to SEMOSSMessage objects."""
+        self._read_file_references(input_messages)
         semoss_messages = []
         param_map.pop("question", None)
 
@@ -217,6 +219,30 @@ class SEMOSSMessageBuilder:
                 media_contents.append(media_info)
 
         return media_contents if media_contents else None
+
+    @staticmethod
+    def _read_file_references(input_messages: List[Dict]) -> None:
+        """Load media SEMOSS sends as a file path into its base64Data, in place.
+
+        SEMOSS sends media with a file in the room folder as the file's checked
+        absolute path in filePath, and media held only in memory as base64Data.
+        Media that already has base64Data keeps it. A file that cannot be read
+        gives empty data, so the media counts as having no readable data.
+        """
+        for message in input_messages or []:
+            if not isinstance(message, dict):
+                continue
+            media_list = list(message.get("mediaInputs") or [])
+            for part in message.get("parts") or []:
+                if isinstance(part, dict) and part.get("type") == "MEDIA":
+                    media_list.append(part.get("mediaInfo") or part.get("media_info"))
+            for media in media_list:
+                if (
+                    isinstance(media, dict)
+                    and not media.get("base64Data")
+                    and media.get("filePath")
+                ):
+                    media["base64Data"] = read_file_base64(media["filePath"]) or ""
 
     def _parse_media_from_part_dict(self, part: Dict) -> SEMOSSMediaContent | None:
         """Extract media content from schemaVersion 2 parts array."""

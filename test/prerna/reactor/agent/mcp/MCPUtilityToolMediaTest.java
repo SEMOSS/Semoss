@@ -69,18 +69,19 @@ class MCPUtilityToolMediaTest {
 	}
 
 	private JSONObject modelResponse(String fileName) {
-		return new JSONObject().put("response", "Generated image").put("messageId", "model-message")
-				.put("parts", new JSONArray().put(new JSONObject().put("type", "MEDIA").put("mediaInfo",
+		return new JSONObject().put("response", "Generated image").put("messageId", "model-message").put("parts",
+				new JSONArray().put(new JSONObject().put("type", "MEDIA").put("mediaInfo",
 						new JSONObject().put("base64Data", IMAGE).put("fileName", fileName)
 								.put("fileLocation", "/model-output/" + fileName).put("mimeType", "image/png")
 								.put("fileFormat", "png").put("mediaInputType", "FILE"))));
 	}
 
 	private JSONObject pixelResponse(Object output) {
-		return new JSONObject().put("insightID", "tool-insight").put("pixelReturn", new JSONArray()
-				.put(new JSONObject().put("pixelId", "77").put("output", output)
-						.put("operationType", new JSONArray().put("OPERATION")))
-				.put(new JSONObject().put("pixelId", "78").put("output", "Unrelated result")));
+		return new JSONObject().put("insightID", "tool-insight").put("pixelReturn",
+				new JSONArray()
+						.put(new JSONObject().put("pixelId", "77").put("output", output).put("operationType",
+								new JSONArray().put("OPERATION")))
+						.put(new JSONObject().put("pixelId", "78").put("output", "Unrelated result")));
 	}
 
 	private JSONArray blocks(String output) {
@@ -101,8 +102,8 @@ class MCPUtilityToolMediaTest {
 			assertFalse(output.contains(IMAGE));
 			assertFalse(output.contains("base64Data"));
 			JSONArray blocks = blocks(output);
-			JSONArray results = new JSONArray(blocks.getJSONObject(0).getString("text"))
-					.getJSONObject(0).getJSONArray("pixelReturn");
+			JSONArray results = new JSONArray(blocks.getJSONObject(0).getString("text")).getJSONObject(0)
+					.getJSONArray("pixelReturn");
 			assertEquals("Unrelated result", results.getJSONObject(1).getString("output"));
 			assertEquals("77", results.getJSONObject(0).getString("pixelId"));
 			assertTrue(results.getJSONObject(0).getString("pixelExpression").startsWith(reactor));
@@ -110,13 +111,15 @@ class MCPUtilityToolMediaTest {
 			assertTrue(fileName.endsWith(".png"));
 			assertArrayEquals(Base64.getDecoder().decode(IMAGE), Files.readAllBytes(roomFolder.resolve(fileName)));
 
-			InputMessage message = InputMessage.toolExecution(room, "file-call", "runPixel", output, Map.of(), "success", true);
-			String modelOutput = new JSONArray(MessageUtils.toJsonArrayWithImageData(List.of(message)))
-					.getJSONObject(0).getJSONArray("parts").getJSONObject(0).getJSONObject("toolResult").getString("output");
+			InputMessage message = InputMessage.toolExecution(room, "file-call", "runPixel", output, Map.of(),
+					"success", true);
+			String modelOutput = new JSONArray(MessageUtils.toJsonArrayWithImageData(List.of(message))).getJSONObject(0)
+					.getJSONArray("parts").getJSONObject(0).getJSONObject("toolResult").getString("output");
 			JSONObject image = blocks(modelOutput).getJSONObject(2);
 			assertEquals("image", image.getString("type"));
 			assertEquals("image/png", image.getString("mimeType"));
-			assertEquals(IMAGE, image.getString("data"));
+			assertEquals(roomFolder.resolve(fileName).toRealPath().toString(), image.getString("filePath"));
+			assertFalse(image.has("data"));
 			assertFalse(MessageUtils.toJsonArray(List.of(message)).contains(IMAGE));
 			cluster.verify(() -> ClusterUtil.pushRoomAsync("tool-media-room"));
 		}
@@ -125,20 +128,25 @@ class MCPUtilityToolMediaTest {
 	@Test
 	void base64PdfFileResultsBecomeDocumentAttachments() throws Exception {
 		Room room = room();
-		String pdf = Base64.getEncoder().encodeToString("%PDF-1.7\n%%EOF\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+		String pdf = Base64.getEncoder()
+				.encodeToString("%PDF-1.7\n%%EOF\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
 		JSONObject pixel = pixelResponse(pdf);
-		pixel.getJSONArray("pixelReturn").getJSONObject(0).put("pixelExpression", "GetInsightAssetsBase64(filePath=[\"file.pdf\"]);");
+		pixel.getJSONArray("pixelReturn").getJSONObject(0).put("pixelExpression",
+				"GetInsightAssetsBase64(filePath=[\"file.pdf\"]);");
 		try (MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class)) {
 			String output = MCPUtility.externalizeToolResultMedia(pixel.toString(), room);
 			assertFalse(output.contains(pdf));
 			String fileName = blocks(output).getJSONObject(2).getJSONArray("image").getString(0);
 			assertTrue(fileName.endsWith(".pdf"));
-			InputMessage message = InputMessage.toolExecution(room, "pdf-call", "runPixel", output, Map.of(), "success", true);
-			String modelOutput = new JSONArray(MessageUtils.toJsonArrayWithImageData(List.of(message)))
-					.getJSONObject(0).getJSONArray("parts").getJSONObject(0).getJSONObject("toolResult").getString("output");
+			InputMessage message = InputMessage.toolExecution(room, "pdf-call", "runPixel", output, Map.of(), "success",
+					true);
+			String modelOutput = new JSONArray(MessageUtils.toJsonArrayWithImageData(List.of(message))).getJSONObject(0)
+					.getJSONArray("parts").getJSONObject(0).getJSONObject("toolResult").getString("output");
 			assertEquals("document", blocks(modelOutput).getJSONObject(2).getString("type"));
 			assertEquals("application/pdf", blocks(modelOutput).getJSONObject(2).getString("mimeType"));
-			assertEquals(pdf, blocks(modelOutput).getJSONObject(2).getString("data"));
+			assertEquals(roomFolder.resolve(fileName).toRealPath().toString(),
+					blocks(modelOutput).getJSONObject(2).getString("filePath"));
+			assertFalse(blocks(modelOutput).getJSONObject(2).has("data"));
 		}
 	}
 
@@ -146,7 +154,8 @@ class MCPUtilityToolMediaTest {
 	void leavesOrdinaryStringsAndFailedFileReadsUnchanged() {
 		JSONObject pixel = pixelResponse(IMAGE);
 		JSONObject result = pixel.getJSONArray("pixelReturn").getJSONObject(0);
-		for (String expression : List.of("Echo(value=[\"GetInsightAssetsBase64(filePath=...)\"]);", "SomeOtherTool();")) {
+		for (String expression : List.of("Echo(value=[\"GetInsightAssetsBase64(filePath=...)\"]);",
+				"SomeOtherTool();")) {
 			result.put("pixelExpression", expression);
 			assertEquals(pixel.toString(), MCPUtility.externalizeToolResultMedia(pixel.toString(), room()));
 		}
@@ -187,14 +196,16 @@ class MCPUtilityToolMediaTest {
 		assertEquals("generated.png", media.getString("fileLocation"));
 		assertEquals("generated.png", blocks.getJSONObject(2).getJSONArray("image").getString(0));
 
-		InputMessage message = InputMessage.toolExecution(room, "image-call", "runPixel", output, Map.of(), "success", true);
+		InputMessage message = InputMessage.toolExecution(room, "image-call", "runPixel", output, Map.of(), "success",
+				true);
 		String modelHistory = MessageUtils.toJsonArrayWithImageData(List.of(message));
-		String modelOutput = new JSONArray(modelHistory).getJSONObject(0).getJSONArray("parts")
-				.getJSONObject(0).getJSONObject("toolResult").getString("output");
+		String modelOutput = new JSONArray(modelHistory).getJSONObject(0).getJSONArray("parts").getJSONObject(0)
+				.getJSONObject("toolResult").getString("output");
 		JSONObject image = blocks(modelOutput).getJSONObject(2);
 		assertEquals("image", image.getString("type"));
 		assertEquals("image/png", image.getString("mimeType"));
-		assertEquals(IMAGE, image.getString("data"));
+		assertEquals(roomFolder.resolve("generated.png").toRealPath().toString(), image.getString("filePath"));
+		assertFalse(image.has("data"));
 		assertFalse(MessageUtils.toJsonArray(List.of(message)).contains(IMAGE));
 	}
 
@@ -211,7 +222,8 @@ class MCPUtilityToolMediaTest {
 			assertEquals(2, images.length());
 			assertFalse("generated.png".equals(images.getString(0)));
 			assertEquals("second.png", images.getString(1));
-			assertArrayEquals(Base64.getDecoder().decode(IMAGE), Files.readAllBytes(roomFolder.resolve(images.getString(0))));
+			assertArrayEquals(Base64.getDecoder().decode(IMAGE),
+					Files.readAllBytes(roomFolder.resolve(images.getString(0))));
 			assertEquals("Existing file", Files.readString(roomFolder.resolve("generated.png")));
 			assertTrue(blocks(output).getJSONObject(0).getString("text").contains(images.getString(0)));
 			cluster.verify(() -> ClusterUtil.pushRoomAsync("tool-media-room"));
@@ -221,7 +233,8 @@ class MCPUtilityToolMediaTest {
 	@Test
 	void directModelResponsesStillUseTheExistingEnvelope() throws Exception {
 		try (MockedStatic<ClusterUtil> cluster = mockStatic(ClusterUtil.class)) {
-			JSONArray blocks = blocks(MCPUtility.externalizeToolResultMedia(modelResponse("direct.png").toString(), room()));
+			JSONArray blocks = blocks(
+					MCPUtility.externalizeToolResultMedia(modelResponse("direct.png").toString(), room()));
 			assertEquals(2, blocks.length());
 			assertTrue(blocks.getJSONObject(0).getString("text").startsWith("Generated image\n\nMedia output saved"));
 			assertEquals("direct.png", blocks.getJSONObject(1).getJSONArray("image").getString(0));

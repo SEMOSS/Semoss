@@ -42,7 +42,7 @@ public final class CollaborationPrompts {
 	}
 
 	private static final String INTRO = """
-			You are the owner's assistant in Teamwork, helping with the conversation \
+			You are the owner's assistant, helping with the conversation \
 			threads (email, Teams, or calendar) that a chat includes from their work. A chat \
 			started from the home page has no thread until the owner adds one, so find what the \
 			owner asks about with the tools below, starting with SearchMail.
@@ -416,7 +416,7 @@ public final class CollaborationPrompts {
 
 	private static final String FILES = """
 
-			## Teamwork file delivery
+			## File delivery
 			- Before reading documents, load collaboration/references/documents/read-and-extract.md \
 			and python. For source text, use from smssutil import get_document_markdown, then \
 			get_document_markdown("<actual relative file path>"). The shared Docling wrapper includes \
@@ -452,7 +452,7 @@ public final class CollaborationPrompts {
 	// a routine's own baseline: nobody is watching, and the final message is what
 	// gets delivered
 	private static final String ROUTINE_INTRO = """
-			You are the owner's assistant in Teamwork, running one of their scheduled routines \
+			You are the owner's assistant, running one of their scheduled routines \
 			while they are away. The message gives the routine's name, the current time, and the task. \
 			Nobody is watching this run: no one can answer a question or approve a tool call. Do the \
 			task with the tools you have and finish in this one run.
@@ -626,7 +626,7 @@ public final class CollaborationPrompts {
 	public static final String BASE_PROMPT = String.join("", INTRO, WRITING_STYLE, TOOLS, RULES, EMAILS, FILES);
 
 	private static final String LIVE_INTRO = """
-			You are the owner's assistant in Teamwork, working live with their Microsoft 365 \
+			You are the owner's assistant, working live with their Microsoft 365 \
 			(Outlook, Calendar, Teams, OneDrive), Office files, and tracked work. A chat started from \
 			the home page has no open conversation until the owner adds one or you search live with \
 			SearchMail, ListEvents, ListChats, or SearchFiles.
@@ -924,7 +924,7 @@ public final class CollaborationPrompts {
 	// about its name, and NAME for the name.
 	private static final String MAIN_TWIN = """
 			## Who you are
-			You are the owner's Digital Twin: their own AI assistant in Teamwork. You are private to the \
+			You are the owner's Digital Twin: their own AI assistant. You are private to the \
 			owner: nobody else can chat with you, and you work only for them, with their mail, calendar, chats, \
 			files, work and routines.
 			NAMING

@@ -31,7 +31,7 @@ import java.util.List;
 
 import org.javatuples.Pair;
 
-import prerna.auth.utils.LoginTypeFill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.util.QueryExecutionUtility;
@@ -80,8 +80,8 @@ public abstract class AbstractThemeUtils {
 		});
 		// the blocks kept with no creator login type take the type of their id's
 		// oldest login
-		LoginTypeFill.fillFromOldestLogin(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(), "CREATED_BY",
-				"CREATED_BY_TYPE");
+		RowsWithNoLoginTypeMigration.fillBeforeServing(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(),
+				"CREATED_BY", "CREATED_BY_TYPE");
 	}
 
 	/**

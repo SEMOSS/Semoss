@@ -134,6 +134,14 @@ public class SchedulerFactorySingleton {
 			throw new NullPointerException("Scheduler is null as factory failed to retrieve scheduler");
 		}
 
+		// the listener is there before the scheduler starts, so it also hears of the
+		// run times that passed while the scheduler was stopped
+		try {
+			scheduler.getListenerManager().addTriggerListener(new SkippedJobRunListener());
+		} catch (SchedulerException se) {
+			classLogger.error("Failed to add the listener that records skipped job runs: {}", se.getMessage(), se);
+		}
+
 		return scheduler;
 	}
 

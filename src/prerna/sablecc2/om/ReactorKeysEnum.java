@@ -222,6 +222,8 @@ public enum ReactorKeysEnum {
 	ORIGIN("origin",											"Where user came from when accessing insight"),						
 	ORNAMENTS_KEY("ornaments", 									"Panel ornaments"),
 	OUTPUT_FILE_PATH("outputFilePath", 							"Output file path to be used to destinguish if a reactor already has filePath passed in for an input file"),
+	OVERLAP("overlap", 											"What a scheduled job does when a run is due while an earlier run is still going: ALLOW, WAIT or SKIP"),
+	MAX_WAIT_MINUTES("maxWaitMinutes", 							"For a scheduled job whose overlap is WAIT, the most minutes a scheduled run waits past its time before it is skipped; 0 for no limit"),
 	OVERRIDE("override", 										"Indicates if the existing value will be overridden or if a new value will be created"),
 	PANEL("panel", 												"Id of the panel"),
 	PANEL_ORDER_IDS("panelOrderIds",							"Order of the panels in insight"),
