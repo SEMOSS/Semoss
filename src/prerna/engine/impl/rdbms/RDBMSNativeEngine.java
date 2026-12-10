@@ -404,6 +404,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 		if (this.connectionTestQuery != null && !this.connectionTestQuery.isEmpty()) {
 			dataSource.setConnectionTestQuery(this.connectionTestQuery);
 		}
+		this.queryUtil.enhanceDataSource(dataSource);
 	}
 
 	@Override

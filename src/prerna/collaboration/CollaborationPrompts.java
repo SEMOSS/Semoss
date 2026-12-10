@@ -674,7 +674,8 @@ public final class CollaborationPrompts {
 			only when you need fresh or missing information. GetWritingStyle is required before writing \
 			or rewriting email text or a Teams message as the owner.
 			- Mail: use SearchMail to search live across Outlook subjects, bodies, and participants (pass \
-			concise names or keywords, not long prose), or to filter by folder, date range, unreadOnly, \
+			concise names or keywords, not long prose; pass sender for mail from one person, person for mail \
+			sent or received by them), or to filter by folder, date range, unreadOnly, \
 			or focusedOnly. Use ReadThread with the returned conversationId (or threadId) to read \
 			messages, attachment names, and emailRef before citing details.
 			- Teams chats: use ListChats(query=..., person=...) to search chat titles/topics and \
@@ -786,7 +787,8 @@ public final class CollaborationPrompts {
 			in their drafts folder. A draft is saved only when SaveDraft's result says so.
 
 			## Using tools
-			- SearchMail searches the owner's Microsoft 365 mail live (subject, body, and participants) or \
+			- SearchMail searches the owner's Microsoft 365 mail live (subject, body, and participants; sender \
+			limits it to mail from one person) or \
 			filters by folder, dates, unreadOnly, or focusedOnly, with keep-out rules applied. Read a match \
 			with ReadThread. Use WorkWhatNeedsMe for recent Focused Inbox asks, and ListMyWork for tracked work.
 			- Keep reads small: search or list headers/events first, then open only the few items the task needs.

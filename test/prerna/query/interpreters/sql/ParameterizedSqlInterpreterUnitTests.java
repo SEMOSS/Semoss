@@ -326,7 +326,7 @@ public class ParameterizedSqlInterpreterUnitTests {
 		};
 		assertTrue(compiled.sql().endsWith(ending), compiled.sql());
 		String quote = switch (dialect) {
-		case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS, MYSQL, MARIADB -> "`";
+		case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS, MYSQL, MARIADB, OPEN_SEARCH -> "`";
 		default -> "\"";
 		};
 		assertTrue(compiled.sql().contains(" AS " + quote + "id" + quote));
@@ -372,9 +372,15 @@ public class ParameterizedSqlInterpreterUnitTests {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ITEMS__ID", "?like", "12"));
 		var search = interpreter.compile(qs);
 		assertEquals(List.of("%12%"), search.parameters());
-		assertTrue(search.sql().contains("CAST(t0.ID AS "));
+		// OpenSearch and Elasticsearch quote every column name
+		String column = switch (dialect) {
+		case OPEN_SEARCH -> "t0.`ID`";
+		case ELASTIC_SEARCH -> "t0.\"ID\"";
+		default -> "t0.ID";
+		};
+		assertTrue(search.sql().contains("CAST(" + column + " AS "), search.sql());
 		if (List.of(RdbmsTypeEnum.BIG_QUERY, RdbmsTypeEnum.HIVE, RdbmsTypeEnum.IMPALA, RdbmsTypeEnum.SPARK,
-				RdbmsTypeEnum.DATABRICKS).contains(dialect)) {
+				RdbmsTypeEnum.DATABRICKS, RdbmsTypeEnum.OPEN_SEARCH, RdbmsTypeEnum.ELASTIC_SEARCH).contains(dialect)) {
 			assertTrue(search.sql().contains(" AS STRING)"));
 		}
 	}
