@@ -64,7 +64,7 @@
 		<!-- OpenAPI annotations for reactor contracts (AbstractReactor2); keep in step with Monolith's swagger.version -->
 		<swagger.version>2.2.30</swagger.version>
 		<guava.version>33.7.2-jre</guava.version>
-		<jackson3.version>3.1.8</jackson3.version>
+		<jackson3.version>3.2.4</jackson3.version>
 		<!-- Keep these security pins in sync with Monolith/pom.xml. -->
 		<lz4.version>1.11.4</lz4.version>
 		<rabbitmq.version>5.37.0</rabbitmq.version>
