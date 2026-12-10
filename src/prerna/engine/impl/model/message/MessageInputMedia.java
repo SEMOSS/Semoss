@@ -153,10 +153,10 @@ public class MessageInputMedia {
 
 	/**
 	 * Best-effort MIME type for this media: the recorded mimeType when present
-	 * (file media detected via Tika at construction), otherwise the type a data
-	 * URI declares, otherwise a name-based guess from the source URL's path.
-	 * Returns null when the type cannot be determined - URL media has no
-	 * recorded type and an extensionless URL cannot be classified.
+	 * (file media detected via Tika at construction), otherwise the type a data URI
+	 * declares, otherwise a name-based guess from the source URL's path. Returns
+	 * null when the type cannot be determined - URL media has no recorded type and
+	 * an extensionless URL cannot be classified.
 	 */
 	public String resolveMimeType() {
 		if (mimeType != null && !mimeType.isBlank()) {
@@ -202,18 +202,35 @@ public class MessageInputMedia {
 	public String getBase64Data() {
 		// Lazy load if needed (e.g. restored from DB without base64)
 		if (base64Data == null && roomFolder != null && fileName != null) {
-			// Where fromFile read it. Media saved without a location, or whose location
-			// holds no file, is read by name from the top of the room folder
-			Path file = roomFile(fileLocation);
-			if (file == null) {
-				file = roomFile(fileName);
-			}
+			Path file = findRoomFile();
 			if (file == null) {
 				classLogger.warn("No file in the room folder for media " + Utility.cleanLogString(fileName));
 			}
 			base64Data = file == null ? "" : encodeFileToBase64(file.toString());
 		}
 		return base64Data;
+	}
+
+	/**
+	 * Returns the file this media was read from in its room folder: the saved
+	 * location, or for media whose location holds no file and whose bytes are not
+	 * held in memory, the file of its name at the top of the room folder. Media
+	 * held only in memory, such as media made with {@link #fromBase64}, has no
+	 * location, so it is never matched to a file by name. The path is checked to
+	 * stay inside the room folder.
+	 *
+	 * @return the absolute path of the file, or null when the media has no room
+	 *         folder or no file there
+	 */
+	public Path findRoomFile() {
+		if (roomFolder == null) {
+			return null;
+		}
+		Path file = roomFile(fileLocation);
+		if (file != null || base64Data != null) {
+			return file;
+		}
+		return roomFile(fileName);
 	}
 
 	/**
