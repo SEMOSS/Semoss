@@ -55,7 +55,7 @@ import com.google.gson.JsonParser;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.RowsWithNoLoginTypeBackfill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityUserUtils;
@@ -159,7 +159,7 @@ public class NotificationDbUtils {
 		};
 		// the notifications kept with no creator login type take the type of their id's
 		// oldest login
-		JdbcStage.Work loginTypes = conn -> RowsWithNoLoginTypeBackfill.fillBeforeServing(notificationDb,
+		JdbcStage.Work loginTypes = conn -> RowsWithNoLoginTypeMigration.fillBeforeServing(notificationDb,
 				"NOTIFICATION_EVENT", "CREATED_BY", "CREATED_BY_TYPE");
 		QueryExecutionUtility.writeInStages(notificationDb,
 				new JdbcStage("tables", "Creating the notification tables, columns and plain indexes", tables),

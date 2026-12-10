@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking;
 
 import java.sql.Connection;
@@ -8,7 +35,7 @@ import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.utils.RowsWithNoLoginTypeBackfill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -31,7 +58,7 @@ import prerna.util.sql.AbstractSqlQueryUtil;
  * agent run action its run's type when the run's owner decides it. The rest of
  * ROOM, AGENT_RUN, AGENT_RUN_ACTION, WORKSPACE, AGENT and then MESSAGE take the
  * type of their id's oldest login, one user at a time
- * ({@link RowsWithNoLoginTypeBackfill#fillWhileServing}). Each MESSAGE row
+ * ({@link RowsWithNoLoginTypeMigration#fillWhileServing}). Each MESSAGE row
  * typed is marked LOGGED_BEFORE_COST, since it was logged before calls recorded
  * their cost.</li>
  * </ul>
@@ -87,7 +114,7 @@ final class ModelInferenceLogsIdColumnsAndLoginTypeMigration {
 
 	/**
 	 * A table that stores a user id beside its login type, as
-	 * {@link RowsWithNoLoginTypeBackfill#fillWhileServing} types it.
+	 * {@link RowsWithNoLoginTypeMigration#fillWhileServing} types it.
 	 *
 	 * @param table      the table
 	 * @param idColumn   the user id column
@@ -204,8 +231,8 @@ final class ModelInferenceLogsIdColumnsAndLoginTypeMigration {
 	 * with when they agree on one, and an action its run's type when the run's
 	 * owner decides it, in one write. The rest take the type of their id's oldest
 	 * login, one user at a time in commits of a few hundred rows
-	 * ({@link RowsWithNoLoginTypeBackfill#fillWhileServing}); rows of an id with no
-	 * login keep none. A failure is logged, and the next start tries again.
+	 * ({@link RowsWithNoLoginTypeMigration#fillWhileServing}); rows of an id with
+	 * no login keep none. A failure is logged, and the next start tries again.
 	 *
 	 * @param engine the model inference logs database
 	 */
@@ -224,7 +251,7 @@ final class ModelInferenceLogsIdColumnsAndLoginTypeMigration {
 			classLogger.warn("Unable to give rooms and agent run actions the login type of their own rows", e);
 		}
 		for (UserColumns columns : USER_COLUMNS) {
-			RowsWithNoLoginTypeBackfill.fillWhileServing(engine, columns.table(), columns.idColumn(),
+			RowsWithNoLoginTypeMigration.fillWhileServing(engine, columns.table(), columns.idColumn(),
 					columns.typeColumn(), columns.keyColumn(), columns.markColumn());
 		}
 	}

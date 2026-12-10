@@ -24,7 +24,8 @@
  * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
- *******************************************************************************/package prerna.util.sandbox;
+ *******************************************************************************/
+package prerna.util.sandbox;
 
 import java.io.File;
 import java.io.IOException;
@@ -38,9 +39,10 @@ import prerna.auth.User;
 import prerna.util.SymlinkHelper;
 
 /**
- * Maps host paths for the user's sandboxed Python worker. Under a sandbox with its own file system
- * (nono) the worker cannot open a raw host path: the file has to be deposited first and the script
- * has to use the deposited path. Everywhere else both methods return the host path unchanged.
+ * Maps host paths for the user's sandboxed Python worker. Under a sandbox with
+ * its own file system (nono) the worker cannot open a raw host path: the file
+ * has to be deposited first and the script has to use the deposited path.
+ * Everywhere else both methods return the host path unchanged.
  */
 public final class SandboxPaths {
 
@@ -53,10 +55,14 @@ public final class SandboxPaths {
 	/**
 	 * The path to put in a script the user's Python worker runs.
 	 *
-	 * @param user     the user whose worker runs the script; null leaves the path as it is
-	 * @param hostPath absolute host path of a file or folder, which may not exist yet (an output file)
-	 * @param grant    true to deposit the folder (the file's parent) when the sandbox does not hold it yet
-	 * @return the path the worker sees, or the host path when there is no sandbox file system
+	 * @param user     the user whose worker runs the script; null leaves the path
+	 *                 as it is
+	 * @param hostPath absolute host path of a file or folder, which may not exist
+	 *                 yet (an output file)
+	 * @param grant    true to deposit the folder (the file's parent) when the
+	 *                 sandbox does not hold it yet
+	 * @return the path the worker sees, or the host path when there is no sandbox
+	 *         file system
 	 */
 	public static String toWorkerPath(User user, String hostPath, boolean grant) {
 		if (hostPath == null || hostPath.isBlank()) {
@@ -67,7 +73,8 @@ public final class SandboxPaths {
 			return hostPath;
 		}
 		String path = hostPath.replace('\\', '/');
-		// grants made before the worker exists are only deposited when it starts, so start it first
+		// grants made before the worker exists are only deposited when it starts, so
+		// start it first
 		user.getPythonSocketClient(true);
 		// files that are newer on the host go in first
 		SandboxTransporter transporter = transporterOf(user);
@@ -86,13 +93,15 @@ public final class SandboxPaths {
 	}
 
 	/**
-	 * Makes the host file hold what the worker wrote, for Java code that reads it afterwards. A file
-	 * outside the synced project, room and user folders (such as the insight cache) exists only in
-	 * the sandbox copy until it is copied here.
+	 * Makes the host file hold what the worker wrote, for Java code that reads it
+	 * afterwards. A file outside the synced project, room and user folders (such as
+	 * the insight cache) exists only in the sandbox copy until it is copied here.
 	 *
 	 * @param user     the user whose worker wrote the file
-	 * @param hostPath the host path the script was given through {@link #toWorkerPath}
-	 * @return the host file; it may still not exist when the worker did not write it
+	 * @param hostPath the host path the script was given through
+	 *                 {@link #toWorkerPath}
+	 * @return the host file; it may still not exist when the worker did not write
+	 *         it
 	 */
 	public static File pullFromWorker(User user, String hostPath) {
 		File host = new File(hostPath);

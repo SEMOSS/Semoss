@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -22,7 +49,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 import prerna.SemossUnitTest;
-import prerna.auth.utils.RowsWithNoLoginTypeBackfill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsIdColumnsAndLoginTypeMigration.MissingIdColumns;
 import prerna.util.sql.AbstractSqlQueryUtil;
@@ -115,27 +142,27 @@ public class ModelInferenceLogsIdColumnsAndLoginTypeMigrationUnitTests extends S
 
 	@Test
 	void typesEachTableOneUserAtATimeAndMarksTheMessages() throws Exception {
-		try (MockedStatic<RowsWithNoLoginTypeBackfill> fill = Mockito.mockStatic(RowsWithNoLoginTypeBackfill.class)) {
+		try (MockedStatic<RowsWithNoLoginTypeMigration> fill = Mockito.mockStatic(RowsWithNoLoginTypeMigration.class)) {
 			ModelInferenceLogsIdColumnsAndLoginTypeMigration.fillLoginTypes(engine);
 
 			// rooms and actions take the login type of their own rows first, in one write
 			verify(stmt, times(3)).executeUpdate(anyString());
 			verify(conn).commit();
 			// then the rest of each table takes its ids' oldest login, one user at a time
-			fill.verify(() -> RowsWithNoLoginTypeBackfill.fillWhileServing(engine, "ROOM", "USER_ID", "USER_TYPE",
+			fill.verify(() -> RowsWithNoLoginTypeMigration.fillWhileServing(engine, "ROOM", "USER_ID", "USER_TYPE",
 					"ROOM_ID", null));
-			fill.verify(() -> RowsWithNoLoginTypeBackfill.fillWhileServing(engine, "AGENT_RUN", "USER_ID", "USER_TYPE",
+			fill.verify(() -> RowsWithNoLoginTypeMigration.fillWhileServing(engine, "AGENT_RUN", "USER_ID", "USER_TYPE",
 					"RUN_ID", null));
-			fill.verify(() -> RowsWithNoLoginTypeBackfill.fillWhileServing(engine, "AGENT_RUN_ACTION", "USER_ID",
+			fill.verify(() -> RowsWithNoLoginTypeMigration.fillWhileServing(engine, "AGENT_RUN_ACTION", "USER_ID",
 					"USER_TYPE", "ACTION_ID", null));
-			fill.verify(() -> RowsWithNoLoginTypeBackfill.fillWhileServing(engine, "WORKSPACE", "OWNER", "OWNER_TYPE",
+			fill.verify(() -> RowsWithNoLoginTypeMigration.fillWhileServing(engine, "WORKSPACE", "OWNER", "OWNER_TYPE",
 					"WORKSPACE_ID", null));
-			fill.verify(() -> RowsWithNoLoginTypeBackfill.fillWhileServing(engine, "AGENT", "AUTHOR", "AUTHOR_TYPE",
+			fill.verify(() -> RowsWithNoLoginTypeMigration.fillWhileServing(engine, "AGENT", "AUTHOR", "AUTHOR_TYPE",
 					"AGENT_ID", null));
-			fill.verify(() -> RowsWithNoLoginTypeBackfill.fillWhileServing(engine, "MESSAGE", "USER_ID", "USER_TYPE",
+			fill.verify(() -> RowsWithNoLoginTypeMigration.fillWhileServing(engine, "MESSAGE", "USER_ID", "USER_TYPE",
 					"MESSAGE_ID", "LOGGED_BEFORE_COST"));
 			fill.verify(
-					() -> RowsWithNoLoginTypeBackfill.fillBeforeServing(any(), anyString(), anyString(), anyString()),
+					() -> RowsWithNoLoginTypeMigration.fillBeforeServing(any(), anyString(), anyString(), anyString()),
 					never());
 		}
 	}
