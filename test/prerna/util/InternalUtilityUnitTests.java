@@ -390,6 +390,9 @@ class InternalUtilityUnitTests {
 		InternalUtility.setLoadedProject(PROJECT_ID, project);
 
 		assertSame(project, this.helper.getProjectProperty(PROJECT_ID));
+		assertTrue(InternalUtility.isLoadedProject(PROJECT_ID, project));
+		assertFalse(InternalUtility.isLoadedProject(PROJECT_ID, mock(IProject.class)));
+		assertFalse(InternalUtility.isLoadedProject(OTHER_PROJECT_ID, project));
 		assertNull(InternalUtility.getProjectSmssPath(PROJECT_ID));
 		assertNull(InternalUtility.getProjectIds());
 	}
