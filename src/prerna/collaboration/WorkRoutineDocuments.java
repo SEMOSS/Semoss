@@ -39,17 +39,26 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
+import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.eclipse.jgit.api.Git;
+import org.javatuples.Pair;
 
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.UserAssetUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
+import prerna.util.EngineUtility;
+import prerna.util.ProjectSyncUtility;
 import prerna.util.git.GitRepoUtils;
 import prerna.io.connector.mail.AttachmentText;
 
@@ -124,6 +133,90 @@ public final class WorkRoutineDocuments {
 		} catch (IOException e) {
 			throw new IllegalStateException("Could not read the routine's reference documents", e);
 		}
+	}
+
+	/** The documents' own file names, sorted, as the owner sees them in Routines. */
+	static List<String> fileNames(User user, String routineId) {
+		try {
+			List<String> names = new ArrayList<>();
+			for (Path file : files(folder(user, routineId))) {
+				names.add(file.getFileName().toString());
+			}
+			return names;
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not read the routine's reference documents", e);
+		}
+	}
+
+	/**
+	 * Copies a shared routine's documents into the routine a person just made from it (WorkRoutineShare), as the
+	 * files they are; the names copied, sorted. The sharer's files are only read, and their file space is never
+	 * loaded for it: on a cluster that mirrors all of it from storage without a lock, which can delete a file they
+	 * are saving on this server. So a cluster reads the one folder from storage into a temporary folder instead.
+	 */
+	static List<String> copyShared(Pair<String, String> owner, String routineId, User recipient, String newRoutineId)
+			throws IOException {
+		String sharedId = UUID.fromString(String.valueOf(routineId).trim()).toString();
+		// looked up from the sharer's id and login type; only the session user's own is ever loaded
+		AccessToken sharer = new AccessToken();
+		sharer.setProvider(AuthProvider.getProviderFromString(owner.getValue1()));
+		sharer.setId(owner.getValue0());
+		String sharerProjectId = UserAssetUtils.getUserAssetProject(sharer);
+		if (sharerProjectId == null) {
+			return List.of();
+		}
+		// the routine's folder inside a person's file space, the same on disk and in storage
+		String inFileSpace = Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/" + Constants.ASSETS_FOLDER
+				+ "/" + ROOT + "/" + sharedId;
+		Path temporary = null;
+		try {
+			Path source;
+			if (ClusterUtil.IS_CLUSTER) {
+				temporary = Files.createTempDirectory("routine-share-");
+				ClusterUtil.pullUserAssetFolder(sharerProjectId, inFileSpace, temporary.toString());
+				source = temporary;
+			} else {
+				// built by hand: the AssetUtility getters create the folder and a git repository when it is missing
+				source = Path.of(EngineUtility.getUserFolder(),
+						SmssUtilities.getUniqueName(UserAssetUtils.ASSET_APP_NAME, sharerProjectId), inFileSpace);
+			}
+			if (files(source).isEmpty()) {
+				return List.of();
+			}
+			Path target = folder(recipient, newRoutineId);
+			// one lock across the copy, the commit and the upload, so no load of the person's own file space lands
+			// between them
+			ReentrantLock lock = ProjectSyncUtility.getProjectLock(assetProject(recipient).getProjectId());
+			lock.lock();
+			try {
+				List<String> names = copyFiles(source, target);
+				commit(recipient, "add: shared routine documents " + target.getFileName(),
+						Constants.ASSETS_FOLDER + "/" + ROOT + "/" + target.getFileName());
+				return names;
+			} finally {
+				lock.unlock();
+			}
+		} finally {
+			if (temporary != null) {
+				FileUtils.deleteQuietly(temporary.toFile());
+			}
+		}
+	}
+
+	// as they are, where a run's copy turns an email file into its text; the names copied, sorted
+	static List<String> copyFiles(Path folder, Path target) throws IOException {
+		List<String> names = new ArrayList<>();
+		List<Path> files = files(folder);
+		if (files.isEmpty()) {
+			return names;
+		}
+		Files.createDirectories(target);
+		for (Path file : files) {
+			String fileName = file.getFileName().toString();
+			Files.copy(file, target.resolve(fileName), StandardCopyOption.REPLACE_EXISTING);
+			names.add(fileName);
+		}
+		return names;
 	}
 
 	static List<Map<String, Object>> list(Path folder) throws IOException {
@@ -202,14 +295,24 @@ public final class WorkRoutineDocuments {
 
 	// the user asset folder is a git repository synced to the cluster; record the removal like DeleteUserAssets does
 	private static void commit(User user, String message) {
+		commit(user, message, null);
+	}
+
+	// added is a path under the repository whose new files are recorded; null records what was removed. Staged
+	// here, since GitRepoUtils.addSpecificFiles cuts a path at the word "version", which a file name can hold
+	private static void commit(User user, String message, String added) {
 		IProject project = assetProject(user);
 		String gitFolder = AssetUtility.getUserAssetVersionFolder(project.getProjectName(), project.getProjectId());
 		try (Git git = Git.open(new File(gitFolder))) {
-			git.add().addFilepattern(".").setUpdate(true).call();
+			if (added == null) {
+				git.add().addFilepattern(".").setUpdate(true).call();
+			} else {
+				git.add().addFilepattern(added).call();
+			}
 			AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 			GitRepoUtils.commitAddedFiles(gitFolder, message, token.getResolvedUsername(), token.getEmail());
 		} catch (Exception e) {
-			classLogger.error("Could not record the routine document removal in the user asset repository", e);
+			classLogger.error("Could not record the routine document change in the user asset repository", e);
 		}
 		ClusterUtil.pushUserAsset(project.getProjectId());
 	}
