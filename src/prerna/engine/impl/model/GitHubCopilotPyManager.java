@@ -56,8 +56,8 @@ import prerna.reactor.agent.sandbox.SandboxLauncherRegistry;
 import prerna.reactor.agent.sandbox.SandboxPolicy;
 import prerna.tcp.PayloadStruct;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Python-sidecar GitHub Copilot manager. Mirrors {@link ClaudeCodeManager}:
@@ -66,9 +66,8 @@ import prerna.util.Utility;
  * it.
  *
  * <p>
- * Used by
- * {@link prerna.reactor.agent.GitHubCopilotPyAgentHarness} under harness name
- * {@code "github_copilot_py"}.
+ * Used by {@link prerna.reactor.agent.GitHubCopilotPyAgentHarness} under
+ * harness name {@code "github_copilot_py"}.
  */
 public class GitHubCopilotPyManager {
 
@@ -80,7 +79,7 @@ public class GitHubCopilotPyManager {
 
 	protected PyTranslator pyTranslator = null;
 	protected File cacheFolder;
-	private ClientProcessWrapper cpw = null;
+	private final ClientProcessWrapper cpw = new ClientProcessWrapper();
 
 	protected String varName = null;
 	protected Map<String, String> vars = new HashMap<>();
@@ -111,7 +110,7 @@ public class GitHubCopilotPyManager {
 		String insightId = insight.getInsightId();
 		classLogger.debug("InsightID for this query is {} and the roomId is {}", insightId, roomId);
 
-		String roomFolderPath = Utility.getBaseFolder() + File.separator + "room" + File.separator + roomId;
+		String roomFolderPath = Room.roomFolderPath(roomId);
 		Files.createDirectories(Paths.get(roomFolderPath));
 
 		String workingDir = (filePath != null && !filePath.trim().isEmpty()) ? filePath : roomFolderPath;
@@ -123,7 +122,7 @@ public class GitHubCopilotPyManager {
 		String accessKey = keyPair[0];
 		String secretKey = keyPair[1];
 
-		String cliPath = trimToNull(DIHelper.getInstance().getProperty(Constants.GITHUB_COPILOT_CLI_PATH));
+		String cliPath = ValueUtils.trimToNull(Utility.getDIHelperProperty(Constants.GITHUB_COPILOT_CLI_PATH));
 		Map<String, String> sandboxEnv = Collections.emptyMap();
 
 		if (sandboxPolicy != null && sandboxPolicy.getEnforcement() != EnforcementMode.DISABLED) {
@@ -147,7 +146,7 @@ public class GitHubCopilotPyManager {
 		// register this CLI sidecar socket for the current jobId so stop($JOB_ID) can
 		// route the interrupt opcode here
 		String jobId = ThreadStore.getJobId();
-		AgentCliSocketRegistry.register(jobId, cpw != null ? cpw.getSocketClient() : null);
+		AgentCliSocketRegistry.register(jobId, cpw.getSocketClient());
 		try {
 			Object output = pyTranslator.runDirectPyNoCancelTrace(insight, queryScript);
 			return String.valueOf(output);
@@ -246,68 +245,49 @@ public class GitHubCopilotPyManager {
 		return Files.exists(eventsLog);
 	}
 
-	private static String trimToNull(String value) {
-		if (value == null) {
-			return null;
-		}
-		String trimmed = value.trim();
-		return trimmed.isEmpty() ? null : trimmed;
-	}
-
 	// Sidecar process plumbing - copied from ClaudeCodeManager.
 
-	protected synchronized void startServer(int port, String initScript) {
-		if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
-			return;
-		}
+	/**
+	 * Starts the python sidecar for the GitHub Copilot agent, runs the init script
+	 * and sends it the process prefix. Called through
+	 * {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)}, which holds
+	 * the wrapper's create lock, when the process is not running.
+	 *
+	 * @param port       the port to connect on; negative to auto-allocate
+	 * @param initScript the python commands that set up the sidecar
+	 */
+	protected void startServer(int port, String initScript) {
 		if (this.workingDirectoryBasePath == null) {
 			this.createCacheFolder();
 		}
 
-		ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
-		if (this.cpw != null) {
-			this.cpw.shutdown(false);
-		}
-
 		String timeout = "30";
 
-		if (cpwToInit.getSocketClient() == null) {
-			boolean debug = false;
-			String forcePort = null;
-			String customClassPath = null;
+		boolean debug = false;
+		String forcePort = null;
 
-			if (port < 0) {
-				if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
-					try {
-						port = Integer.parseInt(forcePort);
-						debug = true;
-					} catch (NumberFormatException e) {
-						classLogger.warn("GitHub Copilot Py has an invalid FORCE_PORT value");
-					}
+		if (port < 0) {
+			if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
+				try {
+					port = Integer.parseInt(forcePort);
+					debug = true;
+				} catch (NumberFormatException e) {
+					classLogger.warn("GitHub Copilot Py has an invalid FORCE_PORT value");
 				}
 			}
+		}
 
-			String serverDirectory = this.cacheFolder.getAbsolutePath();
-			try {
-				cpwToInit.createProcessAndClient(true, null, port, null, serverDirectory, customClassPath, debug,
-						timeout, "INFO");
-			} catch (Exception e) {
-				classLogger.error("Failed to create python process for GitHub Copilot Py agent", e);
-				throw new IllegalArgumentException("Unable to connect to server for python GitHub Copilot Py Agent.");
-			}
-		} else if (!cpwToInit.getSocketClient().isConnected()) {
-			cpwToInit.shutdown(false);
-			try {
-				cpwToInit.reconnect();
-			} catch (Exception e) {
-				classLogger.error("Failed to reconnect python process for GitHub Copilot Py agent", e);
-				throw new IllegalArgumentException("Failed to start TCP Server for GitHub Copilot Py Agent: {}", e);
-			}
+		String serverDirectory = this.cacheFolder.getAbsolutePath();
+		try {
+			this.cpw.createProcessAndClient(true, null, port, null, serverDirectory, debug, timeout, "INFO");
+		} catch (Exception e) {
+			classLogger.error("Failed to create python process for GitHub Copilot Py agent", e);
+			throw new IllegalArgumentException("Unable to connect to server for python GitHub Copilot Py Agent.");
 		}
 
 		Insight processInsight = new Insight();
 		InsightStore.getInstance().put(processInsight);
-		this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
+		this.pyTranslator = new PyTranslator(this.cpw.getSocketClient(), processInsight);
 
 		try {
 			String[] commands = initScript.split(PyUtils.PY_COMMAND_SEPARATOR);
@@ -315,32 +295,27 @@ public class GitHubCopilotPyManager {
 				commands[i] = fillVars(commands[i]);
 			}
 			this.pyTranslator.runEmptyPyNoCancelTrace(commands);
-			classLogger.info(
-					"Initializing GitHub Copilot Py python process with commands >>> " + String.join("\n", commands));
-			setPrefix(cpwToInit);
-			this.cpw = cpwToInit;
+			classLogger.info("Initializing GitHub Copilot Py python process with commands >>> {}",
+					String.join("\n", commands));
+			setPrefix();
 		} catch (Exception e) {
 			classLogger.error("Failed to initialize GitHub Copilot Py python process with startup commands", e);
-			if (cpwToInit != null) {
-				classLogger.warn("Started python process for GitHub Copilot Py but the init script failed");
-				cpwToInit.shutdown(false);
-			}
+			classLogger.warn("Started python process for GitHub Copilot Py but the init script failed");
+			this.cpw.shutdown(false);
 			throw e;
 		}
 	}
 
 	protected void checkSocketStatus(String initScript) {
-		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
-			this.startServer(-1, initScript);
-		}
+		this.cpw.getOrStartSocketClient(() -> startServer(-1, initScript));
 	}
 
-	private void setPrefix(ClientProcessWrapper cpwToInit) {
-		this.prefix = cpwToInit.getPrefix();
+	private void setPrefix() {
+		this.prefix = this.cpw.getPrefix();
 		PayloadStruct prefixPayload = new PayloadStruct();
 		prefixPayload.payload = new String[] { "prefix", this.prefix };
 		prefixPayload.operation = PayloadStruct.OPERATION.CMD;
-		cpwToInit.getSocketClient().executeCommand(prefixPayload);
+		this.cpw.getSocketClient().executeCommand(prefixPayload);
 	}
 
 	private void createCacheFolder() {

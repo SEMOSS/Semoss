@@ -191,6 +191,16 @@ public class SemossDateUnitTests {
     }
 
     @Test
+    void dateHasTimeNotZero_anyPartOfTheTime() {
+        // a time on the hour or half hour, as typed into a schedule, has zero seconds
+        for (LocalTime time : new LocalTime[] { LocalTime.of(9, 30), LocalTime.of(12, 0), LocalTime.of(0, 0, 1),
+                LocalTime.of(0, 0, 0, 1) }) {
+            reactor = new SemossDate(ZonedDateTime.of(LocalDate.of(2026, 3, 15), time, zoneId));
+            assertTrue(reactor.dateHasTimeNotZero(), time.toString());
+        }
+    }
+
+    @Test
     void toStringTest() {
         ZonedDateTime time = ZonedDateTime.now();
         reactor = new SemossDate(time);

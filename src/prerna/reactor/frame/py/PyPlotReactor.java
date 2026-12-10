@@ -63,6 +63,7 @@ import prerna.sablecc2.om.task.options.TaskOptions;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.insight.InsightUtility;
+import prerna.util.sandbox.SandboxPaths;
 
 public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecution {
 
@@ -74,11 +75,8 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 
 	@Override
 	public NounMetadata execute() {
-		String disable_terminal = Utility.getDIHelperProperty(Constants.DISABLE_TERMINAL);
-		if (disable_terminal != null && !disable_terminal.isEmpty()) {
-			if (Boolean.parseBoolean(disable_terminal)) {
-				throw new IllegalArgumentException("Terminal and user code execution has been disabled.");
-			}
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.DISABLE_TERMINAL))) {
+			throw new IllegalArgumentException("Terminal and user code execution has been disabled.");
 		}
 
 		if (!PyUtils.pyEnabled()) {
@@ -86,17 +84,11 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		}
 
 		// check if py terminal is disabled
-		String disable_py_terminal = Utility.getDIHelperProperty(Constants.DISABLE_PY_TERMINAL);
-		if (disable_py_terminal != null && !disable_py_terminal.isEmpty()) {
-			if (Boolean.parseBoolean(disable_py_terminal)) {
-				throw new IllegalArgumentException("Python terminal has been disabled.");
-			}
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.DISABLE_PY_TERMINAL))) {
+			throw new IllegalArgumentException("Python terminal has been disabled.");
 		}
-		Logger logger = getLogger(CLASS_NAME);
 
 		this.code = this.curRow.get(0).toString();
-		int tokens = code.split("\\n").length;
-
 		return handlePyPlot(code);
 	}
 
@@ -104,12 +96,9 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 	// seaborn
 	// pyplot etc.
 	public NounMetadata handlePyPlot(String command) {
-		// organizeKeys();
-
 		String panelId = "new_seaborn_panel";
 
 		PyTranslator pyt = this.insight.getPyTranslator();
-
 		String format = "png";
 		boolean newWindow = true;
 
@@ -120,7 +109,7 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		// there is a third scenario that needs to be addressed i..e when the frame type
 		// is R
 
-		ITableDataFrame thisFrame = insight.getCurFrame();
+		ITableDataFrame thisFrame = insight.getCurrentFrame();
 
 		NounMetadata newFrameVar = null;
 		if (thisFrame == null) {
@@ -140,32 +129,27 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 			gfrv.In();
 			newFrameVar = gfrv.execute();
 
-			thisFrame = insight.getCurFrame();
+			thisFrame = insight.getCurrentFrame();
 		} else if (thisFrame != null && thisFrame.getFrameType() == DataFrameTypeEnum.R) {
 			// need to do the synchronization routine
 
 		}
 
 		SelectQueryStruct qs = InsightUtility.getFilteredQsForFrame(thisFrame, null);
-
 		qs.getRelations().clear();
-
 		qs = QSAliasToPhysicalConverter.getPhysicalQs(qs, thisFrame.getMetaData());
 
 		PandasInterpreter interp = new PandasInterpreter();
 		interp.setDataTableName(thisFrame.getName(), thisFrame.getName() + "w" + ".cache['data']");
 		interp.setDataTypeMap(thisFrame.getMetaData().getHeaderToTypeMap());
 		interp.setQueryStruct(qs);
-		interp.setKeyCache(new ArrayList());
 
-		String frameName = thisFrame.getName();
 		String assigner = "";
-
 		String selectorQuery = interp.composeQuery();
 		// remove the splitter
 		selectorQuery = selectorQuery.replace(".to_dict('split')", "");
 
-		String subDataTable = "pd.DataFrame(" + selectorQuery + ")"; // + "['data'])";
+		String subDataTable = "pd.DataFrame(" + selectorQuery + ")";
 
 		command = command.replaceAll("\\s", ""); // remove all spaces
 		assigner = "plotterframe = " + subDataTable;
@@ -176,6 +160,10 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		String ROOT = insight.getInsightFolder();
 		ROOT = ROOT.replace("\\", "/");
 
+		// this reactor saves the figure itself and returns it as the task output,
+		// so turn off the automatic inline rendering that would otherwise also
+		// push a copy of the image onto the console stream
+		String disableInlineDisplay = "smss_inline_display(False)";
 		String importPyPlot = "import matplotlib.pyplot as plt";
 		String importSeaborn = "import seaborn as sns";
 		String clearPlot = "plt.clf()";
@@ -183,17 +171,20 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		String runPlot = command;
 		String seabornFile = Utility.getRandomString(6);
 		String printFile = "print(saveFile)";
-		String saveFileName = "saveFile = '" + ROOT + "/" + seabornFile + "." + format + "'";
+		String workerRoot = SandboxPaths.toWorkerPath(insight.getUser(), ROOT, true);
+		String saveFileName = "saveFile = '" + workerRoot + "/" + seabornFile + "." + format + "'";
 		String savePlot = "plt.savefig(saveFile)";
 		String removeSeaborn = "del(sns)";
 		String removeSaveFile = "del(saveFile)";
 
-		seabornFile = (String) pyt.runDirectPy(assigner, importPyPlot, importSeaborn, clearPlot, saveFileName, runPlot,
-				savePlot, removeSeaborn, printFile, removeSaveFile);
+		seabornFile = (String) pyt.runDirectPy(disableInlineDisplay, assigner, importPyPlot, importSeaborn, clearPlot,
+				saveFileName, runPlot, savePlot, removeSeaborn, printFile, removeSaveFile);
 
 		// get the insight folder
 		String IF = insight.getInsightFolder();
 		seabornFile = Utility.normalizePath(seabornFile.replace("$IF", IF));
+		// a sandboxed worker leaves the plot in its own copy of the folder
+		SandboxPaths.pullFromWorker(insight.getUser(), seabornFile);
 
 		StringWriter sw = new StringWriter();
 		String bin = null;
@@ -225,7 +216,7 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 		List<Map<String, Object>> headerInfo = new ArrayList<Map<String, Object>>();
 		for (int headIndex = 0; headIndex < headers.length; headIndex++) {
 			String thisHeader = headers[headIndex];
-			Map thisMap = new HashMap();
+			Map<String, Object> thisMap = new HashMap<>();
 			thisMap.put("header", thisHeader);
 			thisMap.put("alias", thisHeader);
 			headerInfo.add(thisMap);
@@ -299,8 +290,6 @@ public class PyPlotReactor extends AbstractPyFrameReactor implements ICodeExecut
 
 				return new NounMetadata(retList, PixelDataType.VECTOR, PixelOperationType.VECTOR);
 			}
-			// return //new NounMetadata(cdt, PixelDataType.FORMATTED_DATA_SET,
-			// PixelOperationType.TASK_DATA, PixelOperationType.FILE);
 		} else {
 			List<NounMetadata> outputs = new ArrayList<NounMetadata>(1);
 			outputs.add(new NounMetadata(seabornFile, PixelDataType.CONST_STRING));

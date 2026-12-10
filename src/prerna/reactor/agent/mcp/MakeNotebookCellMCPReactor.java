@@ -36,7 +36,6 @@ import org.json.JSONObject;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -44,6 +43,7 @@ import prerna.engine.api.IModelEngine;
 import prerna.project.api.IProject;
 import prerna.project.impl.notebook.INotebookHelper;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -51,6 +51,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.sandbox.SandboxPaths;
 
 public class MakeNotebookCellMCPReactor extends AbstractReactor {
 
@@ -63,24 +64,9 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
+		User user = requireUser();
 
-		User user = this.insight.getUser();
-		// check if user is logged in
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
-		}
-
-		String projectId = this.keyValue.get(this.keysToGet[0]);
-		if (projectId == null || projectId.isEmpty()) {
-			projectId = insight.getContextProjectId();
-			if (projectId == null || projectId.isEmpty()) {
-				projectId = insight.getProjectId();
-			}
-		}
-		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
-			throw new IllegalArgumentException("Must provide the project id or set the app context");
-		}
-
+		String projectId = resolveContextEngineId(this.keyValue.get(this.keysToGet[0]));
 		if (!SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException(
 					"Project " + projectId + " does not exist or user does not have access to edit.");
@@ -141,10 +127,13 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 		if (!mcpFolder.exists()) {
 			mcpFolder.mkdir();
 		}
-		String outputFileLoc = projectAssetFolder + "/mcp/py_mcp.json";
+		String outputFileLoc = projectAssetFolder + MCPUtility.PY_MCP_RELATIVE_PATH;
 		mcpPyFileLoc = mcpPyFileLoc.replace("\\", "/");
 		outputFileLoc = outputFileLoc.replace("\\", "/");
-		String script = "smssutil.add_function_to_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc
+		// a sandboxed worker needs the deposited paths
+		String workerSrc = SandboxPaths.toWorkerPath(user, mcpPyFileLoc, true);
+		String workerDest = SandboxPaths.toWorkerPath(user, outputFileLoc, true);
+		String script = "smssutil.add_function_to_mcp(src_file='" + workerSrc + "', dest_file='" + workerDest
 				+ "', function_name='" + functionNameToCellId.keySet().iterator().next() + "', function_name_to_cell="
 				+ (GSON.toJson(functionNameToCellId)) + ")";
 		Map<String, Object> mcpJson = (Map<String, Object>) insight.getPyTranslator().runScript(script);
@@ -158,7 +147,7 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 		}
 
 		// add file to git
-		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + "/mcp/py_mcp.json");
+		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + MCPUtility.PY_MCP_RELATIVE_PATH);
 
 		// Get the user's email
 		AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
@@ -175,24 +164,20 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return """
-				Generates a function from a specific cell in the <notebook_placeholder> that is written to py/<file_placeholder>.
-				The function is then added to the mcp/py_mcp.json.
-				"""
-				.replace("<file_placeholder>", MCPUtility.MCP_PY_FILE_NAME)
-				.replace("<notebook_placeholder>", MCPUtility.MCP_NOTEBOOK_NAME);
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
-			return "The unique id for the project/app. If not passed, will try to use the app context.";
-		} else if (key.equals(ReactorKeysEnum.COMMENT_KEY.getKey())) {
-			return "Comment to add while saving the files within the git repository for the project";
-		} else if (key.equals("cellId")) {
-			return "The cell id in the " + MCPUtility.MCP_NOTEBOOK_NAME + " notebook to convert into an mcp tool";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description(
+						"""
+								Generates a function from a specific cell in the <notebook_placeholder> that is written to py/<file_placeholder>.
+								The function is then added to the mcp/py_mcp.json.
+								"""
+								.replace("<file_placeholder>", MCPUtility.MCP_PY_FILE_NAME)
+								.replace("<notebook_placeholder>", MCPUtility.MCP_NOTEBOOK_NAME))
+				.key(ReactorKeysEnum.PROJECT,
+						"The unique id for the project/app. If not passed, will try to use the app context.")
+				.key(ReactorKeysEnum.COMMENT_KEY,
+						"Comment to add while saving the files within the git repository for the project")
+				.key("cellId",
+						"The cell id in the " + MCPUtility.MCP_NOTEBOOK_NAME + " notebook to convert into an mcp tool");
 	}
 }

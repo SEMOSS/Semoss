@@ -28,7 +28,6 @@
 package prerna.reactor.database.upload;
 
 import java.io.File;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -36,9 +35,11 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -52,7 +53,6 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
@@ -94,33 +94,21 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 		}
 		final boolean existing = UploadInputUtility.getExisting(this.store);
 		// check security
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata(
-					"User must be signed into an account in order to create or update a database",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-
-		// throw error if user is anonymous
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && this.insight.getUser().isAnonymous()) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
 		// throw error is user doesn't have rights to publish new databases
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(this.insight.getUser())) {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding databases is kept for admins, a user who is not an admin is
+		// refused here, for an append to an existing database as well as a new one
+		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
 		if (existing) {
 			// check if input is alias since we are adding ot existing
-			databaseIdOrName = SecurityQueryUtils.testUserEngineIdForAlias(user, databaseIdOrName);
 			if (!SecurityEngineUtils.userCanEditEngine(user, databaseIdOrName)) {
 				NounMetadata noun = new NounMetadata(
 						"User does not have sufficient priviledges to create or update a database",
@@ -153,7 +141,8 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 				}
 				this.logger.info("Complete");
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Error occurred while adding data to existing database '{}': {}", databaseIdOrName,
+						e.getMessage(), e);
 				this.error = true;
 				if (e instanceof SemossPixelException) {
 					throw (SemossPixelException) e;
@@ -183,6 +172,8 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 				this.databaseFolder = UploadUtilities.generateSpecificEngineFolder(IEngine.CATALOG_TYPE.DATABASE,
 						this.databaseId, this.databaseName);
 				this.logger.info("Complete");
+				// The subclass loads the file into a new engine described by a .temp
+				// smss, which becomes the .smss only once the load succeeds
 				generateNewDatabase(user, this.databaseName, filePath);
 				// and rename .temp to .smss
 				this.smssFile = new File(this.tempSmss.getAbsolutePath().replace(".temp", ".smss"));
@@ -192,11 +183,13 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 				UploadUtilities.addEngineToDIHelper(this.databaseId, this.databaseName, this.database, this.smssFile);
 				// sync metadata
 				this.logger.info("Process database metadata to allow for traversing across databases");
+				// Also adds the database to the security database as private
 				UploadUtilities.updateMetadata(this.databaseId, user);
 
 				this.logger.info("Complete");
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Error occurred while generating new database '{}': {}", this.databaseName,
+						e.getMessage(), e);
 				this.error = true;
 				if (e instanceof SemossPixelException) {
 					throw (SemossPixelException) e;
@@ -216,10 +209,9 @@ public abstract class AbstractDatabaseUploadFileReactor extends AbstractReactor 
 				}
 			}
 
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider ap : logins) {
-				SecurityEngineUtils.addEngineOwner(this.databaseId, user.getAccessToken(ap).getId());
-			}
+			// Reached only when the create succeeded, since a failure rethrows
+			// above after the cleanup
+			SecurityEngineUtils.addEngineOwner(user, this.databaseId);
 		}
 
 		ClusterUtil.pushEngine(this.databaseId);

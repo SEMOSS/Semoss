@@ -27,7 +27,7 @@
  *******************************************************************************/
 package prerna.prompt;
 
-import java.sql.Clob;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
@@ -44,6 +44,8 @@ import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
 import prerna.auth.User;
+import prerna.auth.utils.LoginFilters;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -56,7 +58,6 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
@@ -70,10 +71,10 @@ public final class PromptUtils {
 
 	private final static String PROMPT = "PROMPT";
 	private final static List<String> PROMPT_COLUMNS = Arrays.asList("ID", "TITLE", "CONTEXT", "VERSION", "INTENT",
-			"CREATED_BY", "DATE_CREATED", "IS_LATEST", "GLOBAL");
+			"CREATED_BY", "CREATED_BY_TYPE", "DATE_CREATED", "IS_LATEST", "GLOBAL");
 
-	private final static String INSERT_PROMPT_QUERY = "INSERT INTO PROMPT (ID, TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, DATE_CREATED, IS_LATEST, GLOBAL) "
-			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+	private final static String INSERT_PROMPT_QUERY = "INSERT INTO PROMPT (ID, TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, IS_LATEST, GLOBAL) "
+			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
 	/**
 	 * 
@@ -90,8 +91,21 @@ public final class PromptUtils {
 	}
 
 	/**
-	 * 
-	 * @throws Exception
+	 * Creates the prompt tables and columns from the OWL schema, the PROMPTMETA
+	 * index, and the default PROMPTMETAKEYS rows, and gives the prompts saved with
+	 * no creator login type the type of their creator id's oldest login.
+	 *
+	 * <p>
+	 * Each DDL statement runs and commits on its own through the engine, with no
+	 * transaction across statements, since several dialects commit DDL implicitly.
+	 * Table and column lookups run in their own reads on the shared executor. The
+	 * default meta keys are a data migration stage: the row count, the delete and
+	 * the inserts run in one write, so the defaults are replaced completely or not
+	 * at all; a failure is logged and startup continues. The login type fill logs
+	 * its own failure and never stops startup.
+	 *
+	 * @param dbSchema table and column metadata to apply
+	 * @throws Exception when a table cannot be looked up or created
 	 */
 	private static void initialize(List<Pair<String, List<Pair<String, String>>>> dbSchema) throws Exception {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
@@ -120,7 +134,8 @@ public final class PromptUtils {
 				classLogger.info("Running sql {}", sql);
 				promptDb.insertData(sql);
 			} else {
-				if (!queryUtil.tableExists(promptDb.getConnection(), tableName, database, schema)) {
+				if (!QueryExecutionUtility.read(promptDb,
+						connection -> queryUtil.tableExists(connection, tableName, database, schema))) {
 					String sql = queryUtil.createTable(tableName, colNames, types);
 					classLogger.info("Running sql {}", sql);
 					promptDb.insertData(sql);
@@ -128,7 +143,8 @@ public final class PromptUtils {
 			}
 
 			// add any columns missing from a previously-created table
-			List<String> allCols = queryUtil.getTableColumns(promptDb.getConnection(), tableName, database, schema);
+			List<String> allCols = QueryExecutionUtility.read(promptDb,
+					connection -> queryUtil.getTableColumns(connection, tableName, database, schema));
 			for (int i = 0; i < colNames.length; i++) {
 				String col = colNames[i];
 				if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
@@ -159,38 +175,56 @@ public final class PromptUtils {
 			}
 		}
 		// see if there are any default values
-		{
-			try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(promptDb,
-					"select count(*) from " + Constants.PROMPT_METAKEYS)) {
-				if (wrapper.hasNext()) {
-					int numrows = ((Number) wrapper.next().getValues()[0]).intValue();
-					if (numrows < 6) {
-						promptDb.removeData("DELETE FROM " + Constants.PROMPT_METAKEYS + " WHERE 1=1");
-						int order = 0;
-						promptDb.insertData(queryUtil.insertIntoTable(Constants.PROMPT_METAKEYS, metaKeysColNames, metaKeysTypes,
-								new Object[] { Constants.MARKDOWN, "single", order++, "markdown", null }));
-						promptDb.insertData(queryUtil.insertIntoTable(Constants.PROMPT_METAKEYS, metaKeysColNames, metaKeysTypes,
-								new Object[] { "description", "single", order++, "textarea", null }));
-						promptDb.insertData(queryUtil.insertIntoTable(Constants.PROMPT_METAKEYS, metaKeysColNames, metaKeysTypes,
-								new Object[] { "tag", "multi", order++, "multi-typeahead", null }));
-						promptDb.insertData(queryUtil.insertIntoTable(Constants.PROMPT_METAKEYS, metaKeysColNames, metaKeysTypes,
-								new Object[] { "domain", "multi", order++, "multi-typeahead", null }));
-						promptDb.insertData(queryUtil.insertIntoTable(Constants.PROMPT_METAKEYS, metaKeysColNames, metaKeysTypes,
-								new Object[] { "data classification", "multi", order++, "select-box",
-										"Confidential,FOUO,Internal Only,IP,PII,PHI,Public,Restricted" }));
-						promptDb.insertData(queryUtil.insertIntoTable(Constants.PROMPT_METAKEYS, metaKeysColNames, metaKeysTypes,
-								new Object[] { "data restrictions", "multi", order++, "select-box",
-										"Confidential Allowed,FOUO Allowed,Internal Allowed,IP Allowed,PII Allowed,PHI Allowed,Restricted Allowed" }));
-					}
-				}
-			} catch (Exception e) {
-				classLogger.error("Failed to initialize default records in {}.", Constants.PROMPT_METAKEYS, e);
-			}
+		try {
+			seedDefaultMetaKeys(promptDb, queryUtil, metaKeysColNames, metaKeysTypes);
+		} catch (Exception e) {
+			classLogger.error("Failed to initialize default records in {}.", Constants.PROMPT_METAKEYS, e);
 		}
+		// the prompts kept with no creator login type take the type of their id's
+		// oldest login
+		RowsWithNoLoginTypeMigration.fillBeforeServing(promptDb, PROMPT, "CREATED_BY", "CREATED_BY_TYPE");
+	}
 
-		// commit the changes
-		promptDb.commit();
+	/**
+	 * Replaces the PROMPTMETAKEYS rows with the default meta keys when the table
+	 * holds fewer than six rows. The count, the delete and the inserts run in one
+	 * write on the shared executor.
+	 *
+	 * @param promptDb         the prompt database
+	 * @param queryUtil        dialect of the prompt database
+	 * @param metaKeysColNames PROMPTMETAKEYS columns
+	 * @param metaKeysTypes    PROMPTMETAKEYS column types
+	 * @throws Exception when a statement fails; the table is left as it was
+	 */
+	private static void seedDefaultMetaKeys(IRDBMSEngine promptDb, AbstractSqlQueryUtil queryUtil,
+			String[] metaKeysColNames, String[] metaKeysTypes) throws Exception {
+		QueryExecutionUtility.write(promptDb, connection -> {
+			Integer numrows = QueryExecutionUtility.queryOne(connection,
+					"select count(*) from " + Constants.PROMPT_METAKEYS, QueryExecutionUtility.NO_PARAMETERS,
+					rs -> rs.getInt(1));
+			if (numrows == null || numrows >= 6) {
+				return null;
+			}
+			List<Object[]> defaults = new ArrayList<>();
+			int order = 0;
+			defaults.add(new Object[] { Constants.MARKDOWN, "single", order++, "markdown", null });
+			defaults.add(new Object[] { "description", "single", order++, "textarea", null });
+			defaults.add(new Object[] { "tag", "multi", order++, "multi-typeahead", null });
+			defaults.add(new Object[] { "domain", "multi", order++, "multi-typeahead", null });
+			defaults.add(new Object[] { "data classification", "multi", order++, "select-box",
+					"Confidential,FOUO,Internal Only,IP,PII,PHI,Public,Restricted" });
+			defaults.add(new Object[] { "data restrictions", "multi", order++, "select-box",
+					"Confidential Allowed,FOUO Allowed,Internal Allowed,IP Allowed,PII Allowed,PHI Allowed,Restricted Allowed" });
 
+			QueryExecutionUtility.executeUpdate(connection, "DELETE FROM " + Constants.PROMPT_METAKEYS + " WHERE 1=1",
+					QueryExecutionUtility.NO_PARAMETERS);
+			for (Object[] metaKey : defaults) {
+				QueryExecutionUtility.executeUpdate(connection,
+						queryUtil.insertIntoTable(Constants.PROMPT_METAKEYS, metaKeysColNames, metaKeysTypes, metaKey),
+						QueryExecutionUtility.NO_PARAMETERS);
+			}
+			return null;
+		});
 	}
 
 	/**
@@ -223,35 +257,36 @@ public final class PromptUtils {
 		// Apply appropriate visibility filters based on user role
 		applyPromptVisibilityFilters(user, qs);
 
+		boolean exists = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(promptDb, qs)) {
-			if (wrapper.hasNext()) {
-				return true;
-			}
+			exists = wrapper.hasNext();
 		} catch (Exception e) {
 			classLogger.error("Failed to check if prompt title '{}' exists.", promptTitle, e);
 		}
 
-		return false;
+		return exists;
 	}
 
 	/**
-	 * Creates a filter that allows prompts that are either global or created by the
-	 * user. Returns an OR query filter: GLOBAL = true OR CREATED_BY = userId
+	 * Creates a filter that allows prompts that are either global or saved by one
+	 * of the user's logins: GLOBAL = true, or CREATED_BY and CREATED_BY_TYPE match
+	 * a login's id and type. A prompt with no creator login type matches its id
+	 * under any type.
 	 * 
 	 * @param user The user to create the filter for
-	 * @return OrQueryFilter combining global and created_by conditions
+	 * @return OrQueryFilter combining the global and creator conditions
 	 */
 	private static OrQueryFilter createGlobalOrCreatedByFilter(User user) {
-		String userId = user.getPrimaryLoginToken().getId();
 		OrQueryFilter globalOrCreatedByFilter = new OrQueryFilter();
 		globalOrCreatedByFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__GLOBAL", "==", true));
-		globalOrCreatedByFilter.addFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__CREATED_BY", "==", userId));
+		globalOrCreatedByFilter
+				.addFilter(LoginFilters.belongsToAnyLogin("PROMPT__CREATED_BY", "PROMPT__CREATED_BY_TYPE", user));
 		return globalOrCreatedByFilter;
 	}
 
 	/**
-	 * Applies the filter GLOBAL = true OR CREATED_BY = userId to the
-	 * SelectQueryStruct
+	 * Applies the filter from {@link #createGlobalOrCreatedByFilter(User)}, global
+	 * prompts and those saved by one of the user's logins, to the SelectQueryStruct
 	 * 
 	 * @param user The user to apply filters for
 	 * @param qs   The SelectQueryStruct to add filters to
@@ -263,9 +298,10 @@ public final class PromptUtils {
 	/**
 	 * Retrieves a list of prompts accessible to the user, with optional filtering.
 	 * Each prompt is returned as a Map containing: - Basic prompt information (ID,
-	 * TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, DATE_CREATED, GLOBAL) - tags:
-	 * List of String values where METAKEY equals "tag" - metaKeys: Map<String,
-	 * Collection<String>> containing all other metadata organized by metakey
+	 * TITLE, CONTEXT, VERSION, INTENT, CREATED_BY, CREATED_BY_TYPE, DATE_CREATED,
+	 * GLOBAL) - tags: List of String values where METAKEY equals "tag" - metaKeys:
+	 * Map<String, Collection<String>> containing all other metadata organized by
+	 * metakey
 	 * 
 	 * Only returns prompts that are either global or created by the requesting
 	 * user.
@@ -306,16 +342,19 @@ public final class PromptUtils {
 	 * to false) - tags: List<String> (optional) - metaMap: Map<String,
 	 * Collection<String>> (optional)
 	 * 
+	 * <p>
+	 * The prompt row, with the user's primary login as its creator, and its tags
+	 * and metadata are saved together, as described in
+	 * {@link #savePromptVersion(Map, Pair, String, boolean, List, Map)}.
+	 * 
 	 * @param promptDetails Map containing all prompt information
 	 * @param user          The user creating the prompt
-	 * @param userId        The ID of the user creating the prompt
 	 * @return The UUID of the newly created prompt
-	 * @throws IllegalArgumentException if validation fails
+	 * @throws IllegalArgumentException if validation fails or the prompt cannot be
+	 *                                  saved; nothing is saved
 	 */
-	public static String addPrompt(Map<String, Object> promptDetails, User user, String userId) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		boolean allowClob = promptDb.getQueryUtil().allowClobJavaObject();
-
+	public static String addPrompt(Map<String, Object> promptDetails, User user) {
+		Pair<String, String> creator = User.getPrimaryUserIdAndTypePair(user);
 		List<String> tags = (List<String>) promptDetails.get("tags");
 		Map<String, Collection<String>> userSelectedMeta = (Map<String, Collection<String>>) promptDetails
 				.get("metaMap");
@@ -328,8 +367,7 @@ public final class PromptUtils {
 
 		promptDetailsValidation(promptDetails);
 
-		insertPrompt(promptDetails, userId, allowClob, promptId);
-		insertTagsAndMeta(tags, userSelectedMeta, promptId);
+		savePromptVersion(promptDetails, creator, promptId, false, tags, userSelectedMeta);
 
 		return promptId;
 	}
@@ -342,16 +380,22 @@ public final class PromptUtils {
 	 * intent: String (optional) - tags: List<String> (optional) - metaMap:
 	 * Map<String, Collection<String>> (optional)
 	 * 
+	 * <p>
+	 * The new version, with the user's primary login as its creator, and the
+	 * replaced tags and metadata are saved together, as described in
+	 * {@link #savePromptVersion(Map, Pair, String, boolean, List, Map)}, so the
+	 * prompt keeps exactly one latest version, with its own tags and metadata,
+	 * whether the write succeeds or fails.
+	 * 
 	 * @param promptDetails Map containing updated prompt information, must include
 	 *                      "id"
 	 * @param user          The user updating the prompt, used for authorization
-	 * @throws IllegalArgumentException if validation fails or user lacks
-	 *                                  permissions
+	 * @throws IllegalArgumentException if validation fails, user lacks permissions,
+	 *                                  or the new version cannot be saved; nothing
+	 *                                  is saved
 	 */
 	public static void editPrompt(Map<String, Object> promptDetails, User user) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		String userId = user.getPrimaryLoginToken().getId();
-		boolean allowClob = promptDb.getQueryUtil().allowClobJavaObject();
+		Pair<String, String> creator = User.getPrimaryUserIdAndTypePair(user);
 
 		List<String> tags = (List<String>) promptDetails.get("tags");
 		Map<String, Collection<String>> userSelectedMeta = (Map<String, Collection<String>>) promptDetails
@@ -368,16 +412,16 @@ public final class PromptUtils {
 		validatePromptUpdateAuthorization(promptId, user);
 
 		promptDetailsValidation(promptDetails);
-		updatePrompt(promptId);
-		insertPrompt(promptDetails, userId, allowClob, promptId);
-		updatePromptTags(promptId, userSelectedMeta, tags);
+		savePromptVersion(promptDetails, creator, promptId, true, tags, userSelectedMeta);
 	}
 
 	/**
 	 * Validates that a user has permission to update a specific prompt.
 	 * Authorization rules: - Regular users can only update prompts they created
 	 * (regardless of global status) - Admins can update any global prompt OR any
-	 * prompt they created
+	 * prompt they created. The user created a prompt when its CREATED_BY and
+	 * CREATED_BY_TYPE are one of their logins' id and type, or its CREATED_BY is a
+	 * login's id and it has no creator login type.
 	 * 
 	 * @param promptId The ID of the prompt to validate update permission for
 	 * @param user     The user object for authorization checks
@@ -386,11 +430,11 @@ public final class PromptUtils {
 	 */
 	private static void validatePromptUpdateAuthorization(String promptId, User user) {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		String userId = user.getPrimaryLoginToken().getId();
 
-		// Query to get prompt details (CREATED_BY and GLOBAL fields)
+		// Query to get prompt details (CREATED_BY, CREATED_BY_TYPE and GLOBAL fields)
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("PROMPT__CREATED_BY"));
+		qs.addSelector(new QueryColumnSelector("PROMPT__CREATED_BY_TYPE"));
 		qs.addSelector(new QueryColumnSelector("PROMPT__GLOBAL"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__ID", "==", promptId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__IS_LATEST", "==", true));
@@ -403,6 +447,7 @@ public final class PromptUtils {
 
 			Map<String, Object> promptData = results.get(0);
 			String createdBy = (String) promptData.get("CREATED_BY");
+			String createdByType = (String) promptData.get("CREATED_BY_TYPE");
 			Boolean isGlobal = (Boolean) promptData.get("GLOBAL");
 
 			if (isGlobal == null) {
@@ -410,7 +455,7 @@ public final class PromptUtils {
 			}
 
 			boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-			boolean isCreator = userId.equals(createdBy);
+			boolean isCreator = LoginFilters.isAnyLoginOf(user, createdBy, createdByType);
 
 			// Regular users can only update their own prompts
 			if (!isAdmin && !isCreator) {
@@ -433,63 +478,26 @@ public final class PromptUtils {
 	}
 
 	/**
-	 * Marks an existing prompt as no longer the latest version. Sets IS_LATEST =
-	 * false for the specified prompt ID.
-	 * 
-	 * @param promptId The ID of the prompt to mark as not latest
-	 */
-	private static void updatePrompt(String promptId) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		String[] colToUpdate = { "IS_LATEST" };
-		String[] whereCol = { "ID" };
-		String promptPermissionQuery = promptDb.getQueryUtil().createUpdatePreparedStatementString("PROMPT",
-				colToUpdate, whereCol);
-
-		PreparedStatement ps = null;
-		try {
-			ps = promptDb.getPreparedStatement(promptPermissionQuery);
-			int i = 1;
-			ps.setBoolean(i++, false);
-			ps.setString(i++, promptId);
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to mark previous versions as non-latest for prompt ID '{}'.", promptId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(promptDb, ps);
-		}
-	}
-
-	/**
-	 * Replaces all metadata for a prompt with new tags and metadata values.
-	 * 
+	 * Replaces all metadata for a prompt with new tags and metadata values, in one
+	 * write on the prompt database, as
+	 * {@link #replaceTagsAndMeta(Connection, AbstractSqlQueryUtil, List, Map, String)}
+	 * describes. A failure is logged and leaves the previous metadata.
+	 *
 	 * @param promptId         The ID of the prompt to update metadata for
 	 * @param userSelectedMeta Map of metadata keys to collections of values
-	 * @param tags             List of tag values to associate with the prompt
+	 * @param tags             List of tag values to associate with the prompt, or
+	 *                         null for none
 	 */
 	public static void updatePromptTags(String promptId, Map<String, Collection<String>> userSelectedMeta,
 			List<String> tags) {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		// first do a delete
-		String deleteQ = "DELETE FROM PROMPTMETA WHERE PROMPT_ID=?";
-		PreparedStatement deletePs = null;
 		try {
-			deletePs = promptDb.getPreparedStatement(deleteQ);
-			int parameterIndex = 1;
-			deletePs.setString(parameterIndex++, promptId);
-			deletePs.execute();
-			if (!deletePs.getConnection().getAutoCommit()) {
-				deletePs.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to clear existing metadata for prompt ID '{}' before update.", promptId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(promptDb, deletePs);
-		}
-		if (tags != null && !tags.isEmpty()) {
-			insertTagsAndMeta(tags, userSelectedMeta, promptId);
+			QueryExecutionUtility.write(promptDb, connection -> {
+				replaceTagsAndMeta(connection, promptDb.getQueryUtil(), tags, userSelectedMeta, promptId);
+				return null;
+			});
+		} catch (Exception ex) {
+			classLogger.error("Failed to replace tags/metadata for prompt ID '{}'.", promptId, ex);
 		}
 	}
 
@@ -571,7 +579,7 @@ public final class PromptUtils {
 	 * @param limit                Optional limit on number of results (as string)
 	 * @param offset               Optional offset for pagination (as string)
 	 * @return List of maps containing prompt information (ID, TITLE, CONTEXT,
-	 *         VERSION, INTENT, CREATED_BY, DATE_CREATED, GLOBAL)
+	 *         VERSION, INTENT, CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, GLOBAL)
 	 */
 	private static List<Map<String, Object>> appendPromptInfo(User user, GenRowFilters filters,
 			Map<String, Object> promptMetadataFilter, String limit, String offset) {
@@ -688,30 +696,36 @@ public final class PromptUtils {
 	}
 
 	/**
-	 * Inserts tags and metadata entries into the PROMPTMETA table. Tags are stored
-	 * with METAKEY="tag", other metadata uses the actual metakey.
-	 * 
-	 * @param tags             List of tag values to insert (stored with
-	 *                         METAKEY="tag")
-	 * @param userSelectedMeta Map of metadata keys to collections of values
-	 * @param promptId         The ID of the prompt to associate metadata with
+	 * Replaces a prompt's tags and metadata inside the caller's transaction: the
+	 * prompt's PROMPTMETA rows are deleted and the tags and metadata inserted.
+	 *
+	 * @param connection       connection whose transaction the caller owns
+	 * @param queryUtil        dialect of the prompt database
+	 * @param tags             the tags, or null for none
+	 * @param userSelectedMeta the metadata values by meta key
+	 * @param promptId         the prompt
+	 * @throws Exception when a statement fails
 	 */
-	private static void insertTagsAndMeta(List<String> tags, Map<String, Collection<String>> userSelectedMeta,
-			String promptId) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		// First ensure all metakeys exist in PROMPTMETAKEYS
-		for (String metaKey : userSelectedMeta.keySet()) {
-			ensureUserMetaKeyExistsInPromptMetaKeys(metaKey);
-		}
+	private static void replaceTagsAndMeta(Connection connection, AbstractSqlQueryUtil queryUtil, List<String> tags,
+			Map<String, Collection<String>> userSelectedMeta, String promptId) throws Exception {
+		QueryExecutionUtility.executeUpdate(connection, "DELETE FROM PROMPTMETA WHERE PROMPT_ID=?",
+				ps -> ps.setString(1, promptId));
+		insertTagsAndMeta(connection, queryUtil, tags, userSelectedMeta, promptId);
+	}
 
-		// now we do the new insert with the order of the tags
-		String promptMetaQuery = promptDb.getQueryUtil().createInsertPreparedStatementString("PROMPTMETA",
+	/**
+	 * Inserts tags and metadata entries into the PROMPTMETA table inside the
+	 * caller's transaction. Tags are stored with METAKEY="tag", other metadata uses
+	 * the actual metakey.
+	 */
+	private static void insertTagsAndMeta(Connection connection, AbstractSqlQueryUtil queryUtil, List<String> tags,
+			Map<String, Collection<String>> userSelectedMeta, String promptId) throws SQLException {
+		String promptMetaQuery = queryUtil.createInsertPreparedStatementString("PROMPTMETA",
 				new String[] { "PROMPT_ID", "METAKEY", "METAVALUE", "METAORDER" });
-		PreparedStatement ps = null;
-		try {
-			ps = promptDb.getPreparedStatement(promptMetaQuery);
+		List<String> tagValues = tags == null ? List.of() : tags;
+		try (PreparedStatement ps = connection.prepareStatement(promptMetaQuery)) {
 			int i = 0;
-			for (String tag : tags) {
+			for (String tag : tagValues) {
 				int parameterIndex = 1;
 				ps.setString(parameterIndex++, promptId);
 				ps.setString(parameterIndex++, "tag");
@@ -734,188 +748,118 @@ public final class PromptUtils {
 				}
 			}
 			ps.executeBatch();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to insert prompt tags/metadata for prompt ID '{}'.", promptId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(promptDb, ps);
 		}
 	}
 
 	/**
-	 * Ensures that a metakey exists in PROMPTMETAKEYS table. If it doesn't exist,
-	 * copies it from security.USERMETAKEYS table.
-	 * 
-	 * @param metaKey The metakey to ensure exists
+	 * Saves a version of a prompt with its tags and metadata in one write on the
+	 * prompt database: the write inserts the version as
+	 * {@link #insertPrompt(Connection, AbstractSqlQueryUtil, Map, Pair, String, boolean)}
+	 * does and replaces the tags and metadata as
+	 * {@link #replaceTagsAndMeta(Connection, AbstractSqlQueryUtil, List, Map, String)}
+	 * does. A failure in any step rolls back the whole write.
+	 *
+	 * @param promptDetails    Map containing prompt information (title, context,
+	 *                         intent, global)
+	 * @param creator          The id and login type of the login saving this
+	 *                         version
+	 * @param promptId         The UUID for the prompt
+	 * @param replaceLatest    true to mark the prompt's current versions as no
+	 *                         longer latest before inserting
+	 * @param tags             the tags, or null for none
+	 * @param userSelectedMeta the metadata values by meta key
+	 * @throws IllegalArgumentException if the write fails
 	 */
-	private static void ensureUserMetaKeyExistsInPromptMetaKeys(String metaKey) {
-		if (!metaKeyExistsInPromptMetaKeys(metaKey)) {
-			copyMetaKeyFromUserMetaKeys(metaKey);
-		}
-	}
-
-	/**
-	 * Checks if a metakey exists in the PROMPTMETAKEYS table.
-	 * 
-	 * @param metaKey The metakey to check for
-	 * @return true if the metakey exists in PROMPTMETAKEYS, false otherwise
-	 */
-	private static boolean metaKeyExistsInPromptMetaKeys(String metaKey) {
+	private static void savePromptVersion(Map<String, Object> promptDetails, Pair<String, String> creator,
+			String promptId, boolean replaceLatest, List<String> tags,
+			Map<String, Collection<String>> userSelectedMeta) {
 		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROMPTMETAKEYS__METAKEY"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROMPTMETAKEYS__METAKEY", "==", metaKey));
-
+		AbstractSqlQueryUtil queryUtil = promptDb.getQueryUtil();
 		try {
-			List<Map<String, Object>> results = QueryExecutionUtility.flushRsToMap(promptDb, qs);
-			return !results.isEmpty();
+			QueryExecutionUtility.write(promptDb, connection -> {
+				insertPrompt(connection, queryUtil, promptDetails, creator, promptId, replaceLatest);
+				replaceTagsAndMeta(connection, queryUtil, tags, userSelectedMeta, promptId);
+				return null;
+			});
 		} catch (Exception e) {
-			classLogger.error("Failed to verify metakey '{}' in PROMPTMETAKEYS.", metaKey, e);
-			return false;
+			classLogger.error("Failed to save prompt ID '{}'.", promptId, e);
+			throw new IllegalArgumentException(e.getMessage(), e);
 		}
 	}
 
 	/**
-	 * Copies a metakey from the security database USERMETAKEYS table to
-	 * PROMPTMETAKEYS. Copies METAKEY, SINGLEMULTI, DISPLAYOPTIONS, and
-	 * DEFAULTVALUES.
+	 * Writes a version of a prompt into the PROMPT table inside the caller's
+	 * transaction. When replacing, the prompt's current versions are first marked
+	 * as no longer latest; then the next version number is read and the new row is
+	 * inserted as the latest version.
 	 * 
-	 * @param metaKey The metakey to copy from USERMETAKEYS to PROMPTMETAKEYS
-	 */
-	private static void copyMetaKeyFromUserMetaKeys(String metaKey) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		// Get the security database
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-
-		// Query USERMETAKEYS for the metakey
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__METAKEY"));
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__SINGLEMULTI"));
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__DISPLAYOPTIONS"));
-		qs.addSelector(new QueryColumnSelector("USERMETAKEYS__DEFAULTVALUES"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERMETAKEYS__METAKEY", "==", metaKey));
-
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
-			if (wrapper.hasNext()) {
-				Object[] values = wrapper.next().getValues();
-				String fetchedMetaKey = (String) values[0];
-				String singleMulti = (String) values[1];
-				String displayOptions = (String) values[2];
-				String defaultValues = (String) values[3];
-
-				// Insert into PROMPTMETAKEYS (excluding DISPLAYORDER)
-				String insertQuery = promptDb.getQueryUtil().createInsertPreparedStatementString("PROMPTMETAKEYS",
-						new String[] { "METAKEY", "SINGLEMULTI", "DISPLAYOPTIONS", "DEFAULTVALUES" });
-				PreparedStatement ps = null;
-				try {
-					ps = promptDb.getPreparedStatement(insertQuery);
-					int parameterIndex = 1;
-					ps.setString(parameterIndex++, fetchedMetaKey);
-					ps.setString(parameterIndex++, singleMulti);
-					ps.setString(parameterIndex++, displayOptions);
-					ps.setString(parameterIndex++, defaultValues);
-					ps.execute();
-					if (!ps.getConnection().getAutoCommit()) {
-						ps.getConnection().commit();
-					}
-				} catch (Exception e) {
-					classLogger.error("Failed to copy metakey '{}' into PROMPTMETAKEYS.", metaKey, e);
-				} finally {
-					ConnectionUtils.closeAllConnectionsIfPooling(promptDb, ps);
-				}
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to read USERMETAKEYS for metakey '{}'.", metaKey, e);
-		}
-	}
-
-	/**
-	 * Inserts a prompt record into the PROMPT table. Uses CLOB for CONTEXT field if
-	 * database supports it, otherwise uses String. Automatically determines and
-	 * increments the version number.
-	 * 
+	 * @param connection    connection whose transaction the caller owns
+	 * @param queryUtil     dialect of the prompt database
 	 * @param promptDetails Map containing prompt information (title, context,
 	 *                      intent, global)
-	 * @param userId        The ID of the user creating/updating the prompt
-	 * @param allowClob     Whether the database supports CLOB objects for the
-	 *                      context field
+	 * @param creator       The id and login type of the login saving this version
 	 * @param promptId      The UUID for the prompt (generated for new prompts,
 	 *                      reused for updates)
-	 * @throws IllegalArgumentException if insertion fails
+	 * @param replaceLatest true to mark the prompt's current versions as no longer
+	 *                      latest before inserting
+	 * @throws Exception if a statement fails
 	 */
-	private static void insertPrompt(Map<String, Object> promptDetails, String userId, boolean allowClob,
-			String promptId) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		PreparedStatement promptPS = null;
-		try {
-			promptPS = promptDb.getPreparedStatement(INSERT_PROMPT_QUERY);
+	private static void insertPrompt(Connection connection, AbstractSqlQueryUtil queryUtil,
+			Map<String, Object> promptDetails, Pair<String, String> creator, String promptId, boolean replaceLatest)
+			throws Exception {
+		if (replaceLatest) {
+			String latestQuery = queryUtil.createUpdatePreparedStatementString("PROMPT", new String[] { "IS_LATEST" },
+					new String[] { "ID" });
+			QueryExecutionUtility.executeUpdate(connection, latestQuery, ps -> {
+				int i = 1;
+				ps.setBoolean(i++, false);
+				ps.setString(i++, promptId);
+			});
+		}
+		int version = getVersionNumber(connection, promptId);
+		QueryExecutionUtility.executeUpdate(connection, INSERT_PROMPT_QUERY, promptPS -> {
 			int index = 1;
 			promptPS.setString(index++, promptId);
 			promptPS.setString(index++, (String) promptDetails.get("title"));
-			if (allowClob) {
-				Clob toclob = promptDb.getConnection().createClob();
-				toclob.setString(1, (String) promptDetails.get("context"));
-				promptPS.setClob(index++, toclob);
-			} else {
-				promptPS.setString(index++, (String) promptDetails.get("context"));
-			}
+			queryUtil.setNullableLargeText(promptPS, index++, (String) promptDetails.get("context"));
 			// Get version of existing prompt
-			Integer version = getVersionNumber(promptId);
 			promptPS.setInt(index++, version);
 			promptPS.setString(index++, (String) promptDetails.get("intent"));
-			promptPS.setString(index++, userId);
+			promptPS.setString(index++, creator.getValue0());
+			promptPS.setString(index++, creator.getValue1());
 			promptPS.setTimestamp(index++, java.sql.Timestamp.valueOf(LocalDateTime.now()));
 			promptPS.setBoolean(index++, true);
 			// Set GLOBAL value, default to false if not provided
 			Boolean global = (Boolean) promptDetails.get("global");
 			promptPS.setBoolean(index++, global != null ? global : false);
-			promptPS.execute();
-			if (!promptPS.getConnection().getAutoCommit()) {
-				promptPS.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to insert prompt record for prompt ID '{}'.", promptId, e);
-			throw new IllegalArgumentException(e.getMessage());
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(promptDb, null, promptPS, null);
-		}
+		});
 	}
 
 	/**
-	 * Retrieves the next version number for a prompt. Returns the most recent
-	 * version + 1, or 0 for new prompts.
+	 * Retrieves the next version number for a prompt inside the caller's
+	 * transaction. Returns the most recent version + 1, or 0 for new prompts.
+	 * Closes only the statement and result it creates.
 	 * 
-	 * @param promptId The ID of the prompt to get the version number for
+	 * @param connection connection whose transaction the caller owns
+	 * @param promptId   The ID of the prompt to get the version number for
 	 * @return The next version number (existing version + 1, or 0 if no versions
 	 *         exist)
+	 * @throws Exception if the read fails
 	 */
-	private static Integer getVersionNumber(String promptId) {
-		IRDBMSEngine promptDb = SystemEngineRegistry.getPromptDb();
-		Integer version = 0;
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROMPT__VERSION"));
-		qs.addSelector(new QueryColumnSelector("PROMPT__DATE_CREATED"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROMPT__ID", "==", promptId));
-		qs.addOrderBy("PROMPT__DATE_CREATED", "desc");
-		qs.setLimit(1);
-
-		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(promptDb, qs)) {
-			if (wrapper.hasNext()) {
-				version = (Integer) wrapper.next().getValues()[0];
-				version += 1;
-				return version;
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to retrieve current prompt version for prompt ID '{}'.", promptId, e);
-		}
-		return version;
+	private static int getVersionNumber(Connection connection, String promptId) throws Exception {
+		Integer version = QueryExecutionUtility.queryOne(connection,
+				"SELECT VERSION FROM PROMPT WHERE ID = ? ORDER BY DATE_CREATED DESC", ps -> {
+					ps.setMaxRows(1);
+					ps.setString(1, promptId);
+				}, rs -> rs.getInt(1));
+		return version == null ? 0 : version + 1;
 	}
 
 	/**
 	 * Deletes a prompt and all its associated metadata. Removes entries from PROMPT
-	 * and PROMPTMETA tables.
+	 * and PROMPTMETA tables in one write on the shared executor, so the prompt and
+	 * its metadata are deleted together or not at all. A failed delete is logged
+	 * and leaves both tables as they were.
 	 * 
 	 * @param promptId The ID of the prompt to delete
 	 * @param user     The user object for authorization checks
@@ -931,20 +875,17 @@ public final class PromptUtils {
 		deletes.add("DELETE FROM PROMPT WHERE ID=?");
 		deletes.add("DELETE FROM PROMPTMETA WHERE PROMPT_ID=?");
 
-		for (String deleteQuery : deletes) {
-			PreparedStatement ps = null;
-			try {
-				ps = promptDb.getPreparedStatement(deleteQuery);
-				ps.setString(1, promptId);
-				ps.execute();
-				if (!ps.getConnection().getAutoCommit()) {
-					ps.getConnection().commit();
+		try {
+			QueryExecutionUtility.write(promptDb, connection -> {
+				for (String deleteQuery : deletes) {
+					QueryExecutionUtility.executeUpdate(connection, deleteQuery, ps -> ps.setString(1, promptId));
 				}
-			} catch (SQLException e) {
-				classLogger.error("Failed to execute prompt delete statement for prompt ID '{}'.", promptId, e);
-			} finally {
-				ConnectionUtils.closeAllConnectionsIfPooling(promptDb, ps);
-			}
+				return null;
+			});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to delete prompt ID '{}' and its metadata.", promptId, e);
 		}
 
 		return promptId;
@@ -982,9 +923,9 @@ public final class PromptUtils {
 	 * Retrieves a specific prompt by ID with access control. Returns the prompt
 	 * only if it is global or created by the requesting user. The returned map
 	 * includes: - Basic prompt information (ID, TITLE, CONTEXT, VERSION, INTENT,
-	 * CREATED_BY, DATE_CREATED, GLOBAL) - tags: List of String values where METAKEY
-	 * equals "tag" - metaKeys: Map<String, List<String>> containing all other
-	 * metadata organized by metakey
+	 * CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, GLOBAL) - tags: List of String
+	 * values where METAKEY equals "tag" - metaKeys: Map<String, List<String>>
+	 * containing all other metadata organized by metakey
 	 * 
 	 * @param promptID The ID of the prompt to retrieve
 	 * @param user     The user requesting the prompt, used for access control
@@ -1024,9 +965,9 @@ public final class PromptUtils {
 	 * Retrieves a specific prompt by ID with access control. Returns the prompt
 	 * only if it is global or created by the requesting user. The returned map
 	 * includes: - Basic prompt information (ID, TITLE, CONTEXT, VERSION, INTENT,
-	 * CREATED_BY, DATE_CREATED, GLOBAL) - tags: List of String values where METAKEY
-	 * equals "tag" - metaKeys: Map<String, List<String>> containing all other
-	 * metadata organized by metakey
+	 * CREATED_BY, CREATED_BY_TYPE, DATE_CREATED, GLOBAL) - tags: List of String
+	 * values where METAKEY equals "tag" - metaKeys: Map<String, List<String>>
+	 * containing all other metadata organized by metakey
 	 * 
 	 * @param promptID The ID of the prompt to retrieve
 	 * @param user     The user requesting the prompt, used for access control
@@ -1123,61 +1064,43 @@ public final class PromptUtils {
 		validatePromptUpdateAuthorization(promptId, user);
 		// first do a delete
 		String deleteQ = "DELETE FROM PROMPTMETA WHERE METAKEY=? AND PROMPT_ID=?";
-		PreparedStatement deletePs = null;
-		try {
-			deletePs = promptDb.getPreparedStatement(deleteQ);
-			for (String field : metadata.keySet()) {
-				int parameterIndex = 1;
-				deletePs.setString(parameterIndex++, field);
-				deletePs.setString(parameterIndex++, promptId);
-				deletePs.addBatch();
-			}
-			deletePs.executeBatch();
-			if (!deletePs.getConnection().getAutoCommit()) {
-				deletePs.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to delete existing metadata keys for prompt ID '{}'.", promptId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(promptDb, deletePs);
-		}
-
-		// now we do the new insert with the order of the tags
 		String query = promptDb.getQueryUtil().createInsertPreparedStatementString("PROMPTMETA",
 				new String[] { "PROMPT_ID", "METAKEY", "METAVALUE", "METAORDER" });
-		PreparedStatement ps = null;
 		try {
-			ps = promptDb.getPreparedStatement(query);
-			for (String field : metadata.keySet()) {
-				Object val = metadata.get(field);
-				List<Object> values = new ArrayList<>();
-				if (val instanceof List) {
-					values = (List<Object>) val;
-				} else if (val instanceof Collection) {
-					values.addAll((Collection<Object>) val);
-				} else {
-					values.add(val);
-				}
-
-				for (int i = 0; i < values.size(); i++) {
+			QueryExecutionUtility.write(promptDb, connection -> {
+				QueryExecutionUtility.executeBatch(connection, deleteQ, metadata.keySet(), (deletePs, field) -> {
 					int parameterIndex = 1;
-					Object fieldVal = values.get(i);
+					deletePs.setString(parameterIndex++, field);
+					deletePs.setString(parameterIndex++, promptId);
+				});
+				QueryExecutionUtility.executeBatch(connection, query, ps -> {
+					for (String field : metadata.keySet()) {
+						Object val = metadata.get(field);
+						List<Object> values = new ArrayList<>();
+						if (val instanceof List) {
+							values = (List<Object>) val;
+						} else if (val instanceof Collection) {
+							values.addAll((Collection<Object>) val);
+						} else {
+							values.add(val);
+						}
 
-					ps.setString(parameterIndex++, promptId);
-					ps.setString(parameterIndex++, field);
-					ps.setString(parameterIndex++, fieldVal + "");
-					ps.setInt(parameterIndex++, i);
-					ps.addBatch();
-				}
-			}
-			ps.executeBatch();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+						for (int i = 0; i < values.size(); i++) {
+							int parameterIndex = 1;
+							Object fieldVal = values.get(i);
+
+							ps.setString(parameterIndex++, promptId);
+							ps.setString(parameterIndex++, field);
+							ps.setString(parameterIndex++, fieldVal + "");
+							ps.setInt(parameterIndex++, i);
+							ps.addBatch();
+						}
+					}
+				});
+				return null;
+			});
 		} catch (Exception e) {
-			classLogger.error("Failed to insert updated metadata values for prompt ID '{}'.", promptId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(promptDb, ps);
+			classLogger.error("Failed to replace metadata values for prompt ID '{}'.", promptId, e);
 		}
 	}
 

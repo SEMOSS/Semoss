@@ -30,11 +30,14 @@ package prerna.reactor.insights;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import prerna.auth.User;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -45,29 +48,34 @@ public class SetRoomForInsightReactor extends AbstractReactor {
 		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey() };
 		this.keyRequired = new int[] { 1 };
 	}
-	
+
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
 		User user = this.insight.getUser();
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		if (roomId == null || roomId.isEmpty()) {
 			throw new IllegalArgumentException("Room ID is required");
 		}
 
-		boolean isOwner = !ModelInferenceLogsUtils.getUserActiveRooms(roomId, userId).isEmpty();
+		boolean isOwner = !ModelInferenceLogsUtils.getUserActiveRooms(roomId, userIdAndType).isEmpty();
 		if (!isOwner) {
 			throw new IllegalArgumentException("User is not an owner of an active room");
 		}
 
-		List<Map<String, Object>> activeRooms = ModelInferenceLogsUtils.getUserActiveRooms(roomId, userId);
+		List<Map<String, Object>> activeRooms = ModelInferenceLogsUtils.getUserActiveRooms(roomId, userIdAndType);
 		if (activeRooms == null || activeRooms.isEmpty()) {
 			throw new IllegalArgumentException("User is not the owner of the room or room is not active");
 		}
 
-		Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
+		// only the room's id and folder are needed, so a cached room is taken as is; a
+		// refresh would wait on the lock a running agent holds for each model call
+		Room room = RoomUtils.getCachedRoomWithoutRefresh(roomId, this.insight);
+		if (room == null) {
+			room = RoomUtils.getOrLoadRoom(roomId, this.insight);
+		}
 		if (room == null) {
 			throw new IllegalArgumentException("Room not found");
 		}
@@ -77,8 +85,9 @@ public class SetRoomForInsightReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Set the room for the insight. File system operations on the insight will now alter/show the room files";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Set the room for the insight. File system operations on the insight will now alter/show the room files");
 	}
 
 }

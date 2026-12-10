@@ -1,8 +1,9 @@
 import base64
 from typing import Dict, List, Optional, Union, Any, Literal
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, ValidationError, field_validator
 import urllib.request
 from ...utils import StringEnum, deprecated
+from .media_types import read_file_base64
 import json
 
 
@@ -352,6 +353,7 @@ class SEMOSSThinkingMessagePart(BaseModel):
     """Represents a thinking message content"""
 
     thinking: str
+    source: Optional[str] = None
     type: Literal[SEMOSSMessagePartType.THINKING] = SEMOSSMessagePartType.THINKING
 
 
@@ -398,6 +400,8 @@ class SEMOSSMessageType(StringEnum):
 
 
 class SEMOSSMessage(BaseModel):
+    # Private provider replay data; display parts are not a lossless transcript.
+    google_interactions: Optional[Dict[str, Any]] = None
     # all of the below should be replaced with just parts
     type: SEMOSSMessageType
     content: Optional[str] = None
@@ -434,8 +438,7 @@ class ModelSettings(BaseModel):
 
     model_name: str
     context_window: Optional[int] = None
-    max_completion_tokens: Optional[int] = None
-    max_input_tokens: Optional[int] = None
+    max_tokens: Optional[int] = None
     ai_role: Optional[str] = None
     user_role: Optional[str] = None
     system_role: Optional[str] = None
@@ -447,3 +450,69 @@ class ModelSettings(BaseModel):
     effort: Optional[str] = None
     global_param_override: Optional[Dict[str, Any]] = None
     modalities: Optional[List[str]] = None
+    # Legacy/direct-Python fallback when engine input-modalities metadata is absent.
+    # Engine metadata takes precedence; platform models need no init argument.
+    native_document_mime_types: Optional[List[str]] = None
+    # Opt in for compatible endpoints; OpenAI summaries must not be replayed as raw reasoning.
+    preserve_reasoning_content: bool = False
+    chat_reasoning_mode: Literal["reasoning_effort", "chat_template", "none"] = (
+        "reasoning_effort"
+    )
+
+
+SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY = "SEMOSSMultimodalToolResponse"
+
+
+class SEMOSSMultimodalToolBlock(BaseModel):
+    """One content block inside a SEMOSSMultimodalToolResponse envelope.
+
+    Tool designers emit text blocks and image file-reference blocks (the
+    `image` field holds root-relative paths). Java resolves each reference into
+    a block holding the file's checked absolute path (`filePath` + `mimeType`,
+    with a `fileSize` that only SEMOSS's usage limit estimate reads), and
+    parse_multimodal_tool_response reads that file into `data`, so an
+    image/document block normally carries `data` by the time a builder sees it.
+    Blocks may also carry inline `data` themselves. Blocks without `data` are
+    unresolved references and are skipped by the provider builders.
+    """
+
+    type: Literal["text", "image", "document"]
+    text: str = ""
+    data: Optional[str] = None
+    mime_type: Optional[str] = Field(
+        default=None, validation_alias=AliasChoices("mime_type", "mimeType")
+    )
+    image: Optional[Union[str, List[str]]] = None
+    # Only Java writes filePath; it removes any other before the output reaches Python
+    file_path: Optional[str] = Field(default=None, validation_alias="filePath")
+
+
+def parse_multimodal_tool_response(
+    output: Optional[str],
+) -> Optional[List[SEMOSSMultimodalToolBlock]]:
+    """Parse a tool output string as a SEMOSSMultimodalToolResponse envelope.
+
+    Returns the validated blocks, or None when the output is not an envelope
+    or fails validation - callers should treat the output as plain text in
+    that case.
+    """
+    if not output:
+        return None
+    try:
+        parsed = json.loads(output)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    raw_blocks = parsed.get(SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY)
+    if not isinstance(raw_blocks, list) or not raw_blocks:
+        return None
+    try:
+        blocks = [SEMOSSMultimodalToolBlock.model_validate(b) for b in raw_blocks]
+    except ValidationError:
+        return None
+    # A block with inline data keeps it; a block SEMOSS sent by path reads its file
+    for block in blocks:
+        if block.data is None and block.file_path:
+            block.data = read_file_base64(block.file_path)
+    return blocks

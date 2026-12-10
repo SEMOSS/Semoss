@@ -67,6 +67,7 @@ import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.SmssUtilities;
@@ -89,6 +90,7 @@ import prerna.reactor.vector.VectorDatabaseParamOptionsEnum;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
+import prerna.util.InternalUtility;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.Settings;
 import prerna.util.Utility;
@@ -126,7 +128,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private String defaultIndexClass;
 	private List<String> indexClasses;
 
-	private ClientProcessWrapper cpw = null;
+	private final ClientProcessWrapper cpw = new ClientProcessWrapper();
 	// python server
 	private PyTranslator pyTranslator = null;
 	private File pyDirectoryBasePath;
@@ -298,18 +300,18 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 							+ this.embedderEngineId);
 		}
 
-		Properties modelProperties = modelEngine.getSmssProp();
-		if (modelProperties.isEmpty() || !modelProperties.containsKey(Constants.MODEL)) {
+		String modelName = modelEngine.getModelName();
+		if (modelName == null || modelName.isBlank()) {
 			throw new IllegalArgumentException("Embedder engine exists but does not contain key " + Constants.MODEL);
 		}
 
-		this.smssProp.put(Constants.MODEL, modelProperties.getProperty(Constants.MODEL));
-		this.smssProp.put(IModelEngine.MODEL_TYPE, modelProperties.getProperty(IModelEngine.MODEL_TYPE));
-		if (!modelProperties.containsKey(Constants.MAX_TOKENS)) {
-			this.smssProp.put(Constants.MAX_TOKENS, "None");
-		} else {
-			this.smssProp.put(Constants.MAX_TOKENS, modelProperties.getProperty(Constants.MAX_TOKENS));
+		this.smssProp.put(Constants.MODEL, modelName);
+		ModelTypeEnum modelType = modelEngine.getModelType();
+		if (modelType != null) {
+			this.smssProp.put(IModelEngine.MODEL_TYPE, modelType.name());
 		}
+		long modelMaxTokens = modelEngine.getMaxTokens();
+		this.smssProp.put(Constants.MAX_TOKENS, modelMaxTokens > 0 ? String.valueOf(modelMaxTokens) : "None");
 
 		// model engine responsible for creating keywords
 		this.keywordGeneratorEngineId = this.smssProp.getProperty(Constants.KEYWORD_ENGINE_ID);
@@ -364,13 +366,12 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			} catch (Exception e) {
 				classLogger.error("Failed to add embeddings from CSV file: {}", vectorCsvFile.getAbsolutePath(), e);
 				// File failed completely
-				FileEmbeddingStatus failedStatus = new FileEmbeddingStatus(vectorCsvFile.getName(), "FAILED", 0, 0, 0);
 				String errorMessage = "Embedding failed for " + vectorCsvFile.getName();
 				if (e.getMessage() != null && !e.getMessage().isEmpty()) {
 					errorMessage = errorMessage + ": " + e.getMessage();
 				}
-				failedStatus.setError(buildEmbeddingError(errorMessage, e));
-				fileStatusList.add(failedStatus);
+				fileStatusList.add(new FileEmbeddingStatus(vectorCsvFile.getName(), "FAILED", 0, 0, 0,
+						buildEmbeddingError(errorMessage, e)));
 			}
 		}
 		return fileStatusList;
@@ -433,6 +434,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		PreparedStatement ps = null;
 		try {
 			conn = this.getConnection();
+			PGvector.addVectorType(conn);
 			ps = conn.prepareStatement(psString);
 
 //			if (parameters.containsKey(VectorDatabaseParamOptionsEnum.KEYWORD_SEARCH_PARAM.getKey())) {
@@ -601,8 +603,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			for (String document : sourceNames) {
 				String documentName = Paths.get(document).getFileName().toString();
 				// remove the physical documents
-				File documentFile = new File(DOCUMENT_FOLDER, documentName);
-				if (documentFile.exists()) {
+				File documentFile = AbstractVectorDatabaseEngine.storedDocumentToRemove(new File(DOCUMENT_FOLDER), documentName);
+				if (documentFile != null) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 				}
@@ -835,8 +837,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			for (Map<String, Object> fileInPostgresDb : sourcesInPostgresDb) {
 				String fileName = (String) fileInPostgresDb.get("fileName");
 
-				File thisF = new File(documentsDir, fileName);
-				if (thisF.exists() && thisF.isFile()) {
+				File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
+				if (thisF != null && thisF.isFile()) {
 					long fileSizeInBytes = thisF.length();
 					double fileSizeInMB = (double) fileSizeInBytes / (1024);
 					SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
@@ -892,9 +894,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	@Override
 	public void close() throws IOException {
 		this.modelPropsLoaded = false;
-		if (this.cpw != null) {
-			this.cpw.shutdown(true);
-		}
+		this.cpw.shutdown(true);
 		super.close();
 	}
 
@@ -904,8 +904,13 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	 */
 
 	/**
-	 * 
-	 * @return
+	 * Follows KEEP_INPUT_OUTPUT in the SMSS, false when it is not set, as a vector
+	 * database does, though this engine is built on the database engine, which
+	 * always keeps its input and output. The flag decides whether a search's text
+	 * and results, and the text of the engine's other calls, are kept in the audit
+	 * logs and the model inference logs.
+	 *
+	 * @return the SMSS value of KEEP_INPUT_OUTPUT
 	 */
 	@Override
 	public boolean keepInputOutput() {
@@ -923,25 +928,20 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	}
 
 	/**
+	 * Starts the python process for this vector database and runs its init
+	 * commands. Called through
+	 * {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)}, which holds
+	 * the wrapper's create lock, when the process is not running.
 	 * 
-	 * @param port
+	 * @param port the port to connect on; negative to auto-allocate, or to attach
+	 *             to the smss FORCE_PORT when it is set
 	 */
-	private synchronized void startServer(int port) {
-		// already created by another thread
-		if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
-			return;
-		}
+	private void startServer(int port) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		if (!this.pyDirectoryBasePath.exists()) {
 			this.pyDirectoryBasePath.mkdirs();
-		}
-
-		// check if we have already created a process wrapper
-		ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
-		if (this.cpw != null) {
-			this.cpw.shutdown(false);
 		}
 
 		String timeout = "30";
@@ -953,7 +953,6 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 
 		// pull the relevant values from the smss
 		String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
-		String customClassPath = this.smssProp.getProperty("TCP_WORKER_CP");
 		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "WARNING");
 		String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
 		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
@@ -976,12 +975,11 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		setVectorFolderPermissions();
 
 		String serverDirectory = this.pyDirectoryBasePath.getAbsolutePath();
-		// it has to be -- don't change this unless you can send engine calls from
-		// python
 		boolean nativePyServer = true;
 		try {
-			cpwToInit.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, customClassPath,
-					debug, timeout, loggerLevel);
+			this.cpw.setEngineOwned(true);
+			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
+					loggerLevel);
 		} catch (Exception e) {
 			classLogger.error("Failed to create python process client for PGVector database: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
@@ -991,7 +989,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		// create the py translator
 		Insight processInsight = new Insight();
 		InsightStore.getInstance().put(processInsight);
-		this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
+		this.pyTranslator = new PyTranslator(this.cpw.getSocketClient(), processInsight);
 
 		try {
 			String[] commands = getServerStartCommands();
@@ -1006,29 +1004,21 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// for debugging...
 			classLogger.info("Initializing {} python process with commands >>> {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), String.join("\n", commands));
-
-			// finally set the cpw in the class
-			this.cpw = cpwToInit;
 		} catch (Exception e) {
 			// set the model props to false
 			// incase those values were incorrect
 			modelPropsLoaded = false;
 			classLogger.error("Failed to initialize python start commands for PGVector database: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-			if (cpwToInit != null) {
-				classLogger.warn(
-						"Able to start the python process for the vector database {} but the start script failed.",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId));
-				cpwToInit.shutdown(false);
-			}
+			classLogger.warn("Able to start the python process for the vector database {} but the start script failed.",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId));
+			this.cpw.shutdown(false);
 			throw e;
 		}
 	}
 
 	private void checkSocketStatus() {
-		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
-			this.startServer(-1);
-		}
+		this.cpw.getOrStartSocketClient(() -> startServer(-1));
 	}
 
 	@Override
@@ -1213,10 +1203,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				} catch (Exception e) {
 					String errorMessage = "Unable to process document " + destinationFile.getName();
 					classLogger.error("Failed to process document: {}", destinationFile.getName(), e);
-					FileEmbeddingStatus failedStatus = new FileEmbeddingStatus(destinationFile.getName(), "FAILED", 0,
-							0, 0);
-					failedStatus.setError(buildEmbeddingError(errorMessage, e));
-					fileStatusList.add(failedStatus);
+					fileStatusList.add(new FileEmbeddingStatus(destinationFile.getName(), "FAILED", 0, 0, 0,
+							buildEmbeddingError(errorMessage, e)));
 					extractedFile.delete(); // delete the csv if it was created
 					destinationFile.delete(); // delete the input file e.g pdf
 				}
@@ -1377,7 +1365,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		String pythonUser = Utility.getDIHelperProperty(Settings.PY_SERVER_USER);
 		if (pythonUser != null && !pythonUser.trim().isEmpty()) {
 			try {
-				Utility.setOwnerAndGroupPermissionsRecursively(this.schemaFolder);
+				InternalUtility.setOwnerAndGroupPermissionsRecursively(this.schemaFolder);
 			} catch (IOException e) {
 				classLogger.error("Failed to set owner/group permissions on vector schema folder: {}",
 						this.schemaFolder.getAbsolutePath(), e);

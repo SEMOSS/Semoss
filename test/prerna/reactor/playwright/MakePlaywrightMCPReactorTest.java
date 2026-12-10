@@ -53,17 +53,18 @@ import prerna.SemossUnitTest;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.engine.api.IEngine;
 import prerna.om.Insight;
 import prerna.project.api.IProject;
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
+import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 
@@ -91,23 +92,6 @@ class MakePlaywrightMCPReactorTest extends SemossUnitTest {
 		reactor.setInsight(insight);
 
 		when(insight.getUser()).thenReturn(user);
-		when(user.isAnonymous()).thenReturn(false);
-	}
-
-	@Test
-	void executeThrowsExceptionWhenAnonymousUser() {
-		String projectId = "test-project";
-		keyValues.put(ReactorKeysEnum.PROJECT.getKey(), projectId);
-
-		when(user.isAnonymous()).thenReturn(true);
-
-		try (MockedStatic<AbstractSecurityUtils> securityUtils = Mockito.mockStatic(AbstractSecurityUtils.class)) {
-			securityUtils.when(AbstractSecurityUtils::anonymousUsersEnabled).thenReturn(true);
-
-			assertThrows(SemossPixelException.class, () -> {
-				reactor.execute();
-			});
-		}
 	}
 
 	@Test
@@ -169,32 +153,23 @@ class MakePlaywrightMCPReactorTest extends SemossUnitTest {
 
 		Path assetsDir = tempDir.resolve("assets");
 		Files.createDirectories(assetsDir);
+		Path mcpDir = assetsDir.resolve("mcp");
+		Files.createDirectories(mcpDir);
+		Files.writeString(mcpDir.resolve("pixel_mcp.json"),
+				"{\"tools\":[{\"name\":\"unrelated_tool\",\"description\":\"keep me\"}]}");
 
 		Path versionDir = tempDir.resolve("version");
 		Files.createDirectories(versionDir);
 
 		// Create a test recording file
-		String recordingJson = "{\n" +
-				"  \"meta\": {\n" +
-				"    \"title\": \"Test Recording\",\n" +
-				"    \"description\": \"Test description\",\n" +
-				"    \"intent\": \"Test intent\"\n" +
-				"  },\n" +
-				"  \"steps\": {\n" +
-				"    \"tab-1\": [\n" +
-				"      [\n" +
-				"        {\n" +
-				"          \"type\": \"TYPE\",\n" +
-				"          \"selector\": {\"strategy\": \"id\", \"value\": \"username\"},\n" +
-				"          \"text\": \"testuser\",\n" +
-				"          \"label\": \"Username\",\n" +
-				"          \"storeValue\": true,\n" +
-				"          \"isPassword\": false\n" +
-				"        }\n" +
-				"      ]\n" +
-				"    ]\n" +
-				"  }\n" +
-				"}";
+		String recordingJson = "{\n" + "  \"meta\": {\n" + "    \"title\": \"Test Recording\",\n"
+				+ "    \"description\": \"Test description\",\n" + "    \"intent\": \"Test intent\"\n" + "  },\n"
+				+ "  \"steps\": {\n" + "    \"tab-1\": [\n" + "      [\n" + "        {\n"
+				+ "          \"type\": \"TYPE\",\n"
+				+ "          \"selector\": {\"strategy\": \"id\", \"value\": \"username\"},\n"
+				+ "          \"text\": \"testuser\",\n" + "          \"label\": \"Username\",\n"
+				+ "          \"storeValue\": true,\n" + "          \"isPassword\": false\n" + "        }\n"
+				+ "      ]\n" + "    ]\n" + "  }\n" + "}";
 		Files.writeString(recordingsDir.resolve("test-recording.json"), recordingJson);
 
 		IProject project = mock(IProject.class);
@@ -212,18 +187,21 @@ class MakePlaywrightMCPReactorTest extends SemossUnitTest {
 				MockedStatic<Utility> utilityMock = Mockito.mockStatic(Utility.class);
 				MockedStatic<PlaywrightUtility> playwrightUtility = Mockito.mockStatic(PlaywrightUtility.class);
 				MockedStatic<AssetUtility> assetUtility = Mockito.mockStatic(AssetUtility.class);
+				MockedStatic<EngineUtility> engineUtility = Mockito.mockStatic(EngineUtility.class);
+				MockedStatic<MCPUtility> mcpUtility = Mockito.mockStatic(MCPUtility.class, Mockito.CALLS_REAL_METHODS);
 				MockedStatic<GitRepoUtils> gitRepoUtils = Mockito.mockStatic(GitRepoUtils.class);
 				MockedStatic<ClusterUtil> clusterUtil = Mockito.mockStatic(ClusterUtil.class)) {
 
 			securityUtils.when(() -> SecurityProjectUtils.userCanEditProject(user, projectId)).thenReturn(true);
 			utilityMock.when(() -> Utility.getProject(projectId)).thenReturn(project);
 			playwrightUtility.when(() -> PlaywrightUtility.initRecordingsDir(projectId)).thenReturn(recordingsDir);
-			assetUtility.when(() -> AssetUtility.getProjectAssetsFolder(projectId))
-					.thenReturn(assetsDir.toString());
-			assetUtility.when(() -> AssetUtility.getProjectVersionFolder(projectName, projectId))
-					.thenReturn(versionDir.toString());
-			assetUtility.when(() -> AssetUtility.getProjectAssetsFolder(projectName, projectId))
-					.thenReturn(assetsDir.toString());
+			playwrightUtility.when(() -> PlaywrightUtility.readStepsEnvelope(any(File.class))).thenCallRealMethod();
+			assetUtility.when(() -> AssetUtility.getProjectAssetsFolder(projectId)).thenReturn(assetsDir.toString());
+			engineUtility.when(() -> EngineUtility.getSpecificEngineVersionFolder(IEngine.CATALOG_TYPE.PROJECT,
+					projectId, projectName)).thenReturn(versionDir.toString());
+			engineUtility.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT,
+					projectId, projectName)).thenReturn(assetsDir.toString());
+			mcpUtility.when(() -> MCPUtility.addMCPTag(any(), any())).then(invocation -> null);
 
 			gitRepoUtils.when(() -> GitRepoUtils.addSpecificFiles(anyString(), anyList())).then(invocation -> null);
 			gitRepoUtils.when(() -> GitRepoUtils.commitAddedFiles(anyString(), anyString(), anyString(), anyString()))
@@ -238,35 +216,43 @@ class MakePlaywrightMCPReactorTest extends SemossUnitTest {
 			assertTrue(mcpJson.has("tools"));
 			assertTrue(mcpJson.has("_meta"));
 
+			// The recording and its owning project are pinned to a single allowed
+			// value so a model cannot replay a different file or reach another project
+			JSONObject recordingTool = mcpJson.getJSONArray("tools").getJSONObject(0);
+			JSONObject toolProperties = recordingTool.getJSONObject("inputSchema").getJSONObject("properties");
+
+			JSONObject recordedFile = toolProperties.getJSONObject("recording_file");
+			assertEquals(1, recordedFile.getJSONArray("enum").length());
+			assertEquals("test-recording.json", recordedFile.getJSONArray("enum").getString(0));
+			assertEquals("test-recording.json", recordedFile.getString("default"));
+
+			JSONObject projectIdProp = toolProperties.getJSONObject("project_id");
+			assertEquals(1, projectIdProp.getJSONArray("enum").length());
+			assertEquals(projectId, projectIdProp.getJSONArray("enum").getString(0));
+			assertEquals(projectId, projectIdProp.getString("default"));
+			assertEquals("play_test_recording", recordingTool.getString("name"));
+			assertEquals("PlayPlaywrightSocketsRoomRecording",
+					recordingTool.getJSONObject("_meta").getString("SMSS_FUNCTION_NAME"));
+			assertEquals("system://browser-automation/",
+					recordingTool.getJSONObject("_meta").getJSONObject("SMSS_MCP_UI").getString("resourceURI"));
+
+			// Existing non-Playwright tools must not be replaced when recordings are
+			// regenerated.
+			assertEquals(2, mcpJson.getJSONArray("tools").length());
+			assertEquals("unrelated_tool", mcpJson.getJSONArray("tools").getJSONObject(1).getString("name"));
+
 			// Verify output file was created
 			File outputFile = new File(assetsDir.toString() + "/mcp/pixel_mcp.json");
 			assertTrue(outputFile.exists());
 		}
 	}
 
-	@Test
-	void sanitizePropertyNameHandlesSpecialCharacters() throws Exception {
-		// Use reflection to access private method
-		java.lang.reflect.Method method = MakePlaywrightMCPReactor.class
-				.getDeclaredMethod("sanitizePropertyName", String.class);
-		method.setAccessible(true);
-
-		String result = (String) method.invoke(reactor, "Test Label!");
-		assertEquals("test_label", result);
-
-		result = (String) method.invoke(reactor, "User Name");
-		assertEquals("user_name", result);
-
-		result = (String) method.invoke(reactor, "123invalid");
-		assertEquals("field_123invalid", result);
-
-		result = (String) method.invoke(reactor, "validname");
-		assertEquals("validname", result);
-	}
-
+	/**
+	 * The description names the file the reactor writes, which is pixel_mcp.json.
+	 */
 	@Test
 	void getReactorDescriptionReturnsCorrectValue() {
-		String description = reactor.getReactorDescription();
-		assertTrue(description.contains("mcp/playwright_mcp.json"));
+		String description = reactor.getReactorDefinition().getDescription();
+		assertTrue(description.contains("mcp/pixel_mcp.json"), description);
 	}
 }

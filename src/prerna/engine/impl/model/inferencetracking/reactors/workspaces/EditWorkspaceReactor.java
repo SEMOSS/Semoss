@@ -39,21 +39,62 @@ import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.UserAuditTrailUtils;
+import prerna.util.SystemDefaultEngines;
 
 public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(EditWorkspaceReactor.class);
 
+	/** Max length for the agent's scripted opening message. */
+	private static final int MAX_GREETING_LENGTH = 2000;
+
 	public EditWorkspaceReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.WORKSPACE_ID.getKey(), NAME, DESCRIPTION, SYSTEM_PROMPT,
-				IS_ACTIVE, ReactorKeysEnum.MCP.getKey(), PROMPTS, SKILLS, MODEL_ID };
-		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0 };
+				IS_ACTIVE, ReactorKeysEnum.MCP.getKey(), PROMPTS, SKILLS, MODEL_ID, MAX_TURNS, MAX_SUBAGENT_DEPTH,
+				MAX_REFLECTIONS, MAX_SECONDS, MAX_SUBAGENTS_PER_RUN, MAX_SPAWNS_PER_TURN, SUBAGENTS, HOOKS,
+				USE_DEFAULT_AGENT_TOOLS, DISABLED_DEFAULT_TOOLS, GREETING, GREETING_ENABLED };
+		this.keyRequired = new int[] { 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+	}
+
+	/**
+	 * Presence-detects {@code reactorKey} (via {@link #getGenRowStruct(String)});
+	 * if present, stages it into {@code updates} under {@code jsonKey}. A
+	 * present-but-blank value stages a {@code null}, which
+	 * {@link AbstractWorkspaceReactor#configJsonWithCoreFields} reads as "clear
+	 * this field" (falls back to the run-time default/cap) rather than a validation
+	 * failure - mirrors the blank-clears-{@code modelId} convention above.
+	 *
+	 * @throws IllegalArgumentException if a non-blank value isn't a parseable
+	 *                                  integer &gt;= minValue
+	 */
+	private void stageIntUpdate(Map<String, Integer> updates, String reactorKey, String jsonKey, int minValue) {
+		if (getGenRowStruct(reactorKey) == null) {
+			return;
+		}
+		String raw = this.keyValue.get(reactorKey);
+		if (raw == null || raw.trim().isEmpty()) {
+			updates.put(jsonKey, null);
+			return;
+		}
+		int parsed;
+		try {
+			parsed = Integer.parseInt(raw.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException(reactorKey + " must be an integer");
+		}
+		if (parsed < minValue) {
+			throw new IllegalArgumentException(reactorKey + " must be >= " + minValue);
+		}
+		updates.put(jsonKey, parsed);
 	}
 
 	@Override
@@ -68,87 +109,122 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		String workspaceSystemPrompt = this.keyValue.get(SYSTEM_PROMPT);
 		boolean isActive = !"false".equalsIgnoreCase(this.keyValue.get(IS_ACTIVE));
 
+		if (SystemDefaultEngines.getSystemAgents().contains(workspaceId)) {
+			throw new IllegalArgumentException(
+					"Workspace " + workspaceId + " is a built-in system agent and cannot be edited");
+		}
+
 		Map<String, Object> current = ModelInferenceLogsUtils.getWorkspaceEntry(workspaceId);
 		if (current == null) {
 			throw new IllegalArgumentException("Workspace not found");
 		}
 
-		Boolean currentlyActive = (Boolean) current.get("is_active");
+		boolean currentlyActive = Boolean.TRUE.equals(current.get("is_active"));
 
 		if (!SecurityProjectUtils.userCanEditProject(user, workspaceId)) {
 			throw new IllegalArgumentException(
 					"Workspace " + workspaceId + " does not exist or user does not have access to the workspace");
 		}
 
-		if (!currentlyActive && isActive) {
-			if (SecurityProjectUtils.userIsOwner(user, workspaceId)) {
-				ModelInferenceLogsUtils.doSetWorksapceToActive(workspaceId);
-			} else {
-				throw new IllegalArgumentException("User must be an owner to set the workspace to active");
-			}
+		// only an owner can turn the workspace on or off; the new state is saved
+		// with the rest of the edit in updateWorkspaceEntry
+		if (currentlyActive != isActive && !SecurityProjectUtils.userIsOwner(user, workspaceId)) {
+			throw new IllegalArgumentException(
+					"User must be an owner to set the workspace to " + (isActive ? "active" : "inactive"));
 		}
 
-		if (currentlyActive && !isActive) {
-			if (SecurityProjectUtils.userIsOwner(user, workspaceId)) {
-				ModelInferenceLogsUtils.doSetWorksapceToActive(workspaceId);
-			} else {
-				throw new IllegalArgumentException("User must be an owner to set the workspace to inactive");
-			}
-		}
-
-		Set<String> curDepList = SecurityProjectUtils.getProjectDependencies(workspaceId, false).stream()
-				.map(map -> (String) map.get("engine_id")).collect(Collectors.toSet());
-		Set<String> curSkillList = ModelInferenceLogsUtils
-				.getWorkspaceResources(workspaceId, SKILL_RESOURCE_TYPE, null).stream()
-				.map(map -> (String) map.get("resource_id")).collect(Collectors.toSet());
+		Set<String> curDepList = SecurityCatalogDependencyUtils.getDependencies(workspaceId).stream()
+				.map(map -> (String) map.get("catalog_id")).collect(Collectors.toSet());
+		Set<String> curSkillList = ModelInferenceLogsUtils.getWorkspaceResources(workspaceId, SKILL_RESOURCE_TYPE, null)
+				.stream().map(map -> map.get("resource_id")).collect(Collectors.toSet());
 
 		Set<String> engines = new HashSet<>();
 		Set<String> projectDependencies = new HashSet<>();
-		List<Map<String, Object>> dependencyList = new ArrayList<>();
 		List<Map<String, String>> workspaceResources = new ArrayList<>();
 		Set<String> skillIds = new LinkedHashSet<>();
+		Map<String, Integer> budgetUpdates = new HashMap<>();
+		Map<String, Integer> spawnPolicyUpdates = new HashMap<>();
+		boolean subagentsProvided = getGenRowStruct(SUBAGENTS) != null;
+		List<Map<String, Object>> subagentUpdates = null;
+		boolean hooksProvided = getGenRowStruct(HOOKS) != null;
+		List<Map<String, Object>> hookUpdates = null;
 		try {
 			validateWorkspaceInputs(user, workspaceId, curDepList, curSkillList, engines, projectDependencies,
-					dependencyList, workspaceResources, skillIds);
+					workspaceResources, skillIds);
+			stageIntUpdate(budgetUpdates, MAX_TURNS, "max_turns", 1);
+			stageIntUpdate(budgetUpdates, MAX_REFLECTIONS, "max_reflections", 0);
+			stageIntUpdate(budgetUpdates, MAX_SECONDS, "max_seconds", 0);
+			stageIntUpdate(spawnPolicyUpdates, MAX_SUBAGENT_DEPTH, "max_subagent_depth", 0);
+			stageIntUpdate(spawnPolicyUpdates, MAX_SUBAGENTS_PER_RUN, "max_subagents_per_run", 0);
+			stageIntUpdate(spawnPolicyUpdates, MAX_SPAWNS_PER_TURN, "max_spawns_per_turn", 0);
+			if (subagentsProvided) {
+				subagentUpdates = validateAndNormalizeSubagents(user, workspaceId, getSubagentMapList());
+			}
+			if (hooksProvided) {
+				hookUpdates = getHookMapList();
+				validateHooks(hookUpdates);
+			}
 		} catch (IllegalArgumentException e) {
 			return getError(e.getMessage());
 		}
-
-		SecurityProjectUtils.updateProjectDependencies(user, workspaceId, dependencyList);
 
 		// Default/fallback model engine for the agent. Presence-detected so omitting
 		// the key leaves any existing CONFIG_JSON.model_id untouched; passing it blank
 		// clears it (falling back to room MODEL_ID / options at run time).
 		boolean modelIdProvided = getGenRowStruct(MODEL_ID) != null;
 		String workspaceModelId = modelIdProvided ? this.keyValue.get(MODEL_ID) : null;
+		boolean useDefaultToolsProvided = getGenRowStruct(USE_DEFAULT_AGENT_TOOLS) != null;
+		Boolean useDefaultTools = null;
+		if (useDefaultToolsProvided) {
+			String raw = this.keyValue.get(USE_DEFAULT_AGENT_TOOLS);
+			if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw)) {
+				return getError(USE_DEFAULT_AGENT_TOOLS + " must be true or false");
+			}
+			useDefaultTools = Boolean.valueOf(raw);
+		}
+		boolean disabledDefaultToolsProvided = getGenRowStruct(DISABLED_DEFAULT_TOOLS) != null;
+		List<String> disabledDefaultTools = disabledDefaultToolsProvided
+				? new ArrayList<>(new LinkedHashSet<>(getListString(DISABLED_DEFAULT_TOOLS)))
+				: null;
 
+		// Presence-detected: omitting the key leaves CONFIG_JSON.greeting
+		// untouched, passing it blank clears it.
+		boolean greetingProvided = getGenRowStruct(GREETING) != null;
+		String greeting = greetingProvided ? this.keyValue.get(GREETING) : null;
+		// Trimmed, to match what actually gets stored.
+		if (greetingProvided && greeting != null && greeting.trim().length() > MAX_GREETING_LENGTH) {
+			return getError(GREETING + " must be " + MAX_GREETING_LENGTH + " characters or fewer");
+		}
+		boolean greetingEnabledProvided = getGenRowStruct(GREETING_ENABLED) != null;
+		Boolean greetingEnabled = null;
+		if (greetingEnabledProvided) {
+			String raw = this.keyValue.get(GREETING_ENABLED);
+			if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw)) {
+				return getError(GREETING_ENABLED + " must be true or false");
+			}
+			greetingEnabled = Boolean.valueOf(raw);
+		}
+
+		// the workspace row, its resources and CONFIG_JSON (system prompt, MCP and
+		// skill refs, plus the other fields of this edit, keeping any field the edit
+		// does not name) are saved in one write
 		try {
 			ModelInferenceLogsUtils.updateWorkspaceEntry(workspaceId, workspaceName, workspaceDescription,
-					workspaceSystemPrompt, isActive, workspaceResources);
+					workspaceSystemPrompt, isActive, workspaceResources,
+					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
+							modelIdProvided, workspaceModelId, budgetUpdates, spawnPolicyUpdates, subagentsProvided,
+							subagentUpdates, hooksProvided, hookUpdates, useDefaultToolsProvided, useDefaultTools,
+							disabledDefaultToolsProvided, disabledDefaultTools, greetingProvided, greeting,
+							greetingEnabledProvided, greetingEnabled));
 		} catch (Exception e) {
 			classLogger.error("Failed to update workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			return getError("Error during workspace update: " + e.getMessage());
 		}
 
-		// Dual-write CONFIG_JSON: mirror system_prompt + MCP engine/project refs +
-		// skill refs into WORKSPACE.CONFIG_JSON. Preserve any other CONFIG_JSON fields
-		// (e.g. hooks) the workspace already has. Best-effort - a failure here is logged
-		// but does not fail the reactor, since the legacy SYSTEM_PROMPT column +
-		// WORKSPACE_RESOURCE rows already landed and AgentConfigLoader still resolves
-		// correctly from those.
-		try {
-			mirrorCoreFieldsIntoConfigJson(workspaceId, workspaceSystemPrompt, engines, projectDependencies, skillIds,
-					modelIdProvided, workspaceModelId);
-		} catch (Exception e) {
-			classLogger.warn(
-					"Failed to mirror system_prompt/mcps/skills into CONFIG_JSON for workspaceId '{}' (legacy writes already succeeded)",
-					workspaceId, e);
-			Map<String, Object> partial = new HashMap<>();
-			partial.put("success", true);
-			partial.put("warning", "Workspace saved but CONFIG_JSON sync failed: " + e.getMessage());
-			return new NounMetadata(partial, PixelDataType.MAP);
-		}
-
+		recordWorkspaceDependencies(user, workspaceId);
+		UserAuditTrailUtils.recordWorkspaceLifecycle(user, AuditEventType.WORKSPACE_UPDATE, workspaceId, workspaceName,
+				Map.of("isActive", isActive, "resourceCount", workspaceResources.size(), "dependencyCount",
+						engines.size() + projectDependencies.size() + skillIds.size()));
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
 	}
 

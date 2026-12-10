@@ -28,6 +28,7 @@
 package prerna.io.connector.siteminder;
 
 import prerna.io.connector.AbstractOAuthTokenFiller;
+import prerna.util.ValueUtils;
 
 /**
  * SiteMinder fronting an Azure AD tenant. When
@@ -47,19 +48,19 @@ public class SiteminderTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "id", "email" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
-		String tenant = socialData.getProperty(prefix + "tenant");
-		return isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/authorize";
+	protected String getDefaultAuthorizeUrl(String providerKey) {
+		String tenant = socialData.getProviderProperty(providerKey, "tenant");
+		return ValueUtils.isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/authorize";
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
-		String tenant = socialData.getProperty(prefix + "tenant");
-		return isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/token";
+	protected String getDefaultTokenUrl(String providerKey) {
+		String tenant = socialData.getProviderProperty(providerKey, "tenant");
+		return ValueUtils.isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/token";
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return USER_INFO_URL;
 	}
 

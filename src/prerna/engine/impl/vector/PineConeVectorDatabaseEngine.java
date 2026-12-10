@@ -153,7 +153,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			}
 
 			JsonObject thisChunkJson = new JsonObject();
-			thisChunkJson.addProperty("id", row.getSource().replaceAll(" ", "_") + "-" + fileCounter++);
+			thisChunkJson.addProperty("id", row.getSource().replace(" ", "_") + "-" + fileCounter++);
 			JsonArray thisEmbeddingVector = new JsonArray();
 			for (Double d : vector) {
 				thisEmbeddingVector.add(d);
@@ -206,6 +206,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 			return fileStatusList;
 		} catch (Exception e) {
+			classLogger.error("Failed to upsert embeddings to Pinecone; marking all files as FAILED", e);
 			for (Map.Entry<String, Integer> entry : fileRecordCountMap.entrySet()) {
 				fileStatusList
 						.add(new FileEmbeddingStatus(entry.getKey(), "FAILED", 0, entry.getValue(), entry.getValue()));
@@ -249,7 +250,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 				if (paginationToken != null) {
 					listVectorsUrl += PAGINATION_TOKEN + paginationToken;
 				} else {
-					listVectorsUrl += PREFIX + fileName.replaceAll(" ", "_") + HASH;
+					listVectorsUrl += PREFIX + fileName.replace(" ", "_") + HASH;
 				}
 
 				String idListResponse = HttpHelperUtility.getRequest(listVectorsUrl, headersMap, null, null, null);
@@ -273,11 +274,11 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 			String documentName = Paths.get(fileName).getFileName().toString();
 			// remove the physical documents
-			File documentFile = new File(
-					this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "documents",
+			File documentFile = storedDocumentToRemove(new File(
+					this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "documents"),
 					documentName);
 			try {
-				if (documentFile.exists()) {
+				if (documentFile != null) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 				}
@@ -447,8 +448,8 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			for (String fileName : sources) {
 				Map<String, Object> fileInfo = new HashMap<>();
 				fileInfo.put("fileName", fileName);
-				File thisF = new File(documentsDir, fileName);
-				if (thisF.exists() && thisF.isFile()) {
+				File thisF = AbstractVectorDatabaseEngine.storedDocument(documentsDir, fileName);
+				if (thisF != null && thisF.isFile()) {
 					long fileSizeInBytes = thisF.length();
 					double fileSizeInMB = (double) fileSizeInBytes / (1024);
 					SimpleDateFormat dateFormat = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");

@@ -30,12 +30,14 @@ package prerna.poi.main.helper.excel;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashMap;
@@ -198,6 +200,136 @@ public class ExcelSheetFileIteratorUnitTests extends SemossUnitTest {
 	}
 
 	@Test
+	void test_noRenamedHeadersOrTypes_readsEveryColumn() throws IOException {
+		// the renamed headers and types are optional, and a caller can leave them null
+		ExcelQueryStruct qs = new ExcelQueryStruct();
+		qs.setSheetName(sheetName);
+		qs.setSheetRange(sheetRange);
+		qs.setNewHeaderNames(null);
+		qs.setColumnTypes(null);
+		qs.setAdditionalTypes(null);
+		ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(sheet, qs);
+
+		assertEquals(List.of(1, 2, 3, 4, 5, 6, 7), IntStream.of(excelIt.getHeaderIndicies()).boxed().toList());
+		assertEquals(true, excelIt.hasNext());
+		excelIt.close();
+	}
+
+	@Test
+	void test_noSelectors_addsOneForEachColumnReturned() throws IOException {
+		// a FileRead with no Select names no columns, and the task's header info is
+		// read from the query struct's selectors
+		ExcelQueryStruct qs = new ExcelQueryStruct();
+		qs.setSheetName(sheetName);
+		qs.setSheetRange(sheetRange);
+		Map<String, String> newHeaders = new HashMap<>();
+		newHeaders.put("Renamed", STRING_COL_NAME);
+		qs.setNewHeaderNames(newHeaders);
+		ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(sheet, qs);
+
+		List<String> headers = Arrays.asList(excelIt.getHeaders());
+		List<String> aliases = qs.getSelectors().stream().map(selector -> selector.getAlias()).toList();
+		assertEquals(headers, aliases);
+		assertEquals("Renamed", aliases.get(0));
+		assertEquals("DND__Renamed", qs.getSelectors().get(0).getQueryStructName());
+		assertEquals(aliases, qs.getHeaderInfo().stream().map(info -> info.get("alias")).toList());
+		excelIt.close();
+
+		// the iterator a reset builds on the same query struct reads the same columns
+		ExcelSheetFileIterator again = new ExcelSheetFileIterator(sheet, qs);
+		assertEquals(headers, Arrays.asList(again.getHeaders()));
+		assertEquals(headers.size(), qs.getSelectors().size());
+		again.close();
+	}
+
+	@Test
+	void test_noSelectorsWithColumnTypes_addsOneForEachTypedColumn() throws IOException {
+		ExcelQueryStruct qs = new ExcelQueryStruct();
+		qs.setSheetName(sheetName);
+		qs.setSheetRange(sheetRange);
+		Map<String, String> dataTypes = new HashMap<>();
+		dataTypes.put(INT_COL_NAME, "INT");
+		dataTypes.put(STRING_COL_NAME, "String");
+		qs.setColumnTypes(dataTypes);
+		ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(sheet, qs);
+
+		List<String> aliases = qs.getSelectors().stream().map(selector -> selector.getAlias()).toList();
+		assertEquals(List.of(STRING_COL_NAME, INT_COL_NAME), aliases);
+		assertEquals(aliases, Arrays.asList(excelIt.getHeaders()));
+		excelIt.close();
+	}
+
+	@Test
+	void test_columnTypesWithoutAdditionalTypes_readsThoseColumns() throws IOException {
+		ExcelQueryStruct qs = new ExcelQueryStruct();
+		qs.setSheetName(sheetName);
+		qs.setSheetRange(sheetRange);
+		Map<String, String> dataTypes = new HashMap<>();
+		dataTypes.put(STRING_COL_NAME, "String");
+		dataTypes.put(INT_COL_NAME, "INT");
+		qs.setColumnTypes(dataTypes);
+		qs.setNewHeaderNames(null);
+		qs.setAdditionalTypes(null);
+		ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(sheet, qs);
+
+		assertEquals(List.of(1, 2), IntStream.of(excelIt.getHeaderIndicies()).boxed().toList());
+		assertEquals(SemossDataType.INT, excelIt.getTypes()[1]);
+		excelIt.close();
+	}
+
+	@Test
+	void test_blankRows_readsTheRowsTheRangeHolds() throws IOException {
+		try (XSSFWorkbook wb = new XSSFWorkbook()) {
+			Sheet gaps = createSheetWithBlankRows(wb);
+			ExcelQueryStruct qs = new ExcelQueryStruct();
+			qs.setSheetName(gaps.getSheetName());
+			qs.setSheetRange("A3:B10");
+			ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(gaps, qs);
+
+			List<Object> names = new ArrayList<>();
+			while (excelIt.hasNext()) {
+				names.add(excelIt.next().getValues()[0]);
+			}
+			assertEquals(List.of("row4", "row6", "row8"), names);
+			excelIt.close();
+		}
+	}
+
+	@Test
+	void test_blankHeaderRow_isRefused() throws IOException {
+		try (XSSFWorkbook wb = new XSSFWorkbook()) {
+			Sheet gaps = createSheetWithBlankRows(wb);
+			ExcelQueryStruct qs = new ExcelQueryStruct();
+			qs.setSheetName(gaps.getSheetName());
+			qs.setSheetRange("A2:B10");
+
+			assertThrows(IllegalArgumentException.class, () -> new ExcelSheetFileIterator(gaps, qs));
+		}
+	}
+
+	/**
+	 * Creates a sheet whose file leaves out its blank rows: rows 1 and 2 are blank,
+	 * row 3 holds the headers, rows 4, 6 and 8 hold data, rows 5, 7, 9 and 10 are
+	 * blank, and row 13 holds a value below a range that ends at row 10.
+	 *
+	 * @param wb the workbook
+	 * @return the sheet
+	 */
+	private static Sheet createSheetWithBlankRows(XSSFWorkbook wb) {
+		Sheet gaps = wb.createSheet("Gaps");
+		Row header = gaps.createRow(2);
+		header.createCell(0).setCellValue("Name");
+		header.createCell(1).setCellValue("Count");
+		for (int rowNum : new int[] { 3, 5, 7 }) {
+			Row row = gaps.createRow(rowNum);
+			row.createCell(0).setCellValue("row" + (rowNum + 1));
+			row.createCell(1).setCellValue(rowNum + 1);
+		}
+		gaps.createRow(12).createCell(0).setCellValue("below");
+		return gaps;
+	}
+
+	@Test
 	void test_qsConstructor() throws IOException {
 		ExcelQueryStruct qs = new ExcelQueryStruct();
 		qs.setSheetName(sheetName);
@@ -212,7 +344,62 @@ public class ExcelSheetFileIteratorUnitTests extends SemossUnitTest {
 		List<Integer> actual = IntStream.of(excelIt.getHeaderIndicies()).boxed().toList();
 		List<Integer> expectedHeaders = List.of(1, 2, 3);
 		assertEquals(expectedHeaders, actual);
+		assertEquals(tempDir + "\\test.xlsx", excelIt.getFileLocation());
 		excelIt.close();
+	}
+
+	@Test
+	void test_limit_returnsThatManyRows() throws IOException {
+		ExcelQueryStruct qs = new ExcelQueryStruct();
+		qs.setSheetName(sheetName);
+		qs.setSheetRange(sheetRange);
+		qs.setLimit(2);
+		ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(sheet, qs);
+
+		assertEquals(List.of("row1", "row2"), readFirstColumn(excelIt));
+		excelIt.close();
+	}
+
+	@Test
+	void test_offsetAndLimit_skipThenReturnThatManyRows() throws IOException {
+		ExcelQueryStruct qs = new ExcelQueryStruct();
+		qs.setSheetName(sheetName);
+		qs.setSheetRange(sheetRange);
+		qs.setOffSet(1);
+		qs.setLimit(2);
+		ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(sheet, qs);
+
+		assertEquals(List.of("row2", "row3"), readFirstColumn(excelIt));
+		excelIt.close();
+	}
+
+	@Test
+	void test_countRecords_thenReadsTheSameRows() throws IOException {
+		ExcelQueryStruct qs = new ExcelQueryStruct();
+		qs.setSheetName(sheetName);
+		qs.setSheetRange(sheetRange);
+		qs.setOffSet(1);
+		ExcelSheetFileIterator excelIt = new ExcelSheetFileIterator(sheet, qs);
+
+		// four rows after the offset, seven columns each
+		assertFalse(excelIt.getNumRecordsOverSize(1000));
+		assertEquals(28, excelIt.getNumRecords());
+		assertEquals(List.of("row2", "row3", "row4", "row5"), readFirstColumn(excelIt));
+		excelIt.close();
+	}
+
+	/**
+	 * Reads every row left in an iterator and returns each row's first value.
+	 *
+	 * @param excelIt the iterator
+	 * @return the first values, in row order
+	 */
+	private static List<Object> readFirstColumn(ExcelSheetFileIterator excelIt) {
+		List<Object> values = new ArrayList<>();
+		while (excelIt.hasNext()) {
+			values.add(excelIt.next().getValues()[0]);
+		}
+		return values;
 	}
 
 	@Test

@@ -49,6 +49,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -57,9 +59,6 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.ToNumberPolicy;
 
-import io.netty.handler.ssl.SslContext;
-import io.netty.handler.ssl.SslContextBuilder;
-import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import prerna.auth.User;
 import prerna.om.ClientProcessWrapper;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -83,6 +82,12 @@ public class SocketClient implements Runnable, Closeable {
 	Map<String, Set<String>> jobToEpoc = new ConcurrentHashMap<>();
 	Set<String> cancelledEpocs = ConcurrentHashMap.<String>newKeySet();
 
+	protected static final String ENGINE_UNAVAILABLE_MESSAGE = "The analytic engine for this session is no longer running. Run the step again to start a new one.";
+	protected static final String ENGINE_NOT_CONNECTED_MESSAGE = "The analytic engine is not connected yet. Run the step again in a moment.";
+	protected static final String SERVER_CRASHED_MESSAGE = "The analytic engine stopped unexpectedly while running this step, usually because it ran out of memory or the code crashed it. Run the step again to start a new engine.";
+	protected static final String SERVER_STOPPED_MESSAGE = "The analytic engine was stopped before this step finished, because the session ended or the engine was restarted.";
+	private static final long RELEASE_LOCK_WAIT_MS = 200L;
+
 	// Hard cap on how long a caller blocks waiting for a python response before it
 	// gives up. We never wait forever: after this the caller surfaces a timeout,
 	// but
@@ -97,6 +102,7 @@ public class SocketClient implements Runnable, Closeable {
 	long averageMillis = 200;
 	// use this if the server is dead
 	volatile boolean killAll = false;
+	volatile boolean stopRequested = false;
 	User user;
 
 	Map<String, String> startMdc = null;
@@ -105,11 +111,14 @@ public class SocketClient implements Runnable, Closeable {
 	SocketChannel udsChannel = null;
 	SocketClientHandler sch = new SocketClientHandler();
 
+	private final ReentrantLock readinessLock = new ReentrantLock();
+	private final Condition readinessChanged = readinessLock.newCondition();
+
 	volatile InputStream is = null;
 	volatile OutputStream os = null;
-	final Object WRITE_LOCK = new Object();
+	final ReentrantLock WRITE_LOCK = new ReentrantLock();
 
-	Gson gson = new GsonBuilder().disableHtmlEscaping().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
+	final Gson GSON = new GsonBuilder().disableHtmlEscaping().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.create();
 
 	ClientProcessWrapper cpw = null;
@@ -167,13 +176,6 @@ public class SocketClient implements Runnable, Closeable {
 		classLogger.info("Trying with sleep time {}", SLEEP_TIME);
 		while (!connected && attempt < 6) {
 			try {
-				final SslContext sslCtx;
-				if (SSL) {
-					sslCtx = SslContextBuilder.forClient().trustManager(InsecureTrustManagerFactory.INSTANCE).build();
-				} else {
-					sslCtx = null;
-				}
-
 				// Configure the client.
 				boolean blocking = Utility.getDIHelperProperty(Settings.BLOCKING) != null
 						&& Utility.getDIHelperProperty(Settings.BLOCKING).equalsIgnoreCase("true");
@@ -191,9 +193,7 @@ public class SocketClient implements Runnable, Closeable {
 				connected = true;
 				ready = true;
 				killAll = false;
-				synchronized (this) {
-					this.notifyAll();
-				}
+				signalReadinessChanged();
 			} catch (Exception ex) {
 				attempt++;
 				classLogger.info("Attempting connection number {}", attempt);
@@ -210,10 +210,51 @@ public class SocketClient implements Runnable, Closeable {
 			killAll = true;
 			connected = false;
 			ready = false;
-			synchronized (this) {
-				this.notifyAll();
-			}
+			signalReadinessChanged();
 			throw new IllegalArgumentException("Failed to connect to your isolated analytics engine");
+		}
+	}
+
+	public void awaitReadyOrKill() {
+		awaitReadyOrKill(60_000L, 1_000L);
+	}
+
+	public void awaitReadyOrKill(long timeoutMillis, long pollIntervalMillis) {
+		long waitDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+		long pollNanos = TimeUnit.MILLISECONDS.toNanos(pollIntervalMillis);
+
+		readinessLock.lock();
+		try {
+			while (!this.ready && !this.killAll) {
+				long remainingNanos = waitDeadline - System.nanoTime();
+				if (remainingNanos <= 0) {
+					throw new IllegalArgumentException(
+							"Timed out waiting for isolated analytics engine socket client to become ready");
+				}
+				try {
+					long waitNanos = Math.min(pollNanos, remainingNanos);
+					readinessChanged.await(waitNanos, TimeUnit.NANOSECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					classLogger.error("Interrupted while waiting for socket client readiness", e);
+					throw new IllegalStateException("Interrupted while waiting for socket client readiness", e);
+				}
+			}
+		} finally {
+			readinessLock.unlock();
+		}
+
+		if (this.killAll) {
+			throw new IllegalArgumentException("Failed to connect to your isolated analytics engine");
+		}
+	}
+
+	protected void signalReadinessChanged() {
+		readinessLock.lock();
+		try {
+			readinessChanged.signalAll();
+		} finally {
+			readinessLock.unlock();
 		}
 	}
 
@@ -224,12 +265,11 @@ public class SocketClient implements Runnable, Closeable {
 	 */
 	public Object executeCommand(PayloadStruct ps) {
 		if (killAll) {
-			throw new SemossPixelException(
-					"Analytic engine is no longer available. This happened because you exceeded the memory limits provided or performed an illegal operation. Please relook at your recipe");
+			throw new SemossPixelException(ENGINE_UNAVAILABLE_MESSAGE);
 		}
 
 		if (!connected) {
-			throw new SemossPixelException("Your micro-process is not available. Please logout and try again. !");
+			throw new SemossPixelException(ENGINE_NOT_CONNECTED_MESSAGE);
 		}
 
 		String id = ps.epoc;
@@ -251,7 +291,9 @@ public class SocketClient implements Runnable, Closeable {
 
 			// if this is a request, wait for the response to come back
 			if (!ps.response) {
-				long waitDeadline = System.nanoTime() + MAX_RESPONSE_WAIT.toNanos();
+				Duration responseWait = ps.maxWait != null && ps.maxWait.compareTo(MAX_RESPONSE_WAIT) < 0 ? ps.maxWait
+						: MAX_RESPONSE_WAIT;
+				long waitDeadline = System.nanoTime() + responseWait.toNanos();
 				int pollNum = 1;
 				while (!responseMap.containsKey(ps.epoc) && (pollNum < 10 || ps.longRunning) && !killAll
 						&& System.nanoTime() < waitDeadline) {
@@ -269,19 +311,40 @@ public class SocketClient implements Runnable, Closeable {
 						}
 						pollNum++;
 					} catch (InterruptedException e) {
-						classLogger.error("Interrupted while waiting for response to epoc: {}", ps.epoc, e);
+						// Going back to waiting would ignore a stop this thread has already
+						// been told about, so abandon the epoc and hand the interrupt back to
+						// the caller, whose cooperative cancel checks are what end the work.
+						Thread.currentThread().interrupt();
+						classLogger.warn("Interrupted while waiting for epoc {} {}; abandoning the wait", ps.epoc,
+								ps.methodName);
+						this.requestMap.remove(ps.epoc);
+						throw new SemossPixelException("The request was interrupted", e);
 					}
+				}
+				if (!responseMap.containsKey(ps.epoc) && killAll) {
+					this.requestMap.remove(ps.epoc);
+					if (this.stopRequested) {
+						classLogger.info("The analytic engine was stopped before answering epoc {} method {}", ps.epoc,
+								ps.methodName);
+					} else {
+						classLogger.warn("The analytic engine stopped before answering epoc {} method {}", ps.epoc,
+								ps.methodName);
+					}
+					throw new SemossPixelException(ps.ex != null ? ps.ex : SERVER_CRASHED_MESSAGE);
 				}
 				if (!responseMap.containsKey(ps.epoc) && System.nanoTime() >= waitDeadline) {
 					// hit the hard cap - stop waiting but leave python running so a script
 					// that persists its own results can still finish
 					this.requestMap.remove(ps.epoc);
 					classLogger.warn(
-							"Stopped waiting for epoc {} method {} after the {}h max wait; python continues running in the background",
-							ps.epoc, ps.methodName, MAX_RESPONSE_WAIT.toHours());
-					throw new SemossPixelException("This execution exceeded the maximum wait time of "
+							"Stopped waiting for epoc {} method {} after {} seconds; the analytic engine keeps running it",
+							ps.epoc, ps.methodName, responseWait.toSeconds());
+					if (ps.maxWaitMessage != null) {
+						throw new ResponseTimeoutException(ps.maxWaitMessage);
+					}
+					throw new ResponseTimeoutException("This step ran longer than the maximum wait of "
 							+ MAX_RESPONSE_WAIT.toHours()
-							+ " hours. The python process is still running in the background - if your script persists its results, you can retrieve them later.");
+							+ " hours. The analytic engine keeps running it, so results the code saves can still be retrieved later.");
 				} else if (!responseMap.containsKey(ps.epoc) && ps.hasReturn) {
 					classLogger.info("Timed out waiting for epoc {} method {}", ps.epoc, ps.methodName);
 				}
@@ -299,13 +362,13 @@ public class SocketClient implements Runnable, Closeable {
 	 */
 	private void writePayload(PayloadStruct ps) {
 		byte[] psBytes = FstUtil.packBytes(ps);
+		WRITE_LOCK.lock();
 		try {
-			synchronized (WRITE_LOCK) {
-				os.write(psBytes);
-			}
+			os.write(psBytes);
 		} catch (IOException ex) {
-			classLogger.error("Failed to write payload to socket output stream for epoc: {}", ps.epoc, ex);
-			crash();
+			connectionEnded(ex);
+		} finally {
+			WRITE_LOCK.unlock();
 		}
 	}
 
@@ -320,10 +383,13 @@ public class SocketClient implements Runnable, Closeable {
 	}
 
 	/**
-	 * 
-	 * @return
+	 * Asks the server to stop, then releases every caller still waiting on a
+	 * response and closes the connection.
+	 *
+	 * @return true when the stop request was sent, or there was no connection
 	 */
 	public boolean stopServer() {
+		this.stopRequested = true;
 		try {
 			if (isConnected()) {
 				try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -354,49 +420,86 @@ public class SocketClient implements Runnable, Closeable {
 				return true;
 			}
 		} finally {
-			// always call close on the IO
+			this.killAll = true;
+			this.connected = false;
+			releasePendingRequests(SERVER_STOPPED_MESSAGE);
 			close();
 		}
 	}
 
 	/**
-	 * 
+	 * Marks the server as lost and releases every caller waiting on a response, so
+	 * each one fails with the crash message instead of waiting out the maximum
+	 * wait, then closes the connection.
 	 */
 	public void crash() {
-		// the client has lost the server - release everything waiting on a response.
-		// run on a separate executor so a stuck signal can't block us; we close and
-		// kill the process regardless
-		try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-			Callable<String> callableTask = () -> {
-				try {
-					for (Object k : this.requestMap.keySet()) {
-						PayloadStruct ps = this.requestMap.get(k);
-						classLogger.debug("Releasing <{}> <{}>", k, ps.methodName);
-						ps.ex = "Server has crashed. This happened because you exceeded the memory limits provided or performed an illegal operation. Please relook at your recipe";
-						ps.signalResponse();
-					}
-				} catch (Exception e) {
-					classLogger.error("Error releasing pending payload structs during crash", e);
-				}
-				return "Successfully released the payload structs";
-			};
+		this.killAll = true;
+		this.connected = false;
+		releasePendingRequests(SERVER_CRASHED_MESSAGE);
+		this.close();
+	}
 
-			Future<String> future = executor.submit(callableTask);
+	/**
+	 * Handles the end of the connection to the server. After a stop this client
+	 * asked for, such as a logout or the end of the session, or once the client is
+	 * already closed, the end is expected and only logged. Otherwise the server was
+	 * lost, which is handled as a crash.
+	 *
+	 * @param cause the error that ended the connection, or null when the server
+	 *              closed it
+	 */
+	void connectionEnded(Exception cause) {
+		if (this.stopRequested || this.killAll) {
+			classLogger.debug("The connection to the analytic engine at {} ended after it was stopped",
+					transportTarget());
+			return;
+		}
+		if (cause == null) {
+			classLogger.error("The analytic engine at {} closed the connection unexpectedly", transportTarget());
+		} else {
+			classLogger.error("Lost the connection to the analytic engine at {}", transportTarget(), cause);
+		}
+		crash();
+	}
+
+	/**
+	 * Returns whether this client was asked to stop its server, such as on logout
+	 * or when the session ends, rather than losing it.
+	 *
+	 * @return true after {@link #stopServer()} was called
+	 */
+	public boolean isStopRequested() {
+		return this.stopRequested;
+	}
+
+	/**
+	 * Wakes every caller waiting on a response, giving each request the reason when
+	 * it has no error yet. The callers then see that the server is gone and fail
+	 * with the reason. A caller that holds its request's lock is not waiting yet,
+	 * so it is skipped after a short wait and sees the closed client on its next
+	 * check.
+	 *
+	 * @param reason the error for each request that is still waiting
+	 */
+	protected void releasePendingRequests(String reason) {
+		if (this.requestMap == null) {
+			return;
+		}
+		for (Map.Entry<String, PayloadStruct> entry : this.requestMap.entrySet()) {
+			PayloadStruct ps = entry.getValue();
+			if (ps.ex == null) {
+				ps.ex = reason;
+			}
 			try {
-				// wait 1 minute at most
-				String result = future.get(60, TimeUnit.SECONDS);
-				classLogger.info(result);
-			} catch (TimeoutException e) {
-				classLogger.warn("Not able to release the payload structs within a timely fashion");
-				future.cancel(true);
-			} catch (InterruptedException | ExecutionException e) {
-				classLogger.error("Error waiting for crash cleanup to complete", e);
+				if (!ps.trySignalResponse(RELEASE_LOCK_WAIT_MS, TimeUnit.MILLISECONDS)) {
+					classLogger.debug("Epoc {} is busy and sees the closed client on its next check", entry.getKey());
+				}
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				classLogger.warn("Interrupted while releasing the callers waiting on the analytic engine");
+				return;
 			}
 		}
-
-		this.close();
-		throw new SemossPixelException(
-				"Analytic engine is no longer available. This happened because you exceeded the memory limits provided or performed an illegal operation. Please relook at your recipe");
 	}
 
 	@Override

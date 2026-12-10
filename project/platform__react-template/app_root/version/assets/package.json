@@ -1,0 +1,32 @@
+{
+	"name": "react-template",
+	"version": "1.0.0",
+	"description": "",
+	"main": "index.js",
+	"scripts": {
+		"dev": "cd client && npm run dev",
+		"build": "cd client && npm run build",
+		"check": "biome check",
+		"fix": "biome check --write"
+	},
+	"keywords": [],
+	"author": "",
+	"packageManager": "pnpm@10.10.0",
+	"devDependencies": {
+		"@biomejs/biome": "2.5.12"
+	},
+	"pnpm": {
+		"overrides": {
+			"undici@<7.30.4": "^7.30.4",
+			"postcss-selector-parser@>=7 <7.1.8": "^7.1.8",
+			"es-toolkit@<1.53.1": "^1.53.1",
+			"fast-uri@<3.1.9": "^3.1.9",
+			"ip-address@<10.7.4": "^10.7.4",
+			"minimatch@<11.0.10": "^11.0.10",
+			"brace-expansion@>=5 <5.0.11": "^5.0.11",
+			"systeminformation@<5.33.16": "^5.33.16",
+			"cross-spawn@<7.1.2": "^7.1.2",
+			"open@<11": "^11.0.4"
+		}
+	}
+}

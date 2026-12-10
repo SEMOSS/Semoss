@@ -31,14 +31,14 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Vector;
+import java.util.ArrayList;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
-import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteProjectRunner;
@@ -46,16 +46,23 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.usertracking.UserTrackingUtils;
 import prerna.util.SystemDefaultEngines;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
+/**
+ * Deletes projects owned by the caller and removes project-type-specific
+ * references before the project assets are torn down.
+ */
 public class DeleteProjectReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(DeleteProjectReactor.class);
@@ -70,31 +77,36 @@ public class DeleteProjectReactor extends AbstractReactor {
 		for (String projectId : projectIds) {
 			User user = this.insight.getUser();
 
+			// When deletes of this project type are kept for admins, this reactor
+			// refuses every caller, admins included; admins delete through
+			// AdminDeleteProjectReactor
 			// we may have the alias
-			projectId = SecurityProjectUtils.testUserProjectIdForAlias(this.insight.getUser(), projectId);
-			boolean isAdmin = SecurityAdminUtils.userIsAdmin(user);
-			if (!isAdmin) {
-				if (AbstractSecurityUtils.adminOnlyProjectDelete()) {
-					throwFunctionalityOnlyExposedForAdminsError();
-				}
-
-				boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
-				if (!isOwner) {
-					throw new IllegalArgumentException("Project " + projectId
-							+ " does not exist or user does not have permissions to delete the project. "
-							+ "User must be the owner to perform this function.");
-				}
+			if (CatalogAdminSettings.adminOnlyForProject(projectId, Operation.DELETE)) {
+				throwFunctionalityOnlyExposedForAdminsError();
 			}
 
-			// built-in platform skills ship with the distribution and reload at boot;
-			// deleting one would remove its folder + smss with no way to restore it
-			if (SystemDefaultEngines.getSystemSkills().contains(projectId)) {
+			boolean isOwner = SecurityProjectUtils.userIsOwner(user, projectId);
+			if (!isOwner) {
+				throw new IllegalArgumentException("Project " + projectId
+						+ " does not exist or user does not have permissions to delete the project. "
+						+ "User must be the owner to perform this function.");
+			}
+
+			// Projects built into the platform cannot be deleted, even by their owner
+			if (SystemDefaultEngines.getSystemApps().contains(projectId)
+					|| SystemDefaultEngines.getSystemSkills().contains(projectId)
+					|| SystemDefaultEngines.getSystemMCPs().contains(projectId)
+					|| SystemDefaultEngines.getSystemAgents().contains(projectId)) {
 				throw new IllegalArgumentException(
-						"Project " + projectId + " is a built-in platform skill and cannot be deleted");
+						"Project " + projectId + " is a built-in platform app/MCP/skill/agent and cannot be deleted");
 			}
 
 			IProject project = Utility.getProject(projectId);
+			IProject.PROJECT_TYPE projectType = project.getProjectType();
+			String projectName = project.getProjectName();
 			deleteProject(project);
+			UserAuditTrailUtils.recordProjectLifecycle(user, AuditEventType.PROJECT_DELETE, projectId, projectName,
+					projectType == null ? null : Map.of("projectType", projectType.name()));
 			// also remove this project in case it is the current insight's project id
 			if (projectId.equals(this.insight.getContextProjectId())) {
 				this.insight.setContextProjectId(null);
@@ -117,6 +129,10 @@ public class DeleteProjectReactor extends AbstractReactor {
 	 */
 	private boolean deleteProject(IProject project) {
 		String projectId = project.getProjectId();
+		// An automation's scheduled jobs are removed with it
+		if (project.getProjectType() == IProject.PROJECT_TYPE.AUTOMATION) {
+			SchedulerDatabaseUtility.removeJobsForProject(projectId);
+		}
 		// skill-projects carry WORKSPACE_RESOURCE__ refs + CONFIG_JSON.skills[]
 		// mirrors in modellogs; scrub those before tearing down the project itself
 		if (project.getProjectType() == IProject.PROJECT_TYPE.SKILL) {
@@ -129,7 +145,7 @@ public class DeleteProjectReactor extends AbstractReactor {
 		// remove from DIHelper
 		UploadUtilities.removeProjectFromDIHelper(projectId);
 		// remove from security
-		SecurityProjectUtils.deleteProject(projectId);
+		SecurityProjectUtils.deleteProject(this.insight.getUser(), projectId);
 		// remove from user tracking
 		UserTrackingUtils.deleteProject(projectId);
 
@@ -149,7 +165,7 @@ public class DeleteProjectReactor extends AbstractReactor {
 	 * @return list of projects to delete
 	 */
 	public List<String> getProjectIds() {
-		List<String> projectIds = new Vector<String>();
+		List<String> projectIds = new ArrayList<>();
 
 		// see if added as key
 		GenRowStruct grs = this.store.getGenRowStruct(this.keysToGet[0]);

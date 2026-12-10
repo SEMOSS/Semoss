@@ -2,7 +2,7 @@
 <project
 	xmlns="http://maven.apache.org/POM/4.0.0"
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
 	<modelVersion>4.0.0</modelVersion>
 	<groupId>org.semoss</groupId>
 	<artifactId>semoss</artifactId>
@@ -33,7 +33,61 @@
 		<ci.version>0.0.1-SNAPSHOT</ci.version>
 		<project.build.sourceEncoding>cp1252</project.build.sourceEncoding>
 		<project.reporting.outputEncoding>cp1252</project.reporting.outputEncoding>
-		<openhtml.version>1.0.1</openhtml.version>
+		<!-- Multi-artifact families that must move together. Each version below is
+		     shared by two or more declared dependencies; bump the property, not the
+		     individual <version> elements. -->
+		<!-- FIPS BouncyCastle. Each artifact ships on its own patch track, so these
+		     three versions are not expected to match one another. Keep them in sync
+		     with the BC_*_VERSION build args in docker/Dockerfile.tomcat and the
+		     properties of the same name in Monolith/pom.xml.
+		     Only bcpkix-fips is declared as a dependency; bc-fips and bcutil-fips
+		     arrive through it and are listed in dependencyManagement because both
+		     are declared upstream as open ranges (bcpkix-fips wants bcutil-fips
+		     [2.1.7,2.2.0), bcutil-fips wants bc-fips [2.1.0,2.2.0)) and would
+		     otherwise resolve to whatever is newest on Maven Central at build time.
+		     Scope stays compile here: whether BouncyCastle ends up in the deployed
+		     WEB-INF/lib is decided by Monolith's libraries-fips.xml assembly, not
+		     by this pom. -->
+		<bc.fips.version>2.1.3</bc.fips.version>
+		<bcpkix.fips.version>2.1.13</bcpkix.fips.version>
+		<bcutil.fips.version>2.1.8</bcutil.fips.version>
+		<!-- Non-FIPS BouncyCastle, pinned via dependencyManagement only. Version 1.85
+		     addresses the vulnerabilities inherited through SSHJ; keep this separate
+		     from the FIPS artifact line above. -->
+		<bc.jdk18on.version>1.86</bc.jdk18on.version>
+		<log4j2.version>2.26.1</log4j2.version>
+		<!-- Jackson 2.x. jackson-annotations tracks the minor line (2.22), while
+		     core/databind/datatype ship patch releases off it (2.22.2), so the two
+		     cannot share a single property. -->
+		<jackson2.version>2.22.4</jackson2.version>
+		<jackson2.annotations.version>2.22</jackson2.annotations.version>
+		<!-- OpenAPI annotations for reactor contracts (AbstractReactor2); keep in step with Monolith's swagger.version -->
+		<swagger.version>2.2.30</swagger.version>
+		<guava.version>33.7.2-jre</guava.version>
+		<jackson3.version>3.1.8</jackson3.version>
+		<!-- Keep these security pins in sync with Monolith/pom.xml. -->
+		<lz4.version>1.11.4</lz4.version>
+		<rabbitmq.version>5.37.0</rabbitmq.version>
+		<databricks.jdbc.version>2.8.4</databricks.jdbc.version>
+		<tika.version>3.3.3</tika.version>
+		<httpcore5.version>5.4.3</httpcore5.version>
+		<docx4j.version>11.5.14</docx4j.version>
+		<sesame.version>2.7.12</sesame.version>
+		<rdf4j.version>5.3.2</rdf4j.version>
+		<jena.version>6.2.0</jena.version>
+		<tinkerpop.version>3.7.7</tinkerpop.version>
+		<poi.version>5.5.1</poi.version>
+		<jna.version>5.18.1</jna.version>
+		<quartz.version>2.5.2</quartz.version>
+		<curator.version>5.9.0</curator.version>
+		<commonmark.version>0.28.0</commonmark.version>
+		<wdtk.version>0.9.0</wdtk.version>
+		<graphstream.version>2.0</graphstream.version>
+		<jai.imageio.version>1.4.0</jai.imageio.version>
+		<hadoop.version>3.3.6</hadoop.version>
+		<asm.version>9.11.1</asm.version>
+		<!-- JUnit 6: jupiter and platform share one version line -->
+		<junit.version>6.0.0</junit.version>
 	</properties>
 	<!-- removing distributionManagement as it is no longer required
 	<distributionManagement><snapshotRepository><id>ossrh</id><url>https://ossrh-staging-api.central.sonatype.com/content/repositories/snapshots</url></snapshotRepository><repository><id>ossrh</id><url>https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/</url></repository></distributionManagement>
@@ -217,7 +271,7 @@
 								<path>
 									<groupId>org.apache.logging.log4j</groupId>
 									<artifactId>log4j-core</artifactId>
-									<version>2.25.4</version>
+									<version>${log4j2.version}</version>
 								</path>
 							</annotationProcessorPaths>
 							<annotationProcessors>
@@ -249,15 +303,6 @@
 						</configuration>
 					</execution>
 				</executions>
-			</plugin>
-			<plugin>
-				<artifactId>maven-compiler-plugin</artifactId>
-				<version>3.14.0</version>
-				<configuration>
-					<source>21</source>
-					<target>21</target>
-					<encoding>cp1252</encoding>
-				</configuration>
 			</plugin>
 			<plugin>
 				<groupId>com.mycila</groupId>
@@ -351,6 +396,10 @@
 			<id>dev</id>
 			<activation>
 				<activeByDefault>true</activeByDefault>
+				<!-- stay on when -Dfullenv turns on the fullenv profile -->
+				<property>
+					<name>fullenv</name>
+				</property>
 			</activation>
 			<build>
 				<plugins>
@@ -379,11 +428,17 @@
 						<configuration>
 							<includes>
 								<include>**/*UnitTests.java</include>
-<!--								<include>prerna.testing.AllTests.java</include>-->
+								<include>**/*Test.java</include>
+								<include>**/*Tests.java</include>
+								<!-- <include>prerna.testing.AllTests.java</include> -->
 							</includes>
+							<excludes>
+								<!-- API tests that need a running environment -->
+								<exclude>prerna/testing/**</exclude>
+							</excludes>
 							<parallel>all</parallel>
 							<useUnlimitedThreads>true</useUnlimitedThreads>
-							<argLine>${argLine}</argLine>
+							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
 						</configuration>
 					</plugin>
 					<plugin>
@@ -446,10 +501,16 @@
 						<configuration>
 							<includes>
 								<include>**/*UnitTests.java</include>
+								<include>**/*Test.java</include>
+								<include>**/*Tests.java</include>
 							</includes>
+							<excludes>
+								<!-- API tests that need a running environment -->
+								<exclude>prerna/testing/**</exclude>
+							</excludes>
 							<parallel>all</parallel>
 							<useUnlimitedThreads>true</useUnlimitedThreads>
-							<argLine>${argLine}</argLine>
+							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
 						</configuration>
 					</plugin>
 					<plugin>
@@ -561,6 +622,63 @@
 				</plugins>
 			</build>
 		</profile>
+		<profile>
+			<!-- mvn clean install -Dfullenv: also compiles and runs test_legacy and the
+			prerna/testing API suite, which need a running environment -->
+			<id>fullenv</id>
+			<activation>
+				<property>
+					<name>fullenv</name>
+				</property>
+			</activation>
+			<dependencies>
+				<dependency>
+					<groupId>junit</groupId>
+					<artifactId>junit</artifactId>
+					<version>4.13.2</version>
+					<scope>test</scope>
+				</dependency>
+				<dependency>
+					<groupId>org.junit.vintage</groupId>
+					<artifactId>junit-vintage-engine</artifactId>
+					<version>${junit.version}</version>
+					<scope>test</scope>
+				</dependency>
+			</dependencies>
+			<build>
+				<plugins>
+					<plugin>
+						<groupId>org.codehaus.mojo</groupId>
+						<artifactId>build-helper-maven-plugin</artifactId>
+						<version>3.6.0</version>
+						<executions>
+							<execution>
+								<id>add-legacy-tests</id>
+								<phase>generate-test-sources</phase>
+								<goals>
+									<goal>add-test-source</goal>
+								</goals>
+								<configuration>
+									<sources>
+										<source>test_legacy</source>
+									</sources>
+								</configuration>
+							</execution>
+						</executions>
+					</plugin>
+					<plugin>
+						<groupId>org.apache.maven.plugins</groupId>
+						<artifactId>maven-surefire-plugin</artifactId>
+						<configuration>
+							<excludes combine.self="override">
+								<!-- suites that rerun tests already selected one by one -->
+								<exclude>**/AllTests.java</exclude>
+							</excludes>
+						</configuration>
+					</plugin>
+				</plugins>
+			</build>
+		</profile>
 	</profiles>
 	<repositories>
 		<repository>
@@ -586,6 +704,21 @@
 	</repositories>
 	<dependencyManagement>
 		<dependencies>
+			<!-- JanusGraph -> metrics-graphite otherwise brings amqp-client 5.26.0. -->
+			<dependency>
+				<groupId>com.rabbitmq</groupId>
+				<artifactId>amqp-client</artifactId>
+				<version>${rabbitmq.version}</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/io.grpc/grpc-bom -->
+			<dependency>
+				<groupId>io.grpc</groupId>
+				<artifactId>grpc-bom</artifactId>
+				<version>1.79.0</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/com.google.cloud/libraries-bom -->
 			<dependency>
 				<groupId>com.google.cloud</groupId>
 				<artifactId>libraries-bom</artifactId>
@@ -593,6 +726,7 @@
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/software.amazon.awssdk/bom -->
 			<dependency>
 				<groupId>software.amazon.awssdk</groupId>
 				<artifactId>bom</artifactId>
@@ -600,57 +734,165 @@
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/io.netty/netty-bom -->
 			<dependency>
 				<groupId>io.netty</groupId>
 				<artifactId>netty-bom</artifactId>
-				<version>4.1.133.Final</version>
+				<version>4.1.139.Final</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
-			<!-- GHSA-2m67-wjpj-xhg9 / CVE-2026-29062: force transitive tools.jackson.core (Jackson 3.x) from mcp-json-jackson3 up to fixed version -->
+			<!-- converge reactor for the enforcer: reactor-netty 1.2.18 declares reactor-core 3.7.19 and
+				azure-core-http-netty declares reactor-netty 1.2.8. Also declared directly below so
+				the versions carry into Monolith. -->
+			<dependency>
+				<groupId>io.projectreactor</groupId>
+				<artifactId>reactor-core</artifactId>
+				<version>3.8.7</version>
+			</dependency>
+			<dependency>
+				<groupId>io.projectreactor.netty</groupId>
+				<artifactId>reactor-netty-core</artifactId>
+				<version>1.2.18</version>
+			</dependency>
+			<dependency>
+				<groupId>io.projectreactor.netty</groupId>
+				<artifactId>reactor-netty-http</artifactId>
+				<version>1.2.18</version>
+			</dependency>
+			<!-- asm: maven-core brings asm 9.9.1 (CVE fixes in 9.11); asm-commons/asm-util are declared directly -->
+			<dependency>
+				<groupId>org.ow2.asm</groupId>
+				<artifactId>asm</artifactId>
+				<version>${asm.version}</version>
+			</dependency>
+			<!-- livekit-server brings java-jwt 4.5.0 -->
+			<dependency>
+				<groupId>com.auth0</groupId>
+				<artifactId>java-jwt</artifactId>
+				<version>4.6.2</version>
+			</dependency>
+			<!-- reactor-core 3.8 brings jspecify 1.0.1; caffeine/selenium still declare 1.0.0 -->
+			<dependency>
+				<groupId>org.jspecify</groupId>
+				<artifactId>jspecify</artifactId>
+				<version>1.0.1</version>
+			</dependency>
+			<!-- guava: clickhouse-jdbc and google-cloud-* still declare 33.3.1-jre -->
+			<dependency>
+				<groupId>com.google.guava</groupId>
+				<artifactId>guava</artifactId>
+				<version>${guava.version}</version>
+			</dependency>
+			<!-- guava 33.7 brings j2objc-annotations 3.1; clickhouse-jdbc still declares 3.0.0 -->
+			<dependency>
+				<groupId>com.google.j2objc</groupId>
+				<artifactId>j2objc-annotations</artifactId>
+				<version>3.1</version>
+			</dependency>
+			<!-- dse-java-driver-core 1.9.0 brings jnr-posix 3.0.44 (use after free); 3.1.8 needs newer jnr-ffi/jnr-constants. jnr-ffi 2.2.17+ keeps junit test-scoped -->
+			<dependency>
+				<groupId>com.github.jnr</groupId>
+				<artifactId>jnr-posix</artifactId>
+				<version>3.1.8</version>
+			</dependency>
+			<dependency>
+				<groupId>com.github.jnr</groupId>
+				<artifactId>jnr-ffi</artifactId>
+				<version>2.2.19</version>
+			</dependency>
+			<dependency>
+				<groupId>com.github.jnr</groupId>
+				<artifactId>jnr-constants</artifactId>
+				<version>0.10.2</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/tools.jackson.core/jackson-core -->
 			<dependency>
 				<groupId>tools.jackson.core</groupId>
 				<artifactId>jackson-core</artifactId>
-				<version>3.1.1</version>
+				<version>${jackson3.version}</version>
 			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/tools.jackson.core/jackson-databind -->
 			<dependency>
 				<groupId>tools.jackson.core</groupId>
 				<artifactId>jackson-databind</artifactId>
-				<version>3.1.1</version>
+				<version>${jackson3.version}</version>
 			</dependency>
-			<!-- GHSA-72hv-8253-57qq: force transitive jackson 2.15.x/2.17.x up to fixed version -->
+			<!-- Source: https://mvnrepository.com/artifact/tools.jackson.dataformat/jackson-dataformat-yaml -->
+			<dependency>
+				<groupId>tools.jackson.dataformat</groupId>
+				<artifactId>jackson-dataformat-yaml</artifactId>
+				<version>${jackson3.version}</version>
+			</dependency>
+			<!-- FIPS BouncyCastle. Every version in the family is set here so the
+			     open ranges these artifacts declare for each other cannot float; the
+			     bcpkix-fips declaration below carries no version of its own. -->
+			<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bc-fips -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bc-fips</artifactId>
+				<version>${bc.fips.version}</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bcpkix-fips -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcpkix-fips</artifactId>
+				<version>${bcpkix.fips.version}</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bcutil-fips -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcutil-fips</artifactId>
+				<version>${bcutil.fips.version}</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bcprov-jdk18on -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcprov-jdk18on</artifactId>
+				<version>${bc.jdk18on.version}</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bcpkix-jdk18on -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcpkix-jdk18on</artifactId>
+				<version>${bc.jdk18on.version}</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bcutil-jdk18on -->
+			<dependency>
+				<groupId>org.bouncycastle</groupId>
+				<artifactId>bcutil-jdk18on</artifactId>
+				<version>${bc.jdk18on.version}</version>
+			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-core -->
 			<dependency>
 				<groupId>com.fasterxml.jackson.core</groupId>
 				<artifactId>jackson-core</artifactId>
-				<version>2.22.0</version>
+				<version>${jackson2.version}</version>
 			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-databind -->
 			<dependency>
 				<groupId>com.fasterxml.jackson.core</groupId>
 				<artifactId>jackson-databind</artifactId>
-				<version>2.22.0</version>
+				<version>${jackson2.version}</version>
 			</dependency>
+			<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-annotations -->
 			<dependency>
 				<groupId>com.fasterxml.jackson.core</groupId>
 				<artifactId>jackson-annotations</artifactId>
-				<version>2.22</version>
+				<version>${jackson2.annotations.version}</version>
 			</dependency>
-			<!-- CVE force: CVE-2026-24400 - override transitive assertj-core version (2.4.1) -->
+			<!-- Source: https://mvnrepository.com/artifact/org.codehaus.mojo/animal-sniffer-annotations -->
+			<!-- Converge annotations-only jar: grpc 1.79 pulls 1.26, google-cloud pulls 1.24 -->
 			<dependency>
-				<groupId>org.assertj</groupId>
-				<artifactId>assertj-core</artifactId>
-				<version>3.27.7</version>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>animal-sniffer-annotations</artifactId>
+				<version>1.26</version>
 			</dependency>
-			<!-- CVE force: CVE-2025-12183/CVE-2025-66566 - override transitive org.lz4:lz4-java version (1.8.0) -->
+			<!-- conscrypt 2.5.2 (via google-cloud-document-ai) has an improper certificate validation CVE, fixed in 2.10.0 -->
 			<dependency>
-				<groupId>org.lz4</groupId>
-				<artifactId>lz4-java</artifactId>
-				<version>1.8.1</version>
-			</dependency>
-			<!-- CVE force: CVE-2025-67030 - override transitive plexus-utils versions (3.3.0/4.0.2) -->
-			<dependency>
-				<groupId>org.codehaus.plexus</groupId>
-				<artifactId>plexus-utils</artifactId>
-				<version>4.0.3</version>
+				<groupId>org.conscrypt</groupId>
+				<artifactId>conscrypt-openjdk-uber</artifactId>
+				<version>2.10.0</version>
 			</dependency>
 		</dependencies>
 	</dependencyManagement>
@@ -660,18 +902,24 @@
 			<artifactId>semoss-jdbc</artifactId>
 			<version>0.0.1</version>
 		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/jakarta.servlet/jakarta.servlet-api -->
 		<dependency>
-			<groupId>javax.servlet</groupId>
-			<artifactId>javax.servlet-api</artifactId>
-			<version>3.1.0</version>
-			<scope>provided</scope>
+		    <groupId>jakarta.servlet</groupId>
+		    <artifactId>jakarta.servlet-api</artifactId>
+		    <version>6.1.0</version>
+		    <scope>provided</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.openrdf.sesame/sesame-runtime -->
 		<dependency>
 			<groupId>org.openrdf.sesame</groupId>
 			<artifactId>sesame-runtime</artifactId>
-			<version>2.7.12</version>
+			<version>${sesame.version}</version>
 			<exclusions>
+				<!-- commons-httpclient 3.1 (no fix upstream) is only used by sesame's remote HTTP/SPARQL repositories, which we do not use -->
+				<exclusion>
+					<groupId>commons-httpclient</groupId>
+					<artifactId>commons-httpclient</artifactId>
+				</exclusion>
 				<exclusion>
 					<groupId>com.fasterxml.jackson.core</groupId>
 					<artifactId>*</artifactId>
@@ -698,7 +946,7 @@
 		<dependency>
 			<groupId>org.openrdf.sesame</groupId>
 			<artifactId>sesame-rio-rdfxml</artifactId>
-			<version>2.7.12</version>
+			<version>${sesame.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -714,7 +962,7 @@
 		<dependency>
 			<groupId>org.openrdf.sesame</groupId>
 			<artifactId>sesame-queryresultio-sparqljson</artifactId>
-			<version>2.7.12</version>
+			<version>${sesame.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.fasterxml.jackson.core</groupId>
@@ -727,7 +975,7 @@
 		<dependency>
 		    <groupId>org.docx4j</groupId>
 		    <artifactId>docx4j-core</artifactId>
-		    <version>11.5.14</version>
+		    <version>${docx4j.version}</version>
 		    <scope>compile</scope>
 		    <exclusions>
 		        <exclusion>
@@ -784,7 +1032,7 @@
 		<dependency>
 		    <groupId>org.docx4j</groupId>
 		    <artifactId>docx4j-ImportXHTML-core</artifactId>
-		    <version>11.5.14</version>
+		    <version>${docx4j.version}</version>
 		    <scope>compile</scope>
 		    <exclusions>
 		        <exclusion>
@@ -824,6 +1072,10 @@
 		            <artifactId>fontbox</artifactId>
 		        </exclusion>
 		        <exclusion>
+		            <groupId>org.apache.pdfbox</groupId>
+		            <artifactId>pdfbox</artifactId>
+		        </exclusion>
+		        <exclusion>
 		            <groupId>org.slf4j</groupId>
 		            <artifactId>slf4j-api</artifactId>
 		        </exclusion>
@@ -857,7 +1109,7 @@
 		<dependency>
 		    <groupId>org.docx4j</groupId>
 		    <artifactId>docx4j-JAXB-ReferenceImpl</artifactId>
-		    <version>11.5.14</version>
+		    <version>${docx4j.version}</version>
 		    <scope>compile</scope>
 		    <exclusions>
 		        <exclusion>
@@ -950,34 +1202,11 @@
 			<groupId>org.apache.commons</groupId>
 			<artifactId>commons-collections4</artifactId>
 			<version>4.5.0</version>
-			<exclusions>
-				<exclusion>
-					<groupId>commons-codec</groupId>
-					<artifactId>commons-codec</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<dependency>
 			<groupId>commons-codec</groupId>
 			<artifactId>commons-codec</artifactId>
-			<version>1.18.0</version>
-			<exclusions>
-				<exclusion>
-					<groupId>*</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
-		</dependency>
-		<dependency>
-			<groupId>commons-configuration</groupId>
-			<artifactId>commons-configuration</artifactId>
-			<version>1.10</version>
-			<exclusions>
-				<exclusion>
-					<groupId>*</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
+			<version>1.19.0</version>
 		</dependency>
 		<dependency>
 			<groupId>commons-collections</groupId>
@@ -989,6 +1218,12 @@
 			<groupId>commons-beanutils</groupId>
 			<artifactId>commons-beanutils</artifactId>
 			<version>1.11.0</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-logging</groupId>
+					<artifactId>commons-logging</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.zaxxer/HikariCP -->
 		<dependency>
@@ -1013,12 +1248,12 @@
 				</exclusion>
 			</exclusions>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/commons-fileupload/commons-fileupload -->
+		<!-- Source: https://mvnrepository.com/artifact/org.apache.commons/commons-fileupload2-jakarta-servlet6 -->
 		<dependency>
-			<groupId>commons-fileupload</groupId>
-			<artifactId>commons-fileupload</artifactId>
-			<version>1.6.0</version>
-			<exclusions>
+		    <groupId>org.apache.commons</groupId>
+		    <artifactId>commons-fileupload2-jakarta-servlet6</artifactId>
+		    <version>2.0.0-M5</version>
+		    <exclusions>
 				<exclusion>
 					<groupId>commons-io</groupId>
 					<artifactId>commons-io</artifactId>
@@ -1029,7 +1264,7 @@
 		<dependency>
 			<groupId>commons-io</groupId>
 			<artifactId>commons-io</artifactId>
-			<version>2.21.0</version>
+			<version>2.22.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.commons/commons-lang3 -->
 		<dependency>
@@ -1041,7 +1276,7 @@
 		<dependency>
 			<groupId>commons-logging</groupId>
 			<artifactId>commons-logging</artifactId>
-			<version>1.3.5</version>
+			<version>1.3.6</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1071,7 +1306,7 @@
 		<dependency>
 			<groupId>redis.clients</groupId>
 			<artifactId>jedis</artifactId>
-			<version>5.2.0</version>
+			<version>7.5.3</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -1101,12 +1336,12 @@
 		<dependency>
 			<groupId>org.apache.tinkerpop</groupId>
 			<artifactId>neo4j-gremlin</artifactId>
-			<version>3.7.6</version>
+			<version>${tinkerpop.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>org.apache.tinkerpop</groupId>
 			<artifactId>tinkergraph-gremlin</artifactId>
-			<version>3.7.6</version>
+			<version>${tinkerpop.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1117,7 +1352,7 @@
 		<dependency>
 			<groupId>org.apache.tinkerpop</groupId>
 			<artifactId>gremlin-console</artifactId>
-			<version>3.7.6</version>
+			<version>${tinkerpop.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1129,7 +1364,7 @@
 		<dependency>
 			<groupId>org.apache.tinkerpop</groupId>
 			<artifactId>gremlin-core</artifactId>
-			<version>3.7.6</version>
+			<version>${tinkerpop.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1140,7 +1375,7 @@
 		<dependency>
 			<groupId>org.apache.tinkerpop</groupId>
 			<artifactId>gremlin-driver</artifactId>
-			<version>3.7.6</version>
+			<version>${tinkerpop.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1151,7 +1386,7 @@
 		<dependency>
 			<groupId>org.apache.tinkerpop</groupId>
 			<artifactId>gremlin-shaded</artifactId>
-			<version>3.7.6</version>
+			<version>${tinkerpop.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1163,7 +1398,7 @@
 		<dependency>
 			<groupId>org.checkerframework</groupId>
 			<artifactId>checker-qual</artifactId>
-			<version>3.49.3</version>
+			<version>3.55.1</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.github.spullara.mustache.java/compiler -->
 		<dependency>
@@ -1171,10 +1406,11 @@
 			<artifactId>compiler</artifactId>
 			<version>0.9.14</version>
 		</dependency>
+		<!-- CVE-2021-23463 (HIGH), CVE-2021-42392 (CRITICAL), CVE-2022-23221 (CRITICAL), CVE-2022-45868 (HIGH): bumped from 1.4.200 -->
 		<dependency>
 			<groupId>com.h2database</groupId>
 			<artifactId>h2</artifactId>
-			<version>1.4.200</version>
+			<version>2.4.240</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1186,13 +1422,25 @@
 		<dependency>
 			<groupId>org.apache.httpcomponents.client5</groupId>
 			<artifactId>httpclient5</artifactId>
-			<version>5.5</version>
+			<version>5.6.4</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
 					<artifactId>*</artifactId>
 				</exclusion>
 			</exclusions>
+		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.apache.httpcomponents.core5/httpcore5 -->
+		<dependency>
+			<groupId>org.apache.httpcomponents.core5</groupId>
+			<artifactId>httpcore5</artifactId>
+			<version>${httpcore5.version}</version>
+		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.apache.httpcomponents.core5/httpcore5-h2 -->
+		<dependency>
+			<groupId>org.apache.httpcomponents.core5</groupId>
+			<artifactId>httpcore5-h2</artifactId> 
+			<version>${httpcore5.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.httpcomponents/httpclient -->
 		<dependency>
@@ -1215,54 +1463,35 @@
 			<groupId>org.javatuples</groupId>
 			<artifactId>javatuples</artifactId>
 			<version>1.2</version>
-			<exclusions>
-				<exclusion>
-					<groupId>commons-lang</groupId>
-					<artifactId>commons-lang</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>junit</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.mindrot/jbcrypt -->
+		<!-- TODO: remove once no BCrypt hashes remain. Kept only to verify pre-FIPS
+			credentials; prerna.auth.utils.AbstractSecurityUtils now hashes with
+			PBKDF2-HMAC-SHA256. Legacy hashes are rehashed on next successful use in
+			SecurityNativeUserUtils, SecurityUserAccessKeyUtils, SecurityAPIUserUtils -->
 		<dependency>
 			<groupId>org.mindrot</groupId>
 			<artifactId>jbcrypt</artifactId>
 			<version>0.4</version>
-			<exclusions>
-				<exclusion>
-					<groupId>junit</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.jena/jena-arq -->
 		<dependency>
 			<groupId>org.apache.jena</groupId>
 			<artifactId>jena-arq</artifactId>
-			<version>5.6.0</version>
+			<version>${jena.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
 					<artifactId>*</artifactId>
 				</exclusion>
 			</exclusions>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/com.apicatalog/titanium-json-ld -->
-		<!-- required for apache jena -->
-		<dependency>
-			<groupId>com.apicatalog</groupId>
-			<artifactId>titanium-json-ld</artifactId>
-			<version>1.7.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.thrift/libthrift -->
 		<!-- required for apache jena -->
 		<dependency>
 			<groupId>org.apache.thrift</groupId>
 			<artifactId>libthrift</artifactId>
-			<version>0.22.0</version>
+			<version>0.25.0</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1270,18 +1499,11 @@
 				</exclusion>
 			</exclusions>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.glassfish/jakarta.json -->
-		<!-- required for apache jena -->
-		<dependency>
-			<groupId>org.glassfish</groupId>
-			<artifactId>jakarta.json</artifactId>
-			<version>2.0.1</version>
-		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.jena/jena-base -->
 		<dependency>
 			<groupId>org.apache.jena</groupId>
 			<artifactId>jena-base</artifactId>
-			<version>5.6.0</version>
+			<version>${jena.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1293,20 +1515,21 @@
 		<dependency>
 			<groupId>org.apache.jena</groupId>
 			<artifactId>jena-core</artifactId>
-			<version>5.6.0</version>
+			<version>${jena.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.jena/jena-tdb2 -->
 		<dependency>
 			<groupId>org.apache.jena</groupId>
 			<artifactId>jena-tdb2</artifactId>
-			<version>5.6.0</version>
+			<version>${jena.version}</version>
 		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.jsoup/jsoup -->
 		<dependency>
 			<groupId>org.jsoup</groupId>
 			<artifactId>jsoup</artifactId>
-			<version>1.18.1</version>
+			<version>1.23.2</version>
 			<exclusions>
-				<exclusion>
+				<exclusion> 
 					<groupId>*</groupId>
 					<artifactId>*</artifactId>
 				</exclusion>
@@ -1316,18 +1539,19 @@
 		<dependency>
 			<groupId>org.commonmark</groupId>
 			<artifactId>commonmark</artifactId>
-			<version>0.28.0</version>
+			<version>${commonmark.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.commonmark/commonmark-ext-gfm-tables -->
 		<dependency>
 			<groupId>org.commonmark</groupId>
 			<artifactId>commonmark-ext-gfm-tables</artifactId>
-			<version>0.28.0</version>
+			<version>${commonmark.version}</version>
 		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/com.github.jsqlparser/jsqlparser -->
 		<dependency>
-			<groupId>com.github.jsqlparser</groupId>
-			<artifactId>jsqlparser</artifactId>
-			<version>3.1</version>
+		    <groupId>com.github.jsqlparser</groupId>
+		    <artifactId>jsqlparser</artifactId>
+		    <version>5.3</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1339,7 +1563,7 @@
 		<dependency>
 			<groupId>org.apache.logging.log4j</groupId>
 			<artifactId>log4j-api</artifactId>
-			<version>2.25.4</version>
+			<version>${log4j2.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1351,7 +1575,7 @@
 		<dependency>
 			<groupId>org.apache.logging.log4j</groupId>
 			<artifactId>log4j-core</artifactId>
-			<version>2.25.4</version>
+			<version>${log4j2.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1366,11 +1590,11 @@
 			<artifactId>disruptor</artifactId>
 			<version>3.4.4</version>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.apache.logging.log4j/log4j-web -->
+		<!-- Source: https://mvnrepository.com/artifact/org.apache.logging.log4j/log4j-jakarta-web -->
 		<dependency>
 			<groupId>org.apache.logging.log4j</groupId>
-			<artifactId>log4j-web</artifactId>
-			<version>2.25.4</version>
+			<artifactId>log4j-jakarta-web</artifactId>
+			<version>${log4j2.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1381,7 +1605,7 @@
 		<dependency>
 			<groupId>org.apache.logging.log4j</groupId>
 			<artifactId>log4j-slf4j2-impl</artifactId>
-			<version>2.25.4</version>
+			<version>${log4j2.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>com.github.f4b6a3</groupId>
@@ -1391,7 +1615,7 @@
 		<dependency>
 			<groupId>org.mariadb.jdbc</groupId>
 			<artifactId>mariadb-java-client</artifactId>
-			<version>1.1.9</version>
+			<version>2.7.14</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1402,7 +1626,7 @@
 		<dependency>
 			<groupId>org.apache.poi</groupId>
 			<artifactId>poi</artifactId>
-			<version>5.5.1</version>
+			<version>${poi.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1420,7 +1644,7 @@
 		<dependency>
 			<groupId>org.apache.poi</groupId>
 			<artifactId>poi-ooxml</artifactId>
-			<version>5.5.1</version>
+			<version>${poi.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1452,19 +1676,31 @@
 		<dependency>
 			<groupId>org.apache.poi</groupId>
 			<artifactId>poi-ooxml-lite</artifactId>
-			<version>5.5.1</version>
+			<version>${poi.version}</version>
+			<exclusions>
+				<exclusion>
+					<groupId>org.apache.xmlbeans</groupId>
+					<artifactId>xmlbeans</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.poi/poi-ooxml-full -->
 		<dependency>
 			<groupId>org.apache.poi</groupId>
 			<artifactId>poi-ooxml-full</artifactId>
-			<version>5.5.1</version>
+			<version>${poi.version}</version>
+			<exclusions>
+				<exclusion>
+					<groupId>org.apache.xmlbeans</groupId>
+					<artifactId>xmlbeans</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.poi/poi-scratchpad -->
 		<dependency>
 			<groupId>org.apache.poi</groupId>
 			<artifactId>poi-scratchpad</artifactId>
-			<version>5.5.1</version>
+			<version>${poi.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -1489,7 +1725,7 @@
 		<dependency>
 			<groupId>com.github.pjfanning</groupId>
 			<artifactId>excel-streaming-reader</artifactId>
-			<version>5.2.0</version>
+			<version>5.3.0</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -1503,16 +1739,12 @@
 			<artifactId>univocity-parsers</artifactId>
 			<version>2.9.1</version>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/com.github.waffle/waffle-jna -->
+		<!-- Source: https://mvnrepository.com/artifact/com.github.waffle/waffle-jna-jakarta -->
 		<dependency>
-			<groupId>com.github.waffle</groupId>
-			<artifactId>waffle-jna</artifactId>
-			<version>3.5.1</version>
-			<exclusions>
-				<exclusion>
-					<groupId>com.google.errorprone</groupId>
-					<artifactId>error_prone_annotations</artifactId>
-				</exclusion>
+		    <groupId>com.github.waffle</groupId>
+		    <artifactId>waffle-jna-jakarta</artifactId>
+		    <version>3.6.0</version>
+		    <exclusions>
 				<exclusion>
 					<groupId>com.github.ben-manes.caffeine</groupId>
 					<artifactId>caffeine</artifactId>
@@ -1535,15 +1767,11 @@
 		<dependency>
 			<groupId>com.github.ben-manes.caffeine</groupId>
 			<artifactId>caffeine</artifactId>
-			<version>3.1.8</version>
+			<version>3.2.4</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.errorprone</groupId>
 					<artifactId>error_prone_annotations</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.checkerframework</groupId>
-					<artifactId>checker-qual</artifactId>
 				</exclusion>
 			</exclusions>
 		</dependency>
@@ -1551,22 +1779,23 @@
 		<dependency>
 			<groupId>net.java.dev.jna</groupId>
 			<artifactId>jna</artifactId>
-			<version>5.17.0</version>
+			<version>${jna.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/net.java.dev.jna/jna-platform -->
 		<dependency>
 			<groupId>net.java.dev.jna</groupId>
 			<artifactId>jna-platform</artifactId>
-			<version>5.17.0</version>
+			<version>${jna.version}</version>
 		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.apache.xmlbeans/xmlbeans -->
 		<dependency>
 			<groupId>org.apache.xmlbeans</groupId>
 			<artifactId>xmlbeans</artifactId>
-			<version>5.3.0</version>
+			<version>5.4.0</version>
 			<exclusions>
 				<exclusion>
-					<groupId>*</groupId>
-					<artifactId>*</artifactId>
+					<groupId>org.apache.logging.log4j</groupId>
+					<artifactId>log4j-api</artifactId>
 				</exclusion>
 			</exclusions>
 		</dependency>
@@ -1604,7 +1833,7 @@
 		<dependency>
 			<groupId>org.eclipse.rdf4j</groupId>
 			<artifactId>rdf4j-repository-sail</artifactId>
-			<version>5.2.0</version>
+			<version>${rdf4j.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.fasterxml.jackson.core</groupId>
@@ -1640,20 +1869,23 @@
 		<dependency>
 			<groupId>org.eclipse.rdf4j</groupId>
 			<artifactId>rdf4j-sail-nativerdf</artifactId>
-			<version>5.2.0</version>
+			<version>${rdf4j.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.guava</groupId>
 					<artifactId>guava</artifactId>
 				</exclusion>
-				<exclusion>
-					<groupId>at.yawk.lz4</groupId>
-	   				<artifactId>lz4-java</artifactId>
-				</exclusion>
+				<!-- for when we update to v6 -->
 				<exclusion>
 					<groupId>org.jetbrains.kotlin</groupId>
 					<artifactId>*</artifactId>
 				</exclusion>
+				<!-- can remove when updated to v6 -->
+				<exclusion>
+					<groupId>org.lz4</groupId>
+					<artifactId>lz4-java</artifactId>
+				</exclusion>
+				<!-- for when we update to v6 -->
 				<exclusion>
 					<groupId>org.slf4j</groupId>
 					<artifactId>*</artifactId>
@@ -1661,17 +1893,16 @@
 			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.lz4/lz4-java -->
-		<!-- CVE-2025-66566: migrated from org.lz4 (relocated), bumped to 1.10.4 -->
 		<dependency>
-	   		<groupId>at.yawk.lz4</groupId>
-	   		<artifactId>lz4-java</artifactId>
-	    	<version>1.10.4</version>
+			<groupId>at.yawk.lz4</groupId>
+			<artifactId>lz4-java</artifactId>
+			<version>${lz4.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.eclipse.rdf4j/rdf4j-sail-memory -->
 		<dependency>
 			<groupId>org.eclipse.rdf4j</groupId>
 			<artifactId>rdf4j-sail-memory</artifactId>
-			<version>5.2.0</version>
+			<version>${rdf4j.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -1683,7 +1914,7 @@
 		<dependency>
 			<groupId>org.eclipse.rdf4j</groupId>
 			<artifactId>rdf4j-rio-rdfxml</artifactId>
-			<version>5.2.0</version>
+			<version>${rdf4j.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>commons-io</groupId>
@@ -1695,7 +1926,7 @@
 		<dependency>
 			<groupId>org.eclipse.rdf4j</groupId>
 			<artifactId>rdf4j-sail-inferencer</artifactId>
-			<version>5.2.0</version>
+			<version>${rdf4j.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.guava</groupId>
@@ -1717,16 +1948,8 @@
 		<dependency>
 			<groupId>org.quartz-scheduler</groupId>
 			<artifactId>quartz</artifactId>
-			<version>2.5.2</version>
+			<version>${quartz.version}</version>
 			<exclusions>
-				<exclusion>
-					<groupId>com.zaxxer</groupId>
-					<artifactId>HikariCP-java7</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>com.mchange</groupId>
-					<artifactId>c3p0</artifactId>
-				</exclusion>
 				<exclusion>
 					<groupId>jakarta.xml.bind</groupId>
 					<artifactId>jakarta.xml.bind-api</artifactId>
@@ -1741,7 +1964,7 @@
 		<dependency>
 			<groupId>org.quartz-scheduler</groupId>
 			<artifactId>quartz-jobs</artifactId>
-			<version>2.5.2</version>
+			<version>${quartz.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.quartz-scheduler</groupId>
@@ -1763,13 +1986,7 @@
 		<dependency>
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
-			<version>42.7.11</version>
-			<exclusions>
-				<exclusion>
-					<groupId>org.checkerframework</groupId>
-					<artifactId>checker-qual</artifactId>
-				</exclusion>
-			</exclusions>
+			<version>42.7.15</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.pgvector/pgvector -->
 		<dependency>
@@ -1789,6 +2006,10 @@
 			<artifactId>commons-validator</artifactId>
 			<version>1.10.1</version>
 			<exclusions>
+				<exclusion>
+					<groupId>commons-logging</groupId>
+					<artifactId>commons-logging</artifactId>
+				</exclusion>
 				<exclusion>
 					<groupId>commons-beanutils</groupId>
 					<artifactId>commons-beanutils</artifactId>
@@ -1811,11 +2032,11 @@
 				</exclusion>
 			</exclusions>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bcpkix-jdk18on -->
+		<!-- Source: https://mvnrepository.com/artifact/org.bouncycastle/bcpkix-fips -->
 		<dependency>
 			<groupId>org.bouncycastle</groupId>
-			<artifactId>bcpkix-jdk18on</artifactId>
-			<version>1.78.1</version>
+			<artifactId>bcpkix-fips</artifactId>
+			<scope>compile</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.kohsuke/github-api -->
 		<dependency>
@@ -1845,38 +2066,52 @@
 		<dependency>
 			<groupId>org.json</groupId>
 			<artifactId>json</artifactId>
-			<version>20240205</version>
+			<version>20260719</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-core -->
-		<!-- GHSA-72hv-8253-57qq: bumped from 2.20.0 -->
 		<dependency>
 			<groupId>com.fasterxml.jackson.core</groupId>
 			<artifactId>jackson-core</artifactId>
-			<version>2.22.0</version>
+			<version>${jackson2.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-databind -->
 		<dependency>
 			<groupId>com.fasterxml.jackson.core</groupId>
 			<artifactId>jackson-databind</artifactId>
-			<version>2.22.0</version>
+			<version>${jackson2.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.core/jackson-annotations -->
 		<dependency>
 			<groupId>com.fasterxml.jackson.core</groupId>
 			<artifactId>jackson-annotations</artifactId>
-			<version>2.22</version>
+			<version>${jackson2.annotations.version}</version>
+		</dependency>
+		<!-- Reads kubeconfig files (prerna.util.k8s). Already on the classpath through
+		     json-schema-validator; declared so the connector does not hang on a transitive.
+		     The version is managed above. -->
+		<!-- Source: https://mvnrepository.com/artifact/tools.jackson.dataformat/jackson-dataformat-yaml -->
+		<dependency>
+			<groupId>tools.jackson.dataformat</groupId>
+			<artifactId>jackson-dataformat-yaml</artifactId>
+		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/io.swagger.core.v3/swagger-annotations-jakarta -->
+		<!-- Annotations only: describes AbstractReactor2 inputs for the OpenAPI document Monolith exports -->
+		<dependency>
+			<groupId>io.swagger.core.v3</groupId>
+			<artifactId>swagger-annotations-jakarta</artifactId>
+			<version>${swagger.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.jackson.datatype/jackson-datatype-jsr310 -->
 		<dependency>
 			<groupId>com.fasterxml.jackson.datatype</groupId>
 			<artifactId>jackson-datatype-jsr310</artifactId>
-			<version>2.22.0</version>
+			<version>${jackson2.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.amazon.redshift/redshift-jdbc42 -->
 		<dependency>
 			<groupId>com.amazon.redshift</groupId>
 			<artifactId>redshift-jdbc42</artifactId>
-			<version>2.1.0.29</version>
+			<version>2.2.2</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/io.trino/trino-jdbc -->
 		<dependency>
@@ -1955,7 +2190,7 @@
 		<dependency>
 			<groupId>net.minidev</groupId>
 			<artifactId>json-smart</artifactId>
-			<version>2.6.0</version>
+			<version>2.6.1</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.ow2.asm</groupId>
@@ -1974,10 +2209,6 @@
 				</exclusion>
 			</exclusions>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/au.com.bytecode/opencsv -->
-		<!--
-		<dependency><groupId>au.com.bytecode</groupId><artifactId>opencsv</artifactId><version>2.4</version></dependency>
-		-->
 		<!-- Source: https://mvnrepository.com/artifact/org.semarglproject/semargl-rdf -->
 		<dependency>
 			<groupId>org.semarglproject</groupId>
@@ -2016,19 +2247,19 @@
 		<dependency>
 			<groupId>io.opentelemetry</groupId>
 			<artifactId>opentelemetry-sdk</artifactId>
-			<version>1.53.0</version>
+			<version>1.67.0</version>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/javax.ws.rs/javax.ws.rs-api -->
+		<!-- Source: https://mvnrepository.com/artifact/jakarta.ws.rs/jakarta.ws.rs-api -->
 		<dependency>
-			<groupId>javax.ws.rs</groupId>
-			<artifactId>javax.ws.rs-api</artifactId>
-			<version>2.1.1</version>
+		    <groupId>jakarta.ws.rs</groupId>
+		    <artifactId>jakarta.ws.rs-api</artifactId>
+		    <version>4.0.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.freemarker/freemarker -->
 		<dependency>
 			<groupId>org.freemarker</groupId>
 			<artifactId>freemarker</artifactId>
-			<version>2.3.34</version>
+			<version>2.3.35</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.azure/azure-json -->
 		<dependency>
@@ -2062,17 +2293,13 @@
 					<groupId>com.fasterxml.jackson.core</groupId>
 					<artifactId>*</artifactId>
 				</exclusion>
-				<exclusion>
-					<groupId>com.fasterxml.jackson.datatype</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
 			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.nimbusds/oauth2-oidc-sdk -->
 		<dependency>
 			<groupId>com.nimbusds</groupId>
 			<artifactId>oauth2-oidc-sdk</artifactId>
-			<version>11.26</version>
+			<version>11.33</version>
 			<exclusions>
 				<exclusion>
 					<groupId>net.minidev</groupId>
@@ -2101,10 +2328,6 @@
 				<exclusion>
 					<groupId>net.java.dev.jna</groupId>
 					<artifactId>jna-platform</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>net.minidev</groupId>
-					<artifactId>json-smart</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>io.projectreactor</groupId>
@@ -2168,7 +2391,7 @@
 		<dependency>
 			<groupId>org.wikidata.wdtk</groupId>
 			<artifactId>wdtk-wikibaseapi</artifactId>
-			<version>0.9.0</version>
+			<version>${wdtk.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -2179,7 +2402,7 @@
 		<dependency>
 			<groupId>org.wikidata.wdtk</groupId>
 			<artifactId>wdtk-datamodel</artifactId>
-			<version>0.9.0</version>
+			<version>${wdtk.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -2190,7 +2413,7 @@
 		<dependency>
 			<groupId>org.wikidata.wdtk</groupId>
 			<artifactId>wdtk-util</artifactId>
-			<version>0.9.0</version>
+			<version>${wdtk.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -2202,26 +2425,73 @@
 		<dependency>
 			<groupId>net.snowflake</groupId>
 			<artifactId>snowflake-jdbc</artifactId>
-			<version>3.22.0</version>
+			<version>4.3.4</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc -->
 		<dependency>
-			<groupId>com.clickhouse</groupId>
-			<artifactId>clickhouse-jdbc</artifactId>
-			<version>0.6.3</version>
+		    <groupId>com.clickhouse</groupId>
+		    <artifactId>clickhouse-jdbc</artifactId>
+		    <version>0.9.8</version>
+		    <exclusions>
+		    	<exclusion>
+		    		<groupId>org.ow2.asm</groupId>
+		    		<artifactId>asm</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+		    		<groupId>org.roaringbitmap</groupId>
+		    		<artifactId>RoaringBitmap</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+		    		<groupId>org.roaringbitmap</groupId>
+		    		<artifactId>RoaringBitmap</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+		    		<groupId>commons-io</groupId>
+		    		<artifactId>commons-io</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+		    		<groupId>org.apache.httpcomponents.client5</groupId>
+		    		<artifactId>httpclient5</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+		    		<groupId>org.apache.httpcomponents.core5</groupId>
+		    		<artifactId>httpcore5</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+		    		<groupId>org.apache.httpcomponents.core5</groupId>
+		    		<artifactId>httpcore5-h2</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+		    		<groupId>com.google.errorprone</groupId>
+		    		<artifactId>error_prone_annotations</artifactId>
+		    	</exclusion>
+		    	<exclusion>
+					<groupId>at.yawk.lz4</groupId>
+	   				<artifactId>lz4-java</artifactId>
+				</exclusion>
+		    	<exclusion>
+		    		<groupId>org.slf4j</groupId>
+		    		<artifactId>*</artifactId>
+		    	</exclusion>
+		    </exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/io.github.classgraph/classgraph -->
 		<dependency>
 			<groupId>io.github.classgraph</groupId>
 			<artifactId>classgraph</artifactId>
-			<version>4.8.184</version>
+			<version>4.8.201</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.janusgraph/janusgraph-core -->
 		<dependency>
 			<groupId>org.janusgraph</groupId>
 			<artifactId>janusgraph-core</artifactId>
-			<version>1.2.0-20250812-182757.f621a1c</version>
+    		<version>1.2.0-20260818-222253.cbd6fc2</version>
 			<exclusions>
+				<!-- commons-configuration 1.x (no fix upstream): no class on our classpath references it, janusgraph/tinkerpop use configuration2 -->
+				<exclusion>
+					<groupId>commons-configuration</groupId>
+					<artifactId>commons-configuration</artifactId>
+				</exclusion>
 				<exclusion>
 					<groupId>org.apache.tinkerpop</groupId>
 					<artifactId>*</artifactId>
@@ -2235,28 +2505,12 @@
 					<artifactId>javassist</artifactId>
 				</exclusion>
 				<exclusion>
-					<groupId>com.google.errorprone</groupId>
-					<artifactId>error_prone_annotations</artifactId>
-				</exclusion>
-				<exclusion>
 					<groupId>commons-codec</groupId>
 					<artifactId>commons-codec</artifactId>
 				</exclusion>
 				<exclusion>
-					<groupId>commons-io</groupId>
-					<artifactId>commons-io</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>commons-logging</groupId>
-					<artifactId>commons-logging</artifactId>
-				</exclusion>
-				<exclusion>
 					<groupId>org.apache.commons</groupId>
 					<artifactId>commons-text</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.apache.commons</groupId>
-					<artifactId>commons-lang3</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>com.github.ben-manes.caffeine</groupId>
@@ -2269,6 +2523,10 @@
 				<exclusion>
 					<groupId>org.apache.commons</groupId>
 		    		<artifactId>commons-configuration2</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.locationtech.jts</groupId>
+					<artifactId>jts-core</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -2292,7 +2550,7 @@
 		<dependency>
 		    <groupId>org.apache.commons</groupId>
 		    <artifactId>commons-configuration2</artifactId>
-		    <version>2.13.0</version>
+		    <version>2.15.0</version>
 		</dependency>
 		<!-- html to pdf -->
 		<!-- Source: https://mvnrepository.com/artifact/org.xhtmlrenderer/flying-saucer-pdf -->
@@ -2305,18 +2563,6 @@
 					<groupId>xml-apis</groupId>
 					<artifactId>xml-apis</artifactId>
 				</exclusion>
-				<exclusion>
-					<groupId>commons-io</groupId>
-					<artifactId>commons-io</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>commons-logging</groupId>
-					<artifactId>commons-logging</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.slf4j</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
 			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/de.ruedigermoeller/fst -->
@@ -2325,6 +2571,11 @@
 			<artifactId>fst</artifactId>
 			<version>3.0.4-jdk17</version>
 			<exclusions>
+				<!-- fst-3.0.4-jdk17's pom decalres maven-bundle-plugin as a build-tool and erroneously as a dependency. -->
+				<exclusion>
+					<groupId>org.apache.felix</groupId>
+					<artifactId>maven-bundle-plugin</artifactId>
+				</exclusion>
 				<exclusion>
 					<groupId>com.fasterxml.jackson.core</groupId>
 					<artifactId>*</artifactId>
@@ -2344,10 +2595,6 @@
 				<exclusion>
 					<groupId>commons-lang</groupId>
 					<artifactId>commons-lang</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.apache.commons</groupId>
-					<artifactId>commons-lang3</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>org.apache.commons</groupId>
@@ -2371,10 +2618,6 @@
 				</exclusion>
 				<exclusion>
 					<groupId>org.codehaus.plexus</groupId>
-					<artifactId>plexus-classworlds</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.codehaus.plexus</groupId>
 					<artifactId>plexus-component-annotations</artifactId>
 				</exclusion>
 				<exclusion>
@@ -2393,10 +2636,6 @@
 					<groupId>org.slf4j</groupId>
 					<artifactId>*</artifactId>
 				</exclusion>
-				<exclusion>
-					<groupId>junit</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
 			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.maven/maven-core -->
@@ -2408,10 +2647,6 @@
 				<exclusion>
 					<groupId>com.google.guava</groupId>
 					<artifactId>guava</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.apache.commons</groupId>
-					<artifactId>commons-lang3</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>org.codehaus.plexus</groupId>
@@ -2436,12 +2671,6 @@
 			<groupId>org.apache.maven.shared</groupId>
 			<artifactId>maven-invoker</artifactId>
 			<version>3.3.0</version>
-			<exclusions>
-				<exclusion>
-					<groupId>commons-io</groupId>
-					<artifactId>commons-io</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.osgi/org.osgi.util.function -->
 		<dependency>
@@ -2459,20 +2688,20 @@
 		<dependency>
 			<groupId>org.objenesis</groupId>
 			<artifactId>objenesis</artifactId>
-			<version>3.3</version>
+			<version>3.6</version>
 		</dependency>
 
 		<!-- Source: https://mvnrepository.com/artifact/org.codehaus.plexus/plexus-classworlds -->
 		<dependency>
 			<groupId>org.codehaus.plexus</groupId>
 			<artifactId>plexus-classworlds</artifactId>
-			<version>2.8.0</version>
+			<version>2.11.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.codehaus.plexus/plexus-component-annotations -->
 		<dependency>
 			<groupId>org.codehaus.plexus</groupId>
 			<artifactId>plexus-component-annotations</artifactId>
-			<version>2.1.0</version>
+			<version>2.2.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.codehaus.plexus/plexus-container-default -->
 		<dependency>
@@ -2498,23 +2727,13 @@
 		<dependency>
 			<groupId>org.graphstream</groupId>
 			<artifactId>gs-core</artifactId>
-			<exclusions>
-				<exclusion>
-					<groupId>junit</groupId>
-					<artifactId>junit</artifactId>
-				</exclusion>
-			</exclusions>
-			<version>2.0</version>
+			<version>${graphstream.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.graphstream/gs-algo -->
 		<dependency>
 			<groupId>org.graphstream</groupId>
 			<artifactId>gs-algo</artifactId>
 			<exclusions>
-				<exclusion>
-					<groupId>junit</groupId>
-					<artifactId>junit</artifactId>
-				</exclusion>
 				<exclusion>
 					<groupId>org.jfree</groupId>
 					<artifactId>jfreechart</artifactId>
@@ -2524,7 +2743,7 @@
 					<artifactId>commons-math3</artifactId>
 				</exclusion>
 			</exclusions>
-			<version>2.0</version>
+			<version>${graphstream.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.jfree/jfreechart -->
 		<!-- patch update and excluded from graphstream algo that used
@@ -2538,11 +2757,14 @@
 		<dependency>
 			<groupId>org.owasp.esapi</groupId>
 			<artifactId>esapi</artifactId>
+			<!-- stay on 2.6.2.0: 2.7.0.0 blocks encodeForSQL unless opted in, and Utility.java/WebUtility call it -->
 			<version>2.6.2.0</version>
+			<classifier>jakarta</classifier>
 			<exclusions>
+				<!-- commons-configuration 1.x (no fix upstream) is only used by ESAPI's access controller, which we do not call -->
 				<exclusion>
-					<groupId>log4j</groupId>
-					<artifactId>*</artifactId>
+					<groupId>commons-configuration</groupId>
+					<artifactId>commons-configuration</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -2569,6 +2791,10 @@
 					<artifactId>httpclient5</artifactId>
 				</exclusion>
 				<exclusion>
+					<groupId>org.apache.httpcomponents.core5</groupId>
+					<artifactId>httpcore5</artifactId>
+				</exclusion>
+				<exclusion>
 					<groupId>commons-lang</groupId>
 					<artifactId>commons-lang</artifactId>
 				</exclusion>
@@ -2584,16 +2810,6 @@
 			<artifactId>re2j</artifactId>
 			<version>1.7</version>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.eclipse.jetty/jetty-io -->
-		<!-- 
-		<dependency><groupId>org.eclipse.jetty</groupId><artifactId>jetty-io</artifactId><version>9.4.12.v20180830</version></dependency><dependency><groupId>com.github.ulisesbocchio</groupId><artifactId>jasypt-spring-boot-starter</artifactId><version>2.0.0</version></dependency>
-		-->
-		<!-- Source: https://mvnrepository.com/artifact/org.jasypt/jasypt -->
-		<dependency>
-			<groupId>org.jasypt</groupId>
-			<artifactId>jasypt</artifactId>
-			<version>1.9.3</version>
-		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.commons/commons-exec -->
 		<dependency>
 			<groupId>org.apache.commons</groupId>
@@ -2601,27 +2817,14 @@
 			<version>1.5.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.zookeeper/zookeeper -->
-		<!-- CVE-2026-24308, CVE-2026-24281: bumped from 3.9.4 -->
 		<dependency>
 			<groupId>org.apache.zookeeper</groupId>
 			<artifactId>zookeeper</artifactId>
-			<version>3.9.5</version>
+			<version>3.9.6</version>
 			<exclusions>
-				<exclusion>
-					<groupId>ch.qos.logback</groupId>
-					<artifactId>logback-classic</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>ch.qos.logback</groupId>
-					<artifactId>logback-core</artifactId>
-				</exclusion>
 				<exclusion>
 					<groupId>commons-io</groupId>
 					<artifactId>commons-io</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>log4j</groupId>
-					<artifactId>*</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -2633,7 +2836,7 @@
 		<dependency>
 			<groupId>org.apache.curator</groupId>
 			<artifactId>curator-framework</artifactId>
-			<version>5.9.0</version>
+			<version>${curator.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.guava</groupId>
@@ -2653,7 +2856,7 @@
 		<dependency>
 			<groupId>org.apache.curator</groupId>
 			<artifactId>curator-recipes</artifactId>
-			<version>5.9.0</version>
+			<version>${curator.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>*</groupId>
@@ -2665,7 +2868,7 @@
 		<dependency>
 			<groupId>org.elasticsearch.plugin</groupId>
 			<artifactId>x-pack-sql-jdbc</artifactId>
-			<version>9.4.2</version>
+			<version>9.5.5</version>
 		</dependency>
 		<!-- self hostged -->
 		<dependency>
@@ -2719,7 +2922,7 @@
 		<dependency>
 			<groupId>org.apache.pdfbox</groupId>
 			<artifactId>pdfbox</artifactId>
-			<version>3.0.7</version>
+			<version>3.0.8</version>
 			<exclusions>
 				<exclusion>
 					<groupId>commons-logging</groupId>
@@ -2769,13 +2972,16 @@
 		<dependency>
 			<groupId>com.databricks</groupId>
 			<artifactId>databricks-jdbc</artifactId>
-			<version>2.7.4</version>
+			<version>${databricks.jdbc.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.hierynomus/sshj -->
+		<!-- Version 0.41.0 updates SSHJ's cryptography baseline. Keep this synchronized
+			 with Monolith/pom.xml, which removes non-FIPS bcprov/bcpkix/bcutil-jdk18on
+			 at runtime in the fips profile. -->
 		<dependency>
 			<groupId>com.hierynomus</groupId>
 			<artifactId>sshj</artifactId>
-			<version>0.39.0</version>
+			<version>0.41.0</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -2787,7 +2993,7 @@
 		<dependency>
 			<groupId>org.apache.commons</groupId>
 			<artifactId>commons-text</artifactId>
-			<version>1.14.0</version>
+			<version>1.15.0</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.apache.commons</groupId>
@@ -2805,13 +3011,13 @@
 		<dependency>
 			<groupId>org.xerial.snappy</groupId>
 			<artifactId>snappy-java</artifactId>
-			<version>1.1.10.8</version>
+			<version>1.1.10.10</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.apache.tika/tika-core -->
 		<dependency>
 			<groupId>org.apache.tika</groupId>
 			<artifactId>tika-core</artifactId>
-			<version>3.2.2</version>
+			<version>${tika.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>commons-io</groupId>
@@ -2824,16 +3030,12 @@
 			</exclusions>
 		</dependency>
 		<!--  Weaviate Vector Engine -->
-		<!-- Source: https://mvnrepository.com/artifact/io.weaviate/client -->
+		<!-- Source: https://mvnrepository.com/artifact/io.weaviate/client6 -->
 		<dependency>
 			<groupId>io.weaviate</groupId>
-			<artifactId>client</artifactId>
-			<version>5.5.0</version>
+			<artifactId>client6</artifactId>
+			<version>6.3.0</version>
 			<exclusions>
-				<exclusion>
-					<groupId>com.fasterxml.jackson.core</groupId>
-					<artifactId>*</artifactId>
-				</exclusion>
 				<exclusion>
 					<groupId>com.google.code.gson</groupId>
 					<artifactId>gson</artifactId>
@@ -2855,16 +3057,8 @@
 					<artifactId>error_prone_annotations</artifactId>
 				</exclusion>
 				<exclusion>
-					<groupId>com.google.j2objc</groupId>
-					<artifactId>j2objc-annotations</artifactId>
-				</exclusion>
-				<exclusion>
 					<groupId>com.nimbusds</groupId>
 					<artifactId>oauth2-oidc-sdk</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>net.minidev</groupId>
-					<artifactId>json-smart</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>org.apache.httpcomponents.client5</groupId>
@@ -2927,6 +3121,11 @@
 			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>transcribe</artifactId>
 		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/software.amazon.awssdk/secretsmanager -->
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>secretsmanager</artifactId>
+		</dependency>
 		<!-- self hosted athena jar -->
 		<dependency>
 			<groupId>com.amazon.athena</groupId>
@@ -2937,13 +3136,13 @@
 		<dependency>
 			<groupId>com.google.code.gson</groupId>
 			<artifactId>gson</artifactId>
-			<version>2.13.2</version>
+			<version>2.14.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.google.guava/guava -->
 		<dependency>
 			<groupId>com.google.guava</groupId>
 			<artifactId>guava</artifactId>
-			<version>33.3.1-jre</version>
+			<version>${guava.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.errorprone</groupId>
@@ -2963,27 +3162,15 @@
 		<dependency>
 			<groupId>com.google.protobuf</groupId>
 			<artifactId>protobuf-java-util</artifactId>
-			<version>4.31.1</version>
+			<version>4.33.5</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.code.gson</groupId>
 					<artifactId>gson</artifactId>
 				</exclusion>
 				<exclusion>
-					<groupId>com.google.guava</groupId>
-					<artifactId>guava</artifactId>
-				</exclusion>
-				<exclusion>
 					<groupId>com.google.errorprone</groupId>
 					<artifactId>error_prone_annotations</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>com.google.j2objc</groupId>
-					<artifactId>j2objc-annotations</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>com.google.guava</groupId>
-					<artifactId>failureaccess</artifactId>
 				</exclusion>
 			</exclusions>
 		</dependency>
@@ -3123,10 +3310,6 @@
 					<groupId>com.google.guava</groupId>
 					<artifactId>guava</artifactId>
 				</exclusion>
-				<exclusion>
-					<groupId>com.google.guava</groupId>
-					<artifactId>failureaccess</artifactId>
-				</exclusion>
 			</exclusions>
 		</dependency>
 		<dependency>
@@ -3164,21 +3347,20 @@
 				</exclusion>
 			</exclusions>
 		</dependency>
-		<!-- CVE-2025-66021: bumped from 20240325.1 -->
 		<dependency>
 			<groupId>com.googlecode.owasp-java-html-sanitizer</groupId>
 			<artifactId>owasp-java-html-sanitizer</artifactId>
-			<version>20260101.1</version>
+			<version>20260924.2</version>
 		</dependency>
 		<dependency>
 			<groupId>com.github.jai-imageio</groupId>
 			<artifactId>jai-imageio-jpeg2000</artifactId>
-			<version>1.4.0</version>
+			<version>${jai.imageio.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>com.github.jai-imageio</groupId>
 			<artifactId>jai-imageio-core</artifactId>
-			<version>1.4.0</version>
+			<version>${jai.imageio.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>org.apache.commons</groupId>
@@ -3194,10 +3376,6 @@
 					<groupId>com.google.code.gson</groupId>
 					<artifactId>gson</artifactId>
 				</exclusion>
-				<exclusion>
-					<groupId>com.google.errorprone</groupId>
-					<artifactId>error_prone_annotations</artifactId>
-				</exclusion>
 			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.github.albfernandez/juniversalchardet -->
@@ -3210,7 +3388,7 @@
 		<dependency>
 			<groupId>io.modelcontextprotocol.sdk</groupId>
 			<artifactId>mcp</artifactId>
-			<version>2.0.0</version>
+			<version>2.0.1</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -3230,7 +3408,20 @@
 		<dependency>
 			<groupId>io.projectreactor</groupId>
 			<artifactId>reactor-core</artifactId>
-			<version>3.7.8</version>
+			<version>3.8.7</version>
+		</dependency>
+		<!-- Stay on reactor-netty 1.2.x: 1.3.x requires Netty 4.2 and we are on 4.1. 1.2.18 is the
+			latest 1.2.x and runs on reactor-core 3.8. Declared directly, not managed, so the
+			version also wins in Monolith (azure-core-http-netty would otherwise pull 1.2.8) -->
+		<dependency>
+			<groupId>io.projectreactor.netty</groupId>
+			<artifactId>reactor-netty-core</artifactId>
+			<version>1.2.18</version>
+		</dependency>
+		<dependency>
+			<groupId>io.projectreactor.netty</groupId>
+			<artifactId>reactor-netty-http</artifactId>
+			<version>1.2.18</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.uuid/java-uuid-generator -->
 		<dependency>
@@ -3248,19 +3439,32 @@
 		<dependency>
 			<groupId>org.ow2.asm</groupId>
 			<artifactId>asm-commons</artifactId>
-			<version>9.9.1</version>
+			<version>${asm.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.ow2.asm/asm-util -->
 		<dependency>
 			<groupId>org.ow2.asm</groupId>
 			<artifactId>asm-util</artifactId>
-			<version>9.9.1</version>
+			<version>${asm.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.jetbrains.kotlin/kotlin-stdlib -->
 		<dependency>
 			<groupId>org.jetbrains.kotlin</groupId>
 			<artifactId>kotlin-stdlib</artifactId>
-			<version>1.9.25</version>
+			<version>2.1.0</version>
+			<exclusions>
+			<exclusion>
+				<groupId>org.jetbrains</groupId>
+		   		<artifactId>annotations</artifactId>
+			</exclusion>
+			</exclusions>
+		</dependency>
+		<!-- Source: https://mvnrepository.com/artifact/org.jetbrains/annotations -->
+		<!-- for when we update eclipse rdf4j to v6 -->
+		<dependency>
+		    <groupId>org.jetbrains</groupId>
+		    <artifactId>annotations</artifactId>
+		    <version>26.0.2</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/io.livekit/livekit-server -->
 		<dependency>
@@ -3299,6 +3503,10 @@
 					<groupId>org.jetbrains.kotlin</groupId>
 					<artifactId>kotlin-stdlib-jdk8</artifactId>
 				</exclusion>
+				<exclusion>
+					<groupId>org.jetbrains.kotlin</groupId>
+					<artifactId>kotlin-stdlib-common</artifactId>
+				</exclusion>
 			</exclusions>
 		</dependency>
 		<!-- jars added to shade-dependencies -->
@@ -3306,7 +3514,7 @@
 		<dependency>
 			<groupId>org.apache.parquet</groupId>
 			<artifactId>parquet-avro</artifactId>
-			<version>1.15.2</version>
+			<version>1.18.1</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.xerial.snappy</groupId>
@@ -3330,7 +3538,7 @@
 		<dependency>
 			<groupId>org.apache.hadoop</groupId>
 			<artifactId>hadoop-client-api</artifactId>
-			<version>3.3.6</version>
+			<version>${hadoop.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.xerial.snappy</groupId>
@@ -3342,7 +3550,7 @@
 		<dependency>
 			<groupId>org.apache.hadoop</groupId>
 			<artifactId>hadoop-client-runtime</artifactId>
-			<version>3.3.6</version>
+			<version>${hadoop.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.xerial.snappy</groupId>
@@ -3351,10 +3559,6 @@
 				<exclusion>
 					<groupId>commons-logging</groupId>
 					<artifactId>commons-logging</artifactId>
-				</exclusion>
-				<exclusion>
-					<groupId>org.apache.avro</groupId>
-					<artifactId>avro</artifactId>
 				</exclusion>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -3368,14 +3572,14 @@
 		<dependency>
 			<groupId>org.junit.jupiter</groupId>
 			<artifactId>junit-jupiter</artifactId>
-			<version>6.0.0</version>
+			<version>${junit.version}</version>
 			<scope>test</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.junit.platform/junit-platform-suite -->
 		<dependency>
 			<groupId>org.junit.platform</groupId>
 			<artifactId>junit-platform-suite</artifactId>
-			<version>6.0.0</version>
+			<version>${junit.version}</version>
 			<scope>test</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.testcontainers/testcontainers -->

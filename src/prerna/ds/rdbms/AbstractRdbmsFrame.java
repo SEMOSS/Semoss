@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.ds.rdbms;
 
-import java.io.IOException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -54,14 +53,12 @@ import prerna.query.querystruct.transform.QSAliasToPhysicalConverter;
 import prerna.query.querystruct.transform.QSRenameTableConverter;
 import prerna.rdf.engine.wrappers.RawRDBMSSelectWrapper;
 import prerna.reactor.imports.ImportUtility;
-import prerna.ui.components.playsheets.datamakers.DataMakerComponent;
-import prerna.util.Constants;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
 public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractRdbmsFrame.class);
-	
+
 	protected Connection conn = null;
 	protected String database = null;
 	protected String schema = null;
@@ -69,7 +66,7 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 	protected RdbmsFrameBuilder builder = null;
 
 	public AbstractRdbmsFrame() {
-		this.frameName = "RDBMSFRAME_" + UUID.randomUUID().toString().toUpperCase().replaceAll("-", "_");
+		this.frameName = "RDBMSFRAME_" + UUID.randomUUID().toString().toUpperCase().replace("-", "_");
 		try {
 			this.initConnAndBuilder();
 		} catch (Exception e) {
@@ -77,29 +74,29 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 		}
 		this.originalName = this.frameName;
 	}
-	
+
 	public AbstractRdbmsFrame(String tableName) {
-		if(tableName != null && !tableName.isEmpty()) {
+		if (tableName != null && !tableName.isEmpty()) {
 			this.frameName = tableName;
 		} else {
-			this.frameName = "RDBMSFRAME_" + UUID.randomUUID().toString().toUpperCase().replaceAll("-", "_");
+			this.frameName = "RDBMSFRAME_" + UUID.randomUUID().toString().toUpperCase().replace("-", "_");
 		}
 		try {
 			this.initConnAndBuilder();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to initialize connection and builder for sql frame {}", this.frameName, e);
 			throw new IllegalArgumentException("Error generating new sql frame", e);
 		}
 		this.originalName = this.frameName;
 	}
-	
+
 	public AbstractRdbmsFrame(String[] headers) {
 		this();
 
 		// assume all types are string
 		int numHeaders = headers.length;
 		String[] types = new String[numHeaders];
-		for(int i = 0; i < numHeaders; i++) {
+		for (int i = 0; i < numHeaders; i++) {
 			types[i] = "STRING";
 		}
 
@@ -108,7 +105,7 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 		syncHeaders();
 		this.originalName = this.frameName;
 	}
-	
+
 	public AbstractRdbmsFrame(String[] headers, String[] types) {
 		this();
 		ImportUtility.parseHeadersAndTypeIntoMeta(this, headers, types, this.frameName);
@@ -116,60 +113,60 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 		syncHeaders();
 		this.originalName = this.frameName;
 	}
-	
+
 	/**
-	 * This method needs to define the following class variables:
-	 * Connection conn
-	 * String schema
-	 * AbstractSqlQueryUtil util
-	 * RdbmsFrameBuilder builder
-	 * This is necessary for this class and its subclasses to work
+	 * This method needs to define the following class variables: Connection conn
+	 * String schema AbstractSqlQueryUtil util RdbmsFrameBuilder builder This is
+	 * necessary for this class and its subclasses to work
+	 * 
 	 * @throws Exception
 	 */
 	protected abstract void initConnAndBuilder() throws Exception;
-	
+
 	//////////////////////////////////////////////////////////////////////////////////////////////////////
-	
+
 	public AbstractSqlQueryUtil getQueryUtil() {
 		return this.util;
 	}
-	
+
 	public RdbmsFrameBuilder getBuilder() {
 		return this.builder;
 	}
-	
+
 	public Connection getConn() {
 		return this.conn;
 	}
-	
+
 	///////////////////////////////////////////////////////////////////////////////////////////////////////
-	
+
 	/**
-	 * Add iterator data into table
-	 * Assuming this is the base frame table
+	 * Add iterator data into table Assuming this is the base frame table
+	 * 
 	 * @param it
 	 * @param typesMap
 	 */
 	public void addRowsViaIterator(Iterator<IHeadersDataRow> it, Map<String, SemossDataType> typesMap) {
 		addRowsViaIterator(it, this.frameName, typesMap);
 	}
-	
+
 	/**
 	 * Add iterator data into the specified table
+	 * 
 	 * @param it
 	 * @param tableName
 	 * @param typesMap
 	 */
-	public void addRowsViaIterator(Iterator<IHeadersDataRow> it, String tableName, Map<String, SemossDataType> typesMap) {
+	public void addRowsViaIterator(Iterator<IHeadersDataRow> it, String tableName,
+			Map<String, SemossDataType> typesMap) {
 		this.builder.addRowsViaIterator(it, tableName, typesMap);
 	}
-	
+
 	@Override
 	public void addRow(Object[] values, String[] columnNames) {
 		String[] types = new String[columnNames.length];
 		for (int i = 0; i < types.length; i++) {
 			types[i] = this.metaData.getHeaderTypeAsString(columnNames[i], this.frameName);
-			if(types[i] == null) {
+			if (types[i] == null) {
 				types[i] = "STRING";
 			}
 		}
@@ -180,6 +177,7 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 
 	/**
 	 * Add a row into a table
+	 * 
 	 * @param tableName
 	 * @param columnNames
 	 * @param values
@@ -188,31 +186,29 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 	public void addRow(String tableName, String[] columnNames, Object[] values, String[] types) {
 		this.builder.addRow(tableName, columnNames, values, types);
 	}
-	
+
 	public void addNewColumn(String[] newHeaders, String[] types, String tableName) {
 		this.builder.alterTableNewColumns(tableName, newHeaders, types);
-		for(int i = 0; i < newHeaders.length; i++) {
+		for (int i = 0; i < newHeaders.length; i++) {
 			this.metaData.addProperty(tableName, tableName + "__" + newHeaders[i]);
 			this.metaData.setAliasToProperty(tableName + "__" + newHeaders[i], newHeaders[i]);
 			this.metaData.setDataTypeToProperty(tableName + "__" + newHeaders[i], types[i]);
 		}
 	}
-	
+
 	@Override
 	public void removeColumn(String columnHeader) {
-		if(this.util.allowDropColumn()) {
+		if (this.util.allowDropColumn()) {
 			String dropColumnSql = this.util.alterTableDropColumn(this.frameName, columnHeader);
 			try {
 				this.builder.runQuery(dropColumnSql);
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to drop column {} from frame {}", columnHeader, this.frameName, e);
 			}
 		} else {
 			// TODO: make new table not including this column and insert from table
-			// TODO: make new table not including this column and insert from table
-			// TODO: make new table not including this column and insert from table
 		}
-		
+
 		this.metaData.dropProperty(this.frameName + "__" + columnHeader, this.frameName);
 		syncHeaders();
 	}
@@ -220,7 +216,7 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 	public PreparedStatement createUpdatePreparedStatement(String[] columnsToUpdate, String[] whereColumns) {
 		return this.builder.createUpdatePreparedStatement(this.frameName, columnsToUpdate, whereColumns);
 	}
-	
+
 	public PreparedStatement createInsertPreparedStatement(String[] columns) {
 		return this.builder.createInsertPreparedStatement(this.frameName, columns);
 	}
@@ -232,10 +228,10 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 
 	@Override
 	public long size(String tableName) {
-		if(isEmpty()) {
+		if (isEmpty()) {
 			return 0;
 		}
-		return this.builder.getNumRecords(tableName);
+		return this.builder.getNumRows(tableName);
 	}
 
 	@Override
@@ -244,98 +240,66 @@ public abstract class AbstractRdbmsFrame extends AbstractTableDataFrame {
 		long start = System.currentTimeMillis();
 		RawRDBMSSelectWrapper it = RawRDBMSSelectWrapper.directExecutionViaConnection(this.conn, query, false);
 		long end = System.currentTimeMillis();
-		classLogger.info("Time to execute query on frame = " + (end-start) + "ms");
+		classLogger.info("Time to execute query on frame = {}ms", (end - start));
 		return it;
 	}
-	
+
 	@Override
 	public IRawSelectWrapper query(SelectQueryStruct qs) throws Exception {
 		classLogger.info("Generating SQL query...");
 		qs = QSAliasToPhysicalConverter.getPhysicalQs(qs, this.metaData);
-		if(!this.frameName.equals(this.originalName)) {
+		if (!this.frameName.equals(this.originalName)) {
 			Map<String, String> transformation = new HashMap<>();
 			transformation.put(originalName, frameName);
 			qs = QSRenameTableConverter.convertQs(qs, transformation, true);
 		}
 		IQueryInterpreter interp = getQueryInterpreter();
 		interp.setQueryStruct(qs);
-		interp.setLogger(this.classLogger);
+		interp.setLogger(AbstractRdbmsFrame.classLogger);
 		String iteratorQuery = interp.composeQuery();
 		classLogger.info("Done generating SQL query");
 		return query(iteratorQuery);
 	}
-	
+
 	@Override
 	public Object querySQL(String query) {
 		Map<String, Object> retMap = new HashMap<>();
-		List <List<Object>> data = new ArrayList<List<Object>>();
-		
+		List<List<Object>> data = new ArrayList<List<Object>>();
+
 		HardSelectQueryStruct qs = new HardSelectQueryStruct();
 		qs.setQuery(query);
-		IRawSelectWrapper it = null;
-		try {
-			it = query(qs);
-			while(it.hasNext()) {
-				data.add( Arrays.asList(it.next().getValues()) );
+		try (IRawSelectWrapper it = query(qs)) {
+			while (it.hasNext()) {
+				data.add(Arrays.asList(it.next().getValues()));
 			}
+			retMap.put("types", SemossDataType.convertSemossDataTypeArrToStringArr(it.getTypes()));
+			retMap.put("columns", it.getHeaders());
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to execute sql query: {}", query, e);
 			throw new IllegalArgumentException("Error executing sql: " + query);
-		} finally {
-			if(it != null) {
-				try {
-					it.close();
-				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
-				}
-			}
 		}
-		
+
 		retMap.put("data", data);
-		retMap.put("types", SemossDataType.convertSemossDataTypeArrToStringArr( it.getTypes()) );
-		retMap.put("columns", it.getHeaders());
 		return retMap;
 	}
-	
+
 	@Override
 	public void close() {
 		super.close();
 		try {
 			this.conn.close();
 		} catch (SQLException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to close the connection for frame {}", this.frameName, e);
 		}
 	}
-	
+
 	@Override
 	public DataFrameTypeEnum getFrameType() {
 		return DataFrameTypeEnum.GRID;
 	}
-	
-	
+
 	@Override
 	public IQueryInterpreter getQueryInterpreter() {
 		return getQueryUtil().getInterpreter(this);
 	}
-
-	
-	/////////////////////////////////////////////////////////////////////////////
-	/////////////////////////////////////////////////////////////////////////////
-	/////////////////////////////////////////////////////////////////////////////
-
-	/*
-	 * Legacy methods... do not require
-	 */
-	
-	@Override
-	public void processDataMakerComponent(DataMakerComponent component) {
-		// TODO Auto-generated method stub
-		
-	}
-
-	@Override
-	public String getDataMakerName() {
-		return null;
-	}
-
 }

@@ -29,11 +29,11 @@ package prerna.reactor.playwright;
 
 import java.util.Map;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import com.google.gson.reflect.TypeToken;
 import com.microsoft.playwright.Page;
 
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
@@ -82,7 +82,7 @@ public class ProbeElementReactor extends AbstractReactor {
 			         }
 
 			         const sib = Array.from(p.children).filter(c => c.tagName === e.tagName);
-                     const idx = sib.indexOf(e) + 1;
+			                  const idx = sib.indexOf(e) + 1;
 			         return cssPath(p) + ">" + tag + ":nth-of-type(" + idx + ")";
 			       }
 
@@ -290,8 +290,6 @@ public class ProbeElementReactor extends AbstractReactor {
 			 }
 			 """;
 
-	private ObjectMapper json = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-
 	public ProbeElementReactor() {
 		this.keysToGet = new String[] { "sessionId", "coords", "tabId" };
 		this.keyRequired = new int[] { 1, 1 };
@@ -311,7 +309,8 @@ public class ProbeElementReactor extends AbstractReactor {
 		ElementProbeResponse response = probeElementAt(s, coords, tabId);
 
 		// test if the return format can be processed by the backend
-		Map<String, Object> asMap = json.convertValue(response, Map.class);
+		Map<String, Object> asMap = GSON.fromJson(GSON.toJson(response), new TypeToken<Map<String, Object>>() {
+		}.getType());
 		return new NounMetadata(asMap, PixelDataType.MAP);
 	}
 
@@ -401,18 +400,13 @@ public class ProbeElementReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Probe the DOM element at specified coordinates in the current page of the playwright session";
-	}
-
-	@Override
-	public String getDescriptionForKey(String key) {
-		if (key.equals("sessionId")) {
-			return "Playwright session ID that stores information about the history of actions done during that session";
-		} else if (key.equals("coords")) {
-			return "Coordinates (x,y) to probe the DOM element at. Format: 'x,y' (e.g., '100,200')";
-		}
-
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description(
+						"Probe the DOM element at specified coordinates in the current page of the playwright session")
+				.key("tabId", "The id of the browser tab to probe.")
+				.key("sessionId",
+						"Playwright session ID that stores information about the history of actions done during that session")
+				.key("coords", "Coordinates (x,y) to probe the DOM element at. Format: 'x,y' (e.g., '100,200')");
 	}
 }

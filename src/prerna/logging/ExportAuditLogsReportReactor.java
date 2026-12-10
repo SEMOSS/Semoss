@@ -55,8 +55,8 @@ import org.w3c.dom.Document;
 import org.xhtmlrenderer.pdf.ITextRenderer;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.date.SemossDate;
+import prerna.engine.impl.model.usage.ModelUsageBilledTo;
 import prerna.engine.logging.AuditLogsDbUtils;
 import prerna.om.InsightFile;
 import prerna.reactor.AbstractReactor;
@@ -98,16 +98,13 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 		boolean nullRoomFilter = AuditLogsDbUtils.NULL_ROOM_ID.equalsIgnoreCase(roomId);
 		String realRoomId = nullRoomFilter ? "" : roomId;
 
-		// throw error if user is anonymous
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && this.insight.getUser().isAnonymous()) {
-			throwAnonymousUserError();
-		}
-
 		// validate access to the project/engine/room and resolve which user's logs
 		// the caller is allowed to see (non-owners are restricted to their own)
 		AuditLogReportSecurityUtils.AuditLogAccess access = AuditLogReportSecurityUtils.authorize(this.insight,
-				projectId, engineId, realRoomId, getString(map, SemossLogUtils.FILTER_USER_ID));
+				projectId, engineId, realRoomId, getString(map, SemossLogUtils.FILTER_USER_ID),
+				getString(map, SemossLogUtils.FILTER_USER_TYPE));
 		String filterUserId = access.getFilterUserId();
+		String filterUserType = access.getFilterUserType();
 
 		String limitStr = this.keyValue.get(ReactorKeysEnum.LIMIT.getKey());
 		String offsetStr = this.keyValue.get(ReactorKeysEnum.OFFSET.getKey());
@@ -137,13 +134,15 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 
 		List<String> methodNames = getListFromSearch(searchMap, SemossLogUtils.METHOD_NAME);
 		List<String> engineTypes = getListFromSearch(searchMap, SemossLogUtils.ENGINE_TYPE);
+		List<String> accessReasons = getListFromSearch(searchMap, SemossLogUtils.ACCESS_REASON);
 
 		String searchTerm = getString(map, "searchTerm");
 
 		List<LogActivityRecord> result = Collections.emptyList();
 		try {
-			result = AuditLogsDbUtils.getAuditLogsTimeLineData(filterUserId, projectId, engineId, startDate, endDate,
-					roomId, sessionId, limit, offset, methodNames, engineTypes, searchTerm);
+			result = AuditLogsDbUtils.getAuditLogsTimeLineData(filterUserId, filterUserType, projectId, engineId,
+					startDate, endDate, roomId, sessionId, limit, offset, methodNames, engineTypes, accessReasons,
+					searchTerm);
 		} catch (SQLException e) {
 			classLogger.error("Error executing audit log fetch: {}", e.getMessage(), e);
 			throw new IllegalArgumentException("Error executing audit log fetch: " + e.getMessage());
@@ -199,7 +198,7 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 		try (FileWriter writer = new FileWriter(f); BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
 			// Write Headers
 			bufferedWriter.write(
-					"\"RequestId\",\"StartTime\",\"EndTime\",\"Request\",\"Response\",\"Tokens\",\"Latency\",\"Status\",\"EngineName\",\"EngineType\",\"MethodName\",\"UserName\",\"UserId\",\"SessionId\",\"SpanId\",\"LogTimestamp\"\n");
+					"\"RequestId\",\"StartTime\",\"EndTime\",\"Request\",\"Response\",\"Tokens\",\"Latency\",\"Status\",\"EngineName\",\"EngineType\",\"MethodName\",\"UserName\",\"UserId\",\"SessionId\",\"SpanId\",\"LogTimestamp\",\"BilledSourceType\",\"BilledSubjectId\",\"BilledSubjectType\",\"AccessReason\",\"AccessDetails\"\n");
 
 			// Write Data
 			for (LogActivityRecord record : records) {
@@ -219,7 +218,12 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 				builder.append(escapeCsv(record.userId())).append(",");
 				builder.append(escapeCsv(record.sessionId())).append(",");
 				builder.append(escapeCsv(record.spanId())).append(",");
-				builder.append(escapeCsv(record.logTimestamp()));
+				builder.append(escapeCsv(record.logTimestamp())).append(",");
+				builder.append(escapeCsv(record.billedSourceType())).append(",");
+				builder.append(escapeCsv(record.billedSubjectId())).append(",");
+				builder.append(escapeCsv(record.billedSubjectType())).append(",");
+				builder.append(escapeCsv(record.accessReason())).append(",");
+				builder.append(escapeCsv(record.accessDetails()));
 				builder.append("\n");
 
 				bufferedWriter.write(builder.toString());
@@ -273,6 +277,16 @@ public class ExportAuditLogsReportReactor extends AbstractReactor {
 			appendMetaRow(htmlBuilder, "Latency (s)", String.valueOf(record.latency()), "Tokens",
 					String.valueOf(record.tokens()));
 			appendMetaRow(htmlBuilder, "Session ID", record.sessionId(), "Span ID", record.spanId());
+			if (record.billedSourceType() != null) {
+				appendMetaRow(
+						htmlBuilder, "Billed To", new ModelUsageBilledTo(record.billedSourceType(),
+								record.billedSubjectId(), record.billedSubjectType()).label(),
+						"Billed Subject", record.billedSubjectId());
+			}
+			if (record.accessReason() != null) {
+				appendMetaRow(htmlBuilder, "Access Reason", record.accessReason(), "Access Details",
+						record.accessDetails());
+			}
 			htmlBuilder.append("</table>");
 
 			// request / response as full-width, wrapped, newline-preserving blocks

@@ -31,23 +31,24 @@ import java.io.File;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Properties;
 import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.PermissionTablesLoginTypeMigration;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.CollaborationDbUtils;
 import prerna.engine.api.IEngine;
-import prerna.engine.impl.LegacyToProjectRestructurerHelper;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.logging.AuditLogsDbUtils;
 import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.notifications.NotificationDbUtils;
 import prerna.prompt.PromptUtils;
+import prerna.reactor.automation.run.AutomationRunStore;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.theme.AbstractThemeUtils;
 import prerna.usertracking.UserTrackingUtils;
@@ -66,7 +67,7 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 	 */
 	@Override
 	public void process(String fileName) {
-		catalogEngine(fileName, folderToWatch);
+		InternalUtility.catalogEngine(fileName, folderToWatch);
 	}
 
 	/**
@@ -74,68 +75,7 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 	 * list and loads an existing database.
 	 */
 	public String loadExistingEngine(String fileName) {
-		return loadNewEngine(fileName, folderToWatch);
-	}
-
-	/**
-	 * Loads a new database by setting a specific engine with associated properties.
-	 * 
-	 * @param Specifies properties to load
-	 */
-	public static String loadNewEngine(String newFile, String folderToWatch) {
-		String engines = DIHelper.getInstance().getEngineProperty(Constants.ENGINES) + "";
-		String engineId = null;
-		try {
-			Properties prop = Utility
-					.loadProperties(Utility.normalizePath(folderToWatch) + "/" + Utility.normalizePath(newFile));
-			if (prop == null) {
-				throw new NullPointerException("Unable to find/load properties file '" + newFile + "'");
-			}
-
-			engineId = prop.getProperty(Constants.ENGINE);
-			if (engines.startsWith(engineId) || engines.contains(";" + engineId + ";")
-					|| engines.endsWith(";" + engineId)) {
-				classLogger.debug("DB {}<>{} is already loaded...", folderToWatch, newFile);
-			} else {
-				String filePath = folderToWatch + "/" + newFile;
-				Utility.catalogEngineByType(filePath, prop, engineId);
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to load engine from SMSS file {} in {}", newFile, folderToWatch, e);
-		}
-
-		return engineId;
-	}
-
-	/**
-	 * Loads a new database by setting a specific engine with associated properties.
-	 * 
-	 * @param Specifies properties to load
-	 */
-	public static String catalogEngine(String newFile, String folderToWatch) {
-		String engines = DIHelper.getInstance().getEngineProperty(Constants.ENGINES) + "";
-		String engineId = null;
-		try {
-			Properties prop = Utility
-					.loadProperties(Utility.normalizePath(folderToWatch) + "/" + Utility.normalizePath(newFile));
-			if (prop == null) {
-				throw new NullPointerException("Unable to find/load properties file '" + newFile + "'");
-			}
-
-			engineId = prop.getProperty(Constants.ENGINE);
-
-			if (engines.startsWith(engineId) || engines.contains(";" + engineId + ";")
-					|| engines.endsWith(";" + engineId)) {
-				classLogger.debug("DB {}<>{} is already loaded...", folderToWatch, newFile);
-			} else {
-				String filePath = folderToWatch + "/" + newFile;
-				Utility.catalogEngineByType(filePath, prop, engineId);
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to catalog engine from SMSS file {} in {}", newFile, folderToWatch, e);
-		}
-
-		return engineId;
+		return InternalUtility.catalogEngine(fileName, folderToWatch);
 	}
 
 	@Override
@@ -188,11 +128,17 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 				try {
 					SystemEngineRegistry.loadSystemEngine(folderToWatch + "/" + fileNames[userTrackerDbNameIndex]);
 					UserTrackingUtils.initUserTrackerDatabase();
+					UserTrackingUtils.fillInsightOpenLoginTypesInBackground();
 				} catch (Exception e) {
 					classLogger.error("Failed to load and initialize the user tracking database", e);
 				}
 			}
 		}
+
+		// a person's grants kept with no login type take their id's login type, or
+		// are removed when the id has logins of several types or no account; after
+		// the user tracking database, which keeps the audit of the removals
+		PermissionTablesLoginTypeMigration.typeOrRemoveUntypedGrants();
 
 		String themingDbName = Constants.THEMING_DB + this.extension;
 		int themingDbNameIndex = ArrayUtilityMethods.calculateIndexOfArray(fileNames, themingDbName);
@@ -213,6 +159,10 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 				try {
 					SystemEngineRegistry.loadSystemEngine(folderToWatch + "/" + fileNames[schedulerDbNameIndex]);
 					SchedulerDatabaseUtility.startServer();
+					// Automation tables live in the scheduler DB, so only initialize them
+					// after the scheduler DB has started successfully.
+					AutomationRunStore.initialize();
+					AutomationRunStore.markStaleRunsInterrupted();
 				} catch (Exception e) {
 					classLogger.error("Failed to load and start the scheduler database", e);
 				}
@@ -261,12 +211,17 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 			}
 		}
 
-		// THIS IS TEMPORARY UNTIL WE HAVE ALL USERS ON THE NEW VERSION
-		// USING THE DB AND PROJECT SPLIT OF AN APP
-		// TODO: need to update this for the cloud
-		if (!ClusterUtil.IS_CLUSTER) {
-			LegacyToProjectRestructurerHelper updater = new LegacyToProjectRestructurerHelper();
-			updater.executeRestructure();
+		if (Utility.isCollaborationDatabaseEnabled()) {
+			String collaborationDbName = Constants.COLLABORATION_DB + this.extension;
+			int collaborationDbNameIndex = ArrayUtilityMethods.calculateIndexOfArray(fileNames, collaborationDbName);
+			if (collaborationDbNameIndex > -1) {
+				try {
+					SystemEngineRegistry.loadSystemEngine(folderToWatch + "/" + fileNames[collaborationDbNameIndex]);
+					CollaborationDbUtils.loadCollaborationDatabase();
+				} catch (Exception e) {
+					classLogger.error("Failed to load and initialize the collaboration database", e);
+				}
+			}
 		}
 	}
 
@@ -277,8 +232,7 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 	public void loadFirst() {
 		// I need to get all the SMSS files
 		// Read the engine names and profile the SMSS files i.e. capture that in some
-		// kind of hashtable
-		// and let it go that is it
+		// kind of hashtable and let it go that is it
 		File dir = new File(folderToWatch);
 		String[] fileNames = dir.list(this);
 		if (fileNames == null || fileNames.length == 0) {
@@ -294,6 +248,7 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 		String userTrackingDBName = Constants.USER_TRACKING_DB + this.extension;
 		String modelInferenceLogsDB = Constants.MODEL_INFERENCE_LOGS_DB + this.extension;
 		String notificationDB = Constants.NOTIFICATION_DB + this.extension;
+		String collaborationDB = Constants.COLLABORATION_DB + this.extension;
 
 		// loop through and load all the engines
 		// but we will ignore the local master and security database
@@ -305,17 +260,17 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 						|| (fileName.equals(promptDBName) && !Utility.isPromptDatabaseEnabled())
 						|| fileName.equals(userTrackingDBName)
 						|| (fileName.equals(modelInferenceLogsDB) && !Utility.isModelInferenceLogsEnabled())
-						|| (fileName.equals(notificationDB) && !Utility.isNotificationDatabaseEnabled())) {
-					// ignore - we have already loaded these or they are disabled and need to be
-					// ignored
+						|| (fileName.equals(notificationDB) && !Utility.isNotificationDatabaseEnabled())
+						|| (fileName.equals(collaborationDB) && !Utility.isCollaborationDatabaseEnabled())) {
+					// ignore - we have already loaded these
+					// or they are disabled and need to be ignored
 					continue;
 				}
 
 				// I really dont want to load anything here
 				// I only want to keep track of what are the engine names and their
-				// corresponding SMSS files
-				// so we will catalog instead of load
-				String loadedEngineId = catalogEngine(fileName, folderToWatch);
+				// corresponding SMSS files so we will catalog instead of load
+				String loadedEngineId = InternalUtility.catalogEngine(fileName, folderToWatch);
 				engineIds.add(loadedEngineId);
 			} catch (RuntimeException ex) {
 				classLogger.error("Failed to catalog database engine from SMSS file {}/{}", folderToWatch,
@@ -341,7 +296,7 @@ public class SMSSWebWatcher extends AbstractFileWatcher {
 			for (String engine : engines) {
 				if (!engineIds.contains(engine)) {
 					classLogger.info("Deleting the database engine {} from security", Utility.cleanLogString(engine));
-					SecurityEngineUtils.deleteEngine(engine);
+					SecurityEngineUtils.deleteEngine(null, engine);
 				}
 			}
 		}

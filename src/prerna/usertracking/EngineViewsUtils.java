@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.usertracking;
 
-import java.sql.PreparedStatement;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,7 +44,6 @@ import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.ConnectionUtils;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
@@ -55,6 +53,11 @@ public class EngineViewsUtils extends UserTrackingUtils {
 
 	private static String EV_TN = "ENGINE_VIEWS";
 	private static String EV_PRE = "ENGINE_VIEWS__";
+	// one more view on a day that has a row, and the first view of a day that has
+	// none
+	private static final String ADD_VIEW = "UPDATE " + EV_TN + " SET VIEWS = VIEWS + 1 WHERE ENGINEID = ? AND DATE = ?";
+	private static final String INSERT_FIRST_VIEW = "INSERT INTO " + EV_TN
+			+ " (ENGINEID, DATE, VIEWS) VALUES (?, ?, 1)";
 
 	/**
 	 * Records a view of the given engine for the current day, incrementing today's
@@ -122,85 +125,35 @@ public class EngineViewsUtils extends UserTrackingUtils {
 	}
 
 	/**
-	 * Inserts today's view row for an engine, or increments it if one already
-	 * exists.
+	 * Adds one to an engine's view count for today in one write: today's row gets
+	 * one more view, or the engine gets a row for today with one view. When another
+	 * view saves the day's first row between this write's update and its insert,
+	 * ENGINE_VIEWS_ENGINE_DATE_UNIQUE refuses the insert and the write runs again,
+	 * adding to that row
+	 * ({@link QueryExecutionUtility#writeRetryingOnDuplicateKey}). A failure is
+	 * logged and records no view.
 	 *
 	 * @param engineId the id of the engine/database that was viewed
 	 */
 	private static void addOrUpdate(String engineId) {
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-
-		LocalDate date = LocalDate.now();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector(EV_PRE + "VIEWS"));
-
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(EV_PRE + "ENGINEID", "==", engineId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(EV_PRE + "DATE", "==", date.toString()));
-
-		Integer curr = QueryExecutionUtility.flushToInteger(userTrackingDb, qs);
-		if (curr == null) {
-			add(engineId, date, 1);
-		} else {
-			update(engineId, date, ++curr);
-		}
-	}
-
-	/**
-	 * Sets the view count for an engine on a specific date.
-	 *
-	 * @param engineId the id of the engine/database
-	 * @param date     the date whose count is being set
-	 * @param i        the new view count
-	 */
-	private static void update(String engineId, LocalDate date, int i) {
-		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-
-		String query = "UPDATE " + EV_TN + " SET VIEWS = ?" + " WHERE ENGINEID = ? AND DATE = ?";
-
-		PreparedStatement ps = null;
+		java.sql.Date today = java.sql.Date.valueOf(LocalDate.now());
 		try {
-			ps = userTrackingDb.getPreparedStatement(query);
-			int index = 1;
-			ps.setInt(index++, i);
-			ps.setString(index++, engineId);
-			ps.setDate(index++, java.sql.Date.valueOf(date));
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+			QueryExecutionUtility.writeRetryingOnDuplicateKey(userTrackingDb, connection -> {
+				int updated = QueryExecutionUtility.executeUpdate(connection, ADD_VIEW, ps -> {
+					ps.setString(1, engineId);
+					ps.setDate(2, today);
+				});
+				if (updated == 0) {
+					QueryExecutionUtility.executeUpdate(connection, INSERT_FIRST_VIEW, ps -> {
+						ps.setString(1, engineId);
+						ps.setDate(2, today);
+					});
+				}
+				return null;
+			});
 		} catch (Exception e) {
-			classLogger.error("Failed to update engine view count for engine {} on {}", engineId, date, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps);
-		}
-	}
-
-	/**
-	 * Inserts a view-count row for an engine on a specific date.
-	 *
-	 * @param engineId the id of the engine/database
-	 * @param date     the date to record
-	 * @param i        the initial view count
-	 */
-	private static void add(String engineId, LocalDate date, int i) {
-		String query = "INSERT INTO " + EV_TN + " VALUES (?, ?, ?)";
-		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		PreparedStatement ps = null;
-		try {
-			ps = userTrackingDb.getPreparedStatement(query);
-			int index = 1;
-			ps.setString(index++, engineId);
-			ps.setDate(index++, java.sql.Date.valueOf(date));
-			ps.setInt(index++, i);
-
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to insert engine view count for engine {} on {}", engineId, date, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps);
+			classLogger.error("Failed to record a view of engine {} on {}", engineId, today, e);
 		}
 	}
 

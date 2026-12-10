@@ -31,7 +31,7 @@ import prerna.reactor.agent.mcp.MCPUtility;
 
 public enum ReactorKeysEnum {
 
-	// @formatter:off
+	// @formatter:off 
 	ACCESS("access",											"Boolean to check if access is required."),
 	ADDITIONAL_DATA_TYPE("additionalDataType",					"Additional data types defining specific format"),
 	ADDITIONAL_DATA_TYPES("additionalDataTypes",				"Additional data types defining specific formats"),
@@ -40,7 +40,6 @@ public enum ReactorKeysEnum {
 	ALL("all",                                              	"Boolean to use all the values"),
 	ALL_NUMERIC_KEY("allNumeric", 								"Indicates if only numeric headers should be returned"),
 	ALIAS("alias", 												"An alias to assign for an operation or output - use .as([\"aliasName\"])"), 
-//	APP("app", 													"Name of the app on the local SEMOSS instance"),
 	ANIMATE("animate", 											"Specifies if the ggplot needs to be animated"),
 	API_KEY("apikey", 									    	"API key being used for the specific insight / project"),
 	ARRAY("array", 												"An array of input values"),
@@ -50,6 +49,8 @@ public enum ReactorKeysEnum {
 	BATCH_REQUESTS("requests",                              	"List of batch requests; each entry is a map with custom_id and body"),
 	BREAKS("breaks", 											"Number of divisions"),
 	BLOCK_ENTRY("block_enrty",  								"Block entry input map from frontend"),	
+	CATALOG_ID("catalogId",										"The engine id or project id of the catalog item"),
+	CATALOG_NAME("catalogName",									"The name the new engine or project is cataloged under"),
 	CLEAN("clean", 												"Boolean if we should clean up the strings before insertion. (default is true)"),
 	CLEAN_UP_CLOUD_STORAGE("cleanUpCloudStorage",				"Boolean whether to clean up the cloud storage account used to persist databases in the cluster (defaults to false)"),
 	CLONE_PANEL_KEY("cloneId", 									"Id to assign the new clone panel"),
@@ -83,7 +84,6 @@ public enum ReactorKeysEnum {
 	DEDUPLICATE("deduplicate",								    "Boolean if we should remove duplicate."),
 	DATA_TYPE("dataType", 										"Data type of the column (STRING, NUMBER, DATE)"),
 	DATA_TYPE_MAP("dataTypeMap", 								"Map of column name to the column data types"),
-	DATE_TIME_FIELD("dateTimeField", 							"Data time field (SECOND, MINUTE, HOUR, DAY, WEEK, MONTH, YEAR)"),
 	DB_DRIVER_KEY("dbDriver",									"Name of the JDBC driver.  Not all JDBC drivers are open source so make sure you include the driver within the classpath of SEMOSS"),
 	DEFAULT_VALUE_KEY("defaultValue", 							"A default value to use for null columns"),
 	DELIMITER("delimiter", 										"Delimiter to be used"),
@@ -98,7 +98,6 @@ public enum ReactorKeysEnum {
 	END_ROW("endRow",	 									    "The ending row number to import from a file."),
 	ENGINE("engine",											"Id/Name of the engine"),
 	ENGINE_TYPE("engineTypes",									"The type of engine to filter into (DATABASE, STORAGE, MODEL, etc.)"),
-	ENTITIES("entities",                                        "The entities to locate within a given text"),
 	EXPIRES_ON("expires",	 									"The date when the api expires"),
 	EXPORT_AUDIT("exportAudit",	                             	"Boolean to include an audit sheet for parameters to excel exports"),
 	EXPORT_TEMPLATE("export_template",					    	"Template file to use for the export of this data"),
@@ -135,7 +134,6 @@ public enum ReactorKeysEnum {
 	HEADERS("headers",                                      	"All the headers strings we want to push as part of the header on the excel / powerpoint export"),
 	HEADERS_MAP("headersMap", 									"Map containing key-value pairs to send in the headers of a request"),		
 	HEIGHT("height", 											"The height to use for screenshot capture."),
-	HF_MODEL_ID("hfModelId", 									"The model id for the HF model"),
 	HOST("host",                    	                        "The host URL"),
 	HTML("html",                        	                    "HTML text"),
 	MARKDOWN("markdown",                	                    "Markdown text"),
@@ -165,23 +163,30 @@ public enum ReactorKeysEnum {
 	LOGICAL_NAME("logicalNames", 								"Column alias to be added to the master database"),
 	MAINTAIN_COLUMNS("maintainCols", 							"Any additional columns to keep in the frame"),
 	MAP("map", 													"Map that is the equivalent of a JSON for key-value properties"),
-	MASK_ENTITIES("maskEntities",                               "The entities to mask when returning results from an NER model"),
 	MAX("max", 													"Maximum value of something. Typically a threshold"),
 	MCP("mcp",                                         			"List of MCPs for the reactor to use"),
+	MCP_AUTH_SCHEME("mcpAuthScheme", 							"Authentication scheme sent to an external MCP server, such as Bearer or Basic; Bearer when a token is given without one"),
+	MCP_AUTH_TOKEN("mcpAuthToken", 								"Credential sent to an external MCP server"),
+	MCP_ENDPOINT("mcpEndpoint", 								"The http or https url of an external MCP server"),
 	MCP_METADATA("mcpMetadata", 								"""
-			Additional metadata to be included within the MCP execution. Keys can be :
-			<SMSS_MCP_EXECUTION> - enum value: auto (run the tool automatically), ask (ask the user to run the tool - allows the user to cancel the tool execution), or disabled (tool will never be selected)
-			<SMSS_MCP_UI> - with value of a map containing the keys: <UI_RESOURCE_URI> (url path to load if there are multiple UIs for each tool in the app - default is index.html), <UI_LOADING_MESSAGE> (display message during loading), and <UI_DISPLAY_LOCATION> (enum of: "sidebar", "inline" or "hidden")
+			List of metadata maps, one per reactor in the same order. Keys can be :
+			<SMSS_MCP_EXECUTION> - enum value: auto (run the tool automatically), ask (ask the user to run the tool - allows the user to cancel the tool execution), or disabled (tool is hidden from the model)
+			<SMSS_MCP_DEFERRED> - boolean true to hide the tool's schema in RunAgent until the agent loads it with SearchTools/LoadTools. Supported by MakePixelMCP, MakeRoomPixelMCP and MakeUserPixelMCP
+			<SMSS_MCP_UI> - with value of a map containing the keys: <UI_RESOURCE_URI> (url path to load if there are multiple UIs for each tool in the app - default is index.html), <UI_LOADING_MESSAGE> (display message during loading), <UI_DISPLAY_LOCATION> (enum of: "sidebar", "inline" or "hidden"), <UI_COMPONENT> (native element name for the tool call, e.g. "email-compose") and <UI_AUTO_OPEN> (boolean, open the tool view automatically)
 			""".replace("<SMSS_MCP_EXECUTION>", MCPUtility.SMSS_MCP_EXECUTION)
+			.replace("<SMSS_MCP_DEFERRED>", MCPUtility.SMSS_MCP_DEFERRED)
 			.replace("<SMSS_MCP_UI>", MCPUtility.SMSS_MCP_UI)
 			.replace("<UI_RESOURCE_URI>", MCPUtility.UI_RESOURCE_URI)
 			.replace("<UI_LOADING_MESSAGE>", MCPUtility.UI_LOADING_MESSAGE)
 			.replace("<UI_DISPLAY_LOCATION>", MCPUtility.UI_DISPLAY_LOCATION)
+			.replace("<UI_COMPONENT>", MCPUtility.UI_COMPONENT)
+			.replace("<UI_AUTO_OPEN>", MCPUtility.UI_AUTO_OPEN)
 			),
 	MCP_TOOL_ID("mcpToolID", 									"App ID of the MCP Tool to be used in a llm call"), 
 	MCP_TOOL_RESULT("mcpToolResult", 							"The result of an executed MCP tool call"),
 	MCP_TOOL_STATUS("mcpToolStatus",                            "Whether an MCP tool call succeeded, errored, or was cancelled: either success, error, or cancelled"),
-	MESSAGE("message", 											"Message to display for logging"),	
+	MEDIA("media", 												"The location of a media file of any type (image, pdf, document, spreadsheet, audio, video) or a base64 data uri of one."),
+	MESSAGE("message", 											"Message to display for logging"),
 	META_FILTERS("metaFilters", 								"Map containing key-value pairs for filters to apply on the data source / project / insight metadata"),
 	META_KEYS("metaKeys", 										"List of the metadata keys to return with each data source / project / insight"),
 	METADATA("metadata", 										"Additional metadata"),
@@ -193,9 +198,12 @@ public enum ReactorKeysEnum {
 	MIN("min", 													"Minimum value of something. Typically a threshold"),
 	MODEL("model",												"The id/name of the model engine to use"),
 	MODEL_DETAILS("modelDetails",								"Map containing the necessary details to establish a connection to a model engine"),
+	MODEL_ID("modelId",											"The id a provider uses for a model, such as claude-sonnet-5-5"),
 	MUSTACHE("mustache", 										"Boolean true/false if the html passed in is a mustache template"),
 	MUSTACHE_VARMAP("mustacheVars", 							"Map containing the replacement values for a mustache tempalte. Most reactors will require mustache=true for this to be utilized"),
 	MVN_GOALS("mvn_goals", 										"The maven goals to execute"),							
+	// this is unclear and should be defined in each reactor for what it is identifying
+	@Deprecated
 	NAME("name",												"Unique identifier"), 								
 	NEW_COLUMN("newCol", 										"Name of the new column being created"),
 	NEW_HEADER_NAMES("newHeaders", 								"New header names for a file"),
@@ -207,12 +215,15 @@ public enum ReactorKeysEnum {
 	NUMERIC_VALUES("numValues", 								"Numeric values to be used in the operation"),
 	OFFSET("offset", 											"Offset to add for the query results"),
 	ONLY_FAVORITES("onlyFavorites", 							"Get engines/insights which are favorited by the user"),
+	ONLY_TEMPLATES("onlyTemplates", 							"Get projects which are enabled as templates"),
 	OPERATOR("operator", 										"The operator to use for identifying this filter such as > , < = != etc. "),
 	OPERATORU("operatoru", 										"Unique operator to use for identifying this filter such as > , < = != etc. For instance this can be a = 1 AND a = 2 in which case the first = would be and.left.="),
 	OPTIONS("options", 											"Map of option values"),
 	ORIGIN("origin",											"Where user came from when accessing insight"),						
 	ORNAMENTS_KEY("ornaments", 									"Panel ornaments"),
 	OUTPUT_FILE_PATH("outputFilePath", 							"Output file path to be used to destinguish if a reactor already has filePath passed in for an input file"),
+	OVERLAP("overlap", 											"What a scheduled job does when a run is due while an earlier run is still going: ALLOW, WAIT or SKIP"),
+	MAX_WAIT_MINUTES("maxWaitMinutes", 							"For a scheduled job whose overlap is WAIT, the most minutes a scheduled run waits past its time before it is skipped; 0 for no limit"),
 	OVERRIDE("override", 										"Indicates if the existing value will be overridden or if a new value will be created"),
 	PANEL("panel", 												"Id of the panel"),
 	PANEL_ORDER_IDS("panelOrderIds",							"Order of the panels in insight"),
@@ -316,15 +327,20 @@ public enum ReactorKeysEnum {
 	TASK("task", 												"Task object (can retrieve the object by using Task(taskId) where taskId is the unique id for the task)"),
 	TASK_ID("taskId", 											"Unique id of the task within the insight"),
 	TRAVERSAL("traversal", 										"The traversal path within the map"),
+	TEXT("text", 												"Text string value(s) used as input to an operation such as multi modal embeddings"),
 	TEMPLATE_NAME("template_name",              	            "Name of the template which has been uploaded "),
     TEMPLATE_FILE("template_file",								"File Name of the template to be used for export"),
     TEMPLATE("template",										"Template folder name"),
     THRESHOLD("threshold", 										"Threshold to be used for search"),
+	TIMEOUT("timeout", 										"Seconds the operation may run before it is stopped"),
+	TRANSACTION("transaction", 									"When true, runs every statement in one transaction that commits once"),
     TOKEN_COUNT("tokenCount",                                   "Number of tokens to create in GPT based generators"),	
 	TYPE("type", 											    "Type Project or Engine"),
 	UNIQUE_COLUMN("uniqueColumn", 								"Unique column identifier for csv/excel table uploads"),
 	USE_FRAME_FILTERS("useFrameFilters", 						"A boolean indication (true or false) to use frame filters"), 	
 	USERNAME("username", 										"Unique identifier for the user to access a service"),
+	USER_ID("userId", 											"The id of a user"),
+	USER_TYPE("userType", 										"The login type of the user named by userId, such as NATIVE or MICROSOFT"),
 	QUERY_KEY("query", 											"Query string to be executed on the database"),
 	QUERY_STRUCT("qs", 											"QueryStruct object that contains selectors, filters, and joins"),
 	URL("url",													"The url"),
@@ -341,6 +357,7 @@ public enum ReactorKeysEnum {
 	VOTE("vote",												"Either upvote or downvote"),		
 	VARIABLE("variable", 										"Pixel variable consisting of only alphanumeric characters and underscores"),
 	VERSION("version", 											"The version"),
+	VIDEO("video", 												"The location of the video file or the encoding of the video used as input to an operation such as multi modal embeddings"),
 	WIDTH("width", 											    "The width to use for screenshot capture"),
 	WORKSPACE_ID("workspaceId", 								"The id used for an agent workspace"),
 	AUDIT_APIS_END_POINT("auditEndpoint", 						"Audit api end point"),

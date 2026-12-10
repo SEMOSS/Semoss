@@ -29,6 +29,7 @@ package prerna.reactor.project;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -40,12 +41,16 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -53,18 +58,25 @@ import prerna.engine.api.IEngine;
 import prerna.engine.impl.SmssUtilities;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.project.impl.ProjectRemoteMCP;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.UserAuditTrailUtils;
+import prerna.util.AgentProjectArchiveUtils;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
 import prerna.util.EngineUtility;
+import prerna.util.InternalUtility;
 import prerna.util.UploadInputUtility;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.ZipUtils;
 import prerna.util.gson.GsonUtility;
 
@@ -103,35 +115,11 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		// check security
 		// Need to check this, will the same methods work/enhanced to check the
 		// permissions on project?
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata(
-					"User must be signed into an account in order to create or upload a project",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-
-		// throw error if user is anonymous
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
-		}
+		User user = requireUser();
 
 		// throw error is user doesn't have rights to publish new apps
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(user)) {
 			throwUserNotPublisherError();
-		}
-
-		if (AbstractSecurityUtils.adminOnlyProjectAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
-			AbstractReactor.throwFunctionalityOnlyExposedForAdminsError();
-		}
-
-		if (global && (AbstractSecurityUtils.adminOnlyProjectSetPublic() && !SecurityAdminUtils.userIsAdmin(user))) {
-			SemossPixelException exception = new SemossPixelException(
-					NounMetadata.getErrorNounMessage("User can upload an app but cannot make the app public"));
-			exception.setContinueThreadOfExecution(false);
-			throw exception;
 		}
 
 		// creating a temp folder to unzip project folder and smss
@@ -144,6 +132,8 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		List<String> fileList = new ArrayList<>();
 		String smssFileLoc = null;
 		File smssFile = null;
+		Properties projectProperties = null;
+		JsonObject agentMetadata = null;
 		// unzip files to temp project folder
 		boolean error = false;
 		try {
@@ -156,6 +146,8 @@ public class UploadProjectAppReactor extends AbstractReactor {
 			fileList = filesAdded.get("FILE");
 			logger.info(step + ") Searching for smss");
 			for (String filePath : fileList) {
+				// The first smss outside the __MACOSX/ folder that macOS archives add
+				// is taken as the project's
 				if (!filePath.startsWith("__MACOSX/") && filePath.endsWith(Constants.SEMOSS_EXTENSION)) {
 					smssFileLoc = randomTempUnzipFolderPath + DIR_SEPARATOR + filePath;
 					smssFile = new File(Utility.normalizePath(smssFileLoc));
@@ -174,6 +166,31 @@ public class UploadProjectAppReactor extends AbstractReactor {
 			if (smssFileLoc == null) {
 				throw new SemossPixelException("Unable to find " + Constants.SEMOSS_EXTENSION + " file", false);
 			}
+
+			projectProperties = Utility.loadProperties(smssFileLoc);
+			String projectTypeString = projectProperties.getProperty(Constants.PROJECT_ENUM_TYPE);
+			// A smss without a project type is an INSIGHTS project; the admin only
+			// settings for the type decide who can upload it and make it public
+			IProject.PROJECT_TYPE projectType = projectTypeString == null ? IProject.PROJECT_TYPE.INSIGHTS
+					: IProject.PROJECT_TYPE.valueOf(projectTypeString.trim());
+			if (CatalogAdminSettings.adminOnly(projectType, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
+				AbstractReactor.throwFunctionalityOnlyExposedForAdminsError();
+			}
+			// A public upload the user cannot make is refused, not made private
+			if (global && CatalogAdminSettings.adminOnly(projectType, Operation.SET_PUBLIC)
+					&& !SecurityAdminUtils.userIsAdmin(user)) {
+				SemossPixelException exception = new SemossPixelException(
+						NounMetadata.getErrorNounMessage("User can upload an app but cannot make the app public"));
+				exception.setContinueThreadOfExecution(false);
+				throw exception;
+			}
+			String uploadedMcpEndpoint = ValueUtils.trimToNull(projectProperties.getProperty(IProject.MCP_ENDPOINT));
+			if (uploadedMcpEndpoint != null) {
+				// replacing a project can keep the external MCP it already has
+				ProjectRemoteMCP.requireUserCanSet(user, uploadedMcpEndpoint,
+						ownedProjectMCPEndpoint(user, projectProperties.getProperty(Constants.PROJECT)));
+			}
+			agentMetadata = AgentProjectArchiveUtils.readAgent(randomTempUnzipF, projectProperties);
 		} catch (SemossPixelException e) {
 			error = true;
 			throw e;
@@ -190,17 +207,22 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		String projectFolderPath = EngineUtility.getLocalEngineBaseDirectory(IEngine.CATALOG_TYPE.PROJECT);
 
 		boolean replace = deleteIfExisting();
-		String projects = (String) DIHelper.getInstance().getProjectProperty(Constants.PROJECTS);
 		String projectId = null;
 		String projectName = null;
 		File finalProjectSmssF = null;
 		File finalProjectFolderF = null;
 		File finalProjectVersionF = null;
 		File finalProjectAssetF = null;
+		List<Map<String, Object>> exportedDependencies = new ArrayList<>();
 		boolean projectAddedToDIHelper = false;
+		boolean replacingExistingProject = false;
+		// true once this upload owns the final project folder and smss; until then
+		// those paths can belong to the project the upload names or to another
+		// upload of the same id, so a failed upload leaves them alone
+		boolean removeFinalFilesOnError = false;
 		try {
 			logger.info(step + ") Reading smss");
-			Properties prop = Utility.loadProperties(smssFileLoc);
+			Properties prop = projectProperties;
 			projectId = prop.getProperty(Constants.PROJECT);
 			projectName = Utility.normalizePath(prop.getProperty(Constants.PROJECT_ALIAS));
 
@@ -225,9 +247,13 @@ public class UploadProjectAppReactor extends AbstractReactor {
 						exception.setContinueThreadOfExecution(false);
 						throw exception;
 					} else {
+						replacingExistingProject = true;
 						// make sure we pull the project from cloud
 						IProject project = Utility.getProject(projectId);
+						// Closed so its folder and smss can be deleted and replaced by
+						// the uploaded ones
 						project.close();
+						removeFinalFilesOnError = true;
 						// now delete the project folder - we will make a new one when we copy from temp
 						// dir
 						FileUtils.deleteDirectory(finalProjectFolderF);
@@ -243,13 +269,20 @@ public class UploadProjectAppReactor extends AbstractReactor {
 					throw exception;
 				}
 			} else {
+				try {
+					AbstractSecurityUtils.requireNoEngineWithId(projectId);
+				} catch (IllegalArgumentException e) {
+					cleanUpFolders(randomTempUnzipF);
+					SemossPixelException exception = new SemossPixelException(
+							NounMetadata.getErrorNounMessage(e.getMessage()));
+					exception.setContinueThreadOfExecution(false);
+					throw exception;
+				}
 				// first time upload
 				// need to ignore file watcher
-				if (!(projects.startsWith(projectId) || projects.contains(";" + projectId + ";")
-						|| projects.endsWith(";" + projectId))) {
-					String newProjects = projects + ";" + projectId;
-					DIHelper.getInstance().setProjectProperty(Constants.PROJECTS, newProjects);
+				if (InternalUtility.addProjectId(projectId)) {
 					projectAddedToDIHelper = true;
+					removeFinalFilesOnError = true;
 				}
 			}
 
@@ -298,7 +331,11 @@ public class UploadProjectAppReactor extends AbstractReactor {
 				if (projectAddedToDIHelper) {
 					UploadUtilities.removeProjectFromDIHelper(projectId);
 				}
-				cleanUpFolders(randomTempUnzipF, finalProjectSmssF, finalProjectFolderF);
+				if (removeFinalFilesOnError) {
+					cleanUpFolders(randomTempUnzipF, finalProjectSmssF, finalProjectFolderF);
+				} else {
+					cleanUpFolders(randomTempUnzipF);
+				}
 			} else {
 				// just delete the temp project folder
 				cleanUpFolders(randomTempUnzipF);
@@ -306,10 +343,11 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		}
 
 		try {
-			DIHelper.getInstance().setProjectProperty(projectId + "_" + Constants.STORE,
-					finalProjectSmssF.getAbsolutePath());
+			InternalUtility.setProjectSmssPath(projectId, finalProjectSmssF.getAbsolutePath());
 			logger.info(step + ") Grabbing project insights");
-			if (!replace) {
+			// A replaced project keeps its security row, its public setting and its
+			// owners, so only a new project is added here and given owners below
+			if (!replacingExistingProject) {
 				SecurityProjectUtils.addProject(projectId, global, user);
 			}
 
@@ -319,10 +357,11 @@ public class UploadProjectAppReactor extends AbstractReactor {
 			String displayName = smssProps.getProperty(Constants.PROJECT_DISPLAY_NAME);
 			if (displayName == null || displayName.trim().isEmpty()) {
 				try {
-					Utility.changePropertiesFileValue(finalProjectSmssF.getAbsolutePath(),
+					InternalUtility.changePropertiesFileValue(finalProjectSmssF.getAbsolutePath(),
 							Constants.PROJECT_DISPLAY_NAME, projectName);
 				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
+					classLogger.error("Failed to write {} into the smss file for project {}",
+							Constants.PROJECT_DISPLAY_NAME, projectId, e);
 				}
 			}
 
@@ -334,17 +373,27 @@ public class UploadProjectAppReactor extends AbstractReactor {
 					Map<String, Object> metadata = (Map<String, Object>) GsonUtility.readJsonFileToObject(metadataFile,
 							new TypeToken<Map<String, Object>>() {
 							}.getType());
-					SecurityProjectUtils.updateProjectMetadata(projectId, metadata);
+					SecurityProjectUtils.updateProjectMetadata(user, projectId, metadata);
 					// delete this file since values can update and file is dynamically generated on
 					// export
 					metadataFile.delete();
 				}
 			}
 
+			// Consume the generated archive file before the final, atomic agent import.
+			if (agentMetadata != null) {
+				AgentProjectArchiveUtils.importDependencies(finalProjectFolderF, projectName, projectId, user);
+				Files.delete(
+						new File(finalProjectFolderF, projectName + AgentProjectArchiveUtils.FILE_SUFFIX).toPath());
+				AgentProjectArchiveUtils.importAgent(projectId, user, agentMetadata, replacingExistingProject);
+			}
+
 			logger.info(step + ") Done");
 		} catch (Exception e) {
 			error = true;
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error(
+					"Failed to restore metadata, insights, or agent configuration for project {} from archive {}",
+					projectId, zipFilePath, e);
 			throw new SemossPixelException(
 					"Error occurred trying to synchronize the metadata and insights for the zip file", false);
 		} finally {
@@ -356,34 +405,40 @@ public class UploadProjectAppReactor extends AbstractReactor {
 					UploadUtilities.removeProjectFromDIHelper(projectId);
 				}
 				// delete from security
-				SecurityProjectUtils.deleteProject(projectId);
+				if (SecurityProjectUtils.containsProjectId(projectId)) {
+					SecurityProjectUtils.deleteProject(user, projectId);
+				}
 			} else {
+				// The export's dependency list is read, then the metadata, dependency
+				// and smss files the archive put in the assets folder are deleted
+				exportedDependencies = SecurityCatalogDependencyUtils.readDependencyFile(
+						new File(finalProjectAssetF, projectName + IEngine.DEPENDENCIES_FILE_SUFFIX));
 				File[] assetsFilesToDelete = finalProjectAssetF
 						.listFiles((dir, name) -> name.endsWith(IEngine.METADATA_FILE_SUFFIX)
-								|| name.endsWith(IProject.DEPENDENCIES_FILE_SUFFIX)
+								|| name.endsWith(IEngine.DEPENDENCIES_FILE_SUFFIX)
 								|| name.endsWith(Constants.SEMOSS_EXTENSION));
 				cleanUpFolders(assetsFilesToDelete);
 			}
 		}
 
 		// add user as engine owner
-		if (!replace) {
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider ap : logins) {
-				SecurityProjectUtils.addProjectOwner(user, projectId, user.getAccessToken(ap).getId());
-			}
+		if (!replacingExistingProject) {
+			SecurityProjectUtils.addProjectOwner(user, projectId);
 		}
 
 		// push new project to cloud
 		ClusterUtil.pushProject(projectId);
 
-		Map<String, Object> engineIdMap = ProjectHelper.extractEngineIdsFromProjectFolder(projectId,
-				finalProjectFolderF);
-		// update the project dependencies table only with valid engineIds
-		if (engineIdMap.containsKey("success")) {
-			Map<String, Object> successMap = (Map<String, Object>) engineIdMap.get("success");
-			SecurityProjectUtils.updateProjectDependenciesWithoutType(user, projectId, successMap.keySet());
+		Map<String, Object> engineIdMap = ProjectHelper.extractEngineIdsFromProjectFolder(finalProjectFolderF);
+		// An agent archive restored its dependencies through importDependencies
+		// above, so only other uploads record them here
+		if (agentMetadata == null) {
+			recordUploadedDependencies(user, projectId, exportedDependencies, engineIdMap);
 		}
+
+		UserAuditTrailUtils.recordProjectLifecycle(user,
+				replace ? AuditEventType.PROJECT_REPLACE : AuditEventType.PROJECT_UPLOAD, projectId, projectName,
+				Map.of("global", global, "mode", replace ? REPLACE_MODE : CREATE_MODE));
 
 		// sending the success and failed list of engineIds to FE
 		Map<String, Object> retMap = UploadUtilities.getProjectReturnData(this.insight.getUser(), projectId);
@@ -406,8 +461,48 @@ public class UploadProjectAppReactor extends AbstractReactor {
 	}
 
 	/**
-	 * 
-	 * @param fileToDelete
+	 * Records what an uploaded app depends on: the dependencies its export listed,
+	 * and the engines and projects whose ids are in its files. The upload has
+	 * already happened, so a failure is logged and does not fail it.
+	 *
+	 * @param user                 who uploaded the app
+	 * @param projectId            the app
+	 * @param exportedDependencies the rows of the export's dependency file
+	 * @param engineIdMap          the ids found in the app's files, under success
+	 */
+	private static void recordUploadedDependencies(User user, String projectId,
+			List<Map<String, Object>> exportedDependencies, Map<String, Object> engineIdMap) {
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId, () -> {
+			List<Dependency> dependencies = new ArrayList<>(
+					SecurityCatalogDependencyUtils.fromExported(exportedDependencies));
+			dependencies.addAll(CatalogDependencyDerivation.fromProjectFiles(engineIdMap));
+			SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
+					SecurityCatalogDependencyUtils.resolveCatalogType(projectId), dependencies);
+		});
+	}
+
+	/**
+	 * The external MCP endpoint of an existing project the user owns, which an
+	 * upload naming the same project id replaces.
+	 *
+	 * @param user      the signed in user
+	 * @param projectId the project id the uploaded smss names
+	 * @return the endpoint, or null when the project does not exist, the user does
+	 *         not own it, or it has no external MCP
+	 */
+	private static String ownedProjectMCPEndpoint(User user, String projectId) {
+		if (projectId == null || !SecurityProjectUtils.projectExists(projectId)
+				|| !SecurityProjectUtils.userIsOwner(user, projectId)) {
+			return null;
+		}
+		IProject project = Utility.getProject(projectId);
+		return project == null ? null : project.getRemoteMCPEndpoint();
+	}
+
+	/**
+	 * Deletes each file or folder that exists, logging the ones it cannot delete.
+	 *
+	 * @param fileToDelete the files and folders to delete
 	 */
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {
@@ -422,27 +517,19 @@ public class UploadProjectAppReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Import an app from an exported zip smss-app file";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.FILE_PATH.getKey())) {
-			return "This is a required value containing the relative file path of the single zip file to be imported";
-		} else if (key.equals(ReactorKeysEnum.SPACE.getKey())) {
-			return "This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, project id space).";
-		} else if (key.equals(ReactorKeysEnum.GLOBAL.getKey())) {
-			return "This is a required value to determine if the app is public or private";
-		} else if (key.equals(MODE_KEY)) {
-			return """
-					Optional paramter that is either 'create' or 'replace'.
-					'create' is the default and will break if the app id already exists.
-					'replace' will replace if the app id exist but user must be an owner of the app.
-					Default is 'create' if no value is passed in.
-					""";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Import an app from an exported zip smss-app file").key(
+				ReactorKeysEnum.FILE_PATH,
+				"This is a required value containing the relative file path of the single zip file to be imported")
+				.key(ReactorKeysEnum.SPACE,
+						"This is an optional field to determine the space in which the relative file path exists (user project space, current insight space, project id space).")
+				.key(ReactorKeysEnum.GLOBAL, "This is a required value to determine if the app is public or private")
+				.key(MODE_KEY, """
+						Optional paramter that is either 'create' or 'replace'.
+						'create' is the default and will break if the app id already exists.
+						'replace' will replace if the app id exist but user must be an owner of the app.
+						Default is 'create' if no value is passed in.
+						""");
 	}
 
 }

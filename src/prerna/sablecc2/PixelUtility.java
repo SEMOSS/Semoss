@@ -48,9 +48,14 @@ import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonParser;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.auth.User;
@@ -94,6 +99,45 @@ public class PixelUtility {
 
 	private static final Logger classLogger = LogManager.getLogger(PixelUtility.class);
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+
+	/**
+	 * Line/character location reported at the start of a parser or lexer message,
+	 * for example {@code [3,17] expecting: ...}
+	 */
+	private static final Pattern SYNTAX_LOCATION_PATTERN = Pattern.compile("\\[\\d+,\\d+\\]");
+
+	/**
+	 * Number of characters shown on either side of a reported syntax error.
+	 */
+	private static final int SYNTAX_ERROR_CONTEXT_CHARS = 10;
+
+	/**
+	 * Builds a readable message for a parse failure, appending the surrounding
+	 * pixel text when the failure reports a line/character location.
+	 *
+	 * @param e     parse failure
+	 * @param pixel pixel expression that failed to parse
+	 * @return failure message, enriched with the syntax location when available
+	 */
+	private static String buildSyntaxErrorMessage(Exception e, String pixel) {
+		String eMessage = e.getMessage();
+		if (eMessage == null) {
+			return e.getClass().getName();
+		}
+		if (!eMessage.startsWith("[")) {
+			return eMessage;
+		}
+		Matcher matcher = SYNTAX_LOCATION_PATTERN.matcher(eMessage);
+		if (!matcher.find()) {
+			return eMessage;
+		}
+		String location = matcher.group(0);
+		location = location.substring(1, location.length() - 1);
+		int findIndex = Integer.parseInt(location.split(",")[1]);
+		int end = Math.min(findIndex + SYNTAX_ERROR_CONTEXT_CHARS, pixel.length());
+		int start = Math.min(Math.max(findIndex - SYNTAX_ERROR_CONTEXT_CHARS, 0), end);
+		return eMessage + ". Error in syntax around " + pixel.substring(start, end).trim();
+	}
 
 	/**
 	 * Validates a pixel expression without executing it.
@@ -316,6 +360,120 @@ public class PixelUtility {
 	}
 
 	/**
+	 * Writes a value as pixel text that a reactor reads back unchanged. The text is
+	 * JSON: a list becomes a pixel list, a map a pixel map, and a string is quoted
+	 * with JSON's escapes, which the lexer and {@link #decodeEscapedString(String)}
+	 * read the same way. One character is written differently: a {@code <} that
+	 * starts a string is written as a unicode escape, so {@link PixelPreProcessor}
+	 * never reads the string as an encode block.
+	 * <p>
+	 * Use it for every value put into a pixel, such as
+	 * {@code "Reactor(key=[" + PixelUtility.toPixelJson(value) + "])"}, in place of
+	 * a Gson or org.json string or quotes added by hand.
+	 *
+	 * @param value a string, number, boolean, map, collection, array, Gson
+	 *              {@link JsonElement}, org.json {@link JSONObject} or
+	 *              {@link JSONArray}, or null
+	 * @return the pixel text for the value
+	 */
+	public static String toPixelJson(Object value) {
+		StringBuilder pixel = new StringBuilder();
+		appendPixelJson(toJsonElement(value), pixel);
+		return pixel.toString();
+	}
+
+	/**
+	 * Converts a value to a Gson tree. A Gson tree is used as it is, so a caller
+	 * with its own Gson settings can pass {@code gson.toJsonTree(value)}.
+	 *
+	 * @param value the value
+	 * @return the value as a Gson tree
+	 */
+	private static JsonElement toJsonElement(Object value) {
+		if (value == null || JSONObject.NULL.equals(value)) {
+			return JsonNull.INSTANCE;
+		}
+		if (value instanceof JsonElement element) {
+			return element;
+		}
+		if (value instanceof JSONObject || value instanceof JSONArray) {
+			return JsonParser.parseString(value.toString());
+		}
+		return GSON.toJsonTree(value);
+	}
+
+	/**
+	 * Appends a Gson tree as pixel JSON.
+	 *
+	 * @param element the tree
+	 * @param pixel   receives the text
+	 */
+	private static void appendPixelJson(JsonElement element, StringBuilder pixel) {
+		if (element.isJsonNull()) {
+			pixel.append("null");
+		} else if (element.isJsonArray()) {
+			pixel.append('[');
+			boolean first = true;
+			for (JsonElement item : element.getAsJsonArray()) {
+				if (!first) {
+					pixel.append(',');
+				}
+				appendPixelJson(item, pixel);
+				first = false;
+			}
+			pixel.append(']');
+		} else if (element.isJsonObject()) {
+			pixel.append('{');
+			boolean first = true;
+			for (Map.Entry<String, JsonElement> entry : element.getAsJsonObject().entrySet()) {
+				if (!first) {
+					pixel.append(',');
+				}
+				appendPixelString(entry.getKey(), pixel);
+				pixel.append(':');
+				appendPixelJson(entry.getValue(), pixel);
+				first = false;
+			}
+			pixel.append('}');
+		} else if (element.getAsJsonPrimitive().isString()) {
+			appendPixelString(element.getAsString(), pixel);
+		} else {
+			pixel.append(element.toString());
+		}
+	}
+
+	/**
+	 * Appends a string as a quoted pixel value with JSON's escapes, writing a
+	 * {@code <} that starts it as a unicode escape.
+	 *
+	 * @param text  the string
+	 * @param pixel receives the quoted value
+	 */
+	private static void appendPixelString(String text, StringBuilder pixel) {
+		pixel.append('"');
+		for (int i = 0; i < text.length(); i++) {
+			char current = text.charAt(i);
+			switch (current) {
+			case '"' -> pixel.append("\\\"");
+			case '\\' -> pixel.append("\\\\");
+			case '\n' -> pixel.append("\\n");
+			case '\r' -> pixel.append("\\r");
+			case '\t' -> pixel.append("\\t");
+			case '\b' -> pixel.append("\\b");
+			case '\f' -> pixel.append("\\f");
+			default -> {
+				if (current < ' ' || (current == '<' && i == 0)) {
+					pixel.append(String.format("\\u%04x", (int) current));
+				} else {
+					pixel.append(current);
+				}
+			}
+			}
+		}
+		pixel.append('"');
+	}
+
+	/**
 	 * Determines whether the input is surrounded by matching quote delimiters.
 	 *
 	 * @param literal input string
@@ -370,20 +528,8 @@ public class PixelUtility {
 			tree.apply(translation);
 			return translation.notCacheable();
 		} catch (ParserException | LexerException | IOException e) {
-			classLogger.error("Unable to evaluate cacheability for the provided pixel expression", e);
-			String eMessage = e.getMessage();
-			if (eMessage.startsWith("[")) {
-				Pattern pattern = Pattern.compile("\\[\\d+,\\d+\\]");
-				Matcher matcher = pattern.matcher(eMessage);
-				if (matcher.find()) {
-					String location = matcher.group(0);
-					location = location.substring(1, location.length() - 1);
-					int findIndex = Integer.parseInt(location.split(",")[1]);
-					eMessage += ". Error in syntax around " + pixel
-							.substring(Math.max(findIndex - 10, 0), Math.min(findIndex + 10, pixel.length())).trim();
-				}
-			}
-			classLogger.info(eMessage);
+			classLogger.error("Unable to evaluate cacheability for the provided pixel expression. {}",
+					buildSyntaxErrorMessage(e, pixel), e);
 		}
 		return false;
 	}
@@ -410,20 +556,8 @@ public class PixelUtility {
 			tree.apply(translation);
 			return translation.getPanelViewJson();
 		} catch (ParserException | LexerException | IOException e) {
-			classLogger.error("Unable to parse insight parameter JSON from recipe", e);
-			String eMessage = e.getMessage();
-			if (eMessage.startsWith("[")) {
-				Pattern pattern = Pattern.compile("\\[\\d+,\\d+\\]");
-				Matcher matcher = pattern.matcher(eMessage);
-				if (matcher.find()) {
-					String location = matcher.group(0);
-					location = location.substring(1, location.length() - 1);
-					int findIndex = Integer.parseInt(location.split(",")[1]);
-					eMessage += ". Error in syntax around " + pixel
-							.substring(Math.max(findIndex - 10, 0), Math.min(findIndex + 10, pixel.length())).trim();
-				}
-			}
-			classLogger.info(eMessage);
+			classLogger.error("Unable to parse insight parameter JSON from recipe. {}",
+					buildSyntaxErrorMessage(e, pixel), e);
 		}
 
 		return null;
@@ -474,51 +608,10 @@ public class PixelUtility {
 			tree.apply(translation);
 			return translation.isDashboard();
 		} catch (ParserException | LexerException | IOException e) {
-			classLogger.error("Unable to evaluate dashboard recipe from pixel expression", e);
-			String eMessage = e.getMessage();
-			if (eMessage.startsWith("[")) {
-				Pattern pattern = Pattern.compile("\\[\\d+,\\d+\\]");
-				Matcher matcher = pattern.matcher(eMessage);
-				if (matcher.find()) {
-					String location = matcher.group(0);
-					location = location.substring(1, location.length() - 1);
-					int findIndex = Integer.parseInt(location.split(",")[1]);
-					eMessage += ". Error in syntax around " + pixel
-							.substring(Math.max(findIndex - 10, 0), Math.min(findIndex + 10, pixel.length())).trim();
-				}
-			}
-			classLogger.info(eMessage);
+			classLogger.error("Unable to evaluate dashboard recipe from pixel expression. {}",
+					buildSyntaxErrorMessage(e, pixel), e);
 		}
 		return false;
-	}
-
-	/**
-	 * Extracts `into` and `values` inputs from a form-widget pixel expression.
-	 *
-	 * @param pixel pixel expression
-	 * @return object array where index 0 is `into` and index 1 is `values`
-	 */
-	public static Object[] getFormWidgetInputs(String pixel) {
-		pixel = PixelPreProcessor.preProcessPixel(pixel, new ArrayList<String>(), new HashMap<String, String>());
-		Object[] ret = new Object[2];
-		try {
-			Parser p = new Parser(new Lexer(new PushbackReader(
-					new InputStreamReader(new ByteArrayInputStream(pixel.getBytes(StandardCharsets.UTF_8)),
-							StandardCharsets.UTF_8),
-					pixel.length())));
-			FormWidgetTranslation translation = new FormWidgetTranslation();
-			// parsing the pixel - this process also determines if expression is
-			// syntactically correct
-			Start tree = p.parse();
-			// apply the translation.
-			tree.apply(translation);
-			ret[0] = translation.getInto();
-			ret[1] = translation.getValues();
-			return ret;
-		} catch (ParserException | LexerException | IOException e) {
-			classLogger.error("Unable to parse form widget inputs from pixel expression", e);
-		}
-		return null;
 	}
 
 	/**
@@ -1335,9 +1428,9 @@ public class PixelUtility {
 	 */
 	public static Map<String, Object> generatePipeline(Insight in) {
 		long start = System.currentTimeMillis();
-		PipelineTranslation translation = new PipelineTranslation(in);
 		List<String> encodingList = new ArrayList<>();
 		Map<String, String> encodedTextToOriginal = new HashMap<>();
+		PipelineTranslation translation = new PipelineTranslation(in, encodedTextToOriginal);
 
 		PixelList pixelList = in.getPixelList();
 		int size = pixelList.size();
@@ -1363,19 +1456,8 @@ public class PixelUtility {
 			} catch (ParserException | LexerException | IOException e) {
 				// we only need to catch invalid syntax here
 				// other exceptions are caught in lazy translation
-				String eMessage = e.getMessage();
-				if (eMessage.startsWith("[")) {
-					Pattern pattern = Pattern.compile("\\[\\d+,\\d+\\]");
-					Matcher matcher = pattern.matcher(eMessage);
-					if (matcher.find()) {
-						String location = matcher.group(0);
-						location = location.substring(1, location.length() - 1);
-						int findIndex = Integer.parseInt(location.split(",")[1]);
-						eMessage += ". Error in syntax around " + pixelString
-								.substring(Math.max(findIndex - 10, 0), Math.min(findIndex + 10, pixelString.length()))
-								.trim();
-					}
-				}
+				String eMessage = buildSyntaxErrorMessage(e, pixelString);
+				classLogger.error("Unable to generate the pipeline for pixel id {}. {}", pixel.getId(), eMessage, e);
 				throw new IllegalArgumentException(eMessage, e);
 			}
 		}

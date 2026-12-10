@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.ZonedDateTime;
 import java.util.UUID;
@@ -46,7 +45,7 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.ConnectionUtils;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -100,15 +99,16 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * 
-	 * @param user
-	 * @param sessionId
-	 * @param routeId
-	 * @return
-	 * @throws SQLException
+	 * Creates a token that signs its holder in as the user, in a session of their
+	 * own. It never hands over the user's session, so it stores no session id.
+	 *
+	 * @param user    the user the token signs in as
+	 * @param routeId the load balancer route of the user's server, or null
+	 * @return the token
+	 * @throws SQLException if the token cannot be stored
 	 */
-	public static String createAuthToken(User user, String sessionId, String routeId) throws SQLException {
-		return createToken(user, sessionId, routeId, false, true);
+	public static String createAuthToken(User user, String routeId) throws SQLException {
+		return createToken(user, null, routeId, false, true);
 	}
 
 	/**
@@ -121,40 +121,41 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 	 * @return
 	 * @throws SQLException
 	 */
-	public static String createToken(User user, String sessionId, String routeId, boolean sessionToken,
+	static String createToken(User user, String sessionId, String routeId, boolean sessionToken,
 			boolean authToken) throws SQLException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		if (user == null || user.isAnonymous()) {
+		if (user == null) {
 			throw new IllegalArgumentException("Cannot share a session for a user who is not logged in");
 		}
 
 		Pair<String, String> loginDetails = User.getPrimaryUserIdAndTypePair(user);
 
+		// The token is a random UUID, stored with the time it was made so it can be
+		// refused after 5 minutes
 		java.sql.Timestamp timestamp = Utility.getCurrentSqlTimestampUTC();
 		String shareToken = UUID.randomUUID().toString();
 
-		PreparedStatement ps = null;
 		try {
-			ps = securityDb.bulkInsertPreparedStatement(new Object[] { SESSION_SHARE_TABLE_NAME, SHARE_VAL, SESSION_VAL,
-					ROUTE_VAL, DATE_ADDED, SESSION_SHARE, AUTH_SHARE, USERID, TYPE });
-			int parameterIndex = 1;
-			ps.setString(parameterIndex++, shareToken);
-			ps.setString(parameterIndex++, sessionId);
-			ps.setString(parameterIndex++, routeId);
-			ps.setTimestamp(parameterIndex++, timestamp);
-			ps.setBoolean(parameterIndex++, sessionToken);
-			ps.setBoolean(parameterIndex++, authToken);
-			ps.setString(parameterIndex++, loginDetails.getValue0());
-			ps.setString(parameterIndex++, loginDetails.getValue1());
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
+			QueryExecutionUtility.executeUpdate(securityDb,
+					securityDb.getQueryUtil()
+							.createInsertPreparedStatementString(SESSION_SHARE_TABLE_NAME, new String[] { SHARE_VAL,
+									SESSION_VAL, ROUTE_VAL, DATE_ADDED, SESSION_SHARE, AUTH_SHARE, USERID, TYPE }),
+					ps -> {
+						int parameterIndex = 1;
+						ps.setString(parameterIndex++, shareToken);
+						ps.setString(parameterIndex++, sessionId);
+						ps.setString(parameterIndex++, routeId);
+						ps.setTimestamp(parameterIndex++, timestamp);
+						ps.setBoolean(parameterIndex++, sessionToken);
+						ps.setBoolean(parameterIndex++, authToken);
+						ps.setString(parameterIndex++, loginDetails.getValue0());
+						ps.setString(parameterIndex++, loginDetails.getValue1());
+					});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Unable to create a share-session authentication token.", e);
 			throw new IllegalArgumentException("Error occurred inserting to create a new token");
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 
 		return shareToken;
@@ -169,6 +170,7 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 	public static boolean validateShareSessionDetails(Object[] shareDetails) throws SQLException {
 		ZonedDateTime zdtCurrentUTC = Utility.getCurrentZonedDateTimeUTC();
 
+		// The values come in the order getShareSessionDetails selects them
 		int index = 0;
 		String shareToken = (String) shareDetails[index++];
 		String sessionVal = (String) shareDetails[index++];
@@ -177,6 +179,7 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 		SemossDate dateUsedVal = (SemossDate) shareDetails[index++];
 		Boolean useValid = (Boolean) shareDetails[index++];
 
+		// A token is used once: any recorded use, accepted or not, refuses it
 		if (useValid != null || dateUsedVal != null) {
 			throw new IllegalArgumentException("share key has already been used");
 		}
@@ -190,6 +193,7 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 			logSessionUsed(shareToken, zdtCurrentUTC, false);
 			throw new IllegalArgumentException("The share key has already expired");
 		}
+		// The use is recorded as accepted, so the token cannot be used again
 		logSessionUsed(shareToken, zdtCurrentUTC, true);
 		return true;
 	}
@@ -213,14 +217,15 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector(QS_USERID));
 		qs.addSelector(new QueryColumnSelector(QS_TYPE));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(QS_SHARE_VAL, "==", shareToken));
+		Object[] sessionDetails = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
-				return wrapper.next().getValues();
+				sessionDetails = wrapper.next().getValues();
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to retrieve share session details.", e);
 		}
-		return null;
+		return sessionDetails;
 	}
 
 	/**
@@ -231,38 +236,38 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 	 * @return
 	 * @throws SQLException
 	 */
-	public static String logSessionUsed(String shareToken, ZonedDateTime zdt, boolean success) throws SQLException {
+	static String logSessionUsed(String shareToken, ZonedDateTime zdt, boolean success) throws SQLException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		PreparedStatement ps = null;
 		try {
-			ps = securityDb.getPreparedStatement("UPDATE " + SESSION_SHARE_TABLE_NAME + " SET " + DATE_USED + "=?, "
-					+ USE_VALID + "=? " + "WHERE " + SHARE_VAL + "=?");
-			int parameterIndex = 1;
-			ps.setTimestamp(parameterIndex++, java.sql.Timestamp.from(zdt.toInstant()));
-			ps.setBoolean(parameterIndex++, success);
-			ps.setString(parameterIndex++, shareToken);
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
+			QueryExecutionUtility.executeUpdate(securityDb, "UPDATE " + SESSION_SHARE_TABLE_NAME + " SET " + DATE_USED
+					+ "=?, " + USE_VALID + "=? " + "WHERE " + SHARE_VAL + "=?", ps -> {
+						int parameterIndex = 1;
+						ps.setTimestamp(parameterIndex++, java.sql.Timestamp.from(zdt.toInstant()));
+						ps.setBoolean(parameterIndex++, success);
+						ps.setString(parameterIndex++, shareToken);
+					});
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
 			classLogger.error("Unable to record share-session usage.", e);
 			throw new IllegalArgumentException("Error occurred logging the session share result");
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 
 		return shareToken;
 	}
 
 	/**
-	 * 
-	 * @param shareDetails
-	 * @return
-	 * @throws IllegalAccessException
+	 * Reconstructs the stored user's login identity for an auth-share token. The
+	 * canonical user id is preserved independently of profile fields such as email.
+	 *
+	 * @param shareDetails the auth-share record returned by getShareSessionDetails
+	 * @return the matching account's access token
+	 * @throws IllegalAccessException when the token is not usable or its account
+	 *                                cannot be resolved
 	 */
 	public static AccessToken generateAccessTokenForShareAuth(Object[] shareDetails) throws IllegalAccessException {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// The values come in the order getShareSessionDetails selects them
 		int index = 0;
 		String shareToken = (String) shareDetails[index++];
 		String sessionVal = (String) shareDetails[index++];
@@ -275,10 +280,16 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 		String userId = (String) shareDetails[index++];
 		String userType = (String) shareDetails[index++];
 
+		// Only an auth token is accepted. ShareSessionFilter reads the row before
+		// validateShareSessionDetails records this use, so the use check refuses only
+		// a use by an earlier request
 		if (!shareAuth) {
 			throw new IllegalAccessException("Token is not an auth token");
 		} else if (useValid != null) {
 			throw new IllegalAccessException("Token has already been used. Please get a new token");
+		}
+		if (userId == null || userId.isBlank() || userType == null || userType.isBlank()) {
+			throw new IllegalAccessException("Auth token does not identify a user login");
 		}
 
 		final String SMSS_USER_TABLE_NAME = "SMSS_USER";
@@ -298,6 +309,8 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(SMSS_USER_USERID_COL, "==", userId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(SMSS_USER_USERTYPE_COL, "==", userType));
 
+		// The login provider comes from the type stored with the token, and the
+		// account's name, username and email from SMSS_USER
 		AccessToken token = new AccessToken();
 		AuthProvider provider = AuthProvider.getProviderFromString(userType);
 		token.setProvider(provider);
@@ -309,14 +322,16 @@ public class SecurityShareSessionUtils extends AbstractSecurityUtils {
 				String username = (String) values[3];
 				String email = (String) values[4];
 
+				token.setId(userId);
 				token.setName(name);
 				token.setUsername(username);
 				token.setEmail(email);
+				return token;
 			}
 		} catch (Exception e) {
 			classLogger.error("Unable to generate an access token for share-session authentication.", e);
 		}
 
-		return token;
+		throw new IllegalAccessException("Unable to resolve the user for share authentication");
 	}
 }

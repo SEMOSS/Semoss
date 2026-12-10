@@ -27,8 +27,11 @@
  *******************************************************************************/
 package prerna.engine.impl.model.message;
 
+import java.io.IOException;
 import java.lang.reflect.Type;
 import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -47,14 +50,14 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonSerializer;
 import com.google.gson.reflect.TypeToken;
 
-import prerna.date.SemossDate;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.om.Insight;
 import prerna.reactor.agent.mcp.MCPUtility;
-import prerna.util.gson.SemossDateAdapter;
+import prerna.util.Utility;
 
 /**
  * Helper methods for message serialization/deserialization, legacy
@@ -63,7 +66,9 @@ import prerna.util.gson.SemossDateAdapter;
 public class MessageUtils {
 
 	private static Logger classLogger = LogManager.getLogger(MessageUtils.class);
+
 	private static final String TOOL_CONTENT_PLACEHOLDER = "[tool output pruned]";
+	private static final String HIDDEN_MESSAGE_ACK = "Understood - I'll wait for your next instruction.";
 
 	private static final ExclusionStrategy NO_ROOM_INSIGHT_SOCKET_EXCLUSION = new ExclusionStrategy() {
 		@Override
@@ -90,9 +95,34 @@ public class MessageUtils {
 		}
 	};
 
-	// For DB: skips "room", "insight", "socket", and "base64Data"
+	/*
+	 * Messages are written by two Gson instances because they go to two readers.
+	 * Both skip "room", "insight" and "socket", and write parts through
+	 * MessagePartAdapter.
+	 *
+	 * GSON_FOR_DB writes the record a room saves and reloads. - A file is saved as
+	 * its fileLocation, relative to the room folder, so the record stays right when
+	 * the room folder is pulled onto another server or the SEMOSS home moves. -
+	 * Media bytes (base64Data) are never saved. A reloaded message reads them again
+	 * from its room file, and media held only in memory is not kept. - Each message
+	 * keeps its paramMap.
+	 *
+	 * GSON_FOR_PY writes the history for one model call, read by the model engine's
+	 * Python on this server. - A file in the room folder goes as filePath: its
+	 * absolute path, checked to stay inside the room folder (MEDIA_FOR_PY), with
+	 * its size in bytes in fileSize for the usage limit estimate. Python reads the
+	 * file. Media held only in memory has no file, so it goes as base64Data. -
+	 * paramMap is left out. The call's own parameters reach Python as the call's
+	 * keyword arguments. - toJsonArrayWithImageData then rewrites tool outputs:
+	 * image references become filePath blocks, and a filePath or fileSize Java did
+	 * not write is removed.
+	 *
+	 * One Gson cannot serve both. An absolute path saved with a message breaks when
+	 * the room folder moves, and would later be read as if Java had just checked
+	 * it. A relative path means nothing to Python, which does not know the room
+	 * folder.
+	 */
 	private static final Gson GSON_FOR_DB = new GsonBuilder().disableHtmlEscaping()
-			.registerTypeAdapter(SemossDate.class, new SemossDateAdapter())
 			.registerTypeAdapter(MessagePart.class, new MessagePartAdapter())
 			.addSerializationExclusionStrategy(NO_ROOM_INSIGHT_SOCKET_EXCLUSION)
 			.addSerializationExclusionStrategy(new ExclusionStrategy() {
@@ -107,11 +137,38 @@ public class MessageUtils {
 				}
 			}).create();
 
-	// For Python: skips "room", "insight", "socket", "paramMap", includes
-	// base64Data
+	// The keys of a file Python reads, in media and in tool output blocks: its
+	// checked absolute path, and its size in bytes, which the usage limit estimate
+	// (ModelUsageRequest) counts the file from
+	static final String FILE_PATH = "filePath";
+	static final String FILE_SIZE = "fileSize";
+
+	// Media fields as Gson writes them by default
+	private static final Gson MEDIA_GSON = new GsonBuilder().disableHtmlEscaping().create();
+
+	/**
+	 * Writes media for Python: media with a file in its room folder goes as that
+	 * file's checked absolute path in filePath, for Python to read, with its size
+	 * in fileSize, and media held only in memory goes as its base64Data.
+	 */
+	private static final JsonSerializer<MessageInputMedia> MEDIA_FOR_PY = (media, type, context) -> {
+		Path file = media.findRoomFile();
+		if (file == null) {
+			// loads base64Data when it is not held yet
+			media.getBase64Data();
+		}
+		JsonObject serialized = MEDIA_GSON.toJsonTree(media).getAsJsonObject();
+		if (file != null) {
+			serialized.remove("base64Data");
+			addFileReference(serialized, file);
+		}
+		return serialized;
+	};
+
+	// For one model call's history; see the comment above GSON_FOR_DB
 	private static final Gson GSON_FOR_PY = new GsonBuilder().disableHtmlEscaping()
-			.registerTypeAdapter(SemossDate.class, new SemossDateAdapter())
 			.registerTypeAdapter(MessagePart.class, new MessagePartAdapter())
+			.registerTypeAdapter(MessageInputMedia.class, MEDIA_FOR_PY)
 			.addSerializationExclusionStrategy(NO_ROOM_INSIGHT_SOCKET_EXCLUSION)
 			.addSerializationExclusionStrategy(new ExclusionStrategy() {
 				@Override
@@ -129,6 +186,71 @@ public class MessageUtils {
 	}.getType();
 
 	// ---- Serialization/Deserialization ----
+
+	/**
+	 * Builds a response message from caller-supplied THINKING and TEXT parts in
+	 * their original order.
+	 *
+	 * @param responseParts serialized message parts supplied by a client
+	 * @return response containing every usable part, or an empty response
+	 */
+	public static ResponseMessage buildResponseMessageFromParts(List<Map<String, Object>> responseParts) {
+		ResponseMessage.Builder builder = ResponseMessage.builder();
+		if (responseParts != null) {
+			for (Map<String, Object> part : responseParts) {
+				if (part == null) {
+					continue;
+				}
+				Object typeObj = part.get("type");
+				String type = typeObj != null ? typeObj.toString() : null;
+				if ("THINKING".equals(type)) {
+					Object thinkingObj = part.get("thinking");
+					String thinking = thinkingObj != null ? thinkingObj.toString() : null;
+					if (thinking != null && !thinking.isEmpty()) {
+						builder.withThinking(thinking);
+					}
+				} else if ("TEXT".equals(type)) {
+					Object textObj = part.get("text");
+					String text = textObj != null ? textObj.toString() : null;
+					if (text != null && !text.isEmpty()) {
+						builder.withText(text);
+					}
+				}
+			}
+		}
+		return builder.build();
+	}
+
+	/**
+	 * Appends a hidden user note and platform acknowledgement to a room. The caller
+	 * is responsible for holding the room mutation lock and persisting.
+	 *
+	 * @param room           target room
+	 * @param modelEngine    model associated with the hidden input
+	 * @param hiddenMessage  hidden user-side note
+	 * @param hiddenParentId parent response id
+	 * @param extrasOut      optional collection receiving the appended pair
+	 */
+	public static void appendHiddenPair(Room room, IModelEngine modelEngine, String hiddenMessage,
+			String hiddenParentId, List<AbstractMessage> extrasOut) {
+		InputMessage hiddenUserNote = InputMessage.builder(room).withText(hiddenMessage)
+				.withModelType(modelEngine.getModelType()).build();
+		hiddenUserNote.setPlatformGenerated(true);
+		hiddenUserNote.setVisible(false);
+		hiddenUserNote.setParentMessageId(hiddenParentId);
+
+		ResponseMessage hiddenAck = ResponseMessage.text(HIDDEN_MESSAGE_ACK);
+		hiddenAck.setPlatformGenerated(true);
+		hiddenAck.setVisible(false);
+		hiddenAck.setParentMessageId(hiddenUserNote.getMessageId());
+
+		room.getMessages().add(hiddenUserNote);
+		room.getMessages().add(hiddenAck);
+		if (extrasOut != null) {
+			extrasOut.add(hiddenUserNote);
+			extrasOut.add(hiddenAck);
+		}
+	}
 
 	/**
 	 * Normalize a tool-call `arguments` value into something the Python side can
@@ -158,62 +280,6 @@ public class MessageUtils {
 	}
 
 	/**
-	 * API compatibility: add legacy flat fields into a map built from a message
-	 * JSON. This keeps FE consumers working while storage stays on parts-based
-	 * schema.
-	 *
-	 * @param msg    input message source
-	 * @param target output map to enrich (created when null)
-	 * @return enriched map containing legacy input fields
-	 */
-	@Deprecated
-	public static Map<String, Object> applyLegacyInputFields(InputMessage msg, Map<String, Object> target) {
-		if (target == null) {
-			target = new LinkedHashMap<>();
-		}
-		if (msg == null) {
-			return target;
-		}
-		if (msg.getMessageType() != null) {
-			target.put("type", msg.getMessageType().name());
-		}
-		String inputPrompt = msg.getInputPrompt();
-		if (inputPrompt != null) {
-			target.put("inputPrompt", inputPrompt);
-		}
-		String inputUIPrompt = msg.getInputUIPrompt();
-		if (inputUIPrompt != null) {
-			target.put("inputUIPrompt", inputUIPrompt);
-		}
-		String systemPrompt = msg.getSystemPrompt();
-		if (systemPrompt != null && !systemPrompt.isEmpty()) {
-			target.put("systemPrompt", systemPrompt);
-		}
-		String toolCallId = msg.getToolCallId();
-		if (toolCallId != null) {
-			target.put("tool_call_id", toolCallId);
-		}
-		String toolName = msg.getToolName();
-		if (toolName != null) {
-			target.put("tool_name", toolName);
-		}
-		String toolStatus = msg.getToolStatus();
-		if (toolStatus != null) {
-			target.put("tool_status", toolStatus);
-		}
-		Map<String, Object> toolParams = msg.getToolParameterValues();
-		if (toolParams != null) {
-			target.put("tool_parameter_values", toolParams);
-		}
-		List<MessageInputMedia> mediaInputs = msg.getMediaInfos();
-		if (mediaInputs == null) {
-			mediaInputs = new ArrayList<>();
-		}
-		target.put("mediaInputs", mediaInputs);
-		return target;
-	}
-
-	/**
 	 * Converts a JSON object string to a Map<String, Object>
 	 *
 	 * @param json The JSON string (must be a JSON object: { ... })
@@ -225,8 +291,10 @@ public class MessageUtils {
 		if (json == null || json.trim().isEmpty() || !json.trim().startsWith("{")) {
 			throw new IllegalArgumentException("Input must be a valid JSON object string.");
 		}
-		return GSON_FOR_DB.fromJson(json, new TypeToken<Map<String, Object>>() {
+		Map<String, Object> result = GSON_FOR_DB.fromJson(json, new TypeToken<Map<String, Object>>() {
 		}.getType());
+		result.remove(GoogleInteractionsState.KEY);
+		return result;
 	}
 
 	/**
@@ -242,6 +310,7 @@ public class MessageUtils {
 		}
 		messageMap.remove("systemPrompt");
 		messageMap.remove("system_prompt");
+		messageMap.remove(GoogleInteractionsState.KEY);
 
 		Object partsObj = messageMap.get("parts");
 		if (partsObj instanceof List<?>) {
@@ -358,19 +427,6 @@ public class MessageUtils {
 	}
 
 	/**
-	 * Deserializes a JSON array of messages.
-	 *
-	 * @param jsonArrayString message-array JSON
-	 * @param room            room context used during post-load normalization
-	 * @return ordered list of deserialized messages
-	 */
-	public static List<AbstractMessage> fromJsonArray(String jsonArrayString, Room room) {
-		List<AbstractMessage> result = fromJsonArrayPreservingToolState(jsonArrayString, room);
-		// drop orphan tool_use (cancel mid-tool, crash) so the next turn doesn't get rejected by the provider
-		return sanitizeOrphanToolCalls(result, room);
-	}
-
-	/**
 	 * Deserializes a JSON array of messages without trimming unresolved tool-call
 	 * state. Use this for room projection storage/hydration where a tool batch may
 	 * be partially persisted while parallel tool executions are still completing.
@@ -395,21 +451,25 @@ public class MessageUtils {
 	}
 
 	/**
-	 * Truncate at the first ResponseMessage with a TOOL_CALL id that never gets a matching TOOL_RESULT.
-	 * Providers reject unpaired tool_use, so this rewinds in-memory to the last clean turn boundary.
-	 * Pure read-side; persisted JSON is untouched until the next normal turn rewrites it.
+	 * Truncate at the first ResponseMessage with a TOOL_CALL id that never gets a
+	 * matching TOOL_RESULT. Providers reject unpaired tool_use, so this rewinds
+	 * in-memory to the last clean turn boundary. Pure read-side; persisted JSON is
+	 * untouched until the next normal turn rewrites it.
 	 */
 	public static List<AbstractMessage> sanitizeOrphanToolCalls(List<AbstractMessage> messages, Room room) {
 		if (messages == null || messages.size() < 2) {
 			return messages != null ? messages : new ArrayList<>();
 		}
-		// pass 1: collect (messageIndex, [callIds]) for every TOOL_CALL message, and the full set of TOOL_RESULT ids
+		// pass 1: collect (messageIndex, [callIds]) for every TOOL_CALL message, and
+		// the full set of TOOL_RESULT ids
 		List<int[]> toolCallSlots = new ArrayList<>();
 		List<List<String>> toolCallIdsPerSlot = new ArrayList<>();
 		java.util.Set<String> resultIdsSeen = new java.util.HashSet<>();
 		for (int i = 0; i < messages.size(); i++) {
 			AbstractMessage m = messages.get(i);
-			if (m == null) continue;
+			if (m == null) {
+				continue;
+			}
 			for (MessagePart part : m.getParts()) {
 				if (part instanceof ToolCallMessagePart tcp) {
 					Map<String, Object> tc = tcp.getToolCall();
@@ -424,11 +484,15 @@ public class MessageUtils {
 				} else if (part instanceof ToolResultMessagePart trp) {
 					ToolResultPart tr = trp.getToolResult();
 					String id = tr != null ? tr.getToolCallId() : null;
-					if (id != null && !id.isBlank()) resultIdsSeen.add(id);
+					if (id != null && !id.isBlank()) {
+						resultIdsSeen.add(id);
+					}
 				}
 			}
 		}
-		if (toolCallSlots.isEmpty()) return messages;
+		if (toolCallSlots.isEmpty()) {
+			return messages;
+		}
 
 		// pass 2: first slot with any unanswered id is the truncation point
 		int truncateAt = -1;
@@ -437,7 +501,9 @@ public class MessageUtils {
 			List<String> unmatched = null;
 			for (String id : toolCallIdsPerSlot.get(s)) {
 				if (!resultIdsSeen.contains(id)) {
-					if (unmatched == null) unmatched = new ArrayList<>();
+					if (unmatched == null) {
+						unmatched = new ArrayList<>();
+					}
 					unmatched.add(id);
 				}
 			}
@@ -447,10 +513,13 @@ public class MessageUtils {
 				break;
 			}
 		}
-		if (truncateAt < 0) return messages;
+		if (truncateAt < 0) {
+			return messages;
+		}
 
 		String roomId = room != null ? room.getId() : "<unknown>";
-		classLogger.warn("sanitizeOrphanToolCalls: room {} truncating {} message(s) at index {} -- unpaired tool_use ids: {}",
+		classLogger.warn(
+				"sanitizeOrphanToolCalls: room {} truncating {} message(s) at index {} -- unpaired tool_use ids: {}",
 				roomId, (messages.size() - truncateAt), truncateAt, orphanIds);
 		return new ArrayList<>(messages.subList(0, truncateAt));
 	}
@@ -488,20 +557,9 @@ public class MessageUtils {
 	}
 
 	/**
-	 * Builds the branch history ending in {@code newMessage} and serializes it for
-	 * model execution payloads.
-	 *
-	 * @param messages   full room message list
-	 * @param newMessage new leaf message to append as branch tail
-	 * @return branch JSON including image data
-	 */
-	public static String getMessageHistoryWithNewMessage(List<AbstractMessage> messages, AbstractMessage newMessage) {
-		return toJsonArrayWithImageData(getMessageBranchWithNewMessage(messages, newMessage));
-	}
-
-	/**
-	 * Serializes messages for Python/model execution and ensures image parts
-	 * contain base64 payloads.
+	 * Serializes messages for Python/model execution. Media and tool output images
+	 * with a file in the room folder go as the file's checked absolute path in
+	 * filePath, which Python reads; media held only in memory goes as base64Data.
 	 *
 	 * @param msgs messages to serialize
 	 * @return JSON array string; {@code "[]"} when empty
@@ -515,19 +573,237 @@ public class MessageUtils {
 				msg.normalizeForWrite();
 			}
 		}
-		// Ensure base64Data is loaded for all images
-		for (AbstractMessage msg : msgs) {
-			if (msg instanceof InputMessage) {
-				InputMessage input = (InputMessage) msg;
-				if (input.hasMediaInputs()) {
-					for (MessageInputMedia img : input.getMediaInfos()) {
-						// Populate the field (it will actually load the file if needed)
-						img.setBase64Data(img.getBase64Data());
+		JsonArray serializedMessages = GSON_FOR_PY.toJsonTree(msgs).getAsJsonArray();
+		for (int messageIndex = 0; messageIndex < msgs.size(); messageIndex++) {
+			AbstractMessage message = msgs.get(messageIndex);
+			// Every tool output is checked, with or without a room folder, so a filePath
+			// written by a tool or a client never reaches Python
+			String roomFolderPath = message == null ? null : message.getRoomFolderPath();
+			if (!serializedMessages.get(messageIndex).isJsonObject()) {
+				continue;
+			}
+
+			JsonObject serializedMessage = serializedMessages.get(messageIndex).getAsJsonObject();
+			JsonElement partsElement = serializedMessage.get("parts");
+			if (partsElement == null || !partsElement.isJsonArray()) {
+				continue;
+			}
+			for (JsonElement partElement : partsElement.getAsJsonArray()) {
+				if (!partElement.isJsonObject()) {
+					continue;
+				}
+				JsonObject part = partElement.getAsJsonObject();
+				JsonElement toolResultElement = part.get("toolResult");
+				if (toolResultElement == null || !toolResultElement.isJsonObject()) {
+					continue;
+				}
+				JsonObject toolResult = toolResultElement.getAsJsonObject();
+				JsonElement outputElement = toolResult.get("output");
+				if (outputElement == null || !outputElement.isJsonPrimitive()
+						|| !outputElement.getAsJsonPrimitive().isString()) {
+					continue;
+				}
+				String output = outputElement.getAsString();
+				String resolved = resolveToolOutputFileRefs(output, roomFolderPath);
+				if (!resolved.equals(output)) {
+					toolResult.addProperty("output", resolved);
+				}
+			}
+		}
+		return GSON_FOR_PY.toJson(serializedMessages);
+	}
+
+	/**
+	 * Removes every filePath and fileSize from a message history a caller built,
+	 * from its media and from the tool output envelopes in it, so Python reads only
+	 * files Java resolved itself and the usage limit estimate counts only sizes
+	 * Java wrote.
+	 *
+	 * @param messageJson the caller's message_json
+	 * @return the history without file paths
+	 * @throws IllegalArgumentException when the history is not a JSON array
+	 */
+	public static String removeFileReferences(String messageJson) {
+		JsonArray messages;
+		try {
+			messages = JsonParser.parseString(messageJson).getAsJsonArray();
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException("message_json must be a JSON array of messages");
+		}
+		for (JsonElement messageElement : messages) {
+			if (!messageElement.isJsonObject()) {
+				continue;
+			}
+			JsonObject message = messageElement.getAsJsonObject();
+			JsonElement mediaInputs = message.get("mediaInputs");
+			if (mediaInputs != null && mediaInputs.isJsonArray()) {
+				mediaInputs.getAsJsonArray().forEach(MessageUtils::removeFileReference);
+			}
+			JsonElement parts = message.get("parts");
+			if (parts == null || !parts.isJsonArray()) {
+				continue;
+			}
+			for (JsonElement partElement : parts.getAsJsonArray()) {
+				if (!partElement.isJsonObject()) {
+					continue;
+				}
+				JsonObject part = partElement.getAsJsonObject();
+				removeFileReference(part.get("mediaInfo"));
+				removeFileReference(part.get("media_info"));
+				for (String toolResultKey : List.of("toolResult", "tool_result")) {
+					JsonElement toolResult = part.get(toolResultKey);
+					if (toolResult == null || !toolResult.isJsonObject()) {
+						continue;
+					}
+					JsonElement output = toolResult.getAsJsonObject().get("output");
+					if (output != null && output.isJsonPrimitive() && output.getAsJsonPrimitive().isString()) {
+						toolResult.getAsJsonObject().addProperty("output",
+								resolveToolOutputFileRefs(output.getAsString(), null));
 					}
 				}
 			}
 		}
-		return GSON_FOR_PY.toJson(msgs);
+		return messages.toString();
+	}
+
+	/**
+	 * Writes the file a model call sends by its path: its checked absolute path,
+	 * and its size as the file holds it now, left out when it cannot be read.
+	 */
+	private static void addFileReference(JsonObject holder, Path file) {
+		holder.addProperty(FILE_PATH, file.toString());
+		try {
+			holder.addProperty(FILE_SIZE, Files.size(file));
+		} catch (IOException e) {
+			classLogger.warn("Could not read the size of the file {} sent by its path: {}",
+					Utility.cleanLogString(file.toString()), e.getMessage());
+		}
+	}
+
+	/**
+	 * Removes the file reference keys from a media or tool output block.
+	 *
+	 * @return whether the block held either key
+	 */
+	private static boolean removeFileReference(JsonElement holder) {
+		if (holder == null || !holder.isJsonObject()) {
+			return false;
+		}
+		boolean removedPath = holder.getAsJsonObject().remove(FILE_PATH) != null;
+		boolean removedSize = holder.getAsJsonObject().remove(FILE_SIZE) != null;
+		return removedPath || removedSize;
+	}
+
+	/**
+	 * Rewrites a {@code SEMOSSMultimodalToolResponse} envelope in a tool output for
+	 * Python. Each {@code {"type":"image","image":[...]}} reference block becomes
+	 * one {@code image} or {@code document} block per path, holding the file's
+	 * checked absolute path in filePath, its size in fileSize and its MIME type,
+	 * for Python to read. Python reads every filePath it is given, and tool output
+	 * comes from tools and clients, so a filePath or fileSize already in the output
+	 * is removed. Returns the original string when it is not an envelope or nothing
+	 * changes.
+	 *
+	 * @param output         the tool output
+	 * @param roomFolderPath the room folder references resolve in, or null to only
+	 *                       remove file paths
+	 * @return the output Python receives
+	 */
+	static String resolveToolOutputFileRefs(String output, String roomFolderPath) {
+		JsonObject parsed;
+		try {
+			parsed = JsonParser.parseString(output).getAsJsonObject();
+		} catch (RuntimeException e) {
+			// Not an envelope
+			return output;
+		}
+		JsonElement blocksElement = parsed.get(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY);
+		if (blocksElement == null || !blocksElement.isJsonArray()) {
+			return output;
+		}
+		JsonArray blocks = blocksElement.getAsJsonArray();
+		boolean removed = false;
+		for (JsonElement block : blocks) {
+			if (removeFileReference(block)) {
+				removed = true;
+			}
+		}
+		String resolved = null;
+		if (roomFolderPath != null) {
+			try {
+				resolved = resolveImageRefs(blocks, roomFolderPath);
+			} catch (RuntimeException e) {
+				// A block not in the expected shape leaves its references unresolved
+				resolved = null;
+			}
+		}
+		if (resolved != null) {
+			return resolved;
+		}
+		return removed ? parsed.toString() : output;
+	}
+
+	/**
+	 * Turns each image reference block of an envelope into one block per referenced
+	 * file in the room folder, holding the file's checked absolute path, its size
+	 * and its MIME type.
+	 *
+	 * @param blocks         the envelope's blocks
+	 * @param roomFolderPath the room folder the references resolve in
+	 * @return the rewritten envelope, or null when there is no reference or one
+	 *         does not name a file in the room folder
+	 */
+	private static String resolveImageRefs(JsonArray blocks, String roomFolderPath) {
+		JsonArray resolved = new JsonArray();
+		boolean anyResolved = false;
+		for (JsonElement el : blocks) {
+			if (!el.isJsonObject()) {
+				return null;
+			}
+			JsonObject block = el.getAsJsonObject();
+			String type = block.has("type") ? block.get("type").getAsString() : null;
+			if (!"image".equals(type) || !block.has("image") || block.has("data")) {
+				resolved.add(block);
+				continue;
+			}
+			JsonElement imageEl = block.get("image");
+			List<String> relPaths = new ArrayList<>();
+			if (imageEl.isJsonArray()) {
+				for (JsonElement pathEl : imageEl.getAsJsonArray()) {
+					if (!pathEl.isJsonPrimitive() || !pathEl.getAsJsonPrimitive().isString()) {
+						return null;
+					}
+					relPaths.add(pathEl.getAsString());
+				}
+			} else if (imageEl.isJsonPrimitive() && imageEl.getAsJsonPrimitive().isString()) {
+				relPaths.add(imageEl.getAsString());
+			}
+			if (relPaths.isEmpty()) {
+				return null;
+			}
+			for (String relPath : relPaths) {
+				Path file;
+				try {
+					file = Utility.resolveContainedFile(roomFolderPath, relPath);
+				} catch (IOException | IllegalArgumentException e) {
+					return null;
+				}
+				String absPath = file.toString();
+				String mime = MessageInputMedia.guessMimeType(absPath, MessageInputMedia.extractFormat(absPath));
+				JsonObject reference = new JsonObject();
+				reference.addProperty("type", mime.startsWith("image/") ? "image" : "document");
+				addFileReference(reference, file);
+				reference.addProperty("mimeType", mime);
+				resolved.add(reference);
+				anyResolved = true;
+			}
+		}
+		if (!anyResolved) {
+			return null;
+		}
+		JsonObject out = new JsonObject();
+		out.add(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY, resolved);
+		return out.toString();
 	}
 
 	/**
@@ -540,6 +816,9 @@ public class MessageUtils {
 	 */
 	public static List<AbstractMessage> getMessageBranchWithNewMessage(List<AbstractMessage> messages,
 			AbstractMessage newMessage) {
+		// Signed model steps and their tool results must remain intact until whole-turn
+		// compaction.
+		boolean signedHistory = messages.stream().anyMatch(m -> m.getGoogleInteractions() != null);
 		// 1. Build lookup map (messageId to message)
 		Map<String, AbstractMessage> idMap = new HashMap<>();
 		for (AbstractMessage m : messages) {
@@ -564,7 +843,7 @@ public class MessageUtils {
 			if (m.getPruneToolsAbove()) {
 				shouldPruneTools = true;
 			}
-			if (shouldPruneTools) {
+			if (shouldPruneTools && !signedHistory) {
 				m = deepCopyForPruning(m);
 				pruneToolsPartFromMessage(m);
 			}
@@ -590,6 +869,7 @@ public class MessageUtils {
 	 */
 	public static List<AbstractMessage> getMessageBranchFromParent(List<AbstractMessage> messages,
 			String parentMessageId) {
+		boolean signedHistory = messages.stream().anyMatch(m -> m.getGoogleInteractions() != null);
 		// 1. Build lookup map (messageId to message)
 		Map<String, AbstractMessage> idMap = new HashMap<>();
 		for (AbstractMessage m : messages) {
@@ -609,7 +889,7 @@ public class MessageUtils {
 			if (m.getPruneToolsAbove()) {
 				shouldPruneTools = true;
 			}
-			if (shouldPruneTools) {
+			if (shouldPruneTools && !signedHistory) {
 				m = deepCopyForPruning(m);
 				pruneToolsPartFromMessage(m);
 			}
@@ -625,9 +905,33 @@ public class MessageUtils {
 		return history;
 	}
 
+	/**
+	 * Deep copy via the persistence serializer; keeps the room links and attachment
+	 * bytes it skips.
+	 */
+	public static <T extends AbstractMessage> T deepCopy(T m) {
+		@SuppressWarnings("unchecked")
+		T copy = (T) GSON_FOR_DB.fromJson(GSON_FOR_DB.toJson(m), m.getClass());
+		copy.roomId = m.roomId;
+		copy.roomFolderPath = m.roomFolderPath;
+		// base64Data and the media room folder are not serialized; without them the
+		// provider gets attachments with no data
+		List<MessagePart> from = m.getParts();
+		List<MessagePart> to = copy.getParts();
+		if (from != null && to != null && from.size() == to.size()) {
+			for (int i = 0; i < from.size(); i++) {
+				if (from.get(i) instanceof MediaMessagePart src && to.get(i) instanceof MediaMessagePart dst
+						&& src.getMediaInfo() != null && dst.getMediaInfo() != null) {
+					dst.getMediaInfo().setBase64Data(src.getMediaInfo().getBase64Data());
+				}
+			}
+		}
+		return copy;
+	}
+
+	// only messages with tool parts change, so the rest stay as-is
 	private static AbstractMessage deepCopyForPruning(AbstractMessage m) {
-		String json = GSON_FOR_DB.toJson(m);
-		return GSON_FOR_DB.fromJson(json, m.getClass());
+		return m.hasToolResultPart() || m.hasToolCallPart() ? deepCopy(m) : m;
 	}
 
 	private static void pruneToolsPartFromMessage(AbstractMessage m) {
@@ -814,13 +1118,17 @@ public class MessageUtils {
 					builder.withType(MessageType.RESPONSE_TOOL); // This marks as RESPONSE_TOOL
 					builder.withText(asStringOrNull(content)); // Preserves the content/text if present
 					builder.withToolResponses(flattenedTools);
-					result.add(builder.build());
+					ResponseMessage response = builder.build();
+					response.setGoogleInteractions(map.get(GoogleInteractionsState.KEY));
+					result.add(response);
 					continue;
 				}
 				// -- Otherwise: classic assistant response
 				ResponseMessage.Builder builder = ResponseMessage.builder();
 				builder.withText(asStringOrNull(content));
-				result.add(builder.build());
+				ResponseMessage response = builder.build();
+				response.setGoogleInteractions(map.get(GoogleInteractionsState.KEY));
+				result.add(response);
 				continue;
 			}
 
@@ -860,6 +1168,50 @@ public class MessageUtils {
 		}
 
 		return result;
+	}
+
+	/**
+	 * Returns {@code true} when the tool call map represents a provider-executed
+	 * built-in tool (e.g. OpenAI {@code web_search_call} items or Anthropic
+	 * {@code server_tool_use} blocks). The python model clients flag these with
+	 * {@code server_tool: true} on the tool_call entry; the provider has already
+	 * run the tool and its output travels as a sibling TOOL_RESULT part, so the
+	 * platform must never dispatch these locally nor wait on a tool result for
+	 * their call ids.
+	 *
+	 * @param toolCall raw tool call map from a {@link ToolCallMessagePart}
+	 * @return whether the call was executed server-side by the model provider
+	 */
+	/**
+	 * The tool name on a tool call, read from either shape a provider produces:
+	 * flat, or nested under an OpenAI style function object.
+	 *
+	 * @param toolCall one entry of a response message's tool calls
+	 * @return the name, or null when the call does not carry one
+	 */
+	public static String getToolCallName(Map<String, Object> toolCall) {
+		if (toolCall == null) {
+			return null;
+		}
+		Object name = toolCall.get("name");
+		if (name == null && toolCall.get("function") instanceof Map) {
+			name = ((Map<?, ?>) toolCall.get("function")).get("name");
+		}
+		return name == null ? null : String.valueOf(name);
+	}
+
+	public static boolean isServerToolCall(Map<String, Object> toolCall) {
+		if (toolCall == null) {
+			return false;
+		}
+		Object flag = toolCall.get("server_tool");
+		if (flag == null) {
+			flag = toolCall.get("serverTool");
+		}
+		if (flag instanceof Boolean) {
+			return (Boolean) flag;
+		}
+		return flag != null && Boolean.parseBoolean(flag.toString());
 	}
 
 	/**
@@ -940,15 +1292,15 @@ public class MessageUtils {
 		if (toolChoiceInput instanceof String) {
 			String val = ((String) toolChoiceInput).trim().toLowerCase();
 			switch (val) {
-				case "auto":
-					return makeToolChoice(ToolChoiceType.AUTO, null);
-				case "none":
-					return makeToolChoice(ToolChoiceType.NONE, null);
-				case "required":
-					return makeToolChoice(ToolChoiceType.REQUIRED, null);
-				default:
-					// "any" or unknown: treat as auto
-					return makeToolChoice(ToolChoiceType.AUTO, null);
+			case "auto":
+				return makeToolChoice(ToolChoiceType.AUTO, null);
+			case "none":
+				return makeToolChoice(ToolChoiceType.NONE, null);
+			case "required":
+				return makeToolChoice(ToolChoiceType.REQUIRED, null);
+			default:
+				// "any" or unknown: treat as auto
+				return makeToolChoice(ToolChoiceType.AUTO, null);
 			}
 		}
 
@@ -962,28 +1314,31 @@ public class MessageUtils {
 			if (typeObj instanceof String) {
 				String type = ((String) typeObj).toLowerCase();
 				switch (type) {
-					case "auto":
-					case "any": // map OpenAI "any" to MCP/AUTO
-						return makeToolChoice(ToolChoiceType.AUTO, null);
-					case "none":
-						return makeToolChoice(ToolChoiceType.NONE, null);
-					case "required":
-						return makeToolChoice(ToolChoiceType.REQUIRED, null);
-					case "forced":
-						// (assume correct MCP style)
-						Object nameF = obj.get("name");
-						return makeToolChoice(ToolChoiceType.FORCED, nameF != null ? nameF.toString() : null);
-					case "function":
-						// OpenAI style object: {"type":"function", "name":"..."}
-						Object forcedName = obj.get("name");
-						if (forcedName instanceof String) {
-							return makeToolChoice(ToolChoiceType.FORCED, forcedName.toString());
-						}
-						// Don't handle allowed_tools for now, skip
-						break;
-					default:
-						// Fallback
-						return makeToolChoice(ToolChoiceType.AUTO, null);
+				case "auto":
+				case "any": // map OpenAI "any" to MCP/AUTO
+					return makeToolChoice(ToolChoiceType.AUTO, null);
+				case "none":
+					return makeToolChoice(ToolChoiceType.NONE, null);
+				case "required":
+					return makeToolChoice(ToolChoiceType.REQUIRED, null);
+				case "forced":
+					// (assume correct MCP style)
+					Object nameF = obj.get("name");
+					return makeToolChoice(ToolChoiceType.FORCED, nameF != null ? nameF.toString() : null);
+				case "function":
+					// OpenAI style object: {"type":"function", "name":"..."}
+					Object forcedName = obj.get("name");
+					if (forcedName == null && obj.get("function") instanceof Map<?, ?> function) {
+						forcedName = function.get("name");
+					}
+					if (forcedName instanceof String) {
+						return makeToolChoice(ToolChoiceType.FORCED, forcedName.toString());
+					}
+					// Don't handle allowed_tools for now, skip
+					break;
+				default:
+					// Fallback
+					return makeToolChoice(ToolChoiceType.AUTO, null);
 				}
 			}
 		}
@@ -1053,13 +1408,6 @@ public class MessageUtils {
 	}
 
 	/**
-	 * Supported tool-choice strategy values.
-	 */
-	public enum ToolChoiceType {
-		FORCED, AUTO, REQUIRED, NONE
-	}
-
-	/**
 	 * Creates an MCP tool-choice payload.
 	 *
 	 * @param type tool-choice strategy
@@ -1073,41 +1421,6 @@ public class MessageUtils {
 			toolChoice.put("name", name);
 		}
 		return toolChoice;
-	}
-
-	/**
-	 * API compatibility: add legacy flat fields into a map built from a response
-	 * JSON.
-	 *
-	 * @param msg    response message source
-	 * @param target output map to enrich (created when null)
-	 * @return enriched map containing legacy response fields
-	 */
-	@Deprecated
-	public static Map<String, Object> applyLegacyResponseFields(ResponseMessage msg, Map<String, Object> target) {
-		if (target == null) {
-			target = new LinkedHashMap<>();
-		}
-		if (msg == null) {
-			return target;
-		}
-		if (msg.getMessageType() != null) {
-			target.put("type", msg.getMessageType().name());
-		}
-		String content = msg.getContent();
-		if (content != null) {
-			target.put("content", content);
-		}
-		String thinking = msg.getThinking();
-		if (thinking != null) {
-			target.put("thinking", thinking);
-		}
-		List<Map<String, Object>> toolResponses = msg.getToolResponses();
-		if (toolResponses == null) {
-			toolResponses = new ArrayList<>();
-		}
-		target.put("tool_responses", toolResponses);
-		return target;
 	}
 
 }

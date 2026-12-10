@@ -28,6 +28,7 @@
 package prerna.reactor.model.upload;
 
 import java.io.File;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,26 +37,34 @@ import org.apache.commons.io.FileUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.AuthProvider;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.model.ModelRouterEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
-import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.AuditTargetType;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Constants;
 import prerna.util.PythonVariableValidator;
 import prerna.util.Settings;
+import prerna.util.StaticModelMetadataCatalog;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
@@ -63,35 +72,26 @@ public class CreateModelEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateModelEngineReactor.class);
 
+	private static final String CATALOG_NAME_KEYS = ReactorKeysEnum.CATALOG_NAME.getKey() + ","
+			+ ReactorKeysEnum.MODEL.getKey();
+
 	public CreateModelEngineReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.MODEL.getKey(), ReactorKeysEnum.MODEL_DETAILS.getKey(),
+		this.keysToGet = new String[] { CATALOG_NAME_KEYS, ReactorKeysEnum.MODEL_DETAILS.getKey(),
 				ReactorKeysEnum.GLOBAL.getKey() };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata(
-					"User must be signed into an account in order to create a model engine", PixelDataType.CONST_STRING,
-					PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
-
-		if (AbstractSecurityUtils.anonymousUsersEnabled()) {
-			if (this.insight.getUser().isAnonymous()) {
-				throwAnonymousUserError();
-			}
-		}
+		User user = requireUser();
 
 		// throw error is user doesn't have rights to publish new databases
 		if (AbstractSecurityUtils.adminSetPublisher() && !SecurityQueryUtils.userIsPublisher(this.insight.getUser())) {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyModelAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding model engines is kept for admins, a user who is not an admin
+		// is refused
+		if (CatalogAdminSettings.adminOnly(Resource.MODEL, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -105,13 +105,21 @@ public class CreateModelEngineReactor extends AbstractReactor {
 					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 
-		// String modelName = getModelName();
-		Map<String, Object> modelDetails = getModelDetails();
+		// The static catalog fills in what the caller left out and the values are
+		// validated; the description is saved as engine metadata, everything else
+		// goes to MODELMETADATA, and the smss gets only the properties it keeps
+		Map<String, Object> suppliedModelDetails = new LinkedHashMap<>(getModelDetails());
+		StaticModelMetadataCatalog.applyStaticDefaults(suppliedModelDetails);
+		Map<String, Object> modelMetadata = SecurityModelMetadataUtils.normalizeModelDetails(suppliedModelDetails);
+		String modelDescription = (String) modelMetadata.remove(Constants.DESCR);
+		Map<String, Object> modelDetails = SecurityModelMetadataUtils.getModelEngineProperties(modelMetadata);
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
 		NounMetadata warning = null;
+		// When making models public is kept for admins, a public request from a
+		// user who is not an admin creates a private engine and returns a warning
 		if (global) {
-			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.MODEL)
+			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.MODEL, Operation.SET_PUBLIC)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -158,6 +166,8 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			// store in DIHelper so that when we move temp smss to smss it doesn't try to
 			// reload again
 			UploadUtilities.addEngineToDIHelperToIgnoreEngineWatchers(modelId, tempSmss.getAbsolutePath());
+			// Limits are stored only in MODELMETADATA and must exist before open.
+			SecurityModelMetadataUtils.upsertModelMetadata(modelId, modelMetadata);
 			model.open(tempSmss.getAbsolutePath());
 
 			smssFile = new File(tempSmss.getAbsolutePath().replace(".temp", ".smss"));
@@ -166,16 +176,31 @@ public class CreateModelEngineReactor extends AbstractReactor {
 			model.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(modelId, modelName, model, smssFile);
 			SecurityEngineUtils.addEngine(modelId, global, user);
-
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider ap : logins) {
-				SecurityEngineUtils.addEngineOwner(modelId, user.getAccessToken(ap).getId());
+			Object routerConfig = modelDetails.get(ModelRouterEngine.ROUTER_CONFIG_JSON);
+			// A router's config names the models it sends to, which are saved as
+			// its dependencies
+			if (routerConfig instanceof String routerJson) {
+				CatalogDependencyDerivation.syncRouterJson(user, modelId, routerJson);
+			}
+			if (modelDescription != null) {
+				SecurityEngineUtils.updateEngineMetadata(user, modelId,
+						Map.of(Constants.DESCRIPTION, modelDescription));
 			}
 
+			SecurityEngineUtils.addEngineOwner(user, modelId);
+
 			ClusterUtil.pushEngine(modelId);
+			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.MODEL_CREATE, AuditTargetType.MODEL, modelId,
+					modelName, Map.of("global", global, "modelType", modelType.getModelName()));
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to create model engine {} ({})", modelName, modelId, e);
 			UploadUtilities.cleanUpCreateNewError(model, modelId, tempSmss, smssFile, specificEngineFolder);
+			// cleanUpCreateNewError leaves the security database alone, so the
+			// engine's rows there, its model metadata included, are deleted here
+			if (SecurityEngineUtils.containsEngineId(modelId)) {
+				SecurityEngineUtils.deleteEngine(user, modelId);
+			}
+			throw new IllegalArgumentException("Unable to create model engine " + modelName, e);
 		}
 
 		Map<String, Object> retMap = UploadUtilities.getEngineReturnData(this.insight.getUser(), modelId);
@@ -193,15 +218,12 @@ public class CreateModelEngineReactor extends AbstractReactor {
 	 * @return
 	 */
 	private String getModelName() {
-		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.MODEL.getKey());
-		if (grs != null && !grs.isEmpty()) {
-			List<String> strValues = grs.getAllStrValues();
-			if (strValues != null && !strValues.isEmpty()) {
-				return strValues.get(0).trim();
-			}
+		List<String> strValues = getListStringForAliasedKey(CATALOG_NAME_KEYS);
+		if (!strValues.isEmpty()) {
+			return strValues.get(0).trim();
 		}
 
-		List<String> strValues = this.curRow.getAllStrValues();
+		strValues = this.curRow.getAllStrValues();
 		if (strValues != null && !strValues.isEmpty()) {
 			return strValues.get(0).trim();
 		}

@@ -30,6 +30,8 @@ package prerna.auth;
 import java.io.Serializable;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -47,7 +49,6 @@ import prerna.io.connector.jira.JiraTokenFiller;
 import prerna.io.connector.linkedin.LinkedInTokenFiller;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.okta.OktaTokenFiller;
-import prerna.io.connector.producthunt.ProductHuntTokenFiller;
 import prerna.io.connector.salesforce.SalesforceTokenFiller;
 import prerna.io.connector.servicenow.ServiceNowTokenFiller;
 import prerna.io.connector.siteminder.SiteminderTokenFiller;
@@ -64,7 +65,7 @@ public enum AuthProvider implements Serializable {
 	GITLAB("GITLAB", "GitLab", true, GitLabTokenFiller.class.getName()),
 	JIRA("JIRA", "Jira", true, JiraTokenFiller.class.getName()),
 	KEYCLOAK("KEYCLOAK", "Keycloak", true, GenericTokenFiller.class.getName()),
-	// legacy social.properties prefix for Microsoft is "ms" (not "microsoft")
+	// Microsoft settings are also read under the alias prefix ms
 	MICROSOFT("MICROSOFT", "Microsoft", true, MicrosoftTokenFiller.class.getName(), "ms"),
 	SALESFORCE("SALESFORCE", "Salesforce", true, SalesforceTokenFiller.class.getName()),
 	SERVICENOW("SERVICENOW", "ServiceNow", true, ServiceNowTokenFiller.class.getName()),
@@ -90,8 +91,6 @@ public enum AuthProvider implements Serializable {
 	// these are not used as much ...
 	TWITTER("TWITTER", "Twitter", true, TwitterTokenFiller.class.getName()),
 	DROPBOX("DROPBOX", "Dropbox", true, DropboxTokenFiller.class.getName()),
-	// social.properties prefix / path is "producthunt" (not "product_hunt")
-	PRODUCT_HUNT("PRODUCT_HUNT", "Product Hunt", true, ProductHuntTokenFiller.class.getName(), "producthunt"),
 	LINKEDIN("LINKEDIN", "LinkedIn", true, LinkedInTokenFiller.class.getName()),
 
 	// catch all for other OAuth
@@ -105,19 +104,18 @@ public enum AuthProvider implements Serializable {
 	private String displayName;
 	private boolean isOAuth;
 	private String tokenFillerClass;
-	private String socialPrefix;
+	private String socialPrefixAlias;
 
 	AuthProvider(String label, String displayName, boolean isOAuth, String tokenFillerClass) {
-		// default the social.properties prefix to the lower-cased label
-		this(label, displayName, isOAuth, tokenFillerClass, label.toLowerCase());
+		this(label, displayName, isOAuth, tokenFillerClass, null);
 	}
 
-	AuthProvider(String label, String displayName, boolean isOAuth, String tokenFillerClass, String socialPrefix) {
+	AuthProvider(String label, String displayName, boolean isOAuth, String tokenFillerClass, String socialPrefixAlias) {
 		this.label = label;
 		this.displayName = displayName;
 		this.isOAuth = isOAuth;
 		this.tokenFillerClass = tokenFillerClass;
-		this.socialPrefix = socialPrefix;
+		this.socialPrefixAlias = socialPrefixAlias;
 	}
 
 	public String getLabel() {
@@ -125,15 +123,25 @@ public enum AuthProvider implements Serializable {
 	}
 
 	/**
-	 * The canonical key used for this provider in the social.properties file (and
-	 * therefore the {@code {socialPrefix}_} property prefix). Usually the
-	 * lower-cased label, but overridden where the config key diverges (e.g.
-	 * Microsoft -&gt; {@code "ms"}, Product Hunt -&gt; {@code "producthunt"}).
+	 * The key this provider's settings use in social.properties: its lower-cased
+	 * name, such as {@code microsoft} for {@code microsoft_client_id}. Settings are
+	 * written under this key and read under it first.
 	 *
-	 * @return the social.properties prefix key (no trailing underscore)
+	 * @return the social.properties key (no trailing underscore)
 	 */
 	public String getSocialPrefix() {
-		return socialPrefix;
+		return name().toLowerCase(Locale.ROOT);
+	}
+
+	/**
+	 * The keys this provider's settings may use in social.properties, in the order
+	 * they are read: {@link #getSocialPrefix()}, then the provider's alias when it
+	 * has one, such as {@code microsoft} then {@code ms}.
+	 *
+	 * @return the social.properties keys (no trailing underscore)
+	 */
+	public List<String> getSocialPrefixes() {
+		return socialPrefixAlias == null ? List.of(getSocialPrefix()) : List.of(getSocialPrefix(), socialPrefixAlias);
 	}
 
 	/**
@@ -158,11 +166,11 @@ public enum AuthProvider implements Serializable {
 	}
 
 	/**
-	 * Resolve the canonical social.properties prefix for a raw
-	 * {@code /login/{provider}} path value. Known providers (including aliases such
-	 * as {@code microsoft}/{@code ms}) resolve to their {@link #getSocialPrefix()};
-	 * unknown values are returned as-is so a fully config-driven generic provider
-	 * still reads its own {@code {value}_} properties.
+	 * Resolve the social.properties key for a raw {@code /login/{provider}} path
+	 * value. Known providers (including aliases such as {@code ms}) resolve to
+	 * their {@link #getSocialPrefix()}, such as {@code microsoft}; unknown values
+	 * are returned as-is so a fully config-driven generic provider still reads its
+	 * own {@code {value}_} properties.
 	 *
 	 * @param pathValue the raw provider path segment
 	 * @return the canonical social.properties prefix key (no trailing underscore)
@@ -171,8 +179,8 @@ public enum AuthProvider implements Serializable {
 		if (pathValue == null) {
 			return null;
 		}
-		AuthProvider provider = getSocialPropKeysToEnum().get(pathValue.toLowerCase());
-		return provider != null ? provider.getSocialPrefix() : pathValue.toLowerCase();
+		AuthProvider provider = findProvider(pathValue);
+		return provider != null ? provider.getSocialPrefix() : pathValue.toLowerCase(Locale.ROOT);
 	}
 
 	public String getDisplayName() {
@@ -192,65 +200,47 @@ public enum AuthProvider implements Serializable {
 		return getLabel();
 	}
 
+	/**
+	 * Resolve provider names and social.properties aliases, retaining the generic
+	 * fallback for unknown providers.
+	 */
 	public static AuthProvider getProviderFromString(String authProv) {
-		AuthProvider provider = null;
-		try {
-			provider = AuthProvider.valueOf(authProv.toUpperCase());
-		} catch (Exception e) {
-			provider = AuthProvider.GENERIC;
-		}
-		return provider;
+		AuthProvider provider = findProvider(authProv);
+		return provider != null ? provider : AuthProvider.GENERIC;
 	}
 
 	/**
-	 * Get the keys are they should be in the social.properties files All keys
-	 * should be the same as the enum name but lower case
-	 * 
-	 * @return
+	 * Resolve a provider name or social.properties alias to its stored label.
+	 * Unknown values (including custom group namespaces) and null are preserved.
+	 *
+	 * @param value provider name, configuration prefix, or custom group type
+	 * @return the canonical provider label, or the original unknown value
+	 */
+	public static String getProviderLabel(String value) {
+		AuthProvider provider = findProvider(value);
+		return provider != null ? provider.getLabel() : value;
+	}
+
+	private static AuthProvider findProvider(String value) {
+		return value == null ? null : getSocialPropKeysToEnum().get(value.trim().toLowerCase(Locale.ROOT));
+	}
+
+	/**
+	 * Get all recognized social.properties keys, including provider aliases.
 	 */
 	public static Set<String> getSocialPropKeys() {
-		Set<String> vals = new HashSet<>();
-		for (AuthProvider auth : AuthProvider.values()) {
-			vals.add(auth.name().toLowerCase());
-		}
-		// TODO: account for legacy MS
-		vals.add("ms");
-		return vals;
+		return new HashSet<>(getSocialPropKeysToEnum().keySet());
 	}
 
 	public static Map<String, AuthProvider> getSocialPropKeysToEnum() {
 		Map<String, AuthProvider> vals = new HashMap<>();
 		for (AuthProvider auth : AuthProvider.values()) {
-			vals.put(auth.name().toLowerCase(), auth);
-			// also register the canonical social.properties prefix (e.g. "producthunt")
-			vals.put(auth.getSocialPrefix(), auth);
+			// each key a provider's settings may use, such as microsoft and its alias ms
+			for (String key : auth.getSocialPrefixes()) {
+				vals.put(key, auth);
+			}
 		}
-		// account for legacy MS: both "ms" and "microsoft" map to MICROSOFT
-		vals.put("ms", AuthProvider.MICROSOFT);
-		vals.put("microsoft", AuthProvider.MICROSOFT);
-
 		return vals;
-	}
-
-	@Deprecated
-	public static Map<String, String> getLabelToLegacyName() {
-		Map<String, String> vals = new HashMap<>();
-		for (AuthProvider auth : AuthProvider.values()) {
-			vals.put(auth.label, auth.getLegacyName());
-		}
-		// TODO: account for legacy MS
-		vals.put(AuthProvider.MICROSOFT.label, "Ms");
-
-		return vals;
-	}
-
-	/**
-	 * Really gross looking... you get things like "Ms", "Cac"... IF CREATING NEW
-	 * LOGIC, PLEASE USE AuthProvider.name / getLabel
-	 */
-	@Deprecated
-	private String getLegacyName() {
-		return name().charAt(0) + name().substring(1).toLowerCase();
 	}
 
 }

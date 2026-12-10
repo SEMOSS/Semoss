@@ -56,8 +56,20 @@ public class Settings {
 	public static final String PY_HOME = "PY_HOME";
 	public static final String PYTHONHOME = "PYTHONHOME";
 	public static final String PYTHONHOME_SITE_PACKAGES = "PYTHONHOME_SITE_PACKAGES";
-	public static final String NATIVE_PY_SERVER = "NATIVE_PY_SERVER";
 	public static final String PY_SERVER_USER = "PY_SERVER_USER";
+
+	// node.js agent execution environment
+	// install root of the node runtime; /bin/node (unix) or /node.exe (windows)
+	// is appended, mirroring PYTHONHOME resolution
+	public static final String NODE_HOME = "NODE_HOME";
+	// curated package environment folder (package.json + node_modules);
+	// defaults to <BaseFolder>/js/node_env when unset
+	public static final String NODE_ENV_DIR = "NODE_ENV_DIR";
+	// raw flags appended to the node command (e.g. the permission-model flags
+	// for the installed node version); empty when unset
+	public static final String NODE_PERMISSION_FLAGS = "NODE_PERMISSION_FLAGS";
+	// idle minutes before a user's node worker self-exits; defaults to 30
+	public static final String NODE_IDLE_TIMEOUT = "NODE_IDLE_TIMEOUT";
 
 	public static final String PROMPT_STOPPER = "PROMPT_STOPPER";
 	public static final String VAR_NAME = "VAR_NAME";
@@ -73,11 +85,8 @@ public class Settings {
 
 	// FOR REMOTE CLIENTS
 
-	// The short name for a model.. Can't use the HuggingFace model repo id
-	// here due to naming restrictions on kubernetes resources
+	// The short name for a model
 	public static final String MODEL = "MODEL";
-	// The HuggingFace model repo id
-	public static final String MODEL_REPO_ID = "MODEL_REPO_ID";
 	// The type of model
 	public static final String MODEL_TYPE = "MODEL_TYPE";
 
@@ -85,7 +94,8 @@ public class Settings {
 
 	// the port to force the connection on
 	public static final String FORCE_PORT = "FORCE_PORT";
-	// the python logger level — DEBUG, INFO, WARNING, or CRITICAL
+	public static final String JAVA_FORCE_PORT = "JAVA_FORCE_PORT";
+	// the python logger level ï¿½ DEBUG, INFO, WARNING, or CRITICAL
 	public static final String LOGGER_LEVEL = "LOGGER_LEVEL";
 
 }

@@ -29,6 +29,8 @@ package prerna.engine.impl.model;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -43,9 +45,12 @@ import com.google.gson.Gson;
 
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
+import prerna.engine.api.ModelModalityEnum;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.SmssUtilities;
+import prerna.engine.impl.model.batch.ModelBatchManager;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.responses.BatchListResponse;
@@ -53,9 +58,17 @@ import prerna.engine.impl.model.responses.BatchResultsResponse;
 import prerna.engine.impl.model.responses.BatchStatusResponse;
 import prerna.engine.impl.model.responses.BatchSubmissionResponse;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
+import prerna.engine.impl.model.responses.MultiModalEmbeddingsModelEngineResponse;
+import prerna.engine.impl.model.runai.RunaiModelGuard;
+import prerna.engine.impl.model.serving.ServedModelGuard;
+import prerna.engine.impl.model.usage.ModelUsageLimitException;
+import prerna.engine.impl.model.usage.ModelUsageReport;
+import prerna.engine.impl.model.usage.ModelUsageRequest;
+import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.om.ClientProcessWrapper;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
+import prerna.om.ThreadStore;
 import prerna.tcp.PayloadStruct;
 import prerna.util.Constants;
 import prerna.util.Settings;
@@ -70,6 +83,7 @@ import prerna.util.Utility;
 public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractPythonModelEngine.class);
+	private static final String INPUT_MODALITIES_PARAM = "_semoss_input_modalities";
 
 	// python server
 	protected String prefix = null;
@@ -78,12 +92,15 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	protected PyTranslator pyTranslator = null;
 	protected File cacheFolder;
-	private ClientProcessWrapper cpw = null;
+	private final ClientProcessWrapper cpw = new ClientProcessWrapper();
 
 	protected String varName = null;
 
 	// string substitute vars
 	protected Map<String, String> vars = new HashMap<>();
+
+	/** Last Run:ai OAuth2 token pushed to the Python client for RUNAI_AUTH_REQUIRED engines */
+	private volatile String lastRunaiAuthToken = null;
 
 	@Override
 	public void open(String smssFilePath) throws Exception {
@@ -104,10 +121,15 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		}
 
 		// vars for string substitution
+		this.vars.clear();
 		for (Object smssKey : this.smssProp.keySet()) {
 			String key = smssKey.toString();
 			this.vars.put(key, this.smssProp.getProperty(key));
 		}
+		// Older init scripts still reference these placeholders. A cleared limit
+		// must resolve to Python None, not a stale value or an unresolved token.
+		this.vars.putIfAbsent(Constants.CONTEXT_WINDOW, "None");
+		this.vars.putIfAbsent(Constants.MAX_TOKENS, "None");
 	}
 
 	/**
@@ -130,81 +152,61 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
-	 * This method is responsible for starting the python process that is linked to
-	 * this model engine.
+	 * Starts the python process linked to this model engine, runs its init commands
+	 * and sends it the process prefix. Called through
+	 * {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)}, which holds
+	 * the wrapper's create lock, when the process is not running.
 	 * 
 	 * @param port The port number to use when creating the server/client
 	 *             connection.
 	 */
-	protected synchronized void startServer(int port) {
-		if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
-			return;
-		}
+	protected void startServer(int port) {
 		if (this.workingDirectoryBasePath == null) {
 			this.createCacheFolder();
-		}
-
-		// check if we have already created a process wrapper
-		ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
-		if (this.cpw != null) {
-			this.cpw.shutdown(false);
 		}
 
 		String timeout = "30";
 		if (this.smssProp.containsKey(Constants.IDLE_TIMEOUT)) {
 			timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT);
 		}
-		if (cpwToInit.getSocketClient() == null) {
-			boolean debug = false;
+		boolean debug = false;
 
-			// pull the relevant values from the smss
-			String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
-			String customClassPath = this.smssProp.getProperty("TCP_WORKER_CP");
-			String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "INFO");
-			String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
-			String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
+		// pull the relevant values from the smss
+		String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
+		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "INFO");
+		String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
+		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
 
-			if (port < 0) {
-				// port has not been forced
-				if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
-					try {
-						port = Integer.parseInt(forcePort);
-						debug = true;
-					} catch (NumberFormatException e) {
-						// ignore
-						classLogger.warn("Model " + this.getEngineName() + " has an invalid FORCE_PORT value");
-					}
+		if (port < 0) {
+			// port has not been forced
+			if (forcePort != null && !(forcePort = forcePort.trim()).isEmpty()) {
+				try {
+					port = Integer.parseInt(forcePort);
+					debug = true;
+				} catch (NumberFormatException e) {
+					// ignore
+					classLogger.warn("Model {} has an invalid FORCE_PORT value",
+							SmssUtilities.getUniqueName(this.engineName, this.engineId));
 				}
 			}
+		}
 
-			String serverDirectory = this.cacheFolder.getAbsolutePath();
-			// it has to be -- don't change this unless you can send engine calls from
-			// python
-			boolean nativePyServer = true;
-			try {
-				cpwToInit.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, customClassPath,
-						debug, timeout, loggerLevel);
-			} catch (Exception e) {
-				classLogger.error("Failed to create the python process for engine: {}",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-				throw new IllegalArgumentException("Unable to connect to server for python model engine.");
-			}
-		} else if (!cpwToInit.getSocketClient().isConnected()) {
-			cpwToInit.shutdown(false);
-			try {
-				cpwToInit.reconnect();
-			} catch (Exception e) {
-				classLogger.error("Failed to reconnect to the python process for engine: {}",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-				throw new IllegalArgumentException("Failed to start TCP Server for Python Model Engine: "
-						+ SmssUtilities.getUniqueName(this.engineName, this.engineId));
-			}
+		String serverDirectory = this.cacheFolder.getAbsolutePath();
+		boolean nativePyServer = true;
+		try {
+			this.cpw.setEngineOwned(true);
+			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
+					loggerLevel);
+		} catch (Exception e) {
+			classLogger.error("Failed to create the python process for engine: {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			throw new IllegalArgumentException("Unable to connect to server for python model engine.");
 		}
 
 		// create the py translator
 		Insight processInsight = new Insight();
 		InsightStore.getInstance().put(processInsight);
-		this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
+		this.pyTranslator = new PyTranslator(this.cpw.getSocketClient(), processInsight);
 
 		try {
 			// execute all the basic commands
@@ -217,115 +219,185 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			}
 			this.pyTranslator.runEmptyPyNoCancelTrace(commands);
 			// for debugging...
-			classLogger.info("Initializing " + SmssUtilities.getUniqueName(this.engineName, this.engineId)
-					+ " python process with commands >>> " + String.join("\n", commands));
+			classLogger.info("Initializing '{}' python process with commands >>> {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), String.join("\n", commands));
 
 			// run a prefix command
-			setPrefix(cpwToInit);
-
-			// finally set the cpw in the class
-			this.cpw = cpwToInit;
+			setPrefix();
+			this.lastRunaiAuthToken = null;
 		} catch (Exception e) {
-			classLogger.error("Failed to  to the python process for engine: {}",
+			classLogger.error("Failed to initialize the python process for engine: {}",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-			if (cpwToInit != null) {
-				classLogger.warn(
-						"Able to start the python process for the python model engine {} but the start script failed",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId));
-				cpwToInit.shutdown(false);
-			}
+			classLogger.warn(
+					"Able to start the python process for the python model engine {} but the start script failed",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId));
+			this.cpw.shutdown(false);
 			throw e;
 		}
+	}
+
+	/**
+	 * Whether the caller already named an output token limit under any of the
+	 * aliases the python message builders accept.
+	 */
+	private static boolean hasMaxTokensParam(Map<String, Object> parameters) {
+		// The same names ModelUsageRestrictionUtility.requestedMaxTokens reads
+		return parameters.containsKey(MAX_TOKENS) || parameters.containsKey("max_completion_tokens")
+				|| parameters.containsKey("max_output_tokens") || parameters.containsKey("max_new_tokens");
+	}
+
+	/** Clients using the shared genai_client document preparation step. */
+	private boolean supportsDocumentInputProcessing() {
+		return switch (getModelType()) {
+		case OPEN_AI, AZURE_OPEN_AI, ANTHROPIC, BEDROCK, VERTEX, TEXT_GENERATION -> true;
+		default -> false;
+		};
+	}
+
+	/**
+	 * Documents can reach the Python client for text extraction even when the model
+	 * does not accept them natively. Python rejects unsupported formats or failed
+	 * conversions before calling the provider. FILE is treated as broad native
+	 * document support, including PDF. Other media keep their usual gate.
+	 */
+	@Override
+	protected void requireInputModalityAllowed(ModelModalityEnum modality) {
+		if (supportsDocumentInputProcessing() && this.inputModalities != null
+				&& (modality == ModelModalityEnum.PDF || modality == ModelModalityEnum.FILE)
+				&& (this.inputModalities.contains(ModelModalityEnum.TEXT)
+						|| this.inputModalities.contains(ModelModalityEnum.FILE))) {
+			return;
+		}
+		super.requireInputModalityAllowed(modality);
+	}
+
+	/**
+	 * Carry the selected engine's capabilities to Python without persisting them in
+	 * conversation history or requiring an init-script argument. The shared message
+	 * builder consumes this internal parameter before building API params.
+	 * Caller-supplied values never override engine metadata (including in routers).
+	 */
+	private Map<String, Object> withInputModalities(Map<String, Object> parameters) {
+		// A copy, so the caller's parameters are not changed
+		Map<String, Object> prepared = parameters == null ? new HashMap<>() : new HashMap<>(parameters);
+		// A caller's own value is dropped; only the engine's metadata sets it
+		prepared.remove(INPUT_MODALITIES_PARAM);
+		// Clients that prepare documents get the engine's modality names, sorted
+		if (supportsDocumentInputProcessing() && this.inputModalities != null) {
+			prepared.put(INPUT_MODALITIES_PARAM, this.inputModalities.stream().map(Enum::name).sorted().toList());
+		}
+		return prepared;
 	}
 
 	/**
 	 * This method checks whether the socket client is instantiated and connected.
 	 */
 	protected void checkSocketStatus() {
-		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
-			this.startServer(-1);
+		// Under the wrapper's create lock, a missing or disconnected client is shut
+		// down and startServer starts the process; -1 leaves the port to it
+		this.cpw.getOrStartSocketClient(() -> startServer(-1));
+		syncRunaiAuthToken();
+	}
+
+	/**
+	 * For model engines pointing at a Run:ai serving endpoint that requires Run:ai
+	 * Bearer authentication ({@code RUNAI_AUTH_REQUIRED=true}), keep the Python
+	 * OpenAI client's {@code api_key} synchronized with the cached OAuth2 token so
+	 * hourly token rotation never breaks inference calls or logs secrets.
+	 */
+	private void syncRunaiAuthToken() {
+		if (!RunaiModelGuard.isRunaiAuthRequired(this.smssProp) || this.pyTranslator == null || this.varName == null) {
+			return;
 		}
+		String token;
+		try {
+			token = RunaiModelGuard.currentAccessToken();
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not refresh Run:ai Bearer token for model engine {}: {}", this.engineId,
+					e.getMessage());
+			return;
+		}
+		if (token == null || token.isBlank() || token.equals(this.lastRunaiAuthToken)) {
+			return;
+		}
+		String pyToken = PyUtils.determineStringType(token);
+		String updateScript = "if hasattr(" + this.varName + ", 'client') and hasattr(" + this.varName
+				+ ".client, 'api_key'): " + this.varName + ".client.api_key = " + pyToken + "\n"
+				+ "if hasattr(" + this.varName + ", 'endpoint_tokenizer') and " + this.varName
+				+ ".endpoint_tokenizer is not None and hasattr(" + this.varName + ".endpoint_tokenizer, 'api_key'): "
+				+ this.varName + ".endpoint_tokenizer.api_key = " + pyToken;
+		this.pyTranslator.runEmptyPyNoCancelTrace(updateScript);
+		this.lastRunaiAuthToken = token;
 	}
 
 	/**
 	 * 
 	 */
-	private void setPrefix(ClientProcessWrapper cpwToInit) {
-		this.prefix = cpwToInit.getPrefix();
+	private void setPrefix() {
+		this.prefix = this.cpw.getPrefix();
 		PayloadStruct prefixPayload = new PayloadStruct();
 		prefixPayload.payload = new String[] { "prefix", this.prefix };
 		prefixPayload.operation = PayloadStruct.OPERATION.CMD;
-		cpwToInit.getSocketClient().executeCommand(prefixPayload);
+		this.cpw.getSocketClient().executeCommand(prefixPayload);
 	}
 
+	/**
+	 * Runs one ask through the engine's Python process and returns the model's
+	 * reply. The parameters become keyword arguments of the Python client's
+	 * {@code ask}. The input message is not read here: the model gets the
+	 * {@code message_json} in the parameters, which the caller puts there.
+	 *
+	 * @param inputMessage the message the model answers
+	 * @param insight      the insight of the call, for the room check and the
+	 *                     Python call
+	 * @param roomId       the room the call is made in
+	 * @param parameters   the call's parameters, with its {@code message_json}
+	 * @return the model's reply, or an error response when the client caught a
+	 *         provider error
+	 * @throws IllegalArgumentException when the room is closed, the model does not
+	 *                                  take the thinking or effort asked for, or
+	 *                                  the reply cannot be read
+	 * @throws ModelUsageLimitException when the client finds the call does not fit
+	 *                                  in what is left of the usage limit
+	 */
 	@Override
-	public AskModelEngineResponse askCall(String question, Object fullPrompt, String context, Insight insight,
-			String roomId, Map<String, Object> parameters) {
-		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserId(), roomId)) {
+	public AskModelEngineResponse askCall(InputMessage inputMessage, Insight insight, String roomId,
+			Map<String, Object> parameters) {
+		// A room its user removed, or that a guardrail or an admin closed, takes
+		// no more asks
+		if (ModelInferenceLogsUtils.isRoomInActive(insight.getUserIdAndType(), roomId)) {
 			throw new IllegalArgumentException(
 					"The room being referenced has been permanently closed. Please open a new room");
 		}
+		// Starts the engine's Python process when it is not running
 		checkSocketStatus();
 
-		final String TRIPLE_QUOTE = "\"\"\"";
+		// A copy of the parameters from here on, so the caller's map is not
+		// changed; it carries the engine's input modalities to the client
+		parameters = withInputModalities(parameters);
+
+		// ride the engine's saved built-in tool selection and max output
+		// tokens along on the request unless the caller supplied their own
+		if (this.builtinTools != null || this.maxTokens != null) {
+			if (parameters == null) {
+				parameters = new HashMap<>();
+			}
+			if (this.builtinTools != null && !parameters.containsKey(BUILT_IN_TOOLS)) {
+				parameters.put(BUILT_IN_TOOLS, this.builtinTools);
+			}
+			if (this.maxTokens != null && !hasMaxTokensParam(parameters)) {
+				parameters.put(MAX_TOKENS, this.maxTokens);
+			}
+		}
+
+		// Thinking and effort as the model's reasoning metadata allows, and no
+		// temperature for a model that takes none
+		parameters = applyReasoningParameters(parameters);
+		parameters = applyTemperatureParameter(parameters);
+
+		// The Python call: the client object's ask, with each parameter as a
+		// keyword argument written as a Python value
 		StringBuilder callMaker = new StringBuilder(varName + ".ask(");
-
-//		// TODO fullPrompt should be removed
-//		if (fullPrompt != null) {
-//			callMaker.append(FULL_PROMPT).append("=").append(PyUtils.determineStringType(fullPrompt));
-//			if (context != null) {
-//				if (context.startsWith("\"")) {
-//					context = " " + context;
-//				}
-//				if (context.endsWith("\"")) {
-//					context = context + " ";
-//				}
-//				context = context.replace(TRIPLE_QUOTE, "\\\"\\\"\\\"");
-//				callMaker.append(",").append("context=").append(TRIPLE_QUOTE).append(context).append(TRIPLE_QUOTE);
-//			}
-//		}
-//		else {
-//			if (question.startsWith("\"")) {
-//				question = " " + question;
-//			}
-//			if (question.endsWith("\"")) {
-//				question = question + " ";
-//			}
-//			question = question.replace(TRIPLE_QUOTE, "\\\"\\\"\\\"");
-//			callMaker.append("question=").append(TRIPLE_QUOTE).append(question).append(TRIPLE_QUOTE);
-//
-//			if (context != null) {
-//				if (context.startsWith("\"")) {
-//					context = " " + context;
-//				}
-//				if (context.endsWith("\"")) {
-//					context = context + " ";
-//				}
-//				context = context.replace(TRIPLE_QUOTE, "\\\"\\\"\\\"");
-//				callMaker.append(",").append("context=").append(TRIPLE_QUOTE).append(context).append(TRIPLE_QUOTE);
-//			}
-//
-//			// if we are doing message_json (new world playground chat)
-//			// we should ignore trying to add additional history
-//			// TODO: remove the entire chatHistory object from the python model entirely
-//			// otherwise we end up with 2 history= params being sent to the json
-//			if (!parameters.containsKey("message_json")) {
-//				if (parameters.containsKey("toolExecution")) {
-//					Map<String, Object> toolExecutionMap = (Map<String, Object>) parameters.get("toolExecution");
-//					if (chatHistory.containsKey(insight.getInsightId())) {
-//						chatHistory.get(insight.getInsightId()).add(toolExecutionMap);
-//					}
-//					parameters.remove("toolExecution");
-//				}
-//
-//				String history = getConversationHistory(insight.getUserId(), insight.getInsightId(), keepConvoHisotry);
-//				if (history != null) {
-//					// could still be null if its the first question in the convo
-//					callMaker.append(",").append("history=").append(history);
-//				}
-//			}
-//		}
-
 		if (parameters != null && !parameters.isEmpty()) {
 			Iterator<Map.Entry<String, Object>> paramEntries = parameters.entrySet().iterator();
 			boolean isFirst = true;
@@ -339,27 +411,41 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			}
 		}
 
+		// The prefix the engine sent the process when it started goes on last
 		if (this.prefix != null) {
 			callMaker.append(", prefix='").append(prefix).append("'");
 		}
 
 		callMaker.append(")");
 
-		classLogger.debug("Running model command {}", callMaker.toString());
+		classLogger.debug("Running model ask for {}", this.engineId);
 
+		// This thread waits here for the process's reply. The socket client's reader
+		// thread matches the stream payloads sent meanwhile to this call and hands
+		// them to PixelJobManager.addStreamOut under this thread's job id
 		Object output = pyTranslator.runDirectPyNoCancelTrace(insight, callMaker.toString());
+		// the client refused the call before the provider saw it: it does not fit in
+		// what is left of the usage limit
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
+		}
+		// The reply map becomes a response: a reply, or an error response when the
+		// client caught a provider error
 		AskModelEngineResponse response = null;
 		try {
 			response = AskModelEngineResponse.fromObject(output);
 		} catch (Exception e) {
-			classLogger.error("Could not create response object from output: {}", output, e);
+			// A reply that cannot be read fails the call
+			classLogger.error("Could not create model response object", e);
 			throw new IllegalArgumentException(e.getMessage());
 		}
 
-		// DON'T UPDATE CHAT HISTORY IF RESPONSE IS AN ERRROR
-		if (response instanceof AskErrorModelEngineResponse) {
+		if (response instanceof AskErrorModelEngineResponse error) {
+			// An error response is logged and returned, for AbstractModelEngine.askRoom
+			// to turn into an exception
 			classLogger.warn("Model returned an error: {}", response.getStringResponse());
-			return response;
+			// the engine of a model KServe serves says so when that model is not running
+			return ServedModelGuard.explain(this.smssProp, error);
 		}
 
 		return response;
@@ -391,6 +477,11 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		callMaker.append(")");
 
 		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
+		// the client refused the call because what is embedded does not fit in what is
+		// left of the usage limit
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
+		}
 		EmbeddingsModelEngineResponse response = null;
 		try {
 			response = EmbeddingsModelEngineResponse.fromObject(output);
@@ -402,45 +493,105 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	@Override
-	protected EmbeddingsModelEngineResponse imageEmbeddingsCall(List<String> imagesToEmbed, Insight insight,
-			Map<String, Object> parameters) {
+	public MultiModalEmbeddingsModelEngineResponse multiModalEmbeddings(List<String> text, List<String> image,
+			List<String> video, Insight insight, Map<String, Object> parameters) {
 		checkSocketStatus();
 
-		String pythonListAsString = PyUtils.determineStringType(imagesToEmbed);
-
-		StringBuilder callMaker = new StringBuilder();
-		callMaker.append(varName).append(".image_embeddings(images_to_embed = ").append(pythonListAsString);
-
-		if (this.prefix != null) {
-			callMaker.append(", prefix='").append(this.prefix).append("'");
+		if (text == null) {
+			text = new ArrayList<>();
+		}
+		if (image == null) {
+			image = new ArrayList<>();
+		}
+		if (video == null) {
+			video = new ArrayList<>();
 		}
 
-		if (parameters != null && !parameters.isEmpty()) {
-			Iterator<String> paramKeys = parameters.keySet().iterator();
+		if (!image.isEmpty()) {
+			requireInputModalityAllowed(ModelModalityEnum.IMAGE);
+		}
+		if (!video.isEmpty()) {
+			requireInputModalityAllowed(ModelModalityEnum.VIDEO);
+		}
+
+		// usage limits: images and videos count as an image's worth of tokens each,
+		// and the call is fitted in its usage_ceiling like embeddings
+		List<String> texts = text;
+		long mediaCount = image.size() + video.size();
+		Map<String, Object> callParameters = parameters == null ? null : new HashMap<>(parameters);
+		Object passedOnCeiling = ModelUsageRestrictionUtility.takeUsageCeiling(callParameters);
+		ModelUsageTicket usageTicket = orNoLimits(ModelUsageRestrictionUtility
+				.admit(insight == null ? null : insight.getUser(), this, usageRequestFor(ModelUsageRequest.embeddings(
+						() -> ModelUsageRequest.estimateTokens(texts) + mediaCount * ModelUsageRequest.IMAGE_TOKENS))));
+		if (acceptsUsageCeiling()) {
+			callParameters = ModelUsageRestrictionUtility.withUsageCeiling(callParameters, usageTicket,
+					passedOnCeiling);
+		}
+
+		StringBuilder callMaker = new StringBuilder();
+		callMaker.append(varName).append(".multi_modal_embeddings(").append("text = ")
+				.append(PyUtils.determineStringType(text)).append(", image = ")
+				.append(PyUtils.determineStringType(image)).append(", video = ")
+				.append(PyUtils.determineStringType(video));
+
+		if (callParameters != null && !callParameters.isEmpty()) {
+			Iterator<String> paramKeys = callParameters.keySet().iterator();
 			while (paramKeys.hasNext()) {
 				String key = paramKeys.next();
-				Object value = parameters.get(key);
+				Object value = callParameters.get(key);
 				callMaker.append(",").append(key).append("=").append(PyUtils.determineStringType(value));
 			}
 		}
 
 		callMaker.append(")");
 
-		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		EmbeddingsModelEngineResponse response = null;
+		ZonedDateTime inputTime = ZonedDateTime.now();
+		Object output;
 		try {
-			response = EmbeddingsModelEngineResponse.fromObject(output);
+			output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
+		} catch (RuntimeException e) {
+			usageTicket.release();
+			throw e;
+		}
+		ZonedDateTime outputTime = ZonedDateTime.now();
+		// the client refused the call because what is embedded does not fit in what is
+		// left of the usage limit
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			usageTicket.release();
+			throw usageTicket
+					.doesNotFit(ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output)));
+		}
+		MultiModalEmbeddingsModelEngineResponse response = null;
+		try {
+			response = MultiModalEmbeddingsModelEngineResponse.fromObject(output);
 		} catch (Exception e) {
+			usageTicket.release();
 			classLogger.error("Could not create response object from output: {}", output, e);
 			throw new IllegalArgumentException(e.getMessage(), e);
 		}
+		Integer promptTokens = response.getNumberOfTokensInPrompt();
+		usageTicket.bill(new ModelUsageReport(promptTokens == null ? 0 : promptTokens, 0, 0, 0, 0,
+				ModelUsageReport.millisBetween(inputTime, outputTime)).asEmbeddings());
 		return response;
+	}
+
+	/**
+	 * The Python clients fit each ask, embeddings and multi-modal embeddings call
+	 * inside its {@code usage_ceiling}.
+	 */
+	@Override
+	protected boolean acceptsUsageCeiling() {
+		return true;
 	}
 
 	// ------------------------------------------------------------------
 	// Batch model calls -- delegate to the Python client (same hop as askCall).
-	// Native batch is gated to OpenAI / Azure OpenAI / Anthropic model types;
-	// other Python engines inherit these overrides but reject via supportsBatch().
+	// Native batch is gated to OpenAI / Azure OpenAI / Anthropic model types,
+	// plus VERTEX (Anthropic-on-Vertex and Gemini-on-Vertex, both staged
+	// through a GCS storage engine -- see BatchLLMReactor's STORAGE key);
+	// other Python engines inherit these overrides but reject via
+	// supportsBatch(). A future non-batch-capable VERTEX provider would pass
+	// this gate but fail cleanly Python-side via NotImplementedError.
 	// ------------------------------------------------------------------
 
 	private static final Gson BATCH_GSON = new Gson();
@@ -448,8 +599,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	@Override
 	public boolean supportsBatch() {
 		ModelTypeEnum type = this.getModelType();
-		return type == ModelTypeEnum.OPEN_AI || type == ModelTypeEnum.AZURE_OPEN_AI
-				|| type == ModelTypeEnum.ANTHROPIC;
+		return type == ModelTypeEnum.OPEN_AI || type == ModelTypeEnum.AZURE_OPEN_AI || type == ModelTypeEnum.ANTHROPIC
+				|| type == ModelTypeEnum.VERTEX;
 	}
 
 	private void assertBatchSupported() {
@@ -480,13 +631,32 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	public BatchSubmissionResponse submitBatch(List<Map<String, Object>> requests, Map<String, Object> parameters) {
 		assertBatchSupported();
 		checkSocketStatus();
-		String requestsJson = BATCH_GSON.toJson(requests);
+		// usage limits: the whole batch's ceiling is reserved when it is submitted,
+		// with each request's output maximum capped so the batch fits in it
+		ModelBatchManager.BatchUsage batchUsage = ModelBatchManager.admitBatch(ThreadStore.getUser(), this, requests);
+		// SEMOSS histories use the same preparation as synchronous asks. Already
+		// assembled provider-native batch bodies retain their existing behavior.
+		List<Map<String, Object>> prepared = batchUsage.requests() == null ? null
+				: batchUsage.requests().stream()
+						.map(request -> request != null && request.containsKey("message_json")
+								? withInputModalities(request)
+								: request)
+						.toList();
+		String requestsJson = BATCH_GSON.toJson(prepared);
 		StringBuilder callMaker = new StringBuilder(varName + ".submit_batch(");
 		callMaker.append("requests=").append(PyUtils.determineStringType(requestsJson));
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
-		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		return BatchSubmissionResponse.fromObject(output);
+		BatchSubmissionResponse response;
+		try {
+			Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
+			response = BatchSubmissionResponse.fromObject(output);
+		} catch (RuntimeException e) {
+			batchUsage.ticket().release();
+			throw e;
+		}
+		ModelBatchManager.holdBatchUsage(this, response.getProviderBatchId(), batchUsage);
+		return response;
 	}
 
 	@Override
@@ -498,7 +668,10 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
 		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		return BatchStatusResponse.fromObject(output);
+		BatchStatusResponse response = BatchStatusResponse.fromObject(output);
+		// a batch that failed before any request ran has nothing to bill
+		ModelBatchManager.releaseFailedBatch(this, providerBatchId, response.getStatus());
+		return response;
 	}
 
 	@Override
@@ -510,7 +683,10 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		appendKwargs(callMaker, parameters, true);
 		callMaker.append(")");
 		Object output = pyTranslator.runDirectPyNoCancelTrace(callMaker.toString());
-		return BatchResultsResponse.fromObject(output);
+		BatchResultsResponse response = BatchResultsResponse.fromObject(output);
+		// a batch is billed as its results come in
+		ModelBatchManager.billBatchResults(ThreadStore.getUser(), this, providerBatchId, response);
+		return response;
 	}
 
 	@Override
@@ -538,9 +714,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	@Override
 	public void close() throws IOException {
-		if (this.cpw != null) {
-			this.cpw.shutdown(true);
-		}
+		this.cpw.shutdown(true);
 	}
 
 	/**
@@ -564,6 +738,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
+	 * Fills the {@code ${...}} placeholders in a command of the engine's init
+	 * script with the engine's smss properties.
 	 * 
 	 * @param input
 	 * @return

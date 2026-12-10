@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.reactor.project;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -35,12 +34,17 @@ import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import prerna.auth.User;
+import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -50,13 +54,18 @@ public class MyProjectsReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(MyProjectsReactor.class);
 
+	private static final String EFFECTIVE_PERMISSIONS = "effectivePermissions";
+	private static final String CREATED_BY = "createdBy";
+	private static final String CREATED_BY_ME = "createdByMe";
+
 	public MyProjectsReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILTER_WORD.getKey(), ReactorKeysEnum.LIMIT.getKey(),
 				ReactorKeysEnum.OFFSET.getKey(), ReactorKeysEnum.ONLY_FAVORITES.getKey(),
 				ReactorKeysEnum.META_KEYS.getKey(), ReactorKeysEnum.META_FILTERS.getKey(),
 				ReactorKeysEnum.PERMISSION_FILTERS.getKey(), ReactorKeysEnum.NO_META.getKey(),
 				ReactorKeysEnum.PROJECT_TYPE.getKey(), ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(),
-				ReactorKeysEnum.SORT.getKey() };
+				ReactorKeysEnum.SORT.getKey(), ReactorKeysEnum.ONLY_TEMPLATES.getKey(), EFFECTIVE_PERMISSIONS,
+				CREATED_BY, CREATED_BY_ME };
 	}
 
 	@Override
@@ -70,14 +79,22 @@ public class MyProjectsReactor extends AbstractReactor {
 		boolean noMeta = getBoolean(ReactorKeysEnum.NO_META.getKey(), false);
 		List<Integer> permissionFilters = getListInteger(ReactorKeysEnum.PERMISSION_FILTERS.getKey());
 		boolean includeUserT = getBoolean(ReactorKeysEnum.INCLUDE_USERTRACKING_KEY.getKey(), false);
+		boolean onlyTemplates = getBoolean(ReactorKeysEnum.ONLY_TEMPLATES.getKey(), false);
 		Map<String, Object> projectMetadataFilter = getMap(ReactorKeysEnum.META_FILTERS.getKey());
 		Map<String, String> sortFields = getMap(ReactorKeysEnum.SORT.getKey());
+		List<Integer> effectivePermissions = getListInteger(EFFECTIVE_PERMISSIONS);
+		GenRowStruct createdByGrs = getGenRowStruct(CREATED_BY);
+		List<Pair<String, String>> createdBy = AbstractSecurityUtils
+				.getCreatorPairs(createdByGrs == null ? null : createdByGrs.getAllValues());
+		if (getBoolean(CREATED_BY_ME, false)) {
+			createdBy.addAll(User.getUserIdAndType(this.insight.getUser()));
+		}
 
 		// for right now, do not apply filter on project type since it is not properly
 		// in some smss files
 		List<Map<String, Object>> projectInfo = SecurityProjectUtils.getUserProjectList(this.insight.getUser(),
 				projectTypeFilters, projectIdFilters, favoritesOnly, projectMetadataFilter, permissionFilters,
-				searchTerm, limit, offset, sortFields);
+				searchTerm, limit, offset, sortFields, onlyTemplates, effectivePermissions, createdBy);
 
 		if (!projectInfo.isEmpty() && (!noMeta || includeUserT)) {
 			Map<String, Integer> index = new HashMap<>(projectInfo.size());
@@ -91,10 +108,8 @@ public class MyProjectsReactor extends AbstractReactor {
 			}
 
 			if (!noMeta) {
-				IRawSelectWrapper wrapper = null;
-				try {
-					wrapper = SecurityProjectUtils.getProjectMetadataWrapper(index.keySet(),
-							getListString(ReactorKeysEnum.META_KEYS.getKey()), true);
+				try (IRawSelectWrapper wrapper = SecurityProjectUtils.getProjectMetadataWrapper(index.keySet(),
+						getListString(ReactorKeysEnum.META_KEYS.getKey()), true)) {
 					while (wrapper.hasNext()) {
 						Object[] data = wrapper.next().getValues();
 						String projectId = (String) data[0];
@@ -125,15 +140,6 @@ public class MyProjectsReactor extends AbstractReactor {
 					}
 				} catch (Exception e) {
 					classLogger.error("Failed to attach project metadata values to the project list response", e);
-				} finally {
-					if (wrapper != null) {
-						try {
-							wrapper.close();
-						} catch (IOException e) {
-							classLogger.error("Failed to close metadata wrapper while building project list response",
-									e);
-						}
-					}
 				}
 			}
 //			if(includeUserT) {
@@ -177,22 +183,25 @@ public class MyProjectsReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Returns a list of projects that the user has access to.";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Returns a list of projects that the user has access to.").key(
+				ReactorKeysEnum.SORT,
+				"The sort is a map with key and direction. Supported keys are 'PROJECTNAME', 'DATECREATED', and 'DATELASTEDITED' (or 'DATE_LAST_EDITED').")
+				.key(EFFECTIVE_PERMISSIONS,
+						"""
+								Keep only the resources whose effective permission is one of these levels: 1 (owner), 2 (edit), \
+								or 3 (read only). The effective permission is the better of the user's own grant and their \
+								groups' grant; a global resource without a grant counts as read only.""")
+				.key(CREATED_BY, """
+						Keep only the resources created by one of these creators. Each is a map with the creator's \
+						login "id" and login "type", such as {"id": "abc", "type": "MICROSOFT"}; both must match.""")
+				.key(CREATED_BY_ME,
+						"When true, keep only the resources the calling user created, under any login in their session.")
+				.outputSchema(responseSchema());
 	}
 
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.SORT.getKey())) {
-			return "The sort is a map with key and direction. Supported keys are 'PROJECTNAME', 'DATECREATED', and 'DATELASTEDITED' (or 'DATE_LAST_EDITED').";
-		} else if (key.equals(ReactorKeysEnum.PROJECT.getKey())) {
-			return "This is an optional project filter";
-		}
-		return super.getDescriptionForKey(key);
-	}
-
-	@Override
-	public JSONObject getResponseSchema() {
+	/** The projects this reactor returns, as JSON Schema. */
+	private static JSONObject responseSchema() {
 		JSONObject schema = new JSONObject();
 		schema.put("type", "array");
 		schema.put("description", "List of project objects the user has access to");
@@ -220,6 +229,10 @@ public class MyProjectsReactor extends AbstractReactor {
 		itemProperties.put("project_created_by_type",
 				new JSONObject().put("type", "string").put("description", "Auth type of creator, e.g. NATIVE"));
 
+		itemProperties.put("digital_twin_owner_name",
+				new JSONObject().put("type", new JSONArray().put("string").put("null")).put("description",
+						"Display name of the person represented when filtering by digital_twin, if known."));
+
 		itemProperties.put("permission",
 				new JSONObject().put("type", "integer").put("enum", new JSONArray().put(1).put(2).put(3))
 						.put("description", "User's permission level: 1=Owner, 2=Editor, 3=ReadOnly"));
@@ -232,6 +245,12 @@ public class MyProjectsReactor extends AbstractReactor {
 
 		itemProperties.put("project_global", new JSONObject().put("type", "boolean").put("description",
 				"Whether the project is globally accessible"));
+
+		itemProperties.put("project_is_template", new JSONObject().put("type", "boolean").put("description",
+				"Whether viewers may clone the project as a template"));
+
+		itemProperties.put("project_has_custom_login", new JSONObject().put("type", "boolean").put("description",
+				"Whether the project's portal has its own login page, so it is served to signed out visitors"));
 
 		itemProperties.put("project_favorite",
 				new JSONObject().put("type", "integer").put("enum", new JSONArray().put(0).put(1)).put("description",

@@ -36,16 +36,16 @@ import java.util.Properties;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import prerna.ds.py.PyUtils;
 import prerna.engine.api.GuardrailTypeEnum;
 import prerna.engine.impl.function.FunctionParameter;
-import prerna.engine.impl.model.AbstractPythonModelEngine;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
 import prerna.sablecc2.om.nounmeta.GuardrailNounMetadata;
 
 public class DetoxifyGuardrailEngine extends AbstractPythonGuardrailReactorFunctionEngine {
 
-	private static final Logger classLogger = LogManager.getLogger(AbstractPythonModelEngine.class);
+	private static final Logger classLogger = LogManager.getLogger(DetoxifyGuardrailEngine.class);
 
 	private static final String DEFAULT_THRESHOLD_KEY = "DEFAULT_THRESHOLD";
 	private Double defaultThreshold = .7;
@@ -87,8 +87,12 @@ public class DetoxifyGuardrailEngine extends AbstractPythonGuardrailReactorFunct
 		if (keyValue.containsKey("threshold")) {
 			threshold = Double.parseDouble(keyValue.get("threshold"));
 		}
-		String script = "model.predict(\"\"\"" + prompt + "\"\"\")";
-		Map<String, Object> value = (Map<String, Object>) pyTranslator.runDirectPyNoCancelTrace(script);
+		if (prompt == null) {
+			throw new IllegalArgumentException("No prompt has been defined");
+		}
+		String script = "model.predict(" + PyUtils.determineStringType(prompt) + ")";
+		Map<String, Object> value = (Map<String, Object>) pyTranslator.runDirectPyNoCancelTrace(null, this.timeout,
+				this.timeoutMessage, script);
 
 		boolean pass = true;
 		for (String category : value.keySet()) {
@@ -109,8 +113,6 @@ public class DetoxifyGuardrailEngine extends AbstractPythonGuardrailReactorFunct
 		Map<String, Object> retValue = new HashMap<>();
 		retValue.put("threshold", threshold);
 		retValue.put("return", value);
-		// we do not manipulate the prompt
-		// so return as is
 		return new GuardrailNounMetadata(pass, prompt, retValue);
 	}
 
@@ -125,5 +127,48 @@ public class DetoxifyGuardrailEngine extends AbstractPythonGuardrailReactorFunct
 	@Override
 	public GuardrailTypeEnum getGuardrailType() {
 		return GuardrailTypeEnum.EMBEDDED_DETOXIFY;
+	}
+
+	@Override
+	public String getDefaultMarkdown() {
+		return """
+				# Detoxify guardrail
+
+				This guardrail runs the local Detoxify `original` model over selected text. It fails when any toxicity, severe-toxicity, obscene, threat, insult, or identity-attack score is greater than the threshold.
+
+				Set `DEFAULT_THRESHOLD` in the guardrail SMSS to choose the engine-wide threshold; it defaults to `0.7`. A pipeline may override it for one intercepted method through `directParameters`. Higher thresholds are more permissive. Tune the value against representative application traffic before production use.
+
+				## Example: block toxic model input
+
+				Save this as `pipeline.json` in the model engine's assets folder, set `PIPELINE pipeline.json` in that model engine's SMSS, and restart or reload the model engine:
+
+				```json
+				{
+				  "pipelines": {
+				    "askRoom": {
+				      "input": [
+				        {
+				          "reactorClass": "prerna.reactor.interceptor.GenericGuardrailInputReactor",
+				          "params": {
+				            "guardrailEngineId": "%s",
+				            "inputMapping": {
+				              "prompt": "arg0"
+				            },
+				            "directParameters": {
+				              "threshold": 0.8
+				            },
+				            "blockOnGuardrailFailure": true,
+				            "blockErrorMessage": "The message did not pass the toxicity check."
+				          }
+				        }
+				      ]
+				    }
+				  }
+				}
+				```
+
+				`arg0` is the `InputMessage`; the interceptor evaluates its model-bound text. Detoxify returns the original text, so use this guardrail to block rather than mask. The model is not called when the score breaches the threshold.
+				"""
+				.formatted(getEngineId());
 	}
 }

@@ -45,11 +45,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import prerna.auth.User;
+import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityModelMetadataUtils;
+import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -85,6 +91,8 @@ class AgentRunnerLifecycleHookTest {
 	private IAgentHarness harness;
 	private AgentConfig agentConfig;
 	private AgentHarnessResult harnessResult;
+	private MockedStatic<SecurityEngineUtils> engineSecurity;
+	private MockedStatic<SecurityModelMetadataUtils> modelMetadata;
 
 	@BeforeEach
 	void setUp() {
@@ -97,12 +105,25 @@ class AgentRunnerLifecycleHookTest {
 
 		when(room.getId()).thenReturn(ROOM_ID);
 		when(room.getModelId()).thenReturn(MODEL_ID);
-		when(room.getUserId()).thenReturn("user-1");
+		when(room.getUserIdAndType()).thenReturn(Pair.with("user-1", "NATIVE"));
 		when(room.getOptionsMap()).thenReturn(new HashMap<>());
 		when(room.getRoomFolderPath()).thenReturn(System.getProperty("java.io.tmpdir"));
 
 		when(agentConfig.getSkills()).thenReturn(Collections.emptyList());
 		when(harness.getName()).thenReturn("test_harness");
+
+		User user = mock(User.class);
+		when(insight.getUser()).thenReturn(user);
+		engineSecurity = Mockito.mockStatic(SecurityEngineUtils.class);
+		engineSecurity.when(() -> SecurityEngineUtils.userCanViewEngine(user, MODEL_ID)).thenReturn(true);
+		engineSecurity.when(() -> SecurityEngineUtils.getEngineType(MODEL_ID)).thenReturn(IEngine.CATALOG_TYPE.MODEL);
+		modelMetadata = Mockito.mockStatic(SecurityModelMetadataUtils.class);
+	}
+
+	@AfterEach
+	void tearDown() {
+		modelMetadata.close();
+		engineSecurity.close();
 	}
 
 	/**
@@ -134,7 +155,7 @@ class AgentRunnerLifecycleHookTest {
 			return harnessResult;
 		});
 
-		skill.when(() -> SkillStager.stage(any(), anyList())).then(inv -> null);
+		skill.when(() -> SkillStager.stage(any(), anyList(), any())).then(inv -> null);
 	}
 
 	// ---------- ordering ----------

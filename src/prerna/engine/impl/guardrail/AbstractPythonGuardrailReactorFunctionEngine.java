@@ -28,6 +28,8 @@
 package prerna.engine.impl.guardrail;
 
 import java.io.File;
+import java.io.IOException;
+import java.time.Duration;
 import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
@@ -53,10 +55,21 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractPythonGuardrailReactorFunctionEngine.class);
 
+	/** The settings file key for how many seconds a check waits for python. */
+	public static final String TIMEOUT_SECONDS_KEY = "TIMEOUT_SECONDS";
+	/** The settings file key for the reason a call gets when its check times out. */
+	public static final String TIMEOUT_MESSAGE_KEY = "TIMEOUT_MESSAGE";
+	private static final Duration DEFAULT_TIMEOUT = Duration.ofMinutes(15);
+	private static final String DEFAULT_TIMEOUT_MESSAGE = "The guardrail did not respond in time, so the request was blocked.";
+
 	protected String engineDirectoryPath = null;
 	protected File cacheFolder;
-	protected ClientProcessWrapper cpw = null;
+	protected final ClientProcessWrapper cpw = new ClientProcessWrapper();
 	protected PyTranslator pyTranslator = null;
+	/** How long a check waits for python before the guarded call is blocked. */
+	protected Duration timeout = DEFAULT_TIMEOUT;
+	/** The reason the guarded call gets when a check times out. */
+	protected String timeoutMessage = DEFAULT_TIMEOUT_MESSAGE;
 
 	@Override
 	public void open(Properties smssProp) throws Exception {
@@ -66,6 +79,26 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 				this.getEngineId(), this.getEngineName());
 		this.engineDirectoryPath = this.engineDirectoryPath.replace("\\", "/");
 		this.cacheFolder = new File(this.engineDirectoryPath + "/py");
+
+		String timeoutSeconds = this.smssProp.getProperty(TIMEOUT_SECONDS_KEY);
+		if (timeoutSeconds != null && !(timeoutSeconds = timeoutSeconds.trim()).isEmpty()) {
+			long seconds = -1;
+			try {
+				seconds = Long.parseLong(timeoutSeconds);
+			} catch (NumberFormatException e) {
+				seconds = -1;
+			}
+			if (seconds > 0) {
+				this.timeout = Duration.ofSeconds(seconds);
+			} else {
+				classLogger.warn("Ignoring invalid {} value '{}' for guardrail {}; waiting {} seconds",
+						TIMEOUT_SECONDS_KEY, timeoutSeconds, getEngineId(), DEFAULT_TIMEOUT.toSeconds());
+			}
+		}
+		String message = this.smssProp.getProperty(TIMEOUT_MESSAGE_KEY);
+		if (message != null && !(message = message.trim()).isEmpty()) {
+			this.timeoutMessage = message;
+		}
 	}
 
 	/**
@@ -78,17 +111,18 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 	protected abstract String getStartupScript();
 
 	protected void checkSocketStatus() {
-		if (this.cpw == null || this.cpw.getSocketClient() == null || !this.cpw.getSocketClient().isConnected()) {
-			this.startServer(-1);
-		}
+		this.cpw.getOrStartSocketClient(() -> startServer(-1));
 	}
 
-	protected synchronized void startServer(int port) {
-		// already created by another thread
-		if (this.cpw != null && this.cpw.getSocketClient() != null && this.cpw.getSocketClient().isConnected()) {
-			return;
-		}
-
+	/**
+	 * Starts the python process for this guardrail and runs its startup script.
+	 * Called through {@link ClientProcessWrapper#getOrStartSocketClient(Runnable)},
+	 * which holds the wrapper's create lock, when the process is not running.
+	 *
+	 * @param port the port to connect on; negative to auto-allocate, or to attach
+	 *             to the smss FORCE_PORT when it is set
+	 */
+	protected void startServer(int port) {
 		// spin the server
 		// start the client
 		// get the startup command and parameters - at some point we need a better way
@@ -99,22 +133,14 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 			this.cacheFolder.mkdirs();
 		}
 
-		// check if we have already created a process wrapper
-		ClientProcessWrapper cpwToInit = new ClientProcessWrapper();
-		if (this.cpw != null) {
-			this.cpw.shutdown(false);
-		}
-
 		String timeout = "30";
 		if (this.smssProp.containsKey(Constants.IDLE_TIMEOUT)) {
 			timeout = this.smssProp.getProperty(Constants.IDLE_TIMEOUT);
 		}
 
 		boolean debug = false;
-
 		// pull the relevant values from the smss
 		String forcePort = this.smssProp.getProperty(Settings.FORCE_PORT);
-		String customClassPath = this.smssProp.getProperty("TCP_WORKER_CP");
 		String loggerLevel = this.smssProp.getProperty(Settings.LOGGER_LEVEL, "WARNING");
 		String venvEngineId = this.smssProp.getProperty(Constants.VIRTUAL_ENV_ENGINE, null);
 		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
@@ -126,27 +152,28 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 					port = Integer.parseInt(forcePort);
 					debug = true;
 				} catch (NumberFormatException e) {
-					classLogger.warn("Function Engine " + this.getEngineName() + " has an invalid FORCE_PORT value");
+					classLogger.warn("Function engine {} has an invalid FORCE_PORT value",
+							SmssUtilities.getUniqueName(this.engineName, this.engineId));
 				}
 			}
 		}
 
 		String serverDirectory = this.cacheFolder.getAbsolutePath();
-		boolean nativePyServer = true; // it has to be -- don't change this unless you can send engine calls from
-										// python
+		boolean nativePyServer = true;
 		try {
-			cpwToInit.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, customClassPath,
-					debug, timeout, loggerLevel);
+			this.cpw.setEngineOwned(true);
+			this.cpw.createProcessAndClient(nativePyServer, null, port, venvPath, serverDirectory, debug, timeout,
+					loggerLevel);
 		} catch (Exception e) {
-			classLogger.error("Unable to connect to server for local python function engine "
-					+ SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			classLogger.error("Unable to connect to python server for guardrail engine: {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			throw new IllegalArgumentException("Unable to connect to server for local python function engine.");
 		}
 
 		// create the py translator
 		Insight processInsight = new Insight();
 		InsightStore.getInstance().put(processInsight);
-		this.pyTranslator = new PyTranslator(cpwToInit.getSocketClient(), processInsight);
+		this.pyTranslator = new PyTranslator(this.cpw.getSocketClient(), processInsight);
 
 		try {
 			String execCommand = getStartupScript();
@@ -154,19 +181,26 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 			this.pyTranslator.runScriptNoCancelTrace(execCommand);
 
 			// for debugging...
-			classLogger.info("Initializing " + SmssUtilities.getUniqueName(this.engineName, this.engineId)
-					+ " python process with commands >>> " + execCommand);
-
-			// finally set the cpw in the class
-			this.cpw = cpwToInit;
+			classLogger.info("Initializing '{}' python process with commands >>> {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), execCommand);
 		} catch (Exception e) {
-			classLogger.error("Started the python process for guardrail engine "
-					+ SmssUtilities.getUniqueName(this.engineName, this.engineId) + " but the start script failed", e);
-			if (cpwToInit != null) {
-				cpwToInit.shutdown(false);
-			}
+			classLogger.error("Started python process for guardrail engine '{}' but the start script failed",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
+			this.cpw.shutdown(false);
 			throw e;
 		}
+	}
+
+	/**
+	 * Stops the python process this guardrail started, so an instance opened again
+	 * starts its own and runs the current python files. The process's folder is
+	 * kept: it is the engine's {@code py} folder, which the startup script puts on
+	 * the python path for the guardrail's own modules.
+	 */
+	@Override
+	public void close() throws IOException {
+		super.close();
+		this.cpw.shutdown(false);
 	}
 
 }
