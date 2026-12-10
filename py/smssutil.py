@@ -1148,9 +1148,10 @@ def generate_mcp(
 def smss_multimodal_response(blocks: list) -> dict:
     """Wrap multimodal content blocks for SEMOSS model providers.
 
-    Returns a SEMOSSMultimodalToolResponse dict. Java resolves any image file
-    references to inline base64 before the message reaches the model — the
-    tool designer only needs to supply root-relative file paths.
+    Returns a SEMOSSMultimodalToolResponse dict. Java resolves each image file
+    reference to the file's checked path before the message reaches the model,
+    and the model's Python client reads the file, so the tool designer only
+    needs to supply root-relative file paths.
 
     Valid block types:
         {"type": "text",  "text": "..."}

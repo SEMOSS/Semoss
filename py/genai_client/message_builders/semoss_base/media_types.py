@@ -148,6 +148,25 @@ def prepare_base64_media(media, default_mime: Optional[str] = None) -> Tuple[str
     return data, mime
 
 
+def read_file_base64(path: str) -> Optional[str]:
+    """Read a file SEMOSS sent by its path, as base64.
+
+    SEMOSS sends a file in the room folder as its checked absolute path instead
+    of its bytes, and Python reads it here.
+
+    Args:
+        path: The file's absolute path.
+
+    Returns:
+        The file's bytes as base64, or None when the file cannot be read.
+    """
+    try:
+        with open(path, "rb") as handle:
+            return base64.b64encode(handle.read()).decode("ascii")
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def decode_base64_text(data: str) -> str:
     """Decode text losslessly, accepting UTF-8 and BOM-marked UTF-16/32."""
     raw = base64.b64decode(data, validate=True)
