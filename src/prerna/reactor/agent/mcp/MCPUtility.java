@@ -94,6 +94,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.AbstractTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
+import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.MimeTypeUtility;
@@ -1562,7 +1563,10 @@ public final class MCPUtility {
 		try {
 			return ToolExecutionResult.success(executeTool(engineId, toolName, paramMap, insight));
 		} catch (RuntimeException e) {
-			String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+			// the error is the model's tool result and is kept in the room's history, so
+			// a token a failed connector call quoted is taken out first
+			String message = e.getMessage() != null ? SecretRedactor.redactError(e.getMessage())
+					: e.getClass().getSimpleName();
 			return ToolExecutionResult.error(message, message);
 		}
 	}

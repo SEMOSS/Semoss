@@ -258,6 +258,44 @@ class SecretRedactorUnitTests {
 		assertEquals("rejected " + OPENAI_KEY, json.get("message").getAsString());
 	}
 
+	@Test
+	void aSharePointDownloadUrlLosesItsSignatureAndKeepsItsAddress() {
+		String error = "GET request to https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=abc"
+				+ "&tempauth=v1.c2hhcmVwb2ludC1zaWduYXR1cmU&ApiVersion=2.0 returned HTTP 403";
+
+		assertEquals("GET request to https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=abc"
+				+ "&tempauth=" + REDACTED + "&ApiVersion=2.0 returned HTTP 403", SecretRedactor.redactError(error));
+	}
+
+	@Test
+	void aSecretThatIsTheFirstParameterOfAUrlIsRedacted() {
+		assertEquals("GET request to https://example.com/download?tempauth=" + REDACTED + "&chunk=1 failed",
+				SecretRedactor.redactError(
+						"GET request to https://example.com/download?tempauth=v1.abcdefgh&chunk=1 failed"));
+		assertEquals("Failed to execute GET request to http://localhost:8080/x?access_token=" + REDACTED,
+				SecretRedactor.redactError(
+						"Failed to execute GET request to http://localhost:8080/x?access_token=opaque123"));
+	}
+
+	@Test
+	void aJsonWebTokenOnItsOwnIsRedacted() {
+		String token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.c2lnbmF0dXJlLXZhbHVl";
+
+		assertEquals("the session " + REDACTED + " expired",
+				SecretRedactor.redactError("the session " + token + " expired"));
+		assertEquals("https://outlook.office.com/api/v2.0/AttachmentSessions('1')?authtoken=" + REDACTED,
+				SecretRedactor.redactError(
+						"https://outlook.office.com/api/v2.0/AttachmentSessions('1')?authtoken=" + token));
+	}
+
+	@Test
+	void aGraphErrorWithoutTokensIsLeftAlone() {
+		String error = "GET request to https://graph.microsoft.com/v1.0/me/messages?$select=id,subject returned "
+				+ "HTTP 404. Response body: {\"error\":{\"code\":\"ErrorItemNotFound\"}}";
+
+		assertSame(error, SecretRedactor.redactError(error));
+	}
+
 	private void record(String owner, String key, String value) {
 		this.owners.add(owner);
 		Properties properties = new Properties();

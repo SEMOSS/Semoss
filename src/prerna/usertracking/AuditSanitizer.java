@@ -69,6 +69,20 @@ public final class AuditSanitizer {
 			.compile("(?i)\\b([a-z][a-z0-9+.-]*://)[^\\s/@:\"']+:[^\\s/@\"']+@");
 	private static final Pattern PRIVATE_KEY = Pattern
 			.compile("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----");
+	/**
+	 * A JSON web token on its own, such as a Microsoft access token in the query
+	 * string of an Outlook upload session url. Its header is a JSON object, which
+	 * always starts {@code eyJ} in base64url.
+	 */
+	private static final Pattern JWT = Pattern
+			.compile("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*");
+	/**
+	 * A parameter in the query string of a url. It is checked on its own because
+	 * the {@code key: value} check reads the url's scheme, such as {@code https:},
+	 * as a key whose value runs over the first parameter.
+	 */
+	private static final Pattern QUERY_PARAMETER = Pattern
+			.compile("([?&])([A-Za-z][A-Za-z0-9_.-]*)(=)([^&#\\s\"'<>]*)");
 	private static final Pattern STACK_FRAME = Pattern.compile("\\r?\\n\\s*at\\s");
 
 	private AuditSanitizer() {
@@ -140,8 +154,8 @@ public final class AuditSanitizer {
 	}
 
 	/**
-	 * Remove secrets that appear inside free text (bearer tokens, key=value
-	 * secrets, JDBC URLs, URL credentials, PEM private keys).
+	 * Remove secrets that appear inside free text (bearer tokens, JSON web tokens,
+	 * key=value secrets, JDBC URLs, URL credentials, PEM private keys).
 	 *
 	 * @param text raw text
 	 * @return text with secrets replaced by {@link #REDACTED}
@@ -169,6 +183,7 @@ public final class AuditSanitizer {
 		}
 		String scrubbed = PRIVATE_KEY.matcher(text).replaceAll(Matcher.quoteReplacement(REDACTED));
 		scrubbed = BEARER.matcher(scrubbed).replaceAll("$1" + Matcher.quoteReplacement(REDACTED));
+		scrubbed = JWT.matcher(scrubbed).replaceAll(Matcher.quoteReplacement(REDACTED));
 		if (omitNestedSecretJson) {
 			// Nested encoded JSON has ambiguous quoting: omit it rather than risk partial
 			// redaction.
@@ -184,6 +199,9 @@ public final class AuditSanitizer {
 							: m.group(1) + m.group(2) + m.group(3)
 									+ (m.group(4) != null ? m.group(4) + REDACTED + m.group(6) : REDACTED)));
 		}
+		scrubbed = QUERY_PARAMETER.matcher(scrubbed).replaceAll(m -> Matcher.quoteReplacement(
+				isSensitiveKey(m.group(2)) && !m.group(4).isEmpty() ? m.group(1) + m.group(2) + m.group(3) + REDACTED
+						: m.group()));
 		Matcher assignments = KEY_VALUE_SECRET.matcher(scrubbed);
 		StringBuffer safe = new StringBuffer();
 		while (assignments.find()) {
