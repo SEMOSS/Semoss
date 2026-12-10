@@ -148,7 +148,7 @@ public class MicrosoftTeamsMessageMapper {
 
 		String body = bodyOf(message);
 		if (maxBodyChars > 0 && body.length() > maxBodyChars) {
-			body = body.substring(0, maxBodyChars) + " ... [truncated]";
+			body = MicrosoftMessageDisplay.withoutCutImageMarker(body.substring(0, maxBodyChars)) + " ... [truncated]";
 			output.put("bodyTruncated", true);
 		}
 		output.put(BODY, body);

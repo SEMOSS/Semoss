@@ -310,6 +310,10 @@ public final class BrainThreadMessages {
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("threadId", threadId);
 		result.put("source", source);
+		// the Graph chat id, which Teams tools such as DownloadMessageAttachment take
+		if ("teams".equals(source) && conversationId != null) {
+			result.put("chatId", conversationId);
+		}
 		result.put("muted", Boolean.parseBoolean(thread[2]));
 		result.put("messages", out);
 		result.put("hiddenCount", hidden);

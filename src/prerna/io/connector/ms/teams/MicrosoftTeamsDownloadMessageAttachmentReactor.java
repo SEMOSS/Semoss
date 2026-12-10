@@ -143,9 +143,9 @@ public class MicrosoftTeamsDownloadMessageAttachmentReactor extends AbstractMicr
 				.key(TEAM_ID, "Id of the team holding the message. Not needed when a chat id is given.")
 				.key(CHANNEL_ID, "Id of the channel holding the message. Not needed when a chat id is given.")
 				.key(ATTACHMENT_ID,
-						"Optional id or name of the attachment, as returned on the message. The only attachment is taken when the message has one.")
+						"Optional id or name of the attachment, as returned on the message, or the id from an [image: id <id>] marker in a message's body for a pasted image. The only attachment is taken when the message has one.")
 				.key(ReactorKeysEnum.FILE_NAME,
-						"Optional name to save the file as in the insight folder. The name the attachment carries is used when omitted, which a pasted image does not have.");
+						"Optional name to save the file as in the insight folder. The name the attachment carries is used when omitted, which a pasted image does not have. A pasted image saved without an extension gets the one its bytes show (png, jpg, gif or webp).");
 	}
 
 	/**
