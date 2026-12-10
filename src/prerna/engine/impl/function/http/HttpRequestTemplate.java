@@ -43,6 +43,9 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParser;
@@ -112,7 +115,9 @@ public final class HttpRequestTemplate {
 	static final Set<String> CREDENTIAL_HEADERS = Set.of("authorization", "proxy-authorization", "cookie",
 			"x-api-key", "api-key", "apikey", "x-auth-token");
 	private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*}}");
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
+	private static final Logger classLogger = LogManager.getLogger(HttpRequestTemplate.class);
+	/** Shared by the REST engine and the call runner: whole numbers stay whole (58, not 58.0). */
+	public static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 
 	private final String method;
@@ -687,12 +692,25 @@ public final class HttpRequestTemplate {
 		return scalarText(value);
 	}
 
+	/**
+	 * An optional parameter with no value and no default is left out of a query,
+	 * header or form row, but the other places have no row to drop, and sending
+	 * the text "null" there would call the wrong address.
+	 */
+	static void requireValue(String name, Map<String, Object> values) {
+		if (values.get(name) == null) {
+			classLogger.warn("Parameter '{}' has no value and no default, but this part of the request needs one", name);
+			throw new IllegalArgumentException("Parameter '" + name + "' has no value. Give it a value or a default.");
+		}
+	}
+
 	private static String substitute(String template, Map<String, Object> values, Function<String, String> encoder,
 			boolean allowStructured) {
 		Matcher matcher = PLACEHOLDER.matcher(template);
 		StringBuilder out = new StringBuilder();
 		while (matcher.find()) {
 			String name = matcher.group(1);
+			requireValue(name, values);
 			matcher.appendReplacement(out,
 					Matcher.quoteReplacement(encoder.apply(structuredText(name, values.get(name), allowStructured))));
 		}
@@ -724,6 +742,7 @@ public final class HttpRequestTemplate {
 					String name = matcher.group(1);
 					Object value = values.get(name);
 					if (inString) {
+						requireValue(name, values);
 						String quoted = GSON.toJson(structuredText(name, value, true));
 						out.append(quoted, 1, quoted.length() - 1);
 					} else {

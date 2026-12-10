@@ -82,6 +82,21 @@ public class HttpCallRunnerUnitTests {
 			respond(exchange, 200, exchange.getRequestHeaders().getFirst("Content-Type") + "|"
 					+ new String(body, StandardCharsets.UTF_8));
 		});
+		server.createContext("/gzip", exchange -> {
+			java.io.ByteArrayOutputStream packed = new java.io.ByteArrayOutputStream();
+			try (java.util.zip.GZIPOutputStream gzip = new java.util.zip.GZIPOutputStream(packed)) {
+				gzip.write("{\"zipped\":true}".getBytes(StandardCharsets.UTF_8));
+			}
+			exchange.getResponseHeaders().add("Content-Type", "application/json");
+			exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+			exchange.sendResponseHeaders(200, packed.size());
+			exchange.getResponseBody().write(packed.toByteArray());
+			exchange.close();
+		});
+		server.createContext("/badgzip", exchange -> {
+			exchange.getResponseHeaders().add("Content-Encoding", "gzip");
+			respond(exchange, 200, "this is not gzip data");
+		});
 		server.createContext("/big", exchange -> {
 			exchange.getResponseHeaders().add("Content-Type", "text/plain");
 			respond(exchange, 200, "x".repeat(HttpCallRunner.NODE_MAX_RESPONSE_BYTES + 500));
@@ -114,6 +129,14 @@ public class HttpCallRunnerUnitTests {
 
 	private static Map<String, Object> send(String method, String path) {
 		return HttpCallRunner.send(request(method, path, Map.of(), null), HttpCallRunner.NODE_MAX_RESPONSE_BYTES);
+	}
+
+	@Test
+	public void aGzipResponseIsDecodedAndABrokenOneIsReportedNotLeaked() {
+		Map<String, Object> zipped = send("GET", "/gzip");
+		assertEquals(Map.of("zipped", true), zipped.get("body"));
+		IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> send("GET", "/badgzip"));
+		assertTrue(thrown.getMessage().startsWith("The response could not be read"));
 	}
 
 	private static final Function<String, InetAddress[]> PUBLIC = host -> {

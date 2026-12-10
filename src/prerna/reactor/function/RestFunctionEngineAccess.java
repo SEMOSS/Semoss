@@ -29,6 +29,9 @@ package prerna.reactor.function;
 
 import java.util.Properties;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.FunctionTypeEnum;
@@ -42,6 +45,8 @@ import prerna.util.Utility;
  * caller may view it and that it really is a REST engine.
  */
 public final class RestFunctionEngineAccess {
+
+	private static final Logger classLogger = LogManager.getLogger(RestFunctionEngineAccess.class);
 
 	private RestFunctionEngineAccess() {
 	}
@@ -59,8 +64,20 @@ public final class RestFunctionEngineAccess {
 					"REST engine " + engineId + " does not exist or the user does not have access to it.");
 		}
 		requireRestSubtype(engineId);
-		IFunctionEngine engine = Utility.getFunctionEngine(engineId);
-		return engine.getSmssProp();
+		return loadedProperties(engineId, Utility.getFunctionEngine(engineId));
+	}
+
+	/**
+	 * The registry returns null for an engine that was deleted or could not be
+	 * started, so the caller gets a clear message instead of a null pointer.
+	 */
+	static Properties loadedProperties(String engineId, IFunctionEngine engine) {
+		Properties props = engine == null ? null : engine.getSmssProp();
+		if (props == null) {
+			classLogger.warn("REST engine {} could not be loaded; it may have been deleted or failed to start", engineId);
+			throw new IllegalArgumentException("REST engine " + engineId + " could not be loaded.");
+		}
+		return props;
 	}
 
 	/**
