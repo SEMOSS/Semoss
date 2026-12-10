@@ -69,9 +69,9 @@ import prerna.util.QueryExecutionUtility;
  *             with its calls at startup, once no such database is left.
  */
 @Deprecated
-public final class RowsWithNoLoginTypeBackfill {
+public final class RowsWithNoLoginTypeMigration {
 
-	private static final Logger classLogger = LogManager.getLogger(RowsWithNoLoginTypeBackfill.class);
+	private static final Logger classLogger = LogManager.getLogger(RowsWithNoLoginTypeMigration.class);
 
 	/**
 	 * The most rows a background fill types in one commit; also within the 1000
@@ -93,7 +93,7 @@ public final class RowsWithNoLoginTypeBackfill {
 	public record Result(int filled, int untyped) {
 	}
 
-	private RowsWithNoLoginTypeBackfill() {
+	private RowsWithNoLoginTypeMigration() {
 
 	}
 

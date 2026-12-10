@@ -37,7 +37,7 @@ import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.RowsWithNoLoginTypeBackfill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.security.SessionIds;
@@ -381,11 +381,11 @@ public class UserTrackingUtils {
 	 * Gives the INSIGHT_OPENS rows stored with no login type the type of their user
 	 * id's oldest login, on a thread of its own so startup does not wait for it.
 	 * Each server types the users in its own random order, one commit per user
-	 * ({@link RowsWithNoLoginTypeBackfill#fillInBackground}). Call it after
+	 * ({@link RowsWithNoLoginTypeMigration#fillInBackground}). Call it after
 	 * {@link #initUserTrackerDatabase()}.
 	 */
 	public static void fillInsightOpenLoginTypesInBackground() {
-		RowsWithNoLoginTypeBackfill.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS",
+		RowsWithNoLoginTypeMigration.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS",
 				"USERID", "TYPE", null, null);
 	}
 

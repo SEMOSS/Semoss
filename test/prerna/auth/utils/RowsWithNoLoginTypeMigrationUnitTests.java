@@ -49,7 +49,7 @@ import prerna.util.SystemEngineRegistry;
  * id's oldest login, and none for an id with no login. A background fill can
  * also mark each row it types.
  */
-class RowsWithNoLoginTypeBackfillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class RowsWithNoLoginTypeMigrationUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String TABLE = "LOGIN_TYPE_FILL_TEST";
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
@@ -83,7 +83,7 @@ class RowsWithNoLoginTypeBackfillUnitTests extends AbstractSecurityUtilsUnitTest
 
 	@Test
 	void oldestLoginTypes_givesTheTypeOfEachIdsOldestLogin() {
-		Map<String, String> types = RowsWithNoLoginTypeBackfill
+		Map<String, String> types = RowsWithNoLoginTypeMigration
 				.oldestLoginTypes(List.of("solo", "twin", "firstadmin", "ghost"));
 
 		assertEquals(Map.of("solo", NATIVE, "twin", MICROSOFT), types);
@@ -97,10 +97,10 @@ class RowsWithNoLoginTypeBackfillUnitTests extends AbstractSecurityUtilsUnitTest
 		insertRows("ghost", 1);
 		insertTypedRow("kept", "twin", GOOGLE);
 
-		RowsWithNoLoginTypeBackfill.Result result = RowsWithNoLoginTypeBackfill.fillBeforeServing(this.securityDb,
+		RowsWithNoLoginTypeMigration.Result result = RowsWithNoLoginTypeMigration.fillBeforeServing(this.securityDb,
 				TABLE, "USER_ID", "USER_TYPE");
 
-		assertEquals(new RowsWithNoLoginTypeBackfill.Result(2, 2), result);
+		assertEquals(new RowsWithNoLoginTypeMigration.Result(2, 2), result);
 		assertEquals(List.of("firstadmin=null", "ghost=null", "solo=" + NATIVE, "twin=" + GOOGLE, "twin=" + MICROSOFT),
 				rows());
 	}
@@ -112,7 +112,7 @@ class RowsWithNoLoginTypeBackfillUnitTests extends AbstractSecurityUtilsUnitTest
 		insertRows("twin", 3);
 		insertRows("ghost", 2);
 
-		int filled = RowsWithNoLoginTypeBackfill.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
+		int filled = RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
 				"ROW_ID", null);
 
 		assertEquals(1_204, filled);
@@ -126,14 +126,14 @@ class RowsWithNoLoginTypeBackfillUnitTests extends AbstractSecurityUtilsUnitTest
 		insertRows("solo", 3);
 		insertRows("firstadmin", 1);
 
-		int filled = RowsWithNoLoginTypeBackfill.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null,
+		int filled = RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null,
 				null);
 
 		assertEquals(3, filled);
 		assertEquals(0, untypedRowsOf("solo"));
 		assertEquals(1, untypedRowsOf("firstadmin"));
 		// a second run finds nothing more to type
-		assertEquals(0, RowsWithNoLoginTypeBackfill.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
+		assertEquals(0, RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
 				null, null));
 	}
 
@@ -143,7 +143,7 @@ class RowsWithNoLoginTypeBackfillUnitTests extends AbstractSecurityUtilsUnitTest
 		insertRows("ghost", 1);
 		insertTypedRow("kept", "twin", GOOGLE);
 
-		int filled = RowsWithNoLoginTypeBackfill.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
+		int filled = RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
 				"ROW_ID", "MARKED");
 
 		assertEquals(2, filled);
