@@ -104,9 +104,10 @@ Native document delivery follows the model's input capabilities in the table abo
 | Document type | Extensions | Processing |
 | --- | --- | --- |
 | PDF | `.pdf` | Docling text and table extraction, with local OCR and page labels |
-| Word | `.docx` | Docling text and table extraction |
-| PowerPoint | `.pptx` | Docling text and table extraction, including slide labels and speaker notes |
-| Excel | `.xlsx` | Docling sheet labels and tables |
+| Word | `.docx`, `.doc` | Docling text and table extraction; a `.doc` is attached as the `.docx` converted beside it |
+| PowerPoint | `.pptx`, `.ppt` | Docling text and table extraction, including slide labels and speaker notes; a `.ppt` is attached as the `.pptx` converted beside it |
+| Excel | `.xlsx`, `.xls` | Docling sheet labels and tables; an `.xls` is attached as the `.xlsx` converted beside it |
+| Rich Text Format | `.rtf` | Attached as the `.docx` converted beside it, then Docling text and table extraction |
 | Delimited text | `.csv`, `.tsv` | Decode the file's text, retaining delimiters and rows |
 | Plain text and logs | `.txt`, `.text`, `.log` | Decode text directly |
 | Markdown and reStructuredText | `.md`, `.markdown`, `.rst` | Decode text directly |
@@ -122,12 +123,13 @@ missing or generic. Other recognized text MIME types are also accepted, includin
 JSON5, JSON-LD, GraphQL, and `text/*` except RTF/rich text. Unknown binary types
 are rejected; a filename alone does not override an explicit binary MIME type.
 
-Old Office formats (`.doc`, `.ppt`, `.xls`), RTF, OpenDocument files, and archives
-are not supported by this extraction path. Save Office documents as `.docx`,
-`.pptx`, or `.xlsx`, or provide a PDF or supported text file instead. Standalone
-image, audio, and video handling is unchanged; enabling document extraction does
-not make a text-only model able to understand those attachments. Embedded images
-and charts are not visually interpreted.
+When `UNOSERVER` is set, Java converts binary Office files (`.doc`, `.ppt`, `.xls`)
+and RTF files to `.docx`, `.pptx`, or `.xlsx` through UnoServer when they are
+attached, so they are extracted the same way, with the same labels and limits.
+OpenDocument files and archives are not supported by this extraction
+path. Standalone image, audio, and video handling is unchanged; enabling document
+extraction does not make a text-only model able to understand those attachments.
+Embedded images and charts are not visually interpreted.
 
 ## Processing
 
@@ -180,8 +182,27 @@ Install Docling in the Python environment used by the **model engine**. PDF
 conversion may download Docling/OCR model artifacts on first use. Pre-download
 them for an offline deployment. Conversion does not enable remote document
 processing services. Document URLs are not fetched; upload the file instead.
-Old binary Office files (`.doc`, `.ppt`, `.xls`) must first be saved as their
-modern equivalents. Image/audio/video attachment handling is unchanged.
+Image/audio/video attachment handling is unchanged.
+
+Java sends each attachment, and each image a tool output references, that has a
+file in the room folder as the file's absolute path in `filePath`, checked to stay
+inside the room folder, instead of its bytes. Python reads the file where it
+parses the history (`SEMOSSMessageBuilder.build_messages`) and in the tool output
+parser (`parse_multimodal_tool_response`). Media held only in memory goes as
+`base64Data`, and Python uses `base64Data` whenever it is present. Java removes
+any `filePath` it did not write: from tool outputs, which come from tools and
+clients, and from the histories callers send in batch requests.
+
+Binary Office and RTF files are converted by the UnoServer service named by
+`UNOSERVER` in RDF_Map.prop or the environment, the same service SEMOSS uses for
+its other file conversions. When such a file is attached
+(`InputMessage.addMediaInput`), Java writes the converted file beside it with the
+same name, such as `report.doc` beside `report.docx`, and the message refers to
+the converted file. Both files stay in the room and are pushed to cloud storage
+with it. When the name is taken, the converted file gets the next copy number,
+such as `report (2).docx`. A file UnoServer cannot convert is attached as it is.
+The agent `ReadFile` tool converts these files into a short-lived copy in its
+working directory. UnoServer's address stays in Java; Python never receives it.
 
 Playground's configured `allowedFileTypes` remains a separate platform policy.
 Include document extensions there if an allow-list is in use. An empty list
@@ -195,12 +216,13 @@ conversion; this version does not add per-file progress events or a new picker.
 ```sh
 PYTHONPATH=py py/install_config/.venv/bin/python -m pytest \
   py/genai_client/tests/test_document_input.py \
-  py/genai_client/tests/test_attachment_mime_types.py -q
+  py/genai_client/tests/test_attachment_mime_types.py \
+  py/genai_client/tests/test_file_references.py -q
 
 SEMOSS_TEST_DOCLING=1 PYTHONPATH=py py/install_config/.venv/bin/python -m pytest \
   py/genai_client/tests/test_document_input_docling.py -q
 
-mvn -Dtest=AbstractPythonModelEngineDocumentInputUnitTests,AbstractPythonModelEngineTokenLimitsUnitTests,AbstractModelEngineInputModalityUnitTests test
+mvn -Dtest=AbstractPythonModelEngineDocumentInputUnitTests,AbstractPythonModelEngineTokenLimitsUnitTests,AbstractModelEngineInputModalityUnitTests,UnoserverOfficeConverterUnitTests,MessageUtilsFileReferenceUnitTests test
 ```
 
 The second command generates synthetic files and runs real local conversions;

@@ -63,6 +63,7 @@ import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.ModelUsageRestrictionUtility;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.responses.BatchListResponse;
 import prerna.engine.impl.model.responses.BatchResultItem;
 import prerna.engine.impl.model.responses.BatchResultsResponse;
@@ -290,10 +291,34 @@ public class ModelBatchManager {
 		User previous = ThreadStore.getUser();
 		ThreadStore.setUser(user);
 		try {
-			return engine.submitBatch(requests, parameters);
+			return engine.submitBatch(withoutFileReferences(requests), parameters);
 		} finally {
 			ThreadStore.setUser(previous);
 		}
+	}
+
+	/**
+	 * Returns batch requests a caller built with every filePath removed from their
+	 * message_json, so Python reads only files Java resolved itself. A request is
+	 * copied when its message_json changes, and the caller's maps stay as they are.
+	 *
+	 * @param requests the caller's requests
+	 * @return the requests as they go to the engine
+	 * @throws IllegalArgumentException when a request's message_json is not a JSON
+	 *                                  array
+	 */
+	public static List<Map<String, Object>> withoutFileReferences(List<Map<String, Object>> requests) {
+		List<Map<String, Object>> cleaned = new ArrayList<>(requests.size());
+		for (Map<String, Object> request : requests) {
+			if (request != null && request.get("message_json") instanceof String messageJson) {
+				Map<String, Object> copy = new LinkedHashMap<>(request);
+				copy.put("message_json", MessageUtils.removeFileReferences(messageJson));
+				cleaned.add(copy);
+			} else {
+				cleaned.add(request);
+			}
+		}
+		return cleaned;
 	}
 
 	/**
