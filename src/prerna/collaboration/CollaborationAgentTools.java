@@ -467,7 +467,7 @@ public final class CollaborationAgentTools {
 			String input) {
 		JSONObject tool = tools().get(toolName);
 		if (tool == null) {
-			return ToolExecutionResult.error(null, "Unknown Teamwork tool: " + toolName);
+			return ToolExecutionResult.error(null, "Unknown " + CollaborationBrand.name() + " tool: " + toolName);
 		}
 		// models fill optional arguments with "" (ListTopics status "" failed,
 		// accountId "" matched no topic),

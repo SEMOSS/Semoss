@@ -61,6 +61,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.collaboration.BrainPeopleUtils;
+import prerna.collaboration.CollaborationBrand;
 import prerna.collaboration.CollaborationUtils;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.Room;
@@ -138,7 +139,7 @@ public final class HumanDelegationService {
 		}
 		if (!CollaborationUtils.isCollaborationRoom(
 				ModelInferenceLogsUtils.getRoomById(parent.roomId(), ownerInsight.getUserIdAndType()))) {
-			throw new IllegalStateException(TOOL_NAME + " is only available in Teamwork rooms");
+			throw new IllegalStateException(TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
 		}
 		String question = bounded(args, "question", MAX_QUESTION_LENGTH, true);
 		String context = bounded(args, "context", MAX_CONTEXT_LENGTH, false);
@@ -831,7 +832,7 @@ public final class HumanDelegationService {
 	public static ToolExecutionResult findPersonFromTool(Insight insight, Room room, Map<String, Object> params) {
 		try {
 			if (!CollaborationUtils.isCollaborationRoom(room) || delegationActionId(room) != null) {
-				throw new IllegalStateException(FIND_PERSON_TOOL_NAME + " is only available in Teamwork rooms");
+				throw new IllegalStateException(FIND_PERSON_TOOL_NAME + " is only available in " + CollaborationBrand.name() + " rooms");
 			}
 			User user = requireUser(insight);
 			String query = bounded(params, "query", 200, true);

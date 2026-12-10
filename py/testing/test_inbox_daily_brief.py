@@ -257,12 +257,12 @@ class InboxDailyBriefTests(unittest.TestCase):
         self.assertTrue({("gather", "drafts"), ("drafts", "save_drafts"), ("save_drafts", "prepare"),
                          ("prepare", "meeting_notes"), ("meeting_notes", "brief"), ("brief", "deliver")}.issubset(edges))
 
-    def test_saves_model_bodies_by_reply_number_as_reply_all_drafts_in_the_teamwork_folder(self):
+    def test_saves_model_bodies_by_reply_number_as_reply_all_drafts_in_the_drafts_folder(self):
         self.queue([item("first", "2026-10-20T10:00:00Z"), item("second", "2026-10-20T10:00:00Z"),
                     item("unwritten", "2026-10-20T10:00:00Z")])
         context = self.run_at(datetime.datetime(2026, 10, 20, 12, tzinfo=UTC))
         self.save_drafts["_pixel"].side_effect = [
-            {"id": "teamwork-folder"}, {"id": "draft-first"}, {}, {"id": "draft-second"}, {},
+            {"id": "drafts-folder"}, {"id": "draft-first"}, {}, {"id": "draft-second"}, {},
         ]
         answer = json.dumps({"drafts": [
             {"n": 2, "body": "Second <ready> & approved\nThank you."},
@@ -273,15 +273,15 @@ class InboxDailyBriefTests(unittest.TestCase):
         saved = self.save_drafts["run"]({"context": context, "drafts": answer})
 
         self.assertEqual([
-            call("MicrosoftOutlookCreateMailFolder", name="Teamwork drafts", parent="drafts"),
+            call("MicrosoftOutlookCreateMailFolder", name="Collaboration drafts", parent="drafts"),
             call("MicrosoftOutlookReplyMail", id="message-first", body="First answer", html=True, replyAll=True, asDraft=True),
-            call("MicrosoftOutlookMoveMail", id="draft-first", folder="teamwork-folder"),
+            call("MicrosoftOutlookMoveMail", id="draft-first", folder="drafts-folder"),
             call("MicrosoftOutlookReplyMail", id="message-second", body="Second &lt;ready&gt; &amp; approved<br>Thank you.",
                  html=True, replyAll=True, asDraft=True),
-            call("MicrosoftOutlookMoveMail", id="draft-second", folder="teamwork-folder"),
+            call("MicrosoftOutlookMoveMail", id="draft-second", folder="drafts-folder"),
         ], self.save_drafts["_pixel"].call_args_list)
         self.assertEqual(["saved", "saved", "not written"], [reply["draft"] for reply in saved["replies"]])
-        self.assertEqual(["Drafts > Teamwork drafts", "Drafts > Teamwork drafts"],
+        self.assertEqual(["Drafts > Collaboration drafts", "Drafts > Collaboration drafts"],
                          [reply["location"] for reply in saved["replies"][:2]])
         self.assertTrue(all("draft" not in reply for reply in context["replies"]))
 

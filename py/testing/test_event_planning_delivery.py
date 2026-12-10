@@ -1,5 +1,5 @@
 """Verify event planning keeps and attaches only the sheets of meetings the plan gave rows, and emails the digest as the
-Deloitte-styled HTML that Routines also shows."""
+branded HTML that Routines also shows."""
 import json
 from pathlib import Path
 import sys
@@ -88,7 +88,7 @@ class EventPlanningDeliveryTests(unittest.TestCase):
         self.assertIn("html=[true]", send)
         html = delivery["html"]
         self.assertIn("Event Planning &middot; 2026-10-29", html)
-        self.assertIn('<h2 style="margin:24px 0 8px; padding:0 0 6px; border-bottom:2px solid #86BC25;', html)
+        self.assertIn('<h2 style="margin:24px 0 8px; padding:0 0 6px; border-bottom:2px solid #0570F0;', html)
         self.assertIn("Cutover planned for the next sitting.", html)
         # the email body is the same HTML, with its <encode>-safe escaping in the Pixel
         self.assertIn(json.dumps(html).replace("<", "\\u003c"), send)

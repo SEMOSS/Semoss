@@ -63,11 +63,7 @@ the Team Total.
 id and login type, and its Direct Limit keeps the same login type: the change's
 subject type, or else the one login type `SMSS_USER` has for that user id. The
 first admin's grants and limits, given before their first sign in, keep a null
-type until that sign in gives them its login type. At startup, a grant or Direct
-Limit with no type takes the login type of its user id when the id has one, and
-is removed, with a log line and an audit event giving the reason, when the id
-has logins of several types or no account
-([GrantLoginTypeFill](../../src/prerna/auth/utils/GrantLoginTypeFill.java)).
+type until that sign in gives them its login type.
 
 ## Tables
 
@@ -87,10 +83,10 @@ The inference logs' `MESSAGE` table records each call's usage with
 `USER_TYPE`, the source billed (`BILLED_SOURCE_TYPE`, `BILLED_SUBJECT_ID`,
 `BILLED_SUBJECT_TYPE`) and `COST_MICROS`, with indexes on
 `(USER_ID, AGENT_ID, DATE_CREATED)` and
-`(BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, AGENT_ID, DATE_CREATED)`. A row logged
-before calls recorded their login type and cost has `LOGGED_BEFORE_COST` set once
-startup gives it a login type ([cost and prices](cost_and_prices.md)). These rows
-fill cold counters ([enforcement](enforcement.md#filling-a-counter-from-the-logs)).
+`(BILLED_SOURCE_TYPE, BILLED_SUBJECT_ID, AGENT_ID, DATE_CREATED)`.
+`LOGGED_BEFORE_COST` marks a row logged before calls recorded their cost
+([cost and prices](cost_and_prices.md)). `MESSAGE` rows fill cold counters
+([enforcement](enforcement.md#filling-a-counter-from-the-logs)).
 
 ## Reading and writing: `SecurityModelUsageLimitUtils`
 

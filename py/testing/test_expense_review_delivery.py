@@ -65,33 +65,33 @@ class ExpenseReviewDeliveryTests(unittest.TestCase):
 
         context = {"today": "2026-10-27", "requests": [{"n": 1, "messageId": "graph-1", "subject": SUBJECT,
                                                          "webLink": "https://outlook.office.com/request-1"}]}
-        result = _node("deliver", run_pixel)({"owner_email": "lgaines@deloitte.com", "context": context,
+        result = _node("deliver", run_pixel)({"owner_email": "lgaines@example.com", "context": context,
                                               "review": review, "cc": cc or []})
         return result, pixels
 
     def test_draft_is_saved_as_a_reply_to_the_request_before_the_memo_is_sent(self):
-        result, pixels = self._deliver(REVIEW % "Deanette Myers, DEMyers@deloitte.com")
+        result, pixels = self._deliver(REVIEW % "Deanette Myers, DEMyers@example.com")
         reply, send = pixels
         self.assertTrue(reply.startswith('MicrosoftOutlookReplyMail(id=["graph-1"], body=["Hi Deanette,\\u003cbr>'
                                          '\\u003cbr>Would you mind sharing more details on this?'))
         self.assertIn("Thanks,\\u003cbr>Lauren", reply)
-        for arg in ('html=[true]', 'overrideRecipients=[true]', 'asDraft=[true]', 'to=[["demyers@deloitte.com"]]'):
+        for arg in ('html=[true]', 'overrideRecipients=[true]', 'asDraft=[true]', 'to=[["demyers@example.com"]]'):
             self.assertIn(arg, reply)
         self.assertNotIn("To:", reply)
-        self.assertTrue(send.startswith('MicrosoftOutlookSendMail(to=[["lgaines@deloitte.com"]]'))
+        self.assertTrue(send.startswith('MicrosoftOutlookSendMail(to=[["lgaines@example.com"]]'))
         self.assertIn("Saved in your Outlook drafts as a reply to the request.", result["html"])
         self.assertIn('href="https://outlook.office.com/draft-1"', result["html"])
         self.assertIn('href="https://outlook.office.com/request-1"', result["html"])
-        self.assertEqual([{"subject": SUBJECT, "to": "demyers@deloitte.com", "saved": True}], result["drafts"])
+        self.assertEqual([{"subject": SUBJECT, "to": "demyers@example.com", "saved": True}], result["drafts"])
 
     def test_an_address_outside_the_organization_is_left_off(self):
-        result, pixels = self._deliver(REVIEW % "Mallory, mallory@deloitte.com.example.org")
+        result, pixels = self._deliver(REVIEW % "Mallory, mallory@example.com.example.org")
         self.assertNotIn("to=", pixels[0])
         self.assertIn("with no recipient: add one before you send it.", result["html"])
         self.assertEqual("", result["drafts"][0]["to"])
 
     def test_a_draft_that_cannot_be_saved_still_reaches_the_owner_in_the_memo(self):
-        result, pixels = self._deliver(REVIEW % "Deanette Myers, demyers@deloitte.com",
+        result, pixels = self._deliver(REVIEW % "Deanette Myers, demyers@example.com",
                                        reply=_returns("Graph said no", error=True))
         self.assertTrue(pixels[1].startswith("MicrosoftOutlookSendMail("))
         self.assertIn("could not be saved in your Outlook drafts; copy it from here.", result["html"])
@@ -107,7 +107,7 @@ class ExpenseReviewDeliveryTests(unittest.TestCase):
 
     def test_thinking_and_a_lead_in_never_reach_the_email(self):
         # a model without a reasoning parser writes its thinking, a draft review and </think> before the answer
-        review = REVIEW % "Deanette Myers, demyers@deloitte.com"
+        review = REVIEW % "Deanette Myers, demyers@example.com"
         result, pixels = self._deliver("Let me analyze the request.\n\n" + review + "\n</think>\n\n"
                                        + "Key findings from the policy documents:\n\n" + review)
         self.assertEqual(1, sum(pixel.startswith("MicrosoftOutlookReplyMail(") for pixel in pixels))
@@ -116,7 +116,7 @@ class ExpenseReviewDeliveryTests(unittest.TestCase):
         self.assertEqual(1, result["html"].count("Suggested decision:"))
 
     def test_a_repeated_review_saves_one_draft_per_request(self):
-        review = REVIEW % "Deanette Myers, demyers@deloitte.com"
+        review = REVIEW % "Deanette Myers, demyers@example.com"
         result, pixels = self._deliver(review + "\n" + review)
         self.assertEqual(1, sum(pixel.startswith("MicrosoftOutlookReplyMail(") for pixel in pixels))
         self.assertIn("A draft for this request is already in your Outlook drafts.", result["html"])
@@ -124,10 +124,10 @@ class ExpenseReviewDeliveryTests(unittest.TestCase):
 
     def test_the_review_is_copied_to_the_owners_recipients_but_not_to_the_owner_twice(self):
         result, pixels = self._deliver("## S&T Ignite Onboarding Program (102241)\n\nSuggested decision: Approve.\n",
-                                       cc=["jbell@deloitte.com", "LGaines@deloitte.com"])
-        self.assertTrue(pixels[0].startswith('MicrosoftOutlookSendMail(to=[["lgaines@deloitte.com"]], '
-                                             'cc=[["jbell@deloitte.com"]], subject='))
-        self.assertEqual(["jbell@deloitte.com"], result["cc"])
+                                       cc=["jbell@example.com", "LGaines@example.com"])
+        self.assertTrue(pixels[0].startswith('MicrosoftOutlookSendMail(to=[["lgaines@example.com"]], '
+                                             'cc=[["jbell@example.com"]], subject='))
+        self.assertEqual(["jbell@example.com"], result["cc"])
 
     def test_gather_keeps_the_graph_id_for_deliver_but_not_for_the_model(self):
         def run_pixel(pixel, raw=True):

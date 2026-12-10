@@ -51,6 +51,7 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.sandbox.SandboxPaths;
 
 public class MakeNotebookCellMCPReactor extends AbstractReactor {
 
@@ -129,7 +130,10 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 		String outputFileLoc = projectAssetFolder + MCPUtility.PY_MCP_RELATIVE_PATH;
 		mcpPyFileLoc = mcpPyFileLoc.replace("\\", "/");
 		outputFileLoc = outputFileLoc.replace("\\", "/");
-		String script = "smssutil.add_function_to_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc
+		// a sandboxed worker needs the deposited paths
+		String workerSrc = SandboxPaths.toWorkerPath(user, mcpPyFileLoc, true);
+		String workerDest = SandboxPaths.toWorkerPath(user, outputFileLoc, true);
+		String script = "smssutil.add_function_to_mcp(src_file='" + workerSrc + "', dest_file='" + workerDest
 				+ "', function_name='" + functionNameToCellId.keySet().iterator().next() + "', function_name_to_cell="
 				+ (GSON.toJson(functionNameToCellId)) + ")";
 		Map<String, Object> mcpJson = (Map<String, Object>) insight.getPyTranslator().runScript(script);

@@ -129,6 +129,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			+ "CACHEMINUTES, CACHECRON, CACHEDON, CACHEENCRYPT, RECIPE, SCHEMANAME FROM INSIGHT WHERE PROJECTID=?";
 	private static final String SELECT_STORED_INSIGHT_META = "SELECT INSIGHTID, METAKEY, METAVALUE, METAORDER "
 			+ "FROM INSIGHTMETA WHERE PROJECTID=?";
+	// the most project ids one read of the project names looks up, as Oracle takes
+	// no more than 1000 values in one IN list
+	private static final int PROJECT_IDS_PER_READ = 500;
 
 	/**
 	 * Marks a project as a Digital Twin: an agent that holds copies of its owner's
@@ -3977,6 +3980,46 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		if (resultList != null) {
 			for (Map<String, Object> row : resultList) {
 				projectMap.put(String.valueOf(row.get("id")), String.valueOf(row.get("name")));
+			}
+		}
+		return projectMap;
+	}
+
+	/**
+	 * Maps each of the given project ids to the name its project shows: the display
+	 * name, or the project name when the project has no display name. Ids with no
+	 * project are left out, and no ids give an empty map. The ids are looked up
+	 * {@link #PROJECT_IDS_PER_READ} at a time.
+	 *
+	 * @param projectIds the project ids
+	 * @return the shown name of each project found, by project id
+	 */
+	public static Map<String, String> getProjectDisplayNamesByIds(Collection<String> projectIds) {
+		Map<String, String> projectMap = new HashMap<>();
+		if (projectIds == null || projectIds.isEmpty()) {
+			return projectMap;
+		}
+
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		List<String> ids = new ArrayList<>(projectIds);
+		for (int start = 0; start < ids.size(); start += PROJECT_IDS_PER_READ) {
+			List<String> part = ids.subList(start, Math.min(start + PROJECT_IDS_PER_READ, ids.size()));
+			SelectQueryStruct qs = new SelectQueryStruct();
+			qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID", "id"));
+			qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTDISPLAYNAME", "displayName"));
+			qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTNAME", "name"));
+			qs.addExplicitFilter(
+					SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTID", "==", new ArrayList<>(part)));
+
+			List<Map<String, Object>> resultList = QueryExecutionUtility.flushRsToMap(securityDb, qs);
+			if (resultList != null) {
+				for (Map<String, Object> row : resultList) {
+					String displayName = ValueUtils.trimToNull(row.get("displayName"));
+					String name = displayName != null ? displayName : ValueUtils.trimToNull(row.get("name"));
+					if (name != null) {
+						projectMap.put(String.valueOf(row.get("id")), name);
+					}
+				}
 			}
 		}
 		return projectMap;

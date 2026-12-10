@@ -37,7 +37,7 @@ import org.javatuples.Pair;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.LoginTypeFill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.security.SessionIds;
@@ -381,12 +381,12 @@ public class UserTrackingUtils {
 	 * Gives the INSIGHT_OPENS rows stored with no login type the type of their user
 	 * id's oldest login, on a thread of its own so startup does not wait for it.
 	 * Each server types the users in its own random order, one commit per user
-	 * ({@link LoginTypeFill#fillInBackground}). Call it after
+	 * ({@link RowsWithNoLoginTypeMigration#fillInBackground}). Call it after
 	 * {@link #initUserTrackerDatabase()}.
 	 */
 	public static void fillInsightOpenLoginTypesInBackground() {
-		LoginTypeFill.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS", "USERID", "TYPE",
-				null, null);
+		RowsWithNoLoginTypeMigration.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS",
+				"USERID", "TYPE", null, null);
 	}
 
 	/**
@@ -404,7 +404,6 @@ public class UserTrackingUtils {
 	 * @param userTrackingDb the user tracking database
 	 * @param owlCreator     the creator that declares the indexes
 	 */
-	@SuppressWarnings("deprecation")
 	static void syncIndexes(IRDBMSEngine userTrackingDb, UserTrackingOwlCreator owlCreator) {
 		try {
 			QueryExecutionUtility.writeInStages(userTrackingDb,
