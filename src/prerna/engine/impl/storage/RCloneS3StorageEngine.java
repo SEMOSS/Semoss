@@ -28,9 +28,9 @@
 package prerna.engine.impl.storage;
 
 import java.io.IOException;
-import java.util.Properties;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class RCloneS3StorageEngine extends AbstractRCloneStorageEngine {
@@ -55,8 +55,8 @@ public class RCloneS3StorageEngine extends AbstractRCloneStorageEngine {
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.REGION = smssProp.getProperty(S3_REGION_KEY);
 		this.BUCKET = smssProp.getProperty(S3_BUCKET_KEY);

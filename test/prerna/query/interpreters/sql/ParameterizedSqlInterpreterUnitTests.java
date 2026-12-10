@@ -372,10 +372,10 @@ public class ParameterizedSqlInterpreterUnitTests {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("ITEMS__ID", "?like", "12"));
 		var search = interpreter.compile(qs);
 		assertEquals(List.of("%12%"), search.parameters());
-		// OpenSearch and Elasticsearch quote every column name
+		// these quote every column name
 		String column = switch (dialect) {
 		case OPEN_SEARCH -> "t0.`ID`";
-		case ELASTIC_SEARCH -> "t0.\"ID\"";
+		case ELASTIC_SEARCH, TRINO, ATHENA -> "t0.\"ID\"";
 		default -> "t0.ID";
 		};
 		assertTrue(search.sql().contains("CAST(" + column + " AS "), search.sql());

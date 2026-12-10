@@ -32,7 +32,6 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.Vector;
 
@@ -55,6 +54,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import prerna.ds.TinkerFrame;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.impl.AbstractDatabaseEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.query.interpreters.GremlinNoEdgeBindInterpreter;
 import prerna.query.interpreters.IQueryInterpreter;
@@ -76,15 +76,16 @@ public class TinkerEngine extends AbstractDatabaseEngine {
 	protected boolean useLabel = false;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		// get type map
 		String typeMapStr = this.smssProp.getProperty("TYPE_MAP");
 		if (typeMapStr != null && !typeMapStr.trim().isEmpty()) {
 			try {
 				this.typeMap = new ObjectMapper().readValue(typeMapStr, Map.class);
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to parse the type map of graph engine {}",
+						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			}
 		}
 
@@ -94,7 +95,8 @@ public class TinkerEngine extends AbstractDatabaseEngine {
 			try {
 				this.nameMap = new ObjectMapper().readValue(nameMapStr, Map.class);
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to parse the name map of graph engine {}",
+						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			}
 		}
 
@@ -231,7 +233,8 @@ public class TinkerEngine extends AbstractDatabaseEngine {
 			classLogger.info("Successfully saved graph to file: " + Utility.normalizePath(fileLocation) + "("
 					+ (endTime - startTime) + " ms)");
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to save graph engine {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 		}
 	}
 
@@ -241,7 +244,8 @@ public class TinkerEngine extends AbstractDatabaseEngine {
 		try {
 			this.g.close();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to close graph engine {}",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			throw new IOException("Error occurred closing the Graph", e);
 		}
 	}
