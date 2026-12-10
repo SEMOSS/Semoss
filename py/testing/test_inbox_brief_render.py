@@ -61,12 +61,12 @@ class InboxBriefRenderTests(unittest.TestCase):
         self.assertIn("The calendar could not be read.", self.render(meetings=None))
 
     def test_only_replies_have_draft_status_and_only_their_own_status(self):
-        replies = [reply(1, draft="saved", location="Drafts > Teamwork drafts", latestMessage="SECRET BODY"),
+        replies = [reply(1, draft="saved", location="Drafts > Collaboration drafts", latestMessage="SECRET BODY"),
                    reply(2), reply(3, draft="could not be saved"), reply(4, draft="unexpected")]
         output = self.render(replies=replies, actions=[action(1, draft="saved", location="Wrong folder")], meetings=[])
         section = self.section(output, "Needs your reply")
         self.assertEqual(4, section.count("- Draft:"))
-        self.assertEqual(1, section.count("Saved in Drafts &gt; Teamwork drafts"))
+        self.assertEqual(1, section.count("Saved in Drafts &gt; Collaboration drafts"))
         self.assertIn("No draft was written.", section)
         self.assertIn("Draft could not be saved.", section)
         self.assertIn("Draft status unavailable.", section)

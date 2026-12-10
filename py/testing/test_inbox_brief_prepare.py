@@ -64,7 +64,7 @@ class InboxBriefPrepareTests(unittest.TestCase):
                    {"n": 2, "itemId": "two", "title": "Review plan"}]
         result = self.prepare_records(replies=replies, statuses=[
             {"n": 2, "draft": "could not be saved"},
-            {"n": 1, "draft": "saved", "location": "Drafts > Teamwork drafts"},
+            {"n": 1, "draft": "saved", "location": "Drafts > Collaboration drafts"},
             {"n": 999, "draft": "saved"},
         ], actions=[{"itemId": "one", "title": "Approve budget"},
                     {"itemId": "one", "stepId": "step", "title": "Publish checklist"}])
@@ -93,8 +93,8 @@ class InboxBriefPrepareTests(unittest.TestCase):
         related = self.prepare["_related_subject"]
         self.assertTrue(related("AI Core - Global Standup", "AI Core Technical Deep Dive"))
         self.assertTrue(related("Open model engineering POD discussion contd.", "Open model engginering POD discussion"))
-        self.assertTrue(related("Teamwork Reconnect", "Accepted: Teamwork Reconnect"))
-        self.assertTrue(related("Teamwork", "Re: Accepted: Teamwork"))
+        self.assertTrue(related("Project Reconnect", "Accepted: Project Reconnect"))
+        self.assertTrue(related("Project", "Re: Accepted: Project"))
         self.assertFalse(related("Open Enrollment webcast: benefit options", "Open model engineering POD discussion"))
         self.assertFalse(related("Open Enrollment webcast: benefit options", "PIV card Enrollment"))
         self.assertFalse(related("Tech Treks: Building AI Agents", "AI Core Technical Deep Dive"))

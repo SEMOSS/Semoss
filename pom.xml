@@ -738,7 +738,7 @@
 			<dependency>
 				<groupId>io.netty</groupId>
 				<artifactId>netty-bom</artifactId>
-				<version>4.1.138.Final</version>
+				<version>4.1.139.Final</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
@@ -2479,7 +2479,7 @@
 		<dependency>
 			<groupId>io.github.classgraph</groupId>
 			<artifactId>classgraph</artifactId>
-			<version>4.8.184</version>
+			<version>4.8.201</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.janusgraph/janusgraph-core -->
 		<dependency>
@@ -2868,13 +2868,27 @@
 		<dependency>
 			<groupId>org.elasticsearch.plugin</groupId>
 			<artifactId>x-pack-sql-jdbc</artifactId>
-			<version>9.5.5</version>
+			<version>9.6.0</version>
 		</dependency>
-		<!-- self hostged -->
+		<!-- Source: https://mvnrepository.com/artifact/org.opensearch.driver/opensearch-sql-jdbc -->
 		<dependency>
-			<groupId>opensearch</groupId>
-			<artifactId>sql-jdbc</artifactId>
-			<version>1.1.0.1</version>
+			<groupId>org.opensearch.driver</groupId>
+			<artifactId>opensearch-sql-jdbc</artifactId>
+			<version>1.4.0.1</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-codec</groupId>
+					<artifactId>commons-codec</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>commons-logging</groupId>
+					<artifactId>commons-logging</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.apache.httpcomponents</groupId>
+					<artifactId>httpclient</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.xeustechnologies/jcl-core -->
 		<dependency>

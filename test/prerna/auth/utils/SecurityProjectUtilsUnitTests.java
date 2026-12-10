@@ -69,6 +69,7 @@ import prerna.auth.AccessPermissionEnum;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -78,6 +79,7 @@ import prerna.notifications.NotificationDbUtils;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.query.querystruct.SelectQueryStruct;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.DIHelperTestUtils;
@@ -2784,6 +2786,37 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 		SecurityProjectUtils.setProjectVisibility(user, "testProjectId", false);
 		assertEquals(2L, count("SELECT COUNT(*) FROM USERPROJECTPREFERENCE WHERE PROJECTID=? AND VISIBILITY=FALSE",
 				"testProjectId"));
+	}
+
+	///
+	/// getProjectDisplayNamesByIds
+	///
+
+	@Test
+	void projectNamesAreReadForMoreIdsThanOneListOfValuesHolds() {
+		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
+		UnitTestSecurityAuthUtils.createProject("first", "First", user);
+		UnitTestSecurityAuthUtils.createProject("middle", "Middle", user);
+		UnitTestSecurityAuthUtils.createProject("last", "Last", user);
+		List<String> ids = new ArrayList<>();
+		for (int i = 0; i < 1200; i++) {
+			ids.add("missing" + i);
+		}
+		ids.set(0, "first");
+		ids.set(600, "middle");
+		ids.set(1199, "last");
+
+		try (MockedStatic<QueryExecutionUtility> queries = mockStatic(QueryExecutionUtility.class,
+				CALLS_REAL_METHODS)) {
+			assertEquals(Map.of("first", "First", "middle", "Middle", "last", "Last"),
+					SecurityProjectUtils.getProjectDisplayNamesByIds(ids));
+			// the ids are read in parts that stay under every database's limit on the
+			// values of one IN list
+			queries.verify(
+					() -> QueryExecutionUtility.flushRsToMap(any(IDatabaseEngine.class), any(SelectQueryStruct.class)),
+					times(3));
+		}
+		assertEquals(Map.of(), SecurityProjectUtils.getProjectDisplayNamesByIds(List.of()));
 	}
 
 	private long count(String sql, Object... params) throws SQLException {

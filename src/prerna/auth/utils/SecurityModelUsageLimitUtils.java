@@ -100,10 +100,7 @@ import prerna.util.sql.AbstractSqlQueryUtil;
  * takes the row changed last should two exist, and the next write for the key
  * replaces both.</li>
  * <li><b>A Direct Limit and its login type.</b> A Direct Limit keeps the login
- * type of its grant in {@code ENGINEPERMISSION}. Startup gives one kept with
- * none the login type of its id ({@link #fillDirectLimitLoginTypes}), or
- * removes it when the id has logins of several types or no account
- * ({@link GrantLoginTypeFill}). Read a Direct Limit with
+ * type of its grant in {@code ENGINEPERMISSION}. Read a Direct Limit with
  * {@link #findDirectLimit}.</li>
  * <li><b>The version is per server.</b> On a cluster, the other servers read a
  * change when the paths they cached expire, within half a minute
@@ -134,16 +131,6 @@ public final class SecurityModelUsageLimitUtils {
 			+ "OR (P.TYPE IS NULL AND MODELUSAGELIMIT.SUBJECTTYPE IS NULL)))";
 	private static final String SELECT_LOGIN_TYPES = "SELECT DISTINCT TYPE FROM SMSS_USER WHERE ID = ? "
 			+ "AND TYPE IS NOT NULL AND TYPE <> ''";
-	/**
-	 * Gives each grant's limit kept with no login type the login type of its user
-	 * id, when the id has exactly one login in SMSS_USER
-	 */
-	private static final String FILL_DIRECT_LOGIN_TYPES = "UPDATE MODELUSAGELIMIT SET SUBJECTTYPE = "
-			+ "(SELECT MIN(U.TYPE) FROM SMSS_USER U WHERE U.ID = MODELUSAGELIMIT.SUBJECTID "
-			+ "AND U.TYPE IS NOT NULL AND U.TYPE <> '') "
-			+ "WHERE LIMITTYPE = ? AND ENGINEID IS NOT NULL AND SUBJECTTYPE IS NULL "
-			+ "AND (SELECT COUNT(DISTINCT U.TYPE) FROM SMSS_USER U WHERE U.ID = MODELUSAGELIMIT.SUBJECTID "
-			+ "AND U.TYPE IS NOT NULL AND U.TYPE <> '') = 1";
 
 	// Shared rules first, then each person's; within each, by metric and window in
 	// the order their enums list them, then by window length
@@ -272,26 +259,6 @@ public final class SecurityModelUsageLimitUtils {
 		List<String> types = QueryExecutionUtility.queryList(connection, SELECT_LOGIN_TYPES,
 				ps -> ps.setString(1, userId), rs -> rs.getString(1));
 		return types.size() == 1 ? types.get(0) : null;
-	}
-
-	/**
-	 * Gives the grants' limits kept with no login type the login type of their user
-	 * id, where it has exactly one login. The rest stay with none and apply to the
-	 * user id on any login. Run at start up.
-	 *
-	 * @param securityDb the security database
-	 */
-	static void fillDirectLimitLoginTypes(IRDBMSEngine securityDb) {
-		try {
-			int filled = QueryExecutionUtility.write(securityDb, connection -> QueryExecutionUtility
-					.executeUpdate(connection, FILL_DIRECT_LOGIN_TYPES, ps -> ps.setString(1, Type.USER.name())));
-			if (filled > 0) {
-				classLogger.info("Gave {} usage limits on people's grants their login type", filled);
-				markChanged();
-			}
-		} catch (Exception e) {
-			classLogger.warn("Unable to give the usage limits on people's grants their login type", e);
-		}
 	}
 
 	/**

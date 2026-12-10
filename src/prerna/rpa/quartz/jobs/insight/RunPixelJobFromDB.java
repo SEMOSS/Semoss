@@ -55,11 +55,18 @@ import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.UnableToInterruptJobException;
 
+import prerna.reactor.scheduler.JobRun;
+import prerna.reactor.scheduler.JobRunRequester;
+import prerna.reactor.scheduler.JobRunResult;
+import prerna.reactor.scheduler.JobRunSteps;
+import prerna.reactor.scheduler.JobRunTrigger;
+import prerna.reactor.scheduler.JobRunWaitLimit;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.rpa.config.JobConfigKeys;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class RunPixelJobFromDB implements InterruptableJob {
 
@@ -93,6 +100,21 @@ public class RunPixelJobFromDB implements InterruptableJob {
 		String pixelParameters = dataMap.getString(JobConfigKeys.PIXEL_PARAMETERS);
 		String userAccess = dataMap.getString(JobConfigKeys.USER_ACCESS);
 
+		// a run its schedule fires for a job with a wait limit is skipped when it
+		// waited past the limit, and otherwise runs for the newest time it waited
+		// through, with the older times recorded as skipped
+		long start = System.currentTimeMillis();
+		JobRunWaitLimit.Decision decision = JobRunWaitLimit.decide(context, start,
+				moment -> SchedulerDatabaseUtility.jobRunWasGoingAt(jobId, jobGroup, moment));
+		if (decision.skipped() != null) {
+			SchedulerDatabaseUtility.insertSkippedJobRun(decision.skipped());
+		}
+		if (!decision.runs()) {
+			classLogger.info("SCHEDULED JOB: {} skipped a run that waited past its wait limit",
+					Utility.cleanLogString(jobId));
+			return;
+		}
+
 		String execId = UUID.randomUUID().toString();
 		// insert the exec id so we allow the execution
 		SchedulerDatabaseUtility.insertIntoExecutionTable(execId, jobId, jobGroup);
@@ -103,71 +125,98 @@ public class RunPixelJobFromDB implements InterruptableJob {
 		String keyPass = Utility.getDIHelperProperty(Constants.SCHEDULER_CERTIFICATE_PASSWORD);
 
 		try {
-			// run the pixel endpoint
-			String url = Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT);
-			if (url == null) {
-				throw new IllegalArgumentException("Must define the scheduler endpoint to run scheduled jobs");
-			}
-			url = url.trim();
-			if (url.endsWith("/")) {
+			// a job with no endpoint to run its pixel still has its run recorded, as one
+			// the endpoint failed
+			String url = ValueUtils.trimToNull(Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT));
+			if (url != null && url.endsWith("/")) {
 				url = url.substring(0, url.length() - 1);
 			}
-			String executeUrl = url + EXECUTE_PIXEL_PATH;
 
-			boolean success = false;
-			int status = -1;
+			int status = JobRunResult.NO_ANSWER;
 			String schedulerOutput = null;
-			long start = System.currentTimeMillis();
+			String endpointError = null;
 
-			// the csrf token is bound to the session cookie, so the token fetch and the
-			// execution have to share a single client and cookie store
-			CookieStore httpCookieStore = new BasicCookieStore();
-			try (CloseableHttpClient httpClient = HttpHelperUtility.getSchedulerClient(httpCookieStore, keyStore,
-					keyStorePass, keyPass)) {
-				String csrfToken = null;
-				if (FETCH_CSRF) {
-					csrfToken = fetchCsrfToken(httpClient, url + CSRF_FETCH_PATH);
+			if (url == null) {
+				endpointError = "The scheduler endpoint is not defined";
+				classLogger.error("SCHEDULED JOB: {} cannot run, as {} is not defined", Utility.cleanLogString(jobId),
+						Constants.SCHEDULER_ENDPOINT);
+			} else {
+				String executeUrl = url + EXECUTE_PIXEL_PATH;
+				// the csrf token is bound to the session cookie, so the token fetch and the
+				// execution have to share a single client and cookie store
+				CookieStore httpCookieStore = new BasicCookieStore();
+				try (CloseableHttpClient httpClient = HttpHelperUtility.getSchedulerClient(httpCookieStore, keyStore,
+						keyStorePass, keyPass)) {
+					String csrfToken = null;
+					if (FETCH_CSRF) {
+						csrfToken = fetchCsrfToken(httpClient, url + CSRF_FETCH_PATH);
+					}
+
+					HttpPost httpPost = new HttpPost(executeUrl);
+					if (csrfToken != null) {
+						httpPost.addHeader(CSRF_TOKEN_HEADER, csrfToken);
+					}
+					httpPost.setEntity(new UrlEncodedFormEntity(
+							buildExecuteParams(jobId, jobGroup, execId, userAccess, pixel, pixelParameters),
+							StandardCharsets.UTF_8));
+
+					SchedulerResponse schedulerResponse = httpClient.execute(httpPost,
+							new HttpClientResponseHandler<SchedulerResponse>() {
+								@Override
+								public SchedulerResponse handleResponse(ClassicHttpResponse response)
+										throws IOException {
+									return new SchedulerResponse(response.getCode(), readEntityAsString(response));
+								}
+							});
+					status = schedulerResponse.statusCode();
+					schedulerOutput = schedulerResponse.responseBody();
+				} catch (IOException | IllegalArgumentException e) {
+					// an address that cannot be read fails as one that cannot be reached; the
+					// run keeps no address of the endpoint, which the log has
+					endpointError = "The scheduler endpoint could not be reached";
+					classLogger.error("SCHEDULED JOB: {} could not reach the scheduler endpoint {}",
+							Utility.cleanLogString(jobId), executeUrl, e);
 				}
-
-				HttpPost httpPost = new HttpPost(executeUrl);
-				if (csrfToken != null) {
-					httpPost.addHeader(CSRF_TOKEN_HEADER, csrfToken);
-				}
-				httpPost.setEntity(new UrlEncodedFormEntity(
-						buildExecuteParams(jobId, jobGroup, execId, userAccess, pixel, pixelParameters),
-						StandardCharsets.UTF_8));
-
-				SchedulerResponse schedulerResponse = httpClient.execute(httpPost,
-						new HttpClientResponseHandler<SchedulerResponse>() {
-							@Override
-							public SchedulerResponse handleResponse(ClassicHttpResponse response) throws IOException {
-								return new SchedulerResponse(response.getCode(), readEntityAsString(response));
-							}
-						});
-				status = schedulerResponse.statusCode();
-				schedulerOutput = schedulerResponse.responseBody();
-				success = status >= 200 && status < 300;
-			} catch (IOException e) {
-				classLogger.error("SCHEDULED JOB: {} could not reach the scheduler endpoint {}",
-						Utility.cleanLogString(jobId), executeUrl, e);
 			}
 
-			if (success) {
+			// the endpoint lists the pixel's steps once the pixel has run, and a step that
+			// failed is what makes that run a failed one; an answer with no steps is a
+			// run the endpoint failed
+			JobRunSteps steps = JobRunSteps.read(schedulerOutput);
+			JobRunResult result = JobRunResult.of(status, steps);
+			if (result == JobRunResult.ENDPOINT_ERROR) {
+				steps = steps.withErrorWhenNone(endpointError != null ? endpointError : describeAnswer(status));
+			}
+
+			if (result == JobRunResult.SUCCESS) {
 				classLogger.info("SCHEDULED JOB: {} returned response code {}", Utility.cleanLogString(jobId), status);
 			} else {
-				classLogger.error("SCHEDULED JOB: {} failed with response code {} and output {}",
-						Utility.cleanLogString(jobId), status, Utility.cleanLogString(schedulerOutput));
+				classLogger.error("SCHEDULED JOB: {} ended as {} with response code {} and output {}",
+						Utility.cleanLogString(jobId), result, status, Utility.cleanLogString(schedulerOutput));
 			}
 
 			// store execution time and date in SMSS_AUDIT_TRAIL table
 			long end = System.currentTimeMillis();
-			SchedulerDatabaseUtility.insertIntoAuditTrailTable(jobId, jobGroup, start, end, success, schedulerOutput);
+			SchedulerDatabaseUtility.insertIntoAuditTrailTable(new JobRun(jobId, jobGroup, decision.dueAt(), start, end,
+					result, JobRunTrigger.of(context.getTrigger(), dataMap), JobRunRequester.read(dataMap), steps,
+					schedulerOutput));
 			classLogger.info("SCHEDULED JOB: {} execution time: {} seconds.", Utility.cleanLogString(jobId),
 					(end - start) / 1000);
 		} finally {
 			// always delete the UUID
 			SchedulerDatabaseUtility.removeExecutionId(execId);
 		}
+	}
+
+	/**
+	 * Says why a run's pixel did not run when the scheduler endpoint answered.
+	 *
+	 * @param status the HTTP status the endpoint answered with
+	 * @return the error to keep for the run
+	 */
+	private static String describeAnswer(int status) {
+		return status >= 200 && status < 300 ? "The scheduler endpoint answered without running the pixel"
+				: "The scheduler endpoint answered with status " + status;
 	}
 
 	/**

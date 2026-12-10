@@ -227,27 +227,6 @@ class SecurityModelUsageLimitUtilsUnitTests {
 	}
 
 	@Test
-	void fillDirectLimitLoginTypes_givesTheLoginTypeWhereTheUserIdHasOneLogin() throws Exception {
-		execute("INSERT INTO SMSS_USER (ID, TYPE) VALUES ('jdoe', 'NATIVE')");
-		execute("INSERT INTO SMSS_USER (ID, TYPE) VALUES ('shared', 'NATIVE')");
-		execute("INSERT INTO SMSS_USER (ID, TYPE) VALUES ('shared', 'MICROSOFT')");
-		insertLimitRow("one", ModelUsageLimitKey.direct(MODEL, "jdoe", null), "2026-01-01 00:00:00", 100);
-		insertLimitRow("two", ModelUsageLimitKey.direct(MODEL, "shared", null), "2026-01-01 00:00:00", 100);
-		insertLimitRow("three", ModelUsageLimitKey.direct(MODEL, "gone", null), "2026-01-01 00:00:00", 100);
-		long before = SecurityModelUsageLimitUtils.version();
-
-		SecurityModelUsageLimitUtils.fillDirectLimitLoginTypes(SystemEngineRegistry.getSecurityDb());
-
-		assertEquals(1L,
-				count("SELECT COUNT(*) FROM MODELUSAGELIMIT WHERE SUBJECTID = 'jdoe' AND SUBJECTTYPE = 'NATIVE'"));
-		assertEquals(1L,
-				count("SELECT COUNT(*) FROM MODELUSAGELIMIT WHERE SUBJECTID = 'shared' AND SUBJECTTYPE IS NULL"));
-		assertEquals(1L,
-				count("SELECT COUNT(*) FROM MODELUSAGELIMIT WHERE SUBJECTID = 'gone' AND SUBJECTTYPE IS NULL"));
-		assertTrue(SecurityModelUsageLimitUtils.version() > before);
-	}
-
-	@Test
 	void deleteDirectLimits_removesTheGrantsLimitOnEveryLoginType() throws Exception {
 		insertLimitRow("native", ModelUsageLimitKey.direct(MODEL, "jdoe", "NATIVE"), "2026-01-01 00:00:00", 100);
 		insertLimitRow("microsoft", ModelUsageLimitKey.direct(MODEL, "jdoe", "MICROSOFT"), "2026-01-01 00:00:00", 100);

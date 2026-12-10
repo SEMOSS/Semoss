@@ -55,6 +55,11 @@ public class SchedulerHistoryReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(SchedulerHistoryReactor.class);
 
+	private static final List<String> RUN_DETAIL_COLUMNS = List.of(SchedulerConstants.EXECUTION_DUE,
+			SchedulerConstants.EXECUTION_TRIGGER, SchedulerConstants.STEP_COUNT, SchedulerConstants.FAILED_STEP_COUNT,
+			SchedulerConstants.ERROR_MESSAGE, SchedulerConstants.EXECUTION_RESULT, SchedulerConstants.REQUESTED_BY,
+			SchedulerConstants.REQUESTED_BY_TYPE, SchedulerConstants.SKIPPED_COUNT, SchedulerConstants.SKIP_REASON);
+
 	public SchedulerHistoryReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.FILTERS.getKey(), ReactorKeysEnum.SORT.getKey(),
 				ReactorKeysEnum.LIMIT.getKey(), ReactorKeysEnum.OFFSET.getKey(), ReactorKeysEnum.JOB_TAGS.getKey() };
@@ -92,6 +97,12 @@ public class SchedulerHistoryReactor extends AbstractReactor {
 				new QueryColumnSelector(SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + SchedulerConstants.IS_LATEST));
 		qs.addSelector(new QueryColumnSelector(
 				SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + SchedulerConstants.SCHEDULER_OUTPUT));
+		// how the run ended, what started it and who asked for it, when it was due,
+		// what its pixel's steps did, and for run times a schedule dropped, how many
+		// and why
+		for (String column : RUN_DETAIL_COLUMNS) {
+			qs.addSelector(new QueryColumnSelector(SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + column));
+		}
 		qs.addRelation(SchedulerConstants.SMSS_JOB_RECIPES + "__" + SchedulerConstants.JOB_ID,
 				SchedulerConstants.SMSS_AUDIT_TRAIL + "__" + SchedulerConstants.JOB_ID, "left.outer.join");
 

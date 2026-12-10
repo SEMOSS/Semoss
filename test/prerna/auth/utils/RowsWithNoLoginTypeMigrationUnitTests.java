@@ -49,7 +49,7 @@ import prerna.util.SystemEngineRegistry;
  * id's oldest login, and none for an id with no login. A background fill can
  * also mark each row it types.
  */
-class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
+class RowsWithNoLoginTypeMigrationUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String TABLE = "LOGIN_TYPE_FILL_TEST";
 	private static final String NATIVE = AuthProvider.NATIVE.getLabel();
@@ -82,36 +82,38 @@ class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void getOldestLoginTypes_givesTheTypeOfEachIdsOldestLogin() {
-		Map<String, String> types = SecurityUserUtils
-				.getOldestLoginTypes(List.of("solo", "twin", "firstadmin", "ghost"));
+	void oldestLoginTypes_givesTheTypeOfEachIdsOldestLogin() {
+		Map<String, String> types = RowsWithNoLoginTypeMigration
+				.oldestLoginTypes(List.of("solo", "twin", "firstadmin", "ghost"));
 
 		assertEquals(Map.of("solo", NATIVE, "twin", MICROSOFT), types);
 	}
 
 	@Test
-	void fillFromOldestLogin_typesEachRowOfAnIdWithALogin() throws Exception {
+	void fillBeforeServing_typesEachRowOfAnIdWithALogin() throws Exception {
 		insertRows("solo", 1);
 		insertRows("twin", 1);
 		insertRows("firstadmin", 1);
 		insertRows("ghost", 1);
 		insertTypedRow("kept", "twin", GOOGLE);
 
-		LoginTypeFill.Result result = LoginTypeFill.fillFromOldestLogin(this.securityDb, TABLE, "USER_ID", "USER_TYPE");
+		RowsWithNoLoginTypeMigration.Result result = RowsWithNoLoginTypeMigration.fillBeforeServing(this.securityDb,
+				TABLE, "USER_ID", "USER_TYPE");
 
-		assertEquals(new LoginTypeFill.Result(2, 2), result);
+		assertEquals(new RowsWithNoLoginTypeMigration.Result(2, 2), result);
 		assertEquals(List.of("firstadmin=null", "ghost=null", "solo=" + NATIVE, "twin=" + GOOGLE, "twin=" + MICROSOFT),
 				rows());
 	}
 
 	@Test
-	void fillEachUser_typesAUsersRowsAPartAtATime() throws Exception {
+	void fillWhileServing_typesAUsersRowsAPartAtATime() throws Exception {
 		// more rows than one commit takes, twice over
 		insertRows("solo", 1_201);
 		insertRows("twin", 3);
 		insertRows("ghost", 2);
 
-		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", "ROW_ID", null);
+		int filled = RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
+				"ROW_ID", null);
 
 		assertEquals(1_204, filled);
 		assertEquals(0, untypedRowsOf("solo"));
@@ -120,26 +122,29 @@ class LoginTypeFillUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 	}
 
 	@Test
-	void fillEachUser_typesAUsersRowsAtOnceWithNoKeyColumn() throws Exception {
+	void fillWhileServing_typesAUsersRowsAtOnceWithNoKeyColumn() throws Exception {
 		insertRows("solo", 3);
 		insertRows("firstadmin", 1);
 
-		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null, null);
+		int filled = RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null,
+				null);
 
 		assertEquals(3, filled);
 		assertEquals(0, untypedRowsOf("solo"));
 		assertEquals(1, untypedRowsOf("firstadmin"));
 		// a second run finds nothing more to type
-		assertEquals(0, LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", null, null));
+		assertEquals(0, RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
+				null, null));
 	}
 
 	@Test
-	void fillEachUser_marksOnlyTheRowsItTypes() throws Exception {
+	void fillWhileServing_marksOnlyTheRowsItTypes() throws Exception {
 		insertRows("solo", 2);
 		insertRows("ghost", 1);
 		insertTypedRow("kept", "twin", GOOGLE);
 
-		int filled = LoginTypeFill.fillEachUser(this.securityDb, TABLE, "USER_ID", "USER_TYPE", "ROW_ID", "MARKED");
+		int filled = RowsWithNoLoginTypeMigration.fillWhileServing(this.securityDb, TABLE, "USER_ID", "USER_TYPE",
+				"ROW_ID", "MARKED");
 
 		assertEquals(2, filled);
 		// the row already typed and the row of an id with no login stay unmarked
