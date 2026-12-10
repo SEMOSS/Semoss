@@ -581,6 +581,11 @@ public class CollaborationDbUtils {
 					// custom routines, many per owner
 					OwlIndex.of("WORK_CUSTOM_ROUTINE_OWNER_INDEX", "WORK_CUSTOM_ROUTINE", "OWNER_ID", "OWNER_TYPE",
 							"ROUTINE_ID"),
+					// shared routines: the sharer's by routine, and the ones a person was named in
+					OwlIndex.of("WORK_ROUTINE_SHARE_OWNER_INDEX", "WORK_ROUTINE_SHARE", "OWNER_ID", "OWNER_TYPE",
+							"ROUTINE_ID"),
+					OwlIndex.of("WORK_ROUTINE_SHARE_RECIPIENT_INDEX", "WORK_ROUTINE_SHARE", "RECIPIENT_ID",
+							"RECIPIENT_TYPE"),
 
 					// brain: you
 					OwlIndex.of("BRAIN_PROFILE_OWNER_INDEX", "BRAIN_PROFILE", "OWNER_ID", "OWNER_TYPE"),
