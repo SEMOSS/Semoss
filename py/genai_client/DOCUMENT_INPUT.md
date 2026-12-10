@@ -186,12 +186,14 @@ Image/audio/video attachment handling is unchanged.
 
 Java sends each attachment, and each image a tool output references, that has a
 file in the room folder as the file's absolute path in `filePath`, checked to stay
-inside the room folder, instead of its bytes. Python reads the file where it
-parses the history (`SEMOSSMessageBuilder.build_messages`) and in the tool output
-parser (`parse_multimodal_tool_response`). Media held only in memory goes as
+inside the room folder, instead of its bytes. The file's size in bytes goes
+beside it in `fileSize`, and Java's usage limit estimate counts the file from
+that size. Python reads the file where it parses the history
+(`SEMOSSMessageBuilder.build_messages`) and in the tool output parser
+(`parse_multimodal_tool_response`). Media held only in memory goes as
 `base64Data`, and Python uses `base64Data` whenever it is present. Java removes
-any `filePath` it did not write: from tool outputs, which come from tools and
-clients, and from the histories callers send in batch requests.
+any `filePath` or `fileSize` it did not write: from tool outputs, which come
+from tools and clients, and from the histories callers send in batch requests.
 
 Binary Office and RTF files are converted by the UnoServer service named by
 `UNOSERVER` in RDF_Map.prop or the environment, the same service SEMOSS uses for

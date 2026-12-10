@@ -30,6 +30,7 @@ package prerna.engine.impl.model.message;
 import java.io.IOException;
 import java.lang.reflect.Type;
 import java.net.Socket;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -108,12 +109,13 @@ public class MessageUtils {
 	 *
 	 * GSON_FOR_PY writes the history for one model call, read by the model engine's
 	 * Python on this server. - A file in the room folder goes as filePath: its
-	 * absolute path, checked to stay inside the room folder (MEDIA_FOR_PY). Python
-	 * reads the file. Media held only in memory has no file, so it goes as
-	 * base64Data. - paramMap is left out. The call's own parameters reach Python as
-	 * the call's keyword arguments. - toJsonArrayWithImageData then rewrites tool
-	 * outputs: image references become filePath blocks, and a filePath Java did not
-	 * write is removed.
+	 * absolute path, checked to stay inside the room folder (MEDIA_FOR_PY), with
+	 * its size in bytes in fileSize for the usage limit estimate. Python reads the
+	 * file. Media held only in memory has no file, so it goes as base64Data. -
+	 * paramMap is left out. The call's own parameters reach Python as the call's
+	 * keyword arguments. - toJsonArrayWithImageData then rewrites tool outputs:
+	 * image references become filePath blocks, and a filePath or fileSize Java did
+	 * not write is removed.
 	 *
 	 * One Gson cannot serve both. An absolute path saved with a message breaks when
 	 * the room folder moves, and would later be read as if Java had just checked
@@ -135,17 +137,19 @@ public class MessageUtils {
 				}
 			}).create();
 
-	// The key holding the checked absolute path of a file Python reads, in media
-	// and in tool output blocks
+	// The keys of a file Python reads, in media and in tool output blocks: its
+	// checked absolute path, and its size in bytes, which the usage limit estimate
+	// (ModelUsageRequest) counts the file from
 	static final String FILE_PATH = "filePath";
+	static final String FILE_SIZE = "fileSize";
 
 	// Media fields as Gson writes them by default
 	private static final Gson MEDIA_GSON = new GsonBuilder().disableHtmlEscaping().create();
 
 	/**
 	 * Writes media for Python: media with a file in its room folder goes as that
-	 * file's checked absolute path in filePath, for Python to read, and media held
-	 * only in memory goes as its base64Data.
+	 * file's checked absolute path in filePath, for Python to read, with its size
+	 * in fileSize, and media held only in memory goes as its base64Data.
 	 */
 	private static final JsonSerializer<MessageInputMedia> MEDIA_FOR_PY = (media, type, context) -> {
 		Path file = media.findRoomFile();
@@ -156,7 +160,7 @@ public class MessageUtils {
 		JsonObject serialized = MEDIA_GSON.toJsonTree(media).getAsJsonObject();
 		if (file != null) {
 			serialized.remove("base64Data");
-			serialized.addProperty(FILE_PATH, file.toString());
+			addFileReference(serialized, file);
 		}
 		return serialized;
 	};
@@ -610,9 +614,10 @@ public class MessageUtils {
 	}
 
 	/**
-	 * Removes every filePath from a message history a caller built, from its media
-	 * and from the tool output envelopes in it, so Python reads only files Java
-	 * resolved itself.
+	 * Removes every filePath and fileSize from a message history a caller built,
+	 * from its media and from the tool output envelopes in it, so Python reads only
+	 * files Java resolved itself and the usage limit estimate counts only sizes
+	 * Java wrote.
 	 *
 	 * @param messageJson the caller's message_json
 	 * @return the history without file paths
@@ -661,20 +666,43 @@ public class MessageUtils {
 		return messages.toString();
 	}
 
-	private static void removeFileReference(JsonElement media) {
-		if (media != null && media.isJsonObject()) {
-			media.getAsJsonObject().remove(FILE_PATH);
+	/**
+	 * Writes the file a model call sends by its path: its checked absolute path,
+	 * and its size as the file holds it now, left out when it cannot be read.
+	 */
+	private static void addFileReference(JsonObject holder, Path file) {
+		holder.addProperty(FILE_PATH, file.toString());
+		try {
+			holder.addProperty(FILE_SIZE, Files.size(file));
+		} catch (IOException e) {
+			classLogger.warn("Could not read the size of the file {} sent by its path: {}",
+					Utility.cleanLogString(file.toString()), e.getMessage());
 		}
+	}
+
+	/**
+	 * Removes the file reference keys from a media or tool output block.
+	 *
+	 * @return whether the block held either key
+	 */
+	private static boolean removeFileReference(JsonElement holder) {
+		if (holder == null || !holder.isJsonObject()) {
+			return false;
+		}
+		boolean removedPath = holder.getAsJsonObject().remove(FILE_PATH) != null;
+		boolean removedSize = holder.getAsJsonObject().remove(FILE_SIZE) != null;
+		return removedPath || removedSize;
 	}
 
 	/**
 	 * Rewrites a {@code SEMOSSMultimodalToolResponse} envelope in a tool output for
 	 * Python. Each {@code {"type":"image","image":[...]}} reference block becomes
 	 * one {@code image} or {@code document} block per path, holding the file's
-	 * checked absolute path in filePath and its MIME type, for Python to read.
-	 * Python reads every filePath it is given, and tool output comes from tools and
-	 * clients, so a filePath already in the output is removed. Returns the original
-	 * string when it is not an envelope or nothing changes.
+	 * checked absolute path in filePath, its size in fileSize and its MIME type,
+	 * for Python to read. Python reads every filePath it is given, and tool output
+	 * comes from tools and clients, so a filePath or fileSize already in the output
+	 * is removed. Returns the original string when it is not an envelope or nothing
+	 * changes.
 	 *
 	 * @param output         the tool output
 	 * @param roomFolderPath the room folder references resolve in, or null to only
@@ -696,7 +724,7 @@ public class MessageUtils {
 		JsonArray blocks = blocksElement.getAsJsonArray();
 		boolean removed = false;
 		for (JsonElement block : blocks) {
-			if (block.isJsonObject() && block.getAsJsonObject().remove(FILE_PATH) != null) {
+			if (removeFileReference(block)) {
 				removed = true;
 			}
 		}
@@ -717,8 +745,8 @@ public class MessageUtils {
 
 	/**
 	 * Turns each image reference block of an envelope into one block per referenced
-	 * file in the room folder, holding the file's checked absolute path and its
-	 * MIME type.
+	 * file in the room folder, holding the file's checked absolute path, its size
+	 * and its MIME type.
 	 *
 	 * @param blocks         the envelope's blocks
 	 * @param roomFolderPath the room folder the references resolve in
@@ -764,7 +792,7 @@ public class MessageUtils {
 				String mime = MessageInputMedia.guessMimeType(absPath, MessageInputMedia.extractFormat(absPath));
 				JsonObject reference = new JsonObject();
 				reference.addProperty("type", mime.startsWith("image/") ? "image" : "document");
-				reference.addProperty(FILE_PATH, absPath);
+				addFileReference(reference, file);
 				reference.addProperty("mimeType", mime);
 				resolved.add(reference);
 				anyResolved = true;

@@ -468,8 +468,9 @@ class SEMOSSMultimodalToolBlock(BaseModel):
 
     Tool designers emit text blocks and image file-reference blocks (the
     `image` field holds root-relative paths). Java resolves each reference into
-    a block holding the file's checked absolute path (`filePath` + `mimeType`),
-    and parse_multimodal_tool_response reads that file into `data`, so an
+    a block holding the file's checked absolute path (`filePath` + `mimeType`,
+    with a `fileSize` that only SEMOSS's usage limit estimate reads), and
+    parse_multimodal_tool_response reads that file into `data`, so an
     image/document block normally carries `data` by the time a builder sees it.
     Blocks may also carry inline `data` themselves. Blocks without `data` are
     unresolved references and are skipped by the provider builders.

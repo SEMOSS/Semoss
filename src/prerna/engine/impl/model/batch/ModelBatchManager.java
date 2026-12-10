@@ -298,9 +298,11 @@ public class ModelBatchManager {
 	}
 
 	/**
-	 * Returns batch requests a caller built with every filePath removed from their
-	 * message_json, so Python reads only files Java resolved itself. A request is
-	 * copied when its message_json changes, and the caller's maps stay as they are.
+	 * Returns batch requests a caller built with every filePath and fileSize
+	 * removed from their message_json, so Python reads only files Java resolved
+	 * itself and the usage limit estimate counts only sizes Java wrote. A request
+	 * is copied when its message_json changes, and the caller's maps stay as they
+	 * are.
 	 *
 	 * @param requests the caller's requests
 	 * @return the requests as they go to the engine

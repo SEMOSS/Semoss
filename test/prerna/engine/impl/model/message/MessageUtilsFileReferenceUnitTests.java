@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.engine.impl.model.message;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -81,8 +108,22 @@ class MessageUtilsFileReferenceUnitTests {
 		media.addProperty("base64Data", "aGVsZCBpbiBtZW1vcnk=");
 		JsonObject sent = modelMedia(withMedia(media, roomFolder.toString()));
 		assertEquals(file.toRealPath().toString(), sent.get("filePath").getAsString());
+		assertEquals(Files.size(file), sent.get("fileSize").getAsLong());
 		assertFalse(sent.has("base64Data"));
 		assertEquals("report.docx", sent.get("fileName").getAsString());
+	}
+
+	@Test
+	void aRewrittenFileGoesWithItsNewSize() throws IOException {
+		Path file = Files.writeString(roomFolder.resolve("report.docx"), "docx bytes");
+		JsonObject media = new JsonObject();
+		media.addProperty("fileLocation", "report.docx");
+		media.addProperty("fileName", "report.docx");
+		InputMessage message = withMedia(media, roomFolder.toString());
+		assertEquals(10L, modelMedia(message).get("fileSize").getAsLong());
+		// each call sends the size the file has then
+		Files.writeString(file, "a longer file than before");
+		assertEquals(25L, modelMedia(message).get("fileSize").getAsLong());
 	}
 
 	@Test
@@ -95,6 +136,7 @@ class MessageUtilsFileReferenceUnitTests {
 		JsonObject sent = modelMedia(withMedia(media, null));
 		assertEquals(base64, sent.get("base64Data").getAsString());
 		assertFalse(sent.has("filePath"));
+		assertFalse(sent.has("fileSize"));
 	}
 
 	@Test
@@ -139,17 +181,21 @@ class MessageUtilsFileReferenceUnitTests {
 		JsonObject image = blocks.get(1).getAsJsonObject();
 		assertEquals("image", image.get("type").getAsString());
 		assertEquals(chart.toRealPath().toString(), image.get("filePath").getAsString());
+		assertEquals(8, image.get("fileSize").getAsLong());
 		assertFalse(image.has("data"));
 	}
 
 	@Test
 	void aFilePathInToolOutputIsRemovedWithOrWithoutARoomFolder() {
-		String injected = envelope(block("image", "filePath", "/etc/passwd"));
+		JsonObject injectedBlock = block("image", "filePath", "/etc/passwd");
+		injectedBlock.addProperty("fileSize", 1);
+		String injected = envelope(injectedBlock);
 		for (String folder : new String[] { null, roomFolder.toString() }) {
 			String output = MessageUtils.resolveToolOutputFileRefs(injected, folder);
 			JsonObject image = JsonParser.parseString(output).getAsJsonObject().getAsJsonArray(ENVELOPE_KEY).get(0)
 					.getAsJsonObject();
 			assertFalse(image.has("filePath"));
+			assertFalse(image.has("fileSize"));
 		}
 		assertEquals("plain text", MessageUtils.resolveToolOutputFileRefs("plain text", null));
 	}
@@ -168,6 +214,7 @@ class MessageUtilsFileReferenceUnitTests {
 		JsonObject media = new JsonObject();
 		media.addProperty("fileName", "secret.pdf");
 		media.addProperty("filePath", "/opt/semosshome/other-room/secret.pdf");
+		media.addProperty("fileSize", 1);
 		JsonObject mediaPart = new JsonObject();
 		mediaPart.addProperty("type", "MEDIA");
 		mediaPart.add("mediaInfo", media);
@@ -194,6 +241,7 @@ class MessageUtilsFileReferenceUnitTests {
 
 		List<Map<String, Object>> cleaned = ModelBatchManager.withoutFileReferences(requests);
 		assertFalse(((String) cleaned.get(0).get("message_json")).contains("filePath"));
+		assertFalse(((String) cleaned.get(0).get("message_json")).contains("fileSize"));
 		assertTrue(((String) request.get("message_json")).contains("filePath"));
 		assertEquals(requests.get(1), cleaned.get(1));
 		assertThrows(IllegalArgumentException.class, () -> MessageUtils.removeFileReferences("not json"));

@@ -46,7 +46,9 @@ def media_data(source):
 def test_media_sent_by_path_is_read_from_the_file(tmp_path):
     report = tmp_path / "report.docx"
     report.write_bytes(b"docx bytes")
-    source = history({"fileName": "report.docx", "filePath": str(report)})
+    source = history(
+        {"fileName": "report.docx", "filePath": str(report), "fileSize": 10}
+    )
     assert media_data(source) == base64.b64encode(b"docx bytes").decode()
 
 
@@ -100,7 +102,12 @@ def test_tool_blocks_sent_by_path_are_read_from_the_file(tmp_path):
         {
             ENVELOPE_KEY: [
                 {"type": "text", "text": "Chart"},
-                {"type": "image", "filePath": str(chart), "mimeType": "image/png"},
+                {
+                    "type": "image",
+                    "filePath": str(chart),
+                    "fileSize": 9,
+                    "mimeType": "image/png",
+                },
                 {"type": "image", "data": "aW5saW5l", "mimeType": "image/png"},
             ]
         }
