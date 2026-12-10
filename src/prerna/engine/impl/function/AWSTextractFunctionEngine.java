@@ -48,6 +48,7 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.util.Constants;
@@ -97,12 +98,12 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 	protected TextractClient textractClient = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY, "AWS Textract Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute AWS Textract");
 
-		super.open(smssProp);
+		super.openEngine(smssProp);
 
 		this.accessKey = smssProp.getProperty(ACCESS_KEY);
 		this.secretKey = smssProp.getProperty(SECRET_KEY);
@@ -146,7 +147,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 			}
 
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to connect function engine {} to Textract", this.engineId, e);
 			throw e;
 		}
 	}
@@ -219,7 +220,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 			}
 
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to extract the text of {} with Textract", documentKeyName, e);
 			throw new IllegalArgumentException(e);
 		}
 		return extractedTextFromDoc;
@@ -264,7 +265,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 
 			extractedTextFromDoc.addAll(pageTexts);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to extract the text of {}", fileToProcess.getName(), e);
 			throw (e);
 		}
 		return extractedTextFromDoc;
@@ -335,7 +336,7 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 			} while (nextToken != null && !nextToken.isEmpty());
 
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to extract the text of {} in bucket {}", documentPath, bucketName, e);
 			throw new IllegalArgumentException(e);
 		}
 		return extractedTextFromDoc;

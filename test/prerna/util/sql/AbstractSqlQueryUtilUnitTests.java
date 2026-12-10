@@ -31,13 +31,21 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
+import java.io.IOException;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.List;
 import java.util.UUID;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.WriterAppender;
+import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -109,6 +117,64 @@ class AbstractSqlQueryUtilUnitTests {
 	private static List<String> jacksonProperties(ObjectMapper mapper, Class<?> type) {
 		BeanDescription description = mapper.getSerializationConfig().introspect(mapper.constructType(type));
 		return description.findProperties().stream().map(BeanPropertyDefinition::getName).toList();
+	}
+
+	@Test
+	void aFailedConnectionsCredentialsStayOutOfTheLog() throws Exception {
+		String secret = "wJalrXUtnFEMI";
+		String url = "jdbc:failing://AwsRegion=us-east-1;User=AKIA'EXAMPLE;Password=" + secret + ";Schema=default";
+		var failure = new SQLException("cannot connect to " + url, new IOException(secret + " was refused"));
+		Driver driver = Mockito.mock(Driver.class);
+		Mockito.when(driver.connect(Mockito.eq(url), Mockito.any())).thenThrow(failure);
+
+		String log;
+		// the other methods stay real, so a driver that loads meanwhile is registered
+		try (var drivers = Mockito.mockStatic(DriverManager.class,
+				call -> call.getMethod().getName().equals("getDriver") ? driver : call.callRealMethod())) {
+			log = logOfFailedConnection(RdbmsTypeEnum.H2_DB, url, "AKIA'EXAMPLE", secret);
+		}
+
+		Assertions.assertTrue(log.contains("cannot connect to ") && log.contains(" was refused"), log);
+		Assertions.assertFalse(log.contains(secret), log);
+		Assertions.assertFalse(log.contains("AKIA"), log);
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "TRINO, jdbc:trino://127.0.0.1:1/cat/sch, SSL is required",
+			"POSTGRES, jdbc:postgresql://127.0.0.1:1/db, Connection to 127.0.0.1:1 refused" })
+	void aFailedConnectionLogsItsOwnDriversReasonWithoutTheUrl(RdbmsTypeEnum type, String url, String reason) {
+		String log = logOfFailedConnection(type, url, "user", "a-password");
+
+		Assertions.assertTrue(log.contains(reason), log);
+		Assertions.assertFalse(log.contains(url) || log.contains("[REDACTED]"), log);
+	}
+
+	@Test
+	void aConnectionOpensWithTheCredentialsOnlyInTheUrl() throws Exception {
+		String url = "jdbc:h2:mem:credentials_" + UUID.randomUUID() + ";USER=sa;PASSWORD=pw";
+		try (Connection connection = AbstractSqlQueryUtil.makeConnection(RdbmsTypeEnum.H2_DB, url, null, null)) {
+			Assertions.assertTrue(connection.isValid(1));
+		}
+	}
+
+	/**
+	 * Opens a connection that must fail, and returns everything the failure writes
+	 * to the log.
+	 */
+	private static String logOfFailedConnection(RdbmsTypeEnum type, String url, String userName, String password) {
+		Logger logger = (Logger) LogManager.getLogger(AbstractSqlQueryUtil.class);
+		StringWriter logged = new StringWriter();
+		WriterAppender capture = WriterAppender.newBuilder().setName("connection-failures").setTarget(logged)
+				.setLayout(PatternLayout.newBuilder().withPattern("%m%n%ex").build()).build();
+		capture.start();
+		logger.addAppender(capture);
+		try {
+			Assertions.assertThrows(SQLException.class,
+					() -> AbstractSqlQueryUtil.makeConnection(type, url, userName, password));
+		} finally {
+			logger.removeAppender(capture);
+		}
+		return logged.toString();
 	}
 
 	@Test

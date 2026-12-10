@@ -32,13 +32,13 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.GuardrailTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -80,8 +80,8 @@ public class OnTopicGuardrailEngine extends AbstractGuardrailReactorFunctionEngi
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.vectorEngineId = this.smssProp.getProperty(VECTOR_ENGINE_ID_KEY);
 		if (this.vectorEngineId == null || this.vectorEngineId.trim().isEmpty()) {

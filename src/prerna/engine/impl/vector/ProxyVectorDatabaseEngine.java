@@ -45,13 +45,12 @@ import prerna.auth.utils.SecurityEngineAccessUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
-import prerna.engine.impl.SmssUtilities;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.pipeline.AdminOperation;
 import prerna.engine.impl.pipeline.PlatformOperation;
 import prerna.engine.impl.vector.interceptor.AbstractInterceptor;
 import prerna.engine.impl.vector.metadata.VectorDatabaseMetadataCSVTable;
-import prerna.io.connector.secrets.ISecrets;
-import prerna.io.connector.secrets.SecretsFactory;
+import prerna.io.connector.secrets.SecretsUtility;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.om.execptions.SemossPixelException;
@@ -80,24 +79,11 @@ public class ProxyVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	 * TARGET_INTERCEPTOR_ARGS ["tomcat_performance_tuning.pdf"]
 	 */
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		setSmssProp(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		this.engineId = this.smssProp.getProperty(Constants.ENGINE);
 		this.engineName = this.smssProp.getProperty(Constants.ENGINE_ALIAS);
 
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-		if (secretStore != null) {
-			Map<String, Object> engineSecrets = secretStore.getEngineSecrets(getCatalogType(), this.engineId,
-					this.engineName);
-			if (engineSecrets == null || engineSecrets.isEmpty()) {
-				classLogger.info("No secrets found for '{}'",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId));
-			} else {
-				classLogger.info("Successfully pulled secrets for '{}'",
-						SmssUtilities.getUniqueName(this.engineName, this.engineId));
-				this.smssProp.putAll(engineSecrets);
-			}
-		}
+		this.smssProp.putAll(SecretsUtility.getEngineSettings(getCatalogType(), this.engineId, this.engineName));
 		SecretRedactor.recordSecrets(this.engineId, this.smssProp);
 
 		this.targetEngineId = this.smssProp.getProperty(TARGET_ENGINE_ID);
