@@ -297,7 +297,7 @@ public class MicrosoftGraphUserLookup {
 	private static void keepRefreshedToken(User user, AccessToken delegatedToken,
 			MicrosoftGraphUserSearchClient.GraphApiResponse response) {
 		if (delegatedToken != null && response.getAccessToken() != null) {
-			user.setAccessToken(response.getAccessToken());
+			user.replaceAccessToken(response.getAccessToken());
 		}
 	}
 

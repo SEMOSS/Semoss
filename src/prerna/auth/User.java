@@ -159,8 +159,37 @@ public class User implements Serializable {
 	 * @param value
 	 */
 	public void setGlobalAccessToken(AccessToken value) {
+		value = ReadOnlyAccessToken.unmodifiableToken(value);
 		AuthProvider name = value.getProvider();
 		accessTokens.put(name, value);
+	}
+
+	/**
+	 * Whether the user holds a token for the provider that is not one of their
+	 * logins: a connector credential, such as a Microsoft sign in made only to
+	 * reach Outlook or OneDrive. It grants no SEMOSS permissions.
+	 *
+	 * @param provider the provider
+	 * @return true when the provider's token is held as a connector only
+	 */
+	public boolean isConnectorToken(AuthProvider provider) {
+		return accessTokens.containsKey(provider) && !loggedInProfiles.contains(provider);
+	}
+
+	/**
+	 * Replaces the provider's token, such as with a refreshed one, keeping what it
+	 * was: a connector token stays a connector token and a login stays a login. A
+	 * provider with no token yet is added as a login, as
+	 * {@link #setAccessToken(AccessToken)} adds it.
+	 *
+	 * @param value the new token
+	 */
+	public void replaceAccessToken(AccessToken value) {
+		if (isConnectorToken(value.getProvider())) {
+			setGlobalAccessToken(value);
+		} else {
+			setAccessToken(value);
+		}
 	}
 
 	/**
@@ -1151,7 +1180,9 @@ public class User implements Serializable {
 		if (semossUser == null) {
 			return retMap;
 		}
-		for (AuthProvider p : semossUser.loggedInProfiles) {
+		// connector tokens are listed with the logins: the UI reads this map to know
+		// which providers the session can reach, while permissions read only the logins
+		for (AuthProvider p : semossUser.accessTokens.keySet()) {
 			String name = semossUser.getAccessToken(p).getName();
 			if (name == null) {
 				// need to send something

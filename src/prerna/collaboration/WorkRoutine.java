@@ -652,7 +652,7 @@ final class WorkRoutine {
 				throw new RoutineFailure(CAUSE_CONNECTION, mailboxUnavailable(mailboxId));
 			}
 			attachedToken = lent.getAccess_token();
-			user.setAccessToken(lent);
+			user.replaceAccessToken(lent);
 			user.setPrimaryLogin(AuthProvider.getProviderFromString(owner.getValue1()));
 			String recipient = BrainMailImport.first(BrainMailHeaderSource.current().me(user), "mail",
 					"userPrincipalName");
@@ -742,7 +742,7 @@ final class WorkRoutine {
 					user.setPrimaryLogin(previousPrimary);
 					if (!syncReading(user, owner)) {
 						if (previousToken != null) {
-							user.setAccessToken(previousToken);
+							user.replaceAccessToken(previousToken);
 						} else {
 							user.dropAccessToken(AuthProvider.MICROSOFT);
 						}
