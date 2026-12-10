@@ -174,7 +174,9 @@ public class SchedulerDatabaseUtility {
 	// QRTZ_TRIGGERS join reads the job's cron trigger only, as a run started now
 	// adds a one-time trigger for the same job; QRTZ_JOB_DETAILS join reads whether
 	// the job runs one at a time; SMSS_AUDIT_TRAIL join fetches the previous run
-	// based on IS_LATEST, which the run times a schedule dropped never take
+	// based on IS_LATEST, which the run times a schedule dropped never take. The
+	// text ends at the IS_LATEST parameter, so a clause added after it starts with
+	// a space: PostgreSQL refuses a parameter followed by a word, such as ?WHERE
 	private static final String JOIN_JOB_DETAILS_QUERY = """
 			LEFT OUTER JOIN QRTZ_TRIGGERS \
 			ON SMSS_JOB_RECIPES.JOB_ID = QRTZ_TRIGGERS.JOB_NAME \
@@ -185,7 +187,7 @@ public class SchedulerDatabaseUtility {
 			AND SMSS_JOB_RECIPES.JOB_GROUP = QRTZ_JOB_DETAILS.JOB_GROUP \
 			LEFT OUTER JOIN SMSS_AUDIT_TRAIL \
 			ON SMSS_JOB_RECIPES.JOB_ID = SMSS_AUDIT_TRAIL.JOB_ID \
-			AND SMSS_AUDIT_TRAIL.IS_LATEST=? """;
+			AND SMSS_AUDIT_TRAIL.IS_LATEST=?""";
 
 	// SMSS_EXECUTION CRUD
 	private static final String INSERT_EXECUTION_QUERY = "INSERT INTO SMSS_EXECUTION (EXEC_ID, JOB_ID, JOB_GROUP) VALUES (?,?,?)";
@@ -1339,7 +1341,7 @@ public class SchedulerDatabaseUtility {
 	 */
 	public static long countJobs(ScheduledJobFilter filter) throws Exception {
 		List<String> values = new ArrayList<>();
-		String query = COUNT_JOBS_QUERY + jobConditions(filter, values);
+		String query = COUNT_JOBS_QUERY + " " + jobConditions(filter, values);
 		Long count = QueryExecutionUtility.queryOne(SystemEngineRegistry.getSchedulerDb(), query, statement -> {
 			// the job details joins take the IS_LATEST flag first
 			statement.setBoolean(1, true);
@@ -1359,7 +1361,7 @@ public class SchedulerDatabaseUtility {
 	 */
 	public static ScheduledJobCounts retrieveJobCounts() throws Exception {
 		List<String> values = new ArrayList<>();
-		String query = JOB_COUNTS_QUERY + jobConditions(ScheduledJobFilter.NONE, values);
+		String query = JOB_COUNTS_QUERY + " " + jobConditions(ScheduledJobFilter.NONE, values);
 		long[] counts = QueryExecutionUtility.queryOne(SystemEngineRegistry.getSchedulerDb(), query, statement -> {
 			// the job details joins take the IS_LATEST flag first
 			statement.setBoolean(1, true);
@@ -1486,7 +1488,7 @@ public class SchedulerDatabaseUtility {
 			values.add(Boolean.TRUE);
 			ScheduledJobFilter jobState = new ScheduledJobFilter(null, null, null, Set.of(), filter.status(),
 					filter.lastRunResult());
-			conditions.add(RUN_JOB_IDS_CONDITION + jobConditions(jobState, values) + ")");
+			conditions.add(RUN_JOB_IDS_CONDITION + " " + jobConditions(jobState, values) + ")");
 		}
 		if (result != null) {
 			conditions.add("RUN_ROW.EXECUTION_RESULT = ?");
