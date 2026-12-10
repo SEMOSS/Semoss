@@ -27,112 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.scheduler;
 
-import static prerna.reactor.scheduler.SchedulerConstants.BIGINT;
-import static prerna.reactor.scheduler.SchedulerConstants.BLOB_DATA;
-import static prerna.reactor.scheduler.SchedulerConstants.BOOL_PROP_1;
-import static prerna.reactor.scheduler.SchedulerConstants.BOOL_PROP_2;
-import static prerna.reactor.scheduler.SchedulerConstants.CALENDAR;
-import static prerna.reactor.scheduler.SchedulerConstants.CALENDAR_NAME;
-import static prerna.reactor.scheduler.SchedulerConstants.CHECKIN_INTERVAL;
-import static prerna.reactor.scheduler.SchedulerConstants.COLLABORATION_ROUTINES_GROUP;
-import static prerna.reactor.scheduler.SchedulerConstants.CRON_EXPRESSION;
-import static prerna.reactor.scheduler.SchedulerConstants.CRON_TIMEZONE;
-import static prerna.reactor.scheduler.SchedulerConstants.DEC_PROP_1;
-import static prerna.reactor.scheduler.SchedulerConstants.DEC_PROP_2;
-import static prerna.reactor.scheduler.SchedulerConstants.DESCRIPTION;
-import static prerna.reactor.scheduler.SchedulerConstants.END_TIME;
-import static prerna.reactor.scheduler.SchedulerConstants.ENTRY_ID;
-import static prerna.reactor.scheduler.SchedulerConstants.ERROR_MESSAGE;
-import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_DELTA;
-import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_DUE;
-import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_END;
-import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_RESULT;
-import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_START;
-import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_TRIGGER;
-import static prerna.reactor.scheduler.SchedulerConstants.EXEC_ID;
-import static prerna.reactor.scheduler.SchedulerConstants.FAILED_STEP_COUNT;
-import static prerna.reactor.scheduler.SchedulerConstants.FIRED_TIME;
-import static prerna.reactor.scheduler.SchedulerConstants.INSTANCE_NAME;
-import static prerna.reactor.scheduler.SchedulerConstants.INT_PROP_1;
-import static prerna.reactor.scheduler.SchedulerConstants.INT_PROP_2;
-import static prerna.reactor.scheduler.SchedulerConstants.IS_DURABLE;
-import static prerna.reactor.scheduler.SchedulerConstants.IS_LATEST;
-import static prerna.reactor.scheduler.SchedulerConstants.IS_NONCONCURRENT;
-import static prerna.reactor.scheduler.SchedulerConstants.IS_UPDATE_DATA;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_CATEGORY;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_CLASS_NAME;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_DATA;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_GROUP;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_ID;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_NAME;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_TAG;
-import static prerna.reactor.scheduler.SchedulerConstants.JOB_TAGS;
-import static prerna.reactor.scheduler.SchedulerConstants.LAST_CHECKIN_TIME;
-import static prerna.reactor.scheduler.SchedulerConstants.LOCK_NAME;
-import static prerna.reactor.scheduler.SchedulerConstants.MAX_WAIT_MINUTES;
-import static prerna.reactor.scheduler.SchedulerConstants.LONG_PROP_1;
-import static prerna.reactor.scheduler.SchedulerConstants.LONG_PROP_2;
-import static prerna.reactor.scheduler.SchedulerConstants.MISFIRE_INSTR;
-import static prerna.reactor.scheduler.SchedulerConstants.NEXT_FIRE_TIME;
-import static prerna.reactor.scheduler.SchedulerConstants.NOT_NULL;
-import static prerna.reactor.scheduler.SchedulerConstants.NUMERIC_13_4;
-import static prerna.reactor.scheduler.SchedulerConstants.PIXEL_RECIPE;
-import static prerna.reactor.scheduler.SchedulerConstants.PIXEL_RECIPE_PARAMETERS;
-import static prerna.reactor.scheduler.SchedulerConstants.PREV_FIRE_TIME;
-import static prerna.reactor.scheduler.SchedulerConstants.PRIORITY;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_BLOB_TRIGGERS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_CALENDARS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_CRON_TRIGGERS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_FIRED_TRIGGERS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_JOB_DETAILS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_LOCKS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_PAUSED_TRIGGER_GRPS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_SCHEDULER_STATE;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_SIMPLE_TRIGGERS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_SIMPROP_TRIGGERS;
-import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_TRIGGERS;
-import static prerna.reactor.scheduler.SchedulerConstants.REPEAT_COUNT;
-import static prerna.reactor.scheduler.SchedulerConstants.REPEAT_INTERVAL;
-import static prerna.reactor.scheduler.SchedulerConstants.REQUESTED_BY;
-import static prerna.reactor.scheduler.SchedulerConstants.REQUESTED_BY_TYPE;
-import static prerna.reactor.scheduler.SchedulerConstants.REQUESTS_RECOVERY;
-import static prerna.reactor.scheduler.SchedulerConstants.SCHEDULER_OUTPUT;
-import static prerna.reactor.scheduler.SchedulerConstants.SCHED_NAME;
-import static prerna.reactor.scheduler.SchedulerConstants.SCHED_TIME;
-import static prerna.reactor.scheduler.SchedulerConstants.SKIPPED_COUNT;
-import static prerna.reactor.scheduler.SchedulerConstants.SKIP_REASON;
-import static prerna.reactor.scheduler.SchedulerConstants.SMALLINT;
-import static prerna.reactor.scheduler.SchedulerConstants.SMSS_AUDIT_TRAIL;
-import static prerna.reactor.scheduler.SchedulerConstants.SMSS_EXECUTION;
-import static prerna.reactor.scheduler.SchedulerConstants.SMSS_JOB_RECIPES;
-import static prerna.reactor.scheduler.SchedulerConstants.SMSS_JOB_TAGS;
-import static prerna.reactor.scheduler.SchedulerConstants.START_TIME;
-import static prerna.reactor.scheduler.SchedulerConstants.STATE;
-import static prerna.reactor.scheduler.SchedulerConstants.STEP_COUNT;
-import static prerna.reactor.scheduler.SchedulerConstants.STR_PROP_1;
-import static prerna.reactor.scheduler.SchedulerConstants.STR_PROP_2;
-import static prerna.reactor.scheduler.SchedulerConstants.STR_PROP_3;
-import static prerna.reactor.scheduler.SchedulerConstants.SUCCESS;
-import static prerna.reactor.scheduler.SchedulerConstants.TIMES_TRIGGERED;
-import static prerna.reactor.scheduler.SchedulerConstants.TIME_ZONE_ID;
-import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_GROUP;
-import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_NAME;
-import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_ON_LOAD;
-import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_STATE;
-import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_TYPE;
-import static prerna.reactor.scheduler.SchedulerConstants.USER_ID;
-import static prerna.reactor.scheduler.SchedulerConstants.USER_TYPE;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_120;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_16;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_200;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_2000;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_250;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_255;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_40;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_512;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_8;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_80;
-import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_95;
+import static prerna.reactor.scheduler.SchedulerConstants.*;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -171,7 +66,7 @@ import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.impl.matchers.GroupMatcher;
 
-import prerna.auth.utils.RowsWithNoLoginTypeBackfill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -539,7 +434,7 @@ public class SchedulerDatabaseUtility {
 	 * and foreign key constraints. Safe to call on every startup; statements are
 	 * gated by IF NOT EXISTS or by metadata lookups depending on the rdbms. Jobs
 	 * kept with no owner login type take the type of their owner id's oldest login
-	 * ({@link RowsWithNoLoginTypeBackfill}).
+	 * ({@link RowsWithNoLoginTypeMigration}).
 	 *
 	 * <p>
 	 * Each DDL statement runs and commits on its own through the engine, with no
@@ -564,8 +459,8 @@ public class SchedulerDatabaseUtility {
 		};
 		// the jobs kept with no owner login type take the type of their id's oldest
 		// login
-		JdbcStage.Work loginTypes = conn -> RowsWithNoLoginTypeBackfill.fillBeforeServing(schedulerDb, SMSS_JOB_RECIPES,
-				USER_ID, USER_TYPE);
+		JdbcStage.Work loginTypes = conn -> RowsWithNoLoginTypeMigration.fillBeforeServing(schedulerDb,
+				SMSS_JOB_RECIPES, USER_ID, USER_TYPE);
 		// the runs kept with no result take one from what they do keep
 		JdbcStage.Work runResults = SchedulerRunColumnsAndUiStateMigration::fillRunResults;
 		// the Quartz primary and foreign keys
