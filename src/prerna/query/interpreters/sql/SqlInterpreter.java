@@ -73,6 +73,7 @@ import prerna.query.querystruct.selectors.QueryColumnOrderBySelector.ORDER_BY_DI
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryConstantSelector;
 import prerna.query.querystruct.selectors.QueryCustomOrderBy;
+import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.query.querystruct.selectors.QueryIfSelector;
 import prerna.query.querystruct.selectors.QueryOpaqueSelector;
@@ -186,7 +187,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		StringBuilder query = new StringBuilder("SELECT ");
 		String distinct = "";
 		if (selectsDistinctRows()) {
-			distinct = "DISTINCT ";
+			distinct = getDistinctSyntax();
 		}
 
 		// do we have a custom from?
@@ -262,12 +263,53 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 	}
 
 	/**
-	 * Whether the query removes repeated rows with DISTINCT.
+	 * Whether the query removes repeated rows.
 	 * 
-	 * @return true to write SELECT DISTINCT
+	 * @return true to return each row once
 	 */
 	protected boolean selectsDistinctRows() {
 		return ((SelectQueryStruct) this.qs).isDistinct();
+	}
+
+	/**
+	 * Get the syntax that follows SELECT to return each row once
+	 * 
+	 * @return the syntax, with a space after it
+	 */
+	protected String getDistinctSyntax() {
+		return "DISTINCT ";
+	}
+
+	/**
+	 * Whether each row the query returns already stands for a group of rows. A
+	 * GROUP BY returns one row per group, and an aggregate alone returns one row.
+	 * 
+	 * @return true when the query groups or aggregates
+	 */
+	protected boolean returnsOneRowPerGroup() {
+		return !((SelectQueryStruct) this.qs).getGroupBy().isEmpty()
+				|| this.qs.getSelectors().stream().anyMatch(SqlInterpreter::hasAggregate);
+	}
+
+	/**
+	 * Whether a selector is an aggregate or is calculated from one, such as a sum
+	 * divided by a count.
+	 * 
+	 * @param selector the selector to look through, or null
+	 * @return true when an aggregate is found
+	 */
+	private static boolean hasAggregate(IQuerySelector selector) {
+		if (selector instanceof QueryFunctionSelector function) {
+			return QueryFunctionHelper.isAggregate(function.getFunction())
+					|| function.getInnerSelector().stream().anyMatch(SqlInterpreter::hasAggregate);
+		}
+		if (selector instanceof QueryArithmeticSelector arithmetic) {
+			return hasAggregate(arithmetic.getLeftSelector()) || hasAggregate(arithmetic.getRightSelector());
+		}
+		if (selector instanceof QueryIfSelector conditional) {
+			return hasAggregate(conditional.getPrecedent()) || hasAggregate(conditional.getAntecedent());
+		}
+		return false;
 	}
 
 	//////////////////////////// adding selectors
@@ -1086,31 +1128,21 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				newObjects.add(objects.get(i));
 				// always process as string
 				String myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
-				filterBuilder.append("( LOWER(");
-				boolean cast = SemossDataType.convertStringToDataType(leftDataType) != SemossDataType.STRING;
-				if (cast) {
-					filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as ")
-							.append(this.queryUtil.getTextSearchDataTypeName()).append(")");
-				} else {
-					filterBuilder.append(leftSelectorExpression);
+				String searchedText = leftSelectorExpression;
+				if (SemossDataType.convertStringToDataType(leftDataType) != SemossDataType.STRING) {
+					searchedText = "CAST(" + leftSelectorExpression + " as "
+							+ this.queryUtil.getTextSearchDataTypeName() + ")";
 				}
-				filterBuilder.append(") " + thisFilterSearch + " (").append(myFilterFormatted.toLowerCase())
-						.append(")");
+				filterBuilder.append("( ")
+						.append(buildTextSearch(searchedText, thisFilterSearch, myFilterFormatted.toLowerCase()));
 				i++;
 				for (; i < size; i++) {
 					newObjects = new ArrayList<>();
 					newObjects.add(objects.get(i));
 					// always process as string
 					myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
-					filterBuilder.append(" OR LOWER(");
-					if (cast) {
-						filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as ")
-								.append(this.queryUtil.getTextSearchDataTypeName()).append(")");
-					} else {
-						filterBuilder.append(leftSelectorExpression);
-					}
-					filterBuilder.append(") " + thisFilterSearch + " (").append(myFilterFormatted.toLowerCase())
-							.append(")");
+					filterBuilder.append(" OR ")
+							.append(buildTextSearch(searchedText, thisFilterSearch, myFilterFormatted.toLowerCase()));
 				}
 				filterBuilder.append(")");
 			} else {
@@ -1132,6 +1164,18 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 
 		return filterBuilder;
+	}
+
+	/**
+	 * Build the search of a text value for a pattern, ignoring case
+	 * 
+	 * @param text       the SQL of the value to search
+	 * @param comparator LIKE or NOT LIKE, with a space on each side
+	 * @param pattern    the quoted pattern in lower case
+	 * @return the SQL of the search
+	 */
+	protected String buildTextSearch(String text, String comparator, String pattern) {
+		return "LOWER(" + text + ") " + comparator + " (" + pattern + ")";
 	}
 
 	/**
