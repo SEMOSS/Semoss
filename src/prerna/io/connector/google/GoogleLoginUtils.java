@@ -82,7 +82,7 @@ public final class GoogleLoginUtils {
 			throwLoginError(getLoginErrorDetails());
 		}
 		// put it back where the next reader looks, so one refresh serves them all
-		user.setAccessToken(refreshed);
+		user.replaceAccessToken(refreshed);
 		return refreshed.getAccess_token();
 	}
 
