@@ -31,11 +31,11 @@ For a service account such as Ascend's `ai-core-nonprod`, SEMOSS can sign a shor
    MCP_PRIVATE_KEY_JWT.<project-id>.CLIENT_ID=ai-core-nonprod
    MCP_PRIVATE_KEY_JWT.<project-id>.ASSERTION_AUDIENCE=<exact audience for the signed assertion>
    MCP_PRIVATE_KEY_JWT.<project-id>.TOKEN_AUDIENCE=ascend-platform
-   MCP_PRIVATE_KEY_JWT.<project-id>.KEY_ID=<registered public key ID>
+   # MCP_PRIVATE_KEY_JWT.<project-id>.KEY_ID=<registered public key ID>
    MCP_PRIVATE_KEY_JWT.<project-id>.PRIVATE_KEY_FILE=/run/secrets/ascend/client.pem
    ```
 
-   `TOKEN_ENDPOINT` is the URL SEMOSS posts to. `ASSERTION_AUDIENCE` is the exact `aud` Ascend validates and can use a different host. The optional `TOKEN_AUDIENCE` goes in the OAuth form. Restart each serving replica after changing its profile. SEMOSS reopens the configured PEM file whenever it mints a token.
+   `TOKEN_ENDPOINT` is the URL SEMOSS posts to. `ASSERTION_AUDIENCE` is the exact `aud` Ascend validates and can use a different host. The optional `TOKEN_AUDIENCE` goes in the OAuth form. Set `KEY_ID` when the issuer requires a `kid` header. Leaving it unset or blank omits that header. Restart each serving replica after changing its profile. SEMOSS reopens the configured PEM file whenever it mints a token.
 
 2. **Project editor.** In the project's remote MCP connection, enter the exact configured `MCP_ENDPOINT` in **Server URL**, including its path and trailing slash. Set **Auth scheme** to `private_key_jwt`, leave **Auth token** empty, and save. If the endpoint differs from the configured value or token acquisition fails, SEMOSS stops the request without falling back to a saved bearer.
 

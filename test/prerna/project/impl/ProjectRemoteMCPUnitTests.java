@@ -382,9 +382,16 @@ class ProjectRemoteMCPUnitTests {
 			assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
 		}
 
+		@Test
+		void theSigningProfileAcceptsAnOmittedOrBlankKeyId() {
+			profile.remove(prefix + "KEY_ID");
+			assertDoesNotThrow(() -> connect(ENDPOINT));
+			profile.setProperty(prefix + "KEY_ID", "  ");
+			assertDoesNotThrow(() -> connect(ENDPOINT));
+		}
+
 		@ParameterizedTest
-		@ValueSource(strings = { "MCP_ENDPOINT", "TOKEN_ENDPOINT", "CLIENT_ID", "ASSERTION_AUDIENCE", "KEY_ID",
-				"PRIVATE_KEY_FILE" })
+		@ValueSource(strings = { "MCP_ENDPOINT", "TOKEN_ENDPOINT", "CLIENT_ID", "ASSERTION_AUDIENCE", "PRIVATE_KEY_FILE" })
 		void aProfileMustSupplyItsOwnSettings(String key) {
 			profile.remove(prefix + key);
 			when(project.getSmssProp()).thenReturn(smss(key, "user-supplied"));

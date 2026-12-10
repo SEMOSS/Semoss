@@ -195,7 +195,7 @@ public final class ProjectRemoteMCP {
 		PrivateKeyJwtTokenProvider provider = new PrivateKeyJwtTokenProvider(tokenEndpoint,
 				requiredSetting(settings, prefix, "CLIENT_ID"), requiredSetting(settings, prefix, "ASSERTION_AUDIENCE"),
 				ValueUtils.trimToNull(settings.getProperty(prefix + "TOKEN_AUDIENCE")),
-				requiredSetting(settings, prefix, "KEY_ID"), keyFile, Clock.systemUTC());
+				ValueUtils.trimToNull(settings.getProperty(prefix + "KEY_ID")), keyFile, Clock.systemUTC());
 		return RemoteMCP.withBearerTokenProvider(project, approvedEndpoint, config, provider::getAccessToken);
 	}
 

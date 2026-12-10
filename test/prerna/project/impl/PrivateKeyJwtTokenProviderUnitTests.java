@@ -64,10 +64,12 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 
+import org.json.JSONObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.nimbusds.jose.JWSVerifier;
@@ -108,7 +110,7 @@ class PrivateKeyJwtTokenProviderUnitTests {
 		return generator.generateKeyPair();
 	}
 
-	private PrivateKeyJwtTokenProvider provider(KeyPair key, IntFunction<Reply> respond) throws IOException {
+	private PrivateKeyJwtTokenProvider provider(KeyPair key, String keyId, IntFunction<Reply> respond) throws IOException {
 		Path pem = directory.resolve("test-key.pem");
 		String encoded = Base64.getMimeEncoder(64, new byte[] { '\n' }).encodeToString(key.getPrivate().getEncoded());
 		Files.writeString(pem, "-----BEGIN PRIVATE KEY-----\n" + encoded + "\n-----END PRIVATE KEY-----\n");
@@ -132,7 +134,7 @@ class PrivateKeyJwtTokenProviderUnitTests {
 		server.start();
 		URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/token");
 		when(clock.instant()).thenReturn(START);
-		return new PrivateKeyJwtTokenProvider(uri, CLIENT, ASSERTION_AUDIENCE, "ascend-platform", "key-1", pem, clock);
+		return new PrivateKeyJwtTokenProvider(uri, CLIENT, ASSERTION_AUDIENCE, "ascend-platform", keyId, pem, clock);
 	}
 
 	private static Reply token(int number) {
@@ -140,10 +142,10 @@ class PrivateKeyJwtTokenProviderUnitTests {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = { "EC", "RSA" })
-	void signsFreshClientAssertionsAndPostsTheTwoAudiencesInTheirOwnFields(String type) throws Exception {
+	@CsvSource({ "EC,key-1", "RSA,key-1", "EC," })
+	void signsFreshClientAssertionsAndPostsTheTwoAudiencesInTheirOwnFields(String type, String keyId) throws Exception {
 		KeyPair key = generateKey(type);
-		PrivateKeyJwtTokenProvider provider = provider(key, PrivateKeyJwtTokenProviderUnitTests::token);
+		PrivateKeyJwtTokenProvider provider = provider(key, keyId, PrivateKeyJwtTokenProviderUnitTests::token);
 		assertEquals("token-1", provider.getAccessToken());
 		Request request = requests.get(0);
 		assertEquals("POST", request.method());
@@ -159,7 +161,8 @@ class PrivateKeyJwtTokenProviderUnitTests {
 				? new ECDSAVerifier(ec) : new RSASSAVerifier((RSAPublicKey) key.getPublic());
 		assertTrue(assertion.verify(verifier));
 		assertEquals("EC".equals(type) ? "ES256" : "RS256", assertion.getHeader().getAlgorithm().getName());
-		assertEquals("key-1", assertion.getHeader().getKeyID());
+		assertEquals(keyId, assertion.getHeader().getKeyID());
+		assertEquals(keyId != null, new JSONObject(assertion.getParsedParts()[0].decodeToString()).has("kid"));
 		JWTClaimsSet claims = assertion.getJWTClaimsSet();
 		assertEquals(CLIENT, claims.getIssuer());
 		assertEquals(CLIENT, claims.getSubject());
@@ -179,7 +182,7 @@ class PrivateKeyJwtTokenProviderUnitTests {
 
 	@Test
 	void concurrentRequestsRefreshOnceThirtySecondsBeforeExpiry() throws Exception {
-		PrivateKeyJwtTokenProvider provider = provider(generateKey("EC"), PrivateKeyJwtTokenProviderUnitTests::token);
+		PrivateKeyJwtTokenProvider provider = provider(generateKey("EC"), null, PrivateKeyJwtTokenProviderUnitTests::token);
 		assertEquals("token-1", provider.getAccessToken());
 		when(clock.instant()).thenReturn(START.plusSeconds(269));
 		assertEquals("token-1", provider.getAccessToken());
@@ -208,7 +211,7 @@ class PrivateKeyJwtTokenProviderUnitTests {
 
 	@Test
 	void identityRejectionDoesNotExposeTheResponseOrCacheAnError() throws Exception {
-		PrivateKeyJwtTokenProvider provider = provider(generateKey("EC"), n -> n == 1
+		PrivateKeyJwtTokenProvider provider = provider(generateKey("EC"), null, n -> n == 1
 				? new Reply(401, "{\"detail\":{\"error\":\"invalid_client\",\"error_description\":\"sensitive-response\"}}")
 				: token(n));
 		Exception error = assertThrows(Exception.class, provider::getAccessToken);
@@ -224,7 +227,7 @@ class PrivateKeyJwtTokenProviderUnitTests {
 	@ValueSource(strings = { "", ",\"expires_in\":null", ",\"expires_in\":0", ",\"expires_in\":-1", ",\"expires_in\":1.5",
 			",\"expires_in\":\"unknown\"" })
 	void rejectsMissingOrInvalidExpiryAndFetchesAgain(String lifetime) throws Exception {
-		PrivateKeyJwtTokenProvider provider = provider(generateKey("EC"), n -> n == 1
+		PrivateKeyJwtTokenProvider provider = provider(generateKey("EC"), null, n -> n == 1
 				? new Reply(200, "{\"access_token\":\"sensitive-response\"" + lifetime + "}") : token(n));
 		Exception error = assertThrows(Exception.class, provider::getAccessToken);
 		for (Throwable cause = error; cause != null; cause = cause.getCause()) {
