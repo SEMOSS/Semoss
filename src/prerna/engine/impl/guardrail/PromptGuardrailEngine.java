@@ -33,13 +33,13 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IModelEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -80,8 +80,8 @@ public abstract class PromptGuardrailEngine extends AbstractGuardrailReactorFunc
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.modelEngineId = getRequiredSmssProperty(MODEL_ENGINE_ID_KEY);
 		configurePromptGuardrail();

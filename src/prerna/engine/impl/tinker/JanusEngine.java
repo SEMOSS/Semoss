@@ -27,13 +27,12 @@
  *******************************************************************************/
 package prerna.engine.impl.tinker;
 
-import java.util.Properties;
-
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.janusgraph.core.JanusGraphFactory;
 
 import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.util.Utility;
 
@@ -42,8 +41,8 @@ public class JanusEngine extends TinkerEngine {
 	private static final Logger classLogger = LogManager.getLogger(JanusEngine.class);
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		String janusConfFilePath = SmssUtilities.getJanusFile(this.smssProp).getAbsolutePath();
 		classLogger.info("Opening graph: " + Utility.cleanLogString(janusConfFilePath));
 		g = JanusGraphFactory.open(janusConfFilePath);

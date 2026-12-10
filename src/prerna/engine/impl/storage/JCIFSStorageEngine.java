@@ -40,7 +40,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
@@ -49,6 +48,7 @@ import org.apache.logging.log4j.Logger;
 import jcifs.smb.NtlmPasswordAuthentication;
 import jcifs.smb.SmbFile;
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
@@ -67,8 +67,8 @@ public class JCIFSStorageEngine extends AbstractStorageEngine {
 	private transient String pathPrefix = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.networkDomain = smssProp.getProperty(NETWORK_DOMAIN);
 		this.networkUsername = smssProp.getProperty(Constants.USERNAME);

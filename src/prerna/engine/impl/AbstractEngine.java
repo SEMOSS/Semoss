@@ -47,6 +47,7 @@ import org.apache.logging.log4j.core.config.Configurator;
 import prerna.engine.api.IEngine;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
+import prerna.io.connector.secrets.SecretsUtility;
 import prerna.security.SecretRedactor;
 import prerna.util.AssetUtility;
 import prerna.util.Constants;
@@ -96,18 +97,41 @@ public abstract class AbstractEngine implements IEngine {
 	@Override
 	public void open(String smssFilePath) throws Exception {
 		setSmssFilePath(smssFilePath);
-		this.open(Utility.loadProperties(smssFilePath));
+		this.open(new CaseInsensitiveProperties(Utility.loadProperties(smssFilePath)));
 	}
 
 	/**
-	 * Init the general smss values
-	 * 
-	 * @param builder
-	 * @throws Exception
+	 * Opens this engine with the given settings. They are made case-insensitive and
+	 * become the engine's own before {@link #openEngine} receives them.
+	 *
+	 * @param smssProp the settings
+	 * @throws Exception if the engine cannot be opened
 	 */
 	@Override
 	public void open(Properties smssProp) throws Exception {
+		openEngine(wrapAndSet(smssProp));
+	}
+
+	/**
+	 * Sets the engine's settings and returns them, so the argument of
+	 * {@link #openEngine} and the engine's own settings are one object.
+	 *
+	 * @param smssProp the settings as they were passed in
+	 * @return the engine's settings
+	 */
+	private CaseInsensitiveProperties wrapAndSet(Properties smssProp) {
 		setSmssProp(smssProp);
+		return this.smssProp;
+	}
+
+	/**
+	 * Does the work of opening this engine. An engine with steps of its own
+	 * overrides this, and calls it on its parent first.
+	 *
+	 * @param smssProp the engine's settings, the same object as the one it holds
+	 * @throws Exception if the engine cannot be opened
+	 */
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		// this is because of some silly stuff on databases
 		if (this.smssProp.isEmpty()) {
 			return;
@@ -135,17 +159,9 @@ public abstract class AbstractEngine implements IEngine {
 
 		String engineIdAndName = SmssUtilities.getUniqueName(engineName, engineId);
 
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-		if (secretStore != null) {
-			Map<String, Object> engineSecrets = secretStore.getEngineSecrets(getCatalogType(), this.engineId,
-					this.engineName);
-			if (engineSecrets == null || engineSecrets.isEmpty()) {
-				classLogger.info("No secrets found for {}", engineIdAndName);
-			} else {
-				classLogger.info("Successfully pulled secrets for {}", engineIdAndName);
-				this.smssProp.putAll(engineSecrets);
-			}
-		}
+		Map<String, String> secrets = SecretsUtility.getEngineSettings(getCatalogType(), this.engineId,
+				this.engineName);
+		this.smssProp.putAll(secrets);
 		SecretRedactor.recordSecrets(this.engineId, this.smssProp);
 
 		IEngine.CATALOG_TYPE eType = getCatalogType();
@@ -282,15 +298,19 @@ public abstract class AbstractEngine implements IEngine {
 		return this.smssFilePath;
 	}
 
+	/**
+	 * Sets the engine's settings. A {@link CaseInsensitiveProperties} becomes the
+	 * engine's settings itself, so whoever passed it in sees the values the engine
+	 * adds, such as those from the secret store. Any other properties are copied
+	 * into one. {@link #getOrigSmssProp()} keeps a copy of the values as they were
+	 * passed in.
+	 *
+	 * @param smssProp the settings, or null for none
+	 */
 	@Override
 	public void setSmssProp(Properties smssProp) {
-		if (smssProp instanceof CaseInsensitiveProperties) {
-			this.origSmssProp = (CaseInsensitiveProperties) smssProp;
-			this.smssProp = new CaseInsensitiveProperties(smssProp);
-		} else {
-			this.origSmssProp = new CaseInsensitiveProperties(smssProp);
-			this.smssProp = new CaseInsensitiveProperties(smssProp);
-		}
+		this.origSmssProp = new CaseInsensitiveProperties(smssProp);
+		this.smssProp = CaseInsensitiveProperties.of(smssProp);
 	}
 
 	@Override
