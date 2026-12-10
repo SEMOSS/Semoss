@@ -49,7 +49,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import prerna.auth.User;
-import prerna.auth.utils.SecurityProjectUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 
@@ -146,30 +147,50 @@ public final class AgentProjectArchiveUtils {
 			resources.add(row);
 		}
 		JsonElement config = workspace.get("config_json");
-		ModelInferenceLogsUtils.importWorkspaceEntry(projectId, user.getPrimaryLoginToken().getId(),
+		ModelInferenceLogsUtils.importWorkspaceEntry(projectId, User.getPrimaryUserIdAndTypePair(user),
 				string(workspace, "name", true), string(workspace, "description", false),
 				string(workspace, "system_prompt", false), workspace.get("is_active").getAsBoolean(),
 				config == null || config.isJsonNull() ? null : config.toString(), resources, replace);
 	}
 
 	/**
-	 * Restore the exported dependency types, including non-UUID platform projects.
+	 * Restore the exported dependencies with their types, including non-UUID
+	 * platform projects such as platform skills. Exports from this release give
+	 * catalog_id and catalog_type, older ones engine_id and engine_type, and the
+	 * link (its role, name, description and whether it is automatic) is read from
+	 * the exports that have it. Types are read from the security database when it
+	 * has the item. A write that fails is logged and does not fail the import.
 	 */
 	public static void importDependencies(File directory, String projectName, String projectId, User user)
 			throws IOException {
-		File file = new File(directory, projectName + IProject.DEPENDENCIES_FILE_SUFFIX);
+		File file = new File(directory, projectName + IEngine.DEPENDENCIES_FILE_SUFFIX);
 		if (!file.isFile()) {
 			return;
 		}
-		List<Map<String, Object>> dependencies = new ArrayList<>();
+		List<Map<String, Object>> rows = new ArrayList<>();
 		try (Reader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
 			for (JsonElement element : JsonParser.parseReader(reader).getAsJsonArray()) {
 				JsonObject dependency = element.getAsJsonObject();
-				dependencies.add(Map.of("ENGINEID", string(dependency, "engine_id", true), "ENGINETYPE",
-						IProject.CATALOG_TYPE.valueOf(string(dependency, "engine_type", true)).name()));
+				Map<String, Object> row = new HashMap<>();
+				boolean current = dependency.has("catalog_id");
+				row.put("catalog_id", string(dependency, current ? "catalog_id" : "engine_id", true));
+				row.put("catalog_type", string(dependency, current ? "catalog_type" : "engine_type", true));
+				for (String key : new String[] { "role", "dependency_name", "dependency_description" }) {
+					JsonElement value = dependency.get(key);
+					if (value != null && !value.isJsonNull()) {
+						row.put(key, value.getAsString());
+					}
+				}
+				JsonElement automatic = dependency.get("is_automatic");
+				if (automatic != null && !automatic.isJsonNull()) {
+					row.put("is_automatic", automatic.getAsBoolean());
+				}
+				rows.add(row);
 			}
 		}
-		SecurityProjectUtils.updateProjectDependencies(user, projectId, dependencies);
+		SecurityCatalogDependencyUtils.recordAfterSave(projectId,
+				() -> SecurityCatalogDependencyUtils.replaceAllDependencies(user, projectId,
+						IProject.PROJECT_TYPE.WORKSPACE.name(), SecurityCatalogDependencyUtils.fromExported(rows)));
 		Files.delete(file.toPath());
 	}
 

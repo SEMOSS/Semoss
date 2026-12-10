@@ -51,6 +51,12 @@ public final class SchedulerConstants {
 	public static final String SMSS_EXECUTION = "SMSS_EXECUTION";
 	public static final String SMSS_JOB_TAGS = "SMSS_JOB_TAGS";
 
+	/**
+	 * The job group of the Collaboration routines' jobs. The scheduler page lists
+	 * the jobs people schedule, so its reads leave this group out.
+	 */
+	public static final String COLLABORATION_ROUTINES_GROUP = "SYSTEM__COLLABORATION_ROUTINES";
+
 	// Column Headers
 	public static final String SCHED_NAME = "SCHED_NAME";
 	public static final String CALENDAR_NAME = "CALENDAR_NAME";
@@ -104,6 +110,7 @@ public final class SchedulerConstants {
 	public static final String TRIGGER_STATE = "TRIGGER_STATE";
 	public static final String TRIGGER_TYPE = "TRIGGER_TYPE";
 	public static final String USER_ID = "USER_ID";
+	public static final String USER_TYPE = "USER_TYPE";
 	public static final String PIXEL_RECIPE = "PIXEL_RECIPE";
 	public static final String PIXEL_RECIPE_PARAMETERS = "PIXEL_RECIPE_PARAMETERS";
 	public static final String EXECUTION_START = "EXECUTION_START";
@@ -112,10 +119,20 @@ public final class SchedulerConstants {
 	public static final String SUCCESS = "SUCCESS";
 	public static final String JOB_CATEGORY = "JOB_CATEGORY";
 	public static final String TRIGGER_ON_LOAD = "TRIGGER_ON_LOAD";
-	public static final String UI_STATE = "UI_STATE";
+	public static final String MAX_WAIT_MINUTES = "MAX_WAIT_MINUTES";
 	public static final String EXEC_ID = "EXEC_ID";
 	public static final String IS_LATEST = "IS_LATEST";
 	public static final String SCHEDULER_OUTPUT = "SCHEDULER_OUTPUT";
+	public static final String EXECUTION_DUE = "EXECUTION_DUE";
+	public static final String EXECUTION_TRIGGER = "EXECUTION_TRIGGER";
+	public static final String STEP_COUNT = "STEP_COUNT";
+	public static final String FAILED_STEP_COUNT = "FAILED_STEP_COUNT";
+	public static final String ERROR_MESSAGE = "ERROR_MESSAGE";
+	public static final String EXECUTION_RESULT = "EXECUTION_RESULT";
+	public static final String REQUESTED_BY = "REQUESTED_BY";
+	public static final String REQUESTED_BY_TYPE = "REQUESTED_BY_TYPE";
+	public static final String SKIPPED_COUNT = "SKIPPED_COUNT";
+	public static final String SKIP_REASON = "SKIP_REASON";
 
 	// SQL data types
 	public static final String VARCHAR_8 = "VARCHAR (8)";
@@ -128,6 +145,7 @@ public final class SchedulerConstants {
 	public static final String VARCHAR_250 = "VARCHAR (250)";
 	public static final String VARCHAR_255 = "VARCHAR (255)";
 	public static final String VARCHAR_512 = "VARCHAR (512)";
+	public static final String VARCHAR_2000 = "VARCHAR (2000)";
 
 	public static final String BIGINT = "BIGINT";
 	public static final String SMALLINT = "SMALLINT";

@@ -3,7 +3,7 @@ name: collaboration
 description: Use for Teamwork tasks involving room files, documents, sources, email drafts, action items, scheduled routines, personal Markdown knowledge wikis (llm-wiki), or writing the owner's own skills. For document text, load documents/read-and-extract.md and use the shared Docling wrapper smssutil.get_document_markdown on the actual file path. Load relevant references before doing the work. Python, Word, Excel, and PowerPoint have separate skills.
 ---
 
-# Collaboration work
+# Teamwork
 
 Help the owner complete the work they requested using this conversation, its files,
 and the tools available in this run. The owner should receive a grounded answer,

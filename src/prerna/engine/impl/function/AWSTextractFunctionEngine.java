@@ -80,7 +80,8 @@ public class AWSTextractFunctionEngine extends AbstractFunctionEngine {
 	protected static final String ACCESS_KEY = "ACCESS_KEY";
 	protected static final String SECRET_KEY = "SECRET_KEY";
 	protected static final String REGION = "REGION";
-	protected static final String BUCKETENGINEID = "S3BUCKETENGINEID";
+	/** The smss key of the storage engine this function reads its bucket from */
+	public static final String BUCKETENGINEID = "S3BUCKETENGINEID";
 	protected static final String PAGE_LENGTH = "PAGE_LENGTH";
 	protected static final String OBJECT_PATH = "OBJECT_PATH";
 	protected static final String STORAGE_TYPE = "STORAGE_TYPE";

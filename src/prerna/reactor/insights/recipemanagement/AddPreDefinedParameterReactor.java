@@ -230,7 +230,7 @@ public class AddPreDefinedParameterReactor extends AbstractInsightParameterReact
 	 */
 	private byte[] getInputQuery(String query) {
 		if (query != null && !query.isEmpty()) {
-			String stringValue = Utility.decodeURIComponent(query + "");
+			String stringValue = Utility.decodeURIComponentWhenEncoded(query + "");
 			return stringValue.getBytes();
 		}
 		return null;

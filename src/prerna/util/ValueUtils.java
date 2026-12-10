@@ -243,6 +243,29 @@ public final class ValueUtils {
 	}
 
 	/**
+	 * Read a whole number that cannot be negative, such as a count or a depth a
+	 * request sends, with an error that names it.
+	 *
+	 * @param value the text
+	 * @param name  what the number is, in words, such as {@code "depth"}
+	 * @return the number, or null when the text is null or blank
+	 * @throws IllegalArgumentException when the text is not a whole number that
+	 *                                  fits an int, or the number is negative
+	 */
+	public static Integer parseNonNegativeWholeNumber(String value, String name) {
+		Integer number;
+		try {
+			number = parseWholeNumber(value);
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("The " + name + " must be a whole number, not '" + value + "'");
+		}
+		if (number != null && number < 0) {
+			throw new IllegalArgumentException("The " + name + " cannot be negative");
+		}
+		return number;
+	}
+
+	/**
 	 * Read a number that may come as a number or as text, such as a value read from
 	 * JSON or a form.
 	 *
@@ -310,6 +333,29 @@ public final class ValueUtils {
 		Map<String, Object> copy = new LinkedHashMap<>();
 		map.forEach((key, entry) -> copy.put(String.valueOf(key), entry));
 		return copy;
+	}
+
+	/**
+	 * The maps in a value read as an untyped list, such as a list of parsed JSON
+	 * objects, each with text keys as {@link #toStringKeyMap(Object)} gives them.
+	 * Items that are not maps are left out.
+	 *
+	 * @param value a collection, or anything else
+	 * @return a new list of the maps, in their order; null when the value is not a
+	 *         collection
+	 */
+	public static List<Map<String, Object>> toStringKeyMaps(Object value) {
+		if (!(value instanceof Collection<?> items)) {
+			return null;
+		}
+		List<Map<String, Object>> maps = new ArrayList<>();
+		for (Object item : items) {
+			Map<String, Object> map = toStringKeyMap(item);
+			if (map != null) {
+				maps.add(map);
+			}
+		}
+		return maps;
 	}
 
 	/**

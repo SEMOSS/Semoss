@@ -99,7 +99,8 @@ public class ResumeJobTriggerReactor extends AbstractReactor {
 
 			// reschedule job
 			if (scheduler.checkExists(jobKey)) {
-				scheduler.resumeTrigger(triggerKey);
+				// the run times a job set to skip passed while paused are recorded as skipped
+				SkippedJobRunListener.resumeTrigger(scheduler, triggerKey);
 				UserAuditTrailUtils.recordJobEvent(user, AuditEventType.JOB_RESUME, jobId, null, jobGroup, null);
 			}
 		} catch (SchedulerException se) {

@@ -29,6 +29,7 @@ package prerna.poi.main.helper.excel;
 
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -46,49 +47,111 @@ import prerna.query.querystruct.ExcelQueryStruct;
 import prerna.query.querystruct.selectors.IQuerySelector;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.util.ArrayUtilityMethods;
+import prerna.util.Utility;
 
 /**
- * Iterates through a configured sheet range and returns rows coerced to the
- * expected SEMOSS types.
+ * Reads a range of an Excel sheet as rows. The range's first row holds the
+ * headers, and each row after it, to the range's last row, is a data row. The
+ * file holds no blank rows, so they are skipped. Values are converted to each
+ * column's type, from the query struct or predicted from the range.
  */
 public class ExcelSheetFileIterator extends AbstractFileIterator {
 
-	// classes around the sheet
+	/**
+	 * The table name of the selectors added for a query struct that names no
+	 * columns, the DND__column form the file imports read.
+	 */
+	private static final String SELECTOR_TABLE = "DND";
+
+	/**
+	 * The sheet being read.
+	 */
 	private Sheet sheet;
+
+	/**
+	 * The sheet's rows in order, as the file holds them, without its blank rows.
+	 */
 	private Iterator<Row> sheetIterator;
+
+	/**
+	 * The range read, such as A1:H39.
+	 */
 	private ExcelRange range;
+
+	/**
+	 * The range's 1-based bounds: start column, start row, end column, end row.
+	 */
 	private int[] rangeIndex;
 
-	// classes around the query struct
+	/**
+	 * The query struct naming the file, sheet, range, columns and types. Its column
+	 * types are set to the ones this iterator uses.
+	 */
 	private ExcelQueryStruct qs;
+
+	/**
+	 * The range as the query struct gives it, such as A1:H39.
+	 */
 	private String sheetRange;
 
-	// speed improvements
+	/**
+	 * The 1-based sheet column of each returned column, in the order of
+	 * {@link #headers}.
+	 */
 	private int[] headerIndices;
+
+	/**
+	 * The number of columns returned; the range's width until the columns are
+	 * chosen.
+	 */
 	private int numHeaders;
+
+	/**
+	 * The range's header row, cleaned into unique column names, with a blank header
+	 * named BLANK_HEADER.
+	 */
 	private String[] cleanedRangeHeaders;
 
-	// for looping through
+	/**
+	 * The 1-based row the next read starts from.
+	 */
 	private int curRow;
+
+	/**
+	 * The range's first column, 1-based.
+	 */
 	private int startCol;
+
+	/**
+	 * The range's last column, 1-based.
+	 */
 	private int endCol;
+
+	/**
+	 * The range's last row, 1-based.
+	 */
 	private int endRow;
 
 	/**
-	 * Simple iterator used when all the information can be parsed from the QS
+	 * Opens the query struct's workbook and reads the range of its sheet.
 	 *
-	 * @param qs query struct containing file, sheet, range, and selector metadata
+	 * @param qs the query struct naming the file, its password when it has one, the
+	 *           sheet, the range, and the columns and types to read
 	 */
 	public ExcelSheetFileIterator(ExcelQueryStruct qs) {
 		this(null, qs);
 	}
 
 	/**
-	 * Constructor for file iterator
+	 * Reads the query struct's range of a sheet: finds the header row, chooses the
+	 * columns and their types, and loads the first data row.
 	 *
-	 * @param sheet optional pre-opened sheet; when {@code null}, the sheet is
-	 *              opened from {@code qs}
-	 * @param qs    query struct containing range and selector metadata
+	 * @param sheet the sheet to read, already open; null opens the query struct's
+	 *              workbook and takes its sheet
+	 * @param qs    the query struct naming the range, and the columns and types to
+	 *              read
+	 * @throws IllegalArgumentException when the range's first row, its header row,
+	 *                                  is blank
 	 */
 	public ExcelSheetFileIterator(Sheet sheet, ExcelQueryStruct qs) {
 		if (sheet == null) {
@@ -96,40 +159,35 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 			helper.parse(qs.getFilePath(), qs.getPassword());
 			sheet = helper.getSheet(qs.getSheetName());
 		}
-		// get the excel elements
+		this.fileLocation = qs.getFilePath();
 		this.sheet = sheet;
 		this.sheetIterator = this.sheet.iterator();
 
-		// get the qs elements
 		this.qs = qs;
 		this.sheetRange = qs.getSheetRange();
 
-		// range index is start col, start row, end col, end row
 		this.range = new ExcelRange(this.sheetRange);
 		this.rangeIndex = range.getIndices();
 
-		// range start row contains the headers; data starts on the following row
+		// the range's first row holds the headers, so the data starts on the next one
 		this.curRow = this.rangeIndex[1] + 1;
 		this.startCol = this.rangeIndex[0];
 		this.endCol = this.rangeIndex[2];
-
 		this.endRow = this.rangeIndex[3];
 
-		// now that I have set the headers from the setSelectors
 		this.dataTypeMap = qs.getColumnTypes();
-		this.additionalTypesMap = qs.getAdditionalTypes();
-		this.newHeaders = qs.getNewHeaderNames();
+		// FileRead leaves out the additional types and the renamed headers when the
+		// pixel does not give them
+		this.additionalTypesMap = qs.getAdditionalTypes() != null ? qs.getAdditionalTypes() : new HashMap<>();
+		this.newHeaders = qs.getNewHeaderNames() != null ? qs.getNewHeaderNames() : new HashMap<>();
 
-		Row headerRow = null;
-		int counter = 0;
-		while (counter < this.rangeIndex[1]) {
-			headerRow = this.sheetIterator.next();
-			counter++;
+		// the range's first row holds the headers, so it must be a row the file holds
+		Row headerRow = nextRowInRange(this.rangeIndex[1]);
+		if (headerRow == null || headerRow.getRowNum() + 1 != this.rangeIndex[1]) {
+			throw new IllegalArgumentException(
+					"Unable to locate header row " + this.rangeIndex[1] + " for range " + this.sheetRange);
 		}
-		if (headerRow == null) {
-			throw new IllegalArgumentException("Unable to locate header row for range " + this.sheetRange);
-		}
-		// minus 1 because startCol will be 1 above
+		// one header per column of the range, blank past the row's last cell
 		this.numHeaders = endCol - (startCol - 1);
 		String[] curHeaders = new String[numHeaders];
 		for (int i = 0; i < numHeaders; i++) {
@@ -141,54 +199,78 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 				curHeaders[i] = "";
 			}
 		}
-		// grab the headers
 		cleanedRangeHeaders = ExcelSheetPreProcessor.getCleanedRangeHeaders(curHeaders);
-		// need to figure out the selectors
 		setSelectors(qs.getSelectors());
 
 		this.numHeaders = this.headerIndices.length;
-		// grab the first row in preparation for iterating
+		// load the first data row so hasNext can answer
 		getNextRow();
 
-		// set limit and offset
 		this.limit = qs.getLimit();
 		this.offset = qs.getOffset();
 	}
 
 	/**
-	 * Advances the iterator to the next row in the configured range.
+	 * Reads the range's next row the file holds into {@link #nextRow}, taking each
+	 * returned column's cell, or sets it to null when the range has no more rows.
 	 */
 	@Override
 	public void getNextRow() {
-		if (this.curRow > this.endRow) {
+		Row row = nextRowInRange(this.curRow);
+		if (row == null) {
 			this.nextRow = null;
 			return;
 		}
 
-		// get the new row to return
 		this.nextRow = new Object[this.headerIndices.length];
-
-		Row row = this.sheetIterator.next();
-		if (row != null) {
-			for (int i = 0; i < numHeaders; i++) {
-				int cellIndex = this.headerIndices[i];
-				// remember, excel is 1 based while java is 0
-				Cell c = row.getCell(cellIndex - 1);
-				this.nextRow[i] = ExcelParsing.getCell(c);
-			}
-		} else {
-			// set all values to empty string
-			for (int i = 0; i < this.headerIndices.length; i++) {
-				this.nextRow[i] = "";
-			}
+		for (int i = 0; i < numHeaders; i++) {
+			int cellIndex = this.headerIndices[i];
+			// remember, excel is 1 based while java is 0
+			Cell c = row.getCell(cellIndex - 1);
+			this.nextRow[i] = ExcelParsing.getCell(c);
 		}
-		// set up for the next row
-		this.curRow++;
+		// the next read starts on the row after this one
+		this.curRow = row.getRowNum() + 2;
 	}
 
 	/**
-	 * Since we have types in excel We will use a better version for getting the
-	 * clean types
+	 * Returns the first row the file holds from a row number to the end of the
+	 * range. The sheet's iterator gives only the rows the file holds, in order, and
+	 * leaves out blank rows, so rows are matched by their number instead of
+	 * counted.
+	 *
+	 * @param fromRow the 1-based row number to start from
+	 * @return the row, or null when the range or the sheet has no more rows
+	 */
+	private Row nextRowInRange(int fromRow) {
+		while (this.sheetIterator.hasNext()) {
+			Row row = this.sheetIterator.next();
+			// excel is 1 based while poi is 0 based
+			int rowNumber = row.getRowNum() + 1;
+			if (rowNumber > this.endRow) {
+				return null;
+			}
+			if (rowNumber >= fromRow) {
+				return row;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Converts a row's values to their column types. Excel gives numbers, booleans
+	 * and dates already typed, and those are kept as they are; text is parsed. A
+	 * number written as text is negative when it starts with a parenthesis or a
+	 * minus sign, and is read from its digits, decimal point and E; text that is
+	 * still not a number is no value. A date keeps its moment and takes the
+	 * column's pattern, and a date written as text is read with that pattern, or
+	 * with the date and timestamp patterns SemossDate knows.
+	 *
+	 * @param row             the values as read
+	 * @param types           each column's type
+	 * @param additionalTypes each column's additional type, such as a date's
+	 *                        pattern, or null
+	 * @return the converted values, with null for an empty cell
 	 */
 	@Override
 	protected Object[] cleanRow(Object[] row, SemossDataType[] types, String[] additionalTypes) {
@@ -201,24 +283,23 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 			SemossDataType type = types[i];
 			String additionalFormatting = additionalTypes[i];
 
-			// try to get correct type
 			if (type == SemossDataType.STRING) {
-				cleanRow[i] = val; // Utility.cleanString(val.toString(), true, true, false);
+				cleanRow[i] = val;
 			} else if (type == SemossDataType.INT) {
 				if (val instanceof Number) {
 					cleanRow[i] = ((Number) val).intValue();
 				} else {
 					String strVal = val.toString();
 					try {
-						// added to remove $ and , in data and then try parsing as Double
+						// a leading parenthesis or minus sign makes the number negative
 						int mult = 1;
-						if (strVal.startsWith("(") || strVal.startsWith("-")) { // this is a negativenumber
+						if (strVal.startsWith("(") || strVal.startsWith("-")) {
 							mult = -1;
 						}
 						strVal = strVal.replaceAll("[^0-9\\.E]", "");
 						cleanRow[i] = mult * Integer.parseInt(strVal.trim());
 					} catch (NumberFormatException ex) {
-						// do nothing
+						// not a whole number, so no value
 						cleanRow[i] = null;
 					}
 				}
@@ -228,15 +309,15 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 				} else {
 					String strVal = val.toString();
 					try {
-						// added to remove $ and , in data and then try parsing as Double
+						// a leading parenthesis or minus sign makes the number negative
 						int mult = 1;
-						if (strVal.startsWith("(") || strVal.startsWith("-")) { // this is a negativenumber
+						if (strVal.startsWith("(") || strVal.startsWith("-")) {
 							mult = -1;
 						}
 						strVal = strVal.replaceAll("[^0-9\\.E]", "");
 						cleanRow[i] = mult * Double.parseDouble(strVal.trim());
 					} catch (NumberFormatException ex) {
-						// do nothing
+						// not a number, so no value
 						cleanRow[i] = null;
 					}
 				}
@@ -250,9 +331,9 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 				} else {
 					String strVal = val.toString();
 					if (additionalFormatting != null) {
-						cleanRow[i] = new SemossDate(strVal, additionalFormatting);
+						cleanRow[i] = new SemossDate(strVal, additionalFormatting, Utility.getApplicationZoneIdObj());
 					} else {
-						cleanRow[i] = SemossDate.genDateObj(strVal);
+						cleanRow[i] = SemossDate.genDateObj(strVal, Utility.getApplicationZoneIdObj());
 					}
 				}
 			} else if (type == SemossDataType.TIMESTAMP) {
@@ -265,35 +346,34 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 				} else {
 					String strVal = val.toString();
 					if (additionalFormatting != null) {
-						cleanRow[i] = new SemossDate(strVal, additionalFormatting);
+						cleanRow[i] = new SemossDate(strVal, additionalFormatting, Utility.getApplicationZoneIdObj());
 					} else {
-						cleanRow[i] = SemossDate.genTimeStampDateObj(strVal);
+						cleanRow[i] = SemossDate.genTimeStampDateObj(strVal, Utility.getApplicationZoneIdObj());
 					}
 				}
 			} else if (type == SemossDataType.BOOLEAN) {
 				cleanRow[i] = Boolean.parseBoolean(val.toString());
 			}
-
 		}
 
 		return cleanRow;
 	}
 
 	/**
-	 * Determine the selectors for the sheet
-	 * 
-	 * @param qsSelectors
+	 * Chooses the columns to return, their names and their types. The columns are
+	 * the query struct's selectors when it has any, else the columns its types
+	 * name, else every column of the range. A renamed column is returned under its
+	 * new name. When the query struct gives no types, they are predicted from the
+	 * range's data rows. The columns are returned in the sheet's order, and the
+	 * query struct's types are set to the ones used. A query struct with no
+	 * selectors gets one for each column returned, in the same order, since the
+	 * task's header info and the frame import read the columns from them.
+	 *
+	 * @param qsSelectors the query struct's selectors, each a column by its name
+	 * @throws IllegalArgumentException when a selector is not a plain column
 	 */
 	private void setSelectors(List<IQuerySelector> qsSelectors) {
-		/*
-		 * Here is the order We first try to use the specific headers defined in the QS
-		 * Otherwise, we use the ones from the data type map If neither, we use all
-		 * 
-		 */
-
-		// get headers from qs
 		if (!qsSelectors.isEmpty()) {
-
 			int numSelectors = qsSelectors.size();
 
 			String[] selectors = new String[numSelectors];
@@ -307,8 +387,8 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 
 			String[] allHeaders = cleanedRangeHeaders;
 			if (allHeaders.length != selectors.length) {
-				// order the selectors
-				// all headers will be ordered
+				// some of the range's columns: find each selector's column by its header
+				// in the file, which is the renamed column's old name
 				String[] orderedAliasSelectors = new String[selectors.length];
 				String[] orderedCSVSelectors = new String[selectors.length];
 
@@ -327,32 +407,23 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 				this.headers = orderedAliasSelectors;
 				this.headerIndices = findHeaderIndicies(allHeaders, orderedCSVSelectors);
 			} else {
+				// every column of the range, under its new name when it was renamed
 				this.headers = allHeaders;
 				this.headerIndices = new int[this.headers.length];
 				for (int i = 0; i < this.headers.length; i++) {
 					this.headerIndices[i] = i + startCol;
-					String header = this.headers[i];
-					// new headers alias:oldHeader
-					// here the headers are the old headers so we need to look
-					// at the value of the map :/
-					for (String key : this.newHeaders.keySet()) {
-						if (this.newHeaders.get(key).equals(header)) {
-							this.headers[i] = key;
-						}
-					}
+					this.headers[i] = renamedHeader(this.headers[i]);
 				}
 			}
-		} else if (this.dataTypeMap != null && !this.dataTypeMap.isEmpty() && qsSelectors.isEmpty()) {
-			// grab the headers defined in the dataTypeMap
+		} else if (this.dataTypeMap != null && !this.dataTypeMap.isEmpty()) {
+			// the columns the types name, found by their header in the file
 			this.headers = dataTypeMap.keySet().toArray(new String[dataTypeMap.size()]);
-			// get the header indices
 			String[] headersInRange = cleanedRangeHeaders;
-			// get additional datatypes
 			String[] tempHeaders = new String[this.headers.length];
 			for (int index = 0; index < this.headers.length; index++) {
 				String header = this.headers[index];
-				// change new headers to old to find the indices
-				if (this.newHeaders != null && this.newHeaders.containsKey(header)) {
+				// a renamed column is found by its old name
+				if (this.newHeaders.containsKey(header)) {
 					tempHeaders[index] = this.newHeaders.get(header);
 				} else {
 					tempHeaders[index] = this.headers[index];
@@ -363,26 +434,18 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 
 		if (dataTypeMap == null || dataTypeMap.isEmpty()) {
 			if (this.headers == null) {
-				// define the headers using everything
+				// every column of the range, under its new name when it was renamed
 				this.headers = this.cleanedRangeHeaders;
 				this.headerIndices = new int[this.headers.length];
 				for (int i = 0; i < this.headers.length; i++) {
 					this.headerIndices[i] = i + startCol;
-					String header = this.headers[i];
-					// new headers alias:oldHeader
-					// here the headers are the old headers so we need to look
-					// at the value of the map :/
-					for (String key : this.newHeaders.keySet()) {
-						if (this.newHeaders.get(key).equals(header)) {
-							this.headers[i] = key;
-						}
-					}
+					this.headers[i] = renamedHeader(this.headers[i]);
 				}
 			}
 			setUnknownTypes();
 		}
 
-		// order headers
+		// return the columns in the sheet's order
 		List<Integer> headerIndiciesList = Arrays.stream(headerIndices).boxed().collect(Collectors.toList());
 
 		String[] sortedHeaders = new String[this.headers.length];
@@ -396,7 +459,7 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 		this.headers = sortedHeaders;
 		this.headerIndices = sortedIndicies;
 
-		// now that we have defined the headers need to set types
+		// each returned column's type and additional type, by its name
 		this.types = new SemossDataType[this.headers.length];
 		this.additionalTypes = new String[this.headers.length];
 		for (int i = 0; i < this.headers.length; i++) {
@@ -406,10 +469,40 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 
 		qs.setColumnTypes(this.dataTypeMap);
 		qs.setAdditionalTypes(this.additionalTypesMap);
+
+		// a query struct that named no columns gets a selector for each one returned,
+		// set by its parts so a header holding __ is kept whole
+		if (qsSelectors.isEmpty()) {
+			for (String header : this.headers) {
+				QueryColumnSelector selector = new QueryColumnSelector();
+				selector.setTable(SELECTOR_TABLE);
+				selector.setColumn(header);
+				this.qs.addSelector(selector);
+			}
+		}
 	}
 
 	/**
-	 * Sets the data types
+	 * The name a column of the file is returned under: the new name it was renamed
+	 * to, or its header when it was not renamed.
+	 *
+	 * @param header the column's header in the file
+	 * @return the column's name
+	 */
+	private String renamedHeader(String header) {
+		String name = header;
+		for (Map.Entry<String, String> rename : this.newHeaders.entrySet()) {
+			if (rename.getValue().equals(header)) {
+				name = rename.getKey();
+			}
+		}
+		return name;
+	}
+
+	/**
+	 * Predicts each returned column's type from the range's data rows, for a query
+	 * struct that gives no types. A range with only its header row predicts from
+	 * that row.
 	 */
 	private void setUnknownTypes() {
 		int startRowForTypes = this.rangeIndex[1] + 1;
@@ -425,70 +518,79 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 	}
 
 	/**
-	 * Get the indices for the headers within the excel block
-	 * 
-	 * @param sheetHeaders
-	 * @param headers
-	 * @return
+	 * Finds the sheet column of each header among the range's headers.
+	 *
+	 * @param sheetHeaders the range's headers, in column order
+	 * @param headers      the headers to find
+	 * @return each header's 1-based sheet column, or the column before the range's
+	 *         first for a header the range does not have
 	 */
 	private int[] findHeaderIndicies(String[] sheetHeaders, String[] headers) {
 		int numHeadersToGet = headers.length;
 		int[] indicesToGet = new int[numHeadersToGet];
 		for (int colIdx = 0; colIdx < numHeadersToGet; colIdx++) {
 			String headerToGet = headers[colIdx];
-			// find the index in sheet headers to return
-			// add start col so the offset is accurate
+			// the header's place in the range, moved to the range's first column
 			indicesToGet[colIdx] = ArrayUtilityMethods.arrayContainsValueAtIndex(sheetHeaders, headerToGet) + startCol;
 		}
 
 		return indicesToGet;
 	}
 
+	/**
+	 * Starts the range over: the sheet is read again from its first row, so the
+	 * next {@link #getNextRow()} reads the range's first data row. The sheet stays
+	 * open after {@link #close()}, so it can be read again.
+	 */
 	@Override
 	public void reset() {
-		// TODO Auto-generated method stub
+		this.sheetIterator = this.sheet.iterator();
+		this.curRow = this.rangeIndex[1] + 1;
+		this.nextRow = null;
 	}
 
 	/**
-	 * Closes iterator resources.
+	 * Closes nothing: the iterator does not own the sheet's workbook, and the sheet
+	 * stays readable so {@link #reset()} can read the range again.
 	 */
 	@Override
 	public void close() throws IOException {
-		// TODO Auto-generated method stub
-
+		// the sheet's workbook belongs to whoever opened it
 	}
 
 	/**
-	 * Gets the query struct used to configure this iterator.
+	 * The query struct naming the file, sheet, range, columns and types.
 	 *
-	 * @return query struct
+	 * @return the query struct
 	 */
 	public ExcelQueryStruct getQs() {
 		return this.qs;
 	}
 
 	/**
-	 * Updates the query struct reference for this iterator.
+	 * Replaces the query struct. The range, columns and types already chosen stay
+	 * as they are.
 	 *
-	 * @param qs query struct
+	 * @param qs the query struct
 	 */
 	public void setQs(ExcelQueryStruct qs) {
 		this.qs = qs;
 	}
 
 	/**
-	 * Gets the sheet being iterated.
+	 * The sheet being read.
 	 *
-	 * @return source sheet
+	 * @return the sheet
 	 */
 	public Sheet getSheet() {
 		return this.sheet;
 	}
 
 	/**
-	 * Gets one-based column indices corresponding to the selected headers.
+	 * The 1-based sheet column of each returned column, in the order of
+	 * {@link #getHeaders()}.
 	 *
-	 * @return selected header indices
+	 * @return the columns
 	 */
 	public int[] getHeaderIndicies() {
 		return this.headerIndices;

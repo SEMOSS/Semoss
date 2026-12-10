@@ -238,7 +238,7 @@ As per the `SEMOSS/backend-training` repository's `README.md`:
         LoadApp(project = "<your-project-id>");
         CompileAppReactors(project = "<your-project-id>");
         ```
-        Replace `<your-project-id>` with the actual ID of your project. `LoadApp` sets the insight's context to your project, so the insight finds the project's custom reactors, Python files, and MCP tools. `CompileAppReactors` clears the project's cached classes, compiles the reactors in its `assets/java` directory, and returns the compiler output. Add `release = true` to save the compiled reactors to cloud storage so every container picks them up; a release takes edit access to the project.
+        Replace `<your-project-id>` with the actual ID of your project. `LoadApp` sets the insight's context to your project, so the insight finds the project's custom reactors, Python files, and MCP tools. It returns a message and the project's named dependencies, each dependency name mapped to its engine or project id. `CompileAppReactors` clears the project's cached classes, compiles the reactors in its `assets/java` directory, and returns the compiler output. Add `release = true` to save the compiled reactors to cloud storage so every container picks them up; a release takes edit access to the project.
 
 3.  **Publishing as MCP Tools**:
     *   To let agents call your reactors, generate the app's Pixel MCP tools after compiling:
@@ -360,6 +360,30 @@ try (ExecutorService llmExecutor = SignedInTasks.newVirtualThreadExecutor()) {
 -   **Virtual or platform threads**: A virtual thread executor suits many tasks that spend their time waiting, such as model calls and web requests: it runs up to `SignedInTasks.VIRTUAL_PARALLEL` (256) of its tasks at once, and the server runs up to `SignedInTasks.VIRTUAL_THREADS` (4096) across every reactor. `SignedInTasks.newExecutor()` runs tasks on platform threads the server shares, for work that keeps a processor busy: up to `SignedInTasks.PLATFORM_PARALLEL` (16) at once, and up to `SignedInTasks.PLATFORM_THREADS` (64) across the server.
 -   **How many wait**: Either executor holds the tasks past the ones it runs, up to `SignedInTasks.MOST_WAITING` (1024), and starts them in the order they were submitted. A task past these limits makes `submit` throw `RejectedExecutionException`.
 -   **Failures**: A task's exception comes back from `get` as the cause of an `ExecutionException`.
+
+## Caching Values
+
+A reactor keeps values between calls, such as a lookup it would otherwise repeat, in a [Caffeine](https://github.com/ben-manes/caffeine) cache. The platform shares its own Caffeine with every project, so the project's `pom.xml` needs no dependency for it:
+
+```java
+private static final Cache<String, Map<String, Object>> RATES = Caffeine.newBuilder()
+        .maximumSize(100)
+        .expireAfterWrite(Duration.ofMinutes(15))
+        .executor(Runnable::run)
+        .build();
+
+@Override
+public NounMetadata execute() {
+    organizeKeys();
+    String currency = this.keyValue.get(this.keysToGet[0]);
+    Map<String, Object> rates = RATES.get(currency, this::fetchRates);
+    return new NounMetadata(rates, PixelDataType.MAP);
+}
+```
+
+-   **Who shares the values**: A cache in a static field holds its values for every user of the app, for as long as the app's classes are loaded; compiling its reactors again starts with an empty cache. A value that depends on what the user may see goes under a key that holds the user's id and login type, or in a cache the reactor makes for one call.
+-   **Where the cache runs code**: The function given to `get` runs on the thread that calls the cache. `.executor(Runnable::run)` runs the cache's refreshes, removal listeners and other background work on that thread too, as its signed in user, so their engine calls and files follow that user's rules. Caffeine's default executor, `ForkJoinPool.commonPool()`, has no signed in user, so the engine refuses calls made there.
+-   **Size and time**: A cache's values stay in the server's memory, so give every cache a `maximumSize` or `maximumWeight` and an expiry.
 
 ## Best Practices
 

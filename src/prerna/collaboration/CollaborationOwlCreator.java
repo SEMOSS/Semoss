@@ -134,6 +134,21 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 					Pair.with("ERROR_CAUSE", VARCHAR_20),
 					Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		}
+		// a custom routine its owner offered to another person (WorkRoutineShare). OWNER_ID and
+		// OWNER_TYPE are the sharer, as on every table, so their data reset ends their offers;
+		// RECIPIENT_ID and RECIPIENT_TYPE are the person named. The row points at the sharer's
+		// routine and holds no copy of it: the recipient reads it through the row until they add it
+		// (ADDED_AT), which saves a routine of their own. DOCUMENTS says the routine's reference
+		// documents are copied with it. SHARE_ID is all the recipient's calls name
+		addTable("WORK_ROUTINE_SHARE", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("ROUTINE_ID", VARCHAR_50),
+				Pair.with("SHARE_ID", VARCHAR_50),
+				Pair.with("RECIPIENT_ID", VARCHAR_255),
+				Pair.with("RECIPIENT_TYPE", VARCHAR_50),
+				Pair.with("DOCUMENTS", BOOLEAN_DATATYPE_NAME),
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("ADDED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Brain: you ---
 		// What Brain knows about the owner and how they set it up, one row per owner in each table.

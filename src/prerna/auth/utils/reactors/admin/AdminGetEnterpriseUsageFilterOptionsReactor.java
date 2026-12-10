@@ -50,6 +50,8 @@ public class AdminGetEnterpriseUsageFilterOptionsReactor extends AbstractReactor
 		var dimension = EnterpriseUsageUtils.option(EnterpriseUsageUtils.FilterDimension.class,
 				keyValue.get("dimension"));
 		int limit = EnterpriseUsageUtils.boundedInteger(keyValue.get("limit"), 50, 1, 100);
+		// The highest offset leaves room to add the largest limit, 100, and one
+		// more row without passing Integer.MAX_VALUE
 		int offset = EnterpriseUsageUtils.boundedInteger(keyValue.get("offset"), 0, 0, Integer.MAX_VALUE - 101);
 		return new NounMetadata(EnterpriseUsageUtils.filterOptions(dimension, keyValue.get("search"),
 				keyValue.get("id"), limit, offset), PixelDataType.MAP);

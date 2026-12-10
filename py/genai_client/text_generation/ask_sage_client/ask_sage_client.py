@@ -1,6 +1,10 @@
 import os, json, re
 from typing import Any, Dict, List, Optional
-from asksageclient import AskSageClient
+# proprietary package, not bundled: install it separately if you hold an Ask Sage license
+try:
+    from asksageclient import AskSageClient
+except ImportError:
+    AskSageClient = None
 from ..abstract_text_generation_client import AbstractTextGenerationClient
 from ...message_builders.ask_sage_builder.ask_sage_message_builder import (
     AskSageMessageBuilder,
@@ -18,6 +22,11 @@ class AskSage(AbstractTextGenerationClient):
     def __init__(
         self, api_key: str, email: str, user_url: str, server_url: str, **kwargs
     ):
+        if AskSageClient is None:
+            raise ImportError(
+                "Ask Sage support needs the separately licensed asksageclient package: pip install asksageclient"
+            )
+
         os.environ["REQUESTS_CA_BUNDLE"] = (
             "/usr/local/share/ca-certificates/custom/ca_bundle.crt"
         )

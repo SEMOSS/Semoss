@@ -39,9 +39,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.IntFunction;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+
+import com.google.common.util.concurrent.MoreExecutors;
 
 import prerna.auth.User;
 import prerna.engine.api.IModelEngine;
@@ -54,11 +57,18 @@ import prerna.util.Utility;
 // creates: a candidate is the same step, a new step under an item, an update, a close, a leftover, or dropped.
 // Only leftovers make new items, and only when two or more serve one outcome. Code keeps the owner rule, merges
 // candidates with the same words first, and caps item size. plan() writes nothing.
-// Plan: AGENTS_TASKS/teamwork/wiki/work-items-plan-2026-11-02.md
 public final class WorkReconcile {
 	// topics planned at once when they share no conversation
 	private static final int PLANNERS = 4;
 	private static final Logger classLogger = LogManager.getLogger(WorkReconcile.class);
+
+	/**
+	 * Opens the pool a plan's topics are planned on, with the given number of
+	 * threads; the plan shuts it down when every topic is planned. A single topic
+	 * is planned on the calling thread, with no pool. Not final so tests can plan
+	 * on their own thread.
+	 */
+	static IntFunction<ExecutorService> planPool = Executors::newFixedThreadPool;
 
 	static final String NO_TOPIC = "(no topic)";
 	// more steps than this is more than one outcome
@@ -71,8 +81,8 @@ public final class WorkReconcile {
 	// twice
 	private static final int MAX_OTHER = 40;
 	// shortcut: only the newest open steps outside the topic's items are shown, so
-	// a done claim for an older one stays
-	// unmatched; put the candidates' own threads first if owners hit it
+	// a done claim for an older one stays unmatched; put the candidates' own
+	// threads first if owners hit it
 	private static final int MAX_OTHER_STEPS = 40;
 
 	private static final String INSTRUCTIONS = """
@@ -215,15 +225,16 @@ public final class WorkReconcile {
 	private static final Map<String, Object> TIDY_SCHEMA = obj(props("merges", Map.of("type", "array", "items",
 			obj(props("keep", STR, "text", STR, "merge", Map.of("type", "array", "items", STR))))));
 
-	private static final Map<String, Object> RETITLE_SCHEMA = obj(props("titles",
-			Map.of("type", "array", "items", obj(props("id", STR, "title", STR)))));
+	private static final Map<String, Object> RETITLE_SCHEMA = obj(
+			props("titles", Map.of("type", "array", "items", obj(props("id", STR, "title", STR)))));
 
 	private WorkReconcile() {
 	}
 
 	/**
-	 * Better titles for new work items of one topic: each item map has id, title and steps (texts). Returns the
-	 * new title by id; an item the model left out keeps its title.
+	 * Better titles for new work items of one topic: each item map has id, title
+	 * and steps (texts). Returns the new title by id; an item the model left out
+	 * keeps its title.
 	 */
 	public static Map<String, String> retitle(User user, IModelEngine model, Object topic,
 			List<Map<String, Object>> items) {
@@ -306,25 +317,31 @@ public final class WorkReconcile {
 		}
 		List<Map<String, Object>> topics = new ArrayList<>();
 		List<Map.Entry<String, List<Map<String, Object>>>> entries = new ArrayList<>(byTopic.entrySet());
-		ExecutorService planners = Executors.newFixedThreadPool(Math.max(1, Math.min(PLANNERS, entries.size())));
+		int plannerCount = Math.max(1, Math.min(PLANNERS, entries.size()));
+		ExecutorService planners = plannerCount == 1 ? MoreExecutors.newDirectExecutorService()
+				: planPool.apply(plannerCount);
 		try {
 			for (int next = 0; next < entries.size();) {
-				// topics that share no conversation need none of each other's new items: they are planned at once
-				// and saved in order; a topic sharing one waits for the next round
+				// topics that share no conversation need none of each
+				// other's new items: they are planned at once and saved
+				// in order; a topic sharing one waits for the next round
 				List<Map.Entry<String, List<Map<String, Object>>>> wave = new ArrayList<>();
 				Set<String> threads = new HashSet<>();
 				for (int i = next; i < entries.size(); i++) {
 					Set<String> own = new HashSet<>();
 					entries.get(i).getValue().forEach(c -> {
-						if (c.get("threadId") != null) own.add(String.valueOf(c.get("threadId")));
+						if (c.get("threadId") != null)
+							own.add(String.valueOf(c.get("threadId")));
 					});
-					if (!wave.isEmpty() && own.stream().anyMatch(threads::contains)) break;
+					if (!wave.isEmpty() && own.stream().anyMatch(threads::contains))
+						break;
 					wave.add(entries.get(i));
 					threads.addAll(own);
 				}
 				List<Future<Map<String, Object>>> plans = new ArrayList<>();
 				for (Map.Entry<String, List<Map<String, Object>>> e : wave) {
-					plans.add(planners.submit(() -> planOne(user, ownerId, ownerType, model, e.getKey(), e.getValue())));
+					plans.add(
+							planners.submit(() -> planOne(user, ownerId, ownerType, model, e.getKey(), e.getValue())));
 				}
 				for (int i = 0; i < wave.size(); i++) {
 					Map<String, Object> out;
@@ -334,7 +351,8 @@ public final class WorkReconcile {
 						Thread.currentThread().interrupt();
 						out = new LinkedHashMap<>(Map.of("topicId", wave.get(i).getKey(), "error", "Stopped"));
 					} catch (ExecutionException ex) {
-						out = new LinkedHashMap<>(Map.of("topicId", wave.get(i).getKey(), "error", String.valueOf(ex.getCause())));
+						out = new LinkedHashMap<>(
+								Map.of("topicId", wave.get(i).getKey(), "error", String.valueOf(ex.getCause())));
 					}
 					topics.add(out);
 					if (onTopic != null) {
@@ -380,7 +398,8 @@ public final class WorkReconcile {
 						}, ownerId, ownerType, topicId);
 		out.put("topic", topic == null ? topicId : topic.get("name"));
 
-		// what the owner already finished or removed themselves is not made again from mail older than that
+		// what the owner already finished or removed themselves is not made again from
+		// mail older than that
 		Set<String> onThreads = new LinkedHashSet<>();
 		for (Map<String, Object> c : candidates) {
 			if (c.get("threadId") != null) {
@@ -491,8 +510,8 @@ public final class WorkReconcile {
 			other++;
 		}
 		// the topic's loose steps, and any step on the candidates' threads (one made
-		// before its thread was filed has
-		// no topic), so a done claim can close it and a repeat can be same_step
+		// before its thread was filed has no topic), so a done claim can close it and a
+		// repeat can be same_step
 		Set<String> threads = new LinkedHashSet<>();
 		for (Map<String, Object> c : candidates) {
 			if (c.get("threadId") != null) {
@@ -549,13 +568,14 @@ public final class WorkReconcile {
 			return;
 		}
 		boolean noTopic = NO_TOPIC.equals(topicId);
-		// a done message may reach a step on another thread only within a topic, and only when the owner (Settings)
-		// or else the instance allows it
+		// a done message may reach a step on another thread only within a topic, and
+		// only when the owner (Settings) or else the instance allows it
 		boolean across = !noTopic && closesAcross(ownerId, ownerType);
 		assemble(answer, shown, mergedInto, items, stepIds, existing, noTopic, across, out);
 		for (Map<String, Object> c : settledAgain) {
-			((List<Map<String, Object>>) out.get("dropped")).add(entry(c,
-					new LinkedHashSet<>(List.of(String.valueOf(c.get("id")))), "reason", "the owner already settled this"));
+			((List<Map<String, Object>>) out.get("dropped"))
+					.add(entry(c, new LinkedHashSet<>(List.of(String.valueOf(c.get("id")))), "reason",
+							"the owner already settled this"));
 		}
 		// unfiled threads have nothing in common but being unfiled; their tasks are not
 		// grouped across threads
@@ -565,9 +585,8 @@ public final class WorkReconcile {
 	}
 
 	// the open items in one topic's plan: which are the topic's own, how many open
-	// steps each holds, and the
-	// threads feeding each; a candidate joins an item of its own topic, or any item
-	// its thread already feeds
+	// steps each holds, and the threads feeding each; a candidate joins an item of
+	// its own topic, or any item its thread already feeds
 	private static final class Items {
 		final Map<String, Set<String>> fedBy;
 		final Set<String> own = new LinkedHashSet<>();
@@ -576,9 +595,11 @@ public final class WorkReconcile {
 		final Map<String, String> stepThreads = new LinkedHashMap<>();
 		// what each existing open step says, by step id
 		final Map<String, String> stepTexts = new LinkedHashMap<>();
-		// who each existing open step is for, by step id: "me", a person's name, or absent when nobody was named
+		// who each existing open step is for, by step id: "me", a person's name, or
+		// absent when nobody was named
 		final Map<String, String> stepFor = new LinkedHashMap<>();
-		// when the owner last set an existing step's status or owner themselves, by step id
+		// when the owner last set an existing step's
+		// status or owner themselves, by step id
 		final Map<String, Object> stepOwnerSet = new LinkedHashMap<>();
 		Map<String, String> ids = new LinkedHashMap<>();
 
@@ -701,9 +722,9 @@ public final class WorkReconcile {
 
 	// turns the model's decisions into the plan; code keeps the owner rule and the
 	// size cap
-	// an existing step as the model sees it: what it says, who it is for, whether it waits on someone, the
-	// conversation it came from and the day it was made. Without these the model cannot tell whose step a
-	// done claim finishes
+	// an existing step as the model sees it: what it says, who it is for, whether
+	// it waits on someone, the conversation it came from and the day it was made.
+	// Without these the model cannot tell whose step a done claim finishes
 	private static final class StepView {
 		private final String ownerId;
 		private final String ownerType;
@@ -721,8 +742,8 @@ public final class WorkReconcile {
 
 		// one text value, or "" when there is none: a map cannot remember a null
 		private String one(String sql, String column, String id) {
-			String value = CollaborationDbUtils.<String>queryOne(sql,
-					rs -> CollaborationDbUtils.getString(rs, column), ownerId, ownerType, id);
+			String value = CollaborationDbUtils.<String>queryOne(sql, rs -> CollaborationDbUtils.getString(rs, column),
+					ownerId, ownerType, id);
 			return value == null ? "" : value;
 		}
 
@@ -731,12 +752,15 @@ public final class WorkReconcile {
 			out.put("id", shortId);
 			out.put("text", String.valueOf(step.get("text")));
 			String assignee = (String) step.get("assigneeId");
-			// as steps are stored: open with no one named is the owner's, waiting with no one named is a group's
+			// as steps are stored: open with no one named is the owner's, waiting with no
+			// one named is a group's
 			boolean waiting = "waiting".equals(step.get("status"));
 			String who = assignee == null ? (waiting ? "group" : "me")
-					: assignee.equals(selfId) ? "me" : names.computeIfAbsent(assignee,
-					id -> one("SELECT DISPLAY_NAME FROM BRAIN_PERSON WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND "
-							+ "PERSON_ID = ?", "DISPLAY_NAME", id));
+					: assignee.equals(selfId) ? "me"
+							: names.computeIfAbsent(assignee, id -> one(
+									"SELECT DISPLAY_NAME FROM BRAIN_PERSON WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND "
+											+ "PERSON_ID = ?",
+									"DISPLAY_NAME", id));
 			if (who != null && !who.isBlank()) {
 				out.put("for", who);
 				items.stepFor.put(String.valueOf(step.get("id")), who);
@@ -746,9 +770,9 @@ public final class WorkReconcile {
 			}
 			String thread = (String) step.get("threadId");
 			if (thread != null) {
-				String subject = subjects.computeIfAbsent(thread,
-						id -> one("SELECT SUBJECT FROM BRAIN_THREAD WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND "
-								+ "THREAD_ID = ?", "SUBJECT", id));
+				String subject = subjects.computeIfAbsent(thread, id -> one(
+						"SELECT SUBJECT FROM BRAIN_THREAD WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND " + "THREAD_ID = ?",
+						"SUBJECT", id));
 				if (!subject.isBlank()) {
 					out.put("thread", subject);
 				}
@@ -761,9 +785,11 @@ public final class WorkReconcile {
 		}
 	}
 
-	// a done claim from another conversation finishes a step only when the person who wrote it is the person the
-	// step is for: "Kira approved the budget", written by Kira, does not finish the owner's "Send Kira the
-	// budget". When either side is unknown (older rows, a step for nobody in particular) the words decide alone
+	// a done claim from another conversation finishes a step only when
+	// the person who wrote it is the person the step is for: "Kira
+	// approved the budget", written by Kira, does not finish the owner's
+	// "Send Kira the budget". When either side is unknown (older rows, a
+	// step for nobody in particular) the words decide alone
 	static boolean writtenByWhoItIsFor(Object by, Object stepFor) {
 		if (by == null || stepFor == null) {
 			return true;
@@ -839,8 +865,9 @@ public final class WorkReconcile {
 			switch (action) {
 			case "same_step" -> sameSteps.add(entry(c, evidence.get(id), "stepId", stepIds.get(ref)));
 			case "reassign" -> {
-				// code holds the line: only an existing step, only to the owner or a person who was named, only
-				// when that is a change, and never against what the owner set themselves after the message
+				// code holds the line: only an existing step, only to the owner or a person who
+				// was named, only when that is a change, and never against what the owner set
+				// themselves after the message
 				String stepId = stepIds.get(ref);
 				String to = c.get("assignee") == null ? "" : String.valueOf(c.get("assignee")).trim();
 				boolean named = !to.isEmpty() && !"group".equals(to) && !"unclear".equals(to);
@@ -858,8 +885,7 @@ public final class WorkReconcile {
 			}
 			case "new_step", "update" -> {
 				// code holds the line: another topic's item only through a thread that feeds
-				// it, a full item
-				// takes no more steps, and news is never a step
+				// it, a full item takes no more steps, and news is never a step
 				String taskId = items.join(ref, c);
 				if (taskId == null) {
 					leftovers.add(id);
@@ -873,10 +899,11 @@ public final class WorkReconcile {
 				}
 			}
 			case "closes" -> {
-				// code holds the line: a later message of the step's own conversation finishes it. From another
-				// thread of the topic it does so only when it names the same thing (the owner's decision,
-				// 2026-11-15): a bare done claim there matched the wrong step far more often than the right one
-				// (quillfield, 2026-11-14), and a step closed by mistake is gone from the owner's list
+				// code holds the line: a later message of the step's own conversation finishes
+				// it. From another thread of the topic it does so only when it names the same
+				// thing (the owner's decision, 2026-11-15): a bare done claim there matched the
+				// wrong step far more often than the right one (quillfield, 2026-11-14), and a
+				// step closed by mistake is gone from the owner's list
 				Map<String, Object> asked = byId.get(ref);
 				String thread = asked != null ? String.valueOf(asked.get("threadId"))
 						: items.stepThreads.get(stepIds.get(ref));
@@ -885,20 +912,22 @@ public final class WorkReconcile {
 					// a new ask never finishes an old one: it is work of its own
 					leftovers.add(id);
 				} else if (asked == null && !after(c.get("at"), items.stepOwnerSet.get(stepIds.get(ref)))) {
-					// the owner reopened this step, or took it over, after this message: it does not close it again
+					// the owner reopened this step, or took it over,
+					// after this message: it does not close it again
 					topicUpdates.add(entry(c, evidence.get(id), null, null));
 				} else if (finishes(c, thread, asked == null ? null : asked.get("at"))
 						|| (across && finishesAcross(c, said, asked == null ? null : asked.get("at"))
-								&& writtenByWhoItIsFor(c.get("by"), asked != null ? asked.get("assignee")
-										: items.stepFor.get(stepIds.get(ref))))) {
+								&& writtenByWhoItIsFor(c.get("by"),
+										asked != null ? asked.get("assignee") : items.stepFor.get(stepIds.get(ref))))) {
 					closes.add(entry(c, evidence.get(id), "closes", stepIds.containsKey(ref) ? stepIds.get(ref) : ref));
 				} else {
 					topicUpdates.add(entry(c, evidence.get(id), null, null));
 				}
 			}
 			case "drop" -> {
-				// the owner rule already left out what was not asked of the owner; what is left was asked of
-				// them directly, so it stays on their list as a loose step whatever the model thinks of it
+				// the owner rule already left out what was not asked of the owner; what is left
+				// was asked of them directly, so it stays on their list as a loose step
+				// whatever the model thinks of it
 				if (isTask(c) && "me".equals(c.get("assignee"))) {
 					leftovers.add(id);
 				} else {
@@ -1012,7 +1041,8 @@ public final class WorkReconcile {
 		return groups;
 	}
 
-	// a done claim finishes a step of the same conversation that was asked before it
+	// a done claim finishes a step of the same
+	// conversation that was asked before it
 	static boolean finishes(Map<String, Object> claim, String stepThread, Object askedAt) {
 		if (stepThread == null || !stepThread.equals(String.valueOf(claim.get("threadId")))) {
 			return false;
@@ -1021,7 +1051,8 @@ public final class WorkReconcile {
 				|| String.valueOf(claim.get("at")).compareTo(String.valueOf(askedAt)) > 0;
 	}
 
-	// a comes after b; unknown times count as after, so nothing is held back for want of a date
+	// a comes after b; unknown times count as after,
+	// so nothing is held back for want of a date
 	static boolean after(Object a, Object b) {
 		java.time.Instant x = instant(a);
 		java.time.Instant y = instant(b);
@@ -1039,12 +1070,14 @@ public final class WorkReconcile {
 		}
 	}
 
-	// the ask repeats a step of its own conversation that the owner finished or removed after this message
-	// was written: the same words, or most of the telling ones
+	// the ask repeats a step of its own conversation that
+	// the owner finished or removed after this message was
+	// written: the same words, or most of the telling ones
 	static boolean settledBefore(Map<String, Object> c, List<Map<String, Object>> settled) {
 		for (Map<String, Object> step : settled) {
-			// "not mine" is about whose the ask is, not about when: a later reminder of it is still not the owner's.
-			// A step the owner finished or removed can be asked again by newer mail
+			// "not mine" is about whose the ask is, not about when: a
+			// later reminder of it is still not the owner's. A step the
+			// owner finished or removed can be asked again by newer mail
 			boolean notMine = "not mine".equalsIgnoreCase(String.valueOf(step.get("note")).trim());
 			if (!String.valueOf(c.get("threadId")).equals(String.valueOf(step.get("threadId")))
 					|| (!notMine && (after(c.get("at"), step.get("ownerSetAt")) || c.get("at") == null))) {
@@ -1067,8 +1100,9 @@ public final class WorkReconcile {
 
 	// the owner's choice (Settings), or else the instance's
 	static boolean closesAcross(String ownerId, String ownerType) {
-		Boolean own = CollaborationDbUtils.queryOne("SELECT WORK_CLOSE_ACROSS FROM BRAIN_SETTINGS WHERE OWNER_ID = ? AND "
-				+ "OWNER_TYPE = ?", rs -> CollaborationDbUtils.getBoolean(rs, "WORK_CLOSE_ACROSS"), ownerId, ownerType);
+		Boolean own = CollaborationDbUtils.queryOne(
+				"SELECT WORK_CLOSE_ACROSS FROM BRAIN_SETTINGS WHERE OWNER_ID = ? AND " + "OWNER_TYPE = ?",
+				rs -> CollaborationDbUtils.getBoolean(rs, "WORK_CLOSE_ACROSS"), ownerId, ownerType);
 		return own == null ? instanceClosesAcross() : own;
 	}
 
@@ -1078,8 +1112,9 @@ public final class WorkReconcile {
 		return set == null || !"false".equalsIgnoreCase(set.trim());
 	}
 
-	// a done claim on another thread of the topic finishes a step when it comes after the ask and names what the
-	// step names: two or more of the step's telling words (a name, a number, a long word), and at least half of them
+	// a done claim on another thread of the topic finishes a step when it comes
+	// after the ask and names what the step names: two or more of the step's
+	// telling words (a name, a number, a long word), and at least half of them
 	static boolean finishesAcross(Map<String, Object> claim, Object stepText, Object askedAt) {
 		if (stepText == null || claim.get("text") == null || (askedAt != null && claim.get("at") != null
 				&& String.valueOf(claim.get("at")).compareTo(String.valueOf(askedAt)) <= 0)) {
@@ -1103,9 +1138,8 @@ public final class WorkReconcile {
 	}
 
 	// the same ask said again: the same words, whatever the case and punctuation. A
-	// reworded ask is left to the
-	// model's same_as, since one other name or number ("Kira's PTO", "Bob's PTO")
-	// is a different ask
+	// reworded ask is left to the model's same_as, since one other name or number
+	// ("Kira's PTO", "Bob's PTO") is a different ask
 	static boolean similar(String a, String b) {
 		String x = words(a);
 		return !x.isEmpty() && x.equals(words(b));
@@ -1246,7 +1280,8 @@ public final class WorkReconcile {
 		Map<String, Object> params = new LinkedHashMap<>();
 		params.put("temperature", 0);
 		params.put("schema", schema);
-		// grouping is where judgement matters, so it may think harder than reading and tidying do
+		// grouping is where judgement matters, so it
+		// may think harder than reading and tidying do
 		String effort = TIDY_INSTRUCTIONS.equals(instructions) ? null
 				: Utility.getDIHelperProperty(Constants.COLLAB_WORK_GROUP_EFFORT);
 		if (effort == null || effort.isBlank()) {

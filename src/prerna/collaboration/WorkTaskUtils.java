@@ -49,7 +49,6 @@ import prerna.reactor.agent.runtime.AgentCodeExecutionContext;
 
 // Work items (WORK_TASK): an outcome the owner is driving.
 // Steps live in WORK_THREAD_STEP with TASK_ID set; a step with no task is a loose step under its topic.
-// Plan: AGENTS_TASKS/teamwork/wiki/work-items-plan-2026-11-02.md
 public final class WorkTaskUtils {
 
 	public static final String WORK = "work";
@@ -80,13 +79,15 @@ public final class WorkTaskUtils {
 		Map<String, Integer> counts = new HashMap<>();
 		List<Object> params = new ArrayList<>(List.of(ownerId, ownerType, ownerId, ownerType, ACCEPTED));
 		params.addAll(OPEN_STATUSES);
-		CollaborationDbUtils.query("SELECT x.TOPIC_ID, COUNT(DISTINCT t.TASK_ID) FROM WORK_TASK_TOPIC x JOIN WORK_TASK t"
-				+ " ON t.OWNER_ID = x.OWNER_ID AND t.OWNER_TYPE = x.OWNER_TYPE AND t.TASK_ID = x.TASK_ID"
-				+ " WHERE x.OWNER_ID = ? AND x.OWNER_TYPE = ? AND t.OWNER_ID = ? AND t.OWNER_TYPE = ? AND t.STATE = ?"
-				+ " AND t.STATUS IN (" + CollaborationDbUtils.placeholders(OPEN_STATUSES.size()) + ") GROUP BY x.TOPIC_ID",
-				rs -> counts.put(rs.getString(1), rs.getInt(2)), params.toArray());
+		CollaborationDbUtils
+				.query("SELECT x.TOPIC_ID, COUNT(DISTINCT t.TASK_ID) FROM WORK_TASK_TOPIC x JOIN WORK_TASK t"
+						+ " ON t.OWNER_ID = x.OWNER_ID AND t.OWNER_TYPE = x.OWNER_TYPE AND t.TASK_ID = x.TASK_ID"
+						+ " WHERE x.OWNER_ID = ? AND x.OWNER_TYPE = ? AND t.OWNER_ID = ? AND t.OWNER_TYPE = ? AND t.STATE = ?"
+						+ " AND t.STATUS IN (" + CollaborationDbUtils.placeholders(OPEN_STATUSES.size())
+						+ ") GROUP BY x.TOPIC_ID", rs -> counts.put(rs.getString(1), rs.getInt(2)), params.toArray());
 		return counts;
 	}
+
 	public static final String ACCEPTED = "accepted";
 
 	static final Set<String> STEP_OPEN = Set.of("open", "waiting");
@@ -97,7 +98,8 @@ public final class WorkTaskUtils {
 	private static final String STEP_COLUMNS = "STEP_ID, THREAD_ID, TASK_ID, TEXT, KIND, STATUS, STEP_OWNER_ID, "
 			+ "DUE_AT, LINK_TOPIC_ID, ORIGIN, NOTE, CLOSED_BY, OWNER_SET_AT, CREATED_AT, UPDATED_AT";
 	private static final int MAX_TITLE = 255;
-	// more than a busy owner has open at once; what is cut is counted (workItemTotal, looseStepTotal)
+	// more than a busy owner has open at once; what is
+	// cut is counted (workItemTotal, looseStepTotal)
 	/** The note on a step whose mail did not say who it is for. */
 	public static final String UNCLEAR_WHO = "unclear who";
 
@@ -175,11 +177,14 @@ public final class WorkTaskUtils {
 			// a step nobody was named for (a group ask) counts as the owner's
 			task.put("mine", steps.stream()
 					.anyMatch(step -> step.get("assigneeId") == null || step.get("assigneeId").equals(self)));
-			// needs the owner now: one of their open steps is from a conversation the inbox did not set aside as
-			// only for their information or as waiting on someone else (a step made by hand has no conversation)
-			task.put("needsYou", steps.stream()
-					.anyMatch(step -> (step.get("assigneeId") == null || step.get("assigneeId").equals(self))
-							&& "open".equals(step.get("status")) && (step.get("inbox") == null || !ASIDE.contains(step.get("inbox")))));
+			// needs the owner now: one of their open steps is from a conversation the inbox
+			// did not set aside as only for their information or as waiting on someone else
+			// (a step made by hand has no conversation)
+			task.put("needsYou",
+					steps.stream()
+							.anyMatch(step -> (step.get("assigneeId") == null || step.get("assigneeId").equals(self))
+									&& "open".equals(step.get("status"))
+									&& (step.get("inbox") == null || !ASIDE.contains(step.get("inbox")))));
 			putRooms(task, rooms.get(taskId));
 		}
 
@@ -245,8 +250,9 @@ public final class WorkTaskUtils {
 	}
 
 	/**
-	 * Steps on these threads that the owner finished or removed themselves, newest first: reconcile does not make
-	 * them again from mail that is older than the owner's change.
+	 * Steps on these threads that the owner finished or removed themselves, newest
+	 * first: reconcile does not make them again from mail that is older than the
+	 * owner's change.
 	 */
 	static List<Map<String, Object>> settled(String ownerId, String ownerType, Collection<String> threadIds) {
 		if (threadIds.isEmpty()) {
@@ -254,9 +260,10 @@ public final class WorkTaskUtils {
 		}
 		List<Object> params = new ArrayList<>(List.of(ownerId, ownerType, DONE, DROPPED));
 		params.addAll(threadIds);
-		return CollaborationDbUtils.query("SELECT " + STEP_COLUMNS + " FROM WORK_THREAD_STEP" + OWNED
-				+ " AND STATUS IN (?, ?) AND OWNER_SET_AT IS NOT NULL AND THREAD_ID IN ("
-				+ CollaborationDbUtils.placeholders(threadIds.size()) + ") ORDER BY OWNER_SET_AT DESC",
+		return CollaborationDbUtils.query(
+				"SELECT " + STEP_COLUMNS + " FROM WORK_THREAD_STEP" + OWNED
+						+ " AND STATUS IN (?, ?) AND OWNER_SET_AT IS NOT NULL AND THREAD_ID IN ("
+						+ CollaborationDbUtils.placeholders(threadIds.size()) + ") ORDER BY OWNER_SET_AT DESC",
 				WorkTaskUtils::mapStep, params.toArray());
 	}
 
@@ -535,8 +542,9 @@ public final class WorkTaskUtils {
 		if (args.containsKey("assigneeId")) {
 			CollaborationDbUtils.addSet(sets, values, "STEP_OWNER_ID", assignee);
 		}
-		// the owner's own word on whether it is done and whose it is: the next build keeps it (EDITED), and mail
-		// from before this moment neither closes the step again nor brings it back
+		// the owner's own word on whether it is done and whose it is: the next build
+		// keeps it (EDITED), and mail from before this moment neither closes the step
+		// again nor brings it back
 		if (!BRAIN.equals(origin) && (status != null || args.containsKey("assigneeId"))) {
 			CollaborationDbUtils.addSet(sets, values, "OWNER_SET_AT", now);
 			if (args.containsKey("assigneeId") && !args.containsKey("text")) {
@@ -555,7 +563,8 @@ public final class WorkTaskUtils {
 			String task = taskId != null ? taskId : (String) before.get("taskId");
 			if (task != null) {
 				touch(conn, ownerId, ownerType, task, now);
-				// the last step closing closes its item; a step reopened reopens an item closed that way
+				// the last step closing closes its item; a step
+				// reopened reopens an item closed that way
 				settleTasks(conn, ownerId, ownerType, List.of(task), now);
 			}
 		});
@@ -688,10 +697,9 @@ public final class WorkTaskUtils {
 					ownerId, ownerType, taskId, roomId)) {
 				return;
 			}
-			CollaborationDbUtils.update(
-					"INSERT INTO WORK_TASK_ROOM (OWNER_ID, OWNER_TYPE, TASK_ID, ROOM_ID, CREATED_AT) "
-							+ "VALUES (?, ?, ?, ?, ?)",
-					ownerId, ownerType, taskId, roomId, CollaborationDbUtils.now());
+			CollaborationDbUtils
+					.update("INSERT INTO WORK_TASK_ROOM (OWNER_ID, OWNER_TYPE, TASK_ID, ROOM_ID, CREATED_AT) "
+							+ "VALUES (?, ?, ?, ?, ?)", ownerId, ownerType, taskId, roomId, CollaborationDbUtils.now());
 		}
 	}
 
@@ -716,10 +724,9 @@ public final class WorkTaskUtils {
 			}
 			BrainTopicRoomUtils.requireChat(user, roomId);
 		}
-		String userId = user.getPrimaryLoginToken().getId();
-		RoomMessageStore.appendRoomMessages(intoRoomId, fromRoomId, userId);
+		RoomMessageStore.appendRoomMessages(intoRoomId, fromRoomId, owner);
 		// the messages are saved in the kept chat, so a failure from here on loses none
-		if (!ModelInferenceLogsUtils.doSetRoomToInactive(userId, fromRoomId)) {
+		if (!ModelInferenceLogsUtils.doSetRoomToInactive(owner, fromRoomId)) {
 			throw new IllegalStateException(
 					"The chats were merged, but the merged chat could not be removed. Remove it from your chats.");
 		}
@@ -759,29 +766,27 @@ public final class WorkTaskUtils {
 	 * lastActivity. A chat the owner closed is left out. Every task id given has an
 	 * entry. Two queries however many tasks.
 	 */
-	static Map<String, List<Map<String, Object>>> roomsByTask(String ownerId, String ownerType,
-			List<String> taskIds) {
+	static Map<String, List<Map<String, Object>>> roomsByTask(String ownerId, String ownerType, List<String> taskIds) {
 		Map<String, List<Map<String, Object>>> byTask = new LinkedHashMap<>();
 		taskIds.forEach(taskId -> byTask.put(taskId, new ArrayList<>()));
 		if (taskIds.isEmpty()) {
 			return byTask;
 		}
-		List<Map<String, Object>> links = CollaborationDbUtils.query(
-				"SELECT TASK_ID, ROOM_ID, CREATED_AT FROM WORK_TASK_ROOM" + OWNED + " AND TASK_ID IN ("
-						+ CollaborationDbUtils.placeholders(taskIds.size()) + ") ORDER BY CREATED_AT DESC",
-				rs -> {
-					Map<String, Object> room = new LinkedHashMap<>();
-					room.put("taskId", rs.getString("TASK_ID"));
-					room.put("id", rs.getString("ROOM_ID"));
-					putIfNotNull(room, "linkedAt", CollaborationDbUtils.getTimestamp(rs, "CREATED_AT"));
-					return room;
-				}, concat(List.of(ownerId, ownerType), taskIds));
+		List<Map<String, Object>> links = CollaborationDbUtils
+				.query("SELECT TASK_ID, ROOM_ID, CREATED_AT FROM WORK_TASK_ROOM" + OWNED + " AND TASK_ID IN ("
+						+ CollaborationDbUtils.placeholders(taskIds.size()) + ") ORDER BY CREATED_AT DESC", rs -> {
+							Map<String, Object> room = new LinkedHashMap<>();
+							room.put("taskId", rs.getString("TASK_ID"));
+							room.put("id", rs.getString("ROOM_ID"));
+							putIfNotNull(room, "linkedAt", CollaborationDbUtils.getTimestamp(rs, "CREATED_AT"));
+							return room;
+						}, concat(List.of(ownerId, ownerType), taskIds));
 		if (links.isEmpty()) {
 			return byTask;
 		}
 		// the chat's name and last activity live with the chat, not the link
 		Map<String, Map<String, Object>> chats = new LinkedHashMap<>();
-		for (Map<String, Object> chat : ModelInferenceLogsUtils.getActiveRoomSummaries(ownerId,
+		for (Map<String, Object> chat : ModelInferenceLogsUtils.getActiveRoomSummaries(Pair.with(ownerId, ownerType),
 				links.stream().map(room -> (String) room.get("id")).distinct().toList())) {
 			chats.put((String) chat.get("ROOM_ID"), chat);
 		}
@@ -829,7 +834,10 @@ public final class WorkTaskUtils {
 		return step;
 	}
 
-	/** What a card says first when its sender's domain only resembles a known organisation. */
+	/**
+	 * What a card says first when its sender's domain only resembles a known
+	 * organisation.
+	 */
 	static final String SENDER_WARNING = "Check the sender: ";
 
 	// conversations whose card carries a sender warning, with the warning
@@ -837,7 +845,8 @@ public final class WorkTaskUtils {
 		Map<String, String> out = new HashMap<>();
 		CollaborationDbUtils.query("SELECT THREAD_ID, REASONS_JSON FROM WORK_ITEM" + OWNED
 				+ " AND THREAD_ID IS NOT NULL AND REASONS_JSON LIKE ?", rs -> {
-					List<Object> reasons = CollaborationDbUtils.parseList(CollaborationDbUtils.getString(rs, "REASONS_JSON"));
+					List<Object> reasons = CollaborationDbUtils
+							.parseList(CollaborationDbUtils.getString(rs, "REASONS_JSON"));
 					if (reasons != null) {
 						for (Object reason : reasons) {
 							if (String.valueOf(reason).startsWith(SENDER_WARNING)) {
@@ -850,8 +859,9 @@ public final class WorkTaskUtils {
 		return out;
 	}
 
-	// a step's conversation verdict and sender warning. A warned conversation never counts as needing the owner
-	// on the card's word; the owner setting the step themselves still outranks both.
+	// a step's conversation verdict and sender warning. A warned conversation never
+	// counts as needing the owner on the card's word; the owner setting the step
+	// themselves still outranks both.
 	private static void mark(Map<String, Object> step, Map<String, String> inbox, Map<String, String> warnings) {
 		String verdict = verdict(step, inbox);
 		String warning = warnings.get(step.get("threadId"));
@@ -864,21 +874,24 @@ public final class WorkTaskUtils {
 		putIfNotNull(step, "inbox", verdict);
 	}
 
-	// the conversation's verdict for a step, unless the owner has set the step themselves (kept it, took it over,
-	// reopened it): their word outranks a card that set the conversation aside
+	// the conversation's verdict for a step, unless the owner has set the step
+	// themselves (kept it, took it over, reopened it): their word outranks a card
+	// that set the conversation aside
 	private static String verdict(Map<String, Object> step, Map<String, String> inbox) {
 		String verdict = inbox.get(step.get("threadId"));
 		return verdict != null && ASIDE.contains(verdict) && step.get("ownerSetAt") != null ? null : verdict;
 	}
 
-	// inbox verdicts that set a conversation aside: the owner is only informed, or is waiting on someone else
-	// or the conversation is only from people the owner has never worked with
+	// inbox verdicts that set a conversation aside: the owner is only informed, or
+	// is waiting on someone else or the conversation is only from people the owner
+	// has never worked with
 	static final String OUTSIDE = "outside";
 	static final Set<String> ASIDE = Set.of("fyi", "waiting", OUTSIDE);
 
 	/**
-	 * What the inbox decided for each conversation that has a card: needs_me, waiting or fyi. A step carries its
-	 * conversation's verdict so the list can put what needs the owner first.
+	 * What the inbox decided for each conversation that has a card: needs_me,
+	 * waiting or fyi. A step carries its conversation's verdict so the list can put
+	 * what needs the owner first.
 	 */
 	static Map<String, String> inbox(String ownerId, String ownerType) {
 		Map<String, String> out = new HashMap<>();
@@ -887,7 +900,8 @@ public final class WorkTaskUtils {
 					String status = rs.getString("STATUS");
 					String verdict = "waiting".equals(status) ? "waiting"
 							: "fyi".equals(rs.getString("ASK_TYPE")) ? "fyi" : "needs_me";
-					// a card that is finished or dismissed no longer says the conversation needs the owner
+					// a card that is finished or dismissed no
+					// longer says the conversation needs the owner
 					if ("needs_me".equals(verdict) && !"open".equals(status)) {
 						out.remove(rs.getString("THREAD_ID"));
 					} else {
@@ -902,7 +916,8 @@ public final class WorkTaskUtils {
 		return out;
 	}
 
-	// a person's organisation, or the address itself on free mail, which is nobody's organisation
+	// a person's organisation, or the address itself
+	// on free mail, which is nobody's organisation
 	private static String orgKey(String email) {
 		String domain = BrainMailImport.domain(email);
 		String org = domain == null ? null : BrainOrgDomains.org(domain);
@@ -910,33 +925,37 @@ public final class WorkTaskUtils {
 	}
 
 	/**
-	 * Conversations with an open step where nobody the owner works with has written and the owner has not either:
-	 * a survey invitation, a stranger's offer. The owner works with their colleagues, their VIPs, the members of
-	 * their topics, and anyone at an organisation they have written on a conversation with.
+	 * Conversations with an open step where nobody the owner works with has written
+	 * and the owner has not either: a survey invitation, a stranger's offer. The
+	 * owner works with their colleagues, their VIPs, the members of their topics,
+	 * and anyone at an organisation they have written on a conversation with.
 	 */
 	static Set<String> outside(String ownerId, String ownerType) {
-		// read flat and worked out here: asked of the database as one statement this took most of a second on a
-		// mailbox of 8,000 messages, on every reading of the work list
+		// read flat and worked out here: asked of the database as
+		// one statement this took most of a second on a mailbox
+		// of 8,000 messages, on every reading of the work list
 		Map<String, String> emails = new HashMap<>();
 		Set<String> mine = new java.util.HashSet<>();
 		Set<String> knownPeople = new java.util.HashSet<>();
-		CollaborationDbUtils.query("SELECT PERSON_ID, EMAIL_NORM, RELATIONSHIP, IS_VIP FROM BRAIN_PERSON" + OWNED, rs -> {
-			String id = rs.getString(1);
-			String relationship = rs.getString(3);
-			if (rs.getString(2) != null) {
-				emails.put(id, rs.getString(2));
-			}
-			if ("self".equals(relationship)) {
-				mine.add(id);
-			}
-			if ("self".equals(relationship) || "colleague".equals(relationship)
-					|| Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IS_VIP"))) {
-				knownPeople.add(id);
-			}
-			return null;
-		}, ownerId, ownerType);
-		knownPeople.addAll(CollaborationDbUtils.query("SELECT DISTINCT PERSON_ID FROM BRAIN_TOPIC_PERSON" + OWNED
-				+ " AND STATE = ?", rs -> rs.getString(1), ownerId, ownerType, BrainTopicUtils.MEMBER));
+		CollaborationDbUtils.query("SELECT PERSON_ID, EMAIL_NORM, RELATIONSHIP, IS_VIP FROM BRAIN_PERSON" + OWNED,
+				rs -> {
+					String id = rs.getString(1);
+					String relationship = rs.getString(3);
+					if (rs.getString(2) != null) {
+						emails.put(id, rs.getString(2));
+					}
+					if ("self".equals(relationship)) {
+						mine.add(id);
+					}
+					if ("self".equals(relationship) || "colleague".equals(relationship)
+							|| Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IS_VIP"))) {
+						knownPeople.add(id);
+					}
+					return null;
+				}, ownerId, ownerType);
+		knownPeople.addAll(CollaborationDbUtils.query(
+				"SELECT DISTINCT PERSON_ID FROM BRAIN_TOPIC_PERSON" + OWNED + " AND STATE = ?", rs -> rs.getString(1),
+				ownerId, ownerType, BrainTopicUtils.MEMBER));
 		// who wrote on each conversation
 		Map<String, Set<String>> writers = new HashMap<>();
 		CollaborationDbUtils.query("SELECT DISTINCT THREAD_ID, SENDER_PERSON_ID FROM BRAIN_MESSAGE" + OWNED
@@ -958,8 +977,9 @@ public final class WorkTaskUtils {
 		}
 		// a conversation is outside until someone the owner works with shows up on it
 		Set<String> out = new java.util.HashSet<>();
-		for (String thread : CollaborationDbUtils.query("SELECT DISTINCT THREAD_ID FROM WORK_THREAD_STEP" + OWNED
-				+ " AND STATUS = ? AND THREAD_ID IS NOT NULL", rs -> rs.getString(1), ownerId, ownerType, "open")) {
+		for (String thread : CollaborationDbUtils.query(
+				"SELECT DISTINCT THREAD_ID FROM WORK_THREAD_STEP" + OWNED + " AND STATUS = ? AND THREAD_ID IS NOT NULL",
+				rs -> rs.getString(1), ownerId, ownerType, "open")) {
 			List<String> addresses = writers.getOrDefault(thread, Set.of()).stream().map(emails::get)
 					.filter(java.util.Objects::nonNull).toList();
 			if (!addresses.isEmpty() && addresses.stream().noneMatch(address -> known.contains(orgKey(address)))) {
@@ -974,8 +994,8 @@ public final class WorkTaskUtils {
 		return CollaborationDbUtils.query("SELECT " + STEP_COLUMNS + ", (SELECT p.DISPLAY_NAME FROM BRAIN_PERSON p "
 				+ "WHERE p.OWNER_ID = WORK_THREAD_STEP.OWNER_ID AND p.OWNER_TYPE = WORK_THREAD_STEP.OWNER_TYPE AND "
 				+ "p.PERSON_ID = WORK_THREAD_STEP.STEP_OWNER_ID) AS ASSIGNEE_NAME, "
-				// what closed it when a message did: what the message said and the conversation it was on, so the
-				// owner can see a wrong close and reopen the step
+				// what closed it when a message did: what the message said and the conversation
+				// it was on, so the owner can see a wrong close and reopen the step
 				+ "(SELECT c.TEXT FROM WORK_CANDIDATE c WHERE c.OWNER_ID = WORK_THREAD_STEP.OWNER_ID AND c.OWNER_TYPE = "
 				+ "WORK_THREAD_STEP.OWNER_TYPE AND c.CANDIDATE_ID = WORK_THREAD_STEP.CLOSED_BY) AS CLOSED_TEXT, "
 				+ "(SELECT th.SUBJECT FROM WORK_CANDIDATE c JOIN BRAIN_THREAD th ON th.OWNER_ID = c.OWNER_ID AND "
@@ -993,8 +1013,8 @@ public final class WorkTaskUtils {
 						: new Object[] { ownerId, ownerType, taskId, WorkWorkspaceUtils.DISMISSED });
 	}
 
-	// every work item's steps and topics, read once each: a list of some hundred items asked item by item was
-	// most of the time the work list took
+	// every work item's steps and topics, read once each: a list of some hundred
+	// items asked item by item was most of the time the work list took
 	private static Map<String, List<Map<String, Object>>> stepsByTask(String ownerId, String ownerType) {
 		Map<String, List<Map<String, Object>>> out = new HashMap<>();
 		for (Map<String, Object> step : steps(ownerId, ownerType, null)) {
@@ -1005,18 +1025,19 @@ public final class WorkTaskUtils {
 
 	private static Map<String, List<Map<String, Object>>> topicsByTask(String ownerId, String ownerType) {
 		Map<String, List<Map<String, Object>>> out = new HashMap<>();
-		CollaborationDbUtils.query("SELECT l.TASK_ID, l.TOPIC_ID, l.IS_PRIMARY, t.NAME FROM WORK_TASK_TOPIC l LEFT JOIN "
-				+ "BRAIN_TOPIC t ON t.OWNER_ID = l.OWNER_ID AND t.OWNER_TYPE = l.OWNER_TYPE AND t.TOPIC_ID = l.TOPIC_ID "
-				+ "WHERE l.OWNER_ID = ? AND l.OWNER_TYPE = ? ORDER BY l.IS_PRIMARY DESC, t.NAME", rs -> {
-					Map<String, Object> t = new LinkedHashMap<>();
-					t.put("id", rs.getString("TOPIC_ID"));
-					t.put("name", CollaborationDbUtils.getString(rs, "NAME"));
-					if (Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IS_PRIMARY"))) {
-						t.put("primary", true);
-					}
-					out.computeIfAbsent(rs.getString("TASK_ID"), k -> new ArrayList<>()).add(t);
-					return null;
-				}, ownerId, ownerType);
+		CollaborationDbUtils
+				.query("SELECT l.TASK_ID, l.TOPIC_ID, l.IS_PRIMARY, t.NAME FROM WORK_TASK_TOPIC l LEFT JOIN "
+						+ "BRAIN_TOPIC t ON t.OWNER_ID = l.OWNER_ID AND t.OWNER_TYPE = l.OWNER_TYPE AND t.TOPIC_ID = l.TOPIC_ID "
+						+ "WHERE l.OWNER_ID = ? AND l.OWNER_TYPE = ? ORDER BY l.IS_PRIMARY DESC, t.NAME", rs -> {
+							Map<String, Object> t = new LinkedHashMap<>();
+							t.put("id", rs.getString("TOPIC_ID"));
+							t.put("name", CollaborationDbUtils.getString(rs, "NAME"));
+							if (Boolean.TRUE.equals(CollaborationDbUtils.getBoolean(rs, "IS_PRIMARY"))) {
+								t.put("primary", true);
+							}
+							out.computeIfAbsent(rs.getString("TASK_ID"), k -> new ArrayList<>()).add(t);
+							return null;
+						}, ownerId, ownerType);
 		return out;
 	}
 
@@ -1065,8 +1086,9 @@ public final class WorkTaskUtils {
 		}
 	}
 
-	// drops the topic links the owner called wrong; the first link left becomes primary if the primary went,
-	// and steps filed under a dropped topic follow the primary
+	// drops the topic links the owner called wrong; the first
+	// link left becomes primary if the primary went, and
+	// steps filed under a dropped topic follow the primary
 	private static void unlinkTopics(java.sql.Connection conn, String ownerId, String ownerType, String taskId,
 			List<String> dropIds, List<String> keepIds) throws SQLException {
 		List<String> drop = dropIds.stream().filter(topicId -> !keepIds.contains(topicId)).toList();
@@ -1105,7 +1127,10 @@ public final class WorkTaskUtils {
 				BRAIN.equals(origin) ? PROPOSED : ACCEPTED, now);
 	}
 
-	/** After a build: every item with steps is checked once, so closes and reopens follow the steps. */
+	/**
+	 * After a build: every item with steps is checked once, so closes and reopens
+	 * follow the steps.
+	 */
 	public static void settleAll(String ownerId, String ownerType) {
 		List<String> tasks = CollaborationDbUtils.query(
 				"SELECT DISTINCT TASK_ID FROM WORK_THREAD_STEP WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TASK_ID IS NOT NULL",
@@ -1117,12 +1142,16 @@ public final class WorkTaskUtils {
 		CollaborationDbUtils.inTransaction(conn -> settleTasks(conn, ownerId, ownerType, tasks, now));
 	}
 
-	// A work item is finished when its last step is: no open or waiting step left, at least one step, and not
-	// ongoing. The timeline says so in its text, so a reopened step can tell an item closed this way from one the
-	// owner closed (which stays closed).
+	// A work item is finished when its last step is: no open or waiting step left,
+	// at least one step, and not ongoing. The timeline says so in its text, so a
+	// reopened step can tell an item closed this way from one the owner closed
+	// (which stays closed).
 	static final String ALL_STEPS_FINISHED = "all its steps are finished";
 
-	/** Closes the items in taskIds whose steps are all finished; reopens a closed-this-way item that has an open step. */
+	/**
+	 * Closes the items in taskIds whose steps are all finished; reopens a
+	 * closed-this-way item that has an open step.
+	 */
 	static void settleTasks(java.sql.Connection conn, String ownerId, String ownerType, Collection<String> taskIds,
 			Timestamp now) throws SQLException {
 		for (String taskId : taskIds) {
@@ -1148,22 +1177,24 @@ public final class WorkTaskUtils {
 			boolean finished = (int) row.get("total") > 0 && (int) row.get("open") == 0
 					&& !Boolean.TRUE.equals(row.get("ongoing"));
 			if (OPEN_STATUSES.contains(status) && finished && !ownerOpenedSince(conn, ownerId, ownerType, taskId)) {
-				CollaborationDbUtils.update(conn, "UPDATE WORK_TASK SET STATUS = ?, CLOSED_AT = ?, UPDATED_AT = ?"
-						+ OWNED + " AND TASK_ID = ?", DONE, now, now, ownerId, ownerType, taskId);
+				CollaborationDbUtils.update(conn,
+						"UPDATE WORK_TASK SET STATUS = ?, CLOSED_AT = ?, UPDATED_AT = ?" + OWNED + " AND TASK_ID = ?",
+						DONE, now, now, ownerId, ownerType, taskId);
 				insertUpdate(conn, ownerId, ownerType, taskId, "status",
 						"Status: " + status + " -> " + DONE + " (" + ALL_STEPS_FINISHED + ")", null, BRAIN, now);
-			} else if (DONE.equals(status) && (int) row.get("open") > 0 && closedThisWay(conn, ownerId, ownerType,
-					taskId)) {
-				CollaborationDbUtils.update(conn, "UPDATE WORK_TASK SET STATUS = ?, CLOSED_AT = ?, UPDATED_AT = ?"
-						+ OWNED + " AND TASK_ID = ?", ACTIVE, null, now, ownerId, ownerType, taskId);
+			} else if (DONE.equals(status) && (int) row.get("open") > 0
+					&& closedThisWay(conn, ownerId, ownerType, taskId)) {
+				CollaborationDbUtils.update(conn,
+						"UPDATE WORK_TASK SET STATUS = ?, CLOSED_AT = ?, UPDATED_AT = ?" + OWNED + " AND TASK_ID = ?",
+						ACTIVE, null, now, ownerId, ownerType, taskId);
 				insertUpdate(conn, ownerId, ownerType, taskId, "status",
 						"Status: " + DONE + " -> " + ACTIVE + " (a step is open again)", null, BRAIN, now);
 			}
 		}
 	}
 
-	// the owner set the item's status themselves after its last step changed (reopened a finished item, say):
-	// their word stands until a step changes again
+	// the owner set the item's status themselves after its last step changed
+	// (reopened a finished item, say): their word stands until a step changes again
 	private static boolean ownerOpenedSince(java.sql.Connection conn, String ownerId, String ownerType, String taskId)
 			throws SQLException {
 		List<Timestamp> owners = CollaborationDbUtils.query(conn,
@@ -1267,7 +1298,6 @@ public final class WorkTaskUtils {
 		return value;
 	}
 
-	@SuppressWarnings("unchecked")
 	private static List<String> strings(Object value) {
 		List<String> out = new ArrayList<>();
 		if (value instanceof List<?> list) {

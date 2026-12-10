@@ -59,6 +59,9 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.om.HeadersException;
 import prerna.om.IStringExportProcessor;
 import prerna.om.Insight;
+import prerna.om.ThreadStore;
+import prerna.auth.User;
+import prerna.util.insight.InsightUtility;
 import prerna.poi.main.helper.excel.ExcelSheetFileIterator;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.PandasInterpreter;
@@ -72,6 +75,7 @@ import prerna.reactor.imports.ImportUtility;
 import prerna.sablecc2.om.task.BasicIteratorTask;
 import prerna.util.Constants;
 import prerna.util.Utility;
+import prerna.util.sandbox.SandboxPaths;
 
 public class PandasFrame extends AbstractTableDataFrame {
 
@@ -82,6 +86,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 
 	public static final String NUMPY_IMPORT_VAR = "np";
 	public static final String NUMPY_IMPORT_STRING = "import numpy as " + NUMPY_IMPORT_VAR;
+
+	/** Folder in a session's cache folder where the worker writes a query export. */
+	static final String EXPORT_FOLDER = "_export";
 
 	static Map<String, SemossDataType> pyS = new HashMap<>();
 	static Map<String, Object> pyJ = new HashMap<>();
@@ -237,6 +244,16 @@ public class PandasFrame extends AbstractTableDataFrame {
 			String importNumpyS = new StringBuilder(NUMPY_IMPORT_STRING).toString();
 			// generate the script
 			String fileLocation = newFile.getAbsolutePath();
+			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+				Insight in = this.pyTranslator.getGlobalStoreInsight();
+				if (in != null && in.getUser() != null) {
+					prerna.util.sandbox.ISandbox sandbox = in.getUser().getSandbox();
+					if (sandbox.capabilities().needsSync()) {
+						sandbox.grantFolder(fileLocation);
+					}
+					fileLocation = sandbox.resolvePath(fileLocation);
+				}
+			}
 			String loadS = PandasSyntaxHelper.getJsonFileRead(PANDAS_IMPORT_VAR, NUMPY_IMPORT_VAR, fileLocation,
 					tableName, dataTypeMap);
 
@@ -298,7 +315,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		CsvQueryStruct qs = it.getQs();
 		String importPandasS = new StringBuilder(PANDAS_IMPORT_STRING).toString();
 		String importNumpyS = new StringBuilder(NUMPY_IMPORT_STRING).toString();
-		String fileLocation = it.getFileLocation();
+		String fileLocation = workerPath(new File(it.getFileLocation()));
 		// apply limit for import
 		long limit = qs.getLimit();
 		String loadS = PandasSyntaxHelper.getCsvFileRead(PANDAS_IMPORT_VAR, NUMPY_IMPORT_VAR, fileLocation, tableName,
@@ -402,7 +419,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 		ParquetQueryStruct qs = it.getQs();
 		String importPandasS = new StringBuilder(PANDAS_IMPORT_STRING).toString();
 		String importNumpyS = new StringBuilder(NUMPY_IMPORT_STRING).toString();
-		String fileLocation = it.getFileLocation();
+		String fileLocation = workerPath(new File(it.getFileLocation()));
 		String loadS = PandasSyntaxHelper.getParquetFileRead(PANDAS_IMPORT_VAR, NUMPY_IMPORT_VAR, fileLocation,
 				tableName);
 		// apply limit for import
@@ -886,11 +903,12 @@ public class PandasFrame extends AbstractTableDataFrame {
 		cf.setFrameCacheLocation(frameFilePath);
 
 		// trying to write the pickle instead
-		frameFilePath = frameFilePath.replace("\\", "/");
+		File pickleFile = new File(frameFilePath.replace("\\", "/"));
 
 		String[] commands = new String[] { "import pickle",
-				PandasSyntaxHelper.getWritePandasToPickle("pickle", this.frameName, frameFilePath) };
+				PandasSyntaxHelper.getWritePandasToPickle("pickle", this.frameName, workerPath(pickleFile)) };
 		pyTranslator.runEmptyPy(commands);
+		pullFromWorker(pickleFile);
 
 		// also save the meta details
 		this.saveMeta(cf, folderDir, this.frameName, cipher);
@@ -906,7 +924,8 @@ public class PandasFrame extends AbstractTableDataFrame {
 		// set the wrapper frame name once the frame name is set
 		this.wrapperFrameName = getWrapperName();
 		String[] commands = new String[] { PANDAS_IMPORT_STRING, "import pickle", "import smssutil",
-				PandasSyntaxHelper.getReadPickleToPandas(PANDAS_IMPORT_VAR, cf.getFrameCacheLocation(), this.frameName),
+				PandasSyntaxHelper.getReadPickleToPandas(PANDAS_IMPORT_VAR,
+						workerPath(new File(cf.getFrameCacheLocation())), this.frameName),
 				PandasSyntaxHelper.makeWrapper(this.wrapperFrameName, this.frameName) };
 
 		pyTranslator.runEmptyPy(commands);
@@ -1061,6 +1080,47 @@ public class PandasFrame extends AbstractTableDataFrame {
 		}
 	}
 
+	/** The path to give the Python worker for a host file, deposited in a sandbox that needs it. */
+	private String workerPath(File file) {
+		Insight in = this.pyTranslator.getGlobalStoreInsight();
+		return SandboxPaths.toWorkerPath(in == null ? null : in.getUser(), file.getAbsolutePath(), true);
+	}
+
+	/** Brings a file the Python worker wrote into the host path, for a sandbox with its own copies. */
+	private void pullFromWorker(File file) {
+		Insight in = this.pyTranslator.getGlobalStoreInsight();
+		SandboxPaths.pullFromWorker(in == null ? null : in.getUser(), file.getAbsolutePath());
+	}
+
+	/**
+	 * Where the Python worker writes a query export for Java to read back. Without a sandbox that is the
+	 * insight cache. With one the worker only reaches folders it was granted, not the cache root, so
+	 * the export goes in a folder of the user's own session, which is granted to it. That folder is
+	 * still under the cache root, which the CSV download checks for.
+	 *
+	 * @return the folder, created if needed
+	 */
+	File exportFolder() {
+		String cache = Utility.getInsightCacheDir();
+		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
+			Insight in = this.pyTranslator.getGlobalStoreInsight();
+			User user = in == null ? null : in.getUser();
+			if (user != null) {
+				// A request with no session (the JDBC CSV endpoint) must not fall back to one folder
+				// every user shares, so it gets a folder of this insight alone.
+				String sessionId = ThreadStore.getSessionId();
+				String owner = sessionId != null ? InsightUtility.getFolderDirSessionId(sessionId)
+						: "no-session-" + in.getInsightId();
+				File folder = new File(Utility.normalizePath(cache + "/" + owner + "/" + EXPORT_FOLDER));
+				folder.mkdirs();
+				// asking again for a folder already granted does nothing
+				user.getSandbox().grantFolder(folder.getAbsolutePath());
+				return folder;
+			}
+		}
+		return new File(cache);
+	}
+
 	@Override
 	public Object queryCSV(String sql) {
 		sql = StringEscapeUtils.unescapeHtml3(sql);
@@ -1073,9 +1133,9 @@ public class PandasFrame extends AbstractTableDataFrame {
 		if (sql.toUpperCase().startsWith("SELECT")) {
 			try {
 				String frameName = Utility.getRandomString(5);
-				File fileName = new File(Utility.getInsightCacheDir(), frameName + ".csv");
+				File fileName = new File(exportFolder(), frameName + ".csv");
 
-				String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
+				String fileNameStr = workerPath(fileName);
 
 				// new way
 				sql = sql.replace("\"", "\\\"");
@@ -1084,6 +1144,7 @@ public class PandasFrame extends AbstractTableDataFrame {
 						+ "', index=False)";
 
 				pyTranslator.runEmptyPy(newFrame);
+				pullFromWorker(fileName);
 				if (fileName.exists()) {
 					return fileName;
 				}
@@ -1133,14 +1194,15 @@ public class PandasFrame extends AbstractTableDataFrame {
 		}
 
 		if (sql.toUpperCase().startsWith("SELECT")) {
-			File fileName = new File(Utility.getInsightCacheDir(), frameName + ".json");
-			String fileNameStr = fileName.getAbsolutePath().replace("\\", "/");
+			File fileName = new File(exportFolder(), frameName + ".json");
+			String fileNameStr = workerPath(fileName);
 
 			sql = sql.replace("\"", "\\\"");
 			String connName = getSQLite();
 			String newFrame = "pd.read_sql(\"" + sql + "\", " + connName + ").to_json('" + fileNameStr
 					+ "', orient='records')";
 			pyTranslator.runEmptyPy(newFrame);
+			pullFromWorker(fileName);
 			if (fileName.exists()) {
 				return fileName;
 			}

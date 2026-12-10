@@ -297,8 +297,8 @@ public final class CollaborationAgentTools {
 
 	// what the chat card calls a tool when its words alone would not say it
 	private static final Map<String, String> TITLES = Map.of("ShowItem", "Open Beside Chat", "UseSkillInAssistant",
-			"Digital Twin Skills", "SaveToDigitalTwin", "Add a File to This Twin", "RemoveFromDigitalTwin",
-			"Remove a File From This Twin", "WorkWhatNeedsMe", "What Needs Me");
+			"Digital Twin Skills", "SaveToDigitalTwin", "Add a File to This Persona", "RemoveFromDigitalTwin",
+			"Remove a File From This Persona", "WorkWhatNeedsMe", "What Needs Me");
 
 	// said first in a mail tool's description, so the model knows which side of
 	// Brain it is on
@@ -468,7 +468,7 @@ public final class CollaborationAgentTools {
 			String input) {
 		JSONObject tool = tools().get(toolName);
 		if (tool == null) {
-			return ToolExecutionResult.error(null, "Unknown collaboration tool: " + toolName);
+			return ToolExecutionResult.error(null, "Unknown " + CollaborationBrand.name() + " tool: " + toolName);
 		}
 		// models fill optional arguments with "" (ListTopics status "" failed,
 		// accountId "" matched no topic),

@@ -54,8 +54,10 @@ public class RequestInsightReactor extends AbstractReactor {
 
 		AccessToken token = user.getAccessToken(user.getPrimaryLogin());
 		String userId = token.getId();
+		String userType = token.getProvider().toString();
 		// check user permission for the insight
-		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, projectId, insightId);
+		Integer currentUserPermission = SecurityInsightUtils.getUserInsightPermission(userId, userType, projectId,
+				insightId);
 		// make sure requesting new level of permission
 		int requestPermission = -1;
 		try {
@@ -70,13 +72,12 @@ public class RequestInsightReactor extends AbstractReactor {
 
 		// check user pending permission
 		Integer currentPendingUserPermission = SecurityInsightUtils.getUserAccessRequestInsightPermission(userId,
-				projectId, insightId);
+				userType, projectId, insightId);
 		if (currentPendingUserPermission != null && requestPermission == currentPendingUserPermission) {
 			throw new IllegalArgumentException(
 					"This user has already requested access to this insight with the given permission level");
 		}
 
-		String userType = token.getProvider().toString();
 		SecurityInsightUtils.setUserAccessRequest(userId, userType, projectId, requestComment, insightId,
 				requestPermission, user);
 

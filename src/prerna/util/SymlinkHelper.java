@@ -30,6 +30,9 @@ package prerna.util;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -39,7 +42,9 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -57,6 +62,8 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.UserAssetUtils;
 import prerna.project.api.IProject;
+import prerna.util.sandbox.JailSecrets;
+import prerna.util.sandbox.NonoWorkspace;
 import prerna.util.sandbox.SandboxInjector;
 import prerna.util.sandbox.SandboxSettings;
 import prerna.util.sandbox.SandboxTransporter;
@@ -90,6 +97,8 @@ public class SymlinkHelper {
 			Paths.get(Constants.VERSION_FOLDER, Constants.ASSETS_FOLDER, Constants.PORTALS_FOLDER),
 			Paths.get(Constants.VERSION_FOLDER, GIT_FOLDER));
 
+	private static final Set<String> PY_FOLDERS_LEFT_OUT_OF_A_COPY = Set.of("__pycache__", ".pytest_cache", ".venv");
+
 	private String userChrootFolder = null;
 
 	// refreshed per call for a helper shared by one user's sessions (OpenShell)
@@ -98,13 +107,21 @@ public class SymlinkHelper {
 	private SandboxInjector injector;
 	private final Map<String, Mount> activeInjects = new LinkedHashMap<>();
 	private final Map<String, ProjectCopy> projectCopies = new HashMap<>();
+	/** The state of the shared py folder when this user's copy of it was made; null before. */
+	private ProjectFiles pyCopied;
 	/**
 	 * Paths already handed to the external sandbox, and whether each went as a view-only copy. A
 	 * project open, an insight and an MCP call all re-symlink the same folders; without this the
 	 * tree would be re-transferred on every request.
 	 */
 	private final Map<String, Boolean> activeTransports = new ConcurrentHashMap<>();
+	private final Set<String> activeProjectIds = ConcurrentHashMap.newKeySet();
 	private SandboxTransporter transporter;
+
+	/** Project IDs granted to this helper so far (used by NONO phantom-token profile generation). */
+	public Set<String> getActiveProjectIds() {
+		return Set.copyOf(activeProjectIds);
+	}
 
 	/**
 	 * Paths this helper has handed to the sandbox, in the order they were first
@@ -196,6 +213,12 @@ public class SymlinkHelper {
 		}
 		String path = Utility.normalizePath(absPath);
 		boolean withdrawn = false;
+		if (sandboxMode == SandboxSettings.Mode.NONO) {
+			activeTransports.remove(path);
+			if (transporter != null && transporter.revoke(path)) {
+				withdrawn = true;
+			}
+		}
 		if (activeInjects.remove(path) != null) {
 			withdrawn = true;
 			if (injector != null) {
@@ -246,6 +269,11 @@ public class SymlinkHelper {
 		}
 	}
 
+	/** Returns the active sandbox transporter, or null when none is wired. */
+	public synchronized SandboxTransporter getTransporter() {
+		return this.transporter;
+	}
+
 	/**
 	 * Rebinds the user whose permissions decide how a project is placed. A helper that all of
 	 * one user's sessions share is rebound to the session that asked most recently.
@@ -254,6 +282,11 @@ public class SymlinkHelper {
 	 */
 	public void setUser(User user) {
 		this.user = user;
+	}
+
+	/** Returns the user bound to this helper, or {@code null} when unbound. */
+	public User getUser() {
+		return this.user;
 	}
 
 	/**
@@ -284,8 +317,11 @@ public class SymlinkHelper {
 	 * The single place a path is handed to the external (OpenShell) sandbox. A path requested before
 	 * the worker exists is remembered and replayed by {@link #setTransport(SandboxTransporter)},
 	 * exactly as the namespace injector replays {@code activeInjects}.
+	 *
+	 * @return false when the transporter failed to send the path, so the caller can ask again; true
+	 *         when it was sent, is remembered for later, or is deliberately not sent
 	 */
-	private synchronized void transport(String absPath, boolean viewOnly) {
+	private synchronized boolean transport(String absPath, boolean viewOnly) {
 		// Same scope rule as the namespace injector. Without it the transporter is handed
 		// system paths -- /usr/bin, /etc/ssl, /usr/lib/git-core -- because
 		// MCPUtility.runPythonTool also symlinks git's own directories. Uploading those is
@@ -293,31 +329,36 @@ public class SymlinkHelper {
 		// project never arriving. The sandbox image already provides them.
 		if (!isNamespaceInjectablePath(absPath)) {
 			classLogger.debug("Skipping sandbox transport for path outside SEMOSS home: {}", absPath);
-			return;
+			return true;
 		}
-		// Every user's session folders are under the insight cache, so the cache itself, or a
-		// folder that holds it, is never sent: each insight folder is sent when it is granted.
-		String insightCache = Utility.getInsightCacheDir();
-		if (insightCache != null && Paths.get(Utility.normalizePath(insightCache)).startsWith(Paths.get(absPath))) {
-			classLogger.debug("Skipping sandbox transport for the shared insight cache: {}", absPath);
-			return;
+		String shared = sharedFolderCoveredBy(absPath);
+		if (shared != null) {
+			classLogger.debug("Skipping sandbox transport of {}: it would expose {}, which every worker shares",
+					absPath, shared);
+			return true;
 		}
 		Boolean sent = activeTransports.get(absPath);
 		if (sent != null && sent == viewOnly) {
 			// Already sent in this form. A root whose access changed, in either direction, goes
 			// again in the new form, and the transport clears the sandbox's old copy first.
-			return;
+			return true;
 		}
 		activeTransports.put(absPath, viewOnly);
 		if (transporter != null) {
 			try {
 				if (!transporter.transport(absPath, viewOnly)) {
 					classLogger.warn("Sandbox transport reported failure for {}", absPath);
+					// forget it, or asking again would be taken for "already sent"
+					activeTransports.remove(absPath);
+					return false;
 				}
 			} catch (RuntimeException e) {
 				classLogger.warn("Sandbox transport failed for {}", absPath, e);
+				activeTransports.remove(absPath);
+				return false;
 			}
 		}
+		return true;
 	}
 
 	/**
@@ -329,11 +370,19 @@ public class SymlinkHelper {
 	 * @param source    the folder to mount there; the path itself for the folder at
 	 *                  that path
 	 * @param readWrite whether the sandbox may write to it
+	 * @return false when the sandbox refused or failed the mount, so the caller can ask again; true
+	 *         when it was mounted, is waiting for the worker, or is deliberately not mounted
 	 */
-	private synchronized void enqueueOrInject(String absPath, String source, boolean readWrite) {
+	private synchronized boolean enqueueOrInject(String absPath, String source, boolean readWrite) {
 		if (!isNamespaceInjectablePath(absPath)) {
 			classLogger.warn("Skipping namespace injection for path outside SEMOSS home: {}", absPath);
-			return;
+			return true;
+		}
+		String shared = sharedFolderCoveredBy(absPath);
+		if (shared != null) {
+			classLogger.warn("Skipping namespace injection of {}: it would expose {}, which every worker shares",
+					absPath, shared);
+			return true;
 		}
 		Mount wanted = new Mount(source, readWrite);
 		Mount existing = activeInjects.put(absPath, wanted);
@@ -342,10 +391,72 @@ public class SymlinkHelper {
 				if (existing != null && !existing.equals(wanted)) {
 					injector.remove(absPath);
 				}
-				injector.inject(absPath, source, readWrite);
+				if (!injector.inject(absPath, source, readWrite)) {
+					classLogger.warn("The namespace sandbox did not mount {}", absPath);
+					return false;
+				}
 			} catch (RuntimeException e) {
 				classLogger.warn("Skipping namespace injection for {}", absPath, e);
+				return false;
 			}
+		}
+		return true;
+	}
+
+	/**
+	 * Which shared folder a namespace mount at this path would expose, or null when it exposes
+	 * none. Two folders under the SEMOSS home are shared by every worker on this server and are
+	 * never mounted into a user's jail:
+	 * <ul>
+	 * <li>The python code folder, at, above or inside it. The launcher already binds it
+	 * read-only; a mount here would make it writable, and code written there runs in every
+	 * other python worker, the unjailed engine workers included.</li>
+	 * <li>The insight cache, at or above it. It holds every user's session folders; each
+	 * insight folder inside it is mounted on its own when it is granted.</li>
+	 * </ul>
+	 *
+	 * @param absPath the path asked for
+	 * @return a description of the shared folder, or null
+	 */
+	private static String sharedFolderCoveredBy(String absPath) {
+		Path path = realOrNormalized(absPath);
+		if (path == null) {
+			return null;
+		}
+		Path pyFolder = realOrNormalized(Utility.getBaseFolder() + "/" + Constants.PY_BASE_FOLDER);
+		if (pyFolder != null && (pyFolder.startsWith(path) || path.startsWith(pyFolder))) {
+			return "the python code folder " + pyFolder;
+		}
+		Path insightCache = realOrNormalized(Utility.getInsightCacheDir());
+		if (insightCache != null && insightCache.startsWith(path)) {
+			return "the insight cache " + insightCache;
+		}
+		return null;
+	}
+
+	private static boolean isPyFolderOrInside(String absPath) {
+		Path path = realOrNormalized(absPath);
+		if (path == null) {
+			return false;
+		}
+		Path pyFolder = realOrNormalized(Utility.getBaseFolder() + "/" + Constants.PY_BASE_FOLDER);
+		return pyFolder != null && path.startsWith(pyFolder);
+	}
+
+	/** The path with links resolved when it exists, otherwise normalized; null when unusable. */
+	private static Path realOrNormalized(String absPath) {
+		if (absPath == null || absPath.trim().isEmpty()) {
+			return null;
+		}
+		try {
+			Path path = Paths.get(Utility.normalizePath(absPath)).toAbsolutePath().normalize();
+			try {
+				return Files.exists(path) ? path.toRealPath() : path;
+			} catch (IOException e) {
+				return path;
+			}
+		} catch (RuntimeException e) {
+			return null;
 		}
 	}
 
@@ -377,7 +488,7 @@ public class SymlinkHelper {
 
 	/**
 	 * Run the cross-platform chroot initialization sequence: symlink configured
-	 * paths (Python base folder, insight cache, and any extras from
+	 * paths (Python base folder and any extras from
 	 * {@code CHROOT_SYMLINK_PATHS}), create the standard mount points
 	 * ({@code /root}, {@code /home/default}) and the per-user writable directories
 	 * ({@code /tmp}, {@code /var/tmp}, {@code /etc/git}), set ownership for the
@@ -393,7 +504,9 @@ public class SymlinkHelper {
 		timed("configured symlinks", () -> {
 			String baseFolder = Utility.getBaseFolder();
 			symlinkFolder(baseFolder + "/" + Constants.PY_BASE_FOLDER);
-			symlinkFolder(Utility.getDIHelperProperty(Constants.INSIGHT_CACHE_DIR));
+			// The insight cache is deliberately not linked: it holds every user's session folders
+			// (<hash>/<insightId>), so one link would put them all in this user's jail. Each insight
+			// folder is linked when the insight is created (Insight#loadDefaultSettings).
 
 			// Read paths from DIHelper or configuration
 			String pathsToSymlink = Utility.getDIHelperProperty("CHROOT_SYMLINK_PATHS");
@@ -406,6 +519,10 @@ public class SymlinkHelper {
 				classLogger.warn("No paths specified for symlinking.");
 			}
 		});
+
+		if (sandboxMode != SandboxSettings.Mode.OPENSHELL) {
+			timed("sandbox secrets folder", () -> mountSandboxSecrets(JailSecrets.ensureFolder(userChrootFolder)));
+		}
 
 		timed("/root + /home/default", () -> {
 			createChrootDirectory("/root");
@@ -539,8 +656,10 @@ public class SymlinkHelper {
 	 *
 	 * @param sourceDirName absolute host path of the directory to expose inside the
 	 *                      chroot
+	 * @return false when the folder could not be given to the sandbox (a failure is also logged), so
+	 *         the caller may ask again
 	 */
-	public void symlinkFolder(String sourceDirName) {
+	public boolean symlinkFolder(String sourceDirName) {
 		sourceDirName = Utility.normalizePath(sourceDirName);
 		ProjectFolder project = sourceDirName == null || this.user == null ? null
 				: ProjectFolder.of(Paths.get(sourceDirName), Paths.get(Utility.getBaseFolder()));
@@ -550,23 +669,127 @@ public class SymlinkHelper {
 			} catch (RuntimeException e) {
 				classLogger.error("Unable to put project {} in the user's folder for {}", project.projectId(),
 						sourceDirName, e);
+				return false;
 			}
-			return;
+			return true;
 		}
-		if (sandboxMode == SandboxSettings.Mode.OPENSHELL) {
-			// The Python worker lives in the sandbox and gets the folder sent there. The Java worker
-			// has no OpenShell sandbox and runs in the local fakechroot, so the link is made here too.
-			transport(sourceDirName, false);
-			createChrootSymlink(sourceDirName);
-			return;
+		if (isPyFolderOrInside(sourceDirName)) {
+			// The shared python code folder is never mounted RW, never deposited into an external
+			// sandbox's writable workspace (nono binds it --read; OpenShell bakes it read-only
+			// into the image), and never symlinked into fakechroot. Fakechroot gets a read-only
+			// copy so jailed code cannot modify the host py/ tree used by every other worker.
+			return copyPyFolderReadOnly();
 		}
-		if (injectMode) {
-			enqueueOrInject(sourceDirName, sourceDirName, true);
+		String shared = sharedFolderCoveredBy(sourceDirName);
+		if (shared != null) {
+			classLogger.warn("Skipping symlink/mount of {}: it would expose {}, which every worker shares",
+					sourceDirName, shared);
+			return true;
 		}
-		createChrootSymlink(sourceDirName);
+		if (sandboxMode == SandboxSettings.Mode.OPENSHELL || sandboxMode == SandboxSettings.Mode.NONO) {
+			// The Python worker lives in the sandbox and gets the folder sent/deposited there.
+			// The Java worker has no OpenShell/nono sandbox and runs in the local fakechroot,
+			// so the link is made here too.
+			boolean transported = transport(sourceDirName, false);
+			boolean linked = createChrootSymlink(sourceDirName);
+			return transported && linked;
+		}
+		boolean injected = !injectMode || enqueueOrInject(sourceDirName, sourceDirName, true);
+		boolean linked = createChrootSymlink(sourceDirName);
+		return injected && linked;
 	}
 
-	private void createChrootSymlink(String sourceDirName) {
+	/**
+	 * Copies the shared {@code py/} folder into this user's chroot and removes write permissions
+	 * from every file and directory, so a write through the chroot does not reach the host's
+	 * {@code py/}. The copy is made again when the host folder has changed since the last call.
+	 *
+	 * @return false when there is no copy to use, so the caller may ask again
+	 */
+	private synchronized boolean copyPyFolderReadOnly() {
+		String baseFolder = Utility.getBaseFolder();
+		if (baseFolder == null || baseFolder.trim().isEmpty()) {
+			return false;
+		}
+		String normalizedPy = Utility.normalizePath(baseFolder + "/" + Constants.PY_BASE_FOLDER);
+		Path sourceDir = Paths.get(normalizedPy);
+		if (!Files.isDirectory(sourceDir)) {
+			classLogger.error("Unable to copy {} into the chroot {} - the source directory does not exist",
+					normalizedPy, userChrootFolder);
+			return false;
+		}
+		Path chroot = Paths.get(userChrootFolder);
+		Path targetDir = chroot.resolve(normalizedPy.substring(1));
+		try {
+			ProjectFiles files = ProjectFiles.ofPython(sourceDir);
+			if (files.equals(this.pyCopied) && Files.isDirectory(targetDir, LinkOption.NOFOLLOW_LINKS)) {
+				return true;
+			}
+			Files.createDirectories(targetDir.getParent());
+			// what is replaced here is emptied first, so it must not be a link out of the chroot
+			if (!targetDir.getParent().toRealPath().startsWith(chroot.toRealPath())) {
+				classLogger.error("Not copying the python folder to {}: it leads out of the chroot", targetDir);
+				return false;
+			}
+			if (Files.isDirectory(targetDir, LinkOption.NOFOLLOW_LINKS)) {
+				restoreOwnerAccess(targetDir);
+				FileUtils.cleanDirectory(targetDir.toFile());
+			} else {
+				Files.deleteIfExists(targetDir);
+			}
+			copyPythonFolder(sourceDir, targetDir);
+			makeReadOnly(targetDir);
+			this.pyCopied = files;
+			classLogger.info("Copied python folder read-only to {}", targetDir);
+			return true;
+		} catch (IOException | UncheckedIOException e) {
+			classLogger.error("Failed to copy python folder {} read-only into {}", normalizedPy, targetDir, e);
+			return false;
+		}
+	}
+
+	/**
+	 * Walks a python folder, leaving out its caches and virtual environment. Links are followed,
+	 * because the folder, or a package in it, may be one.
+	 */
+	private static void walkPythonFolder(Path source, SimpleFileVisitor<Path> visitor) throws IOException {
+		Files.walkFileTree(source, Set.of(FileVisitOption.FOLLOW_LINKS), Integer.MAX_VALUE,
+				new SimpleFileVisitor<Path>() {
+					@Override
+					public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+						if (!dir.equals(source)
+								&& PY_FOLDERS_LEFT_OUT_OF_A_COPY.contains(dir.getFileName().toString())) {
+							return FileVisitResult.SKIP_SUBTREE;
+						}
+						return visitor.preVisitDirectory(dir, attrs);
+					}
+
+					@Override
+					public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+						// with links followed, only a link that leads nowhere is still a link
+						return attrs.isSymbolicLink() ? FileVisitResult.CONTINUE : visitor.visitFile(file, attrs);
+					}
+				});
+	}
+
+	private static void copyPythonFolder(Path source, Path target) throws IOException {
+		walkPythonFolder(source, new SimpleFileVisitor<Path>() {
+			@Override
+			public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+				Files.createDirectories(target.resolve(source.relativize(dir)));
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+				Files.copy(file, target.resolve(source.relativize(file)), StandardCopyOption.REPLACE_EXISTING);
+				return FileVisitResult.CONTINUE;
+			}
+		});
+	}
+
+	/** @return false when the link could not be made, true when it was made or is already there */
+	private boolean createChrootSymlink(String sourceDirName) {
 		classLogger.debug("Making symlink for folder {}", sourceDirName);
 		// Convert the source directory and user chroot folder to Path objects
 		Path sourceDir = Paths.get(Utility.normalizePath(sourceDirName));
@@ -597,6 +820,7 @@ public class SymlinkHelper {
 				Files.createSymbolicLink(symlinkPath, sourceDir);
 				classLogger.info("Symbolic link created at: {}", symlinkPath);
 			}
+			return true;
 		} catch (IllegalArgumentException e) {
 			classLogger.error("Unable to symlink {} into the chroot {} - the source directory does not exist",
 					sourceDirName, userChrootFolder, e);
@@ -606,6 +830,7 @@ public class SymlinkHelper {
 			classLogger.error("Symbolic links are not supported on this file system - unable to link {} into {}",
 					sourceDirName, userChrootFolder, e);
 		}
+		return false;
 	}
 
 	/**
@@ -617,23 +842,64 @@ public class SymlinkHelper {
 	}
 
 	/**
-	 * Recursively delete this user's chroot folder and everything inside it. Errors
-	 * are logged and swallowed.
+	 * Recursively delete this user's chroot folder and everything inside it, and the user's nono
+	 * workspace when {@code NONO_ROOT_DIR} puts it somewhere else. Errors are logged and
+	 * swallowed.
 	 */
 	public synchronized void removeChrootFolder() {
-		for (ProjectCopy copy : this.projectCopies.values()) {
-			try {
-				makeWritable(copy.folder());
-			} catch (IOException | UncheckedIOException e) {
-				classLogger.warn("Unable to make the project copy {} writable before it is deleted", copy.folder(), e);
+		this.pyCopied = null;
+		this.projectCopies.clear();
+		deleteTree(Paths.get(userChrootFolder));
+		if (this.sandboxMode == SandboxSettings.Mode.NONO) {
+			String configuredNonoRoot = SandboxSettings.NONO_ROOT_DIR.configured();
+			if (configuredNonoRoot != null && !configuredNonoRoot.isBlank()) {
+				deleteTree(NonoWorkspace.rootForUser(configuredNonoRoot, userChrootFolder));
 			}
 		}
-		this.projectCopies.clear();
+	}
+
+	/** Deletes a folder this helper owns, read-only and unreadable folders inside it included. */
+	private static void deleteTree(Path top) {
+		if (!Files.exists(top, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		restoreOwnerAccess(top);
 		try {
-			FileUtils.deleteDirectory(new File(userChrootFolder));
-			classLogger.info("Deleted the chroot folder {} and all its contents", userChrootFolder);
-		} catch (IOException e) {
-			classLogger.error("Failed to delete the chroot folder {}", userChrootFolder, e);
+			FileUtils.deleteDirectory(top.toFile());
+			classLogger.info("Deleted {} and all its contents", top);
+		} catch (IOException | UncheckedIOException e) {
+			classLogger.error("Failed to delete {}", top, e);
+		}
+	}
+
+	/**
+	 * Gives the owner read, write and execute on a folder and every folder under it, so all of it
+	 * can be listed and deleted. Each folder is changed before it is listed, because sandboxed
+	 * code may have taken that access away. Files are left alone, since deleting one needs access
+	 * to its folder only. Links are not followed. A folder that cannot be changed is skipped.
+	 */
+	private static void restoreOwnerAccess(Path top) {
+		Deque<Path> folders = new ArrayDeque<>();
+		folders.push(top);
+		while (!folders.isEmpty()) {
+			Path folder = folders.pop();
+			if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) {
+				continue;
+			}
+			try {
+				Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(folder, LinkOption.NOFOLLOW_LINKS);
+				if (permissions.addAll(EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+						PosixFilePermission.OWNER_EXECUTE))) {
+					Files.setPosixFilePermissions(folder, permissions);
+				}
+			} catch (IOException | UnsupportedOperationException e) {
+				classLogger.debug("Unable to restore access to {}", folder, e);
+			}
+			try (DirectoryStream<Path> children = Files.newDirectoryStream(folder)) {
+				children.forEach(folders::push);
+			} catch (IOException | DirectoryIteratorException e) {
+				classLogger.debug("Unable to list {}", folder, e);
+			}
 		}
 	}
 
@@ -694,13 +960,23 @@ public class SymlinkHelper {
 	}
 
 	private synchronized void placeProject(User user, String projectId, String appRoot) {
-		if (sandboxMode == SandboxSettings.Mode.OPENSHELL) {
-			// The sandbox has its own filesystem; the host chroot (symlink or viewer copy) is
+		if (sandboxMode == SandboxSettings.Mode.OPENSHELL || sandboxMode == SandboxSettings.Mode.NONO) {
+			// The sandbox has its own workspace; the host chroot (symlink or viewer copy) is
 			// invisible to it. A user who can only view the project gets the same copy as in
 			// the other modes, without the folders it leaves out. Write-back is gated by the
 			// user's edit permission separately. The local placement below still runs, because
-			// the Java worker has no OpenShell sandbox and runs in the local fakechroot.
+			// the Java worker runs in the local fakechroot.
+			activeProjectIds.add(projectId);
 			transport(appRoot, !SecurityProjectUtils.userCanEditProject(user, projectId));
+			if (sandboxMode == SandboxSettings.Mode.NONO && !SandboxSettings.NONO_PHANTOM_SECRETS.asBoolean()) {
+				placeSandboxSecrets(projectId);
+			}
+			if (sandboxMode == SandboxSettings.Mode.NONO && transporter != null) {
+				// a running worker's secret proxy picks up this project's SANDBOX_SECRETS, if any
+				transporter.projectActivated(projectId);
+			}
+		} else {
+			placeSandboxSecrets(projectId);
 		}
 		Path inChroot = Paths.get(userChrootFolder).resolve(appRoot.substring(1));
 		try {
@@ -720,6 +996,31 @@ public class SymlinkHelper {
 			}
 		} catch (IOException e) {
 			throw new UncheckedIOException("Unable to put project " + projectId + " in the user's folder", e);
+		}
+	}
+
+	/**
+	 * Gives the jail the project's sandbox secrets ({@link JailSecrets}): writes them to the user's
+	 * secrets folder and, in the namespace sandbox, mounts that folder read-only where the jail looks
+	 * for it. In fakechroot the folder is already at that path inside the chroot. OpenShell brokers
+	 * the secrets itself and never gets here.
+	 *
+	 * @param projectId the project being placed
+	 */
+	private void placeSandboxSecrets(String projectId) {
+		mountSandboxSecrets(JailSecrets.ensureForProject(userChrootFolder, projectId));
+	}
+
+	/**
+	 * In the namespace sandbox, mounts the user's secrets folder read-only where the jail looks for
+	 * it. The chroot setup mounts it before any project loads, so {@code py/smss_secrets.py} knows it
+	 * is in a jail from the start; asking again for the same mount does nothing.
+	 *
+	 * @param folder the host folder, or null when there is none
+	 */
+	private void mountSandboxSecrets(Path folder) {
+		if (folder != null && injectMode) {
+			enqueueOrInject(JailSecrets.jailFolder(Utility.getBaseFolder()).toString(), folder.toString(), false);
 		}
 	}
 
@@ -912,6 +1213,27 @@ public class SymlinkHelper {
 					if (FOLDERS_LEFT_OUT_OF_A_COPY.contains(appRoot.relativize(dir))) {
 						return FileVisitResult.SKIP_SUBTREE;
 					}
+					totals[2] = Math.max(totals[2], attrs.lastModifiedTime().toMillis());
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+					totals[0]++;
+					totals[1] += attrs.size();
+					totals[2] = Math.max(totals[2], attrs.lastModifiedTime().toMillis());
+					return FileVisitResult.CONTINUE;
+				}
+			});
+			return new ProjectFiles(totals[0], totals[1], totals[2]);
+		}
+
+		/** The same for the shared python folder, over what a copy of it takes. */
+		static ProjectFiles ofPython(Path pyFolder) throws IOException {
+			long[] totals = new long[3];
+			walkPythonFolder(pyFolder, new SimpleFileVisitor<Path>() {
+				@Override
+				public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
 					totals[2] = Math.max(totals[2], attrs.lastModifiedTime().toMillis());
 					return FileVisitResult.CONTINUE;
 				}

@@ -38,8 +38,10 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.impl.model.Room;
@@ -79,8 +81,8 @@ public final class ChildRunCompletionService {
 	/**
 	 * Find terminal children of runs in this room whose delivery can be re-queued.
 	 */
-	static List<String> findUndeliveredChildIdsForRoom(String parentRoomId, String userId) {
-		return findUndelivered(AgentRunStore.getTerminalChildCompletions(null, null, parentRoomId, userId, 0));
+	static List<String> findUndeliveredChildIdsForRoom(String parentRoomId, Pair<String, String> user) {
+		return findUndelivered(AgentRunStore.getTerminalChildCompletions(null, null, parentRoomId, user, 0));
 	}
 
 	/**
@@ -92,7 +94,8 @@ public final class ChildRunCompletionService {
 	}
 
 	private static List<String> findUndelivered(List<Map<String, Object>> completions) {
-		// Rooms are keyed by (roomId, userId); load each projection once.
+		// Rooms are keyed by the room id and the user's id and login type; load each
+		// projection once.
 		Map<String, List<Delivery>> byRoom = new LinkedHashMap<>();
 		for (Map<String, Object> completion : completions) {
 			Delivery delivery;
@@ -103,8 +106,8 @@ public final class ChildRunCompletionService {
 				continue;
 			}
 			if (delivery.mode() != SubAgentRunCompletionMode.WAIT) {
-				byRoom.computeIfAbsent(delivery.parentRoomId() + "\n" + delivery.userId(), ignored -> new ArrayList<>())
-						.add(delivery);
+				byRoom.computeIfAbsent(delivery.parentRoomId() + "\n" + delivery.userId() + "\n" + delivery.userType(),
+						ignored -> new ArrayList<>()).add(delivery);
 			}
 		}
 		List<String> childRunIds = new ArrayList<>();
@@ -112,7 +115,7 @@ public final class ChildRunCompletionService {
 			Delivery first = deliveries.getFirst();
 			Room room;
 			try {
-				room = ModelInferenceLogsUtils.getRoomById(first.parentRoomId(), first.userId());
+				room = ModelInferenceLogsUtils.getRoomById(first.parentRoomId(), first.userIdAndType());
 			} catch (RuntimeException e) {
 				logger.warn("Skipping child completions for parent roomId={}: {}", first.parentRoomId(),
 						e.getMessage());
@@ -141,7 +144,7 @@ public final class ChildRunCompletionService {
 	private static boolean continues(Delivery delivery) {
 		return delivery.mode() == SubAgentRunCompletionMode.POST_AND_CONTINUE
 				&& !(delivery.humanExecutorLabel() != null && delivery.status() == AgentRunStatus.CANCELLED)
-				&& !ModelInferenceLogsUtils.isRoomInActive(delivery.userId(), delivery.parentRoomId());
+				&& !ModelInferenceLogsUtils.isRoomInActive(delivery.userIdAndType(), delivery.parentRoomId());
 	}
 
 	private static boolean continuationMissing(Delivery delivery) {
@@ -167,9 +170,10 @@ public final class ChildRunCompletionService {
 		agentRun.setChildStatus(delivery.status().name());
 
 		List<Map<String, Object>> files = returnedFiles(delivery);
-		boolean appended = RoomMessageStore.appendPlatformMessageIfAbsent(delivery.parentRoomId(), delivery.userId(),
-				deterministicMessageId(delivery.childRunId()), messageText(delivery, depthExceeded, files),
-				displayText(delivery, depthExceeded, files), delegationOrnament(delivery, files), agentRun);
+		boolean appended = RoomMessageStore.appendPlatformMessageIfAbsent(delivery.parentRoomId(),
+				delivery.userIdAndType(), deterministicMessageId(delivery.childRunId()),
+				messageText(delivery, depthExceeded, files), displayText(delivery, depthExceeded, files),
+				delegationOrnament(delivery, files), agentRun);
 		if (appended) {
 			logger.info("Delivered child completion runId={} parentRunId={} mode={}", delivery.childRunId(),
 					delivery.parentRunId(), delivery.mode());
@@ -221,11 +225,11 @@ public final class ChildRunCompletionService {
 		return parentRequest.getContinuationDepth() < maxContinuationDepth();
 	}
 
-	@SuppressWarnings("unchecked")
 	private static AgentRunRequest parentRequestOrNull(Delivery delivery) {
 		try {
 			Map<String, Object> persisted = delivery.parentRequestJson() == null ? null
-					: GSON.fromJson(delivery.parentRequestJson(), Map.class);
+					: GSON.fromJson(delivery.parentRequestJson(), new TypeToken<Map<String, Object>>() {
+					}.getType());
 			return AgentRunRequest.fromPersistedMap(persisted, null);
 		} catch (RuntimeException e) {
 			return null;
@@ -244,14 +248,16 @@ public final class ChildRunCompletionService {
 		}
 	}
 
-	@SuppressWarnings("unchecked")
 	private static Delivery deliveryFrom(Map<String, Object> completion) {
-		Map<String, Object> request = GSON.fromJson(ValueUtils.trimToNull(completion.get("requestJson")), Map.class);
+		Map<String, Object> request = GSON.fromJson(ValueUtils.trimToNull(completion.get("requestJson")),
+				new TypeToken<Map<String, Object>>() {
+				}.getType());
 		SubAgentRunCompletionMode mode = SubAgentRunCompletionMode
 				.fromPersistedValue(request == null ? null : request.get("completionMode"));
 		AgentRunRequest parsed = request == null ? null : AgentRunRequest.fromPersistedMap(request, null);
 		return new Delivery(required(completion, "childRunId"), required(completion, "parentRunId"),
 				required(completion, "parentRoomId"), required(completion, "userId"),
+				ValueUtils.trimToNull(completion.get("userType")),
 				AgentRunStatus.valueOf(required(completion, "status")), mode,
 				ValueUtils.trimToNull(completion.get("finalText")),
 				ValueUtils.trimToNull(completion.get("errorMessage")),
@@ -259,9 +265,19 @@ public final class ChildRunCompletionService {
 				parsed == null ? null : parsed.getHumanExecutorLabel(), parsed == null ? null : parsed.getInput());
 	}
 
-	static record Delivery(String childRunId, String parentRunId, String parentRoomId, String userId,
+	static record Delivery(String childRunId, String parentRunId, String parentRoomId, String userId, String userType,
 			AgentRunStatus status, SubAgentRunCompletionMode mode, String finalText, String errorMessage,
 			String parentRequestJson, String humanExecutorLabel, String childInput) {
+
+		/**
+		 * Returns the id and login type of the user whose parent room the result goes
+		 * to.
+		 *
+		 * @return the id and login type; the type is null when the run has none
+		 */
+		Pair<String, String> userIdAndType() {
+			return Pair.with(userId, userType);
+		}
 	}
 
 	// Only a person's answer carries files; pull first so this node sees what the

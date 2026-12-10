@@ -44,6 +44,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.engine.api.IEngine;
@@ -67,12 +68,13 @@ import prerna.util.ZipUtils;
 
 /**
  * Exports an engine as a zip file for an admin, whatever permission the admin
- * holds on it. The archive holds the engine's folder, its metadata, the model
- * metadata of a model, and its smss file. An engine that holds file locks is
- * closed under its engine lock while it is zipped and opened again after. The
- * export is recorded in the audit trail once the archive is built. This is the
- * admin counterpart to {@link prerna.reactor.utils.ExportEngineReactor}, which
- * exports an engine its user owns.
+ * holds on it. The archive holds the engine's folder, its metadata, its direct
+ * dependencies, the model metadata of a model, and its smss file. An engine
+ * that holds file locks is closed under its engine lock while it is zipped and
+ * opened again after. The export is recorded in the audit trail once the
+ * archive is built. This is the admin counterpart to
+ * {@link prerna.reactor.utils.ExportEngineReactor}, which exports an engine its
+ * user owns.
  */
 public class AdminExportEngineReactor extends AbstractReactor {
 
@@ -124,6 +126,8 @@ public class AdminExportEngineReactor extends AbstractReactor {
 		String thisEngineDir = EngineUtility.getSpecificEngineBaseFolder(engine.getCatalogType(), engineId, engineName);
 		String zipFilePath = outputDir + "/" + engineNameAndId + "_engine.zip";
 
+		// An engine that holds file locks is closed while it is zipped, under the
+		// engine lock that loading uses, so no other call opens it meanwhile
 		ReentrantLock lock = null;
 		if (engine.holdsFileLocks()) {
 			lock = EngineSyncUtility.getEngineLock(engineId);
@@ -133,6 +137,8 @@ public class AdminExportEngineReactor extends AbstractReactor {
 		try {
 			if (lock != null) {
 				logger.info("Stopping the engine... ");
+				// Forgetting the loaded engine makes another call wait on the lock and
+				// load it again, rather than use the closed engine
 				InternalUtility.removeLoadedEngine(engineId);
 				try {
 					engine.close();
@@ -149,15 +155,27 @@ public class AdminExportEngineReactor extends AbstractReactor {
 				ignoreDirs.add(
 						engineNameAndId + "/" + Constants.APP_ROOT_FOLDER + "/" + Constants.VERSION_FOLDER + "/.git");
 			}
+			// The metadata, model metadata and dependency files in the folder are
+			// left out, since fresh copies from the security database are written
+			// below
 			List<String> ignoreFiles = Arrays.asList(engineNameAndId + "/" + engineName + IEngine.METADATA_FILE_SUFFIX,
-					engineNameAndId + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX);
+					engineNameAndId + "/" + engineName + IEngine.MODEL_METADATA_FILE_SUFFIX,
+					engineNameAndId + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX);
 
 			try (ZipOutputStream zos = openArchive(thisEngineDir, zipFilePath, ignoreDirs, ignoreFiles, logger)) {
 				logger.info("Grabbing engine metadata to write to temporary file to zip...");
+				// Every metadata tag of the engine, its markdown included
 				Map<String, Object> engineMeta = SecurityEngineUtils.getAggregateEngineMetadata(engineId, null, false);
 				ZipUtils.zipObjectToFile(zos, engineNameAndId,
 						outputDir + "/" + engineName + IEngine.METADATA_FILE_SUFFIX, engineMeta);
 				logger.info("Done zipping engine metadata...");
+
+				logger.info("Grabbing engine dependencies to write to temporary file to zip...");
+				List<Map<String, Object>> engineDependencies = SecurityCatalogDependencyUtils
+						.getDependencyDetails(engineId);
+				ZipUtils.zipObjectToFile(zos, engineNameAndId,
+						outputDir + "/" + engineName + IEngine.DEPENDENCIES_FILE_SUFFIX, engineDependencies);
+				logger.info("Done zipping engine dependencies...");
 
 				if (IEngine.CATALOG_TYPE.MODEL == engine.getCatalogType()) {
 					logger.info("Grabbing model metadata to write to temporary file to zip...");
@@ -183,6 +201,8 @@ public class AdminExportEngineReactor extends AbstractReactor {
 			}
 			logger.info("Finished creating zip");
 		} finally {
+			// Only an engine this reactor closed is opened again, and the lock is
+			// released even when reopening fails
 			try {
 				if (closed) {
 					logger.info("Opening the engine again...");
@@ -248,8 +268,8 @@ public class AdminExportEngineReactor extends AbstractReactor {
 
 				This is the admin counterpart to ExportEngine, which exports an engine the caller owns.
 
-				The archive holds the engine's folder, its metadata, the model metadata of a model, and its smss \
-				file. The export is recorded in the audit trail.
+				The archive holds the engine's folder, its metadata, its direct dependencies, the model metadata \
+				of a model, and its smss file. The export is recorded in the audit trail.
 
 				Inputs:
 				  engine  (required) - the engine id.

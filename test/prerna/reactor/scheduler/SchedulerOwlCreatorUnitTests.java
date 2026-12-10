@@ -39,6 +39,7 @@ import static org.mockito.Mockito.when;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 
 import prerna.engine.api.IDatabaseEngine;
@@ -85,6 +86,30 @@ class SchedulerOwlCreatorUnitTests {
 	@Test
 	void anOwlWithBothJobJoinsIsKept() {
 		assertFalse(creator.additionalRemakeChecks(owlWith(JOB_NAME_JOIN, JOB_GROUP_JOIN)));
+	}
+
+	@Test
+	void eachRunKeepsItsJobsNameAndCountsInTheDatabasesWholeNumberType() {
+		SchedulerOwlCreator bigQuery = new SchedulerOwlCreator(SqlQueryUtilFactory.initialize(RdbmsTypeEnum.BIG_QUERY));
+		List<Pair<String, String>> columns = bigQuery.getDBSchema().stream()
+				.filter(table -> table.getValue0().equals(SchedulerConstants.SMSS_AUDIT_TRAIL)).findFirst()
+				.orElseThrow().getValue1();
+
+		assertTrue(columns.contains(Pair.with(SchedulerConstants.JOB_NAME, SchedulerConstants.VARCHAR_200)));
+		for (String count : List.of(SchedulerConstants.STEP_COUNT, SchedulerConstants.FAILED_STEP_COUNT,
+				SchedulerConstants.SKIPPED_COUNT)) {
+			assertTrue(columns.contains(Pair.with(count, "INT64")), count);
+		}
+	}
+
+	@Test
+	void aJobKeepsItsWaitLimitInTheDatabasesWholeNumberType() {
+		SchedulerOwlCreator bigQuery = new SchedulerOwlCreator(SqlQueryUtilFactory.initialize(RdbmsTypeEnum.BIG_QUERY));
+		List<Pair<String, String>> columns = bigQuery.getDBSchema().stream()
+				.filter(table -> table.getValue0().equals(SchedulerConstants.SMSS_JOB_RECIPES)).findFirst()
+				.orElseThrow().getValue1();
+
+		assertTrue(columns.contains(Pair.with(SchedulerConstants.MAX_WAIT_MINUTES, "INT64")));
 	}
 
 	private static IDatabaseEngine owlWith(String... triggerToJobRelations) {

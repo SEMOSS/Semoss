@@ -12,7 +12,6 @@ dependencies = [
     "aiohttp>=3.14.3",
     "annoy>=1.17.3",
     "anthropic[bedrock,vertex]==2.14.0",
-    "asksageclient>=1.42",
     "azure-ai-formrecognizer>=3.3.3",
     "azure-common>=1.1.28",
     "azure-search-documents>=12.0.0",
@@ -28,7 +27,7 @@ dependencies = [
     "datasets==5.0.1",
     "deepdiff>=9.1.0",
     "detoxify>=0.5.2",
-    "docling>=2.154.0",
+    "docling>=2.157.0",
     "faiss-cpu==1.14.3",
     "flask>=3.1.0",
     "gliner>=0.2.22",
@@ -41,7 +40,6 @@ dependencies = [
     "jsonpickle>=4.1.2",
     "keybert>=0.9.0",
     "langchain>=1.3.13",
-    "langchain-community>=0.4.2",
     "langchain-openai>=1.6.0",
     "langchain-text-splitters>=1.1.2",
     "langextract>=1.6.0",
@@ -115,7 +113,7 @@ override-dependencies = [
     "lxml>=6.1.0",  # CVE-2026-41066: force min version over transitive 6.0.x
     "pillow>=13.0.0",  # CVE-2026-112393 and others: force min version over transitive 12.x
     "filelock>=4.2.1",  # transitive: TOCTOU/symlink/permission fixes
-    "docling-core>=2.103.0",  # transitive: external control of file name or path
+    "docling-core>=2.110.0",  # transitive: external control of file name or path; also replaces docling's own minimum, so keep it at or above that
     "opentelemetry-api>=1.45.2",  # transitive: ReDoS
     "setuptools>=84.1.0",  # transitive: directory traversal
     "soupsieve>=4.0.1",  # transitive via beautifulsoup4: algorithmic complexity
