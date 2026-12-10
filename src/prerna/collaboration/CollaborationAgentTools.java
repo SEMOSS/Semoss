@@ -28,10 +28,13 @@
 package prerna.collaboration;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -110,6 +113,8 @@ import prerna.reactor.collaboration.WorkShowItemReactor;
 import prerna.reactor.collaboration.WorkShowOrgChartReactor;
 import prerna.reactor.collaboration.WorkUpdateStepReactor;
 import prerna.reactor.collaboration.WorkUseSkillInAssistantReactor;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
 /**
  * Tools every agent gets in a collaboration room, next to FindPerson:
@@ -260,6 +265,13 @@ public final class CollaborationAgentTools {
 	// where the sign in does
 	private static final String TRANSCRIPT_TOOL = "GetMeetingTranscript";
 
+	// a deployment turns Microsoft 365 tools off in RDF_Map by the group of their
+	// connector package or by tool name; the transcript tool is in "transcripts" too
+	private static final String M365_PACKAGE = "prerna.io.connector.ms.";
+	private static final Map<String, String> M365_GROUPS = Map.of("calendar", "calendar", "outlook", "mail", "teams",
+			"teams", "onedrive", "onedrive");
+	private static final String TRANSCRIPTS_GROUP = "transcripts";
+
 	// tools the model loads on demand (SearchTools/LoadTools): direct Microsoft 365
 	// mail after Brain's own search,
 	// calendar changes, Teams channels and their files, one Teams chat or message
@@ -381,11 +393,12 @@ public final class CollaborationAgentTools {
 
 	private static List<Map<String, Object>> definitions(boolean memory, boolean chat, boolean owner) {
 		boolean transcripts = transcriptsRequested();
+		Predicate<String> turnedOff = m365TurnedOff();
 		List<Map<String, Object>> tools = new ArrayList<>();
 		for (Map.Entry<String, JSONObject> tool : tools().entrySet()) {
 			if ((memory || !MEMORY_TOOLS.contains(tool.getKey())) && (chat || !CHAT_TOOLS.contains(tool.getKey()))
 					&& (owner || !OWNER_TOOLS.contains(tool.getKey()))
-					&& (transcripts || !TRANSCRIPT_TOOL.equals(tool.getKey()))
+					&& (transcripts || !TRANSCRIPT_TOOL.equals(tool.getKey())) && !turnedOff.test(tool.getKey())
 					&& !isTwinFileTool(tool.getKey())) {
 				tools.add(tool.getValue().toMap());
 			}
@@ -422,6 +435,62 @@ public final class CollaborationAgentTools {
 			// no sign in settings to read, so nothing was asked for
 			return false;
 		}
+	}
+
+	/**
+	 * Whether the deployment turned this Microsoft 365 tool off, with
+	 * COLLAB_M365_DISABLED_GROUPS or COLLAB_M365_DISABLED_TOOLS in RDF_Map. A tool
+	 * that is not Microsoft 365's is never turned off this way.
+	 */
+	public static boolean turnedOff(String toolName) {
+		return toolName != null && m365TurnedOff().test(toolName);
+	}
+
+	// both settings read once, for every tool of one run; RDF_Map is read on each
+	// call, as COLLAB_BRAIN is
+	private static Predicate<String> m365TurnedOff() {
+		Set<String> tools = settingNames(Constants.COLLAB_M365_DISABLED_TOOLS);
+		Set<String> groups = settingNames(Constants.COLLAB_M365_DISABLED_GROUPS);
+		if (tools.isEmpty() && groups.isEmpty()) {
+			return name -> false;
+		}
+		return name -> {
+			Set<String> toolGroups = m365Groups(name);
+			return !toolGroups.isEmpty() && (tools.contains(name.toLowerCase(Locale.ROOT))
+					|| toolGroups.stream().anyMatch(groups::contains));
+		};
+	}
+
+	/**
+	 * The Microsoft 365 groups a tool is in, from its reactor's connector package;
+	 * none for a tool that is not Microsoft 365's.
+	 */
+	static Set<String> m365Groups(String toolName) {
+		Class<? extends AbstractReactor> type = REACTORS.get(toolName);
+		if (type == null || !type.getPackageName().startsWith(M365_PACKAGE)) {
+			return Set.of();
+		}
+		String group = M365_GROUPS.get(type.getPackageName().substring(M365_PACKAGE.length()));
+		if (group == null) {
+			return Set.of();
+		}
+		return TRANSCRIPT_TOOL.equals(toolName) ? Set.of(group, TRANSCRIPTS_GROUP) : Set.of(group);
+	}
+
+	// a comma-separated RDF_Map setting, as lower-case names
+	private static Set<String> settingNames(String property) {
+		String value = Utility.getDIHelperProperty(property);
+		if (value == null || value.isBlank()) {
+			return Set.of();
+		}
+		Set<String> names = new HashSet<>();
+		for (String name : value.split(",")) {
+			String trimmed = name.trim().toLowerCase(Locale.ROOT);
+			if (!trimmed.isEmpty()) {
+				names.add(trimmed);
+			}
+		}
+		return names;
 	}
 
 	@SuppressWarnings("unchecked")
@@ -468,6 +537,11 @@ public final class CollaborationAgentTools {
 		JSONObject tool = tools().get(toolName);
 		if (tool == null) {
 			return ToolExecutionResult.error(null, "Unknown " + CollaborationBrand.name() + " tool: " + toolName);
+		}
+		// turned off after it was offered, or approved before it was turned off
+		if (turnedOff(toolName)) {
+			String message = toolName + " is turned off on this deployment. Nothing was run. Do not retry it.";
+			return ToolExecutionResult.error(message, message);
 		}
 		// models fill optional arguments with "" (ListTopics status "" failed,
 		// accountId "" matched no topic),

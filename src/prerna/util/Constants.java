@@ -1045,6 +1045,10 @@ public class Constants {
 	// true (default) = legacy Brain ingestion,
 	// Topics, and auto-built Work; false = live mode
 	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
+	// Microsoft 365 tools agents in collaboration rooms do not get, comma-separated:
+	// groups (calendar, mail, teams, onedrive, transcripts) and tool names
+	public static final String COLLAB_M365_DISABLED_GROUPS = "COLLAB_M365_DISABLED_GROUPS";
+	public static final String COLLAB_M365_DISABLED_TOOLS = "COLLAB_M365_DISABLED_TOOLS";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";

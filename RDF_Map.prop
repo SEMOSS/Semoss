@@ -317,6 +317,11 @@ COLLAB_CLASSIFIER_CUTOFFS
 COLLAB_LLM_ENGINE_ID
 # Brain pre-ingestion, Topics, and background auto-built Work (true default; false = live mode)
 COLLAB_BRAIN	true
+#COLLABORATION Microsoft 365 tools agents do not get; comma-separated, blank keeps them all
+#groups: calendar, mail, teams, onedrive, transcripts
+COLLAB_M365_DISABLED_GROUPS
+#tool names as agents see them, such as SendChatMessage, UploadDriveFile, ListM365Mail
+COLLAB_M365_DISABLED_TOOLS
 #COLLABORATION tuning; blank uses the default in brackets
 #minutes a routine's agent step may run [10]
 COLLAB_ROUTINE_TIMEOUT_MINUTES
