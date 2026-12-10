@@ -307,6 +307,20 @@ public class HttpRequestTemplateUnitTests {
 	}
 
 	@Test
+	public void aPlaceholderWithNoValueIsNeverSentAsTheTextNull() {
+		// Defensive: render() drops unsupplied optional rows, so nothing reaches this today, but a path or quoted
+		// value has no row to drop and must not become "/repos/null".
+		Map<String, Object> values = new LinkedHashMap<>();
+		values.put("owner", "octocat");
+		HttpRequestTemplate.requireValue("owner", values);
+		IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+				() -> HttpRequestTemplate.requireValue("repo", values));
+		assertTrue(thrown.getMessage().contains("'repo' has no value"));
+		values.put("repo", null);
+		assertThrows(IllegalArgumentException.class, () -> HttpRequestTemplate.requireValue("repo", values));
+	}
+
+	@Test
 	public void aLegacyEngineIgnoresArgumentsItNeverDeclaredButStillRequiresDeclaredOnes() {
 		HttpRequestTemplate template = legacy("GET", true, "q");
 		assertEquals("cats", queryValue(template.render(Map.of("q", "cats", "extra", "1")), "q"));

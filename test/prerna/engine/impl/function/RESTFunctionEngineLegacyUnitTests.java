@@ -114,6 +114,16 @@ public class RESTFunctionEngineLegacyUnitTests {
 	}
 
 	@Test
+	public void getEncodesNamesAndValuesSoReservedAndNonAsciiCharactersSurvive() {
+		Properties props = legacy("GET", "FUNCTION_PARAMETERS",
+				"[{\"parameterName\":\"city\",\"parameterType\":\"STRING\"}]");
+		RESTFunctionEngine.Settings settings = RESTFunctionEngine.parse(props);
+		RESTFunctionEngine.runLegacy(settings.legacy(), List.of(),
+				new java.util.LinkedHashMap<>(Map.of("city", "S\u00e3o Paulo & co=1")));
+		assertEquals("GET /weather?city=S%C3%A3o+Paulo+%26+co%3D1", this.lastRequest.get());
+	}
+
+	@Test
 	public void jsonBodyIsReturnedAsTheOriginalTextNotParsed() {
 		this.response = "{\"temp\": 21}";
 		RESTFunctionEngine.Settings settings = RESTFunctionEngine.parse(legacy("POST"));

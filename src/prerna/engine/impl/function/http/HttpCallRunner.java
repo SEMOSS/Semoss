@@ -51,9 +51,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.ToNumberPolicy;
 
 import prerna.engine.impl.function.http.HttpRequestTemplate.RenderedRequest;
 import prerna.security.UrlAccessRules;
@@ -79,9 +80,9 @@ public final class HttpCallRunner {
 
 	private static final Set<String> HIDDEN_RESPONSE_HEADERS = Set.of("set-cookie", "set-cookie2", "authorization",
 			"proxy-authorization");
+	private static final Logger classLogger = LogManager.getLogger(HttpCallRunner.class);
 	// Whole numbers stay whole (58, not 58.0) so Python and Pixel see the real value.
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
-			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
+	private static final Gson GSON = HttpRequestTemplate.GSON;
 	private static final HttpClient CLIENT = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
 			.connectTimeout(Duration.ofSeconds(HttpRequestTemplate.MAX_TIMEOUT_SECONDS)).build();
 
@@ -132,6 +133,8 @@ public final class HttpCallRunner {
 				builder.header(header.getKey(), header.getValue());
 			}
 		} catch (IllegalArgumentException e) {
+			classLogger.warn("A request header was rejected for {} {}: {}", prepared.method(), prepared.uri().getHost(),
+					e.getMessage());
 			throw new IllegalArgumentException("A header is not allowed: " + e.getMessage());
 		}
 		HttpRequest.BodyPublisher publisher = prepared.body() == null ? HttpRequest.BodyPublishers.noBody()
@@ -144,8 +147,11 @@ public final class HttpCallRunner {
 			response = CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
+			classLogger.warn("The {} request to {} was interrupted", prepared.method(), prepared.uri().getHost());
 			throw new IllegalStateException("The request was interrupted.");
 		} catch (IOException e) {
+			classLogger.warn("The {} request to {} received no response", prepared.method(), prepared.uri().getHost(),
+					e);
 			throw new IllegalStateException("The request received no response: " + e.getMessage());
 		}
 		try (InputStream stream = response.body()) {
@@ -154,22 +160,23 @@ public final class HttpCallRunner {
 			byte[] bytes = new byte[0];
 			boolean truncated = false;
 			if (!headOnly) {
-				InputStream decoded = "gzip".equalsIgnoreCase(responseHeaders.get("content-encoding"))
-						? new GZIPInputStream(stream)
-						: stream;
-				ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-				byte[] chunk = new byte[8192];
-				int read;
-				while ((read = decoded.read(chunk)) != -1) {
-					int room = maxResponseBytes - buffer.size();
-					if (read > room) {
-						buffer.write(chunk, 0, room);
-						truncated = true;
-						break;
+				boolean gzip = "gzip".equalsIgnoreCase(responseHeaders.get("content-encoding"));
+				// The gzip stream holds a native inflater, so it must be closed even when the body is cut short.
+				try (InputStream decoded = gzip ? new GZIPInputStream(stream) : stream) {
+					ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+					byte[] chunk = new byte[8192];
+					int read;
+					while ((read = decoded.read(chunk)) != -1) {
+						int room = maxResponseBytes - buffer.size();
+						if (read > room) {
+							buffer.write(chunk, 0, room);
+							truncated = true;
+							break;
+						}
+						buffer.write(chunk, 0, read);
 					}
-					buffer.write(chunk, 0, read);
+					bytes = buffer.toByteArray();
 				}
-				bytes = buffer.toByteArray();
 			}
 			Map<String, Object> output = new LinkedHashMap<>();
 			output.put("status", response.statusCode());
@@ -179,6 +186,7 @@ public final class HttpCallRunner {
 			output.put("durationMs", System.currentTimeMillis() - started);
 			return output;
 		} catch (IOException e) {
+			classLogger.warn("The response from {} could not be read", prepared.uri().getHost(), e);
 			throw new IllegalStateException("The response could not be read: " + e.getMessage());
 		}
 	}
@@ -207,10 +215,12 @@ public final class HttpCallRunner {
 			}
 			URI uri = new URI(text.toString());
 			if (!sameOrigin(base, uri) || uri.getUserInfo() != null) {
+				classLogger.warn("A request was refused because it would leave the engine's host {}", base.getHost());
 				throw new IllegalArgumentException("The request must stay on the engine's host.");
 			}
 			return uri;
 		} catch (URISyntaxException e) {
+			classLogger.warn("The request URL could not be built for the engine's host: {}", e.getReason());
 			throw new IllegalArgumentException("The request URL is not valid.");
 		}
 	}
@@ -225,6 +235,7 @@ public final class HttpCallRunner {
 		try {
 			return InetAddress.getAllByName(host);
 		} catch (UnknownHostException e) {
+			classLogger.warn("The host {} could not be resolved", host);
 			throw new IllegalStateException("The host could not be resolved: " + host);
 		}
 	}
@@ -239,6 +250,7 @@ public final class HttpCallRunner {
 		}
 		for (InetAddress address : addresses) {
 			if (!isPublic(address)) {
+				classLogger.warn("A request to {} was refused because it resolves to a private or internal address", host);
 				throw new IllegalArgumentException("This request is not allowed to call a private or internal address.");
 			}
 		}
@@ -302,16 +314,17 @@ public final class HttpCallRunner {
 		if (charsetMatch.find()) {
 			try {
 				charset = Charset.forName(charsetMatch.group(1));
-			} catch (RuntimeException ignored) {
-				// Unknown charset: fall back to UTF-8.
+			} catch (RuntimeException e) {
+				classLogger.debug("Unknown response charset {}; using UTF-8", charsetMatch.group(1));
 			}
 		}
 		String text = new String(bytes, charset);
 		if (type.contains("json") && !truncated && !text.isBlank()) {
 			try {
 				return GSON.fromJson(text, Object.class);
-			} catch (RuntimeException ignored) {
+			} catch (RuntimeException e) {
 				// Malformed JSON is still a response: return it as text.
+				classLogger.debug("The response said it was JSON but did not parse; returning it as text");
 			}
 		}
 		return text;

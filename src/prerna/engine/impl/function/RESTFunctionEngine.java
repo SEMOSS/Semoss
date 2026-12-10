@@ -29,6 +29,7 @@ package prerna.engine.impl.function;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -44,9 +45,10 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.apache.hc.core5.http.ContentType;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
@@ -69,6 +71,9 @@ import prerna.util.Constants;
  * SMSS key, so it is concealed whenever the engine's settings are displayed.
  */
 public class RESTFunctionEngine extends AbstractFunctionEngine {
+
+	private static final Logger classLogger = LogManager.getLogger(RESTFunctionEngine.class);
+	private static final Gson GSON = HttpRequestTemplate.GSON;
 
 	public static final String BASE_URL_KEY = "BASE_URL";
 	/** The original single-URL setting, still read for engines created before templates existed. */
@@ -231,6 +236,7 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		try {
 			uri = new URI(rawUrl);
 		} catch (URISyntaxException e) {
+			classLogger.warn("{} is not a valid URL: {}", LEGACY_URL_KEY, e.getReason());
 			throw new IllegalArgumentException(LEGACY_URL_KEY + " is not a valid URL: " + e.getMessage());
 		}
 		String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
@@ -262,17 +268,17 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 			}
 		}
 
-		Gson gson = new GsonBuilder().disableHtmlEscaping().create();
 		Map<String, String> headers = new LinkedHashMap<>();
 		String headersText = optionalText(smssProp, LEGACY_HEADERS_KEY);
 		if (headersText != null) {
 			try {
-				Map<String, String> parsed = gson.fromJson(headersText, new TypeToken<LinkedHashMap<String, String>>() {
+				Map<String, String> parsed = GSON.fromJson(headersText, new TypeToken<LinkedHashMap<String, String>>() {
 				}.getType());
 				if (parsed != null) {
 					headers.putAll(parsed);
 				}
 			} catch (RuntimeException e) {
+				classLogger.warn("{} is not a JSON object of header names and values", LEGACY_HEADERS_KEY, e);
 				throw new IllegalArgumentException(LEGACY_HEADERS_KEY + " must be a JSON object of header names and values.");
 			}
 		}
@@ -283,20 +289,20 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		String requiredText = optionalText(smssProp, IFunctionEngine.REQUIRED_PARAMETER_KEY);
 		if (requiredText != null) {
 			try {
-				List<String> parsed = gson.fromJson(requiredText, new TypeToken<List<String>>() {
+				List<String> parsed = GSON.fromJson(requiredText, new TypeToken<List<String>>() {
 				}.getType());
 				if (parsed != null) {
 					required.addAll(parsed);
 				}
 			} catch (RuntimeException e) {
-				// the abstract engine already logged the unreadable list
+				classLogger.warn("The list of required parameters could not be read; treating every parameter as optional", e);
 			}
 		}
 		List<ParameterSpec> declared = new ArrayList<>();
 		String parametersText = optionalText(smssProp, IFunctionEngine.PARAMETER_KEY);
 		if (parametersText != null) {
 			try {
-				List<FunctionParameter> parsed = gson.fromJson(parametersText, new TypeToken<List<FunctionParameter>>() {
+				List<FunctionParameter> parsed = GSON.fromJson(parametersText, new TypeToken<List<FunctionParameter>>() {
 				}.getType());
 				if (parsed != null) {
 					for (FunctionParameter parameter : parsed) {
@@ -310,7 +316,7 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 					}
 				}
 			} catch (RuntimeException e) {
-				// the abstract engine already logged the unreadable list
+				classLogger.warn("The list of declared parameters could not be read", e);
 			}
 		}
 		return new Settings(baseUrl, AuthType.NONE, Map.of(),
@@ -354,7 +360,8 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 				if (!first) {
 					queryString.append("&");
 				}
-				queryString.append(k).append("=").append(values.get(k));
+				queryString.append(URLEncoder.encode(k, StandardCharsets.UTF_8)).append("=")
+						.append(URLEncoder.encode(String.valueOf(values.get(k)), StandardCharsets.UTF_8));
 				first = false;
 			}
 			String runTimeUrl = call.url() + "?" + queryString;
@@ -365,7 +372,7 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		case "PUT" -> {
 			if (call.json()) {
 				return HttpHelperUtility.putRequestStringBody(call.url(), headers,
-						new GsonBuilder().disableHtmlEscaping().create().toJson(values), ContentType.APPLICATION_JSON,
+						GSON.toJson(values), ContentType.APPLICATION_JSON,
 						null, null, null);
 			}
 			return HttpHelperUtility.putRequestUrlEncodedBody(call.url(), headers, formBody(values), null, null,
@@ -374,7 +381,7 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		default -> {
 			if (call.json()) {
 				return HttpHelperUtility.postRequestStringBody(call.url(), headers,
-						new GsonBuilder().disableHtmlEscaping().create().toJson(values), ContentType.APPLICATION_JSON,
+						GSON.toJson(values), ContentType.APPLICATION_JSON,
 						null, null, null);
 			}
 			return HttpHelperUtility.postRequestUrlEncodedBody(call.url(), headers, formBody(values), null, null,
@@ -423,6 +430,7 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		try {
 			return AuthType.valueOf(raw.toUpperCase(Locale.ROOT));
 		} catch (IllegalArgumentException e) {
+			classLogger.warn("{} has an unknown value '{}'", AUTH_TYPE_KEY, raw);
 			throw new IllegalArgumentException(AUTH_TYPE_KEY + " must be one of none, bearer, basic, or api_key.");
 		}
 	}
@@ -432,6 +440,7 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		try {
 			uri = new URI(baseUrl);
 		} catch (URISyntaxException e) {
+			classLogger.warn("{} is not a valid URL: {}", BASE_URL_KEY, e.getReason());
 			throw new IllegalArgumentException(BASE_URL_KEY + " is not a valid URL: " + e.getMessage());
 		}
 		String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
