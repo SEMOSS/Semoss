@@ -28,9 +28,12 @@
 package prerna.io.connector.ms.teams;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
@@ -1197,8 +1200,9 @@ public class MicrosoftTeamsMessageHelper {
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("attachmentId", hostedContentId);
-		result.put(NAME, name);
-		result.put("filePath", Path.of(destination).relativize(file.toPath()).toString());
+		File saved = withImageExtension(file);
+		result.put(NAME, saved.getName());
+		result.put("filePath", Path.of(destination).relativize(saved.toPath()).toString());
 		result.put("size", (int) size);
 		result.put("success", true);
 		return result;
@@ -1465,6 +1469,69 @@ public class MicrosoftTeamsMessageHelper {
 			throw new IllegalStateException("Unable to create destination directory at: " + parent.getAbsolutePath());
 		}
 		return file;
+	}
+
+	/**
+	 * Gives a pasted image the extension its bytes say it has. Hosted content is
+	 * unnamed, so one saved under no extension would be an image no viewer opens.
+	 * A name that already has an extension is the caller's and is kept, and bytes
+	 * that are not a png, jpeg, gif or webp keep the name they were saved under.
+	 * The file is already saved, so a rename that cannot be done, such as when a
+	 * file of that name exists, leaves it under its first name and never replaces
+	 * another file.
+	 *
+	 * @param file the downloaded file
+	 * @return the file under its final name, which is {@code file} itself when it
+	 *         was not renamed
+	 */
+	static File withImageExtension(File file) {
+		// the name it was saved under, with any folders already removed
+		if (file.getName().indexOf('.') >= 0) {
+			return file;
+		}
+		try {
+			String extension = imageExtension(file);
+			if (extension == null) {
+				return file;
+			}
+			File renamed = new File(file.getParentFile(), file.getName() + "." + extension);
+			Files.move(file.toPath(), renamed.toPath());
+			return renamed;
+		} catch (IOException e) {
+			classLogger.warn("Kept the downloaded image under its saved name: {}", e.getMessage());
+			return file;
+		}
+	}
+
+	/**
+	 * What kind of image a file is, by its first bytes. Only the kinds a chat shows
+	 * inline are named, so an SVG, which is markup, is never mistaken for one.
+	 *
+	 * @param file the file to look at
+	 * @return {@code png}, {@code jpg}, {@code gif} or {@code webp}, or null when
+	 *         the bytes are none of them
+	 * @throws IOException if the file cannot be read
+	 */
+	static String imageExtension(File file) throws IOException {
+		byte[] head = new byte[12];
+		int read;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			read = in.readNBytes(head, 0, head.length);
+		}
+		if (read >= 4 && (head[0] & 0xFF) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
+			return "png";
+		}
+		if (read >= 3 && (head[0] & 0xFF) == 0xFF && (head[1] & 0xFF) == 0xD8 && (head[2] & 0xFF) == 0xFF) {
+			return "jpg";
+		}
+		if (read >= 4 && head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8') {
+			return "gif";
+		}
+		if (read >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W'
+				&& head[9] == 'E' && head[10] == 'B' && head[11] == 'P') {
+			return "webp";
+		}
+		return null;
 	}
 
 	/**

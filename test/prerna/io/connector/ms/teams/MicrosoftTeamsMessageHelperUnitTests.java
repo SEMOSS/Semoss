@@ -29,6 +29,8 @@ package prerna.io.connector.ms.teams;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -40,6 +42,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -233,5 +236,91 @@ class MicrosoftTeamsMessageHelperUnitTests {
 	private static String page(List<Map<String, Object>> hits, boolean moreResultsAvailable) {
 		return GSON.toJson(Map.of("value", List.of(Map.of("hitsContainers",
 				List.of(Map.of("hits", hits, "total", hits.size(), "moreResultsAvailable", moreResultsAvailable))))));
+	}
+
+	// the first bytes of each kind of image a chat shows inline
+	private static final byte[] PNG = bytes(0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0);
+	private static final byte[] JPEG = bytes(0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 'J', 'F', 'I', 'F', 0, 1);
+	private static final byte[] GIF = bytes('G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0, 0);
+	private static final byte[] WEBP = bytes('R', 'I', 'F', 'F', 1, 2, 3, 4, 'W', 'E', 'B', 'P');
+
+	private static byte[] bytes(int... values) {
+		byte[] out = new byte[values.length];
+		for (int i = 0; i < values.length; i++) {
+			out[i] = (byte) values[i];
+		}
+		return out;
+	}
+
+	private static File write(Path folder, String name, byte[] content) throws IOException {
+		Path file = folder.resolve(name);
+		Files.write(file, content);
+		return file.toFile();
+	}
+
+	@Test
+	void anImageIsNamedByItsFirstBytes(@TempDir Path folder) throws Exception {
+		assertEquals("png", MicrosoftTeamsMessageHelper.imageExtension(write(folder, "a", PNG)));
+		assertEquals("jpg", MicrosoftTeamsMessageHelper.imageExtension(write(folder, "b", JPEG)));
+		assertEquals("gif", MicrosoftTeamsMessageHelper.imageExtension(write(folder, "c", GIF)));
+		assertEquals("webp", MicrosoftTeamsMessageHelper.imageExtension(write(folder, "d", WEBP)));
+	}
+
+	@Test
+	void bytesThatAreNotAShownImageAreNotNamed(@TempDir Path folder) throws Exception {
+		// an svg is markup, so it is never mistaken for a picture
+		assertNull(MicrosoftTeamsMessageHelper.imageExtension(write(folder, "a", "<svg/>".getBytes(StandardCharsets.UTF_8))));
+		assertNull(MicrosoftTeamsMessageHelper.imageExtension(write(folder, "b", bytes(0x89, 'P'))));
+		assertNull(MicrosoftTeamsMessageHelper.imageExtension(write(folder, "c", new byte[0])));
+		// riff holds wav as well as webp
+		assertNull(MicrosoftTeamsMessageHelper.imageExtension(write(folder, "d", bytes('R', 'I', 'F', 'F', 1, 2, 3, 4, 'W', 'A', 'V', 'E'))));
+	}
+
+	@Test
+	void anUnnamedImageGainsItsExtensionAndANameChosenIsKept(@TempDir Path folder) throws Exception {
+		File unnamed = write(folder, "hostedContent-1", PNG);
+		File renamed = MicrosoftTeamsMessageHelper.withImageExtension(unnamed);
+		assertEquals("hostedContent-1.png", renamed.getName());
+		assertTrue(renamed.exists());
+		assertFalse(unnamed.exists());
+
+		File chosen = write(folder, "chosen.dat", PNG);
+		assertSame(chosen, MicrosoftTeamsMessageHelper.withImageExtension(chosen));
+		assertTrue(chosen.exists());
+
+		File other = write(folder, "hostedContent-2", "<svg/>".getBytes(StandardCharsets.UTF_8));
+		assertSame(other, MicrosoftTeamsMessageHelper.withImageExtension(other));
+		assertTrue(other.exists());
+	}
+
+	@Test
+	void anImageNeverReplacesAFileOfTheNameItWouldTake(@TempDir Path folder) throws Exception {
+		File existing = write(folder, "photo.png", bytes('o', 'l', 'd'));
+		File unnamed = write(folder, "photo", PNG);
+		// the rename cannot be done, so the download stays under its first name
+		assertSame(unnamed, MicrosoftTeamsMessageHelper.withImageExtension(unnamed));
+		assertTrue(unnamed.exists());
+		assertEquals(3, existing.length());
+	}
+
+	@Test
+	void aPastedImageSavedWithoutANameKeepsItsRealExtension(@TempDir Path folder) throws Exception {
+		servePastedContent(false);
+		// the same download, with the bytes of a real png
+		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), any(), isNull(), isNull(), isNull(),
+				anyString(), anyString())).thenAnswer(call -> {
+					File file = new File(call.<String>getArgument(5), call.<String>getArgument(6));
+					Files.write(file.toPath(), PNG);
+					return file;
+				});
+
+		Map<String, Object> result = MicrosoftTeamsMessageHelper.downloadAttachment("token", "19:a@thread.v2", null,
+				null, "m1", null, null, folder.toString(), null);
+
+		String name = (String) result.get("name");
+		assertTrue(name.startsWith("hostedContent-") && name.endsWith(".png"));
+		assertEquals(name, result.get("filePath"));
+		assertEquals(List.of(name), List.of(folder.toFile().list()));
+		assertEquals(PNG.length, Files.readAllBytes(folder.resolve(name)).length);
 	}
 }

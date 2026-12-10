@@ -114,7 +114,7 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Read the messages of a Microsoft Teams chat, newest first by when each was sent.")
+				.description("Read the messages of a Microsoft Teams chat, newest first by when each was sent. A pasted image shows in a message's body as [image: id <id>]; pass that id as the attachmentId of DownloadMessageAttachment.")
 				.key(CHAT_ID, CHAT_ID_DESCRIPTION).key(MAX_BODY_CHARS, MAX_BODY_CHARS_DESCRIPTION)
 				.key(ReactorKeysEnum.LIMIT,
 						"Optional maximum number of messages to return. Defaults to " + DEFAULT_LIMIT

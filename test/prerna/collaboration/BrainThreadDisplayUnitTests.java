@@ -90,4 +90,8 @@ class BrainThreadDisplayUnitTests {
         assertTrue(message.get("text").toString().contains("From: Earlier"));
         assertTrue(message.get("text").toString().contains("  code\n    indent"));
     }
+    @Test void teamsThreadReturnsItsChatIdAndMailThreadDoesNot() {
+        assertEquals("conversation", read("teams", "include", false, false, false, new AtomicInteger()).get("chatId"));
+        assertFalse(read("outlook", "include", false, false, false, new AtomicInteger()).containsKey("chatId"));
+    }
 }

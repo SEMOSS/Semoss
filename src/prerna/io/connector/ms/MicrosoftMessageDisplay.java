@@ -31,6 +31,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
@@ -44,6 +46,14 @@ import org.jsoup.nodes.TextNode;
 public final class MicrosoftMessageDisplay {
 
 	public static final int MAX_DISPLAY_CHARS = 128 * 1024;
+
+	// where Graph serves a pasted image: .../hostedContents/{id}/$value. The id is
+	// matched strictly because the marker below puts it in front of the model, and
+	// the html it comes from is somebody else's.
+	private static final Pattern HOSTED_IMAGE = Pattern.compile("/hostedContents/([A-Za-z0-9_=-]{1,1024})/(?:\\$|%24)value");
+
+	// what a pasted image marker starts with, before its id and closing bracket
+	private static final String IMAGE_MARKER = "[image: id ";
 
 	private MicrosoftMessageDisplay() {
 	}
@@ -96,6 +106,34 @@ public final class MicrosoftMessageDisplay {
 		return out.toString().strip();
 	}
 
+	/**
+	 * Marks a pasted Teams image with the id a download takes, since an image has
+	 * no text and would otherwise leave nothing to show it was there. Any other
+	 * image, such as an emoji, adds nothing, as before.
+	 */
+	private static void appendHostedImage(Element image, StringBuilder out) {
+		Matcher hosted = HOSTED_IMAGE.matcher(image.attr("src"));
+		if (!hosted.find()) {
+			return;
+		}
+		if (!out.isEmpty() && !Character.isWhitespace(out.charAt(out.length() - 1))) {
+			out.append(' ');
+		}
+		out.append(IMAGE_MARKER).append(hosted.group(1)).append("] ");
+	}
+
+	/**
+	 * Drops a pasted image marker that a cut in the text left half written, so no
+	 * part of an id is passed on as if it were a whole one.
+	 *
+	 * @param cut text that was cut to a length, which may end inside a marker
+	 * @return the text without that last unfinished marker
+	 */
+	public static String withoutCutImageMarker(String cut) {
+		int open = cut.lastIndexOf(IMAGE_MARKER);
+		return open >= 0 && cut.indexOf(']', open) < 0 ? cut.substring(0, open).stripTrailing() : cut;
+	}
+
 	private static void append(Node node, StringBuilder out, boolean pre) {
 		if (node instanceof TextNode text) {
 			out.append(pre ? text.getWholeText() : text.getWholeText().replaceAll("\\s+", " "));
@@ -107,6 +145,10 @@ public final class MicrosoftMessageDisplay {
 		String tag = element.normalName();
 		if ("br".equals(tag)) {
 			out.append('\n');
+			return;
+		}
+		if ("img".equals(tag)) {
+			appendHostedImage(element, out);
 			return;
 		}
 		boolean block = element.isBlock();
