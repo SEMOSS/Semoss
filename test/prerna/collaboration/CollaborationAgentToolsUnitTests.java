@@ -28,6 +28,7 @@
 package prerna.collaboration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -41,12 +42,16 @@ import java.util.Map;
 import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.Room;
 import prerna.io.connector.ConnectorScopeAccess;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
 class CollaborationAgentToolsUnitTests {
 
@@ -164,5 +169,59 @@ class CollaborationAgentToolsUnitTests {
 		JSONObject second = new JSONObject(allDefinitions().getFirst());
 		assertTrue(second.getJSONObject("inputSchema")
 				.similar(second.getJSONObject("_meta").getJSONObject("SMSS_TOOL_INPUT_SCHEMA")));
+	}
+
+	private static MockedStatic<Utility> rdfMap(String disabledGroups, String disabledTools) {
+		MockedStatic<Utility> utility = mockStatic(Utility.class, Mockito.CALLS_REAL_METHODS);
+		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_M365_DISABLED_GROUPS)).thenReturn(disabledGroups);
+		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_M365_DISABLED_TOOLS)).thenReturn(disabledTools);
+		return utility;
+	}
+
+	private static List<String> names(List<Map<String, Object>> tools) {
+		return tools.stream().map(tool -> String.valueOf(tool.get("name"))).toList();
+	}
+
+	@Test
+	void aDeploymentTurnsOffWholeMicrosoft365GroupsInRdfMap() throws Exception {
+		try (MockedStatic<Utility> utility = rdfMap(" Teams , onedrive", null)) {
+			List<String> names = names(allDefinitions());
+			for (String off : List.of("ListTeams", "ListChats", "SendChatMessage", "ListDrives", "UploadDriveFile")) {
+				assertFalse(names.contains(off), off);
+				assertTrue(CollaborationAgentTools.turnedOff(off), off);
+			}
+			// other groups and tools that are not Microsoft 365's stay
+			for (String on : List.of("ListEvents", "ListM365Mail", "SaveDraft", "ShowItem", "ListMyWork")) {
+				assertTrue(names.contains(on), on);
+			}
+			assertEquals(59 - 19, names.size());
+		}
+	}
+
+	@Test
+	void aDeploymentTurnsOffSingleMicrosoft365ToolsAndRefusesCallsToThem() throws Exception {
+		try (MockedStatic<Utility> utility = rdfMap("", "sendchatmessage,ListM365Mail,ShowItem")) {
+			List<String> names = names(allDefinitions());
+			assertFalse(names.contains("SendChatMessage"));
+			assertFalse(names.contains("ListM365Mail"));
+			assertTrue(names.contains("ListChats"));
+			// only Microsoft 365 tools are turned off by this setting
+			assertTrue(names.contains("ShowItem"));
+			assertFalse(CollaborationAgentTools.turnedOff("ShowItem"));
+			// still a collaboration tool, so a call never falls through to another
+			// toolbox, but nothing runs
+			assertTrue(CollaborationAgentTools.isTool("SendChatMessage"));
+			ToolExecutionResult result = CollaborationAgentTools.execute("SendChatMessage", Map.of(), null);
+			assertFalse(result.isSuccess());
+			assertTrue(result.getError().contains("turned off on this deployment"), result.getError());
+		}
+	}
+
+	@Test
+	void theTranscriptToolIsInTheCalendarAndTranscriptsGroups() {
+		assertEquals(java.util.Set.of("calendar", "transcripts"),
+				CollaborationAgentTools.m365Groups("GetMeetingTranscript"));
+		assertEquals(java.util.Set.of("mail"), CollaborationAgentTools.m365Groups("SaveDraft"));
+		assertTrue(CollaborationAgentTools.m365Groups("ShowItem").isEmpty());
 	}
 }
