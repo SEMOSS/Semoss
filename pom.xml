@@ -2870,11 +2870,11 @@
 			<artifactId>x-pack-sql-jdbc</artifactId>
 			<version>9.5.5</version>
 		</dependency>
-		<!-- self hostged -->
+		<!-- Source: https://mvnrepository.com/artifact/org.opensearch.driver/opensearch-sql-jdbc -->
 		<dependency>
-			<groupId>opensearch</groupId>
-			<artifactId>sql-jdbc</artifactId>
-			<version>1.1.0.1</version>
+			<groupId>org.opensearch.driver</groupId>
+			<artifactId>opensearch-sql-jdbc</artifactId>
+			<version>1.4.0.1</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.xeustechnologies/jcl-core -->
 		<dependency>
