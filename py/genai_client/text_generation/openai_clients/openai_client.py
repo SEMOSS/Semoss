@@ -1,4 +1,4 @@
-from typing import Any, Dict, TYPE_CHECKING, Optional, Union
+from typing import Any, Dict, TYPE_CHECKING, Optional, Tuple, Union
 
 if TYPE_CHECKING:
 
@@ -10,15 +10,26 @@ if TYPE_CHECKING:
 import json
 from openai import OpenAI, AzureOpenAI, omit
 from openai.types import Batch, BatchRequestCounts
+from openai.types.completion_usage import CompletionUsage
+from openai.types.responses.response_usage import ResponseUsage
 from ..abstract_text_generation_client import AbstractTextGenerationClient
 from ...constants import AskModelEngineResponse2
 from ...message_builders.semoss_base.semoss_streaming_util import StreamUtil
 from ...message_builders.openai.openai_message_builder import OpenAIMessageBuilder
+from ...tokenizers.endpoint_tokenizer import EndpointTokenizer
 from smss_thread_local import get_smss_stream
 from .openai_image_client import OpenAiImageClient
 from .openai_audio_client import OpenAiAudioClient
 from ..model_engine_exception import ModelEngineException, ErrorDetails
-from ...utils import string_to_bool
+from ...utils import azure_openai_client, string_to_bool
+from ...usage_ceiling import (
+    PromptCount,
+    TextCounter,
+    UsageCeiling,
+    UsageLimitDoesNotFitError,
+    count_prompt_tokens,
+    note_output_stop,
+)
 
 
 class OpenAiClient(AbstractTextGenerationClient):
@@ -40,6 +51,9 @@ class OpenAiClient(AbstractTextGenerationClient):
         "thinking_budget",
         "global_param_override",
         "simplify_messages",
+        "native_document_mime_types",
+        "preserve_reasoning_content",
+        "chat_reasoning_mode",
     }
 
     def __init__(
@@ -49,6 +63,8 @@ class OpenAiClient(AbstractTextGenerationClient):
     ):
         self.is_azure = is_azure
         self.endpoint = kwargs.pop("endpoint", None)
+        # optional vLLM-style /tokenize URL for exact prompt counts
+        tokenize_endpoint = kwargs.pop("tokenize_endpoint", None)
 
         if self.endpoint:
             kwargs["base_url"] = self.endpoint
@@ -67,6 +83,15 @@ class OpenAiClient(AbstractTextGenerationClient):
 
         self.chat_type = self.model_settings.chat_type
         self.client = self._get_client(is_azure, **client_kwargs)
+        self.endpoint_tokenizer = (
+            EndpointTokenizer(
+                url=tokenize_endpoint,
+                model=self.model_settings.model_name,
+                api_key=getattr(self.client, "api_key", None),
+            )
+            if tokenize_endpoint
+            else None
+        )
         self.simplify_messages = string_to_bool(
             parent_kwargs.get("simplify_messages", False)
         )
@@ -88,14 +113,11 @@ class OpenAiClient(AbstractTextGenerationClient):
             endpoint = kwargs.pop("endpoint", None)
             if endpoint is None:
                 endpoint = kwargs.pop("base_url", None)
-            kwargs["azure_endpoint"] = endpoint
-            return AzureOpenAI(api_key=api_key, **kwargs)
+            return azure_openai_client(api_key, endpoint, **kwargs)
         return OpenAI(api_key=api_key, **kwargs)
 
     def _get_bedrock_client(self, **kwargs) -> OpenAI:
-        import boto3
-        import httpx
-        from .bedrock_sigv4_auth import BedrockSigV4Auth
+        from openai.providers import bedrock
 
         aws_access_key = kwargs.pop("aws_access_key", None) or kwargs.pop(
             "aws_access_key_id", None
@@ -103,48 +125,84 @@ class OpenAiClient(AbstractTextGenerationClient):
         aws_secret_key = kwargs.pop("aws_secret_key", None) or kwargs.pop(
             "aws_secret_access_key", None
         )
-        aws_region = kwargs.pop("aws_region", None) or kwargs.pop("region", None)
-
-        # Optional openai api key; no idea why you would use it here
-        api_key = kwargs.pop("api_key", None)
-
-        session = boto3.Session(
-            aws_access_key_id=aws_access_key,
-            aws_secret_access_key=aws_secret_key,
-            region_name=aws_region,
+        aws_session_token = kwargs.pop("aws_session_token", None) or kwargs.pop(
+            "session_token", None
         )
-        credentials = session.get_credentials()
-        if credentials is None:
-            raise ValueError(
-                "Could not resolve AWS credentials for provider='bedrock' "
-                "(pass aws_access_key/aws_secret_key or configure the default chain)"
-            )
-        region = aws_region or session.region_name
-        if not region:
+        aws_region = kwargs.pop("aws_region", None) or kwargs.pop("region", None)
+        kwargs.pop("api_key", None)
+
+        if not aws_region:
+            import boto3
+
+            aws_region = boto3.Session().region_name
+        if not aws_region:
             raise ValueError(
                 "provider='bedrock' requires a region "
                 "(pass aws_region, set AWS_REGION, or run on EC2 with a region)"
             )
 
-        base_url = (
-            kwargs.pop("base_url", None)
-            or kwargs.pop("endpoint", None)
-            or f"https://bedrock-mantle.{region}.api.aws/openai/v1"
-        )
+        base_url = kwargs.pop("base_url", None) or kwargs.pop("endpoint", None)
+        provider_kwargs = {"base_url": base_url} if base_url else {}
 
-        http_client = httpx.Client(
-            auth=BedrockSigV4Auth(
-                credentials=credentials,
-                service="bedrock-mantle",
-                region=region,
+        return OpenAI(
+            provider=bedrock(
+                region=aws_region,
+                access_key_id=aws_access_key,
+                secret_access_key=aws_secret_key,
+                session_token=aws_session_token,
+                **provider_kwargs,
             ),
             timeout=kwargs.pop("timeout", 300.0),
         )
-        return OpenAI(
-            api_key=api_key or "unused-sigv4-signs-this",
-            base_url=base_url,
-            http_client=http_client,
+
+    def decisions(
+        self,
+        input: str | list[dict[str, Any]],
+        questions: list[dict[str, Any]],
+        max_retries: int | None = None,
+        usage_ceiling: Any = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Evaluate native Decisions questions using this client's configured model.
+
+        Returns the provider's JSON shape, including refusals and usage. SDK
+        options pass through directly; chat settings and history do not apply.
+        ``max_retries`` overrides the SDK retry policy for this call only.
+        The platform's usage ceiling is checked locally and never sent to OpenAI.
+        SDK errors propagate to the caller, as with the batch methods.
+        """
+        client = self.client
+        if max_retries is not None:
+            if type(max_retries) is not int or max_retries < 0:
+                raise ValueError("max_retries must be a nonnegative integer")
+            client = client.with_options(max_retries=max_retries)
+        ceiling = UsageCeiling.from_value(usage_ceiling)
+        if ceiling is not None:
+            count_text, exact = self._usage_text_counter()
+            try:
+                # Decisions has no generated output budget to trim.
+                ceiling.require_input_fits(
+                    count_prompt_tokens(
+                        [input],
+                        [questions, kwargs.get("extra_body")],
+                        count_text=count_text,
+                        text_exact=exact,
+                        message_count=len(input) if isinstance(input, list) else 1,
+                    )
+                )
+            except UsageLimitDoesNotFitError as error:
+                return ModelEngineException(
+                    error=error,
+                    client=type(self).__name__,
+                    model=self.model_settings.model_name,
+                ).parse_error().model_dump()
+        decision = client.decisions.create(
+            model=self.model_settings.model_name,
+            input=input,
+            questions=questions,
+            **kwargs,
         )
+        return decision.model_dump(mode="json", exclude_unset=True)
 
     def ask_call(
         self, prefix: str = "", **kwargs
@@ -153,6 +211,7 @@ class OpenAiClient(AbstractTextGenerationClient):
             semoss_messages = self.build_semoss_messages(
                 model_settings=self.model_settings, **kwargs
             )
+            kwargs.pop("_semoss_input_modalities", None)
 
             if self.model_settings.model_type == "audio":
                 return self.audio_client.ask(semoss_messages, **kwargs)
@@ -164,6 +223,9 @@ class OpenAiClient(AbstractTextGenerationClient):
                 openai_messages = self.message_builder.build_request(semoss_messages)
             except Exception as e:
                 raise ValueError(f"Error building OpenAI messages: {e}") from e
+            # fitted on the finished request, so the prompt counted is the one
+            # sent; a refusal becomes the USAGE_LIMIT_DOES_NOT_FIT error response below
+            self._apply_usage_ceiling(openai_messages, self.chat_type)
             if self.chat_type == "chat-completion":
                 return self.handle_chat_completion_response(
                     openai_messages, prefix=prefix
@@ -178,6 +240,131 @@ class OpenAiClient(AbstractTextGenerationClient):
             return ModelEngineException(
                 error=e, client="openai", model=self.model_settings.model_name
             ).parse_error()
+
+    # Output maximum keys by chat type, in the order they are looked for.
+    _OUTPUT_MAXIMUM_KEYS = {
+        "chat-completion": ("max_completion_tokens", "max_tokens"),
+        "responses": ("max_output_tokens",),
+        "completions": ("max_tokens", "max_completion_tokens", "max_new_tokens"),
+    }
+
+    def _apply_usage_ceiling(self, request: Dict[str, Any], chat_type: str) -> None:
+        """Fit the request to the usage ceiling of the call in progress.
+
+        The output maximum is lowered to what the prompt leaves, never
+        raised. Reasoning tokens count inside the output maximum on OpenAI
+        models, so the effort is left as it is.
+        """
+        keys = self._OUTPUT_MAXIMUM_KEYS.get(chat_type, ("max_tokens",))
+        present = [key for key in keys if request.get(key) is not None]
+        # with more than one maximum set, the smallest is the one that holds
+        requested = min(int(request[key]) for key in present) if present else None
+        fit = self.fit_output_to_usage_ceiling(
+            requested, lambda: self._count_prompt_tokens(request, chat_type)
+        )
+        if fit is None or not fit.lowered:
+            return
+        # every key the caller set is lowered, so none is left above the fit;
+        # with none set, the chat type's main key carries it
+        for key in present or keys[:1]:
+            request[key] = fit.max_tokens
+
+    def _count_prompt_tokens(
+        self, request: Dict[str, Any], chat_type: str
+    ) -> PromptCount:
+        """Count the prompt of a built request: tiktoken for OpenAI and Azure
+        models, the Hugging Face tokenizer for models served elsewhere, and a
+        conservative estimate otherwise. Images and files are estimated."""
+        tokenizer = getattr(self, "endpoint_tokenizer", None)
+        if tokenizer is not None and chat_type == "chat-completion":
+            tokens = tokenizer.count_chat(
+                request.get("messages") or [], request.get("tools")
+            )
+            if tokens is not None:
+                return PromptCount(tokens=tokens, estimated=False)
+        count_text, exact = self._usage_text_counter()
+        if chat_type == "responses":
+            items = request.get("input")
+            parts = [request.get("instructions"), items]
+            definitions = [request.get("tools"), request.get("text")]
+        elif chat_type == "chat-completion":
+            items = request.get("messages")
+            parts = [items]
+            definitions = [request.get("tools"), request.get("response_format")]
+        else:
+            items = None
+            parts = [request.get("prompt")]
+            definitions = []
+        return count_prompt_tokens(
+            parts,
+            definitions,
+            count_text=count_text,
+            text_exact=exact,
+            message_count=len(items) if isinstance(items, list) else 1,
+        )
+
+    def count_request_tokens(self, semoss_messages) -> Optional[PromptCount]:
+        """Count the request these messages build, with the same counter as the usage ceiling."""
+        # build_request can extend tool lists in place, so count from copies
+        copies = [message.model_copy(deep=True) for message in semoss_messages]
+        request = self.message_builder.build_request(copies)
+        return self._count_prompt_tokens(request, self.chat_type)
+
+    def _usage_text_counter(self) -> Tuple[Optional[TextCounter], bool]:
+        """The text counter for prompts, resolved once per client, and whether
+        it is exact for this model. None means estimate."""
+        resolved = getattr(self, "_usage_text_counter_resolved", None)
+        if resolved is None:
+            resolved = self._resolve_usage_text_counter()
+            self._usage_text_counter_resolved = resolved
+        return resolved
+
+    def _resolve_usage_text_counter(self) -> Tuple[Optional[TextCounter], bool]:
+        model_name = self.model_settings.model_name or ""
+        # a model name tiktoken knows: its own encoding, so the count is exact
+        try:
+            import tiktoken
+
+            encoding = tiktoken.encoding_for_model(model_name)
+            return (
+                lambda text: len(encoding.encode(text, disallowed_special=()))
+            ), True
+        except Exception:
+            pass
+
+        if self._serves_openai_models():
+            # deployment names (Azure) and new model names: current OpenAI models
+            # use o200k_base, so the count is close but not exact
+            try:
+                import tiktoken
+
+                encoding = tiktoken.get_encoding("o200k_base")
+                return (
+                    lambda text: len(encoding.encode(text, disallowed_special=()))
+                ), False
+            except Exception:
+                return None, False
+
+        # a model served elsewhere (vLLM, TGI, NVIDIA): its Hugging Face tokenizer
+        from ...tokenizers.huggingface_tokenizer import HuggingfaceTokenizer
+        from ...tokenizers.local_tokenizer import LocalWordCountTokenizer
+
+        try:
+            tokenizer = HuggingfaceTokenizer(encoder_name=model_name, max_tokens=None)
+        except Exception:
+            return None, False
+        if isinstance(tokenizer.tokenizer, LocalWordCountTokenizer):
+            return None, False
+        return tokenizer.count_tokens, True
+
+    def _serves_openai_models(self) -> bool:
+        """True for OpenAI and Azure OpenAI endpoints, False for other servers."""
+        if self.is_azure:
+            return True
+        endpoint = (getattr(self, "endpoint", None) or "").lower()
+        return (
+            not endpoint or "openai.com" in endpoint or "openai.azure.com" in endpoint
+        )
 
     def handle_completions_response(
         self,
@@ -228,18 +415,27 @@ class OpenAiClient(AbstractTextGenerationClient):
             response_tokens = 0
             input_tokens = 0
             cache_read_tokens = None
+            cache_creation_tokens = None
             thinking_tokens = None
 
             streamed_tools = {}
+            streamed_server_tools = {}
+            streamed_text_by_index: Dict[int, str] = {}
+            citation_url_to_number: Dict[str, int] = {}
+            next_citation_number = 1
             finish_reason = None
             aggregated_content = ""
             aggregated_thinking = ""
             for chunk in response:
-                # Usage info typically comes in the final chunk
-                if "response.completed" in chunk.type:
+                # Usage comes in the final chunk, completed or stopped early
+                if chunk.type in ("response.completed", "response.incomplete"):
+                    note_output_stop(self._stopped_at_output_maximum(chunk.response))
                     response_tokens = chunk.response.usage.output_tokens
                     input_tokens = chunk.response.usage.input_tokens
                     cache_read_tokens = self._extract_cached_tokens(
+                        chunk.response.usage, details_attr="input_tokens_details"
+                    )
+                    cache_creation_tokens = self._extract_cache_write_tokens(
                         chunk.response.usage, details_attr="input_tokens_details"
                     )
                     thinking_tokens = self._extract_thinking_tokens(
@@ -252,6 +448,7 @@ class OpenAiClient(AbstractTextGenerationClient):
                             input_tokens=input_tokens,
                             output_tokens=response_tokens,
                             cache_read_input_tokens=cache_read_tokens,
+                            cache_creation_input_tokens=cache_creation_tokens,
                             reasoning_tokens=thinking_tokens,
                         ),
                         stream_type="usage",
@@ -279,8 +476,19 @@ class OpenAiClient(AbstractTextGenerationClient):
                 if hasattr(chunk, "type") and chunk.type == "response.output_item.done":
                     # if "response.function_call_arguments.done" in chunk.type:
                     item = getattr(chunk, "item", None)
-                    if item and getattr(item, "type", None) == "function_call":
-                        idx = getattr(chunk, "output_index", 0)
+                    idx = getattr(chunk, "output_index", 0)
+                    if item and getattr(item, "type", None) == "message":
+                        next_citation_number, message_text = (
+                            self._extract_responses_message_text(
+                                item,
+                                citation_url_to_number,
+                                next_citation_number,
+                            )
+                        )
+                        if message_text:
+                            streamed_text_by_index[idx] = message_text
+
+                    elif item and getattr(item, "type", None) == "function_call":
                         if idx not in streamed_tools:
                             streamed_tools[idx] = {
                                 "id": None,
@@ -314,15 +522,51 @@ class OpenAiClient(AbstractTextGenerationClient):
                             smss_stream(data, stream_type="tool")
                             print(prefix + str(data), end="")
 
+                    elif item and self._is_responses_server_tool_call(
+                        getattr(item, "type", None)
+                    ):
+                        server_tool_entry = self._build_responses_server_tool_entry(
+                            item=item,
+                            fallback_id=f"server_tool_{idx}",
+                        )
+                        if server_tool_entry is not None:
+                            streamed_server_tools[idx] = server_tool_entry
+                            tool_call = server_tool_entry["tool_call"]
+
+                            if tool_call.get("id"):
+                                data = StreamUtil.create_tool_id_chunk(
+                                    idx, tool_call["id"]
+                                )
+                                smss_stream(data, stream_type="tool")
+                                print(prefix + str(data), end="")
+
+                            data = StreamUtil.create_tool_type_chunk(idx, "function")
+                            smss_stream(data, stream_type="tool")
+                            print(prefix + str(data), end="")
+
+                            if tool_call.get("name"):
+                                data = StreamUtil.create_function_name_chunk(
+                                    idx, tool_call["name"]
+                                )
+                                smss_stream(data, stream_type="tool")
+                                print(prefix + str(data), end="")
+
+                            arguments_json = json.dumps(
+                                tool_call.get("arguments") or {}, ensure_ascii=False
+                            )
+                            data = StreamUtil.create_function_arguments_chunk(
+                                idx, arguments_json
+                            )
+                            smss_stream(data, stream_type="tool")
+                            print(prefix + str(data), end="")
+
             if streamed_tools:
                 data = StreamUtil.create_finish_reason_chunk(finish_reason)
                 smss_stream(data, stream_type="tool", interim=False)
-                final_tool_calls = [
-                    streamed_tools[idx] for idx in sorted(streamed_tools.keys())
-                ]
-                # we flatten out the tool calls
                 tool_result = []
-                for tool_call in final_tool_calls:
+                tool_calls_by_index = {}
+                for idx in sorted(streamed_tools.keys()):
+                    tool_call = streamed_tools[idx]
                     try:
                         arguments = tool_call["arguments"]
                         # Return empty dict if arguments is empty string
@@ -333,20 +577,34 @@ class OpenAiClient(AbstractTextGenerationClient):
                     except json.decoder.JSONDecodeError:
                         arguments = tool_call["arguments"]
 
-                    tool_result.append(
-                        {
-                            "id": tool_call["id"],
-                            "type": tool_call["type"],
-                            "name": tool_call["name"],
-                            "arguments": arguments,
-                        }
-                    )
+                    parsed_tool_call = {
+                        "id": tool_call["id"],
+                        "type": tool_call["type"],
+                        "name": tool_call["name"],
+                        "arguments": arguments,
+                    }
+                    tool_result.append(parsed_tool_call)
+                    tool_calls_by_index[idx] = parsed_tool_call
+
+                ordered_parts = self._build_ordered_responses_parts(
+                    text_by_index=streamed_text_by_index,
+                    server_tool_entries_by_index=streamed_server_tools,
+                    client_tool_calls_by_index=tool_calls_by_index,
+                )
+                final_content = self._join_responses_text_by_index(
+                    text_by_index=streamed_text_by_index,
+                    fallback_text=aggregated_content,
+                )
+
+                if not ordered_parts and final_content:
+                    ordered_parts = [{"type": "TEXT", "text": final_content}]
 
                 return AskModelEngineResponse2(
                     response=tool_result,
                     prompt_tokens=input_tokens,
                     response_tokens=response_tokens,
                     cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     thinking_tokens=thinking_tokens,
                     messageType="TOOL",
                     schemaVersion=2,
@@ -360,21 +618,34 @@ class OpenAiClient(AbstractTextGenerationClient):
                         # preamble text the model emitted alongside the tool calls
                         + (
                             [{"type": "TEXT", "text": aggregated_content}]
-                            if aggregated_content
+                            if aggregated_content and not streamed_text_by_index
                             else []
                         )
-                        + [{"type": "TOOL_CALL", "tool_call": t} for t in tool_result]
+                        + ordered_parts
                     ),
                 )
             else:
                 data = StreamUtil.create_finish_reason_chunk(finish_reason)
                 smss_stream(data, stream_type="content", interim=False)
+                ordered_parts = self._build_ordered_responses_parts(
+                    text_by_index=streamed_text_by_index,
+                    server_tool_entries_by_index=streamed_server_tools,
+                    client_tool_calls_by_index={},
+                )
+                final_content = self._join_responses_text_by_index(
+                    text_by_index=streamed_text_by_index,
+                    fallback_text=aggregated_content,
+                )
+
+                if not ordered_parts and final_content:
+                    ordered_parts = [{"type": "TEXT", "text": final_content}]
 
                 return AskModelEngineResponse2(
-                    response=aggregated_content,
+                    response=final_content,
                     response_tokens=response_tokens,
                     prompt_tokens=input_tokens,
                     cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     thinking_tokens=thinking_tokens,
                     schemaVersion=2,
                     io="OUTPUT",
@@ -386,40 +657,48 @@ class OpenAiClient(AbstractTextGenerationClient):
                         )
                         + (
                             [{"type": "TEXT", "text": aggregated_content}]
-                            if aggregated_content
+                            if aggregated_content and not streamed_text_by_index
                             else []
                         )
+                        + ordered_parts
                     ),
                 )
         else:
+            note_output_stop(self._stopped_at_output_maximum(response))
             response_tokens = response.usage.output_tokens
             input_tokens = response.usage.input_tokens
             cache_read_tokens = self._extract_cached_tokens(
                 response.usage, details_attr="input_tokens_details"
             )
+            cache_creation_tokens = self._extract_cache_write_tokens(
+                response.usage, details_attr="input_tokens_details"
+            )
             thinking_tokens = self._extract_thinking_tokens(
                 response.usage, details_attr="output_tokens_details"
             )
-            final_content = response.output_text
+            output_items = getattr(response, "output", [])
+            (
+                final_content,
+                tool_result,
+                ordered_parts,
+            ) = self._build_non_stream_responses_output_parts(output_items)
 
-            # non-stream tool calls
-            for output in response.output:
-                if output.type == "function_call":
-                    return self._parse_tools_call_response(
-                        response=response,
-                        response_tokens=response_tokens,
-                        prompt_tokens=input_tokens,
-                        cache_read_tokens=cache_read_tokens,
-                        thinking_tokens=thinking_tokens,
-                    )
-            else:
-                reasoning = self._extract_reasoning_summary(response)
+            if not final_content:
+                final_content = response.output_text
+
+            if not ordered_parts and final_content:
+                ordered_parts = [{"type": "TEXT", "text": final_content}]
+
+            reasoning = self._extract_reasoning_summary(response)
+            if tool_result:
                 return AskModelEngineResponse2(
-                    response=final_content,
-                    response_tokens=response_tokens,
+                    response=tool_result,
                     prompt_tokens=input_tokens,
+                    response_tokens=response_tokens,
                     cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     thinking_tokens=thinking_tokens,
+                    messageType="TOOL",
                     schemaVersion=2,
                     io="OUTPUT",
                     parts=(
@@ -428,13 +707,24 @@ class OpenAiClient(AbstractTextGenerationClient):
                             if reasoning
                             else []
                         )
-                        + (
-                            [{"type": "TEXT", "text": final_content}]
-                            if final_content
-                            else []
-                        )
+                        + ordered_parts
                     ),
                 )
+
+            return AskModelEngineResponse2(
+                response=final_content,
+                response_tokens=response_tokens,
+                prompt_tokens=input_tokens,
+                cache_read_tokens=cache_read_tokens,
+                cache_creation_tokens=cache_creation_tokens,
+                thinking_tokens=thinking_tokens,
+                schemaVersion=2,
+                io="OUTPUT",
+                parts=(
+                    ([{"type": "THINKING", "thinking": reasoning}] if reasoning else [])
+                    + ordered_parts
+                ),
+            )
 
     def handle_chat_completion_response(
         self,
@@ -451,17 +741,22 @@ class OpenAiClient(AbstractTextGenerationClient):
             response_tokens = 0
             prompt_tokens = 0
             cache_read_tokens = None
+            cache_creation_tokens = None
             thinking_tokens = None
 
             streamed_tools = {}
             finish_reason = None
             aggregated_content = ""
+            reasoning_content = {}
             for chunk in response:
                 # Usage info typically comes in the final chunk
                 if hasattr(chunk, "usage") and chunk.usage is not None:
                     response_tokens = chunk.usage.completion_tokens
                     prompt_tokens = chunk.usage.prompt_tokens
                     cache_read_tokens = self._extract_cached_tokens(chunk.usage)
+                    cache_creation_tokens = self._extract_cache_write_tokens(
+                        chunk.usage
+                    )
                     thinking_tokens = self._extract_thinking_tokens(chunk.usage)
 
                     smss_stream(
@@ -469,12 +764,24 @@ class OpenAiClient(AbstractTextGenerationClient):
                             input_tokens=prompt_tokens,
                             output_tokens=response_tokens,
                             cache_read_input_tokens=cache_read_tokens,
+                            cache_creation_input_tokens=cache_creation_tokens,
                             reasoning_tokens=thinking_tokens,
                         ),
                         stream_type="usage",
                     )
 
                 if chunk.choices and (len(chunk.choices) > 0):
+                    reasoning_deltas = self._get_chat_reasoning_content(
+                        chunk.choices[0].delta
+                    )
+                    for source, reasoning_delta in reasoning_deltas.items():
+                        reasoning_content[source] = (
+                            reasoning_content.get(source, "") + reasoning_delta
+                        )
+                        smss_stream(
+                            StreamUtil.create_thinking_chunk(reasoning_delta),
+                            stream_type="thinking",
+                        )
                     # streaming text
                     if chunk.choices[0].delta.content:
                         content = chunk.choices[0].delta.content
@@ -549,6 +856,10 @@ class OpenAiClient(AbstractTextGenerationClient):
                     if chunk.choices[0].finish_reason:
                         finish_reason = chunk.choices[0].finish_reason
 
+            # "length" is the output maximum stopping the answer, which marks it
+            # usageCapped when the ceiling set that maximum
+            note_output_stop(finish_reason == "length")
+
             if streamed_tools:
                 data = StreamUtil.create_finish_reason_chunk(finish_reason)
                 smss_stream(data, stream_type="tool", interim=False)
@@ -577,7 +888,8 @@ class OpenAiClient(AbstractTextGenerationClient):
                         }
                     )
 
-                parts = (
+                aggregated_content = self._without_inline_reasoning(aggregated_content)
+                parts = self._chat_reasoning_parts(reasoning_content) + (
                     [{"type": "TEXT", "text": aggregated_content}]
                     if aggregated_content
                     else []
@@ -589,6 +901,7 @@ class OpenAiClient(AbstractTextGenerationClient):
                     prompt_tokens=prompt_tokens,
                     response_tokens=response_tokens,
                     cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     thinking_tokens=thinking_tokens,
                     messageType="TOOL",
                     schemaVersion=2,
@@ -599,21 +912,23 @@ class OpenAiClient(AbstractTextGenerationClient):
                 data = StreamUtil.create_finish_reason_chunk(finish_reason)
                 smss_stream(data, stream_type="content", interim=False)
 
-                reasoning = self._extract_reasoning_summary_chat(response)
+                aggregated_content = self._without_inline_reasoning(aggregated_content)
+                reasoning_parts = self._chat_reasoning_parts(reasoning_content)
+                if not reasoning_parts:
+                    reasoning = self._extract_reasoning_summary_chat(response)
+                    if reasoning:
+                        reasoning_parts = [{"type": "THINKING", "thinking": reasoning}]
                 return AskModelEngineResponse2(
                     response=aggregated_content,
                     response_tokens=response_tokens,
                     prompt_tokens=prompt_tokens,
                     cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     thinking_tokens=thinking_tokens,
                     schemaVersion=2,
                     io="OUTPUT",
                     parts=(
-                        (
-                            [{"type": "THINKING", "thinking": reasoning}]
-                            if reasoning
-                            else []
-                        )
+                        reasoning_parts
                         + (
                             [{"type": "TEXT", "text": aggregated_content}]
                             if aggregated_content
@@ -626,14 +941,23 @@ class OpenAiClient(AbstractTextGenerationClient):
                 response_tokens = response.usage.completion_tokens
                 prompt_tokens = response.usage.prompt_tokens
                 cache_read_tokens = self._extract_cached_tokens(response.usage)
+                cache_creation_tokens = self._extract_cache_write_tokens(response.usage)
                 thinking_tokens = self._extract_thinking_tokens(response.usage)
             else:
                 response_tokens = 0
                 prompt_tokens = 0
                 cache_read_tokens = None
+                cache_creation_tokens = None
                 thinking_tokens = None
 
-            final_content = response.choices[0].message.content
+            # "length" is the output maximum stopping the answer
+            note_output_stop(response.choices[0].finish_reason == "length")
+            final_content = self._without_inline_reasoning(
+                response.choices[0].message.content
+            )
+            if self.model_settings.preserve_reasoning_content and final_content is None:
+                # A reasoning-only cutoff must still satisfy Java's CHAT string contract.
+                final_content = ""
             tool_calls = response.choices[0].message.tool_calls
             if tool_calls:
                 return self._parse_tools_call_response(
@@ -641,24 +965,28 @@ class OpenAiClient(AbstractTextGenerationClient):
                     response_tokens=response_tokens,
                     prompt_tokens=prompt_tokens,
                     cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     thinking_tokens=thinking_tokens,
                 )
             else:
-                reasoning = self._extract_reasoning_summary_chat(response)
+                reasoning_parts = self._chat_reasoning_parts(
+                    self._get_chat_reasoning_content(response.choices[0].message)
+                )
+                if not reasoning_parts:
+                    reasoning = self._extract_reasoning_summary_chat(response)
+                    if reasoning:
+                        reasoning_parts = [{"type": "THINKING", "thinking": reasoning}]
                 return AskModelEngineResponse2(
                     response=final_content,
                     response_tokens=response_tokens,
                     prompt_tokens=prompt_tokens,
                     cache_read_tokens=cache_read_tokens,
+                    cache_creation_tokens=cache_creation_tokens,
                     thinking_tokens=thinking_tokens,
                     schemaVersion=2,
                     io="OUTPUT",
                     parts=(
-                        (
-                            [{"type": "THINKING", "thinking": reasoning}]
-                            if reasoning
-                            else []
-                        )
+                        reasoning_parts
                         + (
                             [{"type": "TEXT", "text": final_content}]
                             if final_content
@@ -667,13 +995,23 @@ class OpenAiClient(AbstractTextGenerationClient):
                     ),
                 )
 
+    @staticmethod
+    def _stopped_at_output_maximum(response: Any) -> bool:
+        """True when a Responses API response stopped at max_output_tokens."""
+        if getattr(response, "status", None) != "incomplete":
+            return False
+        details = getattr(response, "incomplete_details", None)
+        return getattr(details, "reason", None) == "max_output_tokens"
+
     def _parse_tools_call_response(
         self,
         response,
         response_tokens: int,
         prompt_tokens: int,
         cache_read_tokens: "int | None" = None,
+        cache_creation_tokens: "int | None" = None,
         thinking_tokens: "int | None" = None,
+        server_tool_parts: "list[dict[str, Any]] | None" = None,
     ) -> AskModelEngineResponse2:
         tools_result = []
 
@@ -716,51 +1054,477 @@ class OpenAiClient(AbstractTextGenerationClient):
                 )
 
         preamble_text = None
+        reasoning_parts = []
         if self.chat_type == "chat-completion":
-            preamble_text = response.choices[0].message.content
+            preamble_text = self._without_inline_reasoning(
+                response.choices[0].message.content
+            )
+            reasoning_parts = self._chat_reasoning_parts(
+                self._get_chat_reasoning_content(response.choices[0].message)
+            )
         elif self.chat_type == "responses":
             preamble_text = getattr(response, "output_text", None)
 
         text_parts = [{"type": "TEXT", "text": preamble_text}] if preamble_text else []
+        if server_tool_parts is None:
+            server_tool_parts = []
 
         return AskModelEngineResponse2(
             response=tools_result,
             prompt_tokens=prompt_tokens,
             response_tokens=response_tokens,
             cache_read_tokens=cache_read_tokens,
+            cache_creation_tokens=cache_creation_tokens,
             thinking_tokens=thinking_tokens,
             messageType="TOOL",
             schemaVersion=2,
             io="OUTPUT",
-            parts=text_parts
+            parts=reasoning_parts
+            + text_parts
+            + server_tool_parts
             + [{"type": "TOOL_CALL", "tool_call": t} for t in tools_result],
         )
 
     @staticmethod
+    def _extract_openai_citation_url(annotation: Any) -> Optional[str]:
+        if annotation is None:
+            return None
+
+        if isinstance(annotation, dict):
+            nested = annotation.get("url_citation") or {}
+            return annotation.get("url") or nested.get("url")
+
+        nested = getattr(annotation, "url_citation", None)
+        return getattr(annotation, "url", None) or getattr(nested, "url", None)
+
+    @staticmethod
+    def _extract_openai_citation_end_index(annotation: Any) -> Optional[int]:
+        if annotation is None:
+            return None
+
+        if isinstance(annotation, dict):
+            if isinstance(annotation.get("end_index"), int):
+                return annotation.get("end_index")
+            nested = annotation.get("url_citation") or {}
+            if isinstance(nested.get("end_index"), int):
+                return nested.get("end_index")
+            return None
+
+        end_index = getattr(annotation, "end_index", None)
+        if isinstance(end_index, int):
+            return end_index
+
+        nested = getattr(annotation, "url_citation", None)
+        nested_end_index = getattr(nested, "end_index", None)
+        return nested_end_index if isinstance(nested_end_index, int) else None
+
+    def _inject_openai_inline_citations(
+        self,
+        text: str,
+        annotations: Any,
+        url_to_number: Dict[str, int],
+        next_number: int,
+    ) -> tuple[int, str]:
+        annotations = annotations or []
+        if not annotations:
+            return next_number, text
+
+        inserts_by_pos: Dict[int, list[str]] = {}
+        for annotation in annotations:
+            url = self._extract_openai_citation_url(annotation)
+            if not url:
+                continue
+
+            if url not in url_to_number:
+                url_to_number[url] = next_number
+                next_number += 1
+            citation_number = url_to_number[url]
+
+            pos = self._extract_openai_citation_end_index(annotation)
+            if pos is None:
+                pos = len(text)
+            pos = max(0, min(len(text), pos))
+            inserts_by_pos.setdefault(pos, []).append(
+                f"<sup>[{citation_number}]({url})</sup>"
+            )
+
+        if not inserts_by_pos:
+            return next_number, text
+
+        for pos in sorted(inserts_by_pos.keys(), reverse=True):
+            markers = inserts_by_pos[pos]
+            marker_str = (
+                markers[0] if len(markers) == 1 else "<sup>,</sup>".join(markers)
+            )
+            text = text[:pos] + marker_str + text[pos:]
+
+        return next_number, text
+
+    def _extract_responses_message_text(
+        self,
+        item: Any,
+        url_to_number: Dict[str, int],
+        next_number: int,
+    ) -> tuple[int, str]:
+        item_dict = self._output_item_to_dict(item)
+        if item_dict.get("type") != "message":
+            return next_number, ""
+
+        message_parts = []
+        for block in item_dict.get("content") or []:
+            block_dict = self._output_item_to_dict(block)
+            block_type = block_dict.get("type")
+            if block_type not in {"output_text", "text"}:
+                continue
+
+            text = block_dict.get("text") or ""
+            next_number, text = self._inject_openai_inline_citations(
+                text=text,
+                annotations=block_dict.get("annotations") or [],
+                url_to_number=url_to_number,
+                next_number=next_number,
+            )
+            message_parts.append(text)
+
+        return next_number, "".join(message_parts)
+
+    @staticmethod
+    def _join_responses_text_by_index(
+        text_by_index: Dict[int, str],
+        fallback_text: str = "",
+    ) -> str:
+        if not text_by_index:
+            return fallback_text or ""
+
+        return "".join(text_by_index[idx] for idx in sorted(text_by_index.keys()))
+
+    @staticmethod
+    def _build_ordered_responses_parts(
+        text_by_index: Dict[int, str],
+        server_tool_entries_by_index: Dict[int, Dict[str, Dict[str, Any]]],
+        client_tool_calls_by_index: Dict[int, Dict[str, Any]],
+    ) -> list[Dict[str, Any]]:
+        parts = []
+        all_indexes = sorted(
+            set(text_by_index.keys())
+            .union(server_tool_entries_by_index.keys())
+            .union(client_tool_calls_by_index.keys())
+        )
+
+        for output_index in all_indexes:
+            text = text_by_index.get(output_index)
+            if text:
+                parts.append({"type": "TEXT", "text": text})
+
+            server_tool_entry = server_tool_entries_by_index.get(output_index)
+            if server_tool_entry is not None:
+                parts.append(
+                    {
+                        "type": "TOOL_CALL",
+                        "tool_call": server_tool_entry["tool_call"],
+                    }
+                )
+                parts.append(
+                    {
+                        "type": "TOOL_RESULT",
+                        "tool_result": server_tool_entry["tool_result"],
+                    }
+                )
+
+            client_tool_call = client_tool_calls_by_index.get(output_index)
+            if client_tool_call is not None:
+                parts.append({"type": "TOOL_CALL", "tool_call": client_tool_call})
+
+        return parts
+
+    def _build_non_stream_responses_output_parts(
+        self,
+        output_items: Any,
+    ) -> tuple[str, list[Dict[str, Any]], list[Dict[str, Any]]]:
+        tools_result: list[Dict[str, Any]] = []
+        text_by_index: Dict[int, str] = {}
+        server_tool_entries_by_index: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        client_tool_calls_by_index: Dict[int, Dict[str, Any]] = {}
+
+        citation_url_to_number: Dict[str, int] = {}
+        next_citation_number = 1
+
+        for idx, item in enumerate(output_items or []):
+            item_type = getattr(item, "type", None)
+            if item_type is None and isinstance(item, dict):
+                item_type = item.get("type")
+
+            if item_type == "message":
+                next_citation_number, message_text = (
+                    self._extract_responses_message_text(
+                        item,
+                        citation_url_to_number,
+                        next_citation_number,
+                    )
+                )
+                if message_text:
+                    text_by_index[idx] = message_text
+                continue
+
+            if item_type == "function_call":
+                item_dict = self._output_item_to_dict(item)
+                arguments = self._parse_json_like_value(item_dict.get("arguments"))
+
+                tool_call = {
+                    "id": item_dict.get("call_id") or item_dict.get("id"),
+                    "type": item_dict.get("type") or "function_call",
+                    "name": item_dict.get("name"),
+                    "arguments": arguments,
+                }
+                tools_result.append(tool_call)
+                client_tool_calls_by_index[idx] = tool_call
+                continue
+
+            server_tool_entry = self._build_responses_server_tool_entry(
+                item=item,
+                fallback_id=f"server_tool_{idx}",
+            )
+            if server_tool_entry is not None:
+                server_tool_entries_by_index[idx] = server_tool_entry
+
+        ordered_parts = self._build_ordered_responses_parts(
+            text_by_index=text_by_index,
+            server_tool_entries_by_index=server_tool_entries_by_index,
+            client_tool_calls_by_index=client_tool_calls_by_index,
+        )
+        final_text = self._join_responses_text_by_index(text_by_index=text_by_index)
+        return final_text, tools_result, ordered_parts
+
+    @staticmethod
+    def _output_item_to_dict(item: Any) -> Dict[str, Any]:
+        if isinstance(item, dict):
+            return item
+
+        if hasattr(item, "model_dump"):
+            try:
+                return item.model_dump(exclude_none=True)
+            except TypeError:
+                return item.model_dump()
+
+        if hasattr(item, "__dict__"):
+            return {
+                key: value
+                for key, value in vars(item).items()
+                if not key.startswith("_")
+            }
+
+        return {}
+
+    @staticmethod
+    def _is_responses_server_tool_call(item_type: Optional[str]) -> bool:
+        if not item_type:
+            return False
+
+        lowered_type = item_type.lower()
+        if lowered_type in {"function_call", "message", "reasoning"}:
+            return False
+
+        return lowered_type.endswith("_call")
+
+    @staticmethod
+    def _normalize_server_tool_name(
+        item_type: str, explicit_name: Optional[str]
+    ) -> str:
+        if explicit_name:
+            return explicit_name
+
+        if item_type.endswith("_call"):
+            return item_type[: -len("_call")]
+
+        return item_type
+
+    @staticmethod
+    def _parse_json_like_value(value: Any) -> Any:
+        if value == "":
+            return {}
+
+        if isinstance(value, str):
+            try:
+                return json.loads(value)
+            except json.decoder.JSONDecodeError:
+                return value
+
+        return value
+
+    def _extract_server_tool_arguments(self, item_dict: Dict[str, Any]) -> Any:
+        item_type = item_dict.get("type")
+
+        # For OpenAI web_search_call, keep TOOL_CALL arguments focused on the
+        # action request payload and exclude provider-returned sources.
+        # Sources are preserved in TOOL_RESULT output.
+        if item_type == "web_search_call":
+            action = item_dict.get("action")
+            if isinstance(action, dict):
+                action_type = action.get("type")
+                sanitized_action = dict(action)
+                sanitized_action.pop("sources", None)
+
+                if action_type == "search":
+                    sanitized_action = {
+                        key: value
+                        for key, value in sanitized_action.items()
+                        if key in {"type", "query", "queries"} and value is not None
+                    }
+                elif action_type == "open_page":
+                    sanitized_action = {
+                        key: value
+                        for key, value in sanitized_action.items()
+                        if key in {"type", "url"} and value is not None
+                    }
+                elif action_type == "find_in_page":
+                    sanitized_action = {
+                        key: value
+                        for key, value in sanitized_action.items()
+                        if key in {"type", "url", "pattern"} and value is not None
+                    }
+
+                return {"action": sanitized_action}
+
+        if "arguments" in item_dict:
+            return self._parse_json_like_value(item_dict.get("arguments"))
+
+        if "input" in item_dict:
+            return self._parse_json_like_value(item_dict.get("input"))
+
+        if item_dict.get("query") is not None:
+            return {"query": item_dict.get("query")}
+
+        excluded_fields = {
+            "id",
+            "call_id",
+            "type",
+            "name",
+            "status",
+            "results",
+            "result",
+            "content",
+        }
+        remaining_fields = {
+            key: value
+            for key, value in item_dict.items()
+            if key not in excluded_fields and value is not None
+        }
+        return remaining_fields or {}
+
+    @staticmethod
+    def _extract_server_tool_output_payload(item_dict: Dict[str, Any]) -> Any:
+        if item_dict.get("result") is not None:
+            return item_dict.get("result")
+
+        if item_dict.get("results") is not None:
+            return item_dict.get("results")
+
+        if item_dict.get("content") is not None:
+            return item_dict.get("content")
+
+        return item_dict
+
+    def _build_responses_server_tool_entry(
+        self,
+        item: Any,
+        fallback_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Dict[str, Any]]]:
+        item_type = getattr(item, "type", None)
+        if item_type is None and isinstance(item, dict):
+            item_type = item.get("type")
+
+        if not self._is_responses_server_tool_call(item_type):
+            return None
+
+        item_dict = self._output_item_to_dict(item)
+        tool_call_id = (
+            item_dict.get("id")
+            or item_dict.get("call_id")
+            or fallback_id
+            or f"server_tool_{item_type}"
+        )
+        tool_name = self._normalize_server_tool_name(
+            item_type=item_type,
+            explicit_name=item_dict.get("name"),
+        )
+
+        tool_call = {
+            "id": tool_call_id,
+            "type": "function",
+            "name": tool_name,
+            "arguments": self._extract_server_tool_arguments(item_dict),
+            "server_tool": True,
+        }
+
+        output_payload = self._extract_server_tool_output_payload(item_dict)
+        try:
+            output_json = json.dumps(output_payload, ensure_ascii=False)
+        except TypeError:
+            output_json = str(output_payload)
+
+        tool_result = {
+            "id": tool_call_id,
+            "tool_name": tool_name,
+            "server_tool": True,
+            "output": output_json,
+        }
+        return {
+            "tool_call": tool_call,
+            "tool_result": tool_result,
+        }
+
+    def _build_responses_server_tool_parts(
+        self, output_items: Any
+    ) -> list[Dict[str, Any]]:
+        parts: list[Dict[str, Any]] = []
+        for idx, item in enumerate(output_items or []):
+            entry = self._build_responses_server_tool_entry(
+                item=item,
+                fallback_id=f"server_tool_{idx}",
+            )
+            if entry is None:
+                continue
+
+            parts.append({"type": "TOOL_CALL", "tool_call": entry["tool_call"]})
+            parts.append({"type": "TOOL_RESULT", "tool_result": entry["tool_result"]})
+
+        return parts
+
+    @staticmethod
     def _extract_cached_tokens(
-        usage, details_attr: str = "prompt_tokens_details"
+        usage: "ResponseUsage | CompletionUsage | None",
+        details_attr: str = "prompt_tokens_details",
     ) -> "int | None":
-        # usage.prompt_tokens_details.cached_tokens (Chat) / input_tokens_details (Responses); None if caching off
         if usage is None:
             return None
         details = getattr(usage, details_attr, None)
         if details is None:
             return None
-        cached = getattr(details, "cached_tokens", None)
-        return cached or None
+        return getattr(details, "cached_tokens", None)
+
+    @staticmethod
+    def _extract_cache_write_tokens(
+        usage: "ResponseUsage | CompletionUsage | None",
+        details_attr: str = "prompt_tokens_details",
+    ) -> "int | None":
+        if usage is None:
+            return None
+        details = getattr(usage, details_attr, None)
+        if details is None:
+            return None
+        return getattr(details, "cache_write_tokens", None)
 
     @staticmethod
     def _extract_thinking_tokens(
-        usage, details_attr: str = "completion_tokens_details"
+        usage: "ResponseUsage | CompletionUsage | None",
+        details_attr: str = "completion_tokens_details",
     ) -> "int | None":
-        # usage.completion_tokens_details.reasoning_tokens (Chat) / output_tokens_details (Responses); None for non-reasoning models
         if usage is None:
             return None
         details = getattr(usage, details_attr, None)
         if details is None:
             return None
-        reasoning = getattr(details, "reasoning_tokens", None)
-        return reasoning or None
+        return getattr(details, "reasoning_tokens", None)
 
     def _extract_reasoning_summary(self, response) -> str:
         """Extract reasoning summary from Responses API response."""
@@ -780,11 +1544,40 @@ class OpenAiClient(AbstractTextGenerationClient):
 
         return ""
 
+    def _get_chat_reasoning_content(self, message: Any) -> dict[str, str]:
+        if not self.model_settings.preserve_reasoning_content:
+            return {}
+        # Compatible servers use either field; replay the field actually received.
+        return {
+            source: value
+            for source in ("reasoning_content", "reasoning")
+            if isinstance(value := getattr(message, source, None), str) and value
+        }
+
+    @staticmethod
+    def _without_inline_reasoning(text: Any) -> Any:
+        """The answer after thinking a compatible server left in the text.
+
+        Without a reasoning parser, such a server returns the model's thinking as ordinary
+        text ended by </think>; the chat template usually opens the block, so only the
+        closing tag arrives.
+        """
+        if not isinstance(text, str) or "</think>" not in text:
+            return text
+        return text.rpartition("</think>")[2].lstrip()
+
+    @staticmethod
+    def _chat_reasoning_parts(reasoning: dict[str, str]) -> list[dict[str, str]]:
+        return [
+            {"type": "THINKING", "thinking": text, "source": source}
+            for source, text in reasoning.items()
+        ]
+
     def _extract_reasoning_summary_chat(self, response) -> str:
         """Extract reasoning metadata from Chat Completion API response.
 
-        Note: Chat-completion API does not expose reasoning text,
-        only token counts in usage stats.
+        OpenAI exposes token counts, not raw reasoning text. Compatible endpoints'
+        reasoning_content is handled separately and never synthesized from this summary.
         """
         if not hasattr(response, "usage"):
             return ""

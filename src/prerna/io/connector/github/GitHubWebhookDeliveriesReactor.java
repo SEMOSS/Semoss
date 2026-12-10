@@ -36,7 +36,9 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.utils.SecurityExternalConnectorsUtils;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -85,6 +87,10 @@ public class GitHubWebhookDeliveriesReactor extends AbstractReactor {
 		String projectId = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
 		if (projectId != null && !projectId.trim().isEmpty()) {
 			projectId = projectId.trim();
+			if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectId)) {
+				throw new SemossPixelException(
+						"Project does not exist or user does not have access to view the project.");
+			}
 			Map<String, Object> link = SecurityExternalConnectorsUtils.getGitHubProjectLink(projectId);
 			if (link == null) {
 				throw new SemossPixelException("Project " + projectId + " is not linked to a GitHub repository.");
@@ -93,6 +99,8 @@ public class GitHubWebhookDeliveriesReactor extends AbstractReactor {
 			if (installObj != null) {
 				installationFilter = ((Number) installObj).longValue();
 			}
+		} else {
+			throw new SemossPixelException("A project is required.");
 		}
 
 		try {
@@ -121,18 +129,12 @@ public class GitHubWebhookDeliveriesReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Return the GitHub App's most recent webhook deliveries (event, response status, time), optionally scoped to a project's installation, for monitoring webhook health.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (ReactorKeysEnum.PROJECT.getKey().equals(key)) {
-			return "Optional project id; when provided, only deliveries for that project's GitHub App installation are returned";
-		} else if (LIMIT.equals(key)) {
-			return "Optional maximum number of recent deliveries to return (default 30, max 100)";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Return the GitHub App's most recent webhook deliveries (event, response status, time), optionally scoped to a project's installation, for monitoring webhook health.")
+				.key(ReactorKeysEnum.PROJECT,
+						"Optional project id; when provided, only deliveries for that project's GitHub App installation are returned")
+				.key(LIMIT, "Optional maximum number of recent deliveries to return (default 30, max 100)");
 	}
 
 }

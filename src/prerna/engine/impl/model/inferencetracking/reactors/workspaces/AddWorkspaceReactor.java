@@ -40,12 +40,13 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
-import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Utility;
 
 public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
@@ -54,9 +55,9 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 	private static final String CLASS_NAME = AddWorkspaceReactor.class.getName();
 
 	public AddWorkspaceReactor() {
-		this.keysToGet = new String[] { NAME, DESCRIPTION, SYSTEM_PROMPT, ReactorKeysEnum.MCP.getKey(), PROMPTS,
-				SKILLS };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { NAME, DESCRIPTION, SYSTEM_PROMPT, ReactorKeysEnum.MCP.getKey(), PROMPTS, SKILLS,
+				USE_DEFAULT_AGENT_TOOLS };
+		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -77,15 +78,23 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 
 		String workspaceDescription = this.keyValue.get(DESCRIPTION);
 		String workspaceSystemPrompt = this.keyValue.get(SYSTEM_PROMPT);
+		boolean useDefaultToolsProvided = getGenRowStruct(USE_DEFAULT_AGENT_TOOLS) != null;
+		Boolean useDefaultTools = null;
+		if (useDefaultToolsProvided) {
+			String raw = this.keyValue.get(USE_DEFAULT_AGENT_TOOLS);
+			if (!"true".equalsIgnoreCase(raw) && !"false".equalsIgnoreCase(raw)) {
+				return getError(USE_DEFAULT_AGENT_TOOLS + " must be true or false");
+			}
+			useDefaultTools = Boolean.valueOf(raw);
+		}
 
 		Set<String> engines = new HashSet<>();
 		Set<String> projectDependencies = new HashSet<>();
-		List<Map<String, Object>> dependencyList = new ArrayList<>();
 		List<Map<String, String>> workspaceResources = new ArrayList<>();
 		Set<String> skillIds = new LinkedHashSet<>();
 		try {
-			validateWorkspaceInputs(user, workspaceId, null, null, engines, projectDependencies, dependencyList,
-					workspaceResources, skillIds);
+			validateWorkspaceInputs(user, workspaceId, null, null, engines, projectDependencies, workspaceResources,
+					skillIds);
 		} catch (IllegalArgumentException e) {
 			return getError(e.getMessage());
 		}
@@ -94,17 +103,10 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 		try {
 			workspaceProject = ProjectHelper.createWorkspaceProject(workspaceId, workspaceName,
 					IProject.PROJECT_TYPE.WORKSPACE, false, null, null, user, logger);
-			SecurityProjectUtils.updateProjectDependencies(user, workspaceId, dependencyList);
-			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, user.getPrimaryLoginToken().getId(),
-					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources);
-			try {
-				mirrorCoreFieldsIntoConfigJson(workspaceId, workspaceSystemPrompt, engines, projectDependencies,
-						skillIds);
-			} catch (Exception mirrorEx) {
-				classLogger.warn(
-						"Created workspace '{}' but failed to mirror system_prompt/mcps/skills into CONFIG_JSON (legacy writes already succeeded)",
-						workspaceId, mirrorEx);
-			}
+			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, User.getPrimaryUserIdAndTypePair(user),
+					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources,
+					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
+							useDefaultToolsProvided, useDefaultTools));
 		} catch (Exception e) {
 			classLogger.error("Failed to create workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			if (workspaceProject != null) {
@@ -124,6 +126,10 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 			return getError("Failed to create workspace: " + e.getMessage());
 		}
 
+		recordWorkspaceDependencies(user, workspaceId);
+		UserAuditTrailUtils.recordWorkspaceLifecycle(user, AuditEventType.WORKSPACE_CREATE, workspaceId, workspaceName,
+				Map.of("resourceCount", workspaceResources.size(), "dependencyCount",
+						engines.size() + projectDependencies.size() + skillIds.size()));
 		return getSuccess(workspaceId);
 	}
 

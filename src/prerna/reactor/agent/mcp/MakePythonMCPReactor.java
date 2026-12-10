@@ -29,13 +29,11 @@ package prerna.reactor.agent.mcp;
 
 import java.io.File;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -43,6 +41,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IEngine.CATALOG_TYPE;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -50,6 +49,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.sandbox.SandboxPaths;
 
 public class MakePythonMCPReactor extends AbstractReactor {
 
@@ -62,16 +62,8 @@ public class MakePythonMCPReactor extends AbstractReactor {
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
-		String engineId = this.keyValue.get(this.keysToGet[0].split(",")[0]);
-		if (engineId == null || engineId.isEmpty()) {
-			engineId = insight.getContextProjectId();
-			if (engineId == null || engineId.isEmpty()) {
-				engineId = insight.getProjectId();
-			}
-		}
-		if (engineId == null || (engineId = engineId.trim()).isEmpty()) {
-			throw new IllegalArgumentException("Must provide the engine/project id or set the app context");
-		}
+		String engineId = resolveContextEngineId(this.keyValue.get(this.keysToGet[0].split(",")[0]));
+		User user = requireUser();
 
 		// get engine
 		IEngine engine = null;
@@ -89,12 +81,6 @@ public class MakePythonMCPReactor extends AbstractReactor {
 		}
 
 		IEngine.CATALOG_TYPE engineType = engine.getCatalogType();
-		User user = this.insight.getUser();
-
-		// check security
-		if (AbstractSecurityUtils.anonymousUsersEnabled() && user.isAnonymous()) {
-			throwAnonymousUserError();
-		}
 
 		if (engineType == CATALOG_TYPE.PROJECT) {
 			if (!SecurityProjectUtils.userCanEditProject(user, engineId)) {
@@ -158,7 +144,7 @@ public class MakePythonMCPReactor extends AbstractReactor {
 		if (!mcpFolder.exists()) {
 			mcpFolder.mkdir();
 		}
-		String outputFileLoc = engineAssetsFolder + "/mcp/py_mcp.json";
+		String outputFileLoc = engineAssetsFolder + MCPUtility.PY_MCP_RELATIVE_PATH;
 		mcpPyFileLoc = mcpPyFileLoc.replace("\\", "/");
 		outputFileLoc = outputFileLoc.replace("\\", "/");
 //		String script = null;
@@ -168,20 +154,20 @@ public class MakePythonMCPReactor extends AbstractReactor {
 //			script = "smssutil.gen_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc
 //					+ "', function_name_to_cell=" + (new Gson().toJson(functionNameToCellId)) + ")";
 //		}
-		String script = "smssutil.gen_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc + "')";
+		// a sandboxed worker needs the deposited paths
+		String workerSrc = SandboxPaths.toWorkerPath(user, mcpPyFileLoc, true);
+		String workerDest = SandboxPaths.toWorkerPath(user, outputFileLoc, true);
+		String script = "smssutil.gen_mcp(src_file='" + workerSrc + "', dest_file='" + workerDest + "')";
 		Map<String, Object> mcpJson = (Map<String, Object>) insight.getPyTranslator().runScript(script);
 
 		// add tags
-		MCPUtility.addMCPTag(engine);
+		MCPUtility.addMCPTag(user, engine);
 		// update smss of engine
 		boolean mcpEnabled = engine.isMCPEnabled();
 		if (!mcpEnabled && engineType != CATALOG_TYPE.PROJECT) {
-			String smssFilePath = engine.getSmssFilePath();
-			Map<String, String> mcpEnabledMap = new HashMap<>();
-			mcpEnabledMap.put(Constants.MCP_ENABLED, "true");
 			try {
-				Utility.changePropertiesFileValue(smssFilePath, mcpEnabledMap, false);
-				engine.open(smssFilePath);
+				engine.updateSetting(Constants.MCP_ENABLED, "true");
+				engine.reload();
 			} catch (Exception e) {
 				throw new IllegalArgumentException("Error enabling mcp in smss");
 			}
@@ -193,7 +179,7 @@ public class MakePythonMCPReactor extends AbstractReactor {
 		}
 
 		// add file to git
-		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + "/mcp/py_mcp.json");
+		gitRelativeFilePaths.add(Constants.ASSETS_FOLDER + MCPUtility.PY_MCP_RELATIVE_PATH);
 
 		// Get the user's email
 		AccessToken accessToken = user.getAccessToken(user.getPrimaryLogin());
@@ -217,20 +203,15 @@ public class MakePythonMCPReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return """
-				Generates a mcp/py_mcp.json file from the py/<file_placeholder> file function.
-				""".replace("<file_placeholder>", MCPUtility.MCP_PY_FILE_NAME).replace("<notebook_placeholder>",
-				MCPUtility.MCP_NOTEBOOK_NAME);
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.ENGINE.getKey()) || key.equals(ReactorKeysEnum.PROJECT.getKey())) {
-			return "The unique id for the engine or project/app. If not passed, will try to use the app context.";
-		} else if (key.equals(ReactorKeysEnum.COMMENT_KEY.getKey())) {
-			return "Comment to add while saving the files within the git repository for the project";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("""
+						Generates a mcp/py_mcp.json file from the py/<file_placeholder> file function.
+						""".replace("<file_placeholder>", MCPUtility.MCP_PY_FILE_NAME).replace("<notebook_placeholder>",
+						MCPUtility.MCP_NOTEBOOK_NAME))
+				.key(ReactorKeysEnum.ENGINE,
+						"The unique id for the engine or project/app. If not passed, will try to use the app context.")
+				.key(ReactorKeysEnum.COMMENT_KEY,
+						"Comment to add while saving the files within the git repository for the project");
 	}
 }

@@ -60,6 +60,7 @@ import org.apache.commons.io.IOUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.gson.Gson;
 
 import prerna.algorithm.api.ITableDataFrame;
@@ -155,16 +156,16 @@ public abstract class AbstractSqlQueryUtil {
 	protected Properties properites;
 	protected Map<String, Object> conDetails;
 
-	protected String connectionUrl;
-	protected String username;
-	protected String password;
+	protected transient String connectionUrl;
+	protected transient String username;
+	protected transient String password;
 
 	// these should be replaced and use the properties / conDetails
 	protected String hostname;
 	protected String port;
 	protected String database;
 	protected String schema;
-	protected String additionalProps;
+	protected transient String additionalProps;
 
 	// reserved words
 	protected List<String> reservedWords = null;
@@ -258,6 +259,10 @@ public abstract class AbstractSqlQueryUtil {
 			throw new SQLException("Unable to find class: " + type.getDriver());
 		}
 
+		if (type == RdbmsTypeEnum.H2_DB) {
+			connectionUrl = H2QueryUtil.removeUnsupportedUrlSettings(connectionUrl);
+		}
+
 		// create the iterator
 		Connection conn;
 		try {
@@ -267,6 +272,13 @@ public abstract class AbstractSqlQueryUtil {
 				conn = DriverManager.getConnection(connectionUrl, userName, password);
 			}
 		} catch (SQLException e) {
+			// 90048 = file written by H2 1.x, which 2.x cannot open
+			if (type == RdbmsTypeEnum.H2_DB && e.getErrorCode() == 90048) {
+				String message = "H2 database at " + connectionUrl
+						+ " is in the old H2 1.x format. Run the SEMOSS h2-update-utility before starting this version.";
+				classLogger.error(message, e);
+				throw new SQLException(message, e);
+			}
 			classLogger.error("Failed to establish database connection to {}: {}", connectionUrl, e.getMessage(), e);
 			throw new SQLException("Could not get connection.");
 		}
@@ -368,6 +380,7 @@ public abstract class AbstractSqlQueryUtil {
 		this.schema = schema;
 	}
 
+	@JsonIgnore
 	public String getUsername() {
 		return username;
 	}
@@ -376,6 +389,7 @@ public abstract class AbstractSqlQueryUtil {
 		this.username = username;
 	}
 
+	@JsonIgnore
 	public String getPassword() {
 		return password;
 	}
@@ -384,6 +398,7 @@ public abstract class AbstractSqlQueryUtil {
 		this.password = password;
 	}
 
+	@JsonIgnore
 	public String getAdditionalProps() {
 		return additionalProps;
 	}
@@ -392,6 +407,49 @@ public abstract class AbstractSqlQueryUtil {
 		this.additionalProps = additionalProps;
 	}
 
+	/**
+	 * Separator placed between a generated connection url and the additional
+	 * properties. Most drivers take ;key=value pairs, which is the default. Drivers
+	 * that take a query string override this with "?" - the append will switch to
+	 * "&" on its own if the url already has a query string - and drivers with their
+	 * own convention (Teradata uses ",") return that instead.
+	 *
+	 * @return
+	 */
+	protected String getAdditionalPropsSeparator() {
+		return ";";
+	}
+
+	/**
+	 * Append the additional properties to a generated connection url using the
+	 * separator the driver expects. Any leading separator the user typed (; & ? or
+	 * ,) is normalized away so the correct one is always used.
+	 *
+	 * @param connectionUrl
+	 * @return
+	 */
+	protected String appendAdditionalProps(String connectionUrl) {
+		if (this.additionalProps == null || this.additionalProps.trim().isEmpty()) {
+			return connectionUrl;
+		}
+
+		String props = this.additionalProps.trim();
+		while (props.startsWith(";") || props.startsWith("&") || props.startsWith("?") || props.startsWith(",")) {
+			props = props.substring(1).trim();
+		}
+		if (props.isEmpty()) {
+			return connectionUrl;
+		}
+
+		String separator = getAdditionalPropsSeparator();
+		if ("?".equals(separator) && connectionUrl.contains("?")) {
+			separator = "&";
+		}
+
+		return connectionUrl + separator + props;
+	}
+
+	@JsonIgnore
 	public String getConnectionUrl() {
 		return connectionUrl;
 	}
@@ -760,6 +818,14 @@ public abstract class AbstractSqlQueryUtil {
 
 	public abstract QueryFunctionSelector getBlobToStringFunctionSelector(IQuerySelector innerSelector, String alias);
 
+	// Blob-to-string conversion for search/filter comparisons only, where the
+	// result is never returned to the caller. Dialects may override this with a
+	// conversion that can't throw on invalid/legacy byte content, since it only
+	// needs to support substring matching, not faithful text round-tripping.
+	public QueryFunctionSelector getSearchableBlobToStringFunctionSelector(IQuerySelector innerSelector, String alias) {
+		return getBlobToStringFunctionSelector(innerSelector, alias);
+	}
+
 	/////////////////////////////////////////////////////////////////////////////////////
 
 	/*
@@ -833,6 +899,12 @@ public abstract class AbstractSqlQueryUtil {
 	 * @param searchTerm
 	 */
 	public abstract IQueryFilter getSearchRegexFilter(String columnQs, String searchTerm);
+
+	/**
+	 * Build the dialect's search predicate with original values for prepared
+	 * binding.
+	 */
+	public abstract IQueryFilter getPreparedSearchRegexFilter(String columnQs, String searchTerm);
 
 	/**
 	 * Create the syntax to merge 2 tables together
@@ -909,6 +981,63 @@ public abstract class AbstractSqlQueryUtil {
 	 * @return
 	 */
 	public abstract boolean allowBlobJavaObject();
+
+	/**
+	 * Binds the supplied string exactly, including empty and whitespace-only text.
+	 */
+	public void setNullableString(PreparedStatement statement, int index, String value) throws SQLException {
+		if (value == null) {
+			statement.setNull(index, java.sql.Types.VARCHAR);
+		} else {
+			statement.setString(index, value);
+		}
+	}
+
+	/**
+	 * Binds null or an empty string as SQL NULL; preserves all non-empty text,
+	 * including whitespace. Callers that normalize text must do so explicitly
+	 * before binding.
+	 */
+	public void setStringEmptyAsNullable(PreparedStatement statement, int index, String value) throws SQLException {
+		setNullableString(statement, index, value != null && value.isEmpty() ? null : value);
+	}
+
+	/**
+	 * Binds text to CLOB storage without normalization. Dialects using other
+	 * storage override this method. The in-memory reader has no external resources
+	 * and is retained for the driver's use until execution/statement closure; no
+	 * temporary JDBC Clob is allocated or freed before execution.
+	 */
+	public void setNullableLargeText(PreparedStatement statement, int index, String value) throws SQLException {
+		if (value == null) {
+			statement.setNull(index, java.sql.Types.CLOB);
+		} else {
+			statement.setClob(index, new java.io.StringReader(value), value.length());
+		}
+	}
+
+	/**
+	 * Binds raw bytes to BLOB storage without text conversion. The in-memory stream
+	 * has no external resources and remains available until statement execution.
+	 * The caller must not mutate the bytes before execution. No JDBC Blob is
+	 * created.
+	 */
+	public void setNullableBinary(PreparedStatement statement, int index, byte[] value) throws SQLException {
+		if (value == null) {
+			statement.setNull(index, java.sql.Types.BLOB);
+		} else {
+			statement.setBlob(index, new java.io.ByteArrayInputStream(value), value.length);
+		}
+	}
+
+	/**
+	 * Serializes with the caller's Gson configuration into large-text storage. Java
+	 * null becomes SQL NULL. Already serialized JSON must instead use
+	 * setNullableLargeText; this method does not bind native JSON/JSONB columns.
+	 */
+	public void setNullableJson(PreparedStatement statement, int index, Object value, Gson gson) throws SQLException {
+		setNullableLargeText(statement, index, value == null ? null : gson.toJson(value));
+	}
 
 	/**
 	 * 
@@ -1017,6 +1146,16 @@ public abstract class AbstractSqlQueryUtil {
 	 * @return
 	 */
 	public abstract String getDoubleDataTypeName();
+
+	/**
+	 * Get the RDBMS type that arithmetic selectors cast both operands to, so the
+	 * result keeps the fractional digits of its inputs
+	 * 
+	 * @return the type name used in the CAST of each arithmetic operand
+	 */
+	public String getArithmeticDataTypeName() {
+		return "DECIMAL";
+	}
 
 	/**
 	 * Get the RDBMS type equivalent for image data type
@@ -1679,6 +1818,28 @@ public abstract class AbstractSqlQueryUtil {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Checks on the caller's connection whether the table has an index of the given
+	 * name. The check sees the indexes the caller's open transaction made, and
+	 * takes no other connection, which could wait on the locks that transaction
+	 * holds.
+	 *
+	 * @param conn      connection whose transaction the caller owns
+	 * @param indexName the index
+	 * @param tableName the table the index is on
+	 * @param database  the database, for the dialects that need it
+	 * @param schema    the schema, for the dialects that need it
+	 * @return whether the index exists
+	 * @throws SQLException when the check fails
+	 */
+	public boolean indexExists(Connection conn, String indexName, String tableName, String database, String schema)
+			throws SQLException {
+		String query = this.getIndexDetails(indexName, tableName, database, schema);
+		try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery(query)) {
+			return rs.next();
+		}
 	}
 
 	/**

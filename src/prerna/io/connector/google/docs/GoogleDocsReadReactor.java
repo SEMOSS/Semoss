@@ -33,14 +33,15 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.io.connector.google.AbstractGoogleReactor;
 import prerna.io.connector.google.GoogleLoginUtils;
-import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class GoogleDocsReadReactor extends AbstractReactor {
+public class GoogleDocsReadReactor extends AbstractGoogleReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GoogleDocsReadReactor.class);
 
@@ -50,7 +51,7 @@ public class GoogleDocsReadReactor extends AbstractReactor {
 	}
 
 	@Override
-	public NounMetadata execute() {
+	protected NounMetadata executeAuthenticated() {
 		this.organizeKeys();
 		String id = this.keyValue.get(this.keysToGet[0]);
 		if (id == null || id.trim().isEmpty()) {
@@ -72,16 +73,9 @@ public class GoogleDocsReadReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Read a Google Docs document by ID.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.ID.getKey())) {
-			return "Unique identifier of the Google Docs document to read (" + ReactorKeysEnum.ID.getKey() + ").";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Read a Google Docs document by ID.").key(ReactorKeysEnum.ID,
+				"Unique identifier of the Google Docs document to read (" + ReactorKeysEnum.ID.getKey() + ").");
 	}
 
 }

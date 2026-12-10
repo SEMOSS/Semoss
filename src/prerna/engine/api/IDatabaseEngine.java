@@ -28,11 +28,13 @@
 package prerna.engine.api;
 
 import java.time.ZoneId;
+import java.util.Properties;
 import java.util.Vector;
 
+import prerna.auth.AccessPermissionEnum;
 import prerna.engine.impl.owl.OWLEngineFactory;
-import prerna.engine.impl.rdbms.AuditDatabase;
 import prerna.logging.IgnoreEngineLogging;
+import prerna.util.Constants;
 
 /**
  * This interface standardizes the functionality of all engines. All engines
@@ -44,14 +46,13 @@ import prerna.logging.IgnoreEngineLogging;
 public interface IDatabaseEngine extends IExplorable, IEngine {
 
 	enum DATABASE_TYPE {
+		JENA, JENA_TDB, SESAME, RDF4J, // rdf
+		TINKER, NEO4J, DATASTAX_GRAPH, JANUS_GRAPH, // graph
+		RDBMS, // rdbms
+		R, // csv as r
+		JMES_API, JSON, JSON2, WEB, // json + html
 		@Deprecated
-		APP, // this is now just an IProject
-		JENA, JENA_TDB, SESAME, RDF4J, RDBMS, @Deprecated
-		IMPALA, R, TINKER, NEO4J,
-//		NEO4J_EMBEDDED, 
-		DATASTAX_GRAPH, JANUS_GRAPH, JMES_API, JSON, JSON2, WEB, REMOTE_SEMOSS,
-		// THIS IS THE OLD ONE THAT ISN'T USED ANYMORE!!!
-		SEMOSS_SESAME_REMOTE
+		IMPALA
 	};
 
 	enum ACTION_TYPE {
@@ -71,6 +72,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 * @return results specific to the engine type. Usually contained within
 	 *         ISelectWrapper
 	 */
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	Object execQuery(String query) throws Exception;
 
 	/**
@@ -80,6 +82,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 * @param query the insert query to be run against the engine
 	 * @throws
 	 */
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	void insertData(String query) throws Exception;
 
 	/**
@@ -87,12 +90,14 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 * 
 	 * @param query delete query
 	 */
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	void removeData(String query) throws Exception;
 
 	/**
 	 * Commit the database. Commits the active transaction. This operation ends the
 	 * active transaction. Saves the db to a file
 	 */
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	void commit();
 
 	/**
@@ -102,6 +107,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 * @return the type of the database
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	DATABASE_TYPE getDatabaseType();
 
 	/**
@@ -114,6 +120,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 */
 	@Deprecated
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	Vector<Object> getEntityOfType(String type);
 
 	/**
@@ -125,6 +132,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 *         not
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	boolean isConnected();
 
 	/**
@@ -134,6 +142,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 * @param args       Arguments needed for that action
 	 * @return Object based on the type of action
 	 */
+	@EngineAccess(AccessPermissionEnum.EDIT)
 	Object doAction(IDatabaseEngine.ACTION_TYPE actionType, Object[] args);
 
 	/**
@@ -142,6 +151,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	String[] getUDF();
 
 	/**
@@ -150,19 +160,27 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(value = AccessPermissionEnum.READ_ONLY, projectCode = AccessPermissionEnum.EDIT)
 	OWLEngineFactory getOWLEngineFactory();
-
-	/**
-	 * Generate an audit database
-	 * 
-	 */
-	@IgnoreEngineLogging
-	AuditDatabase generateAudit();
 
 	/**
 	 * 
 	 * @return
 	 */
 	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
 	ZoneId getDatabaseZoneId();
+
+	/**
+	 * Whether the database is a big data engine, its
+	 * {@link Constants#BIG_DATA_ENGINE} setting, which its queries account for.
+	 *
+	 * @return true for a big data engine
+	 */
+	@IgnoreEngineLogging
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
+	default boolean isBigData() {
+		Properties smssProp = getSmssProp();
+		return smssProp != null && Boolean.parseBoolean(smssProp.getProperty(Constants.BIG_DATA_ENGINE));
+	}
 }

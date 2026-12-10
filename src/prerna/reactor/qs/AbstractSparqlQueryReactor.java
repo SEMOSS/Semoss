@@ -40,8 +40,8 @@ import prerna.engine.api.IRDFDatabase;
 import prerna.query.querystruct.AbstractQueryStruct;
 import prerna.query.querystruct.HardSelectQueryStruct;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
-import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -52,8 +52,8 @@ public abstract class AbstractSparqlQueryReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractSparqlQueryReactor.class);
 
-	private static final int DEFAULT_LIMIT = 50;
-	private static final int MAX_LIMIT = 5_000;
+	private static final int DEFAULT_LIMIT = 500;
+	private static final int MAX_LIMIT = 1_000_000;
 
 	public AbstractSparqlQueryReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.QUERY_KEY.getKey(), ReactorKeysEnum.DATABASE.getKey(),
@@ -63,14 +63,7 @@ public abstract class AbstractSparqlQueryReactor extends AbstractReactor {
 
 	@Override
 	public NounMetadata execute() {
-		User user = this.insight.getUser();
-		if (user == null) {
-			NounMetadata noun = new NounMetadata("User must be signed into an account in order to run this operation",
-					PixelDataType.CONST_STRING, PixelOperationType.ERROR, PixelOperationType.LOGGIN_REQUIRED_ERROR);
-			SemossPixelException err = new SemossPixelException(noun);
-			err.setContinueThreadOfExecution(false);
-			throw err;
-		}
+		User user = requireUser();
 
 		organizeKeys();
 		String sparqlQuery = getDecodedQuery();
@@ -151,40 +144,36 @@ public abstract class AbstractSparqlQueryReactor extends AbstractReactor {
 		return qs;
 	}
 
-	private int parseLimit(String limitStr) {
+	/**
+	 * Reads the most rows the query returns: the default when none is given or it
+	 * is not a number, and at most the maximum. A limit of -1 is kept, which the
+	 * task reads as every row.
+	 *
+	 * @param limitStr the limit as given, or null
+	 * @return the limit to use
+	 */
+	static int parseLimit(String limitStr) {
 		int limit = DEFAULT_LIMIT;
 		if (limitStr != null && !limitStr.trim().isEmpty()) {
 			try {
 				limit = Integer.parseInt(limitStr.trim());
-				if (limit <= 0) {
-					classLogger.warn("Non-positive limit value: {}, using default {}", limit, DEFAULT_LIMIT);
-					limit = DEFAULT_LIMIT;
-				} else if (limit > MAX_LIMIT) {
-					classLogger.warn("Limit value {} exceeds maximum {}, using maximum", limit, MAX_LIMIT);
-					limit = MAX_LIMIT;
-				}
 			} catch (NumberFormatException e) {
 				classLogger.warn("Invalid limit value: {}, using default {}", limitStr, DEFAULT_LIMIT);
 			}
+		}
+		if (limit > MAX_LIMIT) {
+			classLogger.warn("Limit value {} exceeds maximum {}, using maximum", limit, MAX_LIMIT);
+			return MAX_LIMIT;
 		}
 		return limit;
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Execute a SPARQL SELECT query against an RDF database";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.DATABASE.getKey())) {
-			return "The database id";
-		} else if (key.equals(ReactorKeysEnum.LIMIT.getKey())) {
-			return "Limits the number of rows retrieved";
-		} else if (key.equals("raw")) {
-			return "When true, returns the full URI or literal representation for each binding instead of the processed instance name";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Execute a SPARQL SELECT query against an RDF database")
+				.key(ReactorKeysEnum.DATABASE, "The database id")
+				.key(ReactorKeysEnum.LIMIT, "Limits the number of rows retrieved: 500 when not given").key("raw",
+						"When true, returns the full URI or literal representation for each binding instead of the processed instance name");
 	}
 
 }

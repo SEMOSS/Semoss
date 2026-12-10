@@ -84,10 +84,6 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 	private boolean admin = true;
 	private boolean publisher = false;
 	private boolean exporter = false;
-	private String modelUsageRestriction = null;
-	private String modelUsageFrequency = null;
-	private Integer modelMaxTokens = null;
-	private Double modelMaxResponseTime = null;
 	AccessToken accessToken = null;
 
 	@BeforeEach
@@ -98,7 +94,6 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 		accessToken.setProvider(prerna.auth.AuthProvider.GOOGLE);
 		accessToken.setId(id);
 		accessToken.setName(name);
-		accessToken.setUsername("ADMIN_ADDED_USER");
 		accessToken.setEmail(email);
 		user.setGlobalAccessToken(accessToken);
 
@@ -120,9 +115,8 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, s, null);
 		}
-		boolean success = SecurityUpdateUtils.registerUser(id, name, email, password, type, phone, phoneextension,
-				countrycode, admin, publisher, exporter, modelUsageRestriction, modelUsageFrequency, modelMaxTokens,
-				modelMaxResponseTime);
+		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
+				countrycode, admin, publisher, exporter, null);
 		assertTrue(success, "Insertion of new user was not successful");
 	}
 
@@ -208,6 +202,30 @@ public class SecurityUserAccessKeyUtilsUnitTests extends AbstractSecurityUtilsUn
 		assertEquals(accessToken.getName(), returnedAccessToken.getName());
 		assertEquals(accessToken.getUsername(), returnedAccessToken.getUsername());
 		assertEquals(accessToken.getEmail(), returnedAccessToken.getEmail());
+	}
+
+	@Test
+	void testValidateKeysAndReturnUser_givesTheKeysOwnLoginWhenTheIdHasTwo() throws Exception {
+		// The same id signs in a second way, as another account with its own name
+		String otherType = prerna.auth.AuthProvider.MICROSOFT.getLabel();
+		String otherName = "Other Login";
+		String otherEmail = "other@test.com";
+		assertTrue(SecurityUpdateUtils.registerUser(null, id, otherName, otherEmail, password, otherType, phone,
+				phoneextension, countrycode, admin, publisher, exporter, null));
+		AccessToken otherLogin = new AccessToken();
+		otherLogin.setProvider(prerna.auth.AuthProvider.MICROSOFT);
+		otherLogin.setId(id);
+
+		Map<String, String> accessTokenMap = SecurityUserAccessKeyUtils.createUserAccessToken(otherLogin, "token name",
+				"token description");
+		AccessToken returnedAccessToken = SecurityUserAccessKeyUtils
+				.validateKeysAndReturnToken(accessTokenMap.get(ACCESS_KEY_COL), accessTokenMap.get(SECRET_KEY_COL));
+
+		assertNotNull(returnedAccessToken);
+		assertEquals(prerna.auth.AuthProvider.MICROSOFT, returnedAccessToken.getProvider());
+		assertEquals(id, returnedAccessToken.getId());
+		assertEquals(otherName, returnedAccessToken.getName());
+		assertEquals(otherEmail, returnedAccessToken.getEmail());
 	}
 
 	@Test

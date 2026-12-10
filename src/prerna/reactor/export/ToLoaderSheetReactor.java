@@ -75,7 +75,7 @@ import prerna.util.Utility;
 
 public class ToLoaderSheetReactor extends AbstractReactor {
 
-	private static final Logger classLogger = LogManager.getLogger(QueryRowCountReactor.class);
+	private static final Logger classLogger = LogManager.getLogger(ToLoaderSheetReactor.class);
 	private static final String CLASS_NAME = ToLoaderSheetReactor.class.getName();
 
 	public ToLoaderSheetReactor() {
@@ -96,6 +96,7 @@ public class ToLoaderSheetReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Need to specify the app to export");
 		}
 		String databaseId = MasterDatabaseUtility.testDatabaseIdIfAlias(engineId);
+		databaseId = testDatabaseId(databaseId, false);
 		IDatabaseEngine engine = Utility.getDatabase(databaseId);
 		if (engine == null) {
 			throw new IllegalArgumentException("Cannot find the specified engine");

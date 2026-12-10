@@ -52,19 +52,21 @@ class LocalEmbedder(AbstractEmbedder):
 
         self.embedder = self.get_embedder()
 
+        # the tokenizer takes one maximum, max_tokens, so a max_input_tokens setting
+        # is dropped here
+        kwargs.pop(MAX_INPUT_TOKENS, None)
         self.tokenizer = HuggingfaceTokenizer(
             encoder_name=self.model_name,
             max_tokens=kwargs.pop(MAX_TOKENS, None),
-            max_input_tokens=kwargs.pop(MAX_INPUT_TOKENS, None),
         )
 
         self.key_bert_model = None
 
     def _get_tokenizer(self, init_args: Dict) -> HuggingfaceTokenizer:
+        init_args.pop(MAX_INPUT_TOKENS, None)
         tokenizer = HuggingfaceTokenizer(
             encoder_name=self.model_name,
             max_tokens=init_args.pop(MAX_TOKENS, None),
-            max_input_tokens=init_args.pop(MAX_INPUT_TOKENS, None),
         )
 
         return tokenizer
@@ -134,11 +136,6 @@ class LocalEmbedder(AbstractEmbedder):
         )
 
         return model_engine_response
-
-    def image_embeddings_call(
-        self, images_to_embed: List[str], **kwargs
-    ) -> EmbeddingsModelEngineResponse:
-        raise NotImplementedError("This model does not support image embeddings.")
 
     def keyword_extraction(
         self, input: List[str], percentile: int = 0, max_keywords: int = 12

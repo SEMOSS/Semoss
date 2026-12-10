@@ -35,8 +35,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -59,11 +61,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
+import prerna.auth.utils.SecurityEngineAccessUtils;
 import prerna.cluster.sync.IClusterSynchronizer;
 import prerna.cluster.sync.impl.ClusterSynchronizerFactory;
 import prerna.cluster.util.clients.CentralCloudStorage;
 import prerna.engine.api.IEngine;
+import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
+import prerna.engine.impl.pipeline.StubEngines;
+import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.util.DefaultImageGeneratorUtil;
@@ -72,17 +78,6 @@ import prerna.util.Utility;
 import sun.misc.Unsafe;
 
 class ClusterUtilUnitTests {
-
-	// Force-load EngineUtility safely - its clinit calls Utility.getBaseFolder()
-	// which returns null in test context, causing NPE on .replace().
-	static {
-		try (MockedStatic<Utility> util = mockStatic(Utility.class)) {
-			util.when(Utility::getBaseFolder).thenReturn(System.getProperty("java.io.tmpdir"));
-			Class.forName("prerna.util.EngineUtility");
-		} catch (Exception e) {
-			// class already loaded or other issue - ok for tests
-		}
-	}
 
 	@Nested
 	class GetSubdirsTests {
@@ -380,6 +375,11 @@ class ClusterUtilUnitTests {
 		@Test
 		void testDelCloud_V() {
 			assertDoesNotThrow(() -> ClusterUtil.deleteEngineCloudFile("e", IEngine.CATALOG_TYPE.VECTOR, "/p"));
+		}
+
+		@Test
+		void testDelInsightsDb() {
+			assertDoesNotThrow(() -> ClusterUtil.deleteInsightsDB("p"));
 		}
 
 		@Test
@@ -750,6 +750,19 @@ class ClusterUtilUnitTests {
 				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
 				ClusterUtil.deleteEngineCloudFile("e11", IEngine.CATALOG_TYPE.FUNCTION, "/h");
 				verify(mock).deleteEngineCloudFile("e11", IEngine.CATALOG_TYPE.FUNCTION, "/h");
+			} finally {
+				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
+			}
+		}
+
+		@Test
+		void deleteInsightsDB() throws Exception {
+			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
+			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
+				CentralCloudStorage mock = mock(CentralCloudStorage.class);
+				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
+				ClusterUtil.deleteInsightsDB("p12");
+				verify(mock).deleteInsightsDB("p12");
 			} finally {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
 			}
@@ -1264,6 +1277,19 @@ class ClusterUtilUnitTests {
 						IEngine.CATALOG_TYPE.FUNCTION, "/h");
 				assertThrows(SemossPixelException.class,
 						() -> ClusterUtil.deleteEngineCloudFile("e", IEngine.CATALOG_TYPE.FUNCTION, "/h"));
+			} finally {
+				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
+			}
+		}
+
+		@Test
+		void deleteInsightsDB_error() throws Exception {
+			setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", true);
+			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
+				CentralCloudStorage mock = mock(CentralCloudStorage.class);
+				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
+				doThrow(new RuntimeException("fail")).when(mock).deleteInsightsDB("p");
+				assertThrows(SemossPixelException.class, () -> ClusterUtil.deleteInsightsDB("p"));
 			} finally {
 				setStaticFinalBoolean(ClusterUtil.class, "IS_CLUSTER", false);
 			}
@@ -2603,7 +2629,7 @@ class ClusterUtilUnitTests {
 		}
 
 		@Test
-		void folderExists_noImage_pullsAgain_stillNoImage_generatesNew() throws Exception {
+		void folderExists_noImage_pullsAgain_returnsSharedStockWithoutPush() throws Exception {
 			// Folder exists but no matching image even after pull
 			Path imgFolder = Files.createDirectory(tempDir.resolve("imgs2"));
 
@@ -2615,20 +2641,86 @@ class ClusterUtilUnitTests {
 				eu.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.VECTOR))
 						.thenReturn(imgFolder.toString());
 
-				// pickRandomImage creates the file
-				dig.when(() -> DefaultImageGeneratorUtil.pickRandomImage(anyString())).thenAnswer(inv -> {
-					String path = inv.getArgument(0);
-					new File(path).createNewFile();
-					return null;
-				});
+				File stock = Files.createFile(tempDir.resolve("stock.png")).toFile();
+				dig.when(() -> DefaultImageGeneratorUtil
+						.getStockImageForPath(imgFolder.resolve("engNew.png").toString(), null)).thenReturn(stock);
 
 				File result = ClusterUtil.getEngineAndProjectImage("engNew", IEngine.CATALOG_TYPE.VECTOR);
-				assertNotNull(result);
-				assertTrue(result.getName().startsWith("engNew"));
-				assertTrue(result.getName().endsWith(".png"));
-				// Verify pull was called and new image was pushed
+				assertSame(stock, result);
+				assertEquals(0, imgFolder.toFile().list().length);
 				verify(mockStorage).pullEngineAndProjectImageFolder(IEngine.CATALOG_TYPE.VECTOR);
-				verify(mockStorage).pushEngineAndProjectImage(eq(IEngine.CATALOG_TYPE.VECTOR), eq("engNew.png"));
+				verify(mockStorage, never()).pushEngineAndProjectImage(any(), anyString());
+				dig.verify(() -> DefaultImageGeneratorUtil.pickRandomImage(anyString()), never());
+			}
+		}
+
+		@Test
+		void absentFolderAfterPull_returnsSharedStockWithoutCreatingFolder() throws Exception {
+			Path imgFolder = tempDir.resolve("missing");
+			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
+					MockedStatic<EngineUtility> eu = mockStatic(EngineUtility.class);
+					MockedStatic<DefaultImageGeneratorUtil> dig = mockStatic(DefaultImageGeneratorUtil.class)) {
+				CentralCloudStorage storage = mock(CentralCloudStorage.class);
+				ccs.when(CentralCloudStorage::getInstance).thenReturn(storage);
+				eu.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.PROJECT))
+						.thenReturn(imgFolder.toString());
+				File stock = Files.createFile(tempDir.resolve("stock.png")).toFile();
+				dig.when(() -> DefaultImageGeneratorUtil
+						.getStockImageForPath(imgFolder.resolve("project-id.png").toString(), null)).thenReturn(stock);
+				assertSame(stock, ClusterUtil.getEngineAndProjectImage("project-id", IEngine.CATALOG_TYPE.PROJECT));
+				assertFalse(Files.exists(imgFolder));
+				verify(storage).pullEngineAndProjectImageFolder(IEngine.CATALOG_TYPE.PROJECT);
+				verify(storage, never()).pushEngineAndProjectImage(any(), anyString());
+			}
+		}
+
+		@Test
+		void stockCardsShareCloudRefreshAndNewLocalUploadTakesPrecedence() throws Exception {
+			Path imgFolder = Files.createDirectory(tempDir.resolve("shared-catalog"));
+			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
+					MockedStatic<EngineUtility> eu = mockStatic(EngineUtility.class);
+					MockedStatic<DefaultImageGeneratorUtil> dig = mockStatic(DefaultImageGeneratorUtil.class)) {
+				CentralCloudStorage storage = mock(CentralCloudStorage.class);
+				ccs.when(CentralCloudStorage::getInstance).thenReturn(storage);
+				eu.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.PROJECT))
+						.thenReturn(imgFolder.toString());
+				File stock = Files.createFile(tempDir.resolve("stock.png")).toFile();
+				dig.when(() -> DefaultImageGeneratorUtil.getStockImageForPath(anyString(), isNull())).thenReturn(stock);
+				assertSame(stock, ClusterUtil.getEngineAndProjectImage("first", IEngine.CATALOG_TYPE.PROJECT));
+				assertSame(stock, ClusterUtil.getEngineAndProjectImage("second", IEngine.CATALOG_TYPE.PROJECT));
+				assertSame(stock, ClusterUtil.getEngineAndProjectImage("first", IEngine.CATALOG_TYPE.PROJECT));
+				File uploaded = Files.createFile(imgFolder.resolve("first.png")).toFile();
+				assertEquals(uploaded, ClusterUtil.getEngineAndProjectImage("first", IEngine.CATALOG_TYPE.PROJECT));
+				assertEquals(uploaded,
+						ClusterUtil.getEngineAndProjectImage("first", IEngine.CATALOG_TYPE.PROJECT, "dark"));
+				assertEquals(uploaded,
+						ClusterUtil.getEngineAndProjectImage("first", IEngine.CATALOG_TYPE.PROJECT, "light"));
+				verify(storage).pullEngineAndProjectImageFolder(IEngine.CATALOG_TYPE.PROJECT);
+				verify(storage, never()).pushEngineAndProjectImage(any(), anyString());
+			}
+		}
+
+		@Test
+		void themeChangesSelectStockWithoutRepeatingTheCloudRefresh() throws Exception {
+			Path imgFolder = Files.createDirectory(tempDir.resolve("themed-catalog"));
+			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
+					MockedStatic<EngineUtility> eu = mockStatic(EngineUtility.class);
+					MockedStatic<DefaultImageGeneratorUtil> dig = mockStatic(DefaultImageGeneratorUtil.class)) {
+				CentralCloudStorage storage = mock(CentralCloudStorage.class);
+				ccs.when(CentralCloudStorage::getInstance).thenReturn(storage);
+				eu.when(() -> EngineUtility.getLocalEngineImageDirectory(IEngine.CATALOG_TYPE.PROJECT))
+						.thenReturn(imgFolder.toString());
+				for (String theme : new String[] { "light", "dark" }) {
+					File stock = Files.createFile(tempDir.resolve(theme + ".png")).toFile();
+					dig.when(() -> DefaultImageGeneratorUtil
+							.getStockImageForPath(imgFolder.resolve("project-id.png").toString(), theme))
+							.thenReturn(stock);
+					assertSame(stock,
+							ClusterUtil.getEngineAndProjectImage("project-id", IEngine.CATALOG_TYPE.PROJECT, theme));
+				}
+				verify(storage).pullEngineAndProjectImageFolder(IEngine.CATALOG_TYPE.PROJECT);
+				verify(storage, never()).pushEngineAndProjectImage(any(), anyString());
+				assertEquals(0, imgFolder.toFile().list().length);
 			}
 		}
 	}
@@ -2638,11 +2730,46 @@ class ClusterUtilUnitTests {
 	@Nested
 	class StaticAccessorTests {
 		@Test
-		void getCentralStorageClient_delegatesToCCS() throws Exception {
+		void getCentralStorageClient_passesEachCallOnToCCS() throws Exception {
 			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
 				CentralCloudStorage mock = mock(CentralCloudStorage.class);
 				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
-				assertSame(mock, ClusterUtil.getCentralStorageClient());
+
+				ClusterUtil.getCentralStorageClient().pushEngine("engine-1");
+
+				verify(mock).pushEngine("engine-1");
+			}
+		}
+
+		@Test
+		void getCentralStorageClient_throwsWhatCCSThrew() throws Exception {
+			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class)) {
+				CentralCloudStorage mock = mock(CentralCloudStorage.class);
+				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
+				doThrow(new IOException("no storage")).when(mock).pushEngine("engine-1");
+
+				IOException thrown = assertThrows(IOException.class,
+						() -> ClusterUtil.getCentralStorageClient().pushEngine("engine-1"));
+
+				assertEquals("no storage", thrown.getMessage());
+			}
+		}
+
+		@Test
+		void getCentralStorageClient_runsEachCallAsAPlatformOperation() throws Exception {
+			ThreadStore.remove();
+			try (MockedStatic<CentralCloudStorage> ccs = mockStatic(CentralCloudStorage.class);
+					MockedStatic<SecurityEngineAccessUtils> access = mockStatic(SecurityEngineAccessUtils.class)) {
+				access.when(SecurityEngineAccessUtils::isSecurityDatabaseLoaded).thenReturn(true);
+				access.when(() -> SecurityEngineAccessUtils.isListed(anyString(), anyBoolean())).thenReturn(true);
+				IRDBMSEngine engine = StubEngines.database("engine-1");
+				CentralCloudStorage mock = mock(CentralCloudStorage.class);
+				ccs.when(CentralCloudStorage::getInstance).thenReturn(mock);
+				doAnswer(call -> engine.getEngineId()).when(mock).pushEngine("engine-1");
+
+				assertThrows(SemossPixelException.class, engine::getEngineId);
+				assertDoesNotThrow(() -> ClusterUtil.getCentralStorageClient().pushEngine("engine-1"));
+				assertThrows(SemossPixelException.class, engine::getEngineId);
 			}
 		}
 

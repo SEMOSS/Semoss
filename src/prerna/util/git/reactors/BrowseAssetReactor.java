@@ -75,7 +75,7 @@ public class BrowseAssetReactor extends AbstractReactor {
 		String locFolder = assetFolder;
 		if (keyValue.containsKey(keysToGet[0])) {
 			locFolder = assetFolder + "/" + Utility.normalizePath(keyValue.get(keysToGet[0]));
-			locFolder = locFolder.replaceAll("\\\\", "/");
+			locFolder = locFolder.replace("\\", "/");
 		}
 
 		// set the context here
@@ -85,7 +85,7 @@ public class BrowseAssetReactor extends AbstractReactor {
 				// if we have a chroot, mount the project for that user.
 				if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
 					// get the app_root folder for the project
-					this.insight.getUser().getUserSymlinkHelper().symlinkFolder(assetFolder);
+					this.insight.getUser().getSandbox().grantFolder(assetFolder);
 				}
 			} catch (IllegalArgumentException e) {
 				// ignore

@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.reactor;
 
+import java.util.Objects;
+
 import prerna.auth.User;
 import prerna.reactor.agent.AgentCancelHook;
 import prerna.sablecc2.comm.JobStreamEnvelopes;
@@ -53,42 +55,52 @@ public class StopPixelExecutionReactor extends AbstractReactor {
 		String jobId = this.keyValue.get(ReactorKeysEnum.ID.getKey());
 		PixelJobManager jobManager = PixelJobManager.getManager();
 		PixelJobRunner jobRunner = jobManager.getJob(jobId);
+		if (jobRunner == null) {
+			return new NounMetadata("Pixel job " + jobId + " not found", PixelDataType.CONST_STRING,
+					PixelOperationType.OPERATION);
+		}
+
+		User user = this.insight.getUser();
+		User jobUser = jobRunner.getInsight() == null ? null : jobRunner.getInsight().getUser();
+		boolean isOwner = user != null && jobUser != null
+				&& Objects.equals(User.getSingleLogginName(user), User.getSingleLogginName(jobUser));
+		if (!isOwner) {
+			throw new IllegalArgumentException("User does not have permission to stop this pixel job");
+		}
+
 		String insightId = null;
 		if (jobRunner != null && jobRunner.getInsight() != null) {
 			insightId = jobRunner.getInsight().getInsightId();
 		}
 
-		// generic terminal envelope so any subscriber sees cancel without waiting on status polling
+		// generic terminal envelope so any subscriber sees cancel without waiting on
+		// status polling
 		JobStreamEnvelopes.jobCancelled(jobId, "user-requested");
 
 		InterruptResult interruptResult = jobManager.interruptThread(jobId);
 
-		User user = this.insight.getUser();
 		SocketClient pySocketClient = user == null ? null : user.getPythonSocketClient(false);
 		if (pySocketClient != null && (insightId != null || jobId != null)) {
 			pySocketClient.interruptInsightJob(insightId, jobId);
 		}
 
-		// agent-aware extras (subagent cascade + CLI sidecar interrupt); no-op for non-agent jobs
+		// agent-aware extras (subagent cascade + CLI sidecar interrupt); no-op for
+		// non-agent jobs
 		AgentCancelHook.onStop(jobId);
 
-		if (jobRunner == null) {
-			jobManager.clearJob(jobId);
-		} else {
-			final PixelJobRunner jobThread = jobRunner;
-			Thread cleanupThread = new Thread(() -> {
-				try {
-					jobThread.joinExecution();
-				} catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
-				} finally {
-					jobManager.clearJob(jobId);
-					jobManager.removeJob(jobId);
-				}
-			}, "pixel-job-cleanup-" + jobId);
-			cleanupThread.setDaemon(true);
-			cleanupThread.start();
-		}
+		final PixelJobRunner jobThread = jobRunner;
+		Thread cleanupThread = new Thread(() -> {
+			try {
+				jobThread.joinExecution();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			} finally {
+				jobManager.clearJob(jobId);
+				jobManager.removeJob(jobId);
+			}
+		}, "pixel-job-cleanup-" + jobId);
+		cleanupThread.setDaemon(true);
+		cleanupThread.start();
 
 		String message;
 		if (interruptResult == InterruptResult.CANCEL_REQUESTED) {
@@ -102,15 +114,10 @@ public class StopPixelExecutionReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Stop the current execution of a pixel job";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equalsIgnoreCase(ReactorKeysEnum.ID.getKey())) {
-			return "The id for the job. If running the pixel synchronously, the job id will be the same as the insight id.";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Stop the current execution of a pixel job").key(
+				ReactorKeysEnum.ID,
+				"The id for the job. If running the pixel synchronously, the job id will be the same as the insight id.")
+				.output(String.class, "Whether the job was not found, asked to cancel, or already completed");
 	}
 }

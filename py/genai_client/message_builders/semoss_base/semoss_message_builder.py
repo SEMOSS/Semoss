@@ -19,6 +19,7 @@ from .semoss_models import (
     SEMOSSToolResultMessagePart,
     SEMOSSUnknownMessagePart,
 )
+from .media_types import read_file_base64
 
 
 class SEMOSSMessageBuilder:
@@ -30,6 +31,7 @@ class SEMOSSMessageBuilder:
         model_settings: ModelSettings,
     ) -> List[SEMOSSMessage]:
         """Convert a list of input messages to SEMOSSMessage objects."""
+        self._read_file_references(input_messages)
         semoss_messages = []
         param_map.pop("question", None)
 
@@ -53,6 +55,7 @@ class SEMOSSMessageBuilder:
                 # loop through the parts
                 # and for each one add in the correct message type
                 semoss_message = SEMOSSMessage(
+                    google_interactions=message.get("google_interactions"),
                     type=message_type,
                     param_map=updated_param_map,
                     tokens=message.get("tokens", 0),
@@ -81,6 +84,13 @@ class SEMOSSMessageBuilder:
                             process_parts.append(
                                 SEMOSSMediaMessagePart(media_info=media_part)
                             )
+
+                    elif (
+                        p.get("type") == "THINKING"
+                        and p.get("source") in {"reasoning_content", "reasoning"}
+                        and model_settings.preserve_reasoning_content
+                    ):
+                        process_parts.append(SEMOSSThinkingMessagePart.model_validate(p))
 
                     elif p.get("type") == "TOOL_CALL":
                         tc = p.get("toolCall") or p.get("tool_call")
@@ -137,6 +147,7 @@ class SEMOSSMessageBuilder:
                     )
 
             semoss_message = SEMOSSMessage(
+                google_interactions=message.get("google_interactions"),
                 type=SEMOSSMessageType(message_type),
                 content=content,
                 param_map=updated_param_map,
@@ -208,6 +219,30 @@ class SEMOSSMessageBuilder:
                 media_contents.append(media_info)
 
         return media_contents if media_contents else None
+
+    @staticmethod
+    def _read_file_references(input_messages: List[Dict]) -> None:
+        """Load media SEMOSS sends as a file path into its base64Data, in place.
+
+        SEMOSS sends media with a file in the room folder as the file's checked
+        absolute path in filePath, and media held only in memory as base64Data.
+        Media that already has base64Data keeps it. A file that cannot be read
+        gives empty data, so the media counts as having no readable data.
+        """
+        for message in input_messages or []:
+            if not isinstance(message, dict):
+                continue
+            media_list = list(message.get("mediaInputs") or [])
+            for part in message.get("parts") or []:
+                if isinstance(part, dict) and part.get("type") == "MEDIA":
+                    media_list.append(part.get("mediaInfo") or part.get("media_info"))
+            for media in media_list:
+                if (
+                    isinstance(media, dict)
+                    and not media.get("base64Data")
+                    and media.get("filePath")
+                ):
+                    media["base64Data"] = read_file_base64(media["filePath"]) or ""
 
     def _parse_media_from_part_dict(self, part: Dict) -> SEMOSSMediaContent | None:
         """Extract media content from schemaVersion 2 parts array."""

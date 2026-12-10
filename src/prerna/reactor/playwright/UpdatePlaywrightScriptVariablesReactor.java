@@ -40,7 +40,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -67,6 +69,13 @@ public class UpdatePlaywrightScriptVariablesReactor extends AbstractReactor {
 		// Get the variables map from the noun store
 		Map<String, String> variablesToUpdate = getVariablesMap();
 		String projectId = this.keyValue.get(ReactorKeysEnum.PROJECT.getKey());
+		if (projectId == null || (projectId = projectId.trim()).isEmpty()) {
+			throw new IllegalArgumentException("Must input a project id");
+		}
+		if (!SecurityProjectUtils.userCanEditProject(this.insight.getUser(), projectId)) {
+			throw new IllegalArgumentException(
+					"Project does not exist or user does not have access to edit the project");
+		}
 
 		if (fileName == null || fileName.trim().isEmpty()) {
 			throw new IllegalArgumentException("Script file name cannot be null or empty");
@@ -160,20 +169,14 @@ public class UpdatePlaywrightScriptVariablesReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Update TYPE and VARIABLE elements in a Playwright script JSON file with new values and save as a new file in the recordings folder";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(SCRIPT_KEY)) {
-			return "The name of the original JSON file (e.g., 'script-1.json') located in the recordings folder";
-		} else if (key.equals(VARIABLES_KEY)) {
-			return "Map containing the label-value pairs to update in the script (e.g., {\"username\": \"newUser\", \"password\": \"newPass\"})";
-		} else if (key.equals(OUTPUT_SCRIPT_KEY)) {
-			return "The name of the new JSON file to save (e.g., 'script-1-updated.json'). If not provided, will append '-updated' to the original filename";
-		}
-
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Update TYPE and VARIABLE elements in a Playwright script JSON file with new values and save as a new file in the recordings folder")
+				.key(SCRIPT_KEY,
+						"The name of the original JSON file (e.g., 'script-1.json') located in the recordings folder")
+				.key(VARIABLES_KEY,
+						"Map containing the label-value pairs to update in the script (e.g., {\"username\": \"newUser\", \"password\": \"newPass\"})")
+				.key(OUTPUT_SCRIPT_KEY,
+						"The name of the new JSON file to save (e.g., 'script-1-updated.json'). If not provided, will append '-updated' to the original filename");
 	}
 }

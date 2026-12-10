@@ -27,13 +27,7 @@
  *******************************************************************************/
 package prerna.usertracking;
 
-import java.sql.Clob;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -41,15 +35,16 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
-import com.google.gson.Gson;
-
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
-import prerna.util.ConnectionUtils;
+import prerna.engine.impl.owl.AbstractOwlCreator;
+import prerna.security.SessionIds;
+import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
-import prerna.util.sql.AbstractSqlQueryUtil;
 
 public class UserTrackingUtils {
 
@@ -83,12 +78,14 @@ public class UserTrackingUtils {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
-		EngineUsageUtils.update(queriedDatabaseIds, insightId, insightId);
+		EngineUsageUtils.update(queriedDatabaseIds, insightId, projectId);
 	}
 
 	/**
 	 * Removes all user-tracking rows for an engine (usage, views, and votes). No-op
-	 * when user tracking is disabled.
+	 * when user tracking is disabled. The three tables are cleared in one write on
+	 * the shared executor, so the rows are removed from all of them or from none; a
+	 * failure is logged and not thrown.
 	 *
 	 * @param engineId the id of the engine being deleted
 	 */
@@ -96,11 +93,21 @@ public class UserTrackingUtils {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
+		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
 		String[] queries = { "DELETE FROM ENGINE_USES where ENGINEID = ?",
 				"DELETE FROM ENGINE_VIEWS where ENGINEID = ?", "DELETE FROM USER_CATALOG_VOTES WHERE ENGINEID = ?" };
-
-		for (String query : queries) {
-			doDeleteEngine(query, engineId);
+		try {
+			QueryExecutionUtility.write(userTrackingDb, connection -> {
+				for (String query : queries) {
+					QueryExecutionUtility.executeUpdate(connection, query, ps -> {
+						int index = 1;
+						ps.setString(index++, engineId);
+					});
+				}
+				return null;
+			});
+		} catch (Exception e) {
+			classLogger.error("Failed to delete user-tracking rows for engine {}", engineId, e);
 		}
 	}
 
@@ -117,20 +124,13 @@ public class UserTrackingUtils {
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
 		String query = "DELETE FROM ENGINE_USES WHERE PROJECTID = ?";
 
-		PreparedStatement ps = null;
 		try {
-			ps = userTrackingDb.getPreparedStatement(query);
-			int index = 1;
-			ps.setString(index++, projectId);
-
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
+				int index = 1;
+				ps.setString(index++, projectId);
+			});
 		} catch (Exception e) {
 			classLogger.error("Failed to delete user-tracking engine usage for project {}", projectId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps, null);
 		}
 	}
 
@@ -148,22 +148,15 @@ public class UserTrackingUtils {
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
 		String query = "DELETE FROM ENGINE_USES WHERE PROJECTID = ? AND INSIGHTID = ?";
 
-		PreparedStatement ps = null;
 		try {
-			ps = userTrackingDb.getPreparedStatement(query);
-			int index = 1;
-			ps.setString(index++, projectId);
-			ps.setString(index++, insightId);
-
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
+				int index = 1;
+				ps.setString(index++, projectId);
+				ps.setString(index++, insightId);
+			});
 		} catch (Exception e) {
 			classLogger.error("Failed to delete user-tracking engine usage for project {} insight {}", projectId,
 					insightId, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps, null);
 		}
 	}
 
@@ -187,100 +180,33 @@ public class UserTrackingUtils {
 			return;
 		}
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		boolean allowClob = userTrackingDb.getQueryUtil().allowClobJavaObject();
 
 		String query = "INSERT INTO EMAIL_TRACKING (ID, SENT_TIME, SUCCESSFUL, E_FROM, E_TO, E_CC, E_BCC, E_SUBJECT, BODY, ATTACHMENTS, IS_HTML) "
 				+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-		PreparedStatement ps = null;
 		try {
-			ps = userTrackingDb.getPreparedStatement(query);
-			int index = 1;
-			ps.setString(index++, UUID.randomUUID().toString());
-			ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
-			ps.setBoolean(index++, successful);
-			ps.setString(index++, from);
+			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
+				int index = 1;
+				ps.setString(index++, UUID.randomUUID().toString());
+				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
+				ps.setBoolean(index++, successful);
+				ps.setString(index++, from);
 
-			if (toRecipients != null) {
-				String toStr = String.join(", ", toRecipients);
-				if (allowClob) {
-					Clob toclob = userTrackingDb.getConnection().createClob();
-					toclob.setString(1, toStr);
-					ps.setClob(index++, toclob);
-				} else {
-					ps.setString(index++, toStr);
-				}
-			} else {
-				ps.setNull(index++, java.sql.Types.NULL);
-			}
+				userTrackingDb.getQueryUtil().setNullableLargeText(ps, index++,
+						toRecipients == null ? null : String.join(", ", toRecipients));
+				userTrackingDb.getQueryUtil().setNullableLargeText(ps, index++,
+						ccRecipients == null ? null : String.join(", ", ccRecipients));
+				userTrackingDb.getQueryUtil().setNullableLargeText(ps, index++,
+						bccRecipients == null ? null : String.join(", ", bccRecipients));
+				userTrackingDb.getQueryUtil().setNullableString(ps, index++, subject);
+				userTrackingDb.getQueryUtil().setNullableLargeText(ps, index++, emailMessage);
+				userTrackingDb.getQueryUtil().setNullableLargeText(ps, index++,
+						attachments == null ? null : String.join(", ", attachments));
 
-			if (ccRecipients != null) {
-				String ccStr = String.join(", ", ccRecipients);
-				if (allowClob) {
-					Clob ccclob = userTrackingDb.getConnection().createClob();
-					ccclob.setString(1, ccStr);
-					ps.setClob(index++, ccclob);
-				} else {
-					ps.setString(index++, ccStr);
-				}
-			} else {
-				ps.setNull(index++, java.sql.Types.NULL);
-			}
-
-			if (bccRecipients != null) {
-				String bccStr = String.join(", ", bccRecipients);
-				if (allowClob) {
-					Clob bccclob = userTrackingDb.getConnection().createClob();
-					bccclob.setString(1, bccStr);
-					ps.setClob(index++, bccclob);
-				} else {
-					ps.setString(index++, bccStr);
-				}
-			} else {
-				ps.setNull(index++, java.sql.Types.NULL);
-			}
-
-			if (subject != null) {
-				ps.setString(index++, subject);
-			} else {
-				ps.setNull(index++, java.sql.Types.NULL);
-			}
-
-			if (emailMessage != null) {
-				if (allowClob) {
-					Clob bodyClob = userTrackingDb.getConnection().createClob();
-					bodyClob.setString(1, emailMessage);
-					ps.setClob(index++, bodyClob);
-				} else {
-					ps.setString(index++, emailMessage);
-				}
-			} else {
-				ps.setNull(index++, java.sql.Types.NULL);
-			}
-
-			if (attachments != null) {
-				String attachmentStr = String.join(", ", attachments);
-				if (allowClob) {
-					Clob attachmentClob = userTrackingDb.getConnection().createClob();
-					attachmentClob.setString(1, attachmentStr);
-					ps.setClob(index++, attachmentClob);
-				} else {
-					ps.setString(index++, attachmentStr);
-				}
-			} else {
-				ps.setNull(index++, java.sql.Types.NULL);
-			}
-
-			ps.setBoolean(index++, isHtml);
-
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+				ps.setBoolean(index++, isHtml);
+			});
 		} catch (Exception e) {
 			classLogger.error("Failed to track email from {} (subject {}, successful={})", from, subject, successful,
 					e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps, null);
 		}
 	}
 
@@ -288,60 +214,30 @@ public class UserTrackingUtils {
 	 * Records that a user opened an insight. No-op when user tracking is disabled.
 	 *
 	 * @param insightId the id of the opened insight
-	 * @param userId    the id of the user who opened it
+	 * @param opener    the id and login type of the user who opened it; the type is
+	 *                  null when it is not known
 	 * @param origin    where the open originated from
 	 */
-	public static void trackInsightOpen(String insightId, String userId, String origin) {
+	public static void trackInsightOpen(String insightId, Pair<String, String> opener, String origin) {
 		if (!Utility.isUserTrackingEnabled()) {
 			return;
 		}
 		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, OPENED_ON, ORIGIN) " + "VALUES (?, ?, ?, ?)";
-		PreparedStatement ps = null;
+		String query = "INSERT INTO INSIGHT_OPENS (INSIGHTID, USERID, TYPE, OPENED_ON, ORIGIN) VALUES (?, ?, ?, ?, ?)";
 		try {
-			ps = userTrackingDb.getPreparedStatement(query);
-			int index = 1;
-			ps.setString(index++, insightId);
-			ps.setString(index++, userId);
-			ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
-			ps.setString(index++, origin);
+			QueryExecutionUtility.executeUpdate(userTrackingDb, query, ps -> {
+				int index = 1;
+				ps.setString(index++, insightId);
+				ps.setString(index++, opener.getValue0());
+				userTrackingDb.getQueryUtil().setNullableString(ps, index++, opener.getValue1());
+				ps.setTimestamp(index++, Utility.getCurrentSqlTimestampUTC());
+				ps.setString(index++, origin);
 
-			// execute
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+				// execute
+			});
 		} catch (Exception e) {
-			classLogger.error("Failed to track insight open for insight {} by user {} (origin {})", insightId, userId,
-					origin, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps, null);
-		}
-	}
-
-	/**
-	 * Executes a single engine-scoped delete statement, binding the engine id as
-	 * the sole parameter.
-	 *
-	 * @param query    the parameterized delete statement to run
-	 * @param engineId the engine id to bind
-	 */
-	private static void doDeleteEngine(String query, String engineId) {
-		IRDBMSEngine userTrackingDb = SystemEngineRegistry.getUserTrackingDb();
-		PreparedStatement ps = null;
-		try {
-			ps = userTrackingDb.getPreparedStatement(query);
-			int index = 1;
-			ps.setString(index++, engineId);
-
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (Exception e) {
-			classLogger.error("Failed to delete user-tracking rows for engine {} [query: {}]", engineId, query, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps, null);
+			classLogger.error("Failed to track insight open for insight {} by user {} of type {} (origin {})",
+					insightId, opener.getValue0(), opener.getValue1(), origin, e);
 		}
 	}
 
@@ -367,7 +263,7 @@ public class UserTrackingUtils {
 		String insertQuery = "INSERT INTO QUERY_TRACKING "
 				+ "(ID, USERID, USERTYPE, DATABASEID, QUERY_EXECUTED, START_TIME, END_TIME, TOTAL_EXECUTION_TIME, FAILED_EXECUTION) "
 				+ "VALUES(?,?,?,?,?,?,?,?,?)";
-		PreparedStatement ps = null;
+
 		String userId = null;
 		String userType = null;
 		String id = UUID.randomUUID().toString();
@@ -376,42 +272,40 @@ public class UserTrackingUtils {
 			userId = userIdType.getValue0();
 			userType = userIdType.getValue1();
 		}
+		String trackingUserId = userId;
+		String trackingUserType = userType;
 		try {
-			ps = userTrackingDb.getPreparedStatement(insertQuery);
-			int index = 1;
-			ps.setString(index++, id);
-			ps.setString(index++, userId);
-			ps.setString(index++, userType);
-			ps.setString(index++, databaseId);
-			userTrackingDb.getQueryUtil().handleInsertionOfClob(ps.getConnection(), ps, queryExecuted, index++,
-					new Gson());
-			ps.setTimestamp(index++, startTime);
-			if (endTime == null) {
-				ps.setNull(index++, java.sql.Types.TIMESTAMP);
-			} else {
-				ps.setTimestamp(index++, endTime);
-			}
-			if (executionTime == null) {
-				ps.setNull(index++, java.sql.Types.BIGINT);
-			} else {
-				ps.setLong(index++, executionTime);
-			}
-			ps.setBoolean(index++, failed);
-			ps.execute();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+			QueryExecutionUtility.executeUpdate(userTrackingDb, insertQuery, ps -> {
+				int index = 1;
+				ps.setString(index++, id);
+				ps.setString(index++, trackingUserId);
+				ps.setString(index++, trackingUserType);
+				ps.setString(index++, databaseId);
+				userTrackingDb.getQueryUtil().setNullableLargeText(ps, index++, queryExecuted);
+				ps.setTimestamp(index++, startTime);
+				if (endTime == null) {
+					ps.setNull(index++, java.sql.Types.TIMESTAMP);
+				} else {
+					ps.setTimestamp(index++, endTime);
+				}
+				if (executionTime == null) {
+					ps.setNull(index++, java.sql.Types.BIGINT);
+				} else {
+					ps.setLong(index++, executionTime);
+				}
+				ps.setBoolean(index++, failed);
+			});
 		} catch (Exception e) {
 			classLogger.error("Failed to track query execution against database {} for user {} (failed={})", databaseId,
 					userId, failed, e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, ps, null);
 		}
 	}
 
 	/**
-	 * Registers a user login/session with the configured user tracker. No-op when
-	 * user tracking is disabled; logs and skips if no tracker is available.
+	 * Registers a user login/session with the configured user tracker, which keeps
+	 * the session's hash ({@link SessionIds#hash(String)}), never the session id.
+	 * No-op when user tracking is disabled; logs and skips if no tracker is
+	 * available.
 	 *
 	 * @param sessionId the HTTP session id
 	 * @param ip        the originating client IP
@@ -428,10 +322,11 @@ public class UserTrackingUtils {
 		if (ut == null) {
 			classLogger.error("Could not find user tracker. User Session/IP Data will not be saved.");
 		} else {
+			String sessionHash = SessionIds.hash(sessionId);
 			try {
-				ut.registerLogin(sessionId, ip, user, ap);
+				ut.registerLogin(sessionHash, ip, user, ap);
 			} catch (Exception e) {
-				classLogger.error("Failed to register login user tracking for session {}", sessionId, e);
+				classLogger.error("Failed to register login user tracking for session {}", sessionHash, e);
 			}
 		}
 
@@ -440,8 +335,9 @@ public class UserTrackingUtils {
 	}
 
 	/**
-	 * Marks the given session as ended with the configured user tracker. No-op when
-	 * user tracking is disabled.
+	 * Marks the given session as ended with the configured user tracker, found by
+	 * the session's hash, as it was registered. No-op when user tracking is
+	 * disabled.
 	 *
 	 * @param sessionId the HTTP session id that ended
 	 */
@@ -453,7 +349,7 @@ public class UserTrackingUtils {
 		if (ut == null) {
 			throw new IllegalArgumentException("Could not find user tracker.");
 		}
-		ut.registerLogout(sessionId);
+		ut.registerLogout(SessionIds.hash(sessionId));
 	}
 
 	// End of User tracking methods
@@ -474,72 +370,53 @@ public class UserTrackingUtils {
 			utoc.remakeOwl(userTrackingDb);
 		}
 
-		Connection conn = null;
+		QueryExecutionUtility.writeInStages(userTrackingDb,
+				new JdbcStage("tables", "Creating the user tracking tables and columns",
+						conn -> AbstractOwlCreator.syncSchema(userTrackingDb, conn, utoc.getDBSchema())));
+		syncIndexes(userTrackingDb, utoc);
+		AuditChainStore.initialize(userTrackingDb);
+	}
+
+	/**
+	 * Gives the INSIGHT_OPENS rows stored with no login type the type of their user
+	 * id's oldest login, on a thread of its own so startup does not wait for it.
+	 * Each server types the users in its own random order, one commit per user
+	 * ({@link RowsWithNoLoginTypeMigration#fillInBackground}). Call it after
+	 * {@link #initUserTrackerDatabase()}.
+	 */
+	public static void fillInsightOpenLoginTypesInBackground() {
+		RowsWithNoLoginTypeMigration.fillInBackground(SystemEngineRegistry.getUserTrackingDb(), "INSIGHT_OPENS",
+				"USERID", "TYPE", null, null);
+	}
+
+	/**
+	 * Creates the indexes the OWL creator declares: the audit trail and insight
+	 * open indexes, ENGINE_VIEWS_ENGINE_DATE_UNIQUE, which keeps one ENGINE_VIEWS
+	 * row per engine and day, and USER_CATALOG_VOTES_USER_ENGINE_UNIQUE, which
+	 * keeps one vote per login and engine. The stages run on one connection, each
+	 * committed before the next: the plain indexes first, so nothing after them
+	 * holds them back, then the rows the unique keys refuse are cleared, as
+	 * {@link EngineViewsUniqueKeyMigration} and
+	 * {@link CatalogVotesUniqueKeyMigration} describe, then the unique keys are
+	 * created. A failure stops the stages after it, is logged and never blocks
+	 * startup; the next start runs the stages again.
+	 *
+	 * @param userTrackingDb the user tracking database
+	 * @param owlCreator     the creator that declares the indexes
+	 */
+	static void syncIndexes(IRDBMSEngine userTrackingDb, UserTrackingOwlCreator owlCreator) {
 		try {
-			conn = userTrackingDb.getConnection();
-			executeInitUserTracker(userTrackingDb, conn, utoc.getDBSchema());
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(userTrackingDb, conn, null, null);
-		}
-	}
-
-	/**
-	 * Creates each user-tracking table that does not yet exist and adds any missing
-	 * columns to existing tables, per the provided schema definition.
-	 *
-	 * @param engine   the user-tracking database engine
-	 * @param conn     an open connection to that engine
-	 * @param dbSchema the table-to-(column, type) schema to reconcile against
-	 * @throws SQLException if a DDL statement fails
-	 */
-	private static void executeInitUserTracker(IRDBMSEngine engine, Connection conn,
-			List<Pair<String, List<Pair<String, String>>>> dbSchema) throws SQLException {
-
-		String database = engine.getDatabase();
-		String schema = engine.getSchema();
-
-		AbstractSqlQueryUtil queryUtil = engine.getQueryUtil();
-		boolean allowIfExistsTable = queryUtil.allowsIfExistsTableSyntax();
-
-		for (Pair<String, List<Pair<String, String>>> tableSchema : dbSchema) {
-			String tableName = tableSchema.getValue0();
-			String[] colNames = tableSchema.getValue1().stream().map(Pair::getValue0).toArray(String[]::new);
-			String[] types = tableSchema.getValue1().stream().map(Pair::getValue1).toArray(String[]::new);
-			if (allowIfExistsTable) {
-				String sql = queryUtil.createTableIfNotExists(tableName, colNames, types);
-				executeSql(conn, sql);
-			} else {
-				if (!queryUtil.tableExists(engine, tableName, database, schema)) {
-					String sql = queryUtil.createTable(tableName, colNames, types);
-					executeSql(conn, sql);
-				}
-			}
-
-			List<String> allCols = queryUtil.getTableColumns(conn, tableName, database, schema);
-			for (int i = 0; i < colNames.length; i++) {
-				String col = colNames[i];
-				if (!allCols.contains(col) && !allCols.contains(col.toLowerCase())) {
-					String addColumnSql = queryUtil.alterTableAddColumn(tableName, col, types[i]);
-					executeSql(conn, addColumnSql);
-				}
-			}
-		}
-	}
-
-	/**
-	 * Executes a single SQL/DDL statement on the given connection.
-	 *
-	 * @param conn the connection to execute against
-	 * @param sql  the statement to run
-	 * @throws SQLException if the statement fails
-	 */
-	private static void executeSql(Connection conn, String sql) throws SQLException {
-		try (Statement stmt = conn.createStatement()) {
-			classLogger.info("Running sql {}", sql);
-			stmt.execute(sql);
+			QueryExecutionUtility.writeInStages(userTrackingDb,
+					new JdbcStage("indexes", "Creating the user tracking indexes",
+							conn -> owlCreator.syncPlainIndexes(userTrackingDb, conn)),
+					EngineViewsUniqueKeyMigration.removeKeylessRows(),
+					EngineViewsUniqueKeyMigration.mergeDuplicateDays(),
+					CatalogVotesUniqueKeyMigration.removeKeylessRows(),
+					CatalogVotesUniqueKeyMigration.removeDuplicates(),
+					new JdbcStage("unique keys", "Creating the user tracking unique keys",
+							conn -> owlCreator.syncUniqueIndexes(userTrackingDb, conn)));
+		} catch (Exception e) {
+			classLogger.warn("Unable to create the user tracking indexes", e);
 		}
 	}
 

@@ -35,11 +35,11 @@ import org.apache.logging.log4j.Logger;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IStorageEngine;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.Utility;
 
 public class ListStoragePathReactor extends AbstractReactor {
@@ -60,8 +60,8 @@ public class ListStoragePathReactor extends AbstractReactor {
 			List<String> storageList = storage.list(path);
 			return new NounMetadata(storageList, PixelDataType.CONST_STRING);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException("Error listing storage details at path " + path);
+			classLogger.error("Failed to list storagePath={} on storage engine={}", path, storage.getEngineId(), e);
+			throw new IllegalArgumentException("Error listing storage details at path " + path, e);
 		}
 	}
 
@@ -91,18 +91,10 @@ public class ListStoragePathReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "List the files and folders in a storage path";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ReactorKeysEnum.STORAGE.getKey())) {
-			return "The storage engine instance or id";
-		} else if (key.equals(ReactorKeysEnum.STORAGE_PATH.getKey())) {
-			return "The storage path to list contents from";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("List the files and folders in a storage path")
+				.key(ReactorKeysEnum.STORAGE, "The storage engine instance or id")
+				.key(ReactorKeysEnum.STORAGE_PATH, "The storage path to list contents from");
 	}
 
 }

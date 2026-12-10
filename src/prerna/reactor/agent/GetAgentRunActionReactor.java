@@ -27,29 +27,28 @@
  *******************************************************************************/
 package prerna.reactor.agent;
 
-import java.util.HashMap;
 import java.util.Map;
 
 import org.apache.commons.lang3.StringUtils;
 
-import com.google.gson.Gson;
-
+import prerna.auth.User;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.run.AgentRunActionStore;
+import prerna.reactor.agent.run.HumanDelegationService;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
  * Look up a single pending HITL action by its action id, scoped to the
- * logged-in user. A portal opened via {@code ?actionId=<id>} calls this on
- * load to get everything it needs to prefill the approve/decline form, so the
- * URL never has to carry runId/roomId/toolCallId/parentMessageId/args.
+ * logged-in user. A portal opened via {@code ?actionId=<id>} calls this on load
+ * to get everything it needs to prefill the approve/decline form, so the URL
+ * never has to carry runId/roomId/toolCallId/parentMessageId/args.
  */
 public class GetAgentRunActionReactor extends AbstractReactor {
 
 	private static final String ACTION_ID_KEY = "actionId";
-	private static final Gson GSON = new Gson();
 
 	public GetAgentRunActionReactor() {
 		this.keysToGet = new String[] { ACTION_ID_KEY };
@@ -63,12 +62,9 @@ public class GetAgentRunActionReactor extends AbstractReactor {
 		if (actionId == null) {
 			throw new IllegalArgumentException("actionId is required");
 		}
-		String userId = this.insight != null ? this.insight.getUserId() : null;
-		if (userId == null || userId.trim().isEmpty() || "-1".equals(userId)) {
-			throw new SecurityException("Must be logged in to look up an agent action");
-		}
-		Map<String, Object> action = new AgentRunActionStore().getPendingActionById(actionId, userId);
-		if (action == null) {
+		Map<String, Object> action = AgentRunActionStore.getPendingActionById(actionId,
+				User.getPrimaryUserIdAndTypePair(requireUser()));
+		if (action == null || HumanDelegationService.isDelegationAction(action)) {
 			throw new IllegalArgumentException("No pending agent action found for actionId=" + actionId);
 		}
 		// Parse the stored JSON strings into objects so the FE gets real maps.
@@ -90,15 +86,9 @@ public class GetAgentRunActionReactor extends AbstractReactor {
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Look up a single pending HITL agent action by actionId (scoped to the logged-in user) so a portal can prefill its approve/decline form.";
-	}
-
-	@Override
-	protected String getDescriptionForKey(String key) {
-		if (key.equals(ACTION_ID_KEY)) {
-			return "The AGENT_RUN_ACTION id to look up.";
-		}
-		return super.getDescriptionForKey(key);
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Look up a single pending HITL agent action by actionId (scoped to the logged-in user) so a portal can prefill its approve/decline form.")
+				.key(ACTION_ID_KEY, "The AGENT_RUN_ACTION id to look up.");
 	}
 }

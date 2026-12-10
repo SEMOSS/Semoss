@@ -32,11 +32,22 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 
 import prerna.reactor.AbstractReactor;
-import prerna.reactor.agent.run.AgentRuntimeManager;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.run.AgentRunService;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * Pixel entry point for reading one agent run.
+ *
+ * <p>
+ * Returns the durable {@code AGENT_RUN} snapshot: status, final output, message
+ * ids, error, and the pending actions a paused run is waiting on. Pass
+ * {@code includeMessages=true} to also return the run's room messages, which is
+ * what a client needs to render the conversation rather than just the run
+ * state.
+ */
 public class GetAgentRunReactor extends AbstractReactor {
 
 	private static final String RUN_ID_KEY = "runId";
@@ -52,12 +63,17 @@ public class GetAgentRunReactor extends AbstractReactor {
 		organizeKeys();
 		String runId = StringUtils.trimToNull(this.keyValue.get(RUN_ID_KEY));
 		boolean includeMessages = Boolean.parseBoolean(this.keyValue.get(INCLUDE_MESSAGES_KEY));
-		Map<String, Object> result = AgentRuntimeManager.get().getRun(runId, this.insight, includeMessages);
+		Map<String, Object> result = AgentRunService.get().getRun(runId, this.insight, includeMessages);
 		return new NounMetadata(result, PixelDataType.MAP, PixelOperationType.OPERATION);
 	}
 
 	@Override
-	public String getReactorDescription() {
-		return "Get durable AgentRun status, output, message ids, error, and pending actions. Pass includeMessages=true to include this run's room messages.";
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description(
+				"Get durable AgentRun status, output, message ids, error, and pending actions. Pass includeMessages=true to include this run's room messages.")
+				.key(INCLUDE_MESSAGES_KEY,
+						key -> key.type(Boolean.class)
+								.description("When true, also returns the run's room messages; false when not given."))
+				.key(RUN_ID_KEY, "The id of the agent run to read.");
 	}
 }

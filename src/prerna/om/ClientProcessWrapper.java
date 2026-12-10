@@ -37,13 +37,15 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -51,29 +53,46 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.common.base.Strings;
 import com.google.gson.GsonBuilder;
 
+import prerna.cluster.util.ClusterUtil;
+import prerna.project.api.IProject;
+import prerna.tcp.SocketServer;
 import prerna.tcp.client.NativePySocketClient;
 import prerna.tcp.client.SocketClient;
 import prerna.util.Constants;
-import prerna.util.DIHelper;
+import prerna.util.InternalUtility;
+import prerna.util.openshell.OpenShellTransport;
 import prerna.util.PortAllocator;
-import prerna.util.SandboxInjector;
 import prerna.util.Settings;
 import prerna.util.SymlinkHelper;
 import prerna.util.Utility;
+import prerna.util.sandbox.ISandbox;
+import prerna.util.sandbox.SandboxEnv;
+import prerna.util.sandbox.SandboxFactory;
+import prerna.util.sandbox.SandboxSettings;
+import prerna.util.sandbox.WorkerHandle;
+import prerna.util.sandbox.WorkerKind;
+import prerna.util.sandbox.WorkerSpec;
+import prerna.util.openshell.TransportedRoots;
 
 public class ClientProcessWrapper {
 
 	private static final Logger classLogger = LogManager.getLogger(ClientProcessWrapper.class);
 	private static final Logger pyLogger = LogManager.getLogger(Constants.PY_LOGGER_NAME);
+
+	private static final String ENGINE_OWNED_FLAG = "--engine_owned";
+	private static final String[] NAMESPACE_DEFAULT_RO_PATHS = new String[] { "/usr", "/bin", "/sbin", "/lib", "/lib64",
+			"/lib32", "/libx32", "/etc" };
 
 	// After spawning a python server process, poll briefly to catch an immediate
 	// crash (import / syntax errors surface within a few ms) without blocking long
@@ -89,11 +108,13 @@ public class ClientProcessWrapper {
 	private static final long SOCKET_CLIENT_READY_WAIT_INTERVAL_MS = 1_000L;
 	private static final long SOCKET_CLIENT_READY_WAIT_TIMEOUT_MS = 60_000L;
 
-	private final Object lockCreate = new Object();
-	private final Object lockDestroy = new Object();
+	private final ReentrantLock lockCreate = new ReentrantLock();
+	private final ReentrantLock lockDestroy = new ReentrantLock();
 
-	private SocketClient socketClient;
-	private Process process;
+	private volatile SocketClient socketClient;
+	private volatile Process process;
+	private volatile long shutdownCount = 0;
+	private volatile boolean lastShutdownCleansUp = false;
 	private String prefix;
 	private int port;
 	private String venvPath;
@@ -108,17 +129,67 @@ public class ClientProcessWrapper {
 	private String sandboxControlDir;
 
 	private boolean nativePyServer;
+	// true when this wrapper owns a node.js worker (gaas_node_worker.js) instead
+	// of a python one; reconnect() re-dispatches on this. The node worker speaks
+	// the same JSON protocol, so it reuses NativePySocketClient.
+	private boolean nodeServer = false;
 	private SymlinkHelper chrootSymlinkHelper;
-	private String classPath;
+	/**
+	 * Whose permissions gate write-back; bound by {@code User} when the client is
+	 * created.
+	 */
+	private prerna.auth.User user;
+	// OPENSHELL mode: owns the sandbox + port-forward for this worker's lifetime
+	private OpenShellTransport openshell;
+	/**
+	 * The sandbox belongs to the user, not to this wrapper: shutdown detaches and
+	 * leaves it running, and {@code OpenShellUserSandboxes} decides when it is
+	 * deleted.
+	 */
+	private boolean openshellUserScoped = false;
+	/**
+	 * One write-back at a time: python blocks, shell commands and teardown all
+	 * reconcile, and two reconciles interleaving over the same root would race
+	 * their writes.
+	 */
+	private final ReentrantLock fetchBackLock = new ReentrantLock();
+	/**
+	 * Set when a change set was drained from the worker but could not be applied.
+	 * The worker has already forgotten those paths, so only a full capture can
+	 * recover them.
+	 */
+	private volatile boolean fullCaptureOwed = false;
+	/**
+	 * Project roots written back since they were last published to cluster storage.
+	 * Pushing is what lets another server pull the change, and from there its
+	 * sandboxes refresh.
+	 */
+	private final Set<String> unpublishedRoots = ConcurrentHashMap.newKeySet();
+	private final Map<String, Long> lastPublished = new ConcurrentHashMap<>();
+	private static final long PUBLISH_INTERVAL_MS = 10_000L;
+	private static final ExecutorService PUBLISHER = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "openshell-writeback-publisher");
+		t.setDaemon(true);
+		return t;
+	});
 	private boolean debug;
 	private String timeout;
 	private String loggerLevel;
+
+	/**
+	 * Whether this process runs an engine's own python - a model, vector, function
+	 * or guardrail engine - rather than a user's python code. Passed to the python
+	 * server so it can skip the adapters that only make sense for user code, most
+	 * notably routing the openai SDK back into the platform: an engine builds its
+	 * own openai client to call the service it is fronting.
+	 */
+	private boolean engineOwned = false;
 
 	private Map<String, String> threadLoggerCtx;
 
 	/**
 	 * Convenience overload of
-	 * {@link #createProcessAndClient(boolean, SymlinkHelper, int, String, String, String, boolean, String, String, Map)}
+	 * {@link #createProcessAndClient(boolean, SymlinkHelper, int, String, String, boolean, String, String, Map)}
 	 * that uses an empty thread-logger context.
 	 *
 	 * @param nativePyServer      true to launch the native Python TCP server
@@ -131,8 +202,6 @@ public class ClientProcessWrapper {
 	 * @param venvPath            path to the Python venv executable, or null to use
 	 *                            the configured base Python
 	 * @param serverDirectory     working/scratch directory for the server process
-	 * @param classPath           classpath override for the Java server, or null
-	 *                            for the default
 	 * @param debug               true to attach to an already-running server on the
 	 *                            given port instead of spawning one
 	 * @param timeout             idle timeout in minutes (null/"-1" for none)
@@ -141,10 +210,10 @@ public class ClientProcessWrapper {
 	 *                   becomes ready
 	 */
 	public void createProcessAndClient(boolean nativePyServer, SymlinkHelper chrootSymlinkHelper, int port,
-			String venvPath, String serverDirectory, String classPath, boolean debug, String timeout,
-			String loggerLevel) throws Exception {
-		this.createProcessAndClient(nativePyServer, chrootSymlinkHelper, port, venvPath, serverDirectory, classPath,
-				debug, timeout, loggerLevel, new HashMap<>());
+			String venvPath, String serverDirectory, boolean debug, String timeout, String loggerLevel)
+			throws Exception {
+		this.createProcessAndClient(nativePyServer, chrootSymlinkHelper, port, venvPath, serverDirectory, debug,
+				timeout, loggerLevel, new HashMap<>());
 	}
 
 	/**
@@ -165,8 +234,6 @@ public class ClientProcessWrapper {
 	 * @param venvPath            path to the Python venv executable, or null to use
 	 *                            the configured base Python
 	 * @param serverDirectory     working/scratch directory for the server process
-	 * @param classPath           classpath override for the Java server, or null
-	 *                            for the default
 	 * @param debug               true to attach to an already-running server on the
 	 *                            given port instead of spawning one
 	 * @param timeout             idle timeout in minutes (null/"-1" for none)
@@ -177,12 +244,16 @@ public class ClientProcessWrapper {
 	 *                   becomes ready
 	 */
 	public void createProcessAndClient(boolean nativePyServer, SymlinkHelper chrootSymlinkHelper, int port,
-			String venvPath, String serverDirectory, String classPath, boolean debug, String timeout,
-			String loggerLevel, Map<String, String> threadLoggerCtx) throws Exception {
-		synchronized (lockCreate) {
+			String venvPath, String serverDirectory, boolean debug, String timeout, String loggerLevel,
+			Map<String, String> threadLoggerCtx) throws Exception {
+		lockCreate.lock();
+		try {
+			long shutdownsAtStart = this.shutdownCount;
 			this.nativePyServer = nativePyServer;
+			this.nodeServer = false;
+			this.udsPath = null;
+			this.threadLoggerCtx = threadLoggerCtx;
 			this.chrootSymlinkHelper = chrootSymlinkHelper;
-			this.classPath = classPath;
 			this.port = calculatePort(port);
 			this.venvPath = venvPath;
 			this.serverDirectory = serverDirectory;
@@ -194,99 +265,14 @@ public class ClientProcessWrapper {
 			}
 			boolean serverRunning = debug && port > 0;
 			if (!serverRunning) {
-				if (nativePyServer) {
-					if (this.chrootSymlinkHelper != null && this.chrootSymlinkHelper.isInjectMode()) {
-						String insightCache = Utility.getDIHelperProperty(prerna.util.Constants.INSIGHT_CACHE_DIR);
-						Path serverDirectoryPath = Files.createTempDirectory(Paths.get(insightCache), "a");
-						this.serverDirectory = serverDirectoryPath.toString();
-						ClientProcessWrapper.writeLogConfigurationFile(this.serverDirectory);
-
-						// Use the user's chroot folder name as the source identity; the
-						// sandbox launcher shortens it to keep AF_UNIX socket paths valid.
-						String ioDirName = Paths.get(this.chrootSymlinkHelper.getUserChrootFolder()).getFileName()
-								.toString();
-
-						Object[] ret = ClientProcessWrapper.startTCPServerNativePySandbox(this.serverDirectory,
-								this.port + "", this.timeout, this.loggerLevel, ioDirName);
-						this.process = (Process) ret[0];
-						this.prefix = (String) ret[1];
-						this.udsPath = (String) ret[2];
-						this.controlSocketPath = (String) ret[3];
-						this.sandboxIoDir = (String) ret[4];
-						this.sandboxJailDir = (String) ret[5];
-						this.sandboxControlDir = (String) ret[6];
-
-						SandboxInjector injector = new SandboxInjector(this.controlSocketPath);
-						if (!injector.awaitReady(SOCKET_CLIENT_READY_WAIT_TIMEOUT_MS)) {
-							throw new IllegalStateException("Timed out waiting for namespace sandbox control socket");
-						}
-						this.chrootSymlinkHelper.setInjector(injector);
-					} else if (this.chrootSymlinkHelper != null) {
-						// for a user process - this will be something like /opt/user_id_randomid/
-						Path chrootPath = Paths.get(this.chrootSymlinkHelper.getUserChrootFolder());
-						// we will be creating a fake semoss home in the chrooted directory
-						// so grabbing the current base folder to mock the same pattern
-						String baseFolderPath = Utility.getBaseFolder();
-						// this is the fake semoss home in the chroot
-						Path chrootBaseFolderPath = Paths.get(chrootPath + baseFolderPath);
-						// create a temp folder where we will start the process for the server
-						Path serverDirectoryPath = Files.createTempDirectory(chrootBaseFolderPath, "a");
-						this.serverDirectory = serverDirectoryPath.toString();
-						// we need to have a relative path to replace the log4j file as it is started
-						// in the chroot world and not the base OS world
-						// .. technically since i'm hard coding above the base folder from rdf_map,
-						// could replace but w/e
-						String relative = chrootPath.relativize(serverDirectoryPath).toString();
-						if (!relative.startsWith("/")) {
-							relative = "/" + relative;
-						}
-						ClientProcessWrapper.writeLogConfigurationFile(chrootBaseFolderPath.toString(), relative);
-
-						Object[] ret = ClientProcessWrapper.startTCPServerNativePyChroot(
-								this.chrootSymlinkHelper.getUserChrootFolder(), relative, this.port + "", this.timeout,
-								this.loggerLevel);
-						this.process = (Process) ret[0];
-						this.prefix = (String) ret[1];
-					} else {
-						// write the log4j file in the server directory
-						ClientProcessWrapper.writeLogConfigurationFile(this.serverDirectory);
-
-						Object[] ret = ClientProcessWrapper.startTCPServerNativePy(this.serverDirectory, this.port + "",
-								this.venvPath, this.timeout, this.loggerLevel);
-						this.process = (Process) ret[0];
-						this.prefix = (String) ret[1];
-					}
-				} else {
-					if (chrootSymlinkHelper != null) {
-						// for a user process - this will be something like /opt/user_id_randomid/
-						Path chrootPath = Paths.get(chrootSymlinkHelper.getUserChrootFolder());
-						// we will be creating a fake semoss home in the chrooted directory
-						// so grabbing the current base folder to mock the same pattern
-						String baseFolderPath = Utility.getBaseFolder();
-						// this is the fake semoss home in the chroot
-						Path chrootBaseFolderPath = Paths.get(chrootPath + baseFolderPath);
-						// create a temp folder where we will start the process for the server
-						Path serverDirectoryPath = Files.createTempDirectory(chrootBaseFolderPath, "a");
-						this.serverDirectory = serverDirectoryPath.toString();
-						// we need to have a relative path to replace the log4j file as it is started
-						// in the chroot world and not the base OS world
-						// .. technically since i'm hard coding above the base folder from rdf_map,
-						// could replace but w/e
-						String relative = chrootPath.relativize(serverDirectoryPath).toString();
-						if (!relative.startsWith("/")) {
-							relative = "/" + relative;
-						}
-						ClientProcessWrapper.writeLogConfigurationFile(chrootBaseFolderPath.toString(), relative);
-
-						this.process = ClientProcessWrapper.startTCPServerChroot(classPath,
-								this.chrootSymlinkHelper.getUserChrootFolder(), relative, this.port + "");
-					} else {
-						// write the log4j file in the server directory
-						ClientProcessWrapper.writeLogConfigurationFile(this.serverDirectory);
-						this.process = ClientProcessWrapper.startTCPServer(classPath, this.serverDirectory,
-								this.port + "");
-					}
-				}
+				// How the worker is jailed is decided in one place, whatever the mode.
+				// User-authored python gets a SymlinkHelper from
+				// User.startPythonSocketServerAndClient; engine-owned workers and Project
+				// python pass null and so are never jailed.
+				ISandbox sandbox = SandboxFactory.of(this.chrootSymlinkHelper, this.user);
+				applyWorker(sandbox.spawnWorker(new WorkerSpec(nativePyServer ? WorkerKind.PYTHON : WorkerKind.JAVA,
+						this.port, this.serverDirectory, this.venvPath, this.timeout, this.loggerLevel,
+						this.engineOwned, this.user)));
 			}
 
 			try {
@@ -296,6 +282,8 @@ public class ClientProcessWrapper {
 					this.socketClient = new SocketClient(threadLoggerCtx);
 				}
 				this.socketClient.setCpw(this);
+				classLogger.info("Connecting socket client: udsPath={} port={} openshell={} nativePyServer={}",
+						this.udsPath, this.port, this.openshell != null, this.nativePyServer);
 				if (this.udsPath != null) {
 					this.socketClient.connectUds(this.udsPath);
 				} else {
@@ -303,26 +291,8 @@ public class ClientProcessWrapper {
 				}
 				Thread t = new Thread(socketClient);
 				t.start();
-				long waitDeadline = System.currentTimeMillis() + SOCKET_CLIENT_READY_WAIT_TIMEOUT_MS;
-				synchronized (socketClient) {
-					while (!socketClient.isReady() && !socketClient.isKillAll()) {
-						long remainingWaitMillis = waitDeadline - System.currentTimeMillis();
-						if (remainingWaitMillis <= 0) {
-							throw new IllegalArgumentException(
-									"Timed out waiting for isolated analytics engine socket client to become ready");
-						}
-						try {
-							socketClient.wait(Math.min(SOCKET_CLIENT_READY_WAIT_INTERVAL_MS, remainingWaitMillis));
-						} catch (InterruptedException e) {
-							Thread.currentThread().interrupt();
-							classLogger.error("Interrupted while waiting for socket client readiness", e);
-							throw new IllegalStateException("Interrupted while waiting for socket client readiness", e);
-						}
-					}
-				}
-				if (socketClient.isKillAll()) {
-					throw new IllegalArgumentException("Failed to connect to your isolated analytics engine");
-				}
+				socketClient.awaitReadyOrKill(SOCKET_CLIENT_READY_WAIT_TIMEOUT_MS,
+						SOCKET_CLIENT_READY_WAIT_INTERVAL_MS);
 				classLogger.info("Setting the socket client ");
 			} catch (Exception e) {
 				if (debug) {
@@ -333,20 +303,497 @@ public class ClientProcessWrapper {
 						this.port, e);
 				throw e;
 			}
+			stopIfShutDownWhileStarting(shutdownsAtStart);
+		} finally {
+			lockCreate.unlock();
 		}
 	}
 
 	/**
-	 * Stop the server (best-effort, bounded to 15s) and destroy the process. The
-	 * server stop runs on a virtual thread so a hung process cannot block the
-	 * caller indefinitely. If the port is still held by the OS afterwards it is
-	 * reset to -1 so the next start auto-allocates a fresh one.
+	 * Takes over what a sandbox started: the process, where to connect, and what
+	 * must be cleaned up.
+	 */
+	private void applyWorker(WorkerHandle worker) {
+		this.process = worker.process();
+		this.prefix = worker.prefix();
+		this.udsPath = worker.udsPath();
+		this.port = worker.port();
+		this.serverDirectory = worker.serverDirectory();
+		this.controlSocketPath = worker.controlSocketPath();
+		this.sandboxIoDir = worker.ioDir();
+		this.sandboxJailDir = worker.jailDir();
+		this.sandboxControlDir = worker.controlDir();
+		if (worker.openshell() != null) {
+			this.openshell = worker.openshell();
+			this.openshellUserScoped = worker.userScoped();
+			if (worker.reattached()) {
+				// Another connection may have drained changes this one never applied; start
+				// this connection's write-back from the whole tree.
+				this.fullCaptureOwed = true;
+			}
+		}
+	}
+
+	/**
+	 * Returns the connected socket client, running the starter when there is no
+	 * client yet or the client lost its connection. A lost process is shut down
+	 * first and the starter then starts it from scratch, so the owner's own setup,
+	 * such as an engine's init script, runs again. Starts hold the create lock, so
+	 * callers that arrive together share one process: the ones that waited get the
+	 * client the first one connected.
+	 *
+	 * @param starter starts the process on this wrapper with
+	 *                {@link #createProcessAndClient} and sets it up
+	 * @return the socket client
+	 */
+	public SocketClient getOrStartSocketClient(Runnable starter) {
+		lockCreate.lock();
+		try {
+			SocketClient client = this.socketClient;
+			if (client == null || !client.isConnected()) {
+				if (client != null || this.process != null) {
+					shutdown(false);
+				}
+				starter.run();
+			}
+			return this.socketClient;
+		} finally {
+			lockCreate.unlock();
+		}
+	}
+
+	/**
+	 * Stops the process that was just started when {@link #shutdown(boolean)} ran
+	 * while it was starting. That shutdown found no client to stop, so without this
+	 * the new process would keep running with no owner.
+	 *
+	 * @param shutdownsAtStart the shutdown count when the start began
+	 * @throws IllegalStateException when the process was stopped
+	 */
+	private void stopIfShutDownWhileStarting(long shutdownsAtStart) {
+		if (this.shutdownCount != shutdownsAtStart) {
+			classLogger.warn("The process on port {} was shut down while it was starting, so it is stopped", this.port);
+			shutdown(this.lastShutdownCleansUp);
+			throw new IllegalStateException("The process was shut down while it was starting");
+		}
+	}
+
+	/**
+	 * Stop the server (best-effort, bounded to 15s) and destroy the process along
+	 * with every process it started. The server stop runs on a virtual thread so a
+	 * hung process cannot block the caller indefinitely. If the port is still held
+	 * by the OS afterwards it is reset to -1 so the next start auto-allocates a
+	 * fresh one. A process that is still starting is stopped once its start
+	 * finishes.
 	 *
 	 * @param cleanUpFolder true to also recursively delete the server scratch
 	 *                      directory and any namespace-sandbox folders
 	 */
+
+	/**
+	 * Reconcile only the files the sandbox worker reports as changed since the last
+	 * snapshot.
+	 *
+	 * <p>
+	 * Cost is proportional to the change: a block that writes three files produces
+	 * three paths and one small tar, instead of a tar per transported root. It
+	 * falls back to {@link #fetchBackTransportedRoots()} whenever the worker's
+	 * answer cannot be trusted — no watcher, the first call after materialise
+	 * (everything in the tree arrived before the watch existed), a kernel queue
+	 * overflow, or a change set past the worker's cap.
+	 *
+	 * @return number of files written back
+	 */
+	public int fetchBackChangedPaths() {
+		if (this.chrootSymlinkHelper == null) {
+			return 0;
+		}
+		if (this.openshell == null) {
+			// NONO deposits files locally on disk; a local
+			// walk is cheap and needs no tar/watcher.
+			return isLocalTransporterSync() ? fetchBackTransportedRoots() : 0;
+		}
+		fetchBackLock.lock();
+		try {
+			return fetchBackChangedPathsLocked();
+		} finally {
+			fetchBackLock.unlock();
+		}
+	}
+
+	private int fetchBackChangedPathsLocked() {
+		Map<String, Object> snapshot = null;
+		if (this.socketClient instanceof NativePySocketClient pyClient) {
+			try {
+				snapshot = pyClient.getFileChanges();
+			} catch (Exception e) {
+				classLogger.warn("Change query failed; falling back to a full reconcile", e);
+			}
+		}
+		// The snapshot is taken even when a full capture is owed: it drains the
+		// worker's pending set, which the full capture is about to cover anyway.
+		if (snapshot == null || this.fullCaptureOwed || truthy(snapshot.get("overflow"))
+				|| truthy(snapshot.get("baseline")) || Boolean.FALSE.equals(snapshot.get("coverage"))) {
+			return fetchBackTransportedRoots();
+		}
+		Object raw = snapshot.get("changes");
+		if (!(raw instanceof List<?> changes) || changes.isEmpty()) {
+			return 0;
+		}
+
+		// Only roots this session transported are eligible, longest first so a nested
+		// root wins over its parent.
+		List<String> roots = new ArrayList<>();
+		for (String path : this.chrootSymlinkHelper.getTransportedPaths()) {
+			String normalized = Utility.normalizePath(path);
+			if (TransportedRoots.isUserSpace(normalized) && canWriteBack(normalized)) {
+				roots.add(normalized);
+			}
+		}
+		roots.sort((first, second) -> second.length() - first.length());
+
+		Map<String, List<String>> writes = new HashMap<>();
+		Map<String, List<String>> deletes = new HashMap<>();
+		for (Object entry : changes) {
+			if (!(entry instanceof Map<?, ?> change)) {
+				continue;
+			}
+			Object pathValue = change.get("path");
+			if (pathValue == null) {
+				continue;
+			}
+			String path = Utility.normalizePath(pathValue.toString());
+			String root = null;
+			for (String candidate : roots) {
+				if (path.startsWith(candidate + "/")) {
+					root = candidate;
+					break;
+				}
+			}
+			if (root == null) {
+				continue;
+			}
+			String relative = path.substring(root.length() + 1);
+			boolean delete = "delete".equals(String.valueOf(change.get("op")));
+			(delete ? deletes : writes).computeIfAbsent(root, key -> new ArrayList<>()).add(relative);
+		}
+
+		int total = 0;
+		for (Map.Entry<String, List<String>> group : writes.entrySet()) {
+			try {
+				int written = this.openshell.fetchBackPaths(group.getKey(), group.getValue());
+				if (written > 0) {
+					this.unpublishedRoots.add(group.getKey());
+					total += written;
+				}
+			} catch (Exception e) {
+				// The worker has already dropped these paths from its pending set, so they
+				// would never be reported again: recover them with a full capture next block.
+				this.fullCaptureOwed = true;
+				classLogger.warn("Path fetch-back failed for {}; a full capture is owed", group.getKey(), e);
+			}
+		}
+		int removed = 0;
+		for (Map.Entry<String, List<String>> group : deletes.entrySet()) {
+			for (String relative : group.getValue()) {
+				if (this.openshell.deleteFromHost(group.getKey(), relative)) {
+					this.unpublishedRoots.add(group.getKey());
+					removed++;
+				}
+			}
+		}
+		if (total > 0 || removed > 0) {
+			classLogger.info("Fetch-back wrote {} and removed {} file(s) from {} changed path(s)", total, removed,
+					changes.size());
+		}
+		publishWrittenRoots(false);
+		return total + removed;
+	}
+
+	/**
+	 * Bring host-side changes into the sandbox before a block runs: another user's
+	 * write-back, a cluster pull, an upload in the UI. Without this a sandbox
+	 * computes on the copy it was given at first use for as long as it lives.
+	 */
+	public void refreshTransportedRoots() {
+		if (this.openshell == null || this.chrootSymlinkHelper == null) {
+			return;
+		}
+		fetchBackLock.lock();
+		try {
+			if (this.fullCaptureOwed) {
+				// Unapplied sandbox changes first; a refresh must not overwrite them.
+				fetchBackTransportedRootsLocked();
+			}
+			for (String path : this.chrootSymlinkHelper.getTransportedPaths()) {
+				if (!TransportedRoots.isUserSpace(Utility.normalizePath(path))) {
+					continue;
+				}
+				try {
+					this.openshell.refreshFromHost(path);
+				} catch (Exception e) {
+					classLogger.warn("Refresh of {} into the sandbox failed; the sandbox keeps its copy", path, e);
+				}
+			}
+		} finally {
+			fetchBackLock.unlock();
+		}
+	}
+
+	/**
+	 * Push written-back project roots to cluster storage and announce them, so
+	 * servers that have the project loaded pull the change. Batched: a root is
+	 * pushed at most every ten seconds, and whatever is left is pushed when the
+	 * connection is released.
+	 *
+	 * @param force push everything pending now (teardown)
+	 */
+	private void publishWrittenRoots(boolean force) {
+		if (!ClusterUtil.IS_CLUSTER || this.unpublishedRoots.isEmpty()) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		for (String root : new ArrayList<>(this.unpublishedRoots)) {
+			String projectId = TransportedRoots.projectIdOf(root);
+			if (projectId == null) {
+				// rooms and user assets have their own sync at logout
+				this.unpublishedRoots.remove(root);
+				continue;
+			}
+			if (!force && now - this.lastPublished.getOrDefault(root, 0L) < PUBLISH_INTERVAL_MS) {
+				continue;
+			}
+			this.unpublishedRoots.remove(root);
+			this.lastPublished.put(root, now);
+			Runnable push = () -> {
+				try {
+					IProject project = Utility.getProject(projectId);
+					if (project != null) {
+						ClusterUtil.pushProjectFolder(project, root);
+						classLogger.info("Published write-back of {} to cluster storage", root);
+					}
+				} catch (Exception e) {
+					this.unpublishedRoots.add(root);
+					classLogger.warn("Could not publish write-back of {}; retrying after the next block", root, e);
+				}
+			};
+			if (force) {
+				push.run();
+			} else {
+				PUBLISHER.submit(push);
+			}
+		}
+	}
+
+	private static boolean truthy(Object value) {
+		if (value instanceof Boolean flag) {
+			return flag;
+		}
+		return value != null && Boolean.parseBoolean(value.toString());
+	}
+
+	/**
+	 * Bind the user whose permissions decide whether a root may be written back.
+	 *
+	 * @param user owner of this process
+	 */
+	public void setUser(prerna.auth.User user) {
+		this.user = user;
+	}
+
+	/**
+	 * User assets are per-user by construction: the folder is {@code Asset__<id>},
+	 * where the id is the user's own asset project id for one of their logins.
+	 * Anything else under {@code user/} belongs to somebody else and must never be
+	 * written back.
+	 *
+	 * @param normalized absolute user-asset root
+	 * @return true when the asset belongs to this user
+	 */
+	private static boolean isOwnUserAsset(prerna.auth.User user, String normalized) {
+		String assetId = TransportedRoots.userAssetIdOf(normalized);
+		if (user == null) {
+			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
+			return false;
+		}
+		try {
+			for (prerna.auth.AuthProvider provider : user.getLogins()) {
+				if (assetId.equals(user.getAssetProjectId(provider))) {
+					return true;
+				}
+			}
+		} catch (Exception e) {
+			classLogger.warn("Could not resolve asset ownership for {}; refusing write-back", normalized, e);
+			return false;
+		}
+		classLogger.warn("Refusing write-back into {}: asset {} does not belong to {}", normalized, assetId,
+				prerna.auth.User.getSingleLogginName(user));
+		return false;
+	}
+
+	/**
+	 * A room is writable only by the member who owns it. Rooms are rows in the
+	 * model inference logs database ({@code ROOM.USER_ID}), not insights in this
+	 * build, and sharing grants participation rather than edit rights.
+	 *
+	 * @param normalized absolute room root
+	 * @return true when the session's user owns the room
+	 */
+	private static boolean canWriteRoom(prerna.auth.User user, String normalized) {
+		String roomId = TransportedRoots.roomIdOf(normalized);
+		if (user == null) {
+			classLogger.warn("Refusing write-back into room {}: no user is bound to this process", roomId);
+			return false;
+		}
+		try {
+			// A login can be any of the providers the user authenticated with; the room was
+			// created under one of them.
+			for (prerna.auth.AuthProvider provider : user.getLogins()) {
+				prerna.auth.AccessToken token = user.getAccessToken(provider);
+				if (token != null && prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils
+						.doCheckRoomExistsForUser(roomId, Pair.with(token.getId(), provider.getLabel()))) {
+					return true;
+				}
+			}
+			classLogger.warn("Refusing write-back into room {}: user {} does not own it", roomId,
+					prerna.auth.User.getSingleLogginName(user));
+			return false;
+		} catch (Exception e) {
+			classLogger.warn("Could not resolve ownership of room {}; refusing write-back", roomId, e);
+			return false;
+		}
+	}
+
+	/**
+	 * A read-only member must not be able to modify a project through the sandbox:
+	 * the worker runs outside the platform's permission checks, so without this
+	 * gate a read-only user could write a file with {@code Py()} and have it
+	 * published to the project folder. Every root is decided by its own space:
+	 * projects on the platform permission lookup, rooms on {@code ROOM.USER_ID} in
+	 * the model-inference-logs database, user assets on the caller's own asset
+	 * project id.
+	 *
+	 * @param normalized absolute transported root
+	 * @return true when write-back into this root is allowed
+	 */
+	private boolean canWriteBack(String normalized) {
+		return canWriteBack(this.user, normalized);
+	}
+
+	/**
+	 * Static permission gate shared by {@link ClientProcessWrapper} and
+	 * {@link prerna.util.sandbox.NonoSandbox} so both Python and shell write-backs
+	 * enforce the exact same room/asset/project edit checks.
+	 */
+	public static boolean canWriteBack(prerna.auth.User user, String normalized) {
+		if (TransportedRoots.isRoom(normalized)) {
+			return canWriteRoom(user, normalized);
+		}
+		if (TransportedRoots.isUserAsset(normalized)) {
+			return isOwnUserAsset(user, normalized);
+		}
+		String projectId = TransportedRoots.projectIdOf(normalized);
+		if (projectId == null) {
+			classLogger.warn("Refusing write-back into {}: unrecognised root space", normalized);
+			return false;
+		}
+		if (user == null) {
+			classLogger.warn("Refusing write-back into {}: no user is bound to this process", normalized);
+			return false;
+		}
+		try {
+			// The same check SymlinkHelper.symlinkProject uses to grant the project
+			// read-write: write-back must never answer that question differently.
+			boolean allowed = prerna.auth.utils.SecurityProjectUtils.userCanEditProject(user, projectId);
+			if (!allowed) {
+				classLogger.warn("Refusing write-back into {}: user {} cannot edit project {}", normalized,
+						prerna.auth.User.getSingleLogginName(user), projectId);
+			}
+			return allowed;
+		} catch (Exception e) {
+			// Fail closed: an unresolvable permission is not a licence to write.
+			classLogger.warn("Could not resolve permission for {}; refusing write-back", normalized, e);
+			return false;
+		}
+	}
+
+	/**
+	 * Reconcile the sandbox copies of this session's transported roots back onto
+	 * the host, so a file written by {@code Py()} or a shell command is visible to
+	 * the platform (asset browser, MCP generators, git) without waiting for logout.
+	 *
+	 * <p>
+	 * Called at the execution boundary. Throttled: a REPL that runs many small
+	 * blocks must not tar its roots per call, and the reconcile itself skips files
+	 * that are identical or where the sandbox copy is older.
+	 *
+	 * @return number of files written back
+	 */
+	public int fetchBackTransportedRoots() {
+		if (this.chrootSymlinkHelper == null || (this.openshell == null && !isLocalTransporterSync())) {
+			return 0;
+		}
+		fetchBackLock.lock();
+		try {
+			return fetchBackTransportedRootsLocked();
+		} finally {
+			fetchBackLock.unlock();
+		}
+	}
+
+	private boolean isLocalTransporterSync() {
+		return this.chrootSymlinkHelper != null
+				&& this.chrootSymlinkHelper.getSandboxMode() == prerna.util.sandbox.SandboxSettings.Mode.NONO
+				&& this.chrootSymlinkHelper.getTransporter() != null;
+	}
+
+	private int fetchBackTransportedRootsLocked() {
+		int total = 0;
+		boolean failed = false;
+		prerna.util.sandbox.SandboxTransporter localTransporter = this.openshell == null
+				? this.chrootSymlinkHelper.getTransporter()
+				: null;
+		for (String path : this.chrootSymlinkHelper.getTransportedPaths()) {
+			String normalized = Utility.normalizePath(path);
+			// Only the user-facing roots. Engine and runtime trees are never written by
+			// user code, and pulling them back would waste a tar per block.
+			if (!TransportedRoots.isUserSpace(normalized) || !canWriteBack(normalized)) {
+				continue;
+			}
+			try {
+				int written = this.openshell != null ? this.openshell.fetchBack(path)
+						: localTransporter.fetchBack(path);
+				if (written > 0) {
+					this.unpublishedRoots.add(normalized);
+				}
+				total += written;
+			} catch (Exception e) {
+				failed = true;
+				classLogger.warn("Fetch-back failed for {}; retrying with a full capture next block", path, e);
+			}
+		}
+		this.fullCaptureOwed = failed;
+		publishWrittenRoots(false);
+		return total;
+	}
+
 	public void shutdown(boolean cleanUpFolder) {
-		synchronized (lockDestroy) {
+		lockDestroy.lock();
+		try {
+			this.lastShutdownCleansUp = cleanUpFolder;
+			this.shutdownCount++;
+			// OPENSHELL / NONO: the last reconcile must run while the sandbox
+			// is still alive. A session-scoped worker is the sandbox's main
+			// process, so stopping the socket below ends the sandbox, and a
+			// capture attempted after that finds it Completed.
+			if (this.openshell != null || isLocalTransporterSync()) {
+				try {
+					fetchBackTransportedRoots();
+					publishWrittenRoots(true);
+				} catch (Exception e) {
+					classLogger.warn("Fetch-back before sandbox teardown failed for port {}", this.port, e);
+				}
+			}
 			if (this.socketClient != null && this.socketClient.isConnected()) {
 				try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
 
@@ -393,11 +840,33 @@ public class ClientProcessWrapper {
 			// you know what, always try this...
 			if (this.process != null) {
 				try {
+					for (ProcessHandle child : this.process.descendants().toList()) {
+						child.destroy();
+					}
 					this.process.destroy();
 				} catch (Exception e) {
 					classLogger.error("Failed to destroy isolated analytics process for port {}", this.port, e);
 				}
 			}
+			// OPENSHELL: the worker lives in the sandbox, not in this JVM's process
+			// tree. A user-scoped sandbox is only detached from (the `stop` above closed
+			// this connection, not the persistent worker); a session-scoped one is
+			// deleted, and the gateway delete is authoritative.
+			if (this.openshell != null) {
+				try {
+					if (this.openshellUserScoped) {
+						this.openshell.detach();
+					} else {
+						this.openshell.close();
+					}
+				} catch (Exception e) {
+					classLogger.error("Failed to close OpenShell executor sandbox for port {}", this.port, e);
+				} finally {
+					this.openshell = null;
+				}
+			}
+		} finally {
+			lockDestroy.unlock();
 		}
 		if (this.port > 0) {
 			if (!PortAllocator.isPortAvailable(this.port)) {
@@ -448,19 +917,28 @@ public class ClientProcessWrapper {
 	/**
 	 * Re-run {@link #createProcessAndClient} with the same settings used on the
 	 * last start, reusing the existing venv path. Used to revive a dropped
-	 * connection.
+	 * connection. The new process gets a fresh port, unless this wrapper attaches
+	 * to a debug server on a fixed port, so the client cannot reach an old process
+	 * that still holds the last port.
 	 *
 	 * @throws Exception if the process cannot be restarted or the socket client
 	 *                   never becomes ready
 	 */
 	public void reconnect() throws Exception {
-		createProcessAndClient(nativePyServer, chrootSymlinkHelper, port, venvPath, serverDirectory, classPath, debug,
+		int reconnectPort = this.debug ? this.port : -1;
+		if (nodeServer) {
+			createNodeProcessAndClient(reconnectPort, serverDirectory, debug, timeout, loggerLevel, threadLoggerCtx);
+			return;
+		}
+		createProcessAndClient(nativePyServer, chrootSymlinkHelper, reconnectPort, venvPath, serverDirectory, debug,
 				timeout, loggerLevel, threadLoggerCtx);
 	}
 
 	/**
 	 * Re-run {@link #createProcessAndClient} with the same settings as the last
-	 * start, but resolving the Python executable from the given venv engine.
+	 * start, but resolving the Python executable from the given venv engine. Like
+	 * {@link #reconnect()}, the new process gets a fresh port unless this wrapper
+	 * attaches to a debug server.
 	 *
 	 * @param venvEngineId id of the venv engine whose Python executable to use, or
 	 *                     null to use the configured base Python
@@ -468,8 +946,14 @@ public class ClientProcessWrapper {
 	 *                   never becomes ready
 	 */
 	public void reconnect(String venvEngineId) throws Exception {
+		int reconnectPort = this.debug ? this.port : -1;
+		if (nodeServer) {
+			// venvs do not apply to the node worker
+			createNodeProcessAndClient(reconnectPort, serverDirectory, debug, timeout, loggerLevel, threadLoggerCtx);
+			return;
+		}
 		String venvPath = venvEngineId != null ? Utility.getVenvEngine(venvEngineId).pathToExecutable() : null;
-		createProcessAndClient(nativePyServer, chrootSymlinkHelper, port, venvPath, serverDirectory, classPath, debug,
+		createProcessAndClient(nativePyServer, chrootSymlinkHelper, reconnectPort, venvPath, serverDirectory, debug,
 				timeout, loggerLevel, threadLoggerCtx);
 	}
 
@@ -489,6 +973,49 @@ public class ClientProcessWrapper {
 	}
 
 	/**
+	 * @return the OpenShell sandbox this wrapper's worker runs in, or null outside
+	 *         OPENSHELL mode or before it started
+	 */
+	public String getOpenShellSandboxName() {
+		OpenShellTransport current = this.openshell;
+		return current == null ? null : current.getSandboxName();
+	}
+
+	/**
+	 * @return whether this wrapper's worker runs in an OpenShell sandbox
+	 */
+	public boolean isOpenShell() {
+		return this.openshell != null;
+	}
+
+	/**
+	 * Makes a file the host just wrote readable by the worker. Outside OpenShell
+	 * the worker shares the host's files, so the path is returned as it is. Takes
+	 * no lock: it runs on the socket reader thread, and the write-back waits on a
+	 * reply that only that thread can read.
+	 *
+	 * @param hostPath the file the engine worker wrote on the host
+	 * @return the path the worker should open
+	 * @throws IOException when the file could not be sent into the sandbox
+	 */
+	public String deliverResultFile(String hostPath) throws IOException {
+		OpenShellTransport current = this.openshell;
+		return current == null ? hostPath : current.pushScratchFile(Paths.get(hostPath));
+	}
+
+	/**
+	 * @return the tmp folder a nono worker may read and write, or null outside nono
+	 *         mode
+	 */
+	public java.nio.file.Path nonoResultDir() {
+		if (!isLocalTransporterSync()) {
+			return null;
+		}
+		prerna.util.sandbox.SandboxTransporter current = this.chrootSymlinkHelper.getTransporter();
+		return current instanceof prerna.util.sandbox.NonoTransporter nono ? nono.workspace().tmpDir() : null;
+	}
+
+	/**
 	 * @return the socket client connected to the server process, or null if not yet
 	 *         created
 	 */
@@ -501,6 +1028,24 @@ public class ClientProcessWrapper {
 	 */
 	public void setSocketClient(SocketClient socketClient) {
 		this.socketClient = socketClient;
+	}
+
+	/**
+	 * @return whether an engine owns this process rather than a user's python code
+	 */
+	public boolean isEngineOwned() {
+		return this.engineOwned;
+	}
+
+	/**
+	 * Declare that this process serves an engine rather than a user's python code.
+	 * Must be set before the process is created, since it is passed on the python
+	 * server's command line.
+	 *
+	 * @param engineOwned whether an engine owns this process
+	 */
+	public void setEngineOwned(boolean engineOwned) {
+		this.engineOwned = engineOwned;
 	}
 
 	/**
@@ -548,6 +1093,15 @@ public class ClientProcessWrapper {
 	}
 
 	/**
+	 * Returns the Python executable of the virtual environment the process runs in.
+	 *
+	 * @return the path to the venv Python executable, or null for the base Python
+	 */
+	public String getVenvPath() {
+		return this.venvPath;
+	}
+
+	/**
 	 * @return the working/scratch directory for the server process
 	 */
 	public String getServerDirectory() {
@@ -565,18 +1119,13 @@ public class ClientProcessWrapper {
 	 * Spawn the Java {@code SocketServer} worker process (via a generated starter
 	 * script), applying the configured memory and ulimit settings.
 	 *
-	 * @param cp            classpath to use, or null for the built-in default jar
-	 *                      list
 	 * @param insightFolder working directory for the process
 	 * @param port          port to bind, or null to omit the port argument
 	 * @return the spawned process, or null if it failed to start
 	 */
-	public static Process startTCPServer(String cp, String insightFolder, String port) {
+	public static Process startTCPServer(String insightFolder, String port) {
 		Process thisProcess = null;
-		if (cp == null) {
-			cp = "fst-2.56.jar;jep-3.9.0.jar;log4j-1.2.17.jar;commons-io-2.4.jar;objenesis-2.5.1.jar;jackson-core-2.9.5.jar;javassist-3.20.0-GA.jar;netty-all-4.1.47.Final.jar;classes";
-		}
-		String specificPath = Utility.getCP(cp, insightFolder);
+		String specificPath = InternalUtility.getCP(insightFolder);
 		try {
 			String java = System.getenv(Constants.JAVA_HOME);
 			if (java == null) {
@@ -596,19 +1145,9 @@ public class ClientProcessWrapper {
 			// change the \\
 			java = java.replace("\\", "/");
 
-			String tcpWorker = Utility.getDIHelperProperty(Constants.TCP_WORKER);
-			if (tcpWorker == null || (tcpWorker = tcpWorker.trim()).isEmpty()) {
-				tcpWorker = prerna.tcp.SocketServer.class.getName();
-			}
-			String[] commands = null;
-			if (port == null) {
-				commands = new String[6];
-			} else {
-				commands = new String[7];
-				commands[6] = port;
-			}
+			List<String> commands = new ArrayList<>();
 			String finalDir = insightFolder.replace("\\", "/");
-			commands[0] = java;
+			commands.add(java);
 
 			// compose for memory
 			String xms = Utility.getDIHelperProperty("Xms");
@@ -617,11 +1156,11 @@ public class ClientProcessWrapper {
 			if (xms != null && xmx != null) {
 				memory = "-Xms" + xms + " -Xmx" + xmx;
 			}
-			commands[1] = memory + " -cp";
-			commands[2] = specificPath;
-			commands[3] = tcpWorker;
-			commands[4] = finalDir;
-			commands[5] = DIHelper.getInstance().getRDFMapFileLocation();
+			Collections.addAll(commands, memory + " -cp", specificPath, SocketServer.class.getName(), finalDir,
+					InternalUtility.getRDFMapFileLocation());
+			if (port != null) {
+				commands.add(port);
+			}
 
 			classLogger.debug("Trying to create file in .. {}", finalDir);
 			File file = new File(finalDir + "/init");
@@ -631,21 +1170,21 @@ public class ClientProcessWrapper {
 
 			// need to make sure we are not windows cause ulimit will not work
 			if (!SystemUtils.IS_OS_WINDOWS
-					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT)))) {
-				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT);
-				StringBuilder sb = new StringBuilder();
-				for (String str : commands) {
-					sb.append(str).append(" ");
-				}
-				sb.substring(0, sb.length() - 1);
-				commands = new String[] { "/bin/bash", "-c", "\"ulimit -v " + ulimit + " && " + sb.toString() + "\"" };
+					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
+				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
+				// these commands are written into starter.sh and run by a shell, so the
+				// quotes are shell syntax there and are required: without them bash
+				// reads "-c ulimit" alone and the real command runs with no limit
+				commands = List.of("/bin/bash", "-c",
+						"\"ulimit -v " + ulimit + " && " + String.join(" ", commands) + "\"");
 			}
 
-			classLogger.info("Starting user process with ::: {}", Arrays.toString(commands));
+			classLogger.info("Starting user process with ::: {}", commands);
 			String[] starterFile = writeStarterFile(commands, finalDir);
 			ProcessBuilder pb = new ProcessBuilder(starterFile);
-			pb.redirectError();
+			pb.redirectErrorStream(true);
 			Process p = pb.start();
+			drainJavaWorkerOutput(p);
 			try {
 				p.waitFor(500, TimeUnit.MILLISECONDS);
 			} catch (InterruptedException ie) {
@@ -662,24 +1201,19 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Chroot variant of {@link #startTCPServer(String, String, String)}: spawns the
-	 * Java {@code SocketServer} worker inside the given chroot directory via a
-	 * generated starter script.
+	 * Chroot variant of {@link #startTCPServer(String, String)}: spawns the Java
+	 * {@code SocketServer} worker inside the given chroot directory via a generated
+	 * starter script.
 	 *
-	 * @param cp            classpath to use, or null for the built-in default jar
-	 *                      list
 	 * @param chrootDir     the chroot root the process is launched inside
 	 * @param insightFolder working directory for the process (relative to the
 	 *                      chroot)
 	 * @param port          port to bind, or null to omit the port argument
 	 * @return the spawned process, or null if it failed to start
 	 */
-	public static Process startTCPServerChroot(String cp, String chrootDir, String insightFolder, String port) {
+	public static Process startTCPServerChroot(String chrootDir, String insightFolder, String port) {
 		Process thisProcess = null;
-		if (cp == null) {
-			cp = "fst-2.56.jar;jep-3.9.0.jar;log4j-1.2.17.jar;commons-io-2.4.jar;objenesis-2.5.1.jar;jackson-core-2.9.5.jar;javassist-3.20.0-GA.jar;netty-all-4.1.47.Final.jar;classes";
-		}
-		String specificPath = Utility.getCP(cp, insightFolder);
+		String specificPath = InternalUtility.getCP(insightFolder);
 		try {
 			String java = System.getenv(Constants.JAVA_HOME);
 			if (java == null) {
@@ -699,19 +1233,9 @@ public class ClientProcessWrapper {
 			// change the \\
 			java = java.replace("\\", "/");
 
-			String tcpWorker = Utility.getDIHelperProperty(Constants.TCP_WORKER);
-			if (tcpWorker == null || (tcpWorker = tcpWorker.trim()).isEmpty()) {
-				tcpWorker = prerna.tcp.SocketServer.class.getName();
-			}
-			String[] commands = null;
-			if (port == null) {
-				commands = new String[6];
-			} else {
-				commands = new String[7];
-				commands[6] = port;
-			}
+			List<String> commands = new ArrayList<>();
 			String finalDir = insightFolder.replace("\\", "/");
-			commands[0] = java;
+			commands.add(java);
 			// compose for memory
 			String xms = Utility.getDIHelperProperty("Xms");
 			String xmx = Utility.getDIHelperProperty("Xmx");
@@ -721,11 +1245,11 @@ public class ClientProcessWrapper {
 				memory = "-Xms" + xms + " -Xmx" + xmx;
 			}
 
-			commands[1] = memory + " -cp";
-			commands[2] = specificPath;
-			commands[3] = tcpWorker;
-			commands[4] = finalDir;
-			commands[5] = DIHelper.getInstance().getRDFMapFileLocation();
+			Collections.addAll(commands, memory + " -cp", specificPath, SocketServer.class.getName(), finalDir,
+					InternalUtility.getRDFMapFileLocation());
+			if (port != null) {
+				commands.add(port);
+			}
 
 			classLogger.debug("Trying to create file in .. {}", finalDir);
 			File file = new File(chrootDir + finalDir + "/init");
@@ -735,21 +1259,21 @@ public class ClientProcessWrapper {
 
 			// need to make sure we are not windows cause ulimit will not work
 			if (!SystemUtils.IS_OS_WINDOWS
-					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT)))) {
-				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT);
-				StringBuilder sb = new StringBuilder();
-				for (String str : commands) {
-					sb.append(str).append(" ");
-				}
-				sb.substring(0, sb.length() - 1);
-				commands = new String[] { "/bin/bash", "-c", "\"ulimit -v " + ulimit + " && " + sb.toString() + "\"" };
+					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
+				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
+				// these commands are written into starter.sh and run by a shell, so the
+				// quotes are shell syntax there and are required: without them bash
+				// reads "-c ulimit" alone and the real command runs with no limit
+				commands = List.of("/bin/bash", "-c",
+						"\"ulimit -v " + ulimit + " && " + String.join(" ", commands) + "\"");
 			}
 
-			classLogger.info("Starting user process with ::: {}", Arrays.toString(commands));
+			classLogger.info("Starting user process with ::: {}", commands);
 			String[] starterFile = writeStarterFile(commands, chrootDir, finalDir);
 			ProcessBuilder pb = new ProcessBuilder(starterFile);
-			pb.redirectError();
+			pb.redirectErrorStream(true);
 			Process p = pb.start();
+			drainJavaWorkerOutput(p);
 
 			try {
 				p.waitFor(500, TimeUnit.MILLISECONDS);
@@ -767,19 +1291,40 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Spawn the native Python TCP server (gaas_tcp_socket_server.py), optionally
-	 * under {@code sudo -u <PY_SERVER_USER>} and/or a memory ulimit. After
-	 * starting, it polls briefly for an immediate crash and, if the process exited,
-	 * parses the console output for a Python traceback to surface as the failure.
+	 * Drain the Java worker's console output, with its errors merged in, on a
+	 * daemon thread, logging each line. The worker writes its error logs and R's
+	 * console output there, and would block once the pipe buffer fills if nothing
+	 * read it.
 	 *
-	 * @param insightFolder working directory for the process
-	 * @param port          port to bind
-	 * @param py            path to the Python executable, or null/empty to resolve
-	 *                      the configured base Python
-	 * @param timeout       idle timeout in minutes ("-1" for none)
-	 * @param loggerLevel   log level for the spawned process (e.g. INFO)
-	 * @return a two-element array: { the spawned {@link Process} (or null on
-	 *         failure), the process prefix string }
+	 * @param process the Java worker process
+	 */
+	private static void drainJavaWorkerOutput(Process process) {
+		Thread t = new Thread(() -> {
+			try (BufferedReader r = new BufferedReader(
+					new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+				String line;
+				while ((line = r.readLine()) != null) {
+					classLogger.info("Java worker: {}", line);
+				}
+			} catch (IOException e) {
+				classLogger.debug("Stopped reading the Java worker output: {}", e.getMessage());
+			}
+		});
+		t.setDaemon(true);
+		t.start();
+	}
+
+	/**
+	 * Drain one of a spawned process's output streams on a daemon thread, logging
+	 * each line to the python logger and optionally keeping a copy. A process whose
+	 * stdout/stderr is never read blocks once the pipe buffer fills, so every
+	 * spawned process needs one of these per stream.
+	 *
+	 * @param stream        the process stream to drain
+	 * @param isError       true to log the lines as errors rather than info
+	 * @param capturedLines collects the lines for later inspection, or null to only
+	 *                      log them
+	 * @return the started daemon thread
 	 */
 	private static Thread startPyGobbler(InputStream stream, boolean isError, List<String> capturedLines) {
 		Thread t = new Thread(() -> {
@@ -804,8 +1349,26 @@ public class ClientProcessWrapper {
 		return t;
 	}
 
+	/**
+	 * Spawn the native Python TCP server (gaas_tcp_socket_server.py), optionally
+	 * under {@code sudo -u <PY_SERVER_USER>} and/or a memory ulimit. After
+	 * starting, it polls briefly for an immediate crash and, if the process exited,
+	 * parses the console output for a Python traceback to surface as the failure.
+	 *
+	 * @param insightFolder working directory for the process
+	 * @param port          port to bind
+	 * @param py            path to the Python executable, or null/empty to resolve
+	 *                      the configured base Python
+	 * @param timeout       idle timeout in minutes ("-1" for none)
+	 * @param loggerLevel   log level for the spawned process (e.g. INFO)
+	 * @param engineOwned   true when an engine owns this process rather than a
+	 *                      user's python code, which tells the python server to
+	 *                      skip the adapters meant for user code
+	 * @return a two-element array: { the spawned {@link Process} (or null on
+	 *         failure), the process prefix string }
+	 */
 	public static Object[] startTCPServerNativePy(String insightFolder, String port, String py, String timeout,
-			String loggerLevel) {
+			String loggerLevel, boolean engineOwned) {
 		String prefix = "";
 		Process thisProcess = null;
 		String finalDir = insightFolder.replace("\\", "/");
@@ -825,18 +1388,11 @@ public class ClientProcessWrapper {
 
 			String outputFile = finalDir + "/console.txt";
 
-			String pythonUser = Utility.getDIHelperProperty(Settings.PY_SERVER_USER);
-			String[] baseCommand = new String[] { py, gaasServer, "--port", port, "--max_count", "1", "--py_folder",
-					pyBase, "--insight_folder", finalDir, "--prefix", prefix, "--timeout", timeout, "--logger_level",
-					loggerLevel };
+			List<String> commands = new ArrayList<>();
 
-			String[] commands;
+			String pythonUser = Utility.getDIHelperProperty(Settings.PY_SERVER_USER);
 			if (pythonUser != null && !pythonUser.trim().isEmpty()) {
-				commands = new String[baseCommand.length + 3];
-				commands[0] = "sudo";
-				commands[1] = "-u";
-				commands[2] = pythonUser;
-				System.arraycopy(baseCommand, 0, commands, 3, baseCommand.length);
+				Collections.addAll(commands, "sudo", "-u", pythonUser);
 
 				File pythonProcessFolder = new File(finalDir);
 				if (pythonProcessFolder.exists() && pythonProcessFolder.isDirectory()) {
@@ -844,23 +1400,26 @@ public class ClientProcessWrapper {
 					pythonProcessFolder.setWritable(true, false);
 					pythonProcessFolder.setExecutable(true, false);
 				}
-			} else {
-				commands = baseCommand;
+			}
+
+			Collections.addAll(commands, py, gaasServer, "--port", port, "--max_count", "1", "--py_folder", pyBase,
+					"--insight_folder", finalDir, "--prefix", prefix, "--timeout", timeout, "--logger_level",
+					loggerLevel);
+			if (engineOwned) {
+				commands.add(ENGINE_OWNED_FLAG);
 			}
 
 			// need to make sure we are not windows cause ulimit will not work
 			if (!SystemUtils.IS_OS_WINDOWS
-					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT)))) {
-				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT);
-				StringBuilder sb = new StringBuilder();
-				for (String str : commands) {
-					sb.append(str).append(" ");
-				}
-				sb.substring(0, sb.length() - 1);
-				commands = new String[] { "/bin/bash", "-c", "\"ulimit -v " + ulimit + " && " + sb.toString() + "\"" };
+					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
+				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
+				// ProcessBuilder passes this straight to bash as one argument, so it
+				// must not be wrapped in quotes: bash would read the whole thing as a
+				// single command word and fail with "command not found"
+				commands = List.of("/bin/bash", "-c", "ulimit -v " + ulimit + " && " + String.join(" ", commands));
 			}
 
-			classLogger.info("Starting user/engine process with ::: {}", Arrays.toString(commands));
+			classLogger.info("Starting user/engine process with ::: {}", commands);
 			ProcessBuilder pb = new ProcessBuilder(commands);
 			boolean pyLogCapture = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.PY_LOG_CAPTURE_ENABLED));
 			List<String> capturedLines = null;
@@ -945,7 +1504,7 @@ public class ClientProcessWrapper {
 
 	/**
 	 * Chroot variant of
-	 * {@link #startTCPServerNativePy(String, String, String, String, String)}:
+	 * {@link #startTCPServerNativePy(String, String, String, String, String, boolean)}:
 	 * spawns the native Python TCP server inside a chroot via
 	 * {@code fakechroot fakeroot chroot}. {@code chrootDir} is usually something
 	 * like {@code /opt/kunal__abc123123}, under which lives the full (fake) OS.
@@ -956,11 +1515,14 @@ public class ClientProcessWrapper {
 	 * @param port          port to bind
 	 * @param timeout       idle timeout in minutes ("-1" for none)
 	 * @param loggerLevel   log level for the spawned process (e.g. INFO)
+	 * @param engineOwned   true when an engine owns this process rather than a
+	 *                      user's python code, which tells the python server to
+	 *                      skip the adapters meant for user code
 	 * @return a two-element array: { the spawned {@link Process} (or null on
 	 *         failure), the process prefix string }
 	 */
 	public static Object[] startTCPServerNativePyChroot(String chrootDir, String insightFolder, String port,
-			String timeout, String loggerLevel) {
+			String timeout, String loggerLevel, boolean engineOwned) {
 		String prefix = "";
 		Process thisProcess = null;
 		String finalDir = insightFolder.replace("\\", "/");
@@ -975,24 +1537,30 @@ public class ClientProcessWrapper {
 
 			String outputFile = chrootDir + finalDir + "/console.txt";
 
-			String[] commands = new String[] { "fakechroot", "fakeroot", "chroot", "--userspec=1001:1001", "/", "env",
-					"-i", py, gaasServer, "--port", port, "--max_count", "1", "--py_folder", pyBase, "--insight_folder",
-					finalDir, "--prefix", prefix, "--timeout", timeout, "--logger_level", loggerLevel,
-					"--userChrootFolder", chrootDir };
+			List<String> commands = new ArrayList<>();
+			Collections.addAll(commands, "fakechroot", "fakeroot", "chroot", "--userspec=1001:1001", "/", "env", "-i");
+			String sandboxPath = getConfiguredSandboxPath();
+			if (!sandboxPath.isEmpty()) {
+				commands.add("PATH=" + sandboxPath);
+			}
+			Collections.addAll(commands, py, gaasServer, "--port", port, "--max_count", "1", "--py_folder", pyBase,
+					"--insight_folder", finalDir, "--prefix", prefix, "--timeout", timeout, "--logger_level",
+					loggerLevel, "--userChrootFolder", chrootDir);
+			if (engineOwned) {
+				commands.add(ENGINE_OWNED_FLAG);
+			}
 
 			// need to make sure we are not windows cause ulimit will not work
 			if (!SystemUtils.IS_OS_WINDOWS
-					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT)))) {
-				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT);
-				StringBuilder sb = new StringBuilder();
-				for (String str : commands) {
-					sb.append(str).append(" ");
-				}
-				sb.substring(0, sb.length() - 1);
-				commands = new String[] { "/bin/bash", "-c", "\"ulimit -v " + ulimit + " && " + sb.toString() + "\"" };
+					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
+				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
+				// ProcessBuilder passes this straight to bash as one argument, so it
+				// must not be wrapped in quotes: bash would read the whole thing as a
+				// single command word and fail with "command not found"
+				commands = List.of("/bin/bash", "-c", "ulimit -v " + ulimit + " && " + String.join(" ", commands));
 			}
 
-			classLogger.info("Starting user process with ::: {}", Arrays.toString(commands));
+			classLogger.info("Starting user process with ::: {}", commands);
 			ProcessBuilder pb = new ProcessBuilder(commands);
 			ProcessBuilder.Redirect redirector = ProcessBuilder.Redirect.to(new File(outputFile));
 			pb.redirectError(redirector);
@@ -1032,6 +1600,26 @@ public class ClientProcessWrapper {
 	 */
 	public static Object[] startTCPServerNativePySandbox(String insightFolder, String port, String timeout,
 			String loggerLevel, String ioDirName) {
+		return startTCPServerNativePySandbox(insightFolder, port, timeout, loggerLevel, ioDirName, null);
+	}
+
+	/**
+	 * Starts the native Python server inside the namespace sandbox, for a user
+	 * whose chroot folder holds the read-only copies of the projects they can only
+	 * view. The sandbox may mount a folder from there in place of a project's own
+	 * folder.
+	 *
+	 * @param insightFolder    the folder the server starts in
+	 * @param port             the port the server is given
+	 * @param timeout          idle timeout in minutes ("-1" for none)
+	 * @param loggerLevel      log level for the spawned process
+	 * @param ioDirName        name for this worker's io-dir and jail folder
+	 * @param injectSourceRoot the user's chroot folder, or null for none
+	 * @return { Process, prefix, udsPath, controlSocketPath, ioDir, jailDir,
+	 *         controlDir }
+	 */
+	public static Object[] startTCPServerNativePySandbox(String insightFolder, String port, String timeout,
+			String loggerLevel, String ioDirName, String injectSourceRoot) {
 		String prefix = "";
 		Process thisProcess = null;
 		String udsPath = null;
@@ -1043,16 +1631,14 @@ public class ClientProcessWrapper {
 
 		try {
 			String py = getPythonExecutable();
+			String sandboxPath = getConfiguredSandboxPath();
 			String baseFolder = Utility.getBaseFolder().replace("\\", "/");
 			String pyBase = baseFolder + "/" + Constants.PY_BASE_FOLDER;
 			String launcher = pyBase + "/sandbox_launcher.py";
 
 			prefix = "p_" + Utility.getRandomString(5);
 
-			String ioRoot = Utility.getDIHelperProperty(Constants.SANDBOX_IO_DIR);
-			if (Strings.isNullOrEmpty(ioRoot)) {
-				ioRoot = System.getProperty("java.io.tmpdir") + "/semoss-sandbox";
-			}
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
 			// AF_UNIX socket paths are limited by sockaddr_un.sun_path (commonly
 			// 108 bytes), so keep runtime folder/socket names short even when the
 			// user chroot folder name is long and human-readable.
@@ -1074,7 +1660,7 @@ public class ClientProcessWrapper {
 
 			String outputFile = ioDir + "/console.txt";
 
-			java.util.List<String> commands = new java.util.ArrayList<>();
+			List<String> commands = new ArrayList<>();
 			commands.add(py);
 			commands.add(launcher);
 			commands.add("--py-folder");
@@ -1087,8 +1673,20 @@ public class ClientProcessWrapper {
 			commands.add(controlSocketPath);
 			commands.add("--inject-root");
 			commands.add(injectRoot);
+			if (!Strings.isNullOrEmpty(injectSourceRoot)) {
+				commands.add("--inject-source-root");
+				commands.add(injectSourceRoot.replace("\\", "/"));
+			}
 			commands.add("--jail-root");
 			commands.add(jailDir);
+			addSandboxPathMounts(commands);
+			// When NAMESPACE_ALLOW_NETWORK=true the launcher skips CLONE_NEWNET so
+			// user code can reach external services. Filesystem isolation, capability
+			// drop, and seccomp still apply; only the empty-netns and the AF_UNIX-
+			// only socket restriction are lifted.
+			if (SandboxSettings.NAMESPACE_ALLOW_NETWORK.asBoolean()) {
+				commands.add("--no-net");
+			}
 			commands.add("--");
 			commands.add("--port");
 			commands.add(port);
@@ -1107,21 +1705,24 @@ public class ClientProcessWrapper {
 			commands.add("--uds-path");
 			commands.add(udsPath);
 
-			String[] commandArray = commands.toArray(new String[0]);
-
 			if (!SystemUtils.IS_OS_WINDOWS
-					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT)))) {
-				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_R_MEM_LIMIT);
-				StringBuilder sb = new StringBuilder();
-				for (String str : commandArray) {
-					sb.append(str).append(" ");
-				}
-				commandArray = new String[] { "/bin/bash", "-c",
-						"\"ulimit -v " + ulimit + " && " + sb.toString().trim() + "\"" };
+					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
+				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
+				// ProcessBuilder passes this straight to bash as one argument, so it
+				// must not be wrapped in quotes: bash would read the whole thing as a
+				// single command word and fail with "command not found"
+				commands = List.of("/bin/bash", "-c", "ulimit -v " + ulimit + " && " + String.join(" ", commands));
 			}
 
-			classLogger.info("Starting namespace-sandboxed user process with ::: {}", Arrays.toString(commandArray));
-			ProcessBuilder pb = new ProcessBuilder(commandArray);
+			classLogger.info("Starting namespace-sandboxed user process with ::: {}", commands);
+			ProcessBuilder pb = new ProcessBuilder(commands);
+			if (SandboxSettings.NAMESPACE_SCRUB_ENV.asBoolean()) {
+				// user code must not read the server's secrets from its environment
+				SandboxEnv.scrub(pb.environment());
+			}
+			if (!sandboxPath.isEmpty()) {
+				pb.environment().put("PATH", sandboxPath);
+			}
 			boolean pyLogCapture = Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.PY_LOG_CAPTURE_ENABLED));
 			File consoleFile = new File(outputFile);
 			List<String> capturedLines = null;
@@ -1172,6 +1773,322 @@ public class ClientProcessWrapper {
 	}
 
 	/**
+	 * Spawn the agent node.js worker (js/gaas_node_worker.js) and connect a socket
+	 * client to it, blocking until the client reports ready. This is the node
+	 * analog of
+	 * {@link #createProcessAndClient(boolean, SymlinkHelper, int, String, String, boolean, String, String, Map)}.
+	 * On non-Windows hosts with {@code SANDBOX_MODE=NAMESPACE} (or legacy
+	 * {@code NSJAIL}) the worker is launched inside its own unprivileged namespace
+	 * jail; otherwise it is launched as a plain child process.
+	 *
+	 * @param port            port to connect on; negative to auto-allocate
+	 * @param serverDirectory working/scratch directory for the worker process
+	 * @param debug           true to attach to an already-running worker on the
+	 *                        given port instead of spawning one
+	 * @param timeout         idle timeout in minutes (null/"-1" for none)
+	 * @param loggerLevel     log level for the spawned process (e.g. INFO)
+	 * @param threadLoggerCtx log4j MDC context to propagate onto the socket client
+	 *                        thread
+	 * @throws Exception if the process cannot be started or the socket client never
+	 *                   becomes ready
+	 */
+	public void createNodeProcessAndClient(int port, String serverDirectory, boolean debug, String timeout,
+			String loggerLevel, Map<String, String> threadLoggerCtx) throws Exception {
+		lockCreate.lock();
+		try {
+			long shutdownsAtStart = this.shutdownCount;
+			// the node worker speaks the same JSON protocol as the native python
+			// server, so the connection layer below reuses NativePySocketClient
+			this.nativePyServer = true;
+			this.nodeServer = true;
+			this.chrootSymlinkHelper = null;
+			this.venvPath = null;
+			this.port = calculatePort(port);
+			this.serverDirectory = serverDirectory;
+			this.debug = debug;
+			this.loggerLevel = loggerLevel;
+			this.threadLoggerCtx = threadLoggerCtx;
+			this.timeout = timeout;
+			if (this.timeout == null) {
+				this.timeout = "-1";
+			}
+			this.udsPath = null;
+
+			boolean serverRunning = debug && port > 0;
+			if (!serverRunning) {
+				// the node worker picks its jail by mode: the namespace jail, or the host
+				applyWorker(SandboxFactory.forNodeWorker().spawnWorker(new WorkerSpec(WorkerKind.NODE, this.port,
+						this.serverDirectory, null, this.timeout, this.loggerLevel, false, null)));
+			}
+
+			try {
+				this.socketClient = new NativePySocketClient(threadLoggerCtx);
+				this.socketClient.setCpw(this);
+				if (this.udsPath != null) {
+					this.socketClient.connectUds(this.udsPath);
+				} else {
+					this.socketClient.connect("127.0.0.1", this.port, false);
+				}
+				Thread t = new Thread(socketClient);
+				t.start();
+				socketClient.awaitReadyOrKill(SOCKET_CLIENT_READY_WAIT_TIMEOUT_MS,
+						SOCKET_CLIENT_READY_WAIT_INTERVAL_MS);
+				classLogger.info("Setting the node socket client");
+			} catch (Exception e) {
+				if (debug) {
+					throw new IllegalArgumentException("Could not connect to node process - note force port is on "
+							+ port + " and your server might not be started");
+				}
+				classLogger.error("Failed to initialize socket client for the node worker on port {}", this.port, e);
+				throw e;
+			}
+			stopIfShutDownWhileStarting(shutdownsAtStart);
+		} finally {
+			lockCreate.unlock();
+		}
+	}
+
+	/**
+	 * Spawn the node worker as a plain (non-sandboxed) child process. Mirrors
+	 * {@link #startTCPServerNativePy} minus the python-specific pieces. Optional
+	 * {@code NODE_PERMISSION_FLAGS} are inserted before the script so admins can
+	 * apply the node permission model matching their installed node version.
+	 *
+	 * @param insightFolder working directory for the process
+	 * @param port          port to bind
+	 * @param timeout       idle timeout in minutes ("-1" for none)
+	 * @param loggerLevel   log level for the spawned process (e.g. INFO)
+	 * @return a two-element array: { the spawned {@link Process} (or null on
+	 *         failure), the process prefix string }
+	 */
+	public static Object[] startTCPServerNode(String insightFolder, String port, String timeout, String loggerLevel) {
+		String prefix = "";
+		Process thisProcess = null;
+		String finalDir = insightFolder.replace("\\", "/");
+
+		try {
+			String node = prerna.ds.node.NodeUtils.getNodeExecutable();
+			String jsBase = prerna.ds.node.NodeUtils.getJsBaseFolder();
+			String nodeWorker = jsBase + "/gaas_node_worker.js";
+			String nodeEnvDir = prerna.ds.node.NodeUtils.getNodeEnvDir();
+
+			prefix = "p_" + Utility.getRandomString(5);
+			String outputFile = finalDir + "/console.txt";
+
+			List<String> commands = new ArrayList<>();
+			commands.add(node);
+			String permissionFlags = Utility.getDIHelperProperty(Settings.NODE_PERMISSION_FLAGS);
+			if (permissionFlags != null && !permissionFlags.trim().isEmpty()) {
+				for (String flag : permissionFlags.trim().split("\\s+")) {
+					commands.add(flag);
+				}
+			}
+			commands.add(nodeWorker);
+			commands.add("--port");
+			commands.add(port);
+			commands.add("--insight_folder");
+			commands.add(finalDir);
+			commands.add("--prefix");
+			commands.add(prefix);
+			commands.add("--timeout");
+			commands.add(timeout);
+			commands.add("--logger_level");
+			commands.add(loggerLevel);
+			commands.add("--node_env");
+			commands.add(nodeEnvDir);
+
+			// need to make sure we are not windows cause ulimit will not work
+			if (!SystemUtils.IS_OS_WINDOWS
+					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
+				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
+				// ProcessBuilder passes this straight to bash as one argument, so it
+				// must not be wrapped in quotes: bash would read the whole thing as a
+				// single command word and fail with "command not found"
+				commands = List.of("/bin/bash", "-c", "ulimit -v " + ulimit + " && " + String.join(" ", commands));
+			}
+
+			classLogger.info("Starting node agent process with ::: {}", commands);
+			ProcessBuilder pb = new ProcessBuilder(commands);
+			// agent code runs in worker_threads, where process.chdir() throws
+			// ERR_WORKER_UNSUPPORTED_OPERATION - the process itself must start in
+			// the insight folder for relative paths to resolve there (worker
+			// threads inherit the process cwd)
+			pb.directory(new File(finalDir));
+			ProcessBuilder.Redirect redirector = ProcessBuilder.Redirect.to(new File(outputFile));
+			pb.redirectError(redirector);
+			pb.redirectOutput(redirector);
+			Process p = pb.start();
+			// brief poll for an immediate crash (bad NODE_HOME, syntax error)
+			for (int i = 0; i < PROCESS_CRASH_POLL_ATTEMPTS && p.isAlive(); i++) {
+				try {
+					if (p.waitFor(PROCESS_CRASH_POLL_INTERVAL_MS, TimeUnit.MILLISECONDS)) {
+						break;
+					}
+				} catch (InterruptedException ie) {
+					Thread.currentThread().interrupt();
+					classLogger.error("Interrupted while polling for an early node process crash", ie);
+					break;
+				}
+			}
+			if (!p.isAlive()) {
+				throw new IllegalStateException("Node worker exited during startup with code " + p.exitValue() + ". "
+						+ readSandboxStartupLog(new File(outputFile)));
+			}
+			thisProcess = p;
+		} catch (IOException ioe) {
+			classLogger.error("Failed to start the node worker process", ioe);
+		}
+
+		return new Object[] { thisProcess, prefix };
+	}
+
+	/**
+	 * Start the node worker inside its own unprivileged Linux namespace sandbox via
+	 * py/sandbox_launcher.py with the {@code --exec-cmd} override. The jail
+	 * additionally binds the js folder (worker + curated node_env) and, when
+	 * configured, the {@code NODE_HOME} install root read-only. Unlike the python
+	 * sandbox, this jail is self-contained: no injector is wired into a user
+	 * SymlinkHelper, so agent code sees only the jail plus its insight scratch
+	 * folder.
+	 *
+	 * @param insightFolder working directory for the worker process
+	 * @param port          port passed to the worker (it listens on a unix domain
+	 *                      socket inside the sandbox)
+	 * @param timeout       idle timeout in minutes ("-1" for none)
+	 * @param loggerLevel   log level for the spawned process (e.g. INFO)
+	 * @param ioDirName     name for this worker's io-dir / jail folder; a random
+	 *                      name is generated when null/empty
+	 * @return { Process, prefix, udsPath, controlSocketPath, ioDir, jailDir,
+	 *         controlDir }
+	 */
+	public static Object[] startTCPServerNodeSandbox(String insightFolder, String port, String timeout,
+			String loggerLevel, String ioDirName) {
+		String prefix = "";
+		Process thisProcess = null;
+		String udsPath = null;
+		String controlSocketPath = null;
+		String ioDir = null;
+		String jailDir = null;
+		String controlDir = null;
+		String finalDir = insightFolder.replace("\\", "/");
+
+		try {
+			// the sandbox launcher itself runs on the platform python
+			String py = getPythonExecutable();
+			String node = prerna.ds.node.NodeUtils.getNodeExecutable();
+			String jsBase = prerna.ds.node.NodeUtils.getJsBaseFolder();
+			String nodeWorker = jsBase + "/gaas_node_worker.js";
+			String nodeEnvDir = prerna.ds.node.NodeUtils.getNodeEnvDir();
+			String baseFolder = Utility.getBaseFolder().replace("\\", "/");
+			String pyBase = baseFolder + "/" + Constants.PY_BASE_FOLDER;
+			String launcher = pyBase + "/sandbox_launcher.py";
+
+			prefix = "p_" + Utility.getRandomString(5);
+
+			String ioRoot = SandboxSettings.NAMESPACE_IO_DIR.value();
+			// AF_UNIX socket paths are limited by sockaddr_un.sun_path, so keep
+			// runtime folder/socket names short (same convention as the py path)
+			String sourceName = Strings.isNullOrEmpty(ioDirName) ? prefix
+					: ioDirName.replaceAll("[^a-zA-Z0-9._-]", "_");
+			String folderName = prefix + "_" + Integer.toUnsignedString(sourceName.hashCode(), 36);
+			ioDir = ioRoot + "/" + folderName;
+			jailDir = ioRoot + "/" + folderName + "_j";
+			controlDir = ioRoot + "/" + folderName + "_c";
+			new File(Utility.normalizePath(ioDir)).mkdirs();
+			new File(Utility.normalizePath(jailDir)).mkdirs();
+			new File(Utility.normalizePath(controlDir)).mkdirs();
+			udsPath = ioDir + "/w.sock";
+			controlSocketPath = controlDir + "/c.sock";
+
+			String outputFile = ioDir + "/console.txt";
+
+			List<String> commands = new ArrayList<>();
+			commands.add(py);
+			commands.add(launcher);
+			// bind the js folder (worker script + node_env) read-only
+			commands.add("--py-folder");
+			commands.add(jsBase);
+			commands.add("--insight-folder");
+			commands.add(finalDir);
+			commands.add("--io-dir");
+			commands.add(ioDir);
+			commands.add("--control-socket");
+			commands.add(controlSocketPath);
+			commands.add("--inject-root");
+			commands.add(baseFolder);
+			commands.add("--jail-root");
+			commands.add(jailDir);
+			commands.add("--exec-cmd");
+			commands.add(node);
+			commands.add("--exec-script");
+			commands.add(nodeWorker);
+			// a NODE_HOME outside the default /usr,/bin,/lib mounts must be
+			// visible inside the jail for the execv to work
+			String nodeHome = System.getenv(Settings.NODE_HOME);
+			if (nodeHome == null) {
+				nodeHome = Utility.getDIHelperProperty(Settings.NODE_HOME);
+			}
+			if (nodeHome != null && !nodeHome.trim().isEmpty()) {
+				commands.add("--extra-ro");
+				commands.add(nodeHome.trim().replace("\\", "/"));
+			}
+			if (!nodeEnvDir.startsWith(jsBase)) {
+				commands.add("--extra-ro");
+				commands.add(nodeEnvDir);
+			}
+			commands.add("--");
+			commands.add("--port");
+			commands.add(port);
+			commands.add("--insight_folder");
+			commands.add(finalDir);
+			commands.add("--prefix");
+			commands.add(prefix);
+			commands.add("--timeout");
+			commands.add(timeout);
+			commands.add("--logger_level");
+			commands.add(loggerLevel);
+			commands.add("--uds-path");
+			commands.add(udsPath);
+			commands.add("--node_env");
+			commands.add(nodeEnvDir);
+
+			if (!SystemUtils.IS_OS_WINDOWS
+					&& !(Strings.isNullOrEmpty(Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS)))) {
+				String ulimit = Utility.getDIHelperProperty(Constants.ULIMIT_PROCESS);
+				// ProcessBuilder passes this straight to bash as one argument, so it
+				// must not be wrapped in quotes: bash would read the whole thing as a
+				// single command word and fail with "command not found"
+				commands = List.of("/bin/bash", "-c", "ulimit -v " + ulimit + " && " + String.join(" ", commands));
+			}
+
+			classLogger.info("Starting namespace-sandboxed node agent process with ::: {}", commands);
+			ProcessBuilder pb = new ProcessBuilder(commands);
+			if (SandboxSettings.NAMESPACE_SCRUB_ENV.asBoolean()) {
+				SandboxEnv.scrub(pb.environment());
+			}
+			File consoleFile = new File(outputFile);
+			ProcessBuilder.Redirect redirector = ProcessBuilder.Redirect.to(consoleFile);
+			pb.redirectError(redirector);
+			pb.redirectOutput(redirector);
+			Process p = pb.start();
+			try {
+				if (p.waitFor(500, TimeUnit.MILLISECONDS)) {
+					throw new IllegalStateException("Node sandbox exited during startup with code " + p.exitValue()
+							+ ". " + readSandboxStartupLog(consoleFile));
+				}
+			} catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted while waiting for node sandbox startup", ie);
+			}
+			thisProcess = p;
+		} catch (IOException ioe) {
+			throw new IllegalStateException("Failed to start node sandbox process", ioe);
+		}
+
+		return new Object[] { thisProcess, prefix, udsPath, controlSocketPath, ioDir, jailDir, controlDir };
+	}
+
+	/**
 	 * Read the tail of a namespace-sandbox console log to enrich a startup-failure
 	 * error message. Best-effort: returns a human-readable placeholder when the
 	 * file is missing, empty, or unreadable, and truncates to the last ~4000 chars.
@@ -1207,7 +2124,7 @@ public class ClientProcessWrapper {
 	 * @return the absolute path to the Python executable
 	 * @throws NullPointerException if no Python home is configured
 	 */
-	private static String getPythonExecutable() {
+	public static String getPythonExecutable() {
 		String py = System.getenv(Settings.PYTHONHOME);
 		if (py == null) {
 			py = Utility.getDIHelperProperty(Settings.PYTHONHOME);
@@ -1232,6 +2149,35 @@ public class ClientProcessWrapper {
 		return py;
 	}
 
+	private static String getConfiguredSandboxPath() {
+		String sandboxPath = Utility.getDIHelperProperty(Constants.SANDBOX_PATH);
+		return sandboxPath == null ? "" : sandboxPath.trim();
+	}
+
+	private static void addSandboxPathMounts(List<String> commands) {
+		String sandboxPath = getConfiguredSandboxPath();
+		if (sandboxPath.isEmpty()) {
+			return;
+		}
+		for (String entry : sandboxPath.split(File.pathSeparator)) {
+			String path = entry.trim().replace("\\", "/");
+			if (path.isEmpty() || !new File(path).isAbsolute() || isNamespaceDefaultRoPath(path)) {
+				continue;
+			}
+			commands.add("--extra-ro");
+			commands.add(path);
+		}
+	}
+
+	private static boolean isNamespaceDefaultRoPath(String path) {
+		for (String defaultPath : NAMESPACE_DEFAULT_RO_PATHS) {
+			if (path.equals(defaultPath) || path.startsWith(defaultPath + "/")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Write the given command tokens to a {@code starter.sh}/{@code starter.bat}
 	 * script in {@code dir} (chmod 777 on unix) and return the command array used
@@ -1242,7 +2188,7 @@ public class ClientProcessWrapper {
 	 * @param dir      the directory to write the starter script into
 	 * @return the command array that launches the starter script
 	 */
-	public static String[] writeStarterFile(String[] commands, String dir) {
+	public static String[] writeStarterFile(List<String> commands, String dir) {
 		// check if the os is unix and if so make it .sh
 		String osName = System.getProperty("os.name").toLowerCase();
 
@@ -1263,8 +2209,8 @@ public class ClientProcessWrapper {
 		try {
 			File starterFile = new File(starter);
 			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-			for (int cmdIndex = 0; cmdIndex < commands.length; cmdIndex++) {
-				baos.write(commands[cmdIndex].getBytes());
+			for (String command : commands) {
+				baos.write(command.getBytes());
 				baos.write("  ".getBytes());
 			}
 			FileUtils.writeByteArrayToFile(starterFile, baos.toByteArray());
@@ -1294,10 +2240,9 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Chroot variant of {@link #writeStarterFile(String[], String)}: writes the
-	 * starter script and, when {@code CHROOT_ENABLE} is set on unix, returns a
-	 * command array that runs it under
-	 * {@code fakechroot fakeroot chroot <chrootDir>}.
+	 * Chroot variant of {@link #writeStarterFile(List, String)}: writes the starter
+	 * script and, when {@code CHROOT_ENABLE} is set on unix, returns a command
+	 * array that runs it under {@code fakechroot fakeroot chroot <chrootDir>}.
 	 *
 	 * @param commands  the process command tokens to write into the starter script
 	 * @param chrootDir the chroot root the script is launched inside
@@ -1305,7 +2250,7 @@ public class ClientProcessWrapper {
 	 *                  script into
 	 * @return the command array that launches the starter script
 	 */
-	public static String[] writeStarterFile(String[] commands, String chrootDir, String dir) {
+	public static String[] writeStarterFile(List<String> commands, String chrootDir, String dir) {
 		// check if the os is unix and if so make it .sh
 		String osName = System.getProperty("os.name").toLowerCase();
 
@@ -1334,14 +2279,13 @@ public class ClientProcessWrapper {
 			commandsStarter[5] = starter;
 
 			starter = chrootDir + dir + "/starter.sh";
-
 		}
 
 		try {
 			File starterFile = new File(starter);
 			ByteArrayOutputStream baos = new ByteArrayOutputStream();
-			for (int cmdIndex = 0; cmdIndex < commands.length; cmdIndex++) {
-				baos.write(commands[cmdIndex].getBytes());
+			for (String command : commands) {
+				baos.write(command.getBytes());
 				baos.write("  ".getBytes());
 			}
 			FileUtils.writeByteArrayToFile(starterFile, baos.toByteArray());

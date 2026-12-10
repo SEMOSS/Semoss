@@ -31,56 +31,69 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.AuthProvider;
+import com.google.gson.reflect.TypeToken;
+
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
+import prerna.auth.utils.SecurityQueryUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
-import prerna.reactor.engine.AbstractEngineFileReactor;
-import prerna.sablecc2.om.GenRowStruct;
+import prerna.engine.impl.function.FunctionParameter;
+import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
+import prerna.reactor.security.CatalogDependencyDerivation;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
+import prerna.usertracking.AuditEventType;
+import prerna.usertracking.AuditTargetType;
+import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.UploadUtilities;
 import prerna.util.Utility;
 
-public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor {
+public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreatePythonFunctionEngineReactor.class);
 
 	public CreatePythonFunctionEngineReactor() {
-		this.keysToGet = new String[] { ReactorKeysEnum.FUNCTION.getKey(), ReactorKeysEnum.FUNCTION_DETAILS.getKey(),
-				ReactorKeysEnum.CONTENT.getKey() };
+		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.FUNCTION.getKey(),
+				ReactorKeysEnum.FUNCTION_DETAILS.getKey(), ReactorKeysEnum.CONTENT.getKey() };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		User user = this.insight.getUser();
-		validateUserAndEngineAccess(user);
+		User user = requireUser();
+		if (!SecurityQueryUtils.userIsPublisher(user)) {
+			throwUserNotPublisherError();
+		}
 		// validate we have not restricted this to only admins
-		if (AbstractSecurityUtils.adminOnlyFunctionAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
 		organizeKeys();
 
-		String functionEngineName = getFunctionName();
+		String functionEngineName = this.keyValue.get(ReactorKeysEnum.CATALOG_NAME.getKey());
+		if (functionEngineName == null || (functionEngineName = functionEngineName.trim()).isEmpty()) {
+			throw new NullPointerException("Must define the name of the new function engine");
+		}
 		// Generate unique engine ID and formatted name
 		String functionName = toUpperCamelCase(functionEngineName);
 		// if function name is not valid, throw error
@@ -90,18 +103,31 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
 		}
 
-		// String functionName = getFunctionName();
-		Map<String, Object> functionDetails = getFunctionDetails();
+		Map<String, Object> functionDetails = getMapFromKeyOrCurRow(ReactorKeysEnum.FUNCTION_DETAILS.getKey());
+		if (functionDetails == null) {
+			throw new NullPointerException("Must define the properties for the new function engine");
+		}
 		String functionTypeStr = (String) functionDetails.get(IFunctionEngine.FUNCTION_TYPE);
 		String pythonFileName = (String) functionDetails.get(IFunctionEngine.PYTHON_FILE_NAME);
+		// A missing function type defaults to LOCAL_PYTHON, the only type this
+		// reactor accepts
 		if (functionTypeStr == null || (functionTypeStr = functionTypeStr.trim()).isEmpty()) {
-			throw new IllegalArgumentException("Must define the function type");
+			functionTypeStr = FunctionTypeEnum.LOCAL_PYTHON.getFunctionName();
+		}
+		if (pythonFileName == null || (pythonFileName = pythonFileName.trim()).isEmpty()) {
+			throw new IllegalArgumentException("Must define the Python file name");
+		}
+		if (pythonFileName.contains("/") || pythonFileName.contains("\\") || !pythonFileName.endsWith(".py")) {
+			throw new IllegalArgumentException("The Python file name must be a .py file name without a path");
 		}
 		FunctionTypeEnum functionType = null;
 		try {
 			functionType = FunctionTypeEnum.getEnumFromName(functionTypeStr);
 		} catch (Exception e) {
 			throw new IllegalArgumentException("Invalid function type " + functionTypeStr);
+		}
+		if (functionType != FunctionTypeEnum.LOCAL_PYTHON) {
+			throw new IllegalArgumentException("CreatePythonFunctionEngine requires the LOCAL_PYTHON function type");
 		}
 
 		String functionId = UUID.randomUUID().toString();
@@ -112,7 +138,7 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 		try {
 			// validate engine
 			UploadUtilities.validateEngine(IEngine.CATALOG_TYPE.FUNCTION, user, functionName, functionId);
-			specificEngineFolder = UploadUtilities.generateSpecificEngineFolder(IEngine.CATALOG_TYPE.FUNCTION,
+			specificEngineFolder = UploadUtilities.generateSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.FUNCTION,
 					functionId, functionName);
 			// create main.py file with provided content
 			createPythonFile(specificEngineFolder, pythonFileName, functionDetails);
@@ -131,15 +157,19 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 			function.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(functionId, functionName, function, smssFile);
 			SecurityEngineUtils.addEngine(functionId, false, user);
+			CatalogDependencyDerivation.syncSmss(user, functionId, IEngine.CATALOG_TYPE.FUNCTION.name(),
+					functionDetails);
 
-			List<AuthProvider> logins = user.getLogins();
-			for (AuthProvider ap : logins) {
-				SecurityEngineUtils.addEngineOwner(functionId, user.getAccessToken(ap).getId());
-			}
+			SecurityEngineUtils.addEngineOwner(user, functionId);
 
 			ClusterUtil.pushEngine(functionId);
+			UserAuditTrailUtils.recordEngineLifecycle(user, AuditEventType.FUNCTION_CREATE, AuditTargetType.FUNCTION,
+					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Unable to create Python function engine '{}' ({})", functionName, functionId, e);
+			// Closes the engine and deletes its smss files, its assets folder, its
+			// DIHelper entries and its stored secrets; the error comes back as the
+			// result instead of being thrown
 			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}
@@ -170,48 +200,6 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 
 	/**
 	 * 
-	 * @return
-	 */
-	private String getFunctionName() {
-		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.FUNCTION.getKey());
-		if (grs != null && !grs.isEmpty()) {
-			List<String> strValues = grs.getAllStrValues();
-			if (strValues != null && !strValues.isEmpty()) {
-				return strValues.get(0).trim();
-			}
-		}
-
-		List<String> strValues = this.curRow.getAllStrValues();
-		if (strValues != null && !strValues.isEmpty()) {
-			return strValues.get(0).trim();
-		}
-
-		throw new NullPointerException("Must define the name of the new function engine");
-	}
-
-	/**
-	 * 
-	 * @return
-	 */
-	private Map<String, Object> getFunctionDetails() {
-		GenRowStruct grs = this.store.getGenRowStruct(ReactorKeysEnum.FUNCTION_DETAILS.getKey());
-		if (grs != null && !grs.isEmpty()) {
-			List<NounMetadata> mapNouns = grs.getNounsOfType(PixelDataType.MAP);
-			if (mapNouns != null && !mapNouns.isEmpty()) {
-				return (Map<String, Object>) mapNouns.get(0).getValue();
-			}
-		}
-
-		List<NounMetadata> mapNouns = this.curRow.getNounsOfType(PixelDataType.MAP);
-		if (mapNouns != null && !mapNouns.isEmpty()) {
-			return (Map<String, Object>) mapNouns.get(0).getValue();
-		}
-
-		throw new NullPointerException("Must define the properties for the new function engine");
-	}
-
-	/**
-	 * 
 	 * @param specificEngineFolder
 	 * @param pythonFileName
 	 * @param functionDetails
@@ -223,58 +211,107 @@ public class CreatePythonFunctionEngineReactor extends AbstractEngineFileReactor
 		String fileContent = this.keyValue.get(ReactorKeysEnum.CONTENT.getKey());
 
 		if (mainPy.exists()) {
-			classLogger.warn(pythonFileName + " already exists in " + specificEngineFolder.getAbsolutePath());
+			classLogger.warn("Python file '{}' already exists in engine folder {}", pythonFileName,
+					specificEngineFolder.getAbsolutePath());
 			return;
 		}
 		// UI has passed the full .py content
 		if (fileContent != null && !fileContent.trim().isEmpty()) {
+			// Java style escapes in the content, such as \n, are turned back into
+			// the characters they stand for
 			String unescapedScript = StringEscapeUtils.unescapeJava(fileContent);
 			try (BufferedWriter writer = new BufferedWriter(new FileWriter(mainPy))) {
 				writer.write(unescapedScript);
-				classLogger.info("Uploaded .py file saved to: " + mainPy.getAbsolutePath());
+				classLogger.info("Saved uploaded Python file to {}", mainPy.getAbsolutePath());
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Unable to save uploaded Python file to {}", mainPy.getAbsolutePath(), e);
 				throw e;
 			}
 			return;
 		}
-		// No uploaded file, auto-generate main.py
-		List<String> requiredParams = (List<String>) functionDetails.get("FUNCTION_REQUIRED_PARAMETERS");
-		List<Map<String, String>> allParams = (List<Map<String, String>>) functionDetails.get("FUNCTION_PARAMETERS");
+		// No uploaded content, auto-generate a starter Python file.
+		List<String> requiredParams = GSON.fromJson(
+				asJsonList(functionDetails.get(IFunctionEngine.REQUIRED_PARAMETER_KEY)), new TypeToken<List<String>>() {
+				}.getType());
+		List<FunctionParameter> allParams = GSON.fromJson(
+				asJsonList(functionDetails.get(IFunctionEngine.PARAMETER_KEY)),
+				new TypeToken<List<FunctionParameter>>() {
+				}.getType());
+		Map<String, String> paramDescriptions = allParams.stream().collect(Collectors.toMap(
+				FunctionParameter::getParameterName,
+				parameter -> parameter.getParameterDescription() == null ? "" : parameter.getParameterDescription(),
+				(first, replacement) -> replacement));
 
-		Map<String, String> paramDescriptions = new HashMap<>();
-		for (Map<String, String> param : allParams) {
-			paramDescriptions.put(param.get("parameterName"), param.get("parameterDescription"));
+		Object configuredFunctionName = functionDetails.get(IFunctionEngine.NAME_KEY);
+		if (configuredFunctionName == null || configuredFunctionName.toString().isBlank()) {
+			throw new IllegalArgumentException("Must define the Python function name");
 		}
-
-		StringBuilder builder = new StringBuilder();
-
-		// Function signature
-		builder.append("def main(\n");
-		for (String param : requiredParams) {
-			builder.append("    ").append(param).append(": str,\n");
+		String pythonFunctionName = configuredFunctionName.toString().trim();
+		// These names are written into the Python source, so each must be a plain
+		// identifier
+		validatePythonIdentifier(pythonFunctionName, "function name");
+		for (String requiredParam : requiredParams) {
+			validatePythonIdentifier(requiredParam, "required parameter");
 		}
-		builder.append("):\n");
-
-		builder.append("    \"\"\"\n");
-		builder.append("    Args:\n");
-		for (String param : requiredParams) {
-			builder.append("        ").append(param).append(" (str): ")
-					.append(paramDescriptions.getOrDefault(param, "")).append("\n");
-		}
-		builder.append("    \"\"\"\n");
-
-		// Print statements
-		for (String param : requiredParams) {
-			builder.append("    print(\"").append(param).append(" - \", ").append(param).append(")\n");
-		}
+		// The starter function takes each required parameter as a str, lists each
+		// in its docstring with its description, and prints each
+		String functionParameters = requiredParams.stream().map(param -> "    " + param + ": str,")
+				.collect(Collectors.joining("\n"));
+		String parameterDocumentation = requiredParams.stream()
+				.map(param -> "        " + param + " (str): " + paramDescriptions.getOrDefault(param, ""))
+				.collect(Collectors.joining("\n"));
+		String printStatements = requiredParams.stream().map(param -> "    print(\"" + param + " - \", " + param + ")")
+				.collect(Collectors.joining("\n"));
+		String generatedPython = """
+				def %s(
+				%s
+				):
+				    \"""
+				    Args:
+				%s
+				    \"""
+				%s
+				""".formatted(pythonFunctionName, functionParameters, parameterDocumentation, printStatements);
 
 		try (BufferedWriter writer = new BufferedWriter(new FileWriter(mainPy))) {
-			writer.write(builder.toString());
-			classLogger.info("main.py file created  " + mainPy.getAbsolutePath());
+			writer.write(generatedPython);
+			classLogger.info("Created Python file at {}", mainPy.getAbsolutePath());
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Unable to create Python file at {}", mainPy.getAbsolutePath(), e);
 			throw e;
 		}
+	}
+
+	private static String asJsonList(Object value) {
+		if (value == null || value.toString().isBlank()) {
+			return "[]";
+		}
+		return value instanceof String stringValue ? stringValue : GSON.toJson(value);
+	}
+
+	private static void validatePythonIdentifier(String value, String field) {
+		if (value == null || !value.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+			throw new IllegalArgumentException("The Python " + field + " must be a valid identifier");
+		}
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("""
+				Create and register a LOCAL_PYTHON function engine. The reactor writes the supplied Python source
+				to the engine assets folder, or generates a starter function from the function metadata when no
+				source content is supplied.
+				""").key(ReactorKeysEnum.CATALOG_NAME,
+				"The catalog name for the new Python function engine. It is normalized to UpperCamelCase for the engine name.")
+				.key(ReactorKeysEnum.FUNCTION_DETAILS, """
+						The function-engine SMSS properties. The map must define FUNCTION_TYPE as LOCAL_PYTHON,
+						PYTHON_FILE_NAME, FUNCTION_NAME, and FUNCTION_DESCRIPTION. FUNCTION_PARAMETERS and
+						FUNCTION_REQUIRED_PARAMETERS are used when generating starter source.
+						""").key(ReactorKeysEnum.CONTENT,
+						"""
+								Optional complete Python source for the configured file. When omitted, the reactor generates a
+								starter function with the configured function name, required parameters, parameter documentation,
+								and placeholder print statements.
+								""");
 	}
 }

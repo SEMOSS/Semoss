@@ -28,13 +28,17 @@
 package prerna.auth.utils;
 
 import java.sql.PreparedStatement;
-import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -51,14 +55,38 @@ import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
-import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 
 public class SecurityUserUtils extends AbstractSecurityUtils {
 
 	private static final Logger classLogger = LogManager.getLogger(SecurityUserUtils.class);
+
+	// ids looked up per query when reading login types
+	private static final int LOGIN_TYPE_BATCH_SIZE = 500;
+
+	/**
+	 * One account in SMSS_USER.
+	 *
+	 * @param id      the user id
+	 * @param type    the login type, such as NATIVE; empty or null for an account
+	 *                kept with none, such as the initial admin's before they first
+	 *                sign in
+	 * @param created when the account was made, or null when it is not recorded
+	 */
+	record Account(String id, String type, Timestamp created) {
+
+		/**
+		 * Whether the account has a login type.
+		 *
+		 * @return true when its type is not empty
+		 */
+		boolean hasLoginType() {
+			return !ValueUtils.isBlank(this.type);
+		}
+	}
 
 	/**
 	 * Get the metadata for a specific user
@@ -180,29 +208,28 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 			}
 		}
 
+		// Both columns are written, so a name or email left out of userInfo is
+		// saved as an empty string
 		String[] whereCol = { "ID", "TYPE" };
 		String[] columnsToUpdate = new String[] { "EMAIL", "NAME" };
 		String editUserQuery = securityDb.getQueryUtil().createUpdatePreparedStatementString("SMSS_USER",
 				columnsToUpdate, whereCol);
-		PreparedStatement editUserPs = null;
 		int updateCount = 0;
+
 		try {
-			editUserPs = securityDb.getPreparedStatement(editUserQuery);
-			int i = 1;
-			editUserPs.setString(i++, email);
-			editUserPs.setString(i++, name);
-			// Where
-			editUserPs.setString(i++, userId);
-			editUserPs.setString(i++, userType);
-			updateCount = editUserPs.executeUpdate();
-			if (!editUserPs.getConnection().getAutoCommit()) {
-				editUserPs.getConnection().commit();
-			}
+			updateCount = QueryExecutionUtility.write(securityDb, connection -> {
+				return QueryExecutionUtility.executeUpdate(connection, editUserQuery, editUserPs -> {
+					int i = 1;
+					editUserPs.setString(i++, email);
+					editUserPs.setString(i++, name);
+					// Where
+					editUserPs.setString(i++, userId);
+					editUserPs.setString(i++, userType);
+				});
+			});
 		} catch (Exception e) {
 			classLogger.error("Unable to update user.", e);
 			throw new IllegalArgumentException(e.getMessage());
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, editUserPs);
 		}
 		if (updateCount > 0) {
 			return true;
@@ -229,41 +256,39 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean updateMetakeyOptions(List<Map<String, Object>> metaoptions) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		boolean valid = false;
-		PreparedStatement insertPs = null;
 		try {
-			// first truncate table clean
-			String truncateSql = "DELETE FROM USERMETAKEYS WHERE 1=1";
-			securityDb.removeData(truncateSql);
-			insertPs = securityDb.bulkInsertPreparedStatement(
-					new Object[] { "USERMETAKEYS", Constants.METAKEY, Constants.SINGLE_MULTI, Constants.DISPLAY_ORDER,
-							Constants.DISPLAY_OPTIONS, Constants.DEFAULT_VALUES });
-			// then insert latest options
-			for (int i = 0; i < metaoptions.size(); i++) {
-				Map<String, Object> m = metaoptions.get(i);
-				insertPs.setString(1, (String) m.get("metakey"));
-				insertPs.setString(2, (String) m.get("single_multi"));
-				Number n = ((Number) m.get("display_order"));
-				if (n == null) {
-					insertPs.setNull(3, java.sql.Types.INTEGER);
-				} else {
-					insertPs.setInt(3, n.intValue());
+			return QueryExecutionUtility.write(securityDb, connection -> {
+				// first truncate table clean
+				String truncateSql = "DELETE FROM USERMETAKEYS WHERE 1=1";
+				QueryExecutionUtility.executeUpdate(connection, truncateSql, QueryExecutionUtility.NO_PARAMETERS);
+				try (PreparedStatement insertPs = connection
+						.prepareStatement(securityDb.getQueryUtil().createInsertPreparedStatementString("USERMETAKEYS",
+								new String[] { Constants.METAKEY, Constants.SINGLE_MULTI, Constants.DISPLAY_ORDER,
+										Constants.DISPLAY_OPTIONS, Constants.DEFAULT_VALUES }))) {
+					// then insert latest options
+					for (int i = 0; i < metaoptions.size(); i++) {
+						Map<String, Object> m = metaoptions.get(i);
+						insertPs.setString(1, (String) m.get("metakey"));
+						insertPs.setString(2, (String) m.get("single_multi"));
+						Number n = ((Number) m.get("display_order"));
+						if (n == null) {
+							insertPs.setNull(3, java.sql.Types.INTEGER);
+						} else {
+							insertPs.setInt(3, n.intValue());
+						}
+						insertPs.setString(4, (String) m.get("display_options"));
+						insertPs.setString(5, (String) m.get("display_values"));
+						insertPs.addBatch();
+					}
+					insertPs.executeBatch();
+
+					return true;
 				}
-				insertPs.setString(4, (String) m.get("display_options"));
-				insertPs.setString(5, (String) m.get("display_values"));
-				insertPs.addBatch();
-			}
-			insertPs.executeBatch();
-			if (!insertPs.getConnection().getAutoCommit()) {
-				insertPs.getConnection().commit();
-			}
-			valid = true;
+			});
 		} catch (Exception e) {
 			classLogger.error("Unable to update metakey options.", e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, insertPs);
 		}
-		return valid;
+		return false;
 	}
 
 	/**
@@ -288,53 +313,49 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 	 */
 	public static void updateUserMetadata(AccessToken token, String metaKey, Object val) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String userId = token.getId();
-		String userType = token.getProvider().getLabel();
-		String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
-		try (PreparedStatement ps = securityDb.getPreparedStatement(deleteQ)) {
-			ps.setString(1, userId);
-			ps.setString(2, userType);
-			ps.setString(3, metaKey);
-			ps.executeUpdate();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
-			classLogger.error("Unable to update user metadata.", e);
-		}
-
-		// now we do the new insert with the order of the tags
-		String query = securityDb.getQueryUtil().createInsertPreparedStatementString("USERMETA",
-				new String[] { "USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER" });
-		PreparedStatement ps = null;
 		try {
-			ps = securityDb.getPreparedStatement(query);
-			List<Object> values = new ArrayList<>();
-			if (val instanceof Collection) {
-				values.addAll((Collection<Object>) val);
-			} else {
-				values.add(val);
-			}
+			QueryExecutionUtility.write(securityDb, connection -> {
+				String userId = token.getId();
+				String userType = token.getProvider().getLabel();
+				// Replace the key's values in one transaction: delete the login's rows
+				// for the key, then insert each value with its position as METAORDER
+				String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
 
-			for (int i = 0; i < values.size(); i++) {
-				int parameterIndex = 1;
-				Object fieldVal = values.get(i);
+				QueryExecutionUtility.executeUpdate(connection, deleteQ, ps -> {
+					ps.setString(1, userId);
+					ps.setString(2, userType);
+					ps.setString(3, metaKey);
+				});
 
-				ps.setString(parameterIndex++, userId);
-				ps.setString(parameterIndex++, userType);
-				ps.setString(parameterIndex++, metaKey);
-				ps.setString(parameterIndex++, fieldVal + "");
-				ps.setInt(parameterIndex++, i);
-				ps.addBatch();
-			}
-			ps.executeBatch();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+				// now we do the new insert with the order of the tags
+				String query = securityDb.getQueryUtil().createInsertPreparedStatementString("USERMETA",
+						new String[] { "USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER" });
+
+				QueryExecutionUtility.executeBatch(connection, query, ps -> {
+					// A collection saves one row per value, and any other value one row
+					List<Object> values = new ArrayList<>();
+					if (val instanceof Collection) {
+						values.addAll((Collection<Object>) val);
+					} else {
+						values.add(val);
+					}
+
+					for (int i = 0; i < values.size(); i++) {
+						int parameterIndex = 1;
+						Object fieldVal = values.get(i);
+
+						ps.setString(parameterIndex++, userId);
+						ps.setString(parameterIndex++, userType);
+						ps.setString(parameterIndex++, metaKey);
+						ps.setString(parameterIndex++, fieldVal + "");
+						ps.setInt(parameterIndex++, i);
+						ps.addBatch();
+					}
+				});
+				return null;
+			});
 		} catch (Exception e) {
 			classLogger.error("Unable to update user metadata.", e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 	}
 
@@ -402,96 +423,163 @@ public class SecurityUserUtils extends AbstractSecurityUtils {
 	 */
 	public static void updateUserMetadata(AccessToken token, Map<String, Collection<String>> metadata) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		String userId = token.getId();
-		String userType = token.getProvider().getLabel();
-		String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
-		try (PreparedStatement ps = securityDb.getPreparedStatement(deleteQ)) {
-			for (String metaKey : metadata.keySet()) {
-				ps.setString(1, userId);
-				ps.setString(2, userType);
-				ps.setString(3, metaKey);
-				ps.addBatch();
-			}
-			ps.executeBatch();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
-		} catch (SQLException e) {
-			classLogger.error("Unable to update user metadata.", e);
-		}
-
-		// now we do the new insert with the order of the tags
-		String query = securityDb.getQueryUtil().createInsertPreparedStatementString("USERMETA",
-				new String[] { "USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER" });
-		PreparedStatement ps = null;
 		try {
-			ps = securityDb.getPreparedStatement(query);
-			for (String metaKey : metadata.keySet()) {
-				Collection<String> values = metadata.get(metaKey);
+			QueryExecutionUtility.write(securityDb, connection -> {
+				String userId = token.getId();
+				String userType = token.getProvider().getLabel();
+				// Replace the values of every key given, in one transaction; keys not
+				// in the map keep their values
+				String deleteQ = "DELETE FROM USERMETA WHERE USERID=? AND TYPE=? AND METAKEY=?";
 
-				int counter = 0;
-				Iterator<String> it = values.iterator();
-				while (it.hasNext()) {
-					int parameterIndex = 1;
-					Object fieldVal = it.next();
-					ps.setString(parameterIndex++, userId);
-					ps.setString(parameterIndex++, userType);
-					ps.setString(parameterIndex++, metaKey);
-					ps.setString(parameterIndex++, fieldVal + "");
-					ps.setInt(parameterIndex++, counter++);
-					ps.addBatch();
-				}
-			}
-			ps.executeBatch();
-			if (!ps.getConnection().getAutoCommit()) {
-				ps.getConnection().commit();
-			}
+				QueryExecutionUtility.executeBatch(connection, deleteQ, metadata.keySet(), (ps, metaKey) -> {
+					ps.setString(1, userId);
+					ps.setString(2, userType);
+					ps.setString(3, metaKey);
+				});
+
+				// now we do the new insert with the order of the tags
+				String query = securityDb.getQueryUtil().createInsertPreparedStatementString("USERMETA",
+						new String[] { "USERID", "TYPE", "METAKEY", "METAVALUE", "METAORDER" });
+
+				QueryExecutionUtility.executeBatch(connection, query, ps -> {
+					for (String metaKey : metadata.keySet()) {
+						Collection<String> values = metadata.get(metaKey);
+
+						int counter = 0;
+						Iterator<String> it = values.iterator();
+						while (it.hasNext()) {
+							int parameterIndex = 1;
+							Object fieldVal = it.next();
+							ps.setString(parameterIndex++, userId);
+							ps.setString(parameterIndex++, userType);
+							ps.setString(parameterIndex++, metaKey);
+							ps.setString(parameterIndex++, fieldVal + "");
+							ps.setInt(parameterIndex++, counter++);
+							ps.addBatch();
+						}
+					}
+				});
+				return null;
+			});
 		} catch (Exception e) {
 			classLogger.error("Unable to update user metadata.", e);
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, ps);
 		}
 	}
 
 	/**
-	 * Get the userName and user email by using userId
-	 * 
-	 * @param userId
-	 * @return userType
+	 * The name and email of each user, by id and login type. A user's name falls
+	 * back to their username when they have none. A user with a login type is the
+	 * account with that id and type, or else the account with the id and no login
+	 * type. A user with no login type is the account with the id, the first one
+	 * read when the id has several.
+	 *
+	 * @param users each user's id and login type, the type null when not known
+	 * @return each user's name and email, in that order, keyed by the user as
+	 *         given; a user with no account is left out
 	 */
-	public static List<Map<String, Object>> getUserNameEmailByUserId(String userId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "userName"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "userEmail"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userId));
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs);
-	}
-
-	/**
-	 * 
-	 * @param userIds
-	 * @return
-	 */
-	public static Map<String, String> getUserNamesByIds(Collection<String> userIds) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Map<String, String> userMap = new HashMap<>();
-		if (userIds == null || userIds.isEmpty()) {
-			return userMap;
+	public static Map<Pair<String, String>, String[]> getNamesAndEmails(Collection<Pair<String, String>> users) {
+		Map<Pair<String, String>, String[]> found = new HashMap<>();
+		if (users == null || users.isEmpty()) {
+			return found;
 		}
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
-		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", userIds));
-
-		List<Map<String, Object>> resultList = QueryExecutionUtility.flushRsToMap(securityDb, qs);
-		if (resultList != null) {
-			for (Map<String, Object> row : resultList) {
-				userMap.put(String.valueOf(row.get("id")), String.valueOf(row.get("name")));
+		Set<Pair<String, String>> wanted = new HashSet<>(users);
+		Set<String> ids = new LinkedHashSet<>();
+		for (Pair<String, String> user : wanted) {
+			ids.add(user.getValue0());
+		}
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		// Look the ids up 500 at a time, then match each row to the users asked for,
+		// since one id can have rows for several login types
+		for (List<String> batch : Lists.partition(new ArrayList<>(ids), 500)) {
+			SelectQueryStruct qs = new SelectQueryStruct();
+			qs.addSelector(new QueryColumnSelector("SMSS_USER__ID"));
+			qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE"));
+			qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME"));
+			qs.addSelector(new QueryColumnSelector("SMSS_USER__USERNAME"));
+			qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL"));
+			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("SMSS_USER__ID", "==", batch));
+			try {
+				for (String[] row : QueryExecutionUtility.queryList(securityDb, qs,
+						rs -> new String[] { rs.getString("ID"), rs.getString("TYPE"), rs.getString("NAME"),
+								rs.getString("USERNAME"), rs.getString("EMAIL") })) {
+					String id = row[0];
+					String type = ValueUtils.trimToNull(row[1]);
+					String name = row[2] != null && !row[2].isBlank() ? row[2] : row[3];
+					String[] nameAndEmail = new String[] { name, row[4] };
+					if (type == null) {
+						// an account with no login type stands for its id under any login type,
+						// unless the id's account with that type is read
+						for (Pair<String, String> user : wanted) {
+							if (id.equals(user.getValue0())) {
+								found.putIfAbsent(user, nameAndEmail);
+							}
+						}
+						continue;
+					}
+					Pair<String, String> exact = Pair.with(id, type);
+					if (wanted.contains(exact)) {
+						found.put(exact, nameAndEmail);
+					}
+					Pair<String, String> untyped = Pair.with(id, null);
+					if (wanted.contains(untyped)) {
+						found.putIfAbsent(untyped, nameAndEmail);
+					}
+				}
+			} catch (Exception e) {
+				throw new IllegalStateException("Failed to read the names of the users", e);
 			}
 		}
-		return userMap;
+		return found;
+	}
+
+	/**
+	 * The login types each id has in SMSS_USER, such as NATIVE and MICROSOFT for an
+	 * id two providers issued.
+	 *
+	 * @param userIds the ids to look up
+	 * @return each id that has a login, with its login types; an id with no login
+	 *         is left out
+	 */
+	public static Map<String, Set<String>> getLoginTypes(Collection<String> userIds) {
+		Map<String, Set<String>> typesById = new HashMap<>();
+		for (Account account : readAccounts(userIds)) {
+			if (account.hasLoginType()) {
+				typesById.computeIfAbsent(account.id(), id -> new HashSet<>()).add(account.type());
+			}
+		}
+		return typesById;
+	}
+
+	/**
+	 * Reads the accounts of each id in SMSS_USER, those kept with no login type
+	 * included.
+	 *
+	 * @param userIds the ids to look up
+	 * @return their accounts, in no set order; an id with no account has none
+	 * @throws IllegalStateException when the security database cannot be read
+	 */
+	static List<Account> readAccounts(Collection<String> userIds) {
+		List<Account> accounts = new ArrayList<>();
+		if (userIds == null || userIds.isEmpty()) {
+			return accounts;
+		}
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		for (List<String> batch : Lists.partition(new ArrayList<>(new LinkedHashSet<>(userIds)),
+				LOGIN_TYPE_BATCH_SIZE)) {
+			String placeholders = String.join(", ", Collections.nCopies(batch.size(), "?"));
+			try {
+				QueryExecutionUtility.queryList(securityDb,
+						"SELECT ID, TYPE, DATECREATED FROM SMSS_USER WHERE ID IN (" + placeholders + ")", ps -> {
+							int index = 1;
+							for (String id : batch) {
+								ps.setString(index++, id);
+							}
+						}, rs -> new Account(rs.getString(1), rs.getString(2), rs.getTimestamp(3)), accounts);
+			} catch (Exception e) {
+				throw new IllegalStateException("Failed to read the login types of the users", e);
+			}
+		}
+		return accounts;
 	}
 
 }
