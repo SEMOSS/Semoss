@@ -269,6 +269,45 @@ public class AbstractFunctionEngineUnitTests extends SemossUnitTest {
 	}
 
 	@Test
+	void testRequiredIsAFlatListOfNames() {
+		engine.setFunctionName("fn");
+		engine.setFunctionDescription("desc");
+		engine.setParameters(List.of(new FunctionParameter("a", "string", "first"), new FunctionParameter("b", "string", "second")));
+		engine.setRequiredParameters(List.of("a", "b"));
+
+		JSONObject functionJson = engine.getFunctionDefintionJson();
+
+		assertEquals(2, functionJson.getJSONArray("required").length());
+		assertEquals("a", functionJson.getJSONArray("required").getString(0));
+		assertEquals("b", functionJson.getJSONArray("required").getString(1));
+	}
+
+	@Test
+	void testReopeningWithoutParametersDropsTheOldOnes() throws Exception {
+		Properties first = new Properties();
+		first.setProperty(Constants.ENGINE, "asdf-1234");
+		first.setProperty(Constants.ENGINE_ALIAS, "engine_name");
+		first.setProperty(IFunctionEngine.NAME_KEY, "fn");
+		first.setProperty(IFunctionEngine.DESCRIPTION_KEY, "desc");
+		first.setProperty(IFunctionEngine.PARAMETER_KEY,
+				"[{\"parameterName\":\"a\",\"parameterType\":\"string\",\"parameterDescription\":\"x\"}]");
+		first.setProperty(IFunctionEngine.REQUIRED_PARAMETER_KEY, "[\"a\"]");
+		engine.setBasic(true);
+		engine.open(first);
+		assertEquals(1, engine.getParameters().size());
+
+		Properties second = new Properties();
+		second.setProperty(Constants.ENGINE, "asdf-1234");
+		second.setProperty(Constants.ENGINE_ALIAS, "engine_name");
+		second.setProperty(IFunctionEngine.NAME_KEY, "fn");
+		second.setProperty(IFunctionEngine.DESCRIPTION_KEY, "desc");
+		engine.open(second);
+
+		assertTrue(engine.getParameters() == null || engine.getParameters().isEmpty());
+		assertTrue(engine.getRequiredParameters() == null || engine.getRequiredParameters().isEmpty());
+	}
+
+	@Test
 	void testGetSetEngineId() throws Exception {
 		String testEngine = "asdf-1234";
 		openEngine(engine, null); // set initial engine id

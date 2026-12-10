@@ -293,6 +293,7 @@ public final class AutomationDefinitionValidator {
 			validateOptionalConfigObject(nodeId, config, AutomationConstants.CONFIG_PARAM_VALUES);
 		}
 		case FUNCTION_EXECUTE -> requireConfigObject(nodeId, config, "arguments");
+		case API_REQUEST -> validateApiRequestConfig(nodeId, config);
 		case APP_PIXEL -> requireConfigString(nodeId, config, "pixel");
 		case EXPORT_TEMPLATE_PPTX -> validateTemplatePptxConfig(nodeId, config);
 		case AGENT_RUN -> {
@@ -343,6 +344,47 @@ public final class AutomationDefinitionValidator {
 		case TRIGGER_START, DEVELOPER_PYTHON -> {
 			// These node types have no additional required configuration here.
 		}
+		}
+	}
+
+	/**
+	 * Validates an {@code api.request} node's configuration: a REST engine and the
+	 * values for its parameters. The engine itself defines the request. Public so
+	 * the request-test Pixel applies the rules a saved node does.
+	 *
+	 * @param nodeId node whose configuration is being validated
+	 * @param config generated node configuration
+	 */
+	public static void validateApiRequestConfig(String nodeId, Map<String, Object> config) {
+		requireConfigString(nodeId, config, AutomationConstants.CONFIG_ENGINE_ID);
+		requireConfigObject(nodeId, config, AutomationConstants.CONFIG_API_ARGUMENTS);
+	}
+
+	/**
+	 * Checks a node's argument names against the parameters its REST engine
+	 * declares. A value that is a scope reference counts as provided.
+	 *
+	 * @param parameters the engine's parameters
+	 */
+	public static void validateApiArguments(String nodeId, Map<String, Object> config,
+			java.util.Collection<prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec> parameters) {
+		Object raw = config.get(AutomationConstants.CONFIG_API_ARGUMENTS);
+		Map<?, ?> arguments = raw instanceof Map<?, ?> map ? map : Map.of();
+		Set<String> known = new java.util.LinkedHashSet<>();
+		parameters.forEach(spec -> known.add(spec.name()));
+		for (Object name : arguments.keySet()) {
+			if (!known.contains(String.valueOf(name))) {
+				throw new IllegalArgumentException("API request node '" + nodeId + "' has no parameter '" + name
+						+ "' on its REST engine; the engine accepts " + (known.isEmpty() ? "no parameters" : known) + ".");
+			}
+		}
+		for (var spec : parameters) {
+			Object value = arguments.get(spec.name());
+			boolean provided = value != null && !(value instanceof String text && text.isBlank());
+			if (spec.required() && !provided) {
+				throw new IllegalArgumentException("API request node '" + nodeId + "' needs a value for parameter '"
+						+ spec.name() + "'.");
+			}
 		}
 	}
 

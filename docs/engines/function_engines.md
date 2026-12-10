@@ -66,17 +66,20 @@ To create a new `FUNCTION` engine:
     *   May also include Python environment details if not globally managed.
 
 ### `prerna.engine.impl.function.RESTFunctionEngine`
-*   **Purpose**: Allows SEMOSS to make calls to external REST APIs and treat these API endpoints as callable functions.
+*   **Purpose**: One reusable REST call. The engine holds *where* the call goes, *how it signs in*, and *what it sends* (method, path, query, headers, body), with `{{placeholders}}` that become the call's parameters. The same engine can be used by the **API Request** automation node, by the `function.execute` node, and by an agent as a tool; each caller only supplies the parameter values.
 *   **Implementation Highlights**:
-    *   The `execute()` method would use an HTTP client library (e.g., Apache HttpClient, OkHttp) to construct an HTTP request (GET, POST, PUT, etc.).
-    *   It maps the input `parameterValues` to HTTP query parameters, path parameters, request headers, or the request body (often JSON) based on how the function engine is configured in its SMSS file.
-    *   Handles sending the request, receiving the response, and parsing the response body (e.g., from JSON into a Java Map or List).
+    *   `HttpRequestTemplate` parses and validates the call and renders it for one set of values. Path and query values are percent-encoded, header values cannot contain line breaks, and in a JSON body a placeholder inside quotes inserts escaped text while a bare placeholder inserts a typed value.
+    *   Query, header and form-body values are **rows** (`name`, `value`, `enabled`, `description`), as in Bruno or Postman. A disabled row is kept but never sent, and its placeholders are not parameters. A name can repeat in the query. The older plain-object form (`{"name": "value"}`) is still read.
+    *   `HttpCallRunner` sends it safely: the call cannot leave the base URL's host, internal addresses are never called (checked on the resolved IP) unless an administrator lists the host in `ALLOWED_INTERNAL_HOSTS`, redirects are not followed, and the response body is capped (1 MB from an automation node, 100 KB from `execute()` for agents). Every HTTP status is returned as a result; only a call that gets no response throws.
+    *   `execute()` returns `{status, headers, body, truncated, durationMs}`. Subtype is `REST`; create one with `CreateFunctionEngine` and `FUNCTION_TYPE=REST`, change one with `UpdateRestFunctionEngine` (owner or admin).
+    *   **Engines created before templates existed** (`URL`, `HEADERS`, `CONTENT_TYPE`, no `BASE_URL`) still run on the code they always ran on, so nothing about them changes until someone saves them: every argument given goes in the query for GET and HEAD and in the JSON or form body for PUT and POST, the response body comes back as text, a status outside 2xx throws, redirects are followed and the usual URL allow and block lists apply. `GetRestFunctionEngineInfo` shows them in the new shape (`legacy: true`) for the editor; their credential headers (`Authorization`, anything the platform treats as a secret by name) come back with an empty value and `masked: true`. Saving one in the editor replaces the old settings with the new ones, after which it follows the rules above.
 *   **SMSS Configuration**:
-    *   `API_ENDPOINT_URL`: The base URL of the REST API.
-    *   `HTTP_METHOD`: The HTTP method to use (e.g., "GET", "POST").
-    *   Authentication details: This could involve properties for API keys (e.g., `API_KEY_HEADER_NAME`, `API_KEY_VALUE`), OAuth2 token URLs and credentials, or other auth mechanisms.
-    *   `FUNCTION_NAME`, `FUNCTION_DESCRIPTION`, `FUNCTION_PARAMETERS` (defining how these map to the API request), `FUNCTION_REQUIRED_PARAMETERS`.
-    *   Potentially, mappings for request/response content types.
+    *   `BASE_URL` (required): `http(s)://host[/base/path]`, no credentials, query string or fragment.
+    *   `AUTH_TYPE`: `none` (default), `bearer`, `basic`, or `api_key`; `AUTH_VALUE`: the secret (a sensitive key, concealed when settings are shown); `AUTH_USERNAME` (basic); `AUTH_HEADER_NAME` (api_key, default `X-Api-Key`).
+    *   `HTTP_METHOD` (GET default; GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS), `REQUEST_PATH` (starts with `/`, may use `{{name}}`), `REQUEST_QUERY` and `REQUEST_HEADERS` (JSON lists of rows; credential headers are rejected), `BODY_TYPE` (`none`, `json`, `form`, `raw`), `REQUEST_BODY` (for `form`, a JSON list of rows), `TIMEOUT_SECONDS` (1 to 120, default 30).
+    *   `FUNCTION_PARAMETERS` (optional types and descriptions for the placeholders), `PARAMETER_DEFAULTS` (a JSON object; a parameter without a default is required), plus `FUNCTION_NAME` and `FUNCTION_DESCRIPTION`, which agents see.
+    *   Global setting `ALLOWED_INTERNAL_HOSTS` (comma-separated host names): internal hosts a REST engine may call. Empty by default, so internal addresses are blocked.
+*   **Safety**: `GetRestFunctionEngineInfo` returns the call's template, parameters, base URL and auth type, never a secret. `UpdateRestFunctionEngine` is owner or admin only, and a stored secret is kept only when the auth type is unchanged. A saved engine is tried with `ExecuteFunctionEngine`, as any function is.
 
 ### `prerna.engine.impl.function.AbstractReactorFunctionEngine`
 *   **Purpose**: An interesting meta-engine that can wrap an existing SEMOSS Reactor, exposing its functionality as if it were a standard function engine.

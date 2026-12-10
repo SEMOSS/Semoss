@@ -949,6 +949,8 @@ public class Constants {
 
 	public static final String WHITE_LIST_DOMAINS = "WHITE_LIST_DOMAINS";
 	public static final String BLACK_LIST_DOMAINS = "BLACK_LIST_DOMAINS";
+	/** Comma-separated host names that REST function engines may call even though they are internal. */
+	public static final String ALLOWED_INTERNAL_HOSTS = "ALLOWED_INTERNAL_HOSTS";
 
 	public static final String SMSS_USER_NAME = "name";
 	public static final String SMSS_USER_EMAIL = "email";
