@@ -2868,7 +2868,7 @@
 		<dependency>
 			<groupId>org.elasticsearch.plugin</groupId>
 			<artifactId>x-pack-sql-jdbc</artifactId>
-			<version>9.5.5</version>
+			<version>9.6.0</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.opensearch.driver/opensearch-sql-jdbc -->
 		<dependency>
