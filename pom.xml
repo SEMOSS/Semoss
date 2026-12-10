@@ -2875,6 +2875,20 @@
 			<groupId>org.opensearch.driver</groupId>
 			<artifactId>opensearch-sql-jdbc</artifactId>
 			<version>1.4.0.1</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-codec</groupId>
+					<artifactId>commons-codec</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>commons-logging</groupId>
+					<artifactId>commons-logging</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.apache.httpcomponents</groupId>
+					<artifactId>httpclient</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.xeustechnologies/jcl-core -->
 		<dependency>
