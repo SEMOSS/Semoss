@@ -124,6 +124,11 @@ jobs:
               grep -q "javax.net.ssl.trustStoreProvider=BCFIPS" "$TOMCAT_HOME/bin/setenv.sh"
               grep -q "approved_only=true" "$TOMCAT_HOME/bin/setenv.sh"
               grep -q "java.security.properties==" "$TOMCAT_HOME/bin/setenv.sh"
+              # Without these two, Netty and gRPC do TLS with BoringSSL instead of
+              # BCJSSE and nothing fails. The leading -D keeps the first pattern
+              # from matching the gRPC line, which ends with the same text.
+              grep -q -- "-Dio.netty.handler.ssl.noOpenSsl=true" "$TOMCAT_HOME/bin/setenv.sh"
+              grep -q -- "-Dio.grpc.netty.shaded.io.netty.handler.ssl.noOpenSsl=true" "$TOMCAT_HOME/bin/setenv.sh"
               # the JDK default must stay usable or Maven, keytool and the
               # Playwright installer lose TLS inside the image build
               grep -q "^security.provider.1=SUN" "$JAVA_HOME/conf/security/java.security"
@@ -135,9 +140,17 @@ jobs:
               test ! -e "$JAVA_HOME/lib/fips"
               test ! -e "$JAVA_HOME/lib/security/cacerts.bcfks"
               test ! -e "$JAVA_HOME/conf/security/java.security.fips"
-              ! grep -q "BouncyCastleFipsProvider" "$JAVA_HOME/conf/security/java.security"
-              ! grep -q "approved_only" "$TOMCAT_HOME/bin/setenv.sh"
-              ! grep -q "trustStoreProvider" "$TOMCAT_HOME/bin/setenv.sh"
+              # set -e ignores a failure from a command that starts with !, so
+              # this exits by itself.
+              must_not_contain() {
+                if grep -q "$2" "$1"; then
+                  echo "standard image has $2 in $1" >&2
+                  exit 1
+                fi
+              }
+              must_not_contain "$JAVA_HOME/conf/security/java.security" "BouncyCastleFipsProvider"
+              must_not_contain "$TOMCAT_HOME/bin/setenv.sh" "approved_only"
+              must_not_contain "$TOMCAT_HOME/bin/setenv.sh" "trustStoreProvider"
               echo "standard variant verified clean"
             fi
           '

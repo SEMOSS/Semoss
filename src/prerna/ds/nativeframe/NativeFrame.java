@@ -92,7 +92,6 @@ public class NativeFrame extends AbstractTableDataFrame {
 		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.JENA);
 		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.JENA_TDB);
 		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.RDBMS);
-		cacheEngines.add(IDatabaseEngine.DATABASE_TYPE.NEO4J);
 	}
 
 	private SelectQueryStruct originalQs;

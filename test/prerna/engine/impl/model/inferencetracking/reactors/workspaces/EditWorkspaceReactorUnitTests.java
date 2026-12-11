@@ -223,9 +223,9 @@ class EditWorkspaceReactorUnitTests {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		NounStore store = new NounStore("edit-workspace-test");
-		store.makeNoun(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(AGENT);
-		store.makeNoun(AbstractWorkspaceReactor.NAME).addLiteral("Research");
-		values.forEach((key, value) -> store.makeNoun(key).addLiteral(value));
+		store.makeGenRowStruct(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(AGENT);
+		store.makeGenRowStruct(AbstractWorkspaceReactor.NAME).addLiteral("Research");
+		values.forEach((key, value) -> store.makeGenRowStruct(key).addLiteral(value));
 		EditWorkspaceReactor reactor = new EditWorkspaceReactor();
 		reactor.setInsight(insight);
 		reactor.setNounStore(store);

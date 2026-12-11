@@ -87,9 +87,9 @@ class RunAutomationDefinitionReactorUnitTests {
 		RunAutomationDefinitionReactor reactor = new RunAutomationDefinitionReactor();
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("all");
-		store.makeNoun("json").addLiteral(json);
+		store.makeGenRowStruct("json").addLiteral(json);
 		if (withPythonSource) {
-			store.makeNoun("nodeSources").addLiteral("{\"work\":\"def run(scope):\\n    return 1\\n\"}");
+			store.makeGenRowStruct("nodeSources").addLiteral("{\"work\":\"def run(scope):\\n    return 1\\n\"}");
 		}
 		reactor.setNounStore(store);
 		return reactor;

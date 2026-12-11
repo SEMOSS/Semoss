@@ -49,8 +49,7 @@ Use the active workbench's engine ID, catalog subtype, and permissions. Generate
 | --- | --- | --- |
 | Relational (`IRDBMSEngine`) | `SqlQuery`; `SqlQueryBase64` for encoded SQL via `runPixel` | Physical tables/columns; dialect from the tool description |
 | RDF (`IRDFDatabase`: Jena, Sesame, RDF4J, etc.) | `SparqlQuery` / `SparqlQueryBase64`, SELECT only | Actual RDF classes, predicates, and resource URIs |
-| Tinker, JanusGraph, DataStax graph | `Database(...) \| Select(...) \| Collect(...)` via reactor-help `runPixel` | Logical concepts/properties; translated to Gremlin internally |
-| Neo4j | Structured `Database \| Select \| Collect` via `runPixel` | Logical metamodel names; backend dialect is Cypher |
+| Tinker graph | `Database(...) \| Select(...) \| Collect(...)` via reactor-help `runPixel` | Logical concepts/properties; translated to Gremlin internally |
 | Unknown or other implementation | Establish a supported route from its capability description | Do not assume SQL, SPARQL, or Gremlin |
 
 `GetDatabaseCategory(engine=["<engine-id>"])` can supply missing category context, but SQL/RDF/NoSQL/Unknown is only a broad classification. NoSQL does not mean Gremlin, and Unknown does not imply SQL. Prefer the engine-specific tool descriptions.
@@ -89,9 +88,9 @@ For a confirmed logical concept `Person` with property `age`, a bounded structur
 Database(database=["<active-engine-id>"]) | Select(Person__age) | Collect(50);
 ```
 
-The engine builds a traversal from the query structure. There is no registered `GremlinQuery` reactor. Tinker and DataStax string `execQuery` methods are unimplemented; JanusGraph inherits the Tinker path. Wrapping `g.V()` in `Query(...)` does not provide raw Gremlin support. Neo4j has a structured query path but uses Cypher as its native dialect.
+The engine builds a traversal from the query structure. There is no registered `GremlinQuery` reactor. The string `execQuery` method of a Tinker engine does not run Gremlin, and wrapping `g.V()` in `Query(...)` does not provide raw Gremlin support.
 
-Graph missing properties, traversal multiplicity, and deduplication can differ from SQL row/null semantics. For Gremlin-backed engines, some analytical expressions are evaluated by the platform over traversal results rather than pushed down as native aggregates. Establish the input population and resource implications before interpreting them as whole-graph results. Consult the specific selector's contract when needed.
+Graph missing properties, traversal multiplicity, and deduplication can differ from SQL row/null semantics. For Tinker engines, some analytical expressions are evaluated by the platform over traversal results rather than pushed down as native aggregates. Establish the input population and resource implications before interpreting them as whole-graph results. Consult the specific selector's contract when needed.
 
 ## Adapt to results and errors
 
