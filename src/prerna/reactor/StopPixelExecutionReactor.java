@@ -68,18 +68,23 @@ public class StopPixelExecutionReactor extends AbstractReactor {
 			throw new IllegalArgumentException("User does not have permission to stop this pixel job");
 		}
 
-		String insightId = null;
-		if (jobRunner != null && jobRunner.getInsight() != null) {
-			insightId = jobRunner.getInsight().getInsightId();
+		InterruptResult interruptResult = jobManager.interruptThread(jobId);
+		String message = switch (interruptResult) {
+			case CANCEL_REQUESTED -> "Cancel requested for pixel job " + jobId;
+			case ALREADY_DONE -> "Pixel job " + jobId + " already completed";
+			case NOT_FOUND -> "Pixel job " + jobId + " not found";
+		};
+		if (interruptResult != InterruptResult.CANCEL_REQUESTED) {
+			return new NounMetadata(message, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
 		}
+
+		String insightId = jobRunner.getInsight().getInsightId();
 
 		// generic terminal envelope so any subscriber sees cancel without waiting on
 		// status polling
 		JobStreamEnvelopes.jobCancelled(jobId, "user-requested");
 
-		InterruptResult interruptResult = jobManager.interruptThread(jobId);
-
-		SocketClient pySocketClient = user == null ? null : user.getPythonSocketClient(false);
+		SocketClient pySocketClient = user.getPythonSocketClient(false);
 		if (pySocketClient != null && (insightId != null || jobId != null)) {
 			pySocketClient.interruptInsightJob(insightId, jobId);
 		}
@@ -102,14 +107,6 @@ public class StopPixelExecutionReactor extends AbstractReactor {
 		cleanupThread.setDaemon(true);
 		cleanupThread.start();
 
-		String message;
-		if (interruptResult == InterruptResult.CANCEL_REQUESTED) {
-			message = "Cancel requested for pixel job " + jobId;
-		} else if (interruptResult == InterruptResult.ALREADY_DONE) {
-			message = "Pixel job " + jobId + " already completed";
-		} else {
-			message = "Pixel job " + jobId + " not found";
-		}
 		return new NounMetadata(message, PixelDataType.CONST_STRING, PixelOperationType.OPERATION);
 	}
 
