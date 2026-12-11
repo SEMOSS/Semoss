@@ -1,0 +1,19 @@
+# Terraform working files and anything that can hold secrets or state
+.terraform/
+.build/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+!terraform.tfvars.example
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+# Lambda package is built by the archive provider, never committed
+*.zip
+__pycache__/
+*.pyc

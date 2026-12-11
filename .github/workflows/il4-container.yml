@@ -108,6 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest discover -s tests -v
+          python3 -I -m unittest discover -s deploy/terraform/pipeline/tests -v
           sh -n entrypoint.sh conf/setenv.sh python-dependencies/install.sh
 
       - name: Log in to Iron Bank

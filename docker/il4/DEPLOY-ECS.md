@@ -1,5 +1,9 @@
 # Deploying the IL4 image on Amazon ECS (Fargate): step by step
 
+> **Start with [deploy/DEPLOY-GOVCLOUD.md](./deploy/DEPLOY-GOVCLOUD.md).** It deploys the same image with Terraform, on
+> S3 object storage and ZooKeeper cluster mode. The steps below are the earlier manual walk-through on a shared
+> EFS volume; they remain a useful reference for what each piece does, but are not the current path.
+
 Every step below was performed in a GovCloud rehearsal and test environment
 (`us-gov-west-1`, AWS CLI partition `aws-us-gov`). Follow them in order; each
 ends with a check, so you know the step worked before the next one depends on it.
