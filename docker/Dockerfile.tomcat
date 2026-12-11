@@ -254,6 +254,12 @@ RUN if [ "$FIPS_ENABLED" != "true" ]; then echo "FIPS_ENABLED=$FIPS_ENABLED - sk
 	  echo '# of at load time.'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Djavax.net.ssl.trustStoreProvider=BCFIPS"'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Djavax.net.ssl.trustStorePassword=changeit"'; \
+	  echo '# Netty does TLS with BoringSSL when netty-tcnative is on the classpath,'; \
+	  echo '# as it is in WEB-INF/lib, and BoringSSL bypasses the provider list. This'; \
+	  echo '# makes Netty use BCJSSE. gRPC carries its own copy of Netty, which has a'; \
+	  echo '# property of its own.'; \
+	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Dio.netty.handler.ssl.noOpenSsl=true"'; \
+	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Dio.grpc.netty.shaded.io.netty.handler.ssl.noOpenSsl=true"'; \
 	  echo '# Session id entropy. conf/context.xml reads these; without them Tomcat'; \
 	  echo '# defaults to SHA1PRNG, which BCFIPS does not implement, so JSESSIONID'; \
 	  echo '# generation silently falls through to SUN.'; \

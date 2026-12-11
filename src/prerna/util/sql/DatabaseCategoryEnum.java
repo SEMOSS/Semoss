@@ -71,8 +71,6 @@ public enum DatabaseCategoryEnum {
 		String upperRdbmsType = rdbmsType.toUpperCase().trim();
 		switch (upperRdbmsType) {
 		case "MONGODB":
-		case "NEO4J":
-		case "JANUSGRAPH":
 		case "TINKER":
 			return NOSQL;
 		case "JENA":

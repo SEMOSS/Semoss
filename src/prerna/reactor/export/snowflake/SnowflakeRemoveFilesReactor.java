@@ -54,7 +54,7 @@ public class SnowflakeRemoveFilesReactor extends AbstractReactor {
 	public NounMetadata execute() {
 		organizeKeys();
 		String databaseId = this.keyValue.get(this.keysToGet[0]);
-		if (!SecurityEngineUtils.userCanViewEngine(this.insight.getUser(), databaseId)) {
+		if (!SecurityEngineUtils.userCanEditEngine(this.insight.getUser(), databaseId)) {
 			throw new IllegalArgumentException(
 					"Database " + databaseId + " does not exist or user does not have access to database");
 		}

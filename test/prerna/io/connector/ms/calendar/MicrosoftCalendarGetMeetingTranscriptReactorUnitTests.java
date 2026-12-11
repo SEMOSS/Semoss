@@ -74,15 +74,18 @@ class MicrosoftCalendarGetMeetingTranscriptReactorUnitTests {
 	private static final String TRANSCRIPTS = "/me/onlineMeetings/MTG1/transcripts";
 	private static final String AS_VTT = "?$format=text/vtt";
 
-	/** A transcript the way Teams writes one: cue ids, Windows line ends, a cue over two lines. */
+	/**
+	 * A transcript the way Teams writes one: cue ids, Windows line ends, a cue over
+	 * two lines.
+	 */
 	private static final String VTT = "WEBVTT\r\n\r\n" + "abc/1-0\r\n00:00:01.000 --> 00:00:03.000\r\n"
 			+ "<v Ada Lovelace>Hello all.</v>\r\n\r\n" + "abc/2-0\r\n00:00:03.500 --> 00:00:06.000\r\n"
 			+ "<v Ada Lovelace>Shall we\r\nstart?</v>\r\n\r\n" + "abc/3-0\r\n00:00:06.500 --> 00:00:07.000\r\n"
 			+ "<v Grace Hopper>Yes.</v>\r\n";
 
 	/**
-	 * What Graph answers, by a part of the url asked for: a body, or the failure
-	 * to throw. The longest part a url holds is the one meant, so a transcript's
+	 * What Graph answers, by a part of the url asked for: a body, or the failure to
+	 * throw. The longest part a url holds is the one meant, so a transcript's
 	 * content is not taken for the list it is in.
 	 */
 	private final Map<String, Object> graph = new HashMap<>();
@@ -144,7 +147,8 @@ class MicrosoftCalendarGetMeetingTranscriptReactorUnitTests {
 	@Test
 	void aOneOffMeetingHeldAtAnotherTimeStillReadsItsNewestTranscripts() {
 		graph.put("/events/", event(false));
-		// nobody met at the time planned, and the link was met on each of the seven days after
+		// nobody met at the time planned, and the link
+		// was met on each of the seven days after
 		List<Map<String, Object>> held = new ArrayList<>();
 		for (int day = 13; day < 20; day++) {
 			held.add(Map.of("id", "t-" + day, "createdDateTime", "2026-11-" + day + "T10:00:00Z"));
@@ -233,14 +237,18 @@ class MicrosoftCalendarGetMeetingTranscriptReactorUnitTests {
 		// words that came without cues are kept as they are
 		assertEquals(List.of("Hello all.", "Yes."),
 				MicrosoftCalendarEventMapper.transcriptLines("Hello all.\n\n  Yes.  \n"));
-		// one speaker who goes on starts a new line now and then, under their name again
+		// one speaker who goes on starts a new line
+		// now and then, under their name again
 		String cue = "00:00:01.000 --> 00:00:02.000\n<v Ada Lovelace>" + "x".repeat(400) + "</v>\n\n";
 		List<String> lines = MicrosoftCalendarEventMapper.transcriptLines("WEBVTT\n\n" + cue.repeat(5));
 		assertEquals(2, lines.size());
 		assertTrue(lines.stream().allMatch(line -> line.startsWith("Ada Lovelace: x")));
 	}
 
-	/** The event the transcript is asked for, a sitting of a weekly series or a one-off. */
+	/**
+	 * The event the transcript is asked for, a sitting of a weekly series or a
+	 * one-off.
+	 */
 	private static String event(boolean recurring) {
 		return event(recurring, true);
 	}
@@ -272,7 +280,9 @@ class MicrosoftCalendarGetMeetingTranscriptReactorUnitTests {
 		return GSON.toJson(page);
 	}
 
-	/** A refusal the way the http helper reports one, with Graph's code in the body. */
+	/**
+	 * A refusal the way the http helper reports one, with Graph's code in the body.
+	 */
 	private static HttpStatusException refused(int status, String code) {
 		return new HttpStatusException("GET request returned HTTP " + status
 				+ ". Response body: {\"error\":{\"code\":\"Forbidden\",\"innerError\":{\"code\":\"" + code + "\"}}}",
@@ -293,9 +303,9 @@ class MicrosoftCalendarGetMeetingTranscriptReactorUnitTests {
 		MicrosoftCalendarGetMeetingTranscriptReactor reactor = new MicrosoftCalendarGetMeetingTranscriptReactor();
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("all");
-		store.makeNoun("id").addLiteral("evt-1");
+		store.makeGenRowStruct("id").addLiteral("evt-1");
 		if (offset != null) {
-			store.makeNoun("offset").addLiteral(offset);
+			store.makeGenRowStruct("offset").addLiteral(offset);
 		}
 		reactor.setNounStore(store);
 		return (Map<?, ?>) reactor.execute().getValue();
