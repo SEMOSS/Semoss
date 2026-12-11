@@ -62,16 +62,16 @@ class BrainRememberReactorUnitTests {
 		};
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("remember");
-		arguments.forEach((key, value) -> store.makeNoun(key).addLiteral(value));
+		arguments.forEach((key, value) -> store.makeGenRowStruct(key).addLiteral(value));
 		reactor.setNounStore(store);
 		return reactor;
 	}
 
-	// as the model called it in a chat opened from a brief: the routine never read the memory it saved
+	// as the model called it in a chat opened from a
+	// brief: the routine never read the memory it saved
 	@Test
 	void aNewPreferenceInAChatOpenedFromARoutineIsRefusedWithWhereItBelongs() {
-		when(room.getOptionsMap())
-				.thenReturn(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE_CHAT, WorkInboxRoutine.ID));
+		when(room.getOptionsMap()).thenReturn(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE_CHAT, WorkInboxRoutine.ID));
 		try (MockedStatic<BrainMemoryUtils> memory = mockStatic(BrainMemoryUtils.class, CALLS_REAL_METHODS)) {
 			memory.when(() -> BrainMemoryUtils.requireAssistantMemory(user)).thenAnswer(call -> null);
 			memory.when(() -> BrainMemoryUtils.remember(any(), anyMap(), any())).thenReturn(Map.of("status", "saved"));
@@ -84,10 +84,12 @@ class BrainRememberReactorUnitTests {
 			memory.verify(() -> BrainMemoryUtils.remember(any(), anyMap(), any()), never());
 
 			// a fact, and a correction of a memory, are still memories there
-			assertEquals("saved", ((Map<?, ?>) reactor(Map.of("text", "Dana now manages Acme.", "kind", "fact",
-					"everywhere", "true")).execute().getValue()).get("status"));
-			assertEquals("saved", ((Map<?, ?>) reactor(Map.of("text", "The owner prefers formal replies.", "kind",
-					"preference", "replaces", "m:abc")).execute().getValue()).get("status"));
+			assertEquals("saved",
+					((Map<?, ?>) reactor(Map.of("text", "Dana now manages Acme.", "kind", "fact", "everywhere", "true"))
+							.execute().getValue()).get("status"));
+			assertEquals("saved", ((Map<?, ?>) reactor(
+					Map.of("text", "The owner prefers formal replies.", "kind", "preference", "replaces", "m:abc"))
+					.execute().getValue()).get("status"));
 			memory.verify(() -> BrainMemoryUtils.remember(any(), anyMap(), any()), times(2));
 		}
 	}

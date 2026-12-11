@@ -88,10 +88,13 @@ class CreateModelEngineTokenLimitsUnitTests {
 		when(insight.getUser()).thenReturn(user);
 		CreateModelEngineReactor reactor = new CreateModelEngineReactor();
 		reactor.setInsight(insight);
-		reactor.getNounStore().makeNoun(nameKey).add(new NounMetadata("Test Model", PixelDataType.CONST_STRING));
-		reactor.getNounStore().makeNoun(ReactorKeysEnum.MODEL_DETAILS.getKey())
-				.add(new NounMetadata(Map.of(IModelEngine.MODEL_TYPE, "REMOTE", Constants.MODEL, "test-model",
-						Constants.CONTEXT_WINDOW, 1_000_000L, Constants.MAX_TOKENS, 64_000L), PixelDataType.MAP));
+		reactor.getNounStore().makeGenRowStruct(nameKey)
+				.add(new NounMetadata("Test Model", PixelDataType.CONST_STRING));
+		reactor.getNounStore().makeGenRowStruct(ReactorKeysEnum.MODEL_DETAILS.getKey())
+				.add(new NounMetadata(
+						Map.of(IModelEngine.MODEL_TYPE, "REMOTE", Constants.MODEL, "test-model",
+								Constants.CONTEXT_WINDOW, 1_000_000L, Constants.MAX_TOKENS, 64_000L),
+						PixelDataType.MAP));
 		AtomicReference<String> engineId = new AtomicReference<>();
 		AtomicReference<Map<String, Object>> saved = new AtomicReference<>();
 		IOException initializationFailure = new IOException("Initialization failed");
@@ -108,7 +111,8 @@ class CreateModelEngineTokenLimitsUnitTests {
 							assertNotNull(saved.get(), "Model settings must be saved before engine.open");
 							assertEquals(1_000_000L, saved.get().get(Constants.CONTEXT_WINDOW));
 							assertEquals(64_000L, saved.get().get(Constants.MAX_TOKENS));
-							if (failInitialization) throw initializationFailure;
+							if (failInitialization)
+								throw initializationFailure;
 							return null;
 						}).when(model).open(anyString()))) {
 			utility.when(() -> Utility.validateName("Test Model")).thenReturn(true);
@@ -122,7 +126,8 @@ class CreateModelEngineTokenLimitsUnitTests {
 					});
 			uploads.when(() -> UploadUtilities.generateSpecificEngineFolder(any(), anyString(), anyString()))
 					.thenReturn(directory.toFile());
-			uploads.when(() -> UploadUtilities.createTemporaryModelSmss(anyString(), anyString(), anyString(), anyMap()))
+			uploads.when(
+					() -> UploadUtilities.createTemporaryModelSmss(anyString(), anyString(), anyString(), anyMap()))
 					.thenAnswer(invocation -> {
 						engineId.set(invocation.getArgument(0));
 						Map<String, Object> properties = invocation.getArgument(3);
@@ -143,7 +148,8 @@ class CreateModelEngineTokenLimitsUnitTests {
 				IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, reactor::execute);
 				assertSame(initializationFailure, failure.getCause());
 				engines.verify(() -> SecurityEngineUtils.deleteEngine(any(), anyString()), never());
-				uploads.verify(() -> UploadUtilities.cleanUpCreateNewError(any(), eq(engineId.get()), any(), isNull(), any()));
+				uploads.verify(
+						() -> UploadUtilities.cleanUpCreateNewError(any(), eq(engineId.get()), any(), isNull(), any()));
 				uploads.verify(() -> UploadUtilities.getEngineReturnData(any(), anyString()), never());
 			} else {
 				NounMetadata result = reactor.execute();

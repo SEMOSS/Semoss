@@ -259,44 +259,6 @@ public final class WrapperManager {
 				classLogger.debug("Engine execution time = {}ms", end - start);
 				break;
 			}
-			case JANUS_GRAPH: {
-				long start = System.currentTimeMillis();
-				genQueryString = false;
-				// since we dont do math on gremlin
-				// right now, we will just construct and return a QSExpressionIterator
-				GremlinInterpreter interpreter = (GremlinInterpreter) engine.getQueryInterpreter();
-				interpreter.setQueryStruct(qs);
-				RawGemlinSelectWrapper gdi = new RawGemlinSelectWrapper(interpreter, qs);
-				gdi.execute();
-				returnWrapper = new QueryStructExpressionIterator(gdi, qs);
-				returnWrapper.execute();
-				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
-				break;
-			}
-			case DATASTAX_GRAPH: {
-				long start = System.currentTimeMillis();
-				genQueryString = false;
-				// since we dont do math on gremlin
-				// right now, we will just construct and return a QSExpressionIterator
-				GremlinInterpreter interpreter = (GremlinInterpreter) engine.getQueryInterpreter();
-				interpreter.setQueryStruct(qs);
-				RawGemlinSelectWrapper gdi = new RawGemlinSelectWrapper(interpreter, qs);
-				gdi.execute();
-				returnWrapper = new QueryStructExpressionIterator(gdi, qs);
-				returnWrapper.execute();
-				long end = System.currentTimeMillis();
-				classLogger.debug("Engine execution time = {}ms", end - start);
-				break;
-			}
-//				case NEO4J_EMBEDDED : {
-//					returnWrapper = new Neo4jWrapper();
-//					break;
-//				}
-			case NEO4J: {
-				returnWrapper = new RawRDBMSSelectWrapper();
-				break;
-			}
 			default: {
 				classLogger.warn("No iterator found for type {}", engine.getDatabaseType());
 				break;
@@ -453,14 +415,6 @@ public final class WrapperManager {
 			// }
 			case WEB: {
 				returnWrapper = new WebWrapper();
-				break;
-			}
-//				case NEO4J_EMBEDDED : {
-//					returnWrapper = new Neo4jWrapper();
-//					break;
-//				}
-			case NEO4J: {
-				returnWrapper = new RawRDBMSSelectWrapper();
 				break;
 			}
 			default: {
