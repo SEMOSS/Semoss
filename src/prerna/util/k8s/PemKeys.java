@@ -54,7 +54,7 @@ import java.util.regex.Pattern;
  * families (FIPS and jdk18on), and when the FIPS pkix jar loads first it fails
  * on an EC key with a NoSuchMethodError.
  */
-final class PemKeys {
+public final class PemKeys {
 
 	static final int INTEGER = 0x02;
 	static final int BIT_STRING = 0x03;
@@ -98,7 +98,8 @@ final class PemKeys {
 		return certificates;
 	}
 
-	static PrivateKey privateKey(String pem, String what) {
+	/** Reads an unencrypted PEM private key. The label identifies the key in errors. */
+	public static PrivateKey privateKey(String pem, String what) {
 		byte[] curve = null;
 		for (Block block : blocks(pem, what)) {
 			if (block.encrypted() || block.type().equals("ENCRYPTED PRIVATE KEY")) {
