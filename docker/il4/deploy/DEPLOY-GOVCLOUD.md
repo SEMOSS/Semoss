@@ -34,7 +34,7 @@ responsibility, and keep real values (account ids, network ids, state, certifica
 2. **Deploy** with `terraform/runtime/`: copy `terraform.tfvars.example`, set the values in the table below, apply.
 3. **Fill the four TLS and CAC secrets** and start the tasks, as `terraform output -raw first_run` prints with your values.
 4. **Bootstrap** with `scripts/bootstrap.sh`: registers the first administrator (before any card login) and makes the Bedrock models public.
-5. **Verify** with `scripts/verify_deployment.sh`: checks the rollout, that the card is requested, that all eight system
+5. **Verify** with `scripts/verify_deployment.sh` (`VIA_EXEC=1` runs the application checks inside a task; see below): checks the rollout, that the card is requested, that all eight system
    databases are on PostgreSQL, that the platform apps were seeded into S3, and that the engine tags applied.
 6. **Deploy your app on SEMOSS** the normal way (the app import in the admin UI). Because storage is S3 and the apps and
    records are shared through the bucket and PostgreSQL, a task replacement or a second task sees the same apps.
@@ -62,15 +62,35 @@ Everything below is a variable or a secret; nothing in the repository is edited.
 
 ## What is proven and what is not
 
-Proven by tests in this repository: the image's renderers, seed steps, entrypoint order, server configuration
+**Proven by tests in this repository:** the image's renderers, seed steps, entrypoint order, server configuration
 (a card is requested), the vendored-jar patcher, the build recipe staying in step with the GitHub workflow, and that
-the deployment code carries no account, network or customer details. Both Terraform modules pass `fmt`, `validate` and
-a plan against placeholder values.
+the deployment code carries no account, network or customer details. Both Terraform modules pass `fmt` and `validate`.
 
-**Not yet proven end to end:** a build from this repository in CodeBuild, a first apply in a clean account, the three-node
-ZooKeeper ensemble, `bootstrap.sh` against a card-required deployment, and the read-only root filesystem option. The
-READMEs of both modules list their own unverified items. Treat the first run in a fresh account as the acceptance test and
-record what you change.
+**Proven in a clean-room run** (an empty GovCloud VPC with a NAT gateway, both modules applied from this repository):
+
+- The pipeline module built the image in CodeBuild from a pushed commit (unit tests, isolated checks, in-image smoke
+  test, immutable-tag push). The build is reproducible from the commit alone; the Monolith commit it uses is the
+  `MONOLITH_COMMIT` pin in `.github/workflows/il4-container.yml`.
+- The runtime module started two tasks behind the load balancer with RDS PostgreSQL, S3 storage and a single-node
+  ZooKeeper. `verify_deployment.sh` passed every check: eight system databases on PostgreSQL and none on H2, the
+  platform apps seeded into the KMS-encrypted bucket, engine tags applied, the Bedrock models written, no
+  database/TLS/credential errors, the API and web UI answering, and a certificate request in the TLS handshake.
+- SEMOSS connects to ZooKeeper and registers its cluster nodes.
+- A second `terraform plan` with unchanged inputs is empty, so a later apply (an image bump) changes only what you changed.
+
+**Not yet proven:** `bootstrap.sh` against a card-required deployment (it needs a real card; only `--dry-run` has run),
+a real CAC login, the three-node ZooKeeper ensemble, the read-only root filesystem option, and `create_vpc_endpoints`
+in a VPC with no NAT. The READMEs of both modules list their own unverified items. Treat your first run in your own
+account as the acceptance test and record what you change.
+
+**Known and harmless:** every task start logs `NoNode for /semoss_root/container/localhost:8888` from
+`UserDBLoader` ("Publishing the container to ZK"). That is SEMOSS publishing an optional per-user container
+address; it does not affect the service, and the reference deployment logs the same line.
+
+**If `verify_deployment.sh` cannot reach the load balancer from your machine:** the load balancer only admits
+`allowed_client_cidrs`, and a corporate TLS-inspection proxy answers with its own certificate and cannot pass a
+client-certificate handshake. Set `enable_execute_command = true`, apply, and rerun the script with `VIA_EXEC=1`
+(needs the Session Manager plugin); it then runs the application checks inside a task.
 
 ## Related documents
 
