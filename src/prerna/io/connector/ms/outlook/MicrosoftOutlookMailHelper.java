@@ -1314,9 +1314,7 @@ public class MicrosoftOutlookMailHelper {
 	 */
 	private void appendFolderLevel(String accessToken, String mailbox, String parentId, String parentPath, int depth,
 			int max, List<FolderNode> tree) {
-		String base = userPath(mailbox) + "/mailFolders";
-		String url = (parentId == null ? base : base + "/" + encode(parentId) + "/childFolders") + "?$top="
-				+ FOLDER_PAGE_SIZE + "&$select=" + TREE_FOLDER_FIELDS;
+		String url = folderChildrenUrl(mailbox, parentId) + "?$top=" + FOLDER_PAGE_SIZE + "&$select=" + TREE_FOLDER_FIELDS;
 		// a full tree asks Graph for nothing more, at this level or inside the folder it stopped on
 		while (url != null && tree.size() < max) {
 			Map<String, Object> page;
@@ -1360,12 +1358,30 @@ public class MicrosoftOutlookMailHelper {
 	 * @return the folders, each with its id, displayName and childFolderCount
 	 */
 	public List<Map<String, Object>> listFolderChildren(String accessToken, String mailbox, String parentId) {
-		String base = userPath(mailbox) + "/mailFolders";
-		String url = (parentId == null ? base : base + "/" + encode(parentId) + "/childFolders")
-				+ "?$top=100&$select=id,displayName,childFolderCount";
+		String url = folderChildrenUrl(mailbox, parentId) + "?$top=100&$select=id,displayName,childFolderCount";
 		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
 		throwOnError(response, "list the folders of the mailbox");
 		return readList(response);
+	}
+
+	/** Read a page directly from one folder, including whether a smaller Graph page has a continuation. */
+	ConnectorPage<Map<String, Object>> listFolderChildren(String accessToken, String mailbox, String parentId,
+			int offset, int limit) {
+		String url = folderChildrenUrl(mailbox, parentId) + "?$select=" + TREE_FOLDER_FIELDS
+				+ "&$top=" + Math.min(limit + 1, FOLDER_PAGE_SIZE) + "&$skip=" + offset;
+		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+		throwOnError(response, "list the folders of the mailbox");
+		Map<String, Object> page = readMap(response);
+		if (page == null || !(page.get("value") instanceof List)) {
+			throw new IllegalArgumentException("Microsoft Graph did not return a list of mail folders.");
+		}
+		ConnectorPage<Map<String, Object>> window = ConnectorPage.ofWindow(values(page), limit);
+		return new ConnectorPage<>(window.items(), window.hasMore() || page.get("@odata.nextLink") instanceof String);
+	}
+
+	private String folderChildrenUrl(String mailbox, String parentId) {
+		String base = userPath(mailbox) + "/mailFolders";
+		return parentId == null ? base : base + "/" + encode(parentId) + "/childFolders";
 	}
 
 	/**

@@ -226,6 +226,49 @@ class MicrosoftOutlookArchiveUnitTests {
 		assertNull(((Map<?, ?>) folders.get(2)).get("wellKnownName"));
 		assertEquals("Online Archive/Inbox", ((Map<?, ?>) folders.get(2)).get("path"));
 		assertEquals(2L, ((Map<?, ?>) folders.get(2)).get("totalCount"));
+		assertEquals(1L, ((Map<?, ?>) folders.get(2)).get("childFolderCount"));
+		assertNull(listed.get("parentId"));
+	}
+
+	@Test
+	void theInboxAliasPagesOnlyItsImmediateChildren() {
+		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull()))
+				.thenAnswer(call -> {
+					String url = call.getArgument(0);
+					assertTrue(url.startsWith(MAIN + "/mailFolders/inbox/childFolders?"), url);
+					if (url.endsWith("$skip=0")) {
+						return new Gson().toJson(Map.of("value", List.of(Map.of("id", "child", "childFolderCount", 4)),
+								"@odata.nextLink", MAIN + "/mailFolders/inbox/childFolders?$skip=1"));
+					}
+					assertTrue(url.endsWith("$skip=1"), url);
+					return values(Map.of("id", "sibling", "childFolderCount", 0));
+				});
+		Map<?, ?> first = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("parentId", "inbox", "limit", "10"));
+		assertEquals("inbox", first.get("parentId"));
+		assertEquals(List.of("child"), ids(first));
+		Map<?, ?> child = (Map<?, ?>) ((List<?>) first.get("folders")).get(0);
+		assertEquals("inbox", child.get("parentId"));
+		assertEquals(4L, child.get("childFolderCount"));
+		assertEquals(true, first.get("hasMore"));
+		Map<?, ?> last = run(new MicrosoftOutlookListMailFoldersReactor(),
+				Map.of("parentId", "inbox", "limit", "10", "offset", "1"));
+		assertEquals(List.of("sibling"), ids(last));
+		assertEquals(false, last.get("hasMore"));
+	}
+
+	@Test
+	void archiveChildrenKeepTheirMarkedIdsAndUnreadableScopesFail() {
+		Map<?, ?> page = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("parentId", "archive:in-id"));
+		assertEquals("archive:in-id", page.get("parentId"));
+		assertEquals(List.of("archive:p-id"), ids(page));
+		Map<?, ?> child = (Map<?, ?>) ((List<?>) page.get("folders")).get(0);
+		assertEquals("archive:in-id", child.get("parentId"));
+		assertEquals(0L, child.get("childFolderCount"));
+		assertEquals(2, requests.size());
+		assertEquals(SETTINGS, requests.get(0));
+		assertTrue(requests.get(1).startsWith(ARCHIVE + "/mailFolders/in-id/childFolders?"));
+		assertThrows(SemossPixelException.class, () -> run(new MicrosoftOutlookListMailFoldersReactor(),
+				Map.of("parentId", "missing")));
 	}
 
 	@Test
