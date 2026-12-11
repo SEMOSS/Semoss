@@ -1480,7 +1480,7 @@ public class Project implements IProject {
 	}
 
 	@Override
-	public void resetMCP() {
+	public synchronized void resetMCP() {
 		this.projectMCP = null;
 	}
 
@@ -1502,7 +1502,7 @@ public class Project implements IProject {
 		return authScheme.trim();
 	}
 
-	private IMCP getProjectMCP() {
+	private synchronized IMCP getProjectMCP() {
 		if (this.projectMCP == null) {
 			IMCP mcp;
 			String endpoint = this.smssProp.getProperty(MCP_ENDPOINT);
@@ -1514,7 +1514,7 @@ public class Project implements IProject {
 						parseMcpIntProp(MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS),
 						parseMcpIntProp(MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS),
 						parseMcpIntProp(MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB));
-				mcp = new RemoteMCP(this, endpoint, authScheme, authToken, config);
+				mcp = ProjectRemoteMCP.connect(this, endpoint, authScheme, authToken, config);
 			} else {
 				mcp = InternalMCP.genFromEngine(this);
 			}

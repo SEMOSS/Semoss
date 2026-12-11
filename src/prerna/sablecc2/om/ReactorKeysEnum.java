@@ -165,7 +165,7 @@ public enum ReactorKeysEnum {
 	MAP("map", 													"Map that is the equivalent of a JSON for key-value properties"),
 	MAX("max", 													"Maximum value of something. Typically a threshold"),
 	MCP("mcp",                                         			"List of MCPs for the reactor to use"),
-	MCP_AUTH_SCHEME("mcpAuthScheme", 							"Authentication scheme sent to an external MCP server, such as Bearer or Basic; Bearer when a token is given without one"),
+	MCP_AUTH_SCHEME("mcpAuthScheme", 							"External MCP authentication scheme: private_key_jwt for a server-managed signing profile, or a static scheme such as Bearer (default) or Basic"),
 	MCP_AUTH_TOKEN("mcpAuthToken", 								"Credential sent to an external MCP server"),
 	MCP_ENDPOINT("mcpEndpoint", 								"The http or https url of an external MCP server"),
 	MCP_METADATA("mcpMetadata", 								"""
