@@ -25,12 +25,12 @@ output "image_lookup_command" {
 
 output "ironbank_secret_arn" {
   description = "Secret that must hold the Iron Bank credentials before the first build."
-  value       = aws_secretsmanager_secret.ironbank.arn
+  value       = local.ironbank_secret_arn
 }
 
 output "ironbank_secret_instructions" {
   description = "How to fill the empty Iron Bank secret without putting the value in a file, in shell history or on a command line."
-  value       = "The secret is empty. Before the first build, store {\"Username\": ..., \"Password\": ...} in ${aws_secretsmanager_secret.ironbank.name}. See the README section 'Fill the Iron Bank secret'."
+  value       = var.existing_ironbank_secret_arn != null ? "Using the existing secret you named; nothing to fill." : "The secret is empty. Before the first build, store {\"Username\": ..., \"Password\": ...} in ${aws_secretsmanager_secret.ironbank[0].name}. See the README section 'Fill the Iron Bank secret'."
 }
 
 output "codebuild_role_arn" {

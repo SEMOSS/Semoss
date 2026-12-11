@@ -33,9 +33,12 @@ phases:
   install:
     commands:
       - |
-        : > "$BUILD_ENV"
-        chmod 600 "$BUILD_ENV"
+        # CodeBuild runs every phase in a fresh shell, so a function defined here would not exist in later phases.
+        # The function lives in the env file itself; each step that needs it sources the file first.
+        cat > "$BUILD_ENV" <<'ENVFILE'
         setenv() { printf 'export %s=%q\n' "$1" "$2" >> "$BUILD_ENV"; }
+        ENVFILE
+        chmod 600 "$BUILD_ENV"
       - |
         (
           set -euo pipefail
@@ -96,6 +99,7 @@ phases:
       - |
         (
           set -euo pipefail
+          . "$BUILD_ENV"
           SOURCE_SHA="${CODEBUILD_RESOLVED_SOURCE_VERSION:-}"
           if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "ERROR: CODEBUILD_RESOLVED_SOURCE_VERSION is not a full commit SHA: '$SOURCE_SHA'"

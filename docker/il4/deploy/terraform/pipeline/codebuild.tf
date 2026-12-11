@@ -96,13 +96,13 @@ resource "aws_codebuild_project" "semoss_il4_image" {
     environment_variable {
       name  = "IRONBANK_USERNAME"
       type  = "SECRETS_MANAGER"
-      value = "${aws_secretsmanager_secret.ironbank.arn}:Username"
+      value = "${local.ironbank_secret_arn}:Username"
     }
 
     environment_variable {
       name  = "IRONBANK_PASSWORD"
       type  = "SECRETS_MANAGER"
-      value = "${aws_secretsmanager_secret.ironbank.arn}:Password"
+      value = "${local.ironbank_secret_arn}:Password"
     }
   }
 

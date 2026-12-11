@@ -24,3 +24,6 @@ source_version = "IL4-dev"
 tags = {
   Project = "semoss-il4"
 }
+
+# Reuse an existing Iron Bank credential (JSON keys Username and Password) instead of creating an empty secret:
+# existing_ironbank_secret_arn = "arn:aws-us-gov:secretsmanager:us-gov-west-1:123456789012:secret:example-AbCdEf"

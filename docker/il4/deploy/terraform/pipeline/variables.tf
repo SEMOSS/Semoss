@@ -175,3 +175,9 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "existing_ironbank_secret_arn" {
+  description = "ARN of an existing Secrets Manager secret holding the Iron Bank credentials as JSON keys Username and Password (for example a robot account shared by several builds). Null creates an empty secret for you to fill. If the secret is encrypted with a customer-managed key, that key's policy must allow the build role to decrypt it."
+  type        = string
+  default     = null
+}
