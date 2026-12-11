@@ -1540,8 +1540,10 @@ final class AutomationRunExecutionService {
 		streamNodeProgress(runId, node, AutomationConstants.NODE_STATUS_RUNNING, null, null, null);
 		try {
 			Map<String, Object> config = (Map<String, Object>) node.get(AutomationConstants.NODE_FIELD_CONFIG);
-			Map<String, Object> value = AutomationApiRequestExecutor.execute(config, context.values(),
-					context.insight().getUser(), nodeId);
+			Map<String, Object> value = AutomationApiRequestExecutor.isSkipped(config)
+					? AutomationApiRequestExecutor.skippedResponse(config, nodeId)
+					: AutomationApiRequestExecutor.execute(config, context.values(), context.insight().getUser(),
+							nodeId);
 			return persistNativeNodeResult(runId, projectId, node, value, started, startedMs, null, null,
 					context.values(), null);
 		} catch (Exception e) {

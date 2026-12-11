@@ -358,6 +358,43 @@ public final class AutomationDefinitionValidator {
 	public static void validateApiRequestConfig(String nodeId, Map<String, Object> config) {
 		requireConfigString(nodeId, config, AutomationConstants.CONFIG_ENGINE_ID);
 		requireConfigObject(nodeId, config, AutomationConstants.CONFIG_API_ARGUMENTS);
+		validateOptionalConfigBoolean(nodeId, config, AutomationConstants.CONFIG_API_SKIP_REQUEST);
+		validateApiTokenConfig(nodeId, config);
+	}
+
+	/** Checks the optional token-login settings; all are ignored while no token engine is chosen. */
+	private static void validateApiTokenConfig(String nodeId, Map<String, Object> config) {
+		Object engine = config.get(AutomationConstants.CONFIG_API_TOKEN_ENGINE_ID);
+		if (engine != null && !(engine instanceof String)) {
+			throw new IllegalArgumentException(
+					"Node '" + nodeId + "' config." + AutomationConstants.CONFIG_API_TOKEN_ENGINE_ID + " must be a string.");
+		}
+		if (engine == null || ((String) engine).isBlank()) {
+			return;
+		}
+		validateOptionalConfigObject(nodeId, config, AutomationConstants.CONFIG_API_TOKEN_ARGUMENTS);
+		for (String key : List.of(AutomationConstants.CONFIG_API_TOKEN_PATH,
+				AutomationConstants.CONFIG_API_TOKEN_HEADER_NAME)) {
+			Object value = config.get(key);
+			if (value != null && !(value instanceof String)) {
+				throw new IllegalArgumentException("Node '" + nodeId + "' config." + key + " must be a string.");
+			}
+		}
+		Object headerName = config.get(AutomationConstants.CONFIG_API_TOKEN_HEADER_NAME);
+		if (headerName instanceof String name && !name.isBlank()
+				&& !prerna.engine.impl.function.RESTFunctionEngine.isValidHeaderName(name.trim())) {
+			throw new IllegalArgumentException("Node '" + nodeId + "' config."
+					+ AutomationConstants.CONFIG_API_TOKEN_HEADER_NAME + " is not a valid header name.");
+		}
+		Object prefix = config.get(AutomationConstants.CONFIG_API_TOKEN_HEADER_PREFIX);
+		if (prefix != null && !(prefix instanceof String text && text.indexOf('\r') < 0 && text.indexOf('\n') < 0)) {
+			throw new IllegalArgumentException("Node '" + nodeId + "' config."
+					+ AutomationConstants.CONFIG_API_TOKEN_HEADER_PREFIX + " must be text without line breaks.");
+		}
+		if (config.get(AutomationConstants.CONFIG_API_TOKEN_TTL_SECONDS) != null) {
+			validateBoundedInteger(nodeId, config, AutomationConstants.CONFIG_API_TOKEN_TTL_SECONDS,
+					AutomationConstants.MIN_API_TOKEN_TTL_SECONDS, AutomationConstants.MAX_API_TOKEN_TTL_SECONDS);
+		}
 	}
 
 	/**
@@ -368,13 +405,24 @@ public final class AutomationDefinitionValidator {
 	 */
 	public static void validateApiArguments(String nodeId, Map<String, Object> config,
 			java.util.Collection<prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec> parameters) {
-		Object raw = config.get(AutomationConstants.CONFIG_API_ARGUMENTS);
+		validateParameterValues("API request node '" + nodeId + "'", config.get(AutomationConstants.CONFIG_API_ARGUMENTS),
+				parameters);
+	}
+
+	/** Checks the values a node passes to its token engine, as {@link #validateApiArguments} does for the API call. */
+	public static void validateTokenArguments(String nodeId, Map<String, Object> tokenArguments,
+			java.util.Collection<prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec> parameters) {
+		validateParameterValues("API request node '" + nodeId + "' token engine", tokenArguments, parameters);
+	}
+
+	private static void validateParameterValues(String owner, Object raw,
+			java.util.Collection<prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec> parameters) {
 		Map<?, ?> arguments = raw instanceof Map<?, ?> map ? map : Map.of();
 		Set<String> known = new java.util.LinkedHashSet<>();
 		parameters.forEach(spec -> known.add(spec.name()));
 		for (Object name : arguments.keySet()) {
 			if (!known.contains(String.valueOf(name))) {
-				throw new IllegalArgumentException("API request node '" + nodeId + "' has no parameter '" + name
+				throw new IllegalArgumentException(owner + " has no parameter '" + name
 						+ "' on its REST engine; the engine accepts " + (known.isEmpty() ? "no parameters" : known) + ".");
 			}
 		}
@@ -382,8 +430,7 @@ public final class AutomationDefinitionValidator {
 			Object value = arguments.get(spec.name());
 			boolean provided = value != null && !(value instanceof String text && text.isBlank());
 			if (spec.required() && !provided) {
-				throw new IllegalArgumentException("API request node '" + nodeId + "' needs a value for parameter '"
-						+ spec.name() + "'.");
+				throw new IllegalArgumentException(owner + " needs a value for parameter '" + spec.name() + "'.");
 			}
 		}
 	}

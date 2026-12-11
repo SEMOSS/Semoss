@@ -133,6 +133,11 @@ metadata, and successful upstream outputs.
   reference counts as provided. Internal addresses stay blocked on every call.
 - Values in `arguments` accept `${...}` references embedded in text, such as `by ${repo.owner}`; an exact
   reference keeps its type. This is the only node with embedded references.
+- `api.request` may also set `tokenEngineId` (another REST engine that logs in) with `tokenArguments`,
+  `tokenPath` (dot path of the token in its JSON body, default `token`), `tokenHeaderName` (default
+  `x-access-token`), `tokenHeaderPrefix` (default empty) and `tokenTtlSeconds` (default 840). The token
+  is cached in memory only (`AutomationApiTokenCache`) and sent as an engine auth header. A cached token
+  answered by 401 or 403 is replaced and the call retried once; a freshly fetched one is not retried.
 - Developer Python uses `scope["name"]` or `scope.get("name")`; `${...}` is not
   rewritten inside Python source.
 - Java scope is authoritative. Python receives only the values required for

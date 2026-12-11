@@ -50,7 +50,11 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.api.IFunctionEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.engine.impl.function.http.HttpCallRunner;
+import prerna.engine.impl.function.http.HttpRequestTemplate;
+import prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 
@@ -103,7 +107,22 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 		 *                         engine is not capped, as it never was
 		 */
 		public Map<String, Object> call(Map<String, Object> arguments, int maxResponseBytes) {
+			return call(arguments, maxResponseBytes, Map.of());
+		}
+
+		/**
+		 * Makes the call with extra credential headers, such as a token a login call
+		 * returned. They win over the engine's own authentication headers.
+		 *
+		 * @throws IllegalArgumentException when an original engine is asked to take extra headers
+		 */
+		public Map<String, Object> call(Map<String, Object> arguments, int maxResponseBytes,
+				Map<String, String> extraAuthHeaders) {
 			if (this.legacy != null) {
+				if (!extraAuthHeaders.isEmpty()) {
+					throw new IllegalArgumentException(
+							"This REST engine uses the original single-URL setup, which cannot take a token. Save it again to use the template setup.");
+				}
 				long started = System.currentTimeMillis();
 				Object body = runLegacy(this.legacy, requiredNames(this.template), arguments);
 				Map<String, Object> output = new LinkedHashMap<>();
@@ -114,8 +133,15 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 				output.put("durationMs", System.currentTimeMillis() - started);
 				return output;
 			}
-			return HttpCallRunner.run(this.baseUrl, this.authHeaders, this.template.render(arguments),
-					maxResponseBytes);
+			Map<String, String> headers = this.authHeaders;
+			if (!extraAuthHeaders.isEmpty()) {
+				headers = new LinkedHashMap<>(this.authHeaders);
+				for (Map.Entry<String, String> extra : extraAuthHeaders.entrySet()) {
+					headers.keySet().removeIf(existing -> existing.equalsIgnoreCase(extra.getKey()));
+					headers.put(extra.getKey(), extra.getValue());
+				}
+			}
+			return HttpCallRunner.run(this.baseUrl, headers, this.template.render(arguments), maxResponseBytes);
 		}
 	}
 
@@ -129,11 +155,17 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 
 	private static final Pattern HEADER_NAME = Pattern.compile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$");
 
+	/** Whether the text is a legal HTTP header name. */
+	public static boolean isValidHeaderName(String name) {
+		return name != null && HEADER_NAME.matcher(name).matches();
+	}
+
 	private Settings settings;
 
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		super.openEngine(smssProp);
+		this.settings = parse(smssProp);
 
 		if (this.settings.template().isLegacy()) {
 			// An original engine keeps the parameters it declared.
@@ -194,7 +226,7 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 			if (headerName == null) {
 				headerName = DEFAULT_API_KEY_HEADER;
 			}
-			if (!HEADER_NAME.matcher(headerName).matches()) {
+			if (!isValidHeaderName(headerName)) {
 				throw new IllegalArgumentException(AUTH_HEADER_NAME_KEY + " has an invalid header name.");
 			}
 			authHeaders.put(headerName, requiredText(smssProp, AUTH_VALUE_KEY));

@@ -385,6 +385,14 @@ public final class AutomationProjectService {
 				// The engine declares its parameters; check the node's values against them.
 				RESTFunctionEngine.Settings engine = RestFunctionEngineAccess.load(user, engineId);
 				AutomationDefinitionValidator.validateApiArguments(nodeId, config, engine.template().parameters());
+				String tokenEngineId = config.get(AutomationConstants.CONFIG_API_TOKEN_ENGINE_ID) instanceof String text
+						&& !text.isBlank() ? text.trim() : null;
+				if (tokenEngineId != null) {
+					Object tokenArguments = config.get(AutomationConstants.CONFIG_API_TOKEN_ARGUMENTS);
+					AutomationDefinitionValidator.validateTokenArguments(nodeId,
+							tokenArguments instanceof Map<?, ?> ? (Map<String, Object>) tokenArguments : Map.of(),
+							RestFunctionEngineAccess.load(user, tokenEngineId).template().parameters());
+				}
 			}
 			if (typedNode == AutomationNodeType.CONTROL_JEV) {
 				Object[] typeAndSubtype = SecurityEngineUtils.getEngineTypeAndSubtype(engineId);
