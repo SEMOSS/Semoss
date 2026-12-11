@@ -178,6 +178,12 @@ variable "private_route_table_ids" {
   default     = []
 }
 
+variable "endpoint_additional_client_security_group_ids" {
+  description = "Security groups of OTHER workloads in this VPC that must keep reaching the AWS APIs, such as the CodeBuild project of the pipeline module when it shares the VPC. The interface endpoints use private DNS for the whole VPC, so once create_vpc_endpoints is true every workload in the VPC resolves the AWS API names to them, and the endpoint security group admits only this stack's tasks unless you list the others here. Alternatives: run those workloads in another VPC, or give them their own endpoints."
+  type        = list(string)
+  default     = []
+}
+
 variable "endpoint_subnet_ids" {
   description = "Subnets for the interface endpoints. null = private_subnet_ids."
   type        = list(string)
