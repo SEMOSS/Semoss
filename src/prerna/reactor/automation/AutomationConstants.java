@@ -232,6 +232,30 @@ public final class AutomationConstants {
 	/** The parameter values the node passes to its REST engine. */
 	public static final String CONFIG_API_ARGUMENTS = "arguments";
 
+	/** When true, the node returns an empty stub response and makes no HTTP call. */
+	public static final String CONFIG_API_SKIP_REQUEST = "skipRequest";
+
+	/**
+	 * Optional token login: a REST engine whose call returns a token the node then
+	 * sends as a header. The token is cached and fetched again after it expires or
+	 * the API answers 401 or 403.
+	 */
+	public static final String CONFIG_API_TOKEN_ENGINE_ID = "tokenEngineId";
+	/** Parameter values for the token engine, which may refer to earlier nodes with {@code ${...}}. */
+	public static final String CONFIG_API_TOKEN_ARGUMENTS = "tokenArguments";
+	/** Dot path of the token in the token engine's JSON body. */
+	public static final String CONFIG_API_TOKEN_PATH = "tokenPath";
+	public static final String CONFIG_API_TOKEN_HEADER_NAME = "tokenHeaderName";
+	/** Text placed before the token in the header, such as {@code "Bearer "}. */
+	public static final String CONFIG_API_TOKEN_HEADER_PREFIX = "tokenHeaderPrefix";
+	public static final String CONFIG_API_TOKEN_TTL_SECONDS = "tokenTtlSeconds";
+
+	public static final String DEFAULT_API_TOKEN_PATH = "token";
+	public static final String DEFAULT_API_TOKEN_HEADER_NAME = "x-access-token";
+	public static final int DEFAULT_API_TOKEN_TTL_SECONDS = 840;
+	public static final int MIN_API_TOKEN_TTL_SECONDS = 30;
+	public static final int MAX_API_TOKEN_TTL_SECONDS = 86_400;
+
 	// -- Node config keys (node.config map fields, shared across executors)
 	// --------
 

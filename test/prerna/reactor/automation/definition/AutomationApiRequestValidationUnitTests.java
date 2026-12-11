@@ -59,6 +59,16 @@ public class AutomationApiRequestValidationUnitTests {
 	}
 
 	@Test
+	public void skipRequestMustBeABoolean() {
+		Map<String, Object> config = config();
+		config.put(AutomationConstants.CONFIG_API_SKIP_REQUEST, true);
+		assertDoesNotThrow(() -> AutomationDefinitionValidator.validateApiRequestConfig("call", config));
+		config.put(AutomationConstants.CONFIG_API_SKIP_REQUEST, "yes");
+		assertThrows(IllegalArgumentException.class,
+				() -> AutomationDefinitionValidator.validateApiRequestConfig("call", config));
+	}
+
+	@Test
 	public void requiresAnEngine() {
 		Map<String, Object> config = config();
 		config.remove(AutomationConstants.CONFIG_ENGINE_ID);
@@ -107,6 +117,31 @@ public class AutomationApiRequestValidationUnitTests {
 		Map<String, Object> config = config();
 		config.put(AutomationConstants.CONFIG_API_ARGUMENTS, Map.of("owner", "${prev.owner}", "repo", "${prev.repo}"));
 		assertDoesNotThrow(() -> AutomationDefinitionValidator.validateApiArguments("call", config, PARAMETERS));
+	}
+
+	@Test
+	public void tokenSettingsAreIgnoredWithoutATokenEngineAndCheckedWithOne() {
+		Map<String, Object> config = config();
+		config.put(AutomationConstants.CONFIG_API_TOKEN_HEADER_NAME, "bad name");
+		assertDoesNotThrow(() -> AutomationDefinitionValidator.validateApiRequestConfig("call", config));
+		config.put(AutomationConstants.CONFIG_API_TOKEN_ENGINE_ID, "login-1");
+		assertThrows(IllegalArgumentException.class,
+				() -> AutomationDefinitionValidator.validateApiRequestConfig("call", config));
+		config.put(AutomationConstants.CONFIG_API_TOKEN_HEADER_NAME, "x-access-token");
+		config.put(AutomationConstants.CONFIG_API_TOKEN_TTL_SECONDS, 840);
+		assertDoesNotThrow(() -> AutomationDefinitionValidator.validateApiRequestConfig("call", config));
+		config.put(AutomationConstants.CONFIG_API_TOKEN_TTL_SECONDS, 5);
+		assertThrows(IllegalArgumentException.class,
+				() -> AutomationDefinitionValidator.validateApiRequestConfig("call", config));
+	}
+
+	@Test
+	public void tokenArgumentsAreCheckedAgainstTheTokenEngine() {
+		assertDoesNotThrow(() -> AutomationDefinitionValidator.validateTokenArguments("call",
+				Map.of("owner", "u", "repo", "r"), PARAMETERS));
+		IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+				() -> AutomationDefinitionValidator.validateTokenArguments("call", Map.of("owner", "u"), PARAMETERS));
+		org.junit.jupiter.api.Assertions.assertTrue(error.getMessage().contains("token engine"));
 	}
 
 	@Test

@@ -263,9 +263,28 @@ public final class AutomationNodeCatalog {
 
 	private static AutomationNodeDefinition apiRequestDefinition() {
 		Map<String, Object> defaultConfig = orderedConfig(AutomationConstants.CONFIG_ENGINE_ID, "",
-				AutomationConstants.CONFIG_API_ARGUMENTS, Map.of());
+				AutomationConstants.CONFIG_API_ARGUMENTS, Map.of(), AutomationConstants.CONFIG_API_TOKEN_ENGINE_ID, "",
+				AutomationConstants.CONFIG_API_TOKEN_ARGUMENTS, Map.of(), AutomationConstants.CONFIG_API_TOKEN_PATH,
+				AutomationConstants.DEFAULT_API_TOKEN_PATH, AutomationConstants.CONFIG_API_TOKEN_HEADER_NAME,
+				AutomationConstants.DEFAULT_API_TOKEN_HEADER_NAME, AutomationConstants.CONFIG_API_TOKEN_HEADER_PREFIX,
+				"", AutomationConstants.CONFIG_API_TOKEN_TTL_SECONDS, AutomationConstants.DEFAULT_API_TOKEN_TTL_SECONDS);
 		List<ConfigField> fields = List.of(engineField(IEngine.CATALOG_TYPE.FUNCTION),
-				field(AutomationConstants.CONFIG_API_ARGUMENTS, ConfigFieldType.JSON, "Parameters", true, Map.of()));
+				field(AutomationConstants.CONFIG_API_ARGUMENTS, ConfigFieldType.JSON, "Parameters", true, Map.of()),
+				new ConfigField(AutomationConstants.CONFIG_API_TOKEN_ENGINE_ID, ConfigFieldType.ENGINE,
+						"Token engine (optional)", false, "", null, null, IEngine.CATALOG_TYPE.FUNCTION),
+				field(AutomationConstants.CONFIG_API_TOKEN_ARGUMENTS, ConfigFieldType.JSON, "Token engine parameters",
+						false, Map.of()),
+				field(AutomationConstants.CONFIG_API_TOKEN_PATH, ConfigFieldType.STRING, "Token field in login response",
+						false, AutomationConstants.DEFAULT_API_TOKEN_PATH),
+				field(AutomationConstants.CONFIG_API_TOKEN_HEADER_NAME, ConfigFieldType.STRING, "Token header name",
+						false, AutomationConstants.DEFAULT_API_TOKEN_HEADER_NAME),
+				field(AutomationConstants.CONFIG_API_TOKEN_HEADER_PREFIX, ConfigFieldType.STRING,
+						"Token header prefix (e.g. Bearer )", false, ""),
+				optionalBoundedIntegerField(AutomationConstants.CONFIG_API_TOKEN_TTL_SECONDS, "Token cache time (seconds)",
+						AutomationConstants.DEFAULT_API_TOKEN_TTL_SECONDS, AutomationConstants.MIN_API_TOKEN_TTL_SECONDS,
+						AutomationConstants.MAX_API_TOKEN_TTL_SECONDS),
+				field(AutomationConstants.CONFIG_API_SKIP_REQUEST, ConfigFieldType.BOOLEAN, "Turn off API call", false,
+						false));
 		List<OutputField> outputFields = List.of(
 				outputField("status", OutputFieldType.NUMBER, "Status code", "HTTP status code of the response.", true),
 				outputField("headers", OutputFieldType.OBJECT, "Headers",
@@ -275,7 +294,9 @@ public final class AutomationNodeCatalog {
 				outputField("truncated", OutputFieldType.BOOLEAN, "Truncated",
 						"Whether the body was cut at the size limit.", true),
 				outputField("durationMs", OutputFieldType.NUMBER, "Duration (ms)", "Time taken to receive the response.",
-						true));
+						true),
+				outputField("skipped", OutputFieldType.BOOLEAN, "Skipped",
+						"True when the node's API call was turned off and no request was made.", false));
 		return definition(AutomationNodeType.API_REQUEST, "API request",
 				"Make the HTTP call a REST engine defines and use its response.", defaultConfig, fields,
 				outputFields, controlInputs(), controlAndResultOutputs());
