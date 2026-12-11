@@ -286,8 +286,13 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 			if (type == SemossDataType.STRING) {
 				cleanRow[i] = val;
 			} else if (type == SemossDataType.INT) {
-				if (val instanceof Number) {
-					cleanRow[i] = ((Number) val).intValue();
+				if (val instanceof Number number) {
+					double numeric = number.doubleValue();
+					if (numeric < Integer.MIN_VALUE || numeric > Integer.MAX_VALUE) {
+						throw new IllegalArgumentException("Excel value exceeds INT range in column " + this.headers[i]
+								+ ". Set the column type to DOUBLE and retry.");
+					}
+					cleanRow[i] = number.intValue();
 				} else {
 					String strVal = val.toString();
 					try {
@@ -402,6 +407,8 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 						orderedAliasSelectors[counter] = alias;
 						orderedCSVSelectors[counter] = oldHeader;
 						counter++;
+					} else {
+						throw new IllegalArgumentException("Excel column is not in the selected range: " + alias);
 					}
 				}
 				this.headers = orderedAliasSelectors;
@@ -512,7 +519,11 @@ public class ExcelSheetFileIterator extends AbstractFileIterator {
 		ExcelRange dataRange = new ExcelRange(this.rangeIndex[0], this.rangeIndex[2], startRowForTypes,
 				this.rangeIndex[3]);
 		Object[][] prediction = ExcelParsing.predictTypes(this.sheet, dataRange.getRangeSyntax());
-		Map[] predictionMaps = FileHelperUtil.generateDataTypeMapsFromPrediction(this.headers, prediction);
+		Object[][] selectedPrediction = new Object[this.headers.length][];
+		for (int i = 0; i < this.headers.length; i++) {
+			selectedPrediction[i] = prediction[this.headerIndices[i] - this.startCol];
+		}
+		Map[] predictionMaps = FileHelperUtil.generateDataTypeMapsFromPrediction(this.headers, selectedPrediction);
 		this.dataTypeMap = predictionMaps[0];
 		this.additionalTypesMap = predictionMaps[1];
 	}
