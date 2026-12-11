@@ -62,4 +62,19 @@ case "${SESSION_STORE:-memory}" in
         exit 1
         ;;
 esac
+# Shared object storage (SEMOSS_STORAGE_PROVIDER=AWS or S3): make sure the image's platform
+# projects are in the bucket. SEMOSS pulls an app's portal from the bucket with a sync that
+# deletes local files the bucket lacks, so an empty bucket makes every platform app 404.
+# Does nothing for other storage; a failure stops the container (see the script's notes).
+/opt/semoss-python/bin/python -I /opt/python-check/seed_platform_projects.py
+# Metadata tags for engines (SEMOSS_ENGINE_TAGS), for example the text-generation tag the
+# playground needs before it offers a model. Validated now, so a bad value stops the container;
+# applied in the background once SEMOSS has registered the engines, so it never delays startup.
+if [ -n "${SEMOSS_ENGINE_TAGS:-}" ]; then
+    /opt/semoss-python/bin/python -I /opt/python-check/seed_engine_tags.py prepare /tmp/engine-tags.tsv
+    (
+        . /opt/tomcat/bin/setenv.sh
+        exec java $CATALINA_OPTS -cp '/opt/fips/*:/opt/fips-check:/opt/tomcat/webapps/Monolith/WEB-INF/lib/*' EngineTagSeed /tmp/engine-tags.tsv
+    ) &
+fi
 exec /opt/tomcat/bin/catalina.sh run
