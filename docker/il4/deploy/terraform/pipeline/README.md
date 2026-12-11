@@ -91,6 +91,10 @@ Keep state somewhere appropriate for the program; this module configures no back
 
 ## Fill the Iron Bank secret
 
+If the account already has a secret with the JSON keys `Username` and `Password` (a shared robot account), set
+`existing_ironbank_secret_arn` and skip this section: the module then creates no secret and grants the build role read
+access to yours (a customer-managed key on it must also allow the role to decrypt).
+
 The secret is created empty. Store a JSON object with the keys `Username` and `Password`. This keeps the value off the
 command line and out of shell history (any method that does so is fine, including the console):
 

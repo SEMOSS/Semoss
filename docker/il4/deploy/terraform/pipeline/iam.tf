@@ -62,7 +62,7 @@ data "aws_iam_policy_document" "codebuild" {
     sid       = "ReadIronBankSecret"
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = [aws_secretsmanager_secret.ironbank.arn]
+    resources = [local.ironbank_secret_arn]
   }
 
   statement {
