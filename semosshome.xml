@@ -33,6 +33,8 @@
 				<include>PromptDatabase.smss</include>
 				<include>AuditLogs**/*</include>
 				<include>AuditLogs.smss</include>
+				<include>Collaboration**/*</include>
+				<include>Collaboration.smss</include>
 			</includes>
 		</fileSet>
 		<fileSet>
