@@ -44,6 +44,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IModelEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -67,14 +68,14 @@ public class ImageDescriptionFunctionEngine extends AbstractFunctionEngine imple
 			""";
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY,
 				"Image Description Function - For Use With Vector Database Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY,
 				"Extract images from the documents and run them through an LLM to summarize the images in addition to the text extraction");
 
-		super.open(smssProp);
+		super.openEngine(smssProp);
 		// this is the multi modal engine
 		this.imageEngineId = this.smssProp.getProperty(Constants.IMAGE_ENGINE_ID);
 
@@ -103,7 +104,7 @@ public class ImageDescriptionFunctionEngine extends AbstractFunctionEngine imple
 		try {
 			result = convertFilesToCSV(outputCsvFilePath, fileToProcess);
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to convert {} to a CSV", fileToProcess.getName(), e);
 		}
 		int rowsCreated = (int) result.get("rowsInCSV");
 
@@ -119,7 +120,7 @@ public class ImageDescriptionFunctionEngine extends AbstractFunctionEngine imple
 		try {
 			replaceImageKeysInCsv(outputCsvFilePath, imageMap, imageEngineId, insight);
 		} catch (IOException e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to add the image descriptions to the CSV of {}", fileToProcess.getName(), e);
 		}
 
 		return rowsCreated;
@@ -150,7 +151,7 @@ public class ImageDescriptionFunctionEngine extends AbstractFunctionEngine imple
 			result.put("imageMap", imageMap);
 			return result;
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to convert {} to a CSV", fileToProcess.getName(), e);
 			throw new IllegalArgumentException(e);
 		}
 	}

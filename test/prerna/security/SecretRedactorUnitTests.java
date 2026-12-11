@@ -27,14 +27,17 @@
  *******************************************************************************/
 package prerna.security;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -307,6 +310,21 @@ class SecretRedactorUnitTests {
 				+ "HTTP 404. Response body: {\"error\":{\"code\":\"ErrorItemNotFound\"}}";
 
 		assertSame(error, SecretRedactor.redactError(error));
+	}
+
+	@Test
+	void anExceptionIsCopiedWithoutTheSecretsInItOrItsCauses() {
+		record("database-two", "PASSWORD", "wJalrXUtnFEMI");
+		IOException cause = new IOException("no host in odd'url;secret");
+		SQLException error = new SQLException("login failed for wJalrXUtnFEMI", cause);
+
+		Exception copy = SecretRedactor.redactException(error, "odd'url;secret", null, "in");
+
+		assertEquals("java.sql.SQLException: login failed for " + REDACTED, copy.getMessage());
+		assertEquals("java.io.IOException: no host in " + REDACTED, copy.getCause().getMessage());
+		assertArrayEquals(error.getStackTrace(), copy.getStackTrace());
+		assertArrayEquals(cause.getStackTrace(), copy.getCause().getStackTrace());
+		assertNull(copy.getCause().getCause());
 	}
 
 	private void record(String owner, String key, String value) {

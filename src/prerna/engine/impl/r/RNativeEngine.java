@@ -31,7 +31,6 @@ import java.io.File;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Vector;
 
 import org.apache.logging.log4j.LogManager;
@@ -45,6 +44,7 @@ import prerna.ds.r.RIterator;
 import prerna.ds.util.flatfile.CsvFileIterator;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.impl.AbstractDatabaseEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.Insight;
 import prerna.query.interpreters.IQueryInterpreter;
@@ -77,8 +77,8 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 	private RDataTable dt;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.file = SmssUtilities.getDataFile(this.smssProp);
 		this.fileLocation = this.file.getAbsolutePath().replace('\\', '/');
@@ -100,7 +100,8 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 			try {
 				this.columnToType = new ObjectMapper().readValue(typeMapStr, Map.class);
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to parse the data types of R engine {}",
+						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			}
 		} else {
 			this.columnToType = this.getDataTypes(propertyUriArr);
@@ -111,7 +112,8 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 			try {
 				this.additionalDataType = new ObjectMapper().readValue(addTypeStr, Map.class);
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to parse the additional data types of R engine {}",
+						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			}
 		} else {
 			this.additionalDataType = this.getAdtlDataTypes(propertyUriArr);
@@ -122,7 +124,8 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 			try {
 				this.newHeaders = new ObjectMapper().readValue(newHeadersStr, Map.class);
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to parse the new headers of R engine {}",
+						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			}
 		}
 
@@ -161,7 +164,8 @@ public class RNativeEngine extends AbstractDatabaseEngine {
 			try {
 				InternalUtility.changePropertiesFileValue(this.smssFilePath, Constants.OWL, owlFileName);
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to save the OWL file name in the smss of R engine {}",
+						SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 			}
 		}
 		return owlFile;

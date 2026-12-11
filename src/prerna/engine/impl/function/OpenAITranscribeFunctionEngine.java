@@ -46,6 +46,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Utility;
@@ -63,8 +64,8 @@ public class OpenAITranscribeFunctionEngine extends AbstractFunctionEngine {
 	private String model;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.apiKey = smssProp.getProperty(API_KEY);
 		this.url = smssProp.getProperty(URL);

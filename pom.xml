@@ -155,7 +155,6 @@
 								<includes>
 									<include>org.apache.parquet:*</include>
 									<include>org.apache.hadoop:*</include>
-									<include>com.amazon.athena:athena-jdbc-uber</include>
 								</includes>
 							</artifactSet>
 							<filters>
@@ -173,17 +172,10 @@
 										<exclude>META-INF/versions/**</exclude>
 										<exclude>META-INF/thirdparty-LICENSE</exclude>
 										<exclude>mozilla/public-suffix-list.txt</exclude>
-										<!-- Exclude any Jackson bundled by shaded artifacts (athena, parquet, etc.)
+										<!-- Exclude any Jackson bundled by shaded artifacts (parquet, hadoop, etc.)
 										     so the declared jackson-core/databind 2.21.1 JARs are the sole source -->
 										<exclude>com/fasterxml/jackson/**</exclude>
 									</excludes> 
-								</filter>
-								<filter>
-									<artifact>com.amazon.athena:athena-jdbc-uber</artifact>
-									<excludes>
-										<exclude>org/**</exclude>
-										<exclude>javax/**</exclude>
-									</excludes>
 								</filter>
 								<filter>
 									<artifact>org.apache.parquet:*</artifact>
@@ -213,16 +205,6 @@
 									</excludes>
 								</filter>
 							</filters>
-							<relocations>
-								<relocation>
-									<pattern>io.netty</pattern>
-									<shadedPattern>shaded.io.netty</shadedPattern>
-								</relocation>
-								<relocation>
-									<pattern>software.amazon</pattern>
-									<shadedPattern>shaded.software.amazon</shadedPattern>
-								</relocation>
-							</relocations>
 							<transformers>
 								<transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
 								<transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
@@ -730,7 +712,7 @@
 			<dependency>
 				<groupId>software.amazon.awssdk</groupId>
 				<artifactId>bom</artifactId>
-				<version>2.33.7</version>
+				<version>2.59.12</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
@@ -2117,7 +2099,7 @@
 		<dependency>
 			<groupId>io.trino</groupId>
 			<artifactId>trino-jdbc</artifactId>
-			<version>476</version>
+			<version>484</version>
 		</dependency>
 		<!-- Tinker DataStax -->
 		<dependency>
@@ -2820,7 +2802,7 @@
 		<dependency>
 			<groupId>org.apache.zookeeper</groupId>
 			<artifactId>zookeeper</artifactId>
-			<version>3.9.6</version>
+			<version>3.9.7</version>
 			<exclusions>
 				<exclusion>
 					<groupId>commons-io</groupId>
@@ -3140,11 +3122,25 @@
 			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>secretsmanager</artifactId>
 		</dependency>
-		<!-- self hosted athena jar -->
+		<!-- Source: https://mvnrepository.com/artifact/software.amazon.athena/athena-jdbc -->
 		<dependency>
-			<groupId>com.amazon.athena</groupId>
-			<artifactId>athena-jdbc-uber</artifactId>
-			<version>3.6.0</version>
+			<groupId>software.amazon.athena</groupId>
+			<artifactId>athena-jdbc</artifactId>
+			<version>3.9.0</version>
+			<exclusions>
+				<exclusion>
+					<groupId>commons-codec</groupId>
+					<artifactId>commons-codec</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.apache.httpcomponents</groupId>
+					<artifactId>httpclient</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>org.slf4j</groupId>
+					<artifactId>*</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.google.code.gson/gson -->
 		<dependency>
