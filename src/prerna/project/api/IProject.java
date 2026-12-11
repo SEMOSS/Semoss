@@ -27,8 +27,6 @@
  *******************************************************************************/
 package prerna.project.api;
 
-import java.io.File;
-import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.TreeSet;
@@ -67,14 +65,13 @@ public interface IProject extends IEngine, IMCP {
 	String MCP_ENDPOINT = "MCP_ENDPOINT";
 	String MCP_AUTH_SCHEME = "MCP_AUTH_SCHEME";
 	String MCP_AUTH_TOKEN = "MCP_AUTH_TOKEN";
-	
+
 	String MCP_CLIENT_REQUEST_TIMEOUT_SECONDS = "MCP_CLIENT_REQUEST_TIMEOUT_SECONDS";
 	String MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS = "MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS";
 	String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
 	String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
 
 	String BLOCK_FILE_NAME = "blocks.json";
-	String NOTEBOOK_FOLDER = ".notebooks";
 
 	/**
 	 * Project capabilities used to select the correct creation and lifecycle path.
@@ -281,39 +278,42 @@ public interface IProject extends IEngine, IMCP {
 	SemossDate getLastPublishDate();
 
 	/**
-	 * 
-	 * @return
+	 * Returns the helper for the notebooks of this project's blocks app.
+	 *
+	 * @return the notebook helper, or null when the project has no blocks file
+	 * @deprecated blocks app notebooks are being phased out
 	 */
 	@IgnoreEngineLogging
-	@EngineAccess(AccessPermissionEnum.EDIT)
-	List<File> writeNotebooks();
+	@Deprecated
+	@EngineAccess(AccessPermissionEnum.READ_ONLY)
+	INotebookHelper getBlocksNotebookHelper();
 
 	/**
-	 * 
-	 * @return
+	 * Runs the notebooks of this project's blocks app in the given insight.
+	 *
+	 * @param insight           the insight the notebooks run in
+	 * @param inputReplacements the values for the app's inputs, by input name
+	 * @return the execution, or null when the project has no blocks file
+	 * @deprecated blocks app notebooks are being phased out
 	 */
 	@IgnoreEngineLogging
+	@Deprecated
 	@EngineAccess(AccessPermissionEnum.READ_ONLY)
-	INotebookHelper getNotebookHelper();
+	NotebookExecution executeBlocksNotebooks(Insight insight, Map<String, String> inputReplacements);
 
 	/**
-	 * 
-	 * @param insight
-	 * @param inputReplacements
-	 * @return
+	 * Returns the engines this project's blocks app uses, read from its blocks
+	 * file.
+	 *
+	 * @return the engine id for each variable name, or null when the project has no
+	 *         blocks file or it cannot be read
+	 * @deprecated blocks app notebooks are being phased out, and a project's
+	 *             dependencies are kept as its catalog dependencies
 	 */
 	@IgnoreEngineLogging
+	@Deprecated
 	@EngineAccess(AccessPermissionEnum.READ_ONLY)
-	NotebookExecution executeNotebooks(Insight insight, Map<String, String> inputReplacements);
-
-	/**
-	 * Gets only engine deps listed in the project
-	 * 
-	 * @return Map of the variable name to the engine id
-	 */
-	@IgnoreEngineLogging
-	@EngineAccess(AccessPermissionEnum.READ_ONLY)
-	Map<String, String> getEngineDependencies();
+	Map<String, String> getBlocksEngineDependencies();
 
 	/**
 	 * Return if an asset

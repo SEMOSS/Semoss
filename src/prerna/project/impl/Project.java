@@ -93,10 +93,8 @@ import prerna.om.Insight;
 import prerna.om.InsightStore;
 import prerna.om.ThreadStore;
 import prerna.project.api.IProject;
-import prerna.project.impl.notebook.INotebookBuilder;
 import prerna.project.impl.notebook.INotebookHelper;
 import prerna.project.impl.notebook.NotebookHelperFactory;
-import prerna.project.impl.notebook.NotebookWriterFactory;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.reactor.IReactor;
 import prerna.reactor.ProjectCustomReactorCompilator;
@@ -148,7 +146,6 @@ public class Project implements IProject {
 	private String projectVersionFolder = null;
 	private String projectAssetFolder = null;
 	private String projectPortalFolder = null;
-	private String projectNotebookFolder = null;
 
 	private boolean isAsset = false;
 	private ProjectProperties projectProperties = null;
@@ -200,6 +197,8 @@ public class Project implements IProject {
 		setSmssProp(smssProp);
 		this.projectId = this.smssProp.getProperty(Constants.PROJECT);
 		this.projectName = this.smssProp.getProperty(Constants.PROJECT_ALIAS);
+		this.projectType = IProject.PROJECT_TYPE.fromSmss(this.smssProp);
+
 		SecretRedactor.recordSecrets(this.projectId, this.smssProp);
 		String smssDisplayName = this.smssProp.getProperty(Constants.PROJECT_DISPLAY_NAME);
 		this.displayName = (smssDisplayName != null && !smssDisplayName.trim().isEmpty()) ? smssDisplayName
@@ -215,7 +214,6 @@ public class Project implements IProject {
 			this.projectVersionFolder = AssetUtility.getProjectVersionFolder(this.projectName, this.projectId);
 			this.projectAssetFolder = AssetUtility.getProjectAssetsFolder(this.projectName, this.projectId);
 			this.projectPortalFolder = AssetUtility.getProjectPortalsFolder(this.projectName, this.projectId);
-			this.projectNotebookFolder = AssetUtility.getProjectNotebookFolder(this.projectName, this.projectId);
 		}
 
 		if (this.smssProp.containsKey(Constants.PROJECT_GIT_PROVIDER)
@@ -241,8 +239,6 @@ public class Project implements IProject {
 		else if (!AssetUtility.isGit(this.projectVersionFolder)) {
 			GitRepoUtils.init(this.projectVersionFolder);
 		}
-
-		this.projectType = IProject.PROJECT_TYPE.fromSmss(this.smssProp);
 
 		if (!this.isAsset && this.projectType.holdsInsights()) {
 			loadInsightsRdbms();
@@ -1071,7 +1067,8 @@ public class Project implements IProject {
 	}
 
 	@Override
-	public INotebookHelper getNotebookHelper() {
+	@Deprecated
+	public INotebookHelper getBlocksNotebookHelper() {
 		// if not blocks json
 		// then ignore for now
 		File blocksF = getBlocksF();
@@ -1089,32 +1086,8 @@ public class Project implements IProject {
 	}
 
 	@Override
-	public synchronized List<File> writeNotebooks() {
-		File blocksF = getBlocksF();
-		if (!blocksF.exists() || !blocksF.isFile()) {
-			return null;
-		}
-
-		File projectNotebookF = new File(this.projectNotebookFolder);
-		if (!projectNotebookF.exists() || !projectNotebookF.isDirectory()) {
-			projectNotebookF.mkdirs();
-		}
-
-		try {
-			INotebookBuilder builder = NotebookWriterFactory.getNotebookBuilder(blocksF);
-			return builder.createNotebooks(projectNotebookF);
-		} catch (IOException e) {
-			classLogger.error("Failed to write notebooks from {} into {}", blocksF.getAbsolutePath(),
-					projectNotebookF.getAbsolutePath(), e);
-		} finally {
-			ClusterUtil.pushProjectFolder(this, this.projectNotebookFolder);
-		}
-
-		return null;
-	}
-
-	@Override
-	public NotebookExecution executeNotebooks(Insight insight, Map<String, String> inputReplacements) {
+	@Deprecated
+	public NotebookExecution executeBlocksNotebooks(Insight insight, Map<String, String> inputReplacements) {
 		// if not blocks json
 		// then ignore for now
 		File blocksF = getBlocksF();
@@ -1133,7 +1106,8 @@ public class Project implements IProject {
 	}
 
 	@Override
-	public Map<String, String> getEngineDependencies() {
+	@Deprecated
+	public Map<String, String> getBlocksEngineDependencies() {
 		File blocksF = getBlocksF();
 		if (!blocksF.exists() || !blocksF.isFile()) {
 			return null;
