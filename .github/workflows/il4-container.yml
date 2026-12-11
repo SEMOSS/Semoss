@@ -158,6 +158,13 @@ jobs:
             -f docker/il4/build-dev-artifacts.Dockerfile .
           ls -la docker/il4/dev-build-artifacts/
 
+      - name: Patch the vendored Jackson and lz4 copies
+        run: |
+          set -euo pipefail
+          # gremlin-shaded and databricks-jdbc bundle old Jackson/lz4 under private package names; replace them
+          # with pinned, checksum-verified releases relocated to the same names (see README "Vendored jars").
+          python3 patch_vendor_jars.py patch dev-build-artifacts/monolith-0.0.1-SNAPSHOT-libraries.tar.gz
+
       - name: Build and load candidate
         id: build
         env:
@@ -206,6 +213,16 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           sys.exit(not result.wasSuccessful())
           '
+
+      - name: Smoke-test the CAC, PostgreSQL, Bedrock and jar changes inside the image
+        run: |
+          set -euo pipefail
+          # /tmp is not noexec here: the test compiles and runs a small Java class there.
+          tar -cf - smoke_test_image.sh |
+            docker run --rm --platform linux/amd64 --network none --read-only --cap-drop=ALL \
+              --security-opt=no-new-privileges --tmpfs "/tmp:rw,nosuid,nodev" --workdir /tmp \
+              --interactive --entrypoint /bin/sh "$IMAGE_REF" \
+              -ec 'tar -x -C /tmp -f - && sh /tmp/smoke_test_image.sh'
 
       - name: Log in to GHCR after validation
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3

@@ -43,6 +43,14 @@ if [ "${CAC_PIV_REQUIRED:-true}" = "true" ]; then
         exit 1
     fi
 fi
+# Render deployment-supplied configuration into the SEMOSS home before anything reads it. Each renderer
+# does nothing unless its settings are present, and a partial or invalid setting stops the container.
+#   render_system_smss.py       CUSTOM_<P>_* -> the eight system databases on PostgreSQL (else embedded H2)
+#   render_bedrock_models.py    BEDROCK_MODELS -> Amazon Bedrock model definitions (task role, no stored keys)
+#   render_social_properties.py SEMOSS_CAC_ACCESS_KEYS_ALLOWED -> opt-in access keys for CAC users (off by default)
+/opt/semoss-python/bin/python -I /usr/local/bin/render_system_smss.py
+/opt/semoss-python/bin/python -I /usr/local/bin/render_bedrock_models.py
+/opt/semoss-python/bin/python -I /usr/local/bin/render_social_properties.py
 # Shared login sessions (SESSION_STORE=jdbc): validate the settings, write the
 # Monolith-only Tomcat descriptor to a private temporary directory, and make sure the
 # session table exists. Any failure stops the container rather than letting it run

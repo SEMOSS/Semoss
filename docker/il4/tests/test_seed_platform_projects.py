@@ -236,7 +236,7 @@ class WiringTests(unittest.TestCase):
     def test_entrypoint_seeds_before_it_hands_over_to_tomcat(self):
         entry = (IL4 / "entrypoint.sh").read_text()
         exec_line = "exec /opt/tomcat/bin/catalina.sh run"
-        self.assertEqual(entry.count(exec_line), 1)  # the Air Force overlay anchors on exactly one
+        self.assertEqual(entry.count(exec_line), 1)  # one hand-over to Tomcat, always last
         for call in ("/opt/python-check/seed_platform_projects.py", "/opt/python-check/seed_engine_tags.py prepare"):
             self.assertIn(call, entry)
             self.assertLess(entry.index(call), entry.index(exec_line))
@@ -245,8 +245,6 @@ class WiringTests(unittest.TestCase):
         docker = (IL4 / "Dockerfile").read_text()
         self.assertIn("COPY seed_platform_projects.py seed_engine_tags.py /opt/python-check/", docker)
         self.assertIn("EngineTagSeed.java", docker.split("javac", 1)[1].split("\n", 1)[0])
-        # the overlay inserts its renderers after this exact line
-        self.assertEqual(docker.count("COPY entrypoint.sh /usr/local/bin/semoss-entrypoint\n"), 1)
 
     def test_the_build_context_and_repository_allow_the_files(self):
         for allowlist in (".dockerignore", ".gitignore"):

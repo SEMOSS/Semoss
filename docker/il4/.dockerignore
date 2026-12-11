@@ -12,6 +12,9 @@
 !SessionStoreInit.java
 !session_store.py
 !seed_platform_projects.py
+!render_system_smss.py
+!render_bedrock_models.py
+!render_social_properties.py
 !seed_engine_tags.py
 !EngineTagSeed.java
 !RdsTrust.java
