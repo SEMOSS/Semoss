@@ -50,10 +50,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
-import prerna.engine.api.IFunctionEngine;
-import prerna.engine.impl.function.http.HttpCallRunner;
-import prerna.engine.impl.function.http.HttpRequestTemplate;
-import prerna.engine.impl.function.http.HttpRequestTemplate.ParameterSpec;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 
@@ -135,9 +132,8 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 	private Settings settings;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
-		this.settings = parse(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		if (this.settings.template().isLegacy()) {
 			// An original engine keeps the parameters it declared.

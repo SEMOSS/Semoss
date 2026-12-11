@@ -138,6 +138,13 @@ public class Room implements Serializable {
 	private static final List<String> TEXT_MODEL_PARAM_KEYS = List.of("temperature");
 
 	/**
+	 * Parameter a one-off ask sets to true to leave the room's tools off the call,
+	 * such as the call that names the room. {@link #ask} takes it out of the
+	 * parameters before the model call.
+	 */
+	public static final String WITHOUT_ROOM_TOOLS_PARAM = "__semoss_without_room_tools";
+
+	/**
 	 * Per-room in-memory mutex for message mutations. Kept transient because lock
 	 * state is not part of persisted room state.
 	 */
@@ -368,12 +375,16 @@ public class Room implements Serializable {
 			// The call's parameters start as a copy of the message's, so the steps below
 			// leave the message's own map as it is
 			Map<String, Object> kwArgMap = new HashMap<>(msg.getParamMap());
+			// A one-off ask, such as the one that names the room, can leave the room's
+			// tools off; the flag itself never reaches the model
+			boolean withoutRoomTools = Boolean.parseBoolean(String.valueOf(kwArgMap.remove(WITHOUT_ROOM_TOOLS_PARAM)));
 
 			// if it is full prompt, process that first.
 			if (kwArgMap.containsKey(AbstractModelEngine.FULL_PROMPT)) {
 				// The room's tools join the call only when the deferred tool loading flag is
-				// on; otherwise the flag is dropped before the call
-				if (Boolean.TRUE.equals(kwArgMap.get(DeferredAgentTools.RUN_AGENT_PARAM))) {
+				// on and the ask does not leave them off; otherwise the flag is dropped
+				// before the call
+				if (!withoutRoomTools && Boolean.TRUE.equals(kwArgMap.get(DeferredAgentTools.RUN_AGENT_PARAM))) {
 					appendToolsToParams(kwArgMap, modelEngine);
 				} else {
 					kwArgMap.remove(DeferredAgentTools.RUN_AGENT_PARAM);
@@ -396,7 +407,9 @@ public class Room implements Serializable {
 			}
 
 			// this will modify tools if name is too large
-			appendToolsToParams(kwArgMap, modelEngine);
+			if (!withoutRoomTools) {
+				appendToolsToParams(kwArgMap, modelEngine);
+			}
 
 			// Room options such as temperature fill in parameters the message left unset
 			applyTextModelParams(kwArgMap);

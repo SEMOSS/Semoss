@@ -107,7 +107,7 @@ class WorkShowItemReactorUnitTests {
 		};
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("show");
-		arguments.forEach((key, value) -> store.makeNoun(key).addLiteral(value));
+		arguments.forEach((key, value) -> store.makeGenRowStruct(key).addLiteral(value));
 		reactor.setNounStore(store);
 		return reactor;
 	}

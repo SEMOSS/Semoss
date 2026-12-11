@@ -402,9 +402,9 @@ class DigitalTwinUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		NounStore store = new NounStore("get-workspace");
-		store.makeNoun("workspaceId").addLiteral(projectId);
+		store.makeGenRowStruct("workspaceId").addLiteral(projectId);
 		if (includeAccess) {
-			store.makeNoun("includeDigitalTwinFileAccess").addBoolean(true);
+			store.makeGenRowStruct("includeDigitalTwinFileAccess").addBoolean(true);
 		}
 		GetWorkspaceReactor reactor = new GetWorkspaceReactor();
 		reactor.setInsight(insight);

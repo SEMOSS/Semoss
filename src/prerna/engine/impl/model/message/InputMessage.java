@@ -36,6 +36,7 @@ import com.google.gson.annotations.SerializedName;
 
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.impl.model.Room;
+import prerna.util.unoserver.UnoserverOfficeConverter;
 
 /**
  * Unified message class that can handle all types of messages (text, image,
@@ -345,7 +346,10 @@ public class InputMessage extends AbstractMessage {
 		if (room == null) {
 			throw new IllegalArgumentException("Room cannot be null");
 		}
-		MessageInputMedia imageData = MessageInputMedia.fromFile(imagePath, room.getId(), messageId,
+		// A .doc, .ppt, .xls or .rtf file is attached as the .docx, .pptx or .xlsx
+		// converted beside it when UnoServer is set up; both files stay in the room
+		String mediaPath = UnoserverOfficeConverter.convertRoomFile(room.getRoomFolderPath(), imagePath);
+		MessageInputMedia imageData = MessageInputMedia.fromFile(mediaPath, room.getId(), messageId,
 				room.getRoomFolderPath());
 		addPart(new MediaMessagePart(imageData));
 	}

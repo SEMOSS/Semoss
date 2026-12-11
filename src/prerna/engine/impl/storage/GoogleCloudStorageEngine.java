@@ -67,6 +67,7 @@ import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageOptions;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class GoogleCloudStorageEngine extends AbstractStorageEngine {
@@ -105,8 +106,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	private transient Bucket bucket;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		migrateLegacyProperties(smssProp);
 

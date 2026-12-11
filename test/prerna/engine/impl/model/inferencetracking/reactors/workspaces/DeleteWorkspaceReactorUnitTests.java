@@ -141,7 +141,7 @@ class DeleteWorkspaceReactorUnitTests {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		NounStore store = new NounStore("delete-workspace-test");
-		store.makeNoun(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(PROJECT_ID);
+		store.makeGenRowStruct(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(PROJECT_ID);
 		DeleteWorkspaceReactor reactor = new DeleteWorkspaceReactor();
 		reactor.setInsight(insight);
 		reactor.setNounStore(store);
