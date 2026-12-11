@@ -30,12 +30,12 @@ package prerna.engine.impl.guardrail;
 import java.io.File;
 import java.io.IOException;
 import java.time.Duration;
-import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.ds.py.PyTranslator;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.om.ClientProcessWrapper;
 import prerna.om.Insight;
@@ -57,7 +57,9 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 
 	/** The settings file key for how many seconds a check waits for python. */
 	public static final String TIMEOUT_SECONDS_KEY = "TIMEOUT_SECONDS";
-	/** The settings file key for the reason a call gets when its check times out. */
+	/**
+	 * The settings file key for the reason a call gets when its check times out.
+	 */
 	public static final String TIMEOUT_MESSAGE_KEY = "TIMEOUT_MESSAGE";
 	private static final Duration DEFAULT_TIMEOUT = Duration.ofMinutes(15);
 	private static final String DEFAULT_TIMEOUT_MESSAGE = "The guardrail did not respond in time, so the request was blocked.";
@@ -72,8 +74,8 @@ public abstract class AbstractPythonGuardrailReactorFunctionEngine extends Abstr
 	protected String timeoutMessage = DEFAULT_TIMEOUT_MESSAGE;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.engineDirectoryPath = EngineUtility.getSpecificEngineAssetsFolder(this.getCatalogType(),
 				this.getEngineId(), this.getEngineName());

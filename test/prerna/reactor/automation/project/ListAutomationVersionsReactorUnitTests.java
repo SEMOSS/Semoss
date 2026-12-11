@@ -94,7 +94,7 @@ class ListAutomationVersionsReactorUnitTests {
 	@Test
 	void zeroLimitThrows() {
 		reactor.keyValue.put(PROJECT_KEY, "project-1");
-		reactor.getNounStore().makeNoun(LIMIT_KEY).addLiteral("0");
+		reactor.getNounStore().makeGenRowStruct(LIMIT_KEY).addLiteral("0");
 		IProject project = project();
 
 		try (var projectService = mockStatic(AutomationProjectService.class)) {
@@ -110,8 +110,8 @@ class ListAutomationVersionsReactorUnitTests {
 	void returnsVersionsFromAuthorizedProject() {
 		reactor.keyValue.put(PROJECT_KEY, "project-1");
 		IProject project = project();
-		List<Map<String, Object>> versions = List.of(
-				Map.of("user", "Alice", "date", "2024-01-02", "message", "Save", "id", "a".repeat(40)));
+		List<Map<String, Object>> versions = List
+				.of(Map.of("user", "Alice", "date", "2024-01-02", "message", "Save", "id", "a".repeat(40)));
 
 		try (var projectService = mockStatic(AutomationProjectService.class);
 				var versionService = mockStatic(AutomationVersionService.class)) {
@@ -128,7 +128,7 @@ class ListAutomationVersionsReactorUnitTests {
 	@Test
 	void capsRequestedLimitAt100BeforeReadingHistory() {
 		reactor.keyValue.put(PROJECT_KEY, "project-1");
-		reactor.getNounStore().makeNoun(LIMIT_KEY).addLiteral("999");
+		reactor.getNounStore().makeGenRowStruct(LIMIT_KEY).addLiteral("999");
 		IProject project = project();
 
 		try (var projectService = mockStatic(AutomationProjectService.class);

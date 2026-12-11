@@ -28,6 +28,7 @@
 package prerna.util;
 
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -40,6 +41,8 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -1764,6 +1767,79 @@ public final class Utility {
 				.replace("%29", ")").replace("%7E", "~");
 		s = URLDecoder.decode(newS, StandardCharsets.UTF_8);
 		return s;
+	}
+
+	/**
+	 * Decodes text that is entirely URI-encoded and keeps any other text as it is,
+	 * so text that only holds a percent sign, such as {@code like '%F23r2%'}, is
+	 * never decoded. The text is URI-encoded when it holds a {@code %XX} sequence,
+	 * every other character is one {@code encodeURIComponent} leaves as it is
+	 * (letters, digits and {@code -_.!~*'()}), and the bytes decode as UTF-8. That
+	 * covers what the JavaScript {@code encodeURIComponent} and
+	 * {@link #encodeURIComponent(String)} write. Text with a space, a double quote,
+	 * a bracket, an equals sign, a colon, a slash or a plus sign is kept as it is.
+	 *
+	 * @param text the text as sent, or null
+	 * @return the decoded text, or the text as sent
+	 */
+	public static String decodeURIComponentWhenEncoded(String text) {
+		if (text == null || text.indexOf('%') < 0) {
+			return text;
+		}
+		ByteArrayOutputStream bytes = new ByteArrayOutputStream(text.length());
+		int index = 0;
+		while (index < text.length()) {
+			char current = text.charAt(index);
+			if (current == '%') {
+				int high = index + 1 < text.length() ? hexValue(text.charAt(index + 1)) : -1;
+				int low = index + 2 < text.length() ? hexValue(text.charAt(index + 2)) : -1;
+				if (high < 0 || low < 0) {
+					return text;
+				}
+				bytes.write((high << 4) | low);
+				index += 3;
+			} else if (isLeftAsIsByUriEncoding(current)) {
+				bytes.write(current);
+				index++;
+			} else {
+				return text;
+			}
+		}
+		try {
+			return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
+		} catch (CharacterCodingException e) {
+			return text;
+		}
+	}
+
+	/**
+	 * Gives the value of an ASCII hex digit.
+	 *
+	 * @param digit the character
+	 * @return its value, or -1 when it is not a hex digit
+	 */
+	private static int hexValue(char digit) {
+		if (digit >= '0' && digit <= '9') {
+			return digit - '0';
+		}
+		if (digit >= 'a' && digit <= 'f') {
+			return digit - 'a' + 10;
+		}
+		if (digit >= 'A' && digit <= 'F') {
+			return digit - 'A' + 10;
+		}
+		return -1;
+	}
+
+	/**
+	 * Checks whether {@code encodeURIComponent} writes a character as it is.
+	 *
+	 * @param character the character
+	 * @return whether it is an ASCII letter or digit or one of {@code -_.!~*'()}
+	 */
+	private static boolean isLeftAsIsByUriEncoding(char character) {
+		return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
+				|| (character >= '0' && character <= '9') || "-_.!~*'()".indexOf(character) >= 0;
 	}
 
 	// ensure no CRLF injection into logs for forging records

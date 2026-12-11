@@ -249,7 +249,6 @@ class AbstractModelEngineInputModalityUnitTests {
 	}
 
 	@Test
-	@SuppressWarnings("deprecation")
 	void legacyAskCallRoutesToInputMessageAskCall() {
 		TestModelEngine engine = new TestModelEngine(EnumSet.of(ModelModalityEnum.TEXT));
 		Object fullPrompt = List.of(Map.of("role", "user", "content", "question"));

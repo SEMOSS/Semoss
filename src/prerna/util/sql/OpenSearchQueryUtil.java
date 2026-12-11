@@ -29,7 +29,13 @@ package prerna.util.sql;
 
 import java.util.Map;
 
+import com.zaxxer.hikari.HikariDataSource;
+
+import prerna.algorithm.api.ITableDataFrame;
+import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.impl.CaseInsensitiveProperties;
+import prerna.query.interpreters.IQueryInterpreter;
+import prerna.query.interpreters.sql.OpenSearchSqlInterpreter;
 
 public class OpenSearchQueryUtil extends AnsiSqlQueryUtil {
 
@@ -164,6 +170,46 @@ public class OpenSearchQueryUtil extends AnsiSqlQueryUtil {
 	 */
 	protected String getAdditionalPropsSeparator() {
 		return "?";
+	}
+
+	@Override
+	public void enhanceDataSource(HikariDataSource dataSource) {
+		// the driver refuses to turn read only off, which the pool does by default
+		dataSource.setReadOnly(true);
+	}
+
+	@Override
+	public IQueryInterpreter getInterpreter(IDatabaseEngine engine) {
+		return new OpenSearchSqlInterpreter(engine);
+	}
+
+	@Override
+	public IQueryInterpreter getInterpreter(ITableDataFrame frame) {
+		return new OpenSearchSqlInterpreter(frame);
+	}
+
+	/**
+	 * Every index and field name is quoted, since a name may hold dots and dashes
+	 * (logs-2026.12.10) or be a reserved word.
+	 */
+	@Override
+	public boolean isSelectorKeyword(String selector) {
+		return true;
+	}
+
+	@Override
+	public String getEscapeKeyword(String selector) {
+		return "`" + selector + "`";
+	}
+
+	@Override
+	public String getArithmeticDataTypeName() {
+		return "DOUBLE";
+	}
+
+	@Override
+	public String getTextSearchDataTypeName() {
+		return "STRING";
 	}
 
 }

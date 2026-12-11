@@ -28,9 +28,9 @@
 package prerna.engine.impl.storage;
 
 import java.io.IOException;
-import java.util.Properties;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class RCloneMinioStorageEngine extends AbstractRCloneStorageEngine {
@@ -59,8 +59,8 @@ public class RCloneMinioStorageEngine extends AbstractRCloneStorageEngine {
 	private transient String ENDPOINT = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.REGION = smssProp.getProperty(MINIO_REGION_KEY);
 		this.ACCESS_KEY = smssProp.getProperty(MINIO_ACCESS_KEY);

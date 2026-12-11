@@ -66,7 +66,7 @@ public class VisionReactor extends AbstractReactor {
 
 		// We do NOT want to decode base64 encoded images
 		if (image.startsWith("http")) {
-			image = Utility.decodeURIComponent(image);
+			image = Utility.decodeURIComponentWhenEncoded(image);
 		}
 
 		Map<String, Object> paramMap = getMap();
@@ -74,7 +74,6 @@ public class VisionReactor extends AbstractReactor {
 		if (paramMap == null) {
 			paramMap = new HashMap<String, Object>();
 		}
-
 		paramMap.put("image_url", image);
 
 		Map<String, Object> output = modelEngine.ask(prompt, null, this.insight, paramMap).toMap();

@@ -120,8 +120,8 @@ class MicrosoftOutlookDownloadAttachmentReactorUnitTests {
 					return new Gson().toJson(Map.of("value", List.of(summary)));
 				});
 		// the raw bytes ($value), onto disk
-		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), anyMap(), isNull(), isNull(),
-				isNull(), anyString(), anyString())).thenAnswer(call -> {
+		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), anyMap(), isNull(), isNull(), isNull(),
+				anyString(), anyString())).thenAnswer(call -> {
 					served = new File(call.<String>getArgument(5), call.<String>getArgument(6));
 					try (RandomAccessFile out = new RandomAccessFile(served, "rw")) {
 						out.write(bytes);
@@ -147,10 +147,10 @@ class MicrosoftOutlookDownloadAttachmentReactorUnitTests {
 		MicrosoftOutlookDownloadAttachmentReactor reactor = new MicrosoftOutlookDownloadAttachmentReactor();
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("all");
-		store.makeNoun("id").addLiteral("m1");
-		store.makeNoun("attachmentId").addLiteral("a1");
-		store.makeNoun("fileName").addLiteral("k1-" + name);
-		store.makeNoun("includeText").addBoolean(includeText);
+		store.makeGenRowStruct("id").addLiteral("m1");
+		store.makeGenRowStruct("attachmentId").addLiteral("a1");
+		store.makeGenRowStruct("fileName").addLiteral("k1-" + name);
+		store.makeGenRowStruct("includeText").addBoolean(includeText);
 		reactor.setNounStore(store);
 		return (Map<?, ?>) reactor.execute().getValue();
 	}

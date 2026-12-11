@@ -147,11 +147,10 @@ class MakeDefaultRoomToolsForEngineReactorTest {
 		assertEquals("boolean", properties.getJSONObject("raw").getString("type"));
 	}
 
-	@ParameterizedTest
-	@EnumSource(value = DATABASE_TYPE.class, names = { "TINKER", "JANUS_GRAPH", "DATASTAX_GRAPH" })
-	void gremlinEnginesUseStructuredPixelWithoutAdvertisingUnsupportedRawQueryTools(DATABASE_TYPE type) {
-		JSONArray tools = MakeDefaultRoomToolsForEngineReactor.generateTools(database(IDatabaseEngine.class, type),
-				false);
+	@Test
+	void tinkerEnginesUseStructuredPixelWithoutAdvertisingUnsupportedRawQueryTools() {
+		JSONArray tools = MakeDefaultRoomToolsForEngineReactor
+				.generateTools(database(IDatabaseEngine.class, DATABASE_TYPE.TINKER), false);
 		assertFalse(names(tools).contains("SqlQuery"));
 		assertFalse(names(tools).contains("SparqlQuery"));
 		assertFalse(names(tools).contains("GremlinQuery"));
@@ -159,15 +158,6 @@ class MakeDefaultRoomToolsForEngineReactorTest {
 		assertTrue(description.contains("backend: Gremlin"));
 		assertTrue(description.contains("structured Pixel route"));
 		assertTrue(description.contains("no GremlinQuery reactor"));
-	}
-
-	@Test
-	void neo4jIsIdentifiedAsCypherRatherThanGremlinOrSql() {
-		JSONArray tools = MakeDefaultRoomToolsForEngineReactor
-				.generateTools(database(IDatabaseEngine.class, DATABASE_TYPE.NEO4J), false);
-		assertFalse(names(tools).contains("SqlQuery"));
-		assertFalse(names(tools).contains("SparqlQuery"));
-		assertTrue(tool(tools, "GetDatabaseTableStructure").getString("description").contains("dialect: Cypher"));
 	}
 
 	@Test

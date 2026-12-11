@@ -191,7 +191,7 @@ public class CreateProjectReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.MCP_ENDPOINT,
 						"Optional http/https url of an external MCP server for the new project's MCP to use in place of its own tools")
 				.key(ReactorKeysEnum.MCP_AUTH_SCHEME,
-						"Optional authentication scheme for the external MCP server, such as Bearer or Basic; defaults to Bearer when a token is provided. Needs mcpEndpoint")
+						"Optional scheme for the external MCP endpoint. Use private_key_jwt for a server-managed signing profile, or Bearer (default) or Basic with a static credential")
 				.key(ReactorKeysEnum.MCP_AUTH_TOKEN,
 						"Optional credential for the external MCP server. Needs mcpEndpoint");
 	}

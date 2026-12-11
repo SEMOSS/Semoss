@@ -618,7 +618,8 @@ public class SemossClassLoader extends ClassLoader {
 					Map.entry("java/util/jar/JarFile", Map.of("<init>", 0)),
 					Map.entry("prerna/util/Utility",
 							Map.of("writeResultToFile", 0, "writeResultToJson", 0, "writeWorkbook", 1,
-									"folderHasAnyFiles", 0, "folderIsNotEmpty", 0, "getUniqueFilePath", 0))),
+									"folderHasAnyFiles", 0, "folderIsNotEmpty", 0, "getUniqueFilePath", 0)),
+					Map.entry("prerna/util/unoserver/Unoserver", Map.of("convertToFile", 2))),
 			List.of(SandboxedPoi.PATH_TEXT_ARGUMENTS, SandboxedPdfBox.PATH_TEXT_ARGUMENTS,
 					SandboxedMail.PATH_TEXT_ARGUMENTS));
 

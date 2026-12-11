@@ -120,8 +120,9 @@ class GetWorkspaceKnowledgeBaseReactorUnitTests {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		NounStore store = new NounStore("knowledge-base-test");
-		store.makeNoun(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(AGENT);
-		store.makeNoun(ReactorKeysEnum.PARAM_VALUES_MAP.getKey()).add(new NounMetadata(Map.of(), PixelDataType.MAP));
+		store.makeGenRowStruct(ReactorKeysEnum.WORKSPACE_ID.getKey()).addLiteral(AGENT);
+		store.makeGenRowStruct(ReactorKeysEnum.PARAM_VALUES_MAP.getKey())
+				.add(new NounMetadata(Map.of(), PixelDataType.MAP));
 		GetWorkspaceKnowledgeBaseReactor reactor = new GetWorkspaceKnowledgeBaseReactor();
 		reactor.setInsight(insight);
 		reactor.setNounStore(store);

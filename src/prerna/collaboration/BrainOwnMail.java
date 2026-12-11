@@ -78,7 +78,7 @@ public final class BrainOwnMail {
 		String me = BrainMailImport.first(BrainMailHeaderSource.current().me(user), "mail", "userPrincipalName");
 		if (me == null || to == null || to.length != 1 || !me.equalsIgnoreCase(to[0].trim())
 				|| (bcc != null && bcc.length > 0)) {
-			throw new IllegalArgumentException("Teamwork only sends this to you: put your own address alone in to");
+			throw new IllegalArgumentException(CollaborationBrand.name() + " only sends this to you: put your own address alone in to");
 		}
 		return send(user, accessToken, MicrosoftOutlookMailHelper.buildMessage(subject, body, html, to, cc, null,
 				null, null, attachmentPaths), kind);

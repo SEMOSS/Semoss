@@ -88,9 +88,10 @@ public class SetRemoteMCPReactor extends AbstractReactor {
 		Properties smssProp = project.getSmssProp();
 		String existingToken = smssProp == null ? null : smssProp.getProperty(IProject.MCP_AUTH_TOKEN);
 
-		// the FE renders the stored token as a mask so the secret is never shipped to
-		// the client; getting it back means the user did not retype it
-		if (Constants.SENSITIVE_INFO_MASK.equals(authToken)) {
+		// Switching to managed signing also clears a masked token from the previous scheme.
+		if (ProjectRemoteMCP.usesPrivateKeyJwt(authScheme)) {
+			authToken = null;
+		} else if (Constants.SENSITIVE_INFO_MASK.equals(authToken)) {
 			authToken = ValueUtils.trimToNull(existingToken);
 		}
 
@@ -142,7 +143,7 @@ public class SetRemoteMCPReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.MCP_ENDPOINT,
 						"The http/https url of the remote MCP server; pass empty to disconnect the remote MCP")
 				.key(ReactorKeysEnum.MCP_AUTH_SCHEME,
-						"Optional authentication scheme for the remote MCP, such as Bearer or Basic; defaults to Bearer when a token is provided")
+					"Use private_key_jwt for the project's server-managed signing profile, or a static scheme such as Bearer (default) or Basic")
 				.key(ReactorKeysEnum.MCP_AUTH_TOKEN,
 						"Optional credential for the remote MCP; pass the masked value returned by ProjectInfo to leave the stored token unchanged");
 	}

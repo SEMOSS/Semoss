@@ -53,6 +53,7 @@ import prerna.auth.User;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.AbstractDatabaseEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.rdf.RDFFileSesameEngine;
 import prerna.om.ThreadStore;
 import prerna.query.interpreters.IQueryInterpreter;
@@ -86,7 +87,7 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 	private ConcurrentMap<String, Object> lruCache = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		SecretRedactor.recordSecrets(smssProp.getProperty(Constants.ENGINE), smssProp);
 		/*
 		 * contextToConnectionMap needs to be built and the keys need to be stored we
@@ -205,21 +206,22 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 							contextLookup = rs.getObject(1);
 						}
 					} catch (SQLException e) {
-						classLogger.error(Constants.STACKTRACE, e);
+						classLogger.error("Failed to look up the context of user {}", Utility.cleanLogString(userId),
+								e);
 					} finally {
 						try {
 							if (rs != null) {
 								rs.close();
 							}
 						} catch (SQLException e) {
-							classLogger.error(Constants.STACKTRACE, e);
+							classLogger.error("Failed to close the result set of the context lookup", e);
 						}
 						try {
 							if (ps != null) {
 								ps.close();
 							}
 						} catch (SQLException e) {
-							classLogger.error(Constants.STACKTRACE, e);
+							classLogger.error("Failed to close the statement of the context lookup", e);
 						}
 					}
 
@@ -312,7 +314,7 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 		try {
 			this.contextEngine.close();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to close the setup engine of {}", this.engineId, e);
 		}
 		// close for all the engines we have
 		for (String key : this.contextToConnectionMap.keySet()) {
@@ -320,7 +322,7 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 			try {
 				contextE.close();
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to close context {} of engine {}", key, this.engineId, e);
 			}
 		}
 	}
@@ -344,7 +346,7 @@ public class MultiRDBMSNativeEngine extends AbstractDatabaseEngine implements IR
 			String path = EngineUtility.getSpecificEngineBaseFolder(getCatalogType(), this.engineId, this.engineName);
 			DeleteDbFiles.execute(path, "database", false);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to close engine {} and delete its H2 files", this.engineId, e);
 		}
 
 		// clean up remaining files

@@ -64,6 +64,13 @@ import prerna.util.gson.GsonUtility;
 import prerna.util.gson.LocalDateTimeAdapter;
 import prerna.util.gson.ZonedDateTimeAdapter;
 
+/**
+ * Saves the blocks json of a blocks app project and commits it to the project's
+ * version history.
+ *
+ * @deprecated the blocks app is being phased out
+ */
+@Deprecated
 public class SaveAppBlocksJsonReactor extends AbstractReactor {
 
 	protected static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
@@ -77,11 +84,13 @@ public class SaveAppBlocksJsonReactor extends AbstractReactor {
 
 	private static final String CLASS_NAME = SaveAppBlocksJsonReactor.class.getName();
 
+	@Deprecated
 	public SaveAppBlocksJsonReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.JSON.getKey(),
 				ReactorKeysEnum.COMMENT_KEY.getKey() };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		Logger logger = getLogger(CLASS_NAME);
