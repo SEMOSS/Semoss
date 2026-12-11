@@ -11,6 +11,9 @@
 !JdbcTls.java
 !SessionStoreInit.java
 !session_store.py
+!seed_platform_projects.py
+!seed_engine_tags.py
+!EngineTagSeed.java
 !RdsTrust.java
 !FipsPreferredSecureRandom.java
 !entrypoint.sh

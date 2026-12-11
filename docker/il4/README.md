@@ -771,6 +771,33 @@ volumes are writable by `10001:10001`. The same seed step must also be safe to
 start twice at once, so take a lock (`mkdir` is atomic) and let the loser wait for
 the winner's marker file.
 
+**Shared object storage (S3) instead of a shared volume.** With
+`SEMOSS_STORAGE_PROVIDER=AWS` (or `S3`), `S3_BUCKET` and `S3_REGION`, SEMOSS keeps
+projects in the bucket and each container pulls what it needs. Two things start empty
+on a fresh deployment and break the first use unless they are seeded; the entrypoint
+does both, so there is nothing to run by hand.
+
+- **Platform apps** (`/opt/semosshome/project/platform__*`). SEMOSS pulls an app's
+  portal from the bucket with a *sync*, which deletes local files the bucket lacks,
+  so against an empty bucket every platform app answers 404. `seed_platform_projects.py`
+  uploads them to `semoss-project/<id>/...` and `semoss-project/<id>-smss/` before
+  Tomcat starts. A hash of the image's platform files is kept at
+  `semoss-seed/platform-projects.sha256`; when it matches, a start does nothing (about
+  a second), and a new image re-uploads only the files that changed. A failure stops
+  the container. `SEMOSS_SEED_PLATFORM_PROJECTS=false` turns it off and
+  `SEMOSS_PROJECT_PREFIX` changes the key prefix (default `semoss-project`). The task
+  or pod role needs `s3:ListBucket`, `s3:GetObject` and `s3:PutObject` on the bucket.
+- **Engine tags** (`SEMOSS_ENGINE_TAGS`). The playground lists only models tagged
+  `text-generation` (and the vector and database pickers only `embeddings`), and
+  nothing creates those tags, so with none the playground fails to create a room.
+  Set a JSON list, for example
+  `[{"name":"Claude Sonnet 5-5","tags":["text-generation"]},{"name":"Titan Embed Text V2","tags":["embeddings"]}]`
+  (`type` defaults to `MODEL`). A bad value stops the container. Once SEMOSS has
+  registered the engines, a background step adds the tags to each engine that has **no**
+  tag yet, using the system `CUSTOM_SECURITY_*` database settings; a tag an
+  administrator changed or removed is not put back, and a name that matches two
+  engines is skipped.
+
 **More than one container.** Mount the *same* two volumes in every container, on
 storage that several hosts can read and write at once (an NFS-class shared file
 system, a `ReadWriteMany` volume), and keep all containers on the same databases.
