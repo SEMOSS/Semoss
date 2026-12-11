@@ -2,6 +2,7 @@
 build recipe must reference files that exist. Offline; no Terraform or AWS needed."""
 import pathlib
 import re
+import subprocess
 import unittest
 
 IL4 = pathlib.Path(__file__).resolve().parent.parent
@@ -18,7 +19,16 @@ RESOURCE_ID = re.compile(r"\b(vpc|subnet|sg|rtb|igw|nat|eni|vol|snap|ami)-[0-9a-
 
 
 def deploy_files():
-    return [p for p in DEPLOY.rglob("*") if p.is_file() and ".terraform" not in p.parts and "__pycache__" not in p.parts]
+    """What git would publish from deploy/: tracked files plus untracked ones that are not ignored. A local
+    `terraform apply` leaves ignored build output (.build/*.zip, .terraform/) here; that is not a leak."""
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+            cwd=DEPLOY, check=True, capture_output=True,
+        ).stdout.decode()
+        return sorted({(DEPLOY / name).resolve() for name in out.split("\0") if name and (DEPLOY / name).is_file()})
+    except (OSError, subprocess.CalledProcessError):  # not a git checkout (e.g. an exported tarball)
+        return [p for p in DEPLOY.rglob("*") if p.is_file() and ".terraform" not in p.parts and "__pycache__" not in p.parts]
 
 
 class DeployStaticTests(unittest.TestCase):
@@ -27,6 +37,17 @@ class DeployStaticTests(unittest.TestCase):
             if path.name in PLACEHOLDER_OK:
                 continue
             self.assertFalse(path.name.endswith(FORBIDDEN_FILES), "not for a public repository: %s" % path.relative_to(IL4))
+
+    def test_gitignore_keeps_state_plans_variables_and_archives_out(self):
+        """deploy_files() trusts git's ignore rules, so pin the rules themselves."""
+        for name in ("runtime/terraform.tfstate", "runtime/terraform.tfstate.backup", "runtime/x.tfplan",
+                     "runtime/terraform.tfvars", "runtime/.build/db_init_lambda.zip", "runtime/.terraform/x"):
+            result = subprocess.run(["git", "check-ignore", "-q", "--no-index", "terraform/" + name], cwd=DEPLOY)
+            if result.returncode == 128:
+                self.skipTest("not a git checkout")
+            self.assertEqual(result.returncode, 0, "%s would be committed: fix .gitignore" % name)
+        result = subprocess.run(["git", "check-ignore", "-q", "--no-index", "terraform/runtime/terraform.tfvars.example"], cwd=DEPLOY)
+        self.assertEqual(result.returncode, 1, "the example variable file must stay committable")
 
     def test_no_account_network_or_customer_details(self):
         for path in deploy_files():

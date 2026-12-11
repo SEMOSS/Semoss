@@ -36,8 +36,9 @@ resource "aws_db_parameter_group" "this" {
   family = "postgres${local.db_major}"
 
   parameter {
-    name  = "rds.force_ssl"
-    value = "1"
+    name         = "rds.force_ssl"
+    value        = "1"
+    apply_method = "pending-reboot" # what RDS reports back; "immediate" would show as a change on every plan
   }
 }
 

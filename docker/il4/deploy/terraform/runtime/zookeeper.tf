@@ -64,6 +64,13 @@ resource "aws_service_discovery_service" "zookeeper" {
   }
 
   health_check_custom_config {}
+
+  # The API returns an empty custom health check as absent, so without this
+  # every plan proposes to replace the service (and with it the DNS records
+  # the ZooKeeper ensemble resolves).
+  lifecycle {
+    ignore_changes = [health_check_custom_config]
+  }
 }
 
 resource "aws_cloudwatch_log_group" "zookeeper" {

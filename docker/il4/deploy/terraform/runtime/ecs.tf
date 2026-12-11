@@ -260,8 +260,8 @@ locals {
     name         = "semoss"
     image        = var.image_uri
     essential    = true
-    user         = "10001:10001" # the image's own runtime user
-    portMappings = [{ containerPort = 8443, protocol = "tcp" }]
+    user         = "10001:10001"                                                 # the image's own runtime user
+    portMappings = [{ containerPort = 8443, hostPort = 8443, protocol = "tcp" }] # hostPort = containerPort on awsvpc; ECS returns it, so state it
 
     dependsOn = concat(
       [{ containerName = "tls-init", condition = "SUCCESS" }],
@@ -278,7 +278,7 @@ locals {
 
     readonlyRootFilesystem = var.readonly_root_filesystem
     linuxParameters = {
-      capabilities = { drop = ["ALL"] } # Tomcat listens on 8443; it needs no capability
+      capabilities = { add = [], drop = ["ALL"] } # Tomcat listens on 8443; it needs no capability
     }
     ulimits = [
       { name = "nofile", softLimit = 65535, hardLimit = 65535 },
@@ -287,11 +287,22 @@ locals {
     logConfiguration = local.log_configuration_semoss
   }
 
-  semoss_container_definitions = concat(
-    [local.tls_init_container],
-    var.readonly_root_filesystem ? [local.prepare_volumes_container] : [],
-    [local.semoss_container],
-  )
+  # ECS returns these fields (empty) for every container. Stating them keeps
+  # the rendered JSON identical to what the API stores, so a plan with no
+  # changes stays empty instead of replacing the task definition each run.
+  ecs_container_api_defaults = {
+    portMappings   = []
+    systemControls = []
+    volumesFrom    = []
+  }
+
+  semoss_container_definitions = [
+    for c in concat(
+      [local.tls_init_container],
+      var.readonly_root_filesystem ? [local.prepare_volumes_container] : [],
+      [local.semoss_container],
+    ) : merge(local.ecs_container_api_defaults, c)
+  ]
 }
 
 resource "aws_ecs_task_definition" "semoss" {
@@ -314,7 +325,8 @@ resource "aws_ecs_task_definition" "semoss" {
 
   # Shared by tls-init (writes) and semoss (reads, read-only).
   volume {
-    name = "tls-secrets"
+    name                = "tls-secrets"
+    configure_at_launch = false
   }
 
   dynamic "volume" {
