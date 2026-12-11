@@ -46,6 +46,7 @@ class BedrockMessageBuilder:
 
             if message.parts:
                 is_assistant = message.io != "INPUT"
+                role = "assistant" if is_assistant else "user"
                 assistant_media_parts = []
 
                 for p in message.parts:
@@ -108,7 +109,7 @@ class BedrockMessageBuilder:
 
                 bedrock_messages.append(
                     BedrockMessage(
-                        role=("user" if message.io == "INPUT" else "assistant"),
+                        role=role,
                         content=content_blocks,
                     )
                 )
