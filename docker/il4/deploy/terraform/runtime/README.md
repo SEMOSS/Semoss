@@ -173,6 +173,15 @@ terraform output -raw first_run                # exact commands with your ARNs
    re-creating the same `name_prefix` inside that window fails. Use 0 for disposable test stacks.
 4. `terraform destroy`.
 
+## Sharing a VPC with other workloads (the pipeline module)
+
+With `create_vpc_endpoints = true` the interface endpoints use private DNS for the **whole VPC**: every workload in
+it resolves `secretsmanager`, `ecr`, `logs` and the other AWS API names to the endpoints, and the endpoint security
+group admits only this stack's tasks. In the clean-room run the pipeline's CodeBuild project shared the VPC and its
+Secrets Manager call timed out (`DOWNLOAD_SOURCE` failed) once the runtime stack was applied. Either run the pipeline in
+another VPC, or list its security group in `endpoint_additional_client_security_group_ids`. Existing endpoints for the
+same services in the VPC must not be duplicated (a second private-DNS endpoint for the same name fails to create).
+
 ## What a clean-room run verified, and what it did not
 
 The module was applied in an empty GovCloud VPC (two runs: a NAT VPC with one ZooKeeper node, then a VPC with no

@@ -89,6 +89,10 @@ module refuses the pair.
 run) and a real CAC login. The READMEs of both modules list their own unverified items. Treat your first run in your
 own account as the acceptance test and record what you change.
 
+**Shared VPC:** with `create_vpc_endpoints = true`, other workloads in the same VPC (including the pipeline's
+CodeBuild project) start resolving the AWS API names to the endpoints and are refused unless their security group is
+in `endpoint_additional_client_security_group_ids` (see the runtime README). Keep the pipeline in its own VPC, or list it.
+
 **Known and harmless:** every task start logs `NoNode for /semoss_root/container/localhost:8888` from
 `UserDBLoader` ("Publishing the container to ZK"). That is SEMOSS publishing an optional per-user container
 address; it does not affect the service, and the reference deployment logs the same line.

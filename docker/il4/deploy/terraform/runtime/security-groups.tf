@@ -238,3 +238,14 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints_from_clients" {
   to_port                      = 443
   referenced_security_group_id = each.value
 }
+
+resource "aws_vpc_security_group_ingress_rule" "endpoints_from_additional_clients" {
+  for_each = var.create_vpc_endpoints ? toset(var.endpoint_additional_client_security_group_ids) : toset([])
+
+  security_group_id            = aws_security_group.endpoints[0].id
+  description                  = "HTTPS from another workload in this VPC"
+  ip_protocol                  = "tcp"
+  from_port                    = 443
+  to_port                      = 443
+  referenced_security_group_id = each.value
+}
