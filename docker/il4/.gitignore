@@ -29,6 +29,11 @@
 !SessionStoreInit.java
 !session_store.py
 !seed_platform_projects.py
+!render_system_smss.py
+!render_bedrock_models.py
+!render_social_properties.py
+!patch_vendor_jars.py
+!smoke_test_image.sh
 !seed_engine_tags.py
 !EngineTagSeed.java
 !entrypoint.sh
@@ -56,3 +61,14 @@
 !python-dependencies/validate.py
 !python-dependencies/pipecat_pillow_compat.py
 /dev-build-artifacts/
+# Deployment code (Terraform, scripts, docs). Never state, plans, variable files or provider caches.
+!deploy/
+!deploy/**
+deploy/**/.terraform/
+deploy/**/*.tfstate
+deploy/**/*.tfstate.*
+deploy/**/*.tfplan
+deploy/**/*.tfvars
+!deploy/**/terraform.tfvars.example
+deploy/**/*.zip
+deploy/**/__pycache__/

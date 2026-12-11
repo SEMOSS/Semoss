@@ -106,6 +106,9 @@ COPY --from=assembly --chown=10001:10001 /out/semosshome/ /opt/semosshome/
 COPY conf/server.xml conf/context.xml conf/logging.properties /opt/tomcat/conf/
 COPY conf/setenv.sh /opt/tomcat/bin/setenv.sh
 COPY entrypoint.sh /usr/local/bin/semoss-entrypoint
+COPY render_system_smss.py /usr/local/bin/render_system_smss.py
+COPY render_bedrock_models.py /usr/local/bin/render_bedrock_models.py
+COPY render_social_properties.py /usr/local/bin/render_social_properties.py
 COPY RdsTrust.java tests/RdsTrustTest.java /opt/rds-check/
 # Compiled into Tomcat's own lib/, not the application WAR: CsrfPreventionFilterBase's
 # single-argument Class.forName(randomClass) resolves using ITS OWN (Tomcat's shared)
