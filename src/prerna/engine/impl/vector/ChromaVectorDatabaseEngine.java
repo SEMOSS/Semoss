@@ -36,7 +36,6 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
@@ -53,6 +52,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.om.Insight;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.HttpHelperUtility;
@@ -62,24 +62,24 @@ import prerna.util.Utility;
 public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(ChromaVectorDatabaseEngine.class);
-	
+
 	public static final String CHROMA_CLASSNAME = "CHROMA_COLLECTION_NAME";
 	public static final String COLLECTION_ID = "COLLECTION_ID";
 
 	private final String API_TOKEN_KEY = "X-Chroma-Token";
-	
+
 	private final String API_ADD = "/add";
 	private final String API_DELETE = "/delete";
 	private final String API_QUERY = "/query";
-	
+
 	private String url = null;
 	private String apiKey = null;
 	private String className = null;
 	private String collectionID = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.url = smssProp.getProperty(Constants.HOSTNAME);
 		if (!this.url.endsWith("/")) {
@@ -109,16 +109,18 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		} else {
 			headersMap = null;
 		}
-		
+
 		String nearestNeigborResponse = null;
 		try {
 			nearestNeigborResponse = HttpHelperUtility.getRequest(this.url, headersMap, null, null, null);
-		} catch(Exception e) {
-			classLogger.error("Unable to create connection");
+		} catch (Exception e) {
+			classLogger.error("Failed to connect vector database {} to Chroma", this.engineId, e);
 			throw new SemossPixelException("Unable to create connection");
 		}
-		
-		List<Map<String, Object>> responseListMap = gson.fromJson(nearestNeigborResponse, new TypeToken<List<Map<String, Object>>>() {}.getType());
+
+		List<Map<String, Object>> responseListMap = gson.fromJson(nearestNeigborResponse,
+				new TypeToken<List<Map<String, Object>>>() {
+				}.getType());
 		for (Map<String, Object> responseMap : responseListMap) {
 			if (responseMap.get("name") != null && responseMap.get("name").toString().equals(collectionName)) {
 				return (String) responseMap.get("id");
@@ -130,19 +132,22 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		Map<String, String> collectionNameToCreate = new HashMap<>();
 		collectionNameToCreate.put("name", collectionName);
 		String body = gson.toJson(collectionNameToCreate);
-		nearestNeigborResponse = HttpHelperUtility.postRequestStringBody(this.url, headersMap, body, ContentType.APPLICATION_JSON, null, null, null);
-		Map<String, Object> responseMap = gson.fromJson(nearestNeigborResponse, new TypeToken<Map<String, Object>>() {}.getType());
-		
+		nearestNeigborResponse = HttpHelperUtility.postRequestStringBody(this.url, headersMap, body,
+				ContentType.APPLICATION_JSON, null, null, null);
+		Map<String, Object> responseMap = gson.fromJson(nearestNeigborResponse, new TypeToken<Map<String, Object>>() {
+		}.getType());
+
 		return (String) responseMap.get("id");
 	}
-	
+
 	@Override
 	protected String getDefaultDistanceMethod() {
 		return "cosine";
 	}
-	
+
 	@Override
-	public List<FileEmbeddingStatus> addEmbeddings(VectorDatabaseCSVTable vectorCsvTable, Insight insight, Map<String, Object> parameters) throws Exception {
+	public List<FileEmbeddingStatus> addEmbeddings(VectorDatabaseCSVTable vectorCsvTable, Insight insight,
+			Map<String, Object> parameters) throws Exception {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
@@ -157,10 +162,12 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		try {
 			vectorCsvTable.generateAndAssignEmbeddings(embeddingsEngine, insight);
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
-			throw new IllegalArgumentException("Error occurred creating the embeddings for the generated chunks. Detailed error message = " + e.getMessage());
+			classLogger.error("Failed to create the embeddings for vector database {}", this.engineId, e);
+			throw new IllegalArgumentException(
+					"Error occurred creating the embeddings for the generated chunks. Detailed error message = "
+							+ e.getMessage());
 		}
-		
+
 		Map<String, Object> vectors = new HashMap<>();
 		List<String> ids = new ArrayList<>();
 		List<Float[]> embeddings = new ArrayList<>();
@@ -204,36 +211,36 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			headersMap = null;
 		}
 
-		String response = HttpHelperUtility.postRequestStringBody(this.url + this.collectionID + API_ADD, 
-				headersMap, body, ContentType.APPLICATION_JSON, null, null, null);
+		String response = HttpHelperUtility.postRequestStringBody(this.url + this.collectionID + API_ADD, headersMap,
+				body, ContentType.APPLICATION_JSON, null, null, null);
 		List<FileEmbeddingStatus> fileStatusList = new ArrayList<>();
-		//TODO: let us add validation by looking at the response
+		// TODO: let us add validation by looking at the response
 		for (Map.Entry<String, Integer> entry : fileRecordCountMap.entrySet()) {
-	        String file = entry.getKey();
-	        int totalRecords = entry.getValue();
+			String file = entry.getKey();
+			int totalRecords = entry.getValue();
 
-	        long inserted = 0;
-	        long failed = 0;
-	        String status;
-	        
-	        if (response != null && !response.trim().isEmpty()) {
-	            inserted = totalRecords;
-	            failed = 0;
-	        } else {
-	            inserted = 0;
-	            failed = totalRecords;
-	        }
+			long inserted = 0;
+			long failed = 0;
+			String status;
 
-	        if (inserted == totalRecords) {
-	            status = "SUCCESS";
-	        } else {
-	            status = "FAILED";
-	        }
-	        fileStatusList.add(new FileEmbeddingStatus(file, status, inserted, failed, totalRecords));
+			if (response != null && !response.trim().isEmpty()) {
+				inserted = totalRecords;
+				failed = 0;
+			} else {
+				inserted = 0;
+				failed = totalRecords;
+			}
+
+			if (inserted == totalRecords) {
+				status = "SUCCESS";
+			} else {
+				status = "FAILED";
+			}
+			fileStatusList.add(new FileEmbeddingStatus(file, status, inserted, failed, totalRecords));
 
 		}
 
-	    return fileStatusList;
+		return fileStatusList;
 	}
 
 	@Override
@@ -244,16 +251,16 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		}
 
 		List<String> sourceNames = new ArrayList<>();
-    	for(String document : fileNames) {
+		for (String document : fileNames) {
 			String documentName = FilenameUtils.getName(document);
 			File f = new File(document);
-			if(f.exists() && f.getName().endsWith(".csv")) {
+			if (f.exists() && f.getName().endsWith(".csv")) {
 				sourceNames.addAll(VectorDatabaseCSVTable.pullSourceColumn(f));
 			} else {
 				sourceNames.add(documentName);
 			}
-    	}
-		
+		}
+
 		List<String> filesToRemoveFromCloud = new ArrayList<String>();
 
 		// need to get the source names and then delete it based on the names
@@ -269,8 +276,8 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 			// replace spaces with _ since thats how
 			// readCSV creates Source Property.
-			sourceProperty.put("Source", fileName.replace(" ", "_")); 
-																			
+			sourceProperty.put("Source", fileName.replace(" ", "_"));
+
 			fileNamesForDelete.put("where", sourceProperty);
 
 			String body = new Gson().toJson(fileNamesForDelete);
@@ -286,18 +293,20 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			String response = HttpHelperUtility.postRequestStringBody(this.url + this.collectionID + API_DELETE,
 					headersMap, body, ContentType.APPLICATION_JSON, null, null, null);
 
-			//TODO: let us add validation by looking at the response			
-			
+			// TODO: let us add validation by looking at the response
+
 			String documentName = Paths.get(fileName).getFileName().toString();
 			// remove the physical documents
-			File documentFile = storedDocumentToRemove(new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "documents"), documentName);
+			File documentFile = storedDocumentToRemove(new File(
+					this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR + "documents"),
+					documentName);
 			try {
 				if (documentFile != null) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 				}
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to delete document {}", documentFile, e);
 			}
 
 		}
@@ -310,7 +319,8 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	}
 
 	@Override
-	public List<Map<String, Object>> nearestNeighborCall(Insight insight, String searchStatement, Number limit, Map <String, Object> parameters) {
+	public List<Map<String, Object>> nearestNeighborCall(Insight insight, String searchStatement, Number limit,
+			Map<String, Object> parameters) {
 		if (insight == null) {
 			throw new IllegalArgumentException("Insight must be provided to run Model Engine Encoder");
 		}
@@ -320,7 +330,7 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		if (limit == null) {
 			limit = 3;
 		}
-		
+
 		Gson gson = new Gson();
 
 		List<Double> vector = getEmbeddingsDouble(searchStatement, insight);
@@ -328,8 +338,8 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		List<List<Double>> queryEmbeddings = new ArrayList<>();
 		// this is done to put a list of embeddings inside another list otherwise the
 		// API throws error.
-		queryEmbeddings.add(vector); 
-										
+		queryEmbeddings.add(vector);
+
 		// List<Map<String, Object>> metadatas = new ArrayList<>(); add metadata filter
 		query.put("query_texts", searchStatement);
 		query.put("n_results", limit);
@@ -343,32 +353,35 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		} else {
 			headersMap = null;
 		}
-		
-		String nearestNeigborResponse = HttpHelperUtility.postRequestStringBody(this.url + this.collectionID + API_QUERY,
-				headersMap, body, ContentType.APPLICATION_JSON, null, null, null);
 
-		Map<String, Object> responseMap = gson.fromJson(nearestNeigborResponse, new TypeToken<Map<String, Object>>() {}.getType());
-		
+		String nearestNeigborResponse = HttpHelperUtility.postRequestStringBody(
+				this.url + this.collectionID + API_QUERY, headersMap, body, ContentType.APPLICATION_JSON, null, null,
+				null);
+
+		Map<String, Object> responseMap = gson.fromJson(nearestNeigborResponse, new TypeToken<Map<String, Object>>() {
+		}.getType());
+
 		// Retrieve the metadatas list response
 		List<Map<String, Object>> resultMap = (List<Map<String, Object>>) responseMap.get("metadatas");
 		return (List<Map<String, Object>>) resultMap.get(0);
 	}
-	
+
 	@Override
 	public List<Map<String, Object>> listDocuments(Map<String, Object> parameters) {
-		//TODO: needs to grab 'Source' from the database
-		//TODO: needs to grab 'Source' from the database
-		//TODO: needs to grab 'Source' from the database
-		//TODO: needs to grab 'Source' from the database
-		//TODO: needs to grab 'Source' from the database
-		//TODO: needs to grab 'Source' from the database
-		
+		// TODO: needs to grab 'Source' from the database
+		// TODO: needs to grab 'Source' from the database
+		// TODO: needs to grab 'Source' from the database
+		// TODO: needs to grab 'Source' from the database
+		// TODO: needs to grab 'Source' from the database
+		// TODO: needs to grab 'Source' from the database
+
 		String indexClass = this.defaultIndexClass;
 		if (parameters.containsKey("indexClass")) {
 			indexClass = (String) parameters.get("indexClass");
 		}
 
-		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR + DOCUMENTS_FOLDER_NAME);
+		File documentsDir = new File(this.schemaFolder.getAbsolutePath() + FILE_SEPARATOR + indexClass + FILE_SEPARATOR
+				+ DOCUMENTS_FOLDER_NAME);
 
 		List<Map<String, Object>> fileList = new ArrayList<>();
 
@@ -387,16 +400,16 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 				fileInfo.put("lastModified", lastModified);
 				fileList.add(fileInfo);
 			}
-		} 
+		}
 
 		return fileList;
 	}
-	
+
 	@Override
 	public List<Map<String, Object>> listAllRecords(Map<String, Object> parameters) {
 		throw new IllegalArgumentException("This method has not been implemented yet");
 	}
-	
+
 	@Override
 	public VectorDatabaseTypeEnum getVectorDatabaseType() {
 		return VectorDatabaseTypeEnum.CHROMA;

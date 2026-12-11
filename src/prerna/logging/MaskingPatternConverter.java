@@ -53,7 +53,7 @@ public class MaskingPatternConverter extends LogEventPatternConverter {
 	private static final Pattern QUERY_PARAMETER = Pattern.compile("([?&])([A-Za-z0-9_.-]+)=[^&\\s\"']+");
 	private static final Pattern JSON_PROPERTY = Pattern.compile("(\"\\s*([A-Za-z0-9_.-]+)\\s*\"\\s*:\\s*\")[^\"]*\"");
 	private static final Pattern ASSIGNMENT = Pattern
-			.compile("(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)(\\s*=\\s*)[^,&\\s]+");
+			.compile("(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\\s*=\\s*([^,&\\s]+)");
 
 	protected MaskingPatternConverter() {
 		super("maskMsg", "maskMsg");
@@ -83,10 +83,31 @@ public class MaskingPatternConverter extends LogEventPatternConverter {
 				.replaceAll(m -> Matcher.quoteReplacement(
 						SensitiveKeys.isSensitiveKey(m.group(2)) ? m.group(1) + Constants.SENSITIVE_INFO_MASK + "\""
 								: m.group()));
-		return ASSIGNMENT.matcher(masked)
-				.replaceAll(m -> Matcher.quoteReplacement(SensitiveKeys.isSensitiveKey(m.group(1))
-						? m.group(1) + m.group(2) + Constants.SENSITIVE_INFO_MASK
-						: m.group()));
+		return maskAssignments(masked);
+	}
+
+	/**
+	 * Masks the value of each assignment to a secret key. The value of any other
+	 * assignment is searched for more, since it can be a list of assignments
+	 * itself, as in the connection string {@code server=db;password=x}.
+	 *
+	 * @param message the log message
+	 * @return the message with the secret values masked
+	 */
+	private static String maskAssignments(String message) {
+		Matcher assignment = ASSIGNMENT.matcher(message);
+		StringBuilder masked = new StringBuilder(message.length());
+		int copiedTo = 0;
+		int searchFrom = 0;
+		while (assignment.find(searchFrom)) {
+			searchFrom = assignment.start(2);
+			if (SensitiveKeys.isSensitiveKey(assignment.group(1))) {
+				masked.append(message, copiedTo, searchFrom).append(Constants.SENSITIVE_INFO_MASK);
+				searchFrom = assignment.end();
+				copiedTo = searchFrom;
+			}
+		}
+		return masked.append(message, copiedTo, message.length()).toString();
 	}
 
 	@PluginFactory

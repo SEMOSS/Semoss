@@ -69,6 +69,7 @@ import com.azure.storage.blob.models.ParallelTransferOptions;
 import com.azure.storage.blob.options.BlobUploadFromFileOptions;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class AzureBlobStorageEngine extends AbstractStorageEngine {
@@ -103,8 +104,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	private String sasContainerName = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		migrateLegacyProperties(smssProp);
 
@@ -1116,9 +1117,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	 */
 	private void downloadFile(BlobClient client, Path localFilePath) {
 		BlobProperties downloaded = client.downloadToFile(localFilePath.toString(), true);
-		applyStoredLastModified(localFilePath,
-				downloaded == null || downloaded.getLastModified() == null ? null
-						: downloaded.getLastModified().toInstant().toEpochMilli());
+		applyStoredLastModified(localFilePath, downloaded == null || downloaded.getLastModified() == null ? null
+				: downloaded.getLastModified().toInstant().toEpochMilli());
 	}
 
 	private void retryOperation(Runnable operation, String actionDescription) {

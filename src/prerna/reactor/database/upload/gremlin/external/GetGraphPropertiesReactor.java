@@ -29,12 +29,10 @@ package prerna.reactor.database.upload.gremlin.external;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.apache.tinkerpop.gremlin.neo4j.structure.Neo4jGraph;
 import org.apache.tinkerpop.gremlin.structure.Graph;
 import org.apache.tinkerpop.gremlin.structure.io.Io.Builder;
 import org.apache.tinkerpop.gremlin.structure.io.graphml.GraphMLIo;
@@ -49,10 +47,10 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
-import prerna.util.Constants;
 import prerna.util.GraphUtility;
 import prerna.util.MyGraphIoMappingBuilder;
 import prerna.util.UploadInputUtility;
+import prerna.util.Utility;
 
 public class GetGraphPropertiesReactor extends AbstractReactor {
 
@@ -76,72 +74,49 @@ public class GetGraphPropertiesReactor extends AbstractReactor {
 			exception.setContinueThreadOfExecution(false);
 			throw exception;
 		}
-		TinkerEngine.TINKER_DRIVER tinkerDriver = TinkerEngine.TINKER_DRIVER.NEO4J;
-		if (new File(fileName).isFile() && fileName.contains(".")) {
-			String fileExtension = fileName.substring(fileName.indexOf(".") + 1);
-			tinkerDriver = TinkerEngine.TINKER_DRIVER.valueOf(fileExtension.toUpperCase());
+		if (!new File(fileName).isFile()) {
+			SemossPixelException exception = new SemossPixelException(
+					new NounMetadata("Invalid graph path", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
+			exception.setContinueThreadOfExecution(false);
+			throw exception;
 		}
-		Graph g = null;
-		List<String> properties = new ArrayList<>();
+		TinkerEngine.TINKER_DRIVER tinkerDriver = TinkerEngine.TINKER_DRIVER.fromFileExtension(fileName);
 		/*
 		 * Open Graph
 		 */
-		if (tinkerDriver == TinkerEngine.TINKER_DRIVER.NEO4J) {
-			File f = new File(fileName);
-			if (f.exists() && f.isDirectory()) {
-				g = Neo4jGraph.open(fileName);
-			} else {
-				SemossPixelException exception = new SemossPixelException(
-						new NounMetadata("Invalid Neo4j path", PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-				exception.setContinueThreadOfExecution(false);
-				throw exception;
+		Graph g = TinkerGraph.open();
+		try {
+			if (tinkerDriver == TinkerEngine.TINKER_DRIVER.TG) {
+				// user kyro to de-serialize the cached graph
+				Builder<GryoIo> builder = GryoIo.build();
+				builder.graph(g);
+				builder.onMapper(new MyGraphIoMappingBuilder());
+				GryoIo reader = builder.create();
+				reader.readGraph(fileName);
+			} else if (tinkerDriver == TinkerEngine.TINKER_DRIVER.JSON) {
+				// user kyro to de-serialize the cached graph
+				Builder<GraphSONIo> builder = GraphSONIo.build();
+				builder.graph(g);
+				builder.onMapper(new MyGraphIoMappingBuilder());
+				GraphSONIo reader = builder.create();
+				reader.readGraph(fileName);
+			} else if (tinkerDriver == TinkerEngine.TINKER_DRIVER.XML) {
+				Builder<GraphMLIo> builder = GraphMLIo.build();
+				builder.graph(g);
+				builder.onMapper(new MyGraphIoMappingBuilder());
+				GraphMLIo reader = builder.create();
+				reader.readGraph(fileName);
 			}
-		} else {
-			g = TinkerGraph.open();
-			try {
-				File f = new File(fileName);
-				if (!f.exists()) {
-					SemossPixelException exception = new SemossPixelException(new NounMetadata("Invalid graph path",
-							PixelDataType.CONST_STRING, PixelOperationType.ERROR));
-					exception.setContinueThreadOfExecution(false);
-					throw exception;
-				}
-				if (tinkerDriver == TinkerEngine.TINKER_DRIVER.TG) {
-					// user kyro to de-serialize the cached graph
-					Builder<GryoIo> builder = GryoIo.build();
-					builder.graph(g);
-					builder.onMapper(new MyGraphIoMappingBuilder());
-					GryoIo reader = builder.create();
-					reader.readGraph(fileName);
-				} else if (tinkerDriver == TinkerEngine.TINKER_DRIVER.JSON) {
-					// user kyro to de-serialize the cached graph
-					Builder<GraphSONIo> builder = GraphSONIo.build();
-					builder.graph(g);
-					builder.onMapper(new MyGraphIoMappingBuilder());
-					GraphSONIo reader = builder.create();
-					reader.readGraph(fileName);
-				} else if (tinkerDriver == TinkerEngine.TINKER_DRIVER.XML) {
-					Builder<GraphMLIo> builder = GraphMLIo.build();
-					builder.graph(g);
-					builder.onMapper(new MyGraphIoMappingBuilder());
-					GraphMLIo reader = builder.create();
-					reader.readGraph(fileName);
-				} else {
-					throw new IllegalArgumentException("Can only process .tg, .json, and .xml files");
-				}
-			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			}
+		} catch (IOException e) {
+			classLogger.error("Failed to read graph file {}", Utility.normalizePath(fileName), e);
 		}
 
 		// get graph properties
-		if (g != null) {
-			properties = GraphUtility.getAllNodeProperties(g.traversal());
-			try {
-				g.close();
-			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
-			}
+		List<String> properties = GraphUtility.getAllNodeProperties(g.traversal());
+		try {
+			g.close();
+		} catch (Exception e) {
+			classLogger.error("Failed to close graph read from file {}", Utility.normalizePath(fileName), e);
 		}
 
 		return new NounMetadata(properties, PixelDataType.CUSTOM_DATA_STRUCTURE);
