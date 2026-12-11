@@ -110,6 +110,7 @@ import prerna.reactor.collaboration.WorkShowItemReactor;
 import prerna.reactor.collaboration.WorkShowOrgChartReactor;
 import prerna.reactor.collaboration.WorkUpdateStepReactor;
 import prerna.reactor.collaboration.WorkUseSkillInAssistantReactor;
+import prerna.security.SecretRedactor;
 
 /**
  * Tools every agent gets in a collaboration room, next to FindPerson:
@@ -518,7 +519,10 @@ public final class CollaborationAgentTools {
 			return ToolExecutionResult.success(CollaborationToolResults.forModel(toolName, output, insight.getUser(),
 					CollaborationToolResults.seenMail(insight)));
 		} catch (RuntimeException e) {
-			String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+			// the error is the model's tool result and is kept in the room's history, so
+			// a token a failed connector call quoted is taken out first
+			String message = e.getMessage() != null ? SecretRedactor.redactError(e.getMessage())
+					: e.getClass().getSimpleName();
 			return ToolExecutionResult.error(message, message);
 		}
 	}
