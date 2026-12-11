@@ -1,0 +1,54 @@
+###############################################################################
+# terraform.tfvars.example — copy to terraform.tfvars (git-ignored) and replace
+# every value. All identifiers below are obviously fake placeholders.
+###############################################################################
+
+# --- Required: your site -------------------------------------------------------
+region      = "us-gov-west-1"
+name_prefix = "semoss-il4" # 3-24 chars; prefixes every resource and the Cloud Map domain
+
+vpc_id = "vpc-0123456789abcdef0"
+# At least two private subnets in two different Availability Zones.
+private_subnet_ids = ["subnet-0123456789abcdef0", "subnet-0fedcba987654321f"]
+
+# Images must already be in the site's ECR (scanned and approved). Prefer digests.
+image_uri           = "123456789012.dkr.ecr.us-gov-west-1.amazonaws.com/semoss-il4@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+zookeeper_image_uri = "123456789012.dkr.ecr.us-gov-west-1.amazonaws.com/zookeeper:3.9.7"
+
+# Networks your users connect from. There is no default: the service is never
+# opened to the world by accident.
+allowed_client_cidrs = ["10.20.0.0/16"]
+
+# --- Production profile (uncomment) ----------------------------------------------
+# zookeeper_node_count = 3      # 1 is a single point of failure; trials only
+# db_multi_az          = true
+# desired_count        = 3
+# nlb_cross_zone_enabled = true
+
+# --- Private VPC with no NAT: let the module create the endpoints ----------------
+# create_vpc_endpoints    = true
+# private_route_table_ids = ["rtb-0123456789abcdef0"]
+# --- Or the VPC already has endpoints / a NAT: just limit egress to the VPC -------
+# task_egress_https_cidrs = ["10.20.0.0/16"]
+
+# --- Optional ---------------------------------------------------------------------
+# nlb_internal        = true                 # false = internet-facing; then set nlb_subnet_ids to public subnets
+# nlb_subnet_ids      = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
+# route53_zone_id     = "Z0123456789EXAMPLE"
+# route53_record_name = "semoss.example.test"
+# kms_key_arn         = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+# log_retention_days  = 365
+# enable_execute_command   = false           # needs ssmmessages access when true
+# readonly_root_filesystem = false           # opt-in; try in a test deployment first
+# tls_init_image_uri       = null            # null = use the SEMOSS image's own boto3
+
+# bedrock_models and engine_tags have working defaults (Claude Sonnet 5-5, Claude Opus 5-5,
+# Nova Pro, Titan Embed Text V2). To change them, set both; names must match:
+# bedrock_models = [
+#   { name = "Claude Sonnet 5-5", model_id = "us-gov.anthropic.claude-sonnet-5-5", kind = "llm", temperature = false, reasoning = false },
+#   { name = "Titan Embed Text V2", model_id = "amazon.titan-embed-text-v2:0", kind = "embedding", temperature = true },
+# ]
+# engine_tags = [
+#   { name = "Claude Sonnet 5-5", tags = ["text-generation"] },
+#   { name = "Titan Embed Text V2", tags = ["embeddings"] },
+# ]

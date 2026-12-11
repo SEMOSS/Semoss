@@ -1,0 +1,26 @@
+# Copy to terraform.tfvars (git-ignored) and replace every REPLACE_ME value.
+region      = "us-gov-west-1"
+name_prefix = "example"
+
+vpc_id     = "vpc-REPLACE_ME"
+subnet_ids = ["subnet-REPLACE_ME_A", "subnet-REPLACE_ME_B"]
+
+# Use your own security groups, or let the module create an outbound-only one.
+security_group_ids    = []
+create_security_group = true
+
+# Pin a reviewed full commit SHA for a release build. A branch moves.
+source_version = "IL4-dev"
+
+# Optional.
+# build_timeout_minutes    = 180
+# log_retention_days       = 365
+# ecr_keep_last_images     = 25
+# ecr_pull_account_ids     = ["REPLACE_WITH_12_DIGIT_ACCOUNT_ID"]
+# permissions_boundary_arn = "arn:<partition>:iam::<account-id>:policy/<boundary-name>"
+# enable_image_reports     = false
+# image_reports_bucket     = "REPLACE_ME_EXISTING_BUCKET"
+
+tags = {
+  Project = "semoss-il4"
+}
