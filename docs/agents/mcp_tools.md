@@ -21,25 +21,25 @@ A room collects tools from its own toolbox, `options.mcp`, and its workspace (le
 
 ## Remote MCP authentication with a signing key
 
-For a service account such as Ascend's `ai-core-nonprod`, SEMOSS can sign a short-lived client assertion, exchange it for an access token, and send the bearer token on MCP requests, including initialization and tool discovery.
+SEMOSS supports the OAuth client credentials grant with `private_key_jwt` authentication. It signs a short-lived client assertion, exchanges it for an access token, and sends the bearer token on MCP requests, including initialization and tool discovery.
 
-1. **Administrator.** Mount the unencrypted PKCS#8 PEM as a read-only secret on each SEMOSS server that handles the project. Use a P-256 EC key for ES256 or an RSA key of at least 2048 bits for RS256. Keep the key outside the project. Add the following settings to each replica's `RDF_Map.prop`, using the SEMOSS project ID and the values confirmed for that Ascend environment.
+1. **Administrator.** Mount the unencrypted PKCS#8 PEM as a read-only secret on each SEMOSS server that handles the project. Use a P-256 EC key for ES256 or an RSA key of at least 2048 bits for RS256. Keep the key outside the project. In each replica's `RDF_Map.prop`, configure the remote endpoint and OAuth client registration under the SEMOSS project ID.
 
    ```properties
-   MCP_PRIVATE_KEY_JWT.<project-id>.MCP_ENDPOINT=https://<dap-host>/dap-mcp/mcp/
-   MCP_PRIVATE_KEY_JWT.<project-id>.TOKEN_ENDPOINT=https://<identity-host>/api/identity/v1/oauth/token
-   MCP_PRIVATE_KEY_JWT.<project-id>.CLIENT_ID=ai-core-nonprod
-   MCP_PRIVATE_KEY_JWT.<project-id>.ASSERTION_AUDIENCE=<exact audience for the signed assertion>
-   MCP_PRIVATE_KEY_JWT.<project-id>.TOKEN_AUDIENCE=ascend-platform
-   # MCP_PRIVATE_KEY_JWT.<project-id>.KEY_ID=<registered public key ID>
-   MCP_PRIVATE_KEY_JWT.<project-id>.PRIVATE_KEY_FILE=/run/secrets/ascend/client.pem
+   MCP_PRIVATE_KEY_JWT.<project-id>.MCP_ENDPOINT=https://mcp.example.com/mcp/
+   MCP_PRIVATE_KEY_JWT.<project-id>.TOKEN_ENDPOINT=https://auth.example.com/oauth/token
+   MCP_PRIVATE_KEY_JWT.<project-id>.CLIENT_ID=<registered-client-id>
+   MCP_PRIVATE_KEY_JWT.<project-id>.ASSERTION_AUDIENCE=<client-assertion-audience>
+   # MCP_PRIVATE_KEY_JWT.<project-id>.TOKEN_AUDIENCE=<access-token-audience>
+   # MCP_PRIVATE_KEY_JWT.<project-id>.KEY_ID=<registered-key-id>
+   MCP_PRIVATE_KEY_JWT.<project-id>.PRIVATE_KEY_FILE=/run/secrets/mcp/client.pem
    ```
 
-   `TOKEN_ENDPOINT` is the URL SEMOSS posts to. `ASSERTION_AUDIENCE` is the exact `aud` Ascend validates and can use a different host. The optional `TOKEN_AUDIENCE` goes in the OAuth form. Set `KEY_ID` when the issuer requires a `kid` header. Leaving it unset or blank omits that header. Restart each serving replica after changing its profile. SEMOSS reopens the configured PEM file whenever it mints a token.
+   SEMOSS posts the signed assertion to `TOKEN_ENDPOINT`. Set `ASSERTION_AUDIENCE` to the exact `aud` value the authorization server expects, which can differ from the token endpoint URL. Set `TOKEN_AUDIENCE` if the server requires an `audience` field in the token request. Set `KEY_ID` if it requires a `kid` header on the assertion. Restart each serving replica after changing its profile. SEMOSS reopens the configured PEM file whenever it mints a token.
 
 2. **Project editor.** In the project's remote MCP connection, enter the exact configured `MCP_ENDPOINT` in **Server URL**, including its path and trailing slash. Set **Auth scheme** to `private_key_jwt`, leave **Auth token** empty, and save. If the endpoint differs from the configured value or token acquisition fails, SEMOSS stops the request without falling back to a saved bearer.
 
-3. **Verify.** List the tools, then call `graph.schema` with `{}` and check that its result contains the Commercial graph schema. To check renewal on the same connection, repeat the call after the refresh threshold. For a token with `expires_in=300`, the first request at or after 270 seconds obtains a fresh token. Check that the second call returns the schema without editing the connection.
+3. **Verify.** List the tools and call a read-only tool with arguments that match its input schema. To check renewal, repeat the call on the same connection after the original token expires and confirm it succeeds. For a token with `expires_in=300`, SEMOSS obtains a fresh token on the first request at or after 270 seconds.
 
 ## Tool shape
 

@@ -134,7 +134,7 @@ class PrivateKeyJwtTokenProviderUnitTests {
 		server.start();
 		URI uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/token");
 		when(clock.instant()).thenReturn(START);
-		return new PrivateKeyJwtTokenProvider(uri, CLIENT, ASSERTION_AUDIENCE, "ascend-platform", keyId, pem, clock);
+		return new PrivateKeyJwtTokenProvider(uri, CLIENT, ASSERTION_AUDIENCE, "test-api", keyId, pem, clock);
 	}
 
 	private static Reply token(int number) {
@@ -152,7 +152,7 @@ class PrivateKeyJwtTokenProviderUnitTests {
 		assertTrue(request.contentType().startsWith("application/x-www-form-urlencoded"));
 		assertEquals("client_credentials", request.form().get("grant_type"));
 		assertEquals(CLIENT, request.form().get("client_id"));
-		assertEquals("ascend-platform", request.form().get("audience"));
+		assertEquals("test-api", request.form().get("audience"));
 		assertEquals("urn:ietf:params:oauth:client-assertion-type:jwt-bearer", request.form().get("client_assertion_type"));
 		assertFalse(request.form().containsKey("client_secret"));
 

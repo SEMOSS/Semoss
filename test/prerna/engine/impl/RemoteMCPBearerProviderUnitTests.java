@@ -50,7 +50,7 @@ import com.sun.net.httpserver.HttpServer;
 
 class RemoteMCPBearerProviderUnitTests {
 
-	private static final String PATH = "/test-dap/mcp/";
+	private static final String PATH = "/test-server/mcp/";
 	private static final RemoteMCP.RemoteMCPConfig CONFIG = new RemoteMCP.RemoteMCPConfig(5, 5, 5, 1);
 
 	private record Request(String method, List<String> authorization) {}
@@ -92,10 +92,10 @@ class RemoteMCPBearerProviderUnitTests {
 						{"capabilities":{"tools":{}},"serverInfo":{"name":"test-server","version":"1"}}
 						""").put("protocolVersion", message.getJSONObject("params").getString("protocolVersion"));
 				case "tools/list" -> new JSONObject("""
-						{"tools":[{"name":"graph.schema","inputSchema":{"type":"object","properties":{}}}]}
+						{"tools":[{"name":"test.status","inputSchema":{"type":"object","properties":{}}}]}
 						""");
 				case "tools/call" -> new JSONObject("""
-						{"content":[{"type":"text","text":"test schema"}],"isError":false}
+						{"content":[{"type":"text","text":"ok"}],"isError":false}
 						""");
 				default -> null;
 			};
@@ -123,10 +123,10 @@ class RemoteMCPBearerProviderUnitTests {
 	void newBearerIsSentOnToolCallThroughTheAlreadyInitializedConnection() {
 		AtomicReference<String> token = new AtomicReference<>("first-token");
 		RemoteMCP client = RemoteMCP.withBearerTokenProvider(null, endpoint, CONFIG, token::get);
-		assertEquals("graph.schema", client.getMCPTools().getJSONArray("tools").getJSONObject(0).getString("name"));
+		assertEquals("test.status", client.getMCPTools().getJSONArray("tools").getJSONObject(0).getString("name"));
 
 		token.set("second-token");
-		assertEquals("test schema", client.callTool("graph.schema", Map.of(), null));
+		assertEquals("ok", client.callTool("test.status", Map.of(), null));
 		assertEquals(1, requests.stream().filter(request -> "initialize".equals(request.method())).count());
 		assertAuthorization("initialize", List.of("Bearer first-token"));
 		assertAuthorization("notifications/initialized", List.of("Bearer first-token"));
@@ -139,7 +139,7 @@ class RemoteMCPBearerProviderUnitTests {
 	void existingStaticAndUnauthenticatedConnectionsKeepTheirHeaders(boolean authenticate) {
 		RemoteMCP client = new RemoteMCP(null, endpoint, "Custom", authenticate ? "static-token" : null, CONFIG);
 		client.getMCPTools();
-		assertEquals("test schema", client.callTool("graph.schema", Map.of(), null));
+		assertEquals("ok", client.callTool("test.status", Map.of(), null));
 		List<String> expected = authenticate ? List.of("Custom static-token") : List.of();
 		assertAuthorization("initialize", expected);
 		assertAuthorization("notifications/initialized", expected);
