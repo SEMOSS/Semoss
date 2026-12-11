@@ -264,7 +264,7 @@ variable "wait_for_steady_state" {
 }
 
 variable "enable_execute_command" {
-  description = "ECS Exec into running tasks. Off by default (a shell in a production task is a risk). When true the task role also gets the ssmmessages permissions Exec needs, and with create_vpc_endpoints an ssmmessages endpoint is created. Exec sessions are NOT logged unless you also configure execute-command logging on the cluster."
+  description = "ECS Exec into running tasks. Off by default (a shell in a production task is a risk). When true the task role also gets the ssmmessages permissions Exec needs, and with create_vpc_endpoints an ssmmessages endpoint is created. Exec sessions are NOT logged unless you also configure execute-command logging on the cluster. Cannot be combined with readonly_root_filesystem: the Exec agent needs a writable root and stops otherwise (the module refuses the combination)."
   type        = bool
   default     = false
 }
@@ -281,7 +281,7 @@ variable "container_insights" {
 }
 
 variable "readonly_root_filesystem" {
-  description = "Run the SEMOSS container with a read-only root filesystem (the image supports it; the reference deployment ran with a writable root). When true the module adds Fargate scratch volumes for /tmp, /opt/semosshome (seeded from the image at every start), public_home and Tomcat's temp, work and logs, plus a root init container that prepares them. NOT exercised on a live task yet: enable it in a test deployment first."
+  description = "Run the SEMOSS container with a read-only root filesystem (the image supports it; the reference deployment ran with a writable root). When true the module adds Fargate scratch volumes for /tmp, /opt/semosshome (seeded from the image at every start), public_home and Tomcat's temp, work and logs, plus a root init container that prepares them. Exercised on a live task (clean-room run: Tomcat up, no read-only errors); it cannot be combined with enable_execute_command."
   type        = bool
   default     = false
 }

@@ -395,4 +395,11 @@ resource "aws_ecs_service" "semoss" {
     aws_vpc_endpoint.interface,
     aws_vpc_endpoint.s3,
   ]
+
+  lifecycle {
+    precondition {
+      condition     = !(var.readonly_root_filesystem && var.enable_execute_command)
+      error_message = "readonly_root_filesystem and enable_execute_command cannot both be true: the ECS Exec agent needs a writable root filesystem and stops (observed in a clean-room run). Choose one; for a production task keep the read-only root and leave Exec off."
+    }
+  }
 }

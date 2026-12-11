@@ -125,7 +125,8 @@ terraform output -raw first_run                # exact commands with your ARNs
   ulimit 65535, `stopTimeout` 60 s, init containers must exit 0 before Tomcat starts, no public IP,
   ECS Exec off. `readonly_root_filesystem = true` (opt-in) adds scratch volumes for `/tmp`, `/opt/semosshome`
   (seeded from the image on every start), `public_home` and Tomcat `temp`/`work`/`logs`, prepared by a root
-  init container; it has not been exercised on a live task, so try it in a test deployment first.
+  init container; it ran on a live task in a clean-room test (see below). It cannot be combined with
+  `enable_execute_command`: the Exec agent needs a writable root and stops, so the module refuses both.
 - **KMS.** One key for logs, secrets (incl. the RDS master secret), S3 and RDS (`kms_key_arn` to bring your own;
   see `kms.tf` for what its policy needs).
 - **Egress.** Task, ZooKeeper and Lambda security groups allow only: 5432 to RDS, 2181 to ZooKeeper,
@@ -172,18 +173,23 @@ terraform output -raw first_run                # exact commands with your ARNs
    re-creating the same `name_prefix` inside that window fails. Use 0 for disposable test stacks.
 4. `terraform destroy`.
 
-## Not verified here (check on the first clean-room apply)
+## What a clean-room run verified, and what it did not
 
-This module was written against the reference deployment's live configuration and passes
-`terraform fmt`/`validate`/`plan`, but it has **not** been applied. Verify:
+The module was applied in an empty GovCloud VPC (two runs: a NAT VPC with one ZooKeeper node, then a VPC with no
+default route, three ZooKeeper nodes, `create_vpc_endpoints = true` and `readonly_root_filesystem = true`).
+Verified: the default `tls-init` path (SEMOSS image's Python/boto3); SSE-KMS on the data bucket (the platform
+apps were seeded into it); the db-init Lambda's verified-TLS connection and ownership statements on PostgreSQL
+(all eight databases created); the three-node ensemble forming (one leader, two followers, identical node
+counts) and re-electing within seconds when the leader's task was stopped, with the application answering
+throughout; SEMOSS creating its cluster nodes in ZooKeeper; `create_vpc_endpoints` in a VPC with no NAT, including
+the FIPS endpoint names in us-gov-west-1 (image pull, secrets, logs, S3 and PostgreSQL all worked); and
+`readonly_root_filesystem = true` (Tomcat started and the load balancer's targets went healthy, with no read-only
+or permission errors). A second `plan` with unchanged inputs is empty.
 
-- the default `tls-init` path (SEMOSS image's Python/boto3; the reference deployment used the AWS CLI image);
-- SSE-KMS on the data bucket (the reference deployment used SSE-S3; switch with `s3_sse_kms = false`);
-- the verified-TLS connection of the db-init Lambda and its role/ownership statements on PostgreSQL 17;
-- the three-node ZooKeeper ensemble forming (Cloud Map DNS and the `0.0.0.0` self entry) and the SEMOSS
-  cluster-mode logs showing a ZooKeeper connection;
-- `readonly_root_filesystem = true` on a task;
-- `create_vpc_endpoints` in a VPC with no NAT, including the FIPS endpoint names in your region.
+Not verified: a card login and `scripts/bootstrap.sh` against a card-required deployment (they need a real card),
+Multi-AZ RDS, and a replacement of two ZooKeeper nodes at once (the data is ephemeral; never do that).
+`readonly_root_filesystem` was checked from the logs and target health only, because Exec cannot attach to such a
+task.
 
 The reference deployment also set `ALB_MTLS_ENABLED` / `ALB_MTLS_TRUSTED_CIDRS` because it sat behind an
 Application Load Balancer doing mutual TLS; this module uses TLS passthrough, so they are not set. Add

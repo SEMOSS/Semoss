@@ -78,10 +78,16 @@ the deployment code carries no account, network or customer details. Both Terraf
 - SEMOSS connects to ZooKeeper and registers its cluster nodes.
 - A second `terraform plan` with unchanged inputs is empty, so a later apply (an image bump) changes only what you changed.
 
-**Not yet proven:** `bootstrap.sh` against a card-required deployment (it needs a real card; only `--dry-run` has run),
-a real CAC login, the three-node ZooKeeper ensemble, the read-only root filesystem option, and `create_vpc_endpoints`
-in a VPC with no NAT. The READMEs of both modules list their own unverified items. Treat your first run in your own
-account as the acceptance test and record what you change.
+**Also proven in a second clean-room run** with the hardest settings: a VPC with no default route and
+`create_vpc_endpoints = true` (every AWS call went through endpoints); `readonly_root_filesystem = true` (Tomcat up, no
+read-only errors, targets healthy); and a three-node ZooKeeper ensemble (one leader, two followers) that re-elected a
+leader in seconds when the leader's task was stopped, while the application kept answering.
+`readonly_root_filesystem` and `enable_execute_command` cannot be combined (the Exec agent needs a writable root); the
+module refuses the pair.
+
+**Not yet proven:** `bootstrap.sh` against a card-required deployment (it needs a real card; only `--dry-run` has
+run) and a real CAC login. The READMEs of both modules list their own unverified items. Treat your first run in your
+own account as the acceptance test and record what you change.
 
 **Known and harmless:** every task start logs `NoNode for /semoss_root/container/localhost:8888` from
 `UserDBLoader` ("Publishing the container to ZK"). That is SEMOSS publishing an optional per-user container
