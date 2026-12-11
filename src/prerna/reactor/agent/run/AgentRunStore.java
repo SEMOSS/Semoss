@@ -399,7 +399,12 @@ public final class AgentRunStore {
 			if (!rs.next()) {
 				return null;
 			}
-			return runMapFromRow(rs);
+			Map<String, Object> run = runMapFromRow(rs);
+			AgentRunRequest request = requestFromJson(rs.getString("REQUEST_JSON"));
+			if (request != null && request.getLabel() != null) {
+				run.put("label", request.getLabel());
+			}
+			return run;
 		} catch (Exception e) {
 			// A caller who is not signed in gets that error rather than a load failure
 			if (e instanceof SecurityException) {
@@ -645,12 +650,8 @@ public final class AgentRunStore {
 			List<Map<String, Object>> runs = new ArrayList<>();
 			while (rs.next()) {
 				Map<String, Object> run = runMapFromRow(rs);
-				// Lets child cards tell a person's task from an agent's.
-				AgentRunRequest request = requestFromJson(rs.getString("REQUEST_JSON"));
-				// A request that does not parse counts as an agent's run
-				boolean human = request != null && request.isHumanExecutor();
-				run.put("executorType", human ? "HUMAN" : "AGENT");
-				run.put("executorLabel", human ? request.getHumanExecutorLabel() : null);
+				// Lets child cards tell a person's task from an agent's, and carries the label.
+				applyExecutorFields(run, rs.getString("REQUEST_JSON"));
 				runs.add(run);
 			}
 			return runs;
@@ -2208,6 +2209,24 @@ public final class AgentRunStore {
 		// The outcome summary, read from the map built above
 		map.put("taskOutcome", AgentTaskOutcome.fromRun(map));
 		return map;
+	}
+
+	/**
+	 * Add the executor and sub-agent-name fields a run card reads, parsed from the
+	 * run's persisted request. Keeps every read path consistent: lets a card tell a
+	 * person's task from an agent's, and (Issue 3857) surfaces the spawn-time job
+	 * label as {@code label}, the same key a single run read uses, so the UI shows a real name
+	 * ("Read NIH mail from this week") instead of a generic "Agent run".
+	 *
+	 * @param run         the run map being built for the frontend
+	 * @param requestJson the row's {@code REQUEST_JSON}, or null when unavailable
+	 */
+	private static void applyExecutorFields(Map<String, Object> run, String requestJson) {
+		AgentRunRequest request = requestFromJson(requestJson);
+		boolean human = request != null && request.isHumanExecutor();
+		run.put("executorType", human ? "HUMAN" : "AGENT");
+		run.put("executorLabel", human ? request.getHumanExecutorLabel() : null);
+		run.put("label", request == null ? null : request.getLabel());
 	}
 
 	/**
