@@ -178,6 +178,51 @@ public class DatabricksQueryUtil extends AnsiSqlQueryUtil {
 		return this.schema;
 	}
 
+	/**
+	 * The Unity Catalog information schema of the catalog, as a quoted prefix
+	 */
+	private static String informationSchema(String catalog) {
+		return "`" + catalog.replace("`", "``") + "`.information_schema.";
+	}
+
+	@Override
+	public String getBulkPrimaryKeysQuery(String catalog) {
+		if (catalog == null || catalog.isEmpty()) {
+			return null;
+		}
+		String infoSchema = informationSchema(catalog);
+		return "SELECT kcu.table_name, kcu.column_name"
+				+ " FROM " + infoSchema + "table_constraints tc"
+				+ " JOIN " + infoSchema + "key_column_usage kcu"
+				+ " ON kcu.constraint_catalog = tc.constraint_catalog"
+				+ " AND kcu.constraint_schema = tc.constraint_schema"
+				+ " AND kcu.constraint_name = tc.constraint_name"
+				+ " WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = ?"
+				+ " ORDER BY kcu.table_name, kcu.ordinal_position";
+	}
+
+	@Override
+	public String getBulkExportedKeysQuery(String catalog) {
+		if (catalog == null || catalog.isEmpty()) {
+			return null;
+		}
+		String infoSchema = informationSchema(catalog);
+		// each foreign key column is matched to the referenced column in the same position
+		return "SELECT pk.table_name, pk.column_name, fk.table_name, fk.column_name"
+				+ " FROM " + infoSchema + "key_column_usage fk"
+				+ " JOIN " + infoSchema + "referential_constraints rc"
+				+ " ON rc.constraint_catalog = fk.constraint_catalog"
+				+ " AND rc.constraint_schema = fk.constraint_schema"
+				+ " AND rc.constraint_name = fk.constraint_name"
+				+ " JOIN " + infoSchema + "key_column_usage pk"
+				+ " ON pk.constraint_catalog = rc.unique_constraint_catalog"
+				+ " AND pk.constraint_schema = rc.unique_constraint_schema"
+				+ " AND pk.constraint_name = rc.unique_constraint_name"
+				+ " AND pk.ordinal_position = COALESCE(fk.position_in_unique_constraint, fk.ordinal_position)"
+				+ " WHERE pk.table_schema = ?"
+				+ " ORDER BY pk.table_name, fk.constraint_name, fk.ordinal_position";
+	}
+
 	@Override
 	public IQueryInterpreter getInterpreter(IDatabaseEngine engine) {
 		return new DatabricksSqlInterpreter(engine);
