@@ -2363,9 +2363,7 @@ public abstract class AbstractSqlQueryUtil {
 				if (deleteTable) {
 					owlEngine.removeConcept(tableName);
 				} else {
-					for (String column : updates.get(tableName)) {
-						owlEngine.removeProp(tableName, column);
-					}
+					owlEngine.removeProps(Map.of(tableName, updates.get(tableName)));
 				}
 				// store the metadata
 				meta.addSuccessfulUpdate(tableName);
