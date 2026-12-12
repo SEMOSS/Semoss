@@ -71,6 +71,7 @@ import prerna.util.SemossJarClassLoader;
 import prerna.util.SemossProjectJarClassLoader;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.git.GitAssetUtils;
 
 /**
@@ -360,9 +361,10 @@ public class ProjectReactorHelper {
 		if (mvnClassLoader == null) {
 			// get all the new jars first
 			// to add to the classloader
-			String mvnHome = System.getProperty(Settings.MVN_HOME);
+			// a blank MVN_HOME line in RDF_Map.prop reads as not set
+			String mvnHome = ValueUtils.trimToNull(System.getProperty(Settings.MVN_HOME));
 			if (mvnHome == null) {
-				mvnHome = Utility.getDIHelperProperty(Settings.MVN_HOME);
+				mvnHome = ValueUtils.trimToNull(Utility.getDIHelperProperty(Settings.MVN_HOME));
 			}
 			if (mvnHome == null) {
 				mvnDefined = true;
@@ -438,9 +440,10 @@ public class ProjectReactorHelper {
 			// now process the dependency list
 			// and then delete it
 			// otherwise we have the list
-			String repoHome = System.getProperty(Settings.REPO_HOME);
+			// a blank REPO_HOME line in RDF_Map.prop reads as not set
+			String repoHome = ValueUtils.trimToNull(System.getProperty(Settings.REPO_HOME));
 			if (repoHome == null) {
-				repoHome = Utility.getDIHelperProperty(Settings.REPO_HOME);
+				repoHome = ValueUtils.trimToNull(Utility.getDIHelperProperty(Settings.REPO_HOME));
 			}
 			if (repoHome == null) {
 				mvnDefined = true;
