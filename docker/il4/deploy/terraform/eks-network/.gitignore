@@ -1,0 +1,6 @@
+# Terraform working files and site values
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+terraform.tfvars

@@ -1,0 +1,45 @@
+###############################################################################
+# terraform.tfvars.example - copy to terraform.tfvars (git-ignored) and replace
+# every value. All identifiers below are obviously fake placeholders. The subnet
+# and security-group values come from the eks-network module's outputs.
+###############################################################################
+
+# --- Required: your site -------------------------------------------------------
+region      = "us-gov-west-1"
+name_prefix = "semoss-il4" # 3-24 chars; prefixes every resource
+
+vpc_id             = "vpc-0123456789abcdef0"
+private_subnet_ids = ["subnet-0aaaaaaaaaaaaaaa1", "subnet-0aaaaaaaaaaaaaaa2", "subnet-0aaaaaaaaaaaaaaa3"] # nodes and pods
+db_subnet_ids      = ["subnet-0bbbbbbbbbbbbbbb1", "subnet-0bbbbbbbbbbbbbbb2", "subnet-0bbbbbbbbbbbbbbb3"]
+lb_subnet_ids      = ["subnet-0ccccccccccccccc1", "subnet-0ccccccccccccccc2", "subnet-0ccccccccccccccc3"]
+bastion_subnet_id  = "subnet-0aaaaaaaaaaaaaaa1"
+endpoint_sg_id     = "sg-0123456789abcdef0"
+
+# Images must already be in the site's ECR (scanned and approved). Prefer digests.
+# The ZooKeeper repository is created by this module (<name_prefix>-zookeeper): apply once, push the
+# image to it, then apply the manifests.
+image_uri           = "123456789012.dkr.ecr.us-gov-west-1.amazonaws.com/semoss-il4-semoss-il4@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+zookeeper_image_uri = "123456789012.dkr.ecr.us-gov-west-1.amazonaws.com/semoss-il4-zookeeper:3.9.5"
+
+# Networks your users connect from (the load balancer's source ranges). No default.
+allowed_client_cidrs = ["10.20.0.0/16"]
+
+# --- Optional ---------------------------------------------------------------------
+# eks_version                 = "1.36"
+# semoss_replicas             = 2
+# db_instance_count           = 2            # a writer and a reader in another AZ
+# db_engine_version           = "18.6"
+# db_instance_class           = "db.r6g.large"
+# kms_key_arn                 = "arn:aws-us-gov:kms:us-gov-west-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+# log_retention_days          = 365
+# enable_native_registration  = false
+# s3_bucket_name              = null
+
+# bedrock_models and engine_tags have working defaults (Claude Sonnet 5-5, Claude Opus 5-5,
+# Nova Pro, Titan Embed Text V2). To change them, set both; names must match.
+
+# --- A disposable test environment only (never in production) ----------------------
+# db_deletion_protection      = false
+# db_skip_final_snapshot      = true
+# secret_recovery_window_days = 7
+# s3_force_destroy            = true

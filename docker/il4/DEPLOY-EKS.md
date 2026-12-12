@@ -72,10 +72,13 @@ fixed only in the unreleased 11.0.30; decision: wait), three medium (`css-what`)
 
 ## Step 3. Create the network, the data layer and the cluster
 
-All of this was Terraform in the test. The data layer is the same set of resources as `deploy/terraform/runtime`
-(KMS, Aurora, S3, secrets, the db-init Lambda, the Bedrock IAM policy), with Aurora instead of RDS and the
-ECS-specific files replaced by the cluster, the pod role and a bastion. **The EKS-specific Terraform is not in
-this repository yet**; the settings that matter are listed here so you can build the same thing.
+All of this was Terraform in the test, and now lives in this repository: `deploy/terraform/eks-network` builds the
+VPC and endpoints (and the separate build VPC), `deploy/terraform/eks` builds the data layer, the cluster, the pod
+role and the bastion and writes the manifests used in steps 5 to 10, and `deploy/terraform/pipeline` builds the
+image (point its `vpc_id` and `subnet_ids` at the build VPC). Use them as written, or read the settings below if your
+site builds these by hand. [eks/README.md](./deploy/terraform/eks/README.md) lists every input.
+
+The generated manifests in `eks/manifests/` match the YAML shown in steps 5 to 10, with your values filled in.
 
 **Network.** One VPC with no internet route: three private subnets for nodes and pods (a /23 each), three for the
 database (/26), three for the endpoints (/27) and three for the load balancer (/27). Add the S3 gateway endpoint
@@ -98,7 +101,7 @@ endpoint for any other AWS service you enable.
 - Four Secrets Manager secrets: the server keystore and its password, the CAC trust store and its password
   ([TLS.md](./TLS.md), [README.md](./README.md#giving-the-connector-its-trust-store)). Passwords may contain only
   `A-Za-z0-9._@%+=:,/-`.
-- An ECR repository for the application and one for ZooKeeper (step 6).
+- An ECR repository for ZooKeeper (step 6). The application repository comes from the pipeline module.
 
 **Cluster.**
 
