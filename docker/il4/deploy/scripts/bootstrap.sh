@@ -34,12 +34,15 @@
 # anything else that presents a card (a browser, a health probe with a card, check scripts) before this.
 # If the window has already closed, the step is reported and skipped; promote the existing user in the admin UI.
 #
-# Status. Proven on an EKS test deployment (2026-12-11): the token fetched from /adminconfig is returned with a
-# card, is accepted for the POST (a wrong token is refused 403, a good one reaches the endpoint), and the
-# closed-window case answers 404 and is handled. That no user is created by the /adminconfig requests follows
-# from the filter mappings in web.xml and was not observed (that database already had a user). NOT yet proven:
-# the success path on a database that has no user (200 with "success": true), and the setEngineGlobal calls.
-# Run it once against a new environment, read the first response, then update this paragraph.
+# Status. Two EKS test deployments (2026-12-11, 2026-12-12). Proven: the token fetched from /adminconfig is returned
+# with a card and accepted for the POST (a wrong token is refused 403); the closed-window case answers 404 and is
+# handled; on a database with no user the same two requests, made by hand on one pod, returned 200 with
+# "success": true, and the second run's models step made all four Bedrock models public (3 of 3 runs directly on a
+# pod, 5 of 5 through the NLB with cross-zone load balancing on) and the models then answered through the app.
+# NOT proven: this script's own admin step succeeding on an empty database. Its one run on one was refused 403
+# because the NLB (cross-zone off) sent the token request and the POST to different pods, which do not share
+# sessions; the administrator was then registered by hand. Run it once on a new environment that has cross-zone
+# load balancing on, read the first response, then update this paragraph.
 set -euo pipefail
 
 HOST=""; ADMIN_ID=""; CERT=""; KEY=""; MODELS_JSON=""; SKIP_ADMIN=0; DRY=0
@@ -102,7 +105,7 @@ if [ "$SKIP_ADMIN" -eq 0 ]; then
              && say "initial administrator registered" \
              || { echo "setInitialAdmins answered 200 but not success: $BODY" >&2; exit 1; } ;;
       404) say "the first-administrator window is already closed (a user already exists, so DoD ID ${ADMIN_ID:0:2}******** was NOT registered); promote that user in the admin UI if needed. Continuing" ;;
-      403) echo "403: the deployment requires a card; present one with --cert/--key" >&2; exit 1 ;;
+      403) echo "403: either the deployment requires a card (use --cert/--key), or the token request and this POST reached different pods: with more than one pod the load balancer needs cross-zone load balancing on and source-IP stickiness (DEPLOY-EKS.md step 10). Nothing was registered; run it again." >&2; exit 1 ;;
       *) echo "setInitialAdmins answered HTTP $CODE: $BODY" >&2; exit 1 ;;
     esac
   fi

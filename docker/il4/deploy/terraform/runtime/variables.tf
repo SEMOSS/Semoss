@@ -131,7 +131,7 @@ variable "nlb_listener_port" {
 }
 
 variable "nlb_cross_zone_enabled" {
-  description = "Cross-zone load balancing. false (the reference deployment's setting) sends each AZ's traffic only to tasks in that AZ; with source-IP stickiness and few tasks, true spreads load more evenly at the cost of cross-AZ data transfer."
+  description = "Cross-zone load balancing. false (the reference deployment's setting) sends each AZ's traffic only to tasks in that AZ. With two or more tasks that also means a client whose DNS lookups return different NLB nodes alternates between tasks, and the tasks do not reliably share a session (measured on the EKS test with the same kind of NLB: 20 requests from one client split 8 and 13, and intermittent 403s followed); source-IP stickiness holds across nodes only with this set to true. Not yet re-measured on ECS. Use true with two or more tasks, at the cost of cross-AZ data transfer."
   type        = bool
   default     = false
 }

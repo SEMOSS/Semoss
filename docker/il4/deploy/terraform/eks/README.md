@@ -69,12 +69,20 @@ their recovery window and the KMS key in its deletion window. Empty the ECR repo
 
 ## Proven and not proven
 
-Applied from this code on a disposable GovCloud deployment (EKS 1.36, Aurora PostgreSQL 18.6): the pipeline-built
-image started on two pods with a read-only root, Aurora over verified TLS, S3 storage, a three-pod ZooKeeper,
-IRSA, and the NLB with TLS passthrough; the card gate, email-SAN card login, ZooKeeper failover and a rolling
-restart passed. `terraform plan` of this module against that deployment's state shows no drift.
+Applied from a clean clone of this repository (2026-12-12, commit `bc25a595b`), with `eks-network`, `../pipeline` and this
+module and nothing else: the pipeline-built image started on two pods with a read-only root, Aurora over verified TLS,
+S3 storage, a three-pod ZooKeeper, IRSA, and the NLB with TLS passthrough. The CAC gate, the first administrator
+(registered by hand), the four Bedrock models (made public, then a chat call and an embeddings call through the app), an
+administrator-created app and a rolling restart all passed. DEPLOY-EKS.md lists each result.
 
-Not proven: the Bedrock models being made public and called, an imported app surviving a rotation, a second
-Availability Zone failing, the `kms_key_arn` (bring your own key) path, `s3_sse_kms = false`, and Pod Security
-`restricted` (the two init containers run as root). One pod's first start stalled for about 9.5 minutes on that
-deployment and the cause is open; see DEPLOY-EKS.md.
+Two defects found by that run are fixed in this module and not yet re-proven on a fresh environment: the SEMOSS
+StatefulSet now starts its pods in order (two pods started together on an empty database raced creating the schema, and
+one stayed 503 for ten minutes), and the Service sets cross-zone load balancing on (without it one client alternated
+between pods, which do not share sessions). The cross-zone setting was applied to the live test Service and measured
+(40 of 40 requests to one pod); the ordered start was not.
+
+Not proven: the sessions being shared between pods (they were not: see DEPLOY-EKS.md step 13), the first-administrator
+step of `bootstrap.sh` succeeding on its own, a second Availability Zone failing, the `kms_key_arn` (bring your own key)
+path, `s3_sse_kms = false`, and Pod Security `restricted` (the two init containers run as root). `terraform plan` right
+after a fresh apply proposes one cosmetic in-place update of the Aurora parameter group (tags); the first deployment
+showed the same.

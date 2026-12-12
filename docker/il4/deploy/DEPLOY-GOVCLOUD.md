@@ -85,10 +85,13 @@ leader in seconds when the leader's task was stopped, while the application kept
 `readonly_root_filesystem` and `enable_execute_command` cannot be combined (the Exec agent needs a writable root); the
 module refuses the pair.
 
-**Not yet proven:** the success path of `bootstrap.sh` on a database with no user (on the EKS test it was run with a
-test card against a database that already had one, which exercised its token fetch and the closed-window case) and a
-real CAC login with a hardware card. The READMEs of both modules list their own unverified items. Treat your first run in your
-own account as the acceptance test and record what you change.
+**Not yet proven:** `bootstrap.sh`'s own first-administrator step succeeding on a database with no user (a clean-checkout EKS
+run on 2026-12-12 registered the administrator with the same two requests by hand; the script's run was refused by a
+load balancer that was sending its two requests to different pods, now fixed by turning cross-zone load balancing on; its
+models step is proven), two pods starting together on an empty database (that run found a schema-creation race and the
+EKS manifest now starts the pods in order, not yet re-run), sessions shared between pods (they were not), and a real
+CAC login with a hardware card. DEPLOY-EKS.md lists each result. The READMEs of both modules list their own unverified
+items. Treat your first run in your own account as the acceptance test and record what you change.
 
 **Shared VPC:** with `create_vpc_endpoints = true`, other workloads in the same VPC (including the pipeline's
 CodeBuild project) start resolving the AWS API names to the endpoints and are refused unless their security group is
