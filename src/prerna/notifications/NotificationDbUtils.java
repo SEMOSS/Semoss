@@ -55,7 +55,7 @@ import com.google.gson.JsonParser;
 
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
-import prerna.auth.utils.LoginTypeFill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.auth.utils.SecurityUserUtils;
@@ -159,8 +159,8 @@ public class NotificationDbUtils {
 		};
 		// the notifications kept with no creator login type take the type of their id's
 		// oldest login
-		JdbcStage.Work loginTypes = conn -> LoginTypeFill.fillFromOldestLogin(notificationDb, "NOTIFICATION_EVENT",
-				"CREATED_BY", "CREATED_BY_TYPE");
+		JdbcStage.Work loginTypes = conn -> RowsWithNoLoginTypeMigration.fillBeforeServing(notificationDb,
+				"NOTIFICATION_EVENT", "CREATED_BY", "CREATED_BY_TYPE");
 		QueryExecutionUtility.writeInStages(notificationDb,
 				new JdbcStage("tables", "Creating the notification tables, columns and plain indexes", tables),
 				new JdbcStage("login types", "Filling the creator login types of notifications stored without one",
@@ -182,7 +182,6 @@ public class NotificationDbUtils {
 	 * @param notificationDb the notification database
 	 * @param owlCreator     the creator that declares the keys
 	 */
-	@SuppressWarnings("deprecation")
 	static void syncUniqueKeys(IRDBMSEngine notificationDb, NotificationOwlCreator owlCreator) {
 		try {
 			QueryExecutionUtility.writeInStages(notificationDb, NotificationUniqueKeyMigration.removeKeylessRows(),

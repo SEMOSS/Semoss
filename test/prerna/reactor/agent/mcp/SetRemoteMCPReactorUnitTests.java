@@ -148,6 +148,19 @@ class SetRemoteMCPReactorUnitTests {
 	}
 
 	@Test
+	void switchingToManagedSigningClearsThePreviousStaticToken() {
+		reactor.keyValue.put(ReactorKeysEnum.MCP_ENDPOINT.getKey(), CURRENT_ENDPOINT);
+		reactor.keyValue.put(ReactorKeysEnum.MCP_AUTH_SCHEME.getKey(), "private_key_jwt");
+		reactor.keyValue.put(ReactorKeysEnum.MCP_AUTH_TOKEN.getKey(), Constants.SENSITIVE_INFO_MASK);
+		try (MockedStatic<ProjectRemoteMCP> remote = Mockito.mockStatic(ProjectRemoteMCP.class)) {
+			remote.when(() -> ProjectRemoteMCP.usesPrivateKeyJwt("private_key_jwt")).thenCallRealMethod();
+			NounMetadata result = reactor.execute();
+			remote.verify(() -> ProjectRemoteMCP.save(project, CURRENT_ENDPOINT, "private_key_jwt", null));
+			assertEquals("", ((Map<?, ?>) result.getValue()).get("project_remote_mcp_auth_token"));
+		}
+	}
+
+	@Test
 	void aBlankEndpointClearsTheExternalMcp() {
 		reactor.keyValue.put(ReactorKeysEnum.MCP_ENDPOINT.getKey(), " ");
 		try (MockedStatic<ProjectRemoteMCP> remote = Mockito.mockStatic(ProjectRemoteMCP.class)) {

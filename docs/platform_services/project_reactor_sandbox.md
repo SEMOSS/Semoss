@@ -112,7 +112,7 @@ With `CHROOT_ENABLE` on, every file a project's code opens is inside the user's 
 | The `File` methods that read or change the file system, such as `exists`, `delete`, `listFiles`, `mkdirs` and `renameTo`, act on the file inside the user's folder | `aPathWorkedOutByNavigationIsCheckedWhereItIsUsed` |
 | A method reference to a file call, such as `Files::readString`, `File::delete` or `FileReader::new`, follows the same rule | `aMethodReferenceToAFileCallFollowsTheSameRule` |
 | Working out a path, such as `Path.resolve(Path)` or `relativize`, gives the same result as outside the sandbox | `workingOutAPathIsLeftAlone` |
-| A shared library or platform call that takes a path as text follows the rule: `new XSSFWorkbook(path)`, `OPCPackage.open(path)`, `new FileDataSource(path)`, `MimeBodyPart.attachFile(path)`, and `Utility.writeResultToFile`, `writeResultToJson`, `writeWorkbook`, `folderHasAnyFiles`, `folderIsNotEmpty` and `getUniqueFilePath` | `aCallThatTakesAPathAsTextGetsThePathRule`, `aPlatformHelperThatTakesAPathChecksTheUsersFolder`, `aFileHandedToASharedLibraryIsTheOneInsideTheUsersFolder` |
+| A shared library or platform call that takes a path as text follows the rule: `new XSSFWorkbook(path)`, `OPCPackage.open(path)`, `new FileDataSource(path)`, `MimeBodyPart.attachFile(path)`, and `Utility.writeResultToFile`, `writeResultToJson`, `writeWorkbook`, `folderHasAnyFiles`, `folderIsNotEmpty` and `getUniqueFilePath`, and the output path of `Unoserver.convertToFile` | `aCallThatTakesAPathAsTextGetsThePathRule`, `aPlatformHelperThatTakesAPathChecksTheUsersFolder`, `aFileHandedToASharedLibraryIsTheOneInsideTheUsersFolder` |
 | A project class that extends a class that opens a file by name follows the rule in its constructor | `aSubclassThatOpensAFileByNameGetsThePathRule` |
 | A zip or jar file opened as a file system by its address, `FileSystems.newFileSystem(uri, env)` with a `jar:file:` address, is the one inside the user's folder; any other address is refused | `aZipFileSystemOpenedByItsAddressIsTheOneInsideTheUsersFolder` |
 | A project class cannot extend `java.io.File` | `aProjectClassCannotExtendFile` |
@@ -175,6 +175,7 @@ A project shares a short list of the platform's libraries. Every other library o
 | Tuples | `org.javatuples.*` |
 | PDF files | `org.apache.pdfbox.*` and `org.apache.fontbox.*` |
 | Mail and attachments | `jakarta.mail.*`, `jakarta.activation.*` |
+| Caches | Caffeine: `com.github.benmanes.caffeine.cache` and `com.github.benmanes.caffeine.cache.stats` |
 
 An admin shares more packages with the RDF_Map setting `PROJECT_REACTOR_SHARED_PACKAGES`, a comma separated list of package names such as `org.apache.commons.lang3, com.mycompany.shared`. The block list applies to an approved package like any other.
 
@@ -185,6 +186,8 @@ An admin shares more packages with the RDF_Map setting `PROJECT_REACTOR_SHARED_P
 | A copy works like the library and follows the sandbox rules: environment variables are hidden from it, and its files stay inside the user's folder | `aLibraryCopyWorksAndFollowsTheSandboxRules` |
 | A library compiled for any Java version, back to Java 1.1, loads and runs as a copy, `finally` blocks from old compilers included | `aLibraryCompiledForAnOldJavaRunsInTheSandbox`, `aFinallyBlockFromAnOldCompilerRunsInTheSandbox` |
 | A library class that needs a blocked class, such as a mail transport, cannot be loaded | `aLibraryCopyThatTheSandboxRefusesCannotBeLoaded` |
+| A project builds and uses a Caffeine cache, which is the platform's own Caffeine whatever version the project's `pom.xml` names; see [caching values](../how-to-guides/writing_custom_reactors.md#caching-values) | `aCaffeineCacheWorksInAProject` |
+| Caffeine's `cache` and `cache.stats` packages are shared, and its other modules, such as its JCache and Guava adapters, are not | `onlyCaffeinesCacheAndStatsPackagesAreShared` |
 | An admin approves more packages in RDF_Map, under the block list | `anAdminCanApproveMorePackages`, `anApprovedPackageStaysUnderTheBlockList` |
 | A project's Maven dependencies share the same libraries and copy the rest | `mavenDependenciesShareTheSameLibrariesAndCopyTheRest` |
 | Jackson reads and writes JSON, and the calls and the `@JsonTypeInfo` settings that create objects of classes the data names are refused: `enableDefaultTyping`, `activateDefaultTyping`, `setDefaultTyping`, `TypeFactory.constructFromCanonical` and `findClass`, and `use = Id.CLASS` or `Id.MINIMAL_CLASS` | `aJacksonMapperStillReadsAndWritesJson`, `jacksonCannotCreateObjectsOfClassesTheDataNames`, `aJacksonAnnotationThatNamesClassesInTheJsonIsRefused`, `aJacksonAnnotationThatNamesTypesByALogicalNameIsAllowed` |
@@ -271,6 +274,7 @@ A project's custom code runs work on other threads, such as one model call per d
 | A wait between attempts | `TimeUnit.MILLISECONDS.sleep(...)` |
 | Work on other threads, such as model calls in parallel | `SignedInTasks.newVirtualThreadExecutor()` or `newExecutor()`, an `ExecutorService` whose tasks run as the signed in user; see [work on other threads](#work-on-other-threads) |
 | A library the platform has | Name it as usual; the project gets the shared class or its own sandboxed copy |
+| Values kept between calls, such as a lookup the reactor would otherwise repeat | A Caffeine cache; see [caching values](../how-to-guides/writing_custom_reactors.md#caching-values) |
 | An Excel workbook with a password, `.xls` or `.xlsx` | `WorkbookFactory.create(file, password)`, or the form that takes an `InputStream`. POI holds the password only while that call opens the workbook |
 | Cell values formatted for a locale | `new DataFormatter(locale)`, which formats with that locale for that formatter only |
 | A properties file | `Utility.loadProperties(path)` |

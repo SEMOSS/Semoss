@@ -86,6 +86,7 @@ import prerna.om.Insight;
 import prerna.project.api.IProject;
 import prerna.sablecc2.PixelRunner;
 import prerna.sablecc2.PixelStreamUtility;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.execptions.SemossMCPException;
@@ -99,6 +100,7 @@ import prerna.util.MimeTypeUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
 import prerna.util.gson.GsonUtility;
+import prerna.util.sandbox.SandboxPaths;
 
 public final class MCPUtility {
 
@@ -371,7 +373,8 @@ public final class MCPUtility {
 		if (pyt == null) {
 			pyt = insight.getPyTranslator();
 		}
-		// Resolve after the worker is started so cold-start deposits have been replayed.
+		// Resolve after the worker is started so
+		// cold-start deposits have been replayed.
 		if (useUserSandbox) {
 			pyFolderLoc = insight.getUser().getSandbox().resolvePath(pyFolderLoc).replace("\\", "/");
 		}
@@ -508,15 +511,9 @@ public final class MCPUtility {
 					paramString.append(", ");
 				}
 
-				paramString.append(propName).append("=");
-
-				// handle json by simple tostring
-				if (propValue instanceof JSONObject || propValue instanceof JSONArray) {
-					paramString.append(propValue.toString());
-				} else {
-					// use GSON
-					paramString.append(GSON.toJson(propValue));
-				}
+				// the model can send any text, so the value is written for the reactor
+				// to read back unchanged
+				paramString.append(propName).append("=").append(PixelUtility.toPixelJson(propValue));
 			}
 		}
 
@@ -1267,7 +1264,7 @@ public final class MCPUtility {
 				import smssutil
 				filePath = '''%s'''
 				smssutil.get_all_function_names_from_file(filePath)
-				""".formatted(filePath.replace("'", "\\'"));
+				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath, true).replace("'", "\\'"));
 		List<String> functionNames = (List<String>) insight.getPyTranslator().runDirectPy(script);
 		return functionNames;
 	}
@@ -1286,7 +1283,8 @@ public final class MCPUtility {
 				filePath = '''%s'''
 				function_name = '%s'
 				smssutil.remove_function_from_file(filePath, function_name)
-				""".formatted(filePath.replace("\\", "/"), functionName);
+				""".formatted(SandboxPaths.toWorkerPath(insight.getUser(), filePath.replace("\\", "/"), true),
+				functionName);
 		return (boolean) insight.getPyTranslator().runDirectPy(script);
 	}
 
@@ -1580,8 +1578,9 @@ public final class MCPUtility {
 	 * <p>
 	 * Each MEDIA part holding base64 data is written to the room folder, and the
 	 * result is replaced by a {@code SEMOSSMultimodalToolResponse} envelope that
-	 * names those files relative to the room. Image and PDF references are expanded
-	 * back into inline data only in the payload sent to the model (see
+	 * names those files relative to the room. Image and PDF references are turned
+	 * into the files' checked absolute paths only in the payload sent to the model,
+	 * where the model's Python client reads them (see
 	 * {@code MessageUtils#toJsonArrayWithImageData}); other media is named in the
 	 * text only. Pixel response wrappers retain their other outputs and metadata in
 	 * a text block, with the inline media replaced by room file references. Raw

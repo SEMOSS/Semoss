@@ -351,12 +351,15 @@ public class SemossClassLoader extends ClassLoader {
 
 	/**
 	 * Library packages shared without their sub-packages, whose other packages hold
-	 * the library's internals: Gson, which needs no other rule, and the log4j API
-	 * and HikariCP, listed in their sandbox classes.
+	 * the library's internals: Gson and Caffeine's cache and stats packages, which
+	 * need no other rule, and the log4j API and HikariCP, listed in their sandbox
+	 * classes. Caffeine's other modules, such as its JCache and Guava adapters, are
+	 * not shared with it.
 	 */
 	private static final Set<String> SHARED_LIBRARY_EXACT_PACKAGES = union(List.of(
 			Set.of("com.google.gson", "com.google.gson.annotations", "com.google.gson.reflect",
 					"com.google.gson.stream"),
+			Set.of("com.github.benmanes.caffeine.cache", "com.github.benmanes.caffeine.cache.stats"),
 			SandboxedLog4j.SHARED_EXACT_PACKAGES, SandboxedHikari.SHARED_EXACT_PACKAGES));
 
 	/**
@@ -615,7 +618,8 @@ public class SemossClassLoader extends ClassLoader {
 					Map.entry("java/util/jar/JarFile", Map.of("<init>", 0)),
 					Map.entry("prerna/util/Utility",
 							Map.of("writeResultToFile", 0, "writeResultToJson", 0, "writeWorkbook", 1,
-									"folderHasAnyFiles", 0, "folderIsNotEmpty", 0, "getUniqueFilePath", 0))),
+									"folderHasAnyFiles", 0, "folderIsNotEmpty", 0, "getUniqueFilePath", 0)),
+					Map.entry("prerna/util/unoserver/Unoserver", Map.of("convertToFile", 2))),
 			List.of(SandboxedPoi.PATH_TEXT_ARGUMENTS, SandboxedPdfBox.PATH_TEXT_ARGUMENTS,
 					SandboxedMail.PATH_TEXT_ARGUMENTS));
 

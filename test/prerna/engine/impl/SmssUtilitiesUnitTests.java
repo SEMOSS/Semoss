@@ -321,37 +321,6 @@ public class SmssUtilitiesUnitTests extends SemossUnitTest {
 	}
 
 	@Test
-	void testGetJanusFile() throws IOException {
-		Path base = tempDir.resolve("Semoss");
-		Files.createDirectories(base);
-		Properties coreProp = new Properties();
-		coreProp.setProperty(Constants.BASE_FOLDER, base.toAbsolutePath().toString());
-		InternalUtility.setCoreProp(coreProp);
-
-		Path engineFolder = Paths.get(base.toAbsolutePath().toString(), "db", "alias__uuid");
-		Files.createDirectories(engineFolder);
-
-		Files.createFile(engineFolder.resolve("data.txt"));
-
-		Properties prop = new Properties();
-		prop.setProperty(Constants.JANUS_CONF, "@BaseFolder@/db/@ENGINE@/data.txt");
-
-		prop.setProperty(Constants.ENGINE, "uuid");
-		prop.setProperty(Constants.ENGINE_ALIAS, "alias");
-
-		File f = SmssUtilities.getJanusFile(prop);
-
-		assertNotNull(f);
-		assertTrue(f.exists());
-		assertTrue(f.isFile());
-		assertEquals("data.txt", f.getName());
-		Path fp = f.toPath();
-		assertEquals("alias__uuid", fp.getParent().getFileName().toString());
-		assertEquals("db", fp.getParent().getParent().getFileName().toString());
-		assertEquals("Semoss", fp.getParent().getParent().getParent().getFileName().toString());
-	}
-
-	@Test
 	void testCreateTempProjectSmss() throws IOException {
 		Path base = tempDir.resolve("Semoss");
 		Files.createDirectories(base);

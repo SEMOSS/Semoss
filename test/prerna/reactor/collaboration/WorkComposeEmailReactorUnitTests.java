@@ -75,8 +75,8 @@ class WorkComposeEmailReactorUnitTests {
 		room = mock(Room.class);
 		when(insight.getInsightId()).thenReturn("insight");
 		when(insight.getRoomId()).thenReturn("room");
-		when(room.getOptionsMap()).thenReturn(Map.of("source",
-				Map.of("channel", "email", "messages", List.of(Map.of("id", "source-id")))));
+		when(room.getOptionsMap()).thenReturn(
+				Map.of("source", Map.of("channel", "email", "messages", List.of(Map.of("id", "source-id")))));
 		rooms = mockStatic(RoomUtils.class);
 		rooms.when(() -> RoomUtils.getOrLoadRoom("room", insight)).thenReturn(room);
 		login = mockStatic(MicrosoftLoginUtils.class);
@@ -102,7 +102,7 @@ class WorkComposeEmailReactorUnitTests {
 		};
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("compose");
-		arguments.forEach((key, value) -> store.makeNoun(key).addLiteral(value));
+		arguments.forEach((key, value) -> store.makeGenRowStruct(key).addLiteral(value));
 		reactor.setNounStore(store);
 		return reactor;
 	}
@@ -110,7 +110,8 @@ class WorkComposeEmailReactorUnitTests {
 	@ParameterizedTest
 	@ValueSource(strings = { "replyTo", "forward" })
 	void validatesTheExactIncludedSourceBeforeReportingSuccess(String key) {
-		Map<?, ?> output = (Map<?, ?>) reactor(Map.of(key, " source-id ", "message", "Draft text")).execute().getValue();
+		Map<?, ?> output = (Map<?, ?>) reactor(Map.of(key, " source-id ", "message", "Draft text")).execute()
+				.getValue();
 		assertEquals(true, output.get("shown"));
 		assertEquals("source-id", output.get(key));
 		assertEquals("replyTo".equals(key) ? "reply" : "forward", output.get("mode"));
@@ -148,8 +149,9 @@ class WorkComposeEmailReactorUnitTests {
 
 	@Test
 	void replyRequiresAnImportedEmailAndForwardNeedsNoNote() {
-		assertEquals(true, ((Map<?, ?>) reactor(Map.of("forward", "source-id", "to", "owner@example.com"))
-				.execute().getValue()).get("shown"));
+		assertEquals(true,
+				((Map<?, ?>) reactor(Map.of("forward", "source-id", "to", "owner@example.com")).execute().getValue())
+						.get("shown"));
 		when(room.getOptionsMap()).thenReturn(Map.of());
 		assertThrows(IllegalArgumentException.class,
 				() -> reactor(Map.of("replyTo", "source-id", "message", "Draft text")).execute());
@@ -164,8 +166,8 @@ class WorkComposeEmailReactorUnitTests {
 		try (MockedStatic<BrainThreadMessages> brain = mockStatic(BrainThreadMessages.class)) {
 			for (String reference : List.of("brain-email", "email:214b4717-bf4c-352c-972f-96a13c9324ae")) {
 				brain.when(() -> BrainThreadMessages.composeSource(user, reference)).thenReturn(source);
-				Map<?, ?> output = (Map<?, ?>) reactor(Map.of(key, " " + reference + " ", "message", "Please cancel the trip."))
-						.execute().getValue();
+				Map<?, ?> output = (Map<?, ?>) reactor(
+						Map.of(key, " " + reference + " ", "message", "Please cancel the trip.")).execute().getValue();
 				assertEquals(true, output.get("shown"));
 				assertEquals("replyTo".equals(key) ? "reply" : "forward", output.get("mode"));
 				assertEquals("brain-email", output.get(key));
@@ -263,9 +265,9 @@ class WorkComposeEmailReactorUnitTests {
 		try (MockedStatic<MCPUtility> pixel = mockStatic(MCPUtility.class, CALLS_REAL_METHODS)) {
 			pixel.when(() -> MCPUtility.runPixelTool(isNull(), same(insight), eq("WorkComposeEmail"),
 					any(JSONObject.class), anyMap())).thenAnswer(invocation -> {
-				Map<String, String> arguments = invocation.getArgument(4);
-				return new JSONObject((Map<?, ?>) reactor(arguments).execute().getValue()).toString();
-			});
+						Map<String, String> arguments = invocation.getArgument(4);
+						return new JSONObject((Map<?, ?>) reactor(arguments).execute().getValue()).toString();
+					});
 			ToolExecutionResult failed = CollaborationAgentTools.execute("ComposeEmail",
 					Map.of("replyTo", "hybrid-id", "message", "Keep this draft"), insight);
 			assertFalse(failed.isSuccess());
@@ -281,9 +283,9 @@ class WorkComposeEmailReactorUnitTests {
 		try (MockedStatic<MCPUtility> pixel = mockStatic(MCPUtility.class, CALLS_REAL_METHODS)) {
 			pixel.when(() -> MCPUtility.runPixelTool(isNull(), same(insight), eq("WorkComposeEmail"),
 					any(JSONObject.class), anyMap())).thenAnswer(invocation -> {
-				Map<String, String> resolved = invocation.getArgument(4);
-				return new JSONObject((Map<?, ?>) reactor(resolved).execute().getValue()).toString();
-			});
+						Map<String, String> resolved = invocation.getArgument(4);
+						return new JSONObject((Map<?, ?>) reactor(resolved).execute().getValue()).toString();
+					});
 			return CollaborationAgentTools.execute("ComposeEmail", arguments, insight, input);
 		}
 	}
@@ -297,9 +299,10 @@ class WorkComposeEmailReactorUnitTests {
 	@ValueSource(strings = { "replyTo", "forward" })
 	void selectedSourceUsesTheCurrentRequestAndReturnsItsExactId(String key) {
 		String nativeId = "AQMk" + "Ab9".repeat(48) + "AA==";
-		when(room.getOptionsMap()).thenReturn(Map.of("source", Map.of("channel", "email", "messages",
-				List.of(Map.of("id", "source-id"), Map.of("id", nativeId)))));
-		Map<String, Object> arguments = Map.of(key, "selected", "message", "Keep this draft", "to", "owner@example.com");
+		when(room.getOptionsMap()).thenReturn(Map.of("source",
+				Map.of("channel", "email", "messages", List.of(Map.of("id", "source-id"), Map.of("id", nativeId)))));
+		Map<String, Object> arguments = Map.of(key, "selected", "message", "Keep this draft", "to",
+				"owner@example.com");
 		for (String selected : List.of(nativeId, "source-id")) {
 			ToolExecutionResult result = compose(arguments, selectedInput(selected));
 			assertTrue(result.isSuccess(), result.getError());
@@ -307,8 +310,8 @@ class WorkComposeEmailReactorUnitTests {
 			assertEquals(selected, output.getString(key));
 			assertEquals("replyTo".equals(key) ? "reply" : "forward", output.getString("mode"));
 			String sourcePath = "/me/messages/" + URLEncoder.encode(selected, StandardCharsets.UTF_8) + "?";
-			http.verify(() -> HttpHelperUtility.getRequest(contains(sourcePath),
-					anyMap(), isNull(), isNull(), isNull()));
+			http.verify(
+					() -> HttpHelperUtility.getRequest(contains(sourcePath), anyMap(), isNull(), isNull(), isNull()));
 		}
 		assertEquals("selected", arguments.get(key));
 	}

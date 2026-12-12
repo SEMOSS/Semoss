@@ -62,12 +62,14 @@ import com.azure.storage.blob.models.BlobContainerItemProperties;
 import com.azure.storage.blob.models.BlobItem;
 import com.azure.storage.blob.models.BlobItemProperties;
 import com.azure.storage.blob.models.BlobListDetails;
+import com.azure.storage.blob.models.BlobProperties;
 import com.azure.storage.blob.models.BlobStorageException;
 import com.azure.storage.blob.models.ListBlobsOptions;
 import com.azure.storage.blob.models.ParallelTransferOptions;
 import com.azure.storage.blob.options.BlobUploadFromFileOptions;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class AzureBlobStorageEngine extends AbstractStorageEngine {
@@ -102,8 +104,8 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 	private String sasContainerName = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		migrateLegacyProperties(smssProp);
 
@@ -597,8 +599,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 			BlobClient blobClient = containerClient.getBlobClient(blobName);
 			transfers.add(() -> {
 				try {
-					retryOperation(() -> blobClient.downloadToFile(localFilePath.toString(), true),
-							"Syncing file to local: " + blobName);
+					retryOperation(() -> downloadFile(blobClient, localFilePath), "Syncing file to local: " + blobName);
 					classLogger.debug(fileExists ? "Updated file: {}" : "Downloaded new file: {}", localFilePath);
 					return new TransferOutcome(blobName, null);
 				} catch (Exception e) {
@@ -795,7 +796,7 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 
 				transfers.add(() -> {
 					try {
-						retryOperation(() -> sourceClient.downloadToFile(localFilePath.toString(), true),
+						retryOperation(() -> downloadFile(sourceClient, localFilePath),
 								"Downloading file: " + transferLabel);
 						classLogger.debug("Downloaded file: {} -> {}", transferLabel, localFilePath);
 						return new TransferOutcome(blobName, null);
@@ -1104,6 +1105,20 @@ public class AzureBlobStorageEngine extends AbstractStorageEngine {
 				classLogger.error("Failed to delete blob: {}", blobName, e);
 			}
 		}
+	}
+
+	/**
+	 * Downloads a blob over the local file, then gives the file the blob's last
+	 * modified time. The time comes from the download's own response, so a named
+	 * version gets its own time rather than the current version's.
+	 *
+	 * @param client        the blob, or the version of it, to fetch
+	 * @param localFilePath where to write it
+	 */
+	private void downloadFile(BlobClient client, Path localFilePath) {
+		BlobProperties downloaded = client.downloadToFile(localFilePath.toString(), true);
+		applyStoredLastModified(localFilePath, downloaded == null || downloaded.getLastModified() == null ? null
+				: downloaded.getLastModified().toInstant().toEpochMilli());
 	}
 
 	private void retryOperation(Runnable operation, String actionDescription) {

@@ -45,7 +45,7 @@ import org.javatuples.Pair;
 
 import prerna.auth.User;
 import prerna.auth.utils.LoginFilters;
-import prerna.auth.utils.LoginTypeFill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -182,7 +182,7 @@ public final class PromptUtils {
 		}
 		// the prompts kept with no creator login type take the type of their id's
 		// oldest login
-		LoginTypeFill.fillFromOldestLogin(promptDb, PROMPT, "CREATED_BY", "CREATED_BY_TYPE");
+		RowsWithNoLoginTypeMigration.fillBeforeServing(promptDb, PROMPT, "CREATED_BY", "CREATED_BY_TYPE");
 	}
 
 	/**

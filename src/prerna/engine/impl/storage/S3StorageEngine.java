@@ -57,6 +57,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
@@ -127,8 +128,8 @@ public class S3StorageEngine extends AbstractStorageEngine {
 	private transient S3Client client = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		migrateLegacyProperties(smssProp);
 
@@ -900,9 +901,16 @@ public class S3StorageEngine extends AbstractStorageEngine {
 
 		Files.createDirectories(destinationPath.getParent());
 		// Download and write the object
+		Long objectLastModified = null;
 		try (ResponseInputStream<GetObjectResponse> s3Object = this.client.getObject(getRequest)) {
 			Files.copy(s3Object, destinationPath, StandardCopyOption.REPLACE_EXISTING);
+			if (s3Object.response().lastModified() != null) {
+				objectLastModified = s3Object.response().lastModified().toEpochMilli();
+			}
 		}
+		// the response carries the time of the object actually fetched, so a named
+		// version gets its own time rather than the current version's
+		applyStoredLastModified(destinationPath, objectLastModified);
 
 		classLogger.debug("File downloaded from S3: {} -> {}", key, destinationPath);
 	}

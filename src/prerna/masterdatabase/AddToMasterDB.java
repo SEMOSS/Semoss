@@ -189,9 +189,6 @@ public class AddToMasterDB {
 			} else if (propEngType.contains("RNative")) {
 				dbType = IDatabaseEngine.DATABASE_TYPE.R; // process it as a flat file I bet
 				engineTypeString = "TYPE:R";
-			} else if (propEngType.contains("Janus")) {
-				dbType = IDatabaseEngine.DATABASE_TYPE.JANUS_GRAPH;
-				engineTypeString = "TYPE:JANUS_GRAPH";
 			} else {
 				dbType = IDatabaseEngine.DATABASE_TYPE.SESAME;
 				engineTypeString = "TYPE:RDF";
