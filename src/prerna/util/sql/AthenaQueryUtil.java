@@ -33,7 +33,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 
 import prerna.engine.impl.CaseInsensitiveProperties;
 
-public class AthenaQueryUtil extends AnsiSqlQueryUtil {
+public class AthenaQueryUtil extends AbstractTrinoQueryUtil {
 
 	private String region;
 	@JsonIgnore
@@ -145,4 +145,39 @@ public class AthenaQueryUtil extends AnsiSqlQueryUtil {
 	public String getPassword() {
 		return this.secretKey;
 	}
+
+	/*
+	 * Athena quotes a name with backticks in a statement that changes a table
+	 */
+
+	@Override
+	public String dropTable(String tableName) {
+		return super.dropTable(quoteToChange(tableName));
+	}
+
+	@Override
+	public String dropTableIfExists(String tableName) {
+		return super.dropTableIfExists(quoteToChange(tableName));
+	}
+
+	@Override
+	public String alterTableName(String tableName, String newTableName) {
+		return super.alterTableName(quoteToChange(tableName), quoteToChange(newTableName));
+	}
+
+	@Override
+	public String alterTableDropColumn(String tableName, String columnName) {
+		return super.alterTableDropColumn(quoteToChange(tableName), quoteToChange(columnName));
+	}
+
+	/**
+	 * Quotes a name for a statement that changes a table.
+	 * 
+	 * @param name the name of a table or column
+	 * @return the name in backticks
+	 */
+	private static String quoteToChange(String name) {
+		return "`" + name + "`";
+	}
+
 }

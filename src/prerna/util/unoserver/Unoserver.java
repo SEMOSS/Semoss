@@ -365,16 +365,35 @@ public class Unoserver {
 	 * @return the written output file
 	 */
 	public File convertToFile(File source, String targetFormat, String outputFilePath) {
-		byte[] converted = convert(source, targetFormat);
-		File out = new File(outputFilePath);
-		try {
-			FileUtils.writeByteArrayToFile(out, converted);
-		} catch (IOException e) {
-			classLogger.error("Failed to write converted file to " + outputFilePath, e);
-			throw new IllegalArgumentException(
-					"Converted '" + source.getName() + "' but failed to save it to " + outputFilePath, e);
+		if (outputFilePath == null || outputFilePath.isBlank()) {
+			throw new IllegalArgumentException("An output file path is required to save the converted document");
 		}
-		return out;
+		return convertToFile(source, targetFormat, new File(outputFilePath));
+	}
+
+	/**
+	 * Converts the source file and writes the converted bytes to the given output
+	 * file, creating parent directories as needed. Project code passes its own File
+	 * here, so the sandbox checks the file that is written.
+	 *
+	 * @param source       the source document to convert
+	 * @param targetFormat the format to convert to
+	 * @param output       where to write the converted document
+	 * @return the written output file
+	 */
+	public File convertToFile(File source, String targetFormat, File output) {
+		if (output == null) {
+			throw new IllegalArgumentException("An output file is required to save the converted document");
+		}
+		byte[] converted = convert(source, targetFormat);
+		try {
+			FileUtils.writeByteArrayToFile(output, converted);
+		} catch (IOException e) {
+			classLogger.error("Failed to write converted file to " + output.getAbsolutePath(), e);
+			throw new IllegalArgumentException(
+					"Converted '" + source.getName() + "' but failed to save it to " + output.getAbsolutePath(), e);
+		}
+		return output;
 	}
 
 }

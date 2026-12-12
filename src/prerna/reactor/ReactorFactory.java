@@ -115,15 +115,9 @@ import prerna.reactor.database.upload.PredictDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelDataTypesReactor;
 import prerna.reactor.database.upload.PredictExcelRangeMetadataReactor;
 import prerna.reactor.database.upload.PredictMetamodelReactor;
-import prerna.reactor.database.upload.gremlin.external.CreateExternalDSEGraphDatabaseReactor;
 import prerna.reactor.database.upload.gremlin.external.CreateExternalGraphDatabaseReactor;
-import prerna.reactor.database.upload.gremlin.external.CreateJanusGraphDatabaseReactor;
-import prerna.reactor.database.upload.gremlin.external.GetDSEGraphMetaModelReactor;
-import prerna.reactor.database.upload.gremlin.external.GetDSEGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphMetaModelReactor;
 import prerna.reactor.database.upload.gremlin.external.GetGraphPropertiesReactor;
-import prerna.reactor.database.upload.gremlin.external.GetJanusGraphMetaModelReactor;
-import prerna.reactor.database.upload.gremlin.external.GetJanusGraphPropertiesReactor;
 import prerna.reactor.database.upload.gremlin.file.TinkerCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsCsvUploadReactor;
 import prerna.reactor.database.upload.rdbms.csv.RdbmsUploadTableDataReactor;
@@ -628,14 +622,6 @@ public class ReactorFactory {
 		reactorHash.put("GetGraphProperties", GetGraphPropertiesReactor.class);
 		reactorHash.put("GetGraphMetaModel", GetGraphMetaModelReactor.class);
 		reactorHash.put("CreateExternalGraphDatabase", CreateExternalGraphDatabaseReactor.class);
-		// datastax graph reactors
-		reactorHash.put("GetDSEGraphProperties", GetDSEGraphPropertiesReactor.class);
-		reactorHash.put("GetDSEGraphMetaModel", GetDSEGraphMetaModelReactor.class);
-		reactorHash.put("CreateExternalDSEGraphDatabase", CreateExternalDSEGraphDatabaseReactor.class);
-		// janus graph reactors
-		reactorHash.put("GetJanusGraphProperties", GetJanusGraphPropertiesReactor.class);
-		reactorHash.put("GetJanusGraphMetaModel", GetJanusGraphMetaModelReactor.class);
-		reactorHash.put("CreateJanusGraphDatabase", CreateJanusGraphDatabaseReactor.class);
 
 		// Query Struct Reactors
 		// builds the select portion of the QS

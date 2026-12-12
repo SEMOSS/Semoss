@@ -3,7 +3,14 @@
 ## Preserve the intended artifact
 
 Use the owner's requested filename and format. Otherwise choose a clear filename
-such as `summary.md` or `analysis.xlsx`. Keep outputs inside the active working
+such as `summary.docx` or `analysis.xlsx`.
+
+Default format: a document meant for a person to read (report, summary, memo, brief,
+analysis write-up) is a Word `.docx`, not Markdown. Use Markdown only when the owner
+asks for it, when they have stated a format preference (in this request, the room, or
+their saved memory), or for the owner's wiki, notes, and internal working files.
+Spreadsheets are `.xlsx` and presentations `.pptx`.
+ Keep outputs inside the active working
 directory and pass relative paths to file tools. Before overwriting an existing
 file, read it and establish whether it is the target or a source to preserve.
 

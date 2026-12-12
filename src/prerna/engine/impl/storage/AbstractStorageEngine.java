@@ -59,6 +59,7 @@ import com.google.gson.ToNumberPolicy;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.impl.AbstractEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.util.Utility;
 
@@ -107,8 +108,8 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	 * @throws Exception
 	 */
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		String transferLimitStr = smssProp.getProperty(TRANSFER_LIMIT_KEY);
 		if (transferLimitStr != null && !(transferLimitStr = transferLimitStr.trim()).isEmpty()) {
@@ -296,15 +297,15 @@ public abstract class AbstractStorageEngine extends AbstractEngine implements IS
 	/**
 	 * Stamps a freshly downloaded file with the stored object's last modified time,
 	 * the way rclone did. Without it the file carries the time it was pulled, so
-	 * anything reading the local timestamp (such as the documents listed for a vector
-	 * database) reports the pull time instead of when the file was actually written.
-	 * It also keeps needsDownload comparing like with like.
+	 * anything reading the local timestamp (such as the documents listed for a
+	 * vector database) reports the pull time instead of when the file was actually
+	 * written. It also keeps needsDownload comparing like with like.
 	 *
 	 * A failure here is logged and not rethrown, since the download itself worked.
 	 *
 	 * @param localFile                the file that was just written
-	 * @param storedLastModifiedMillis the stored object's last modified time, or null
-	 *                                 to leave the local time alone
+	 * @param storedLastModifiedMillis the stored object's last modified time, or
+	 *                                 null to leave the local time alone
 	 */
 	protected void applyStoredLastModified(Path localFile, Long storedLastModifiedMillis) {
 		if (storedLastModifiedMillis == null) {

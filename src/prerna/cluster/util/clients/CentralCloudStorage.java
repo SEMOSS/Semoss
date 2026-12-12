@@ -1861,6 +1861,27 @@ public final class CentralCloudStorage implements ICloudClient {
 		}
 	}
 
+	/**
+	 * Downloads one folder of a user's asset project into a local folder of the caller's. The asset project on this
+	 * node is neither loaded nor written, so this can read another user's folder while they are saving to it.
+	 *
+	 * @param projectId           the user's asset project
+	 * @param storageRelativePath the folder inside it, such as app_root/version/assets/reports
+	 * @param localFolderPath     the local folder its files are copied into
+	 * @throws IOException          if the download fails
+	 * @throws InterruptedException if the download is interrupted
+	 */
+	public void pullUserAssetFolder(String projectId, String storageRelativePath, String localFolderPath)
+			throws IOException, InterruptedException {
+		if (projectId == null || projectId.isBlank() || storageRelativePath == null || storageRelativePath.isBlank()
+				|| (projectId + "/" + storageRelativePath).replace("\\", "/").contains("..")) {
+			throw new IllegalArgumentException("The user asset folder is outside the user's asset project");
+		}
+		// copy, not sync, and never into the user's own folder: a sync there deletes what they
+		// have saved on this node and not pushed yet
+		storageCopyToLocal(USER_CONTAINER_PREFIX + projectId + "/" + storageRelativePath, localFolderPath);
+	}
+
 	// the path has to be below the base folder, never the base folder itself or outside it
 	private static void requireInsideFolder(String baseFolder, String path) {
 		Path base = Paths.get(Utility.normalizePath(baseFolder)).toAbsolutePath().normalize();

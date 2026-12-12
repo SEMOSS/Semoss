@@ -19,6 +19,28 @@ Every MCP tool is a JSON object in a `tools` array. The runtime merges tools fro
 
 A room collects tools from its own toolbox, `options.mcp`, and its workspace (legacy workspace resources plus `CONFIG_JSON.mcps`) in [Room.getAllToolsJsonForRoom](../../src/prerna/engine/impl/model/Room.java). Engine and project files are read through [InternalMCP](../../src/prerna/engine/impl/InternalMCP.java). Only the `tools` array is read; a file-level `_meta` is ignored.
 
+## Remote MCP authentication with a signing key
+
+SEMOSS supports the OAuth client credentials grant with `private_key_jwt` authentication. It signs a short-lived client assertion, exchanges it for an access token, and sends the bearer token on MCP requests, including initialization and tool discovery.
+
+1. **Administrator.** Mount the unencrypted PKCS#8 PEM as a read-only secret on each SEMOSS server that handles the project. Use a P-256 EC key for ES256 or an RSA key of at least 2048 bits for RS256. Keep the key outside the project. In each replica's `RDF_Map.prop`, configure the remote endpoint and OAuth client registration under the SEMOSS project ID.
+
+   ```properties
+   MCP_PRIVATE_KEY_JWT.<project-id>.MCP_ENDPOINT=https://mcp.example.com/mcp/
+   MCP_PRIVATE_KEY_JWT.<project-id>.TOKEN_ENDPOINT=https://auth.example.com/oauth/token
+   MCP_PRIVATE_KEY_JWT.<project-id>.CLIENT_ID=<registered-client-id>
+   MCP_PRIVATE_KEY_JWT.<project-id>.ASSERTION_AUDIENCE=<client-assertion-audience>
+   # MCP_PRIVATE_KEY_JWT.<project-id>.TOKEN_AUDIENCE=<access-token-audience>
+   # MCP_PRIVATE_KEY_JWT.<project-id>.KEY_ID=<registered-key-id>
+   MCP_PRIVATE_KEY_JWT.<project-id>.PRIVATE_KEY_FILE=/run/secrets/mcp/client.pem
+   ```
+
+   SEMOSS posts the signed assertion to `TOKEN_ENDPOINT`. Set `ASSERTION_AUDIENCE` to the exact `aud` value the authorization server expects, which can differ from the token endpoint URL. Set `TOKEN_AUDIENCE` if the server requires an `audience` field in the token request. Set `KEY_ID` if it requires a `kid` header on the assertion. Restart each serving replica after changing its profile. SEMOSS reopens the configured PEM file whenever it mints a token.
+
+2. **Project editor.** In the project's remote MCP connection, enter the exact configured `MCP_ENDPOINT` in **Server URL**, including its path and trailing slash. Set **Auth scheme** to `private_key_jwt`, leave **Auth token** empty, and save. If the endpoint differs from the configured value or token acquisition fails, SEMOSS stops the request without falling back to a saved bearer.
+
+3. **Verify.** List the tools and call a read-only tool with arguments that match its input schema. To check renewal, repeat the call on the same connection after the original token expires and confirm it succeeds. For a token with `expires_in=300`, SEMOSS obtains a fresh token on the first request at or after 270 seconds.
+
 ## Tool shape
 
 ```json
@@ -218,6 +240,22 @@ The runtime reads `_meta` from `pixel_mcp.json` and `py_mcp.json` as written, so
 
 See [run lifecycle](agent_runs.md) for approval states and [the harness](semoss_harness.md#tools-and-execution-policy) for the built-in tool groups.
 
+## Pre-chat tool
+
+Playground chat can run one toolbox tool once, before a new room's first message. Its result goes in front of the text of that first user message: the model reads it there on this and every later turn, and the UI shows only what the user typed (the message's `uiText`). Nothing else is added to the room's history. A typical choice is a discovery tool such as ECU's `GetRoomResources`, so the model starts with the room's documents, skills and toolboxes in context instead of spending its first step calling the tool.
+
+It only applies to top-level playground rooms (`SYSTEM__PLAYGROUND`), whether the message goes through `AskPlayground` or the `semoss` agent harness (`RunAgent`). Other rooms are not affected, and neither are sub-agent rooms, which inherit the playground project but have a parent room. The harness skips it for PPTX workflow runs. Configure it with `playground.preChatTool` in the active theme map: `{"tool": "GetRoomResources", "toolboxId": "<engine or project id>", "args": {}, "maxChars": 60000}`. Without `toolboxId`, the tool is looked up in `playground.defaultTools` (the toolboxes the UI attaches to every new room), in order.
+
+[PreChatContext](../../src/prerna/reactor/agent/runtime/PreChatContext.java) runs it:
+
+- The tool runs through `MCPUtility.executeToolResult`, so the user's access to the toolbox is checked and `SMSS_FUNCTION_NAME` applies.
+- A tool that is missing, `disabled`, or not explicitly marked `auto` (`ask`, a missing or unknown `SMSS_MCP_EXECUTION`) is skipped; nothing is shown to approve before the first message.
+- It runs after the first message's attachments are copied into the room folder, so they are visible to the tool.
+- The insight must be unbound or bound to the room; an unbound insight is bound to the room just before the tool runs.
+- The result is cut to `maxChars` (default 60,000) and wrapped in `<pre_chat_context tool="...">` with a note telling the model it need not call the tool again unless something changed.
+- Any failure, including an error result, is logged and skipped, and the chat continues as it would without the setting. The tool stays available, so the model can still call it itself.
+- It runs once per room, only while the room has no messages. Files added later are not reflected until the model calls the tool again.
+
 ## Pitfalls
 
 - Use lowercase execution values in hand-written JSON. The hide filter is case-sensitive.
@@ -238,4 +276,5 @@ See [run lifecycle](agent_runs.md) for approval states and [the harness](semoss_
 | Room tool assembly and alias lookup | [Room](../../src/prerna/engine/impl/model/Room.java) |
 | Deferred tools | [DeferredAgentTools](../../src/prerna/reactor/agent/run/DeferredAgentTools.java) |
 | Platform tool defaults | [PlatformAgentTools](../../src/prerna/reactor/agent/runtime/PlatformAgentTools.java) |
+| Pre-chat tool | [PreChatContext](../../src/prerna/reactor/agent/runtime/PreChatContext.java), [PlaygroundThemeUtils](../../src/prerna/theme/PlaygroundThemeUtils.java) |
 | Approval pauses | [HarnessToolExecutor](../../src/prerna/reactor/agent/runtime/HarnessToolExecutor.java), [AgentToolDecisionHandler](../../src/prerna/reactor/agent/mcp/AgentToolDecisionHandler.java) |

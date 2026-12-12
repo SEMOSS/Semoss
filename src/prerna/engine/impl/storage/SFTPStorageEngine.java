@@ -38,7 +38,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
@@ -65,6 +64,7 @@ import net.schmizz.sshj.xfer.FileSystemFile;
 import net.schmizz.sshj.xfer.LocalDestFile;
 import net.schmizz.sshj.xfer.LocalSourceFile;
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Constants;
 
 public class SFTPStorageEngine extends AbstractStorageEngine {
@@ -100,8 +100,8 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.host = smssProp.getProperty(Constants.HOSTNAME);
 		this.port = smssProp.getProperty(Constants.PORT);
@@ -117,7 +117,6 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				try {
 					this.keepAlive = Integer.parseInt(keepAliveStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the keep alive interval");
 					classLogger.error("Failed to parse {}='{}'. Using default keepAlive={}.", KEEP_ALIVE_INTERVAL,
 							keepAliveStr, this.keepAlive, e);
 				}
@@ -129,7 +128,6 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				try {
 					this.sshConnectionTimeout = Integer.parseInt(sshConnectionTimeoutStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the ssh connection timeout");
 					classLogger.error("Failed to parse {}='{}'. Using default sshConnectionTimeout={}.", SSH_TIMEOUT,
 							sshConnectionTimeoutStr, this.sshConnectionTimeout, e);
 				}
@@ -141,7 +139,6 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 				try {
 					this.newConnection = Boolean.parseBoolean(newConnectionStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the new connection boolean");
 					classLogger.error("Failed to parse {}='{}'. Using default newConnection={}.", NEW_CONNECTION,
 							newConnectionStr, this.newConnection, e);
 				}
@@ -199,7 +196,7 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 		try {
 			sshClient.loadKnownHosts();
 		} catch (IOException e) {
-			classLogger.warn("Unable to find/load known hosts... ignoring error");
+			classLogger.warn("Continuing without the known hosts file: {}", e.getMessage());
 		}
 		sshClient.addHostKeyVerifier(new PromiscuousVerifier());
 		sshClient.connect(this.host, Integer.parseInt(this.port.trim()));

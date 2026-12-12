@@ -52,6 +52,7 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 	private static final String TOPIC = "topic";
 	private static final String QUERY = "query";
 	private static final String PERSON = "person";
+	private static final String SENDER = "sender";
 	private static final String FROM = "from";
 	private static final String TO = "to";
 	private static final String FOLDER = "folder";
@@ -65,8 +66,8 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 			this.keysToGet = new String[] { TOPIC_ID, TOPIC, QUERY, PERSON, FROM, TO, LIMIT, ALL_TOPICS };
 			this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0 };
 		} else {
-			this.keysToGet = new String[] { QUERY, PERSON, FROM, TO, FOLDER, UNREAD_ONLY, FOCUSED_ONLY, LIMIT };
-			this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0 };
+			this.keysToGet = new String[] { QUERY, PERSON, SENDER, FROM, TO, FOLDER, UNREAD_ONLY, FOCUSED_ONLY, LIMIT };
+			this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 		}
 	}
 
@@ -74,8 +75,8 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 	public NounMetadata execute() {
 		User user = getUser();
 		if (!CollaborationUtils.brainEnabled()) {
-			return mapResult(LiveMailService.search(user, getString(QUERY), getString(PERSON), getString(FROM),
-					getString(TO), getString(FOLDER), getBoolean(UNREAD_ONLY), getBoolean(FOCUSED_ONLY),
+			return mapResult(LiveMailService.search(user, getString(QUERY), getString(PERSON), getString(SENDER),
+					getString(FROM), getString(TO), getString(FOLDER), getBoolean(UNREAD_ONLY), getBoolean(FOCUSED_ONLY),
 					getIntFromKeyOrCurRow(LIMIT)));
 		}
 		String topicId = getString(TOPIC_ID);
@@ -123,13 +124,18 @@ public class BrainSearchThreadsReactor extends AbstractCollaborationReactor {
 	public ReactorDefinition getReactorDefinition() {
 		if (!CollaborationUtils.brainEnabled()) {
 			return super.getReactorDefinition().description(
-					"Searches the owner's Microsoft 365 mail live (subject, body, and participants) or lists recent "
+					"Searches the owner's Microsoft 365 mail live (subject, body, and participants; sender limits to who sent it) or lists recent "
 							+ "messages by folder, date, unread status, or Focused Inbox, grouped by conversationId, newest "
 							+ "first. Applies the owner's keep-out rules and excludes drafts, Deleted Items, and Junk. "
 							+ "Read a conversation with ReadThread using its conversationId (or threadId).")
 					.key(QUERY, "Optional. Names or key words to search across subject, body, and sender (not long prose)")
 					.key(PERSON,
-							"Optional. Only conversations with a sender or recipient whose name, email, or domain (e.g. 'bofa.com') matches")
+							"Optional. Only conversations with a sender or recipient (To/Cc) whose name, email, or domain (e.g. 'example.com') matches. "
+									+ "A lone letter or 'q.' matches an initial. To limit to who sent the mail, use sender instead")
+					.key(SENDER,
+							"Optional. Only messages sent BY this person (the from field, never recipients): name, email, or "
+									+ "domain; every word must match, a lone letter or 'q.' matches an initial (e.g. 'alex q.'). "
+									+ "Use for 'mail from X'; use person for 'mail with X' or 'to X'")
 					.key(FROM, "Optional. Only messages received on or after this date (YYYY-MM-DD)")
 					.key(TO, "Optional. Only messages received on or before this date (YYYY-MM-DD)")
 					.key(FOLDER, "Optional. Folder name or id (e.g. inbox, sentitems, archive, or 'all')")
