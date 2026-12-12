@@ -85,8 +85,9 @@ leader in seconds when the leader's task was stopped, while the application kept
 `readonly_root_filesystem` and `enable_execute_command` cannot be combined (the Exec agent needs a writable root); the
 module refuses the pair.
 
-**Not yet proven:** `bootstrap.sh` against a card-required deployment (it needs a real card; only `--dry-run` has
-run) and a real CAC login. The READMEs of both modules list their own unverified items. Treat your first run in your
+**Not yet proven:** the success path of `bootstrap.sh` on a database with no user (on the EKS test it was run with a
+test card against a database that already had one, which exercised its token fetch and the closed-window case) and a
+real CAC login with a hardware card. The READMEs of both modules list their own unverified items. Treat your first run in your
 own account as the acceptance test and record what you change.
 
 **Shared VPC:** with `create_vpc_endpoints = true`, other workloads in the same VPC (including the pipeline's
@@ -105,6 +106,7 @@ client-certificate handshake. Set `enable_execute_command = true`, apply, and re
 ## Related documents
 
 - [terraform/pipeline/README.md](./terraform/pipeline/README.md) and [terraform/runtime/README.md](./terraform/runtime/README.md): module details, day-2 operations, destroy protection.
+- [terraform/eks/README.md](./terraform/eks/README.md), [terraform/eks-network/README.md](./terraform/eks-network/README.md) and [../DEPLOY-EKS.md](../DEPLOY-EKS.md): the same deployment on EKS Auto Mode with Aurora (exercised once on a test deployment).
 - [../README.md](../README.md): image contents, CAC/PIV behavior, storage, sessions, logging.
 - [../DEPLOY-ECS.md](../DEPLOY-ECS.md): the earlier EFS-based, manual ECS walk-through, kept for reference.
 - [../RDS.md](../RDS.md) and [../TLS.md](../TLS.md): database trust and server certificate details.

@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars (git-ignored) and replace the values.
+region      = "us-gov-west-1"
+name_prefix = "semoss-il4"
+vpc_cidr    = "10.20.0.0/21" # a /21 that does not overlap your other networks
+
+create_build_vpc = true
+build_vpc_cidr   = "10.20.8.0/24"
+
+tags = { Project = "semoss-il4" }
