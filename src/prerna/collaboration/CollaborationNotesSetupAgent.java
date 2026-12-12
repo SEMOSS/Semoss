@@ -30,6 +30,8 @@ package prerna.collaboration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.javatuples.Pair;
 
@@ -74,6 +76,8 @@ public final class CollaborationNotesSetupAgent {
 			write only the overview and say so.
 			""";
 
+	private static final Set<String> STARTING = ConcurrentHashMap.newKeySet();
+
 	private CollaborationNotesSetupAgent() {
 	}
 
@@ -92,6 +96,18 @@ public final class CollaborationNotesSetupAgent {
 		if (ModelInferenceLogsUtils.doCheckRoomExistsForUser(roomId, owner)) {
 			return skipped("already started");
 		}
+		// two starts at once (two tabs, a double effect) must not both launch a run
+		if (!STARTING.add(roomId)) {
+			return skipped("already starting");
+		}
+		try {
+			return launch(user, insight, owner, roomId);
+		} finally {
+			STARTING.remove(roomId);
+		}
+	}
+
+	private static Map<String, Object> launch(User user, Insight insight, Pair<String, String> owner, String roomId) {
 		CollaborationWikiUtils.startNotes(user);
 		Object active = CollaborationWikiUtils.listBundle(user).get("activePageCount");
 		if (active instanceof Number n && n.longValue() > 0) {
@@ -130,8 +146,8 @@ public final class CollaborationNotesSetupAgent {
 		@Override
 		public void afterRun(AgentRunContext ctx, AgentHarnessResult result) {
 			User user = ctx.getInsight() == null ? null : ctx.getInsight().getUser();
-			if (user != null && result != null && result.getCompletionError() == null
-					&& ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH) {
+			// also after a failed run, so what it wrote before failing is saved too
+			if (user != null && ctx.getSpawnDepth() == AgentRunContext.ROOT_SPAWN_DEPTH) {
 				CollaborationWikiUtils.snapshot(user, "wiki: starter notes from setup run in room " + ctx.getRoom().getId());
 			}
 		}

@@ -96,7 +96,7 @@ both `collaboration` and standalone `llm-wiki` tools:
      - **User-defined templates:** When the owner wants a recurring shape for their role (e.g. `deal`, `account`, `candidate`), register it once with `wiki.define_template(...)` so `schema.md`, `create_from_template(...)`, and `wiki.lint()` all recognize it.
      - **Fallback (`note`):** Use `note` (`concepts/`, max 150 lines) with custom headings only when no default or custom template fits. Always omit empty sections rather than writing placeholder filler.
    - **Active page cap (default 40):** Check `wiki.find_collisions(title, slug)` before creating a new page. Patch existing pages rather than creating duplicates, and archive cold pages (`>90 days` untouched) via `wiki.archive_page(...)` into `_archive/`.
-   - Do not create standalone person bios or agent-behavior rules here: who someone is lives in the Working Context and Memory, and how the assistant behaves lives in Instructions.
+   - Do not create standalone person bios or agent-behavior rules here.
    - Use lowercase kebab-case filenames, required YAML frontmatter (`type`, `title`, `description`, `tags`, `sources`, `generated`), root-relative standard Markdown links (`/concepts/retrieval.md`), and matching `[^id]` footnotes. Do not use Obsidian `[[wikilinks]]`.
 3. **Layer 3 - Control and Navigation (`schema.md`, `index.md`, `log.md`)**:
    - `schema.md`: domain scope, page types, naming conventions, tag vocabulary, and rules.

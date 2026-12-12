@@ -374,7 +374,7 @@ public final class CollaborationWikiUtils {
 					Files.writeString(target, content, StandardCharsets.UTF_8);
 				}
 			} catch (java.nio.file.FileAlreadyExistsException e) {
-				throw new IllegalArgumentException("Note already exists. Dismiss the stale proposal: " + rel, e);
+				throw new IllegalArgumentException("Note already exists: " + rel, e);
 			} catch (IOException e) {
 				throw new IllegalStateException("Could not write wiki page: " + e.getMessage(), e);
 			}
@@ -492,9 +492,13 @@ public final class CollaborationWikiUtils {
 				int bodyStart = fmEnd >= 0 ? fmEnd + 1 : 0;
 				int secStart = -1;
 				int secEnd = lines.size();
+				boolean inFence = false;
 				for (int i = bodyStart; i < lines.size(); i++) {
 					String line = lines.get(i);
-					if (line.startsWith("## ")) {
+					if (line.startsWith("```")) {
+						inFence = !inFence;
+					}
+					if (!inFence && line.startsWith("## ")) {
 						String found = line.substring(3).trim();
 						if (secStart < 0 && found.equalsIgnoreCase(targetHeading)) {
 							secStart = i;
@@ -512,11 +516,13 @@ public final class CollaborationWikiUtils {
 				}
 				List<String> next = new ArrayList<>();
 				if (secStart >= 0) {
+					// footnote definitions that close the page stay after the new section text
+					int bodyEnd = secEnd == lines.size() ? footnotesStart(lines, secStart + 1, secEnd) : secEnd;
 					next.addAll(lines.subList(0, secStart));
 					next.add(lines.get(secStart));
 					next.add("");
 					if ("append".equals(patchMode)) {
-						List<String> existing = new ArrayList<>(lines.subList(secStart + 1, secEnd));
+						List<String> existing = new ArrayList<>(lines.subList(secStart + 1, bodyEnd));
 						while (!existing.isEmpty() && existing.get(0).isBlank()) {
 							existing.remove(0);
 						}
@@ -533,7 +539,7 @@ public final class CollaborationWikiUtils {
 					}
 					next.addAll(block);
 					next.add("");
-					next.addAll(lines.subList(secEnd, lines.size()));
+					next.addAll(lines.subList(bodyEnd, lines.size()));
 				} else {
 					next.addAll(lines);
 					while (!next.isEmpty() && next.get(next.size() - 1).isBlank()) {
@@ -1003,6 +1009,115 @@ public final class CollaborationWikiUtils {
 
 	private static boolean isReadonly(String rel) {
 		return rel.startsWith(SOURCES_PREFIX) || "references/sources".equals(rel);
+	}
+
+	/** Whether text looks like a key, token, or password, so it is kept out of automatic note edits. */
+	public static boolean looksSecret(String text) {
+		return BrainMemoryUtils.looksSecret(text);
+	}
+
+	private static final Pattern FOOTNOTE_DEF = Pattern.compile("^\\[\\^[^\\]]+\\]:.*");
+	private static final int MAX_AUTO_SECTION_CHARS = 1200;
+
+	/** Index of the first footnote definition in the closing run of footnotes, or end when there are none. */
+	static int footnotesStart(List<String> lines, int from, int end) {
+		int i = end;
+		while (i > from && (lines.get(i - 1).isBlank() || FOOTNOTE_DEF.matcher(lines.get(i - 1)).matches())) {
+			i--;
+		}
+		for (int j = i; j < end; j++) {
+			if (FOOTNOTE_DEF.matcher(lines.get(j)).matches()) {
+				return j;
+			}
+		}
+		return end;
+	}
+
+	/** Characters in the named level-2 section outside code fences, or -1 when the page has no such section. */
+	static int sectionChars(List<String> lines, String heading) {
+		int start = 0;
+		if (!lines.isEmpty() && "---".equals(lines.get(0).trim())) {
+			for (int i = 1; i < lines.size(); i++) {
+				if ("---".equals(lines.get(i).trim())) {
+					start = i + 1;
+					break;
+				}
+			}
+		}
+		boolean inFence = false;
+		boolean inSection = false;
+		int size = -1;
+		for (int i = start; i < lines.size(); i++) {
+			String line = lines.get(i);
+			if (line.startsWith("```")) {
+				inFence = !inFence;
+			}
+			if (!inFence && line.startsWith("## ")) {
+				if (inSection) {
+					break;
+				}
+				if (line.substring(3).trim().equalsIgnoreCase(heading)) {
+					inSection = true;
+					size = 0;
+				}
+			} else if (inSection) {
+				size += line.length() + 1;
+			}
+		}
+		return size;
+	}
+
+	/**
+	 * A small edit to a section that already exists on an active note page, for unattended runs. It is refused for
+	 * system pages, archives and sources, for text that looks like a secret, for a replace that would drop most of
+	 * the section, and for an append the section already holds.
+	 */
+	public static Map<String, Object> patchExistingSection(User user, String relPath, String heading,
+			String sectionContent, String mode, String reason) {
+		String targetHeading = heading == null ? "" : heading.replaceFirst("^#+\\s*", "").trim();
+		String patchMode = mode == null || mode.isBlank() ? "append" : mode.trim().toLowerCase(Locale.ROOT);
+		String text = sectionContent == null ? "" : sectionContent.strip();
+		if (targetHeading.isEmpty() || text.isEmpty() || text.length() > MAX_AUTO_SECTION_CHARS) {
+			throw new IllegalArgumentException("A section heading and 1 to " + MAX_AUTO_SECTION_CHARS + " characters of text are required");
+		}
+		if (looksSecret(text)) {
+			throw new IllegalArgumentException("Section text looks like it holds a secret");
+		}
+		String why = reason == null ? "" : reason.replaceAll("\\s+", " ").strip();
+		if (why.length() > 160) {
+			why = why.substring(0, 160);
+		}
+		if (why.isEmpty() || looksSecret(why)) {
+			why = "weekly maintenance";
+		}
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			Path target = resolveSafe(root, relPath);
+			String rel = normalizeRel(root, target);
+			if (!isActiveCompiled(rel) || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+				throw new IllegalArgumentException("This page cannot be edited automatically: " + rel);
+			}
+			try {
+				String raw = Files.readString(target, StandardCharsets.UTF_8);
+				List<String> lines = List.of(raw.split("\\R", -1));
+				int size = sectionChars(lines, targetHeading);
+				if (size < 0) {
+					throw new IllegalArgumentException("Section not found on " + rel + ": " + targetHeading);
+				}
+				if ("replace".equals(patchMode) && text.length() < size * 0.5) {
+					throw new IllegalArgumentException("The new text would drop most of the section");
+				}
+				if ("append".equals(patchMode) && raw.contains(text)) {
+					throw new IllegalArgumentException("The page already says this");
+				}
+			} catch (java.io.IOException e) {
+				throw new IllegalStateException("Could not read " + rel, e);
+			}
+			Map<String, Object> out = patchSection(user, rel, targetHeading, text, patchMode,
+					"Weekly maintenance: " + why);
+			out.put("path", rel);
+			return out;
+		}
 	}
 
 	private static boolean isSystemFile(String rel) {

@@ -863,7 +863,7 @@ class Wiki:
             "- Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates instead of rewriting whole files.",
             "- Omit empty sections rather than writing placeholder filler.",
             "- Check `wiki.find_collisions(title, slug)` before creating a new page; patch existing pages rather than duplicating.",
-            "- People bios, aliases, and agent behavior belong in the Working Context, Memory, and Instructions - not standalone pages here.",
+            "- People bios, aliases, and agent behavior do not get standalone pages here.",
             "",
             "## Naming",
             "",
