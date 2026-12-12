@@ -88,7 +88,8 @@ class WorkEmailTrackingUnitTests {
 				tracked.set(true);
 				return null;
 			});
-			delivery.when(() -> EmailUtility.sendEmail(any(), any())).thenAnswer(call -> ((Callable<?>) call.getArgument(0)).call());
+			delivery.when(() -> EmailUtility.sendEmail(any(), any()))
+					.thenAnswer(call -> ((Callable<?>) call.getArgument(0)).call());
 			EditorSend editor = new EditorSend(tracked);
 			assertEquals(true, editor.deliverDraft(false).get("draft"));
 			tracking.verifyNoInteractions();
@@ -144,7 +145,7 @@ class WorkEmailTrackingUnitTests {
 		};
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("send");
-		store.makeNoun("draftId").addLiteral("draft-1");
+		store.makeGenRowStruct("draftId").addLiteral("draft-1");
 		reactor.setNounStore(store);
 		return reactor;
 	}

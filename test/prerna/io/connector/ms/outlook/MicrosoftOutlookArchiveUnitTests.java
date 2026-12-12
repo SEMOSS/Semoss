@@ -105,8 +105,8 @@ class MicrosoftOutlookArchiveUnitTests {
 		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull()))
 				.thenAnswer(call -> graph(URLDecoder.decode(call.getArgument(0), StandardCharsets.UTF_8)));
 		// the raw bytes of an attachment ($value), onto disk
-		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), anyMap(), isNull(), isNull(),
-				isNull(), anyString(), anyString())).thenAnswer(call -> {
+		http.when(() -> HttpHelperUtility.getRequestFileDownload(anyString(), anyMap(), isNull(), isNull(), isNull(),
+				anyString(), anyString())).thenAnswer(call -> {
 					requests.add(URLDecoder.decode(call.getArgument(0), StandardCharsets.UTF_8));
 					File served = new File(call.<String>getArgument(5), call.<String>getArgument(6));
 					Files.writeString(served.toPath(), "signed");
@@ -120,7 +120,8 @@ class MicrosoftOutlookArchiveUnitTests {
 		login.close();
 	}
 
-	// a main mailbox with an Inbox, and an archive holding Inbox, Projects inside it, and 2023
+	// a main mailbox with an Inbox, and an archive
+	// holding Inbox, Projects inside it, and 2023
 	private String graph(String url) {
 		requests.add(url);
 		if (url.equals(SETTINGS)) {
@@ -146,15 +147,15 @@ class MicrosoftOutlookArchiveUnitTests {
 					Map.of("id", "old-id", "displayName", "2023", "parentFolderId", "root-id", "childFolderCount", 0));
 		}
 		if (url.startsWith(ARCHIVE + "/mailFolders/in-id/childFolders?")) {
-			return values(Map.of("id", "p-id", "displayName", "Projects", "parentFolderId", "in-id",
-					"childFolderCount", 0));
+			return values(
+					Map.of("id", "p-id", "displayName", "Projects", "parentFolderId", "in-id", "childFolderCount", 0));
 		}
 		if (url.startsWith(ARCHIVE + "/mailFolders/in-id/messages?")) {
 			return values(message("m1"));
 		}
 		if (url.startsWith(ARCHIVE + "/messages/m1/attachments?")) {
-			return values(Map.of("id", "a1", "name", "Contract.txt", "contentType", "text/plain", "size", 6,
-					"isInline", false, "@odata.type", "#microsoft.graph.fileAttachment"));
+			return values(Map.of("id", "a1", "name", "Contract.txt", "contentType", "text/plain", "size", 6, "isInline",
+					false, "@odata.type", "#microsoft.graph.fileAttachment"));
 		}
 		if (url.startsWith(ARCHIVE + "/messages/m1?")) {
 			return new Gson().toJson(message("m1"));
@@ -177,7 +178,7 @@ class MicrosoftOutlookArchiveUnitTests {
 	private Map<?, ?> run(AbstractReactor reactor, Map<String, String> keys) {
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("all");
-		keys.forEach((key, value) -> store.makeNoun(key).addLiteral(value));
+		keys.forEach((key, value) -> store.makeGenRowStruct(key).addLiteral(value));
 		reactor.setNounStore(store);
 		return (Map<?, ?>) reactor.execute().getValue();
 	}
@@ -196,9 +197,11 @@ class MicrosoftOutlookArchiveUnitTests {
 				folders.stream().skip(1).map(FolderNode::parentId).toList());
 		assertEquals("Online Archive", folders.get(0).folder().get("displayName"));
 		assertEquals("Inbox", folders.get(1).folder().get("displayName"));
-		// the settings say which mailbox it is, and nothing else is read but that mailbox, on the beta endpoint
+		// the settings say which mailbox it is, and nothing else is read but that
+		// mailbox, on the beta endpoint
 		assertEquals(SETTINGS, requests.get(0));
-		assertTrue(requests.stream().skip(1).allMatch(url -> url.startsWith(ARCHIVE + "/mailFolders")), requests::toString);
+		assertTrue(requests.stream().skip(1).allMatch(url -> url.startsWith(ARCHIVE + "/mailFolders")),
+				requests::toString);
 	}
 
 	@Test
@@ -230,11 +233,13 @@ class MicrosoftOutlookArchiveUnitTests {
 
 	@Test
 	void theFolderListingIsReadABatchAtATimeAndSaysWhenMoreFollow() {
-		// five in all: the main Inbox, then the archive, its Inbox, Projects inside that, and 2023
+		// five in all: the main Inbox, then the archive,
+		// its Inbox, Projects inside that, and 2023
 		Map<?, ?> first = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("limit", "2"));
 		assertEquals(List.of("main-inbox", "archive:root-id"), ids(first));
 		assertEquals(true, first.get("hasMore"));
-		// read as far as one folder past the batch, so not the folders inside the archive's Inbox
+		// read as far as one folder past the batch, so
+		// not the folders inside the archive's Inbox
 		assertFalse(requests.stream().anyMatch(url -> url.contains("/childFolders")), requests::toString);
 
 		Map<?, ?> second = run(new MicrosoftOutlookListMailFoldersReactor(), Map.of("limit", "2", "offset", "2"));
@@ -309,7 +314,8 @@ class MicrosoftOutlookArchiveUnitTests {
 		Map<?, ?> listed = run(new MicrosoftOutlookListMailReactor(), Map.of("folder", "archive:in-id"));
 		Map<?, ?> message = (Map<?, ?>) ((List<?>) listed.get("messages")).get(0);
 		assertEquals("archive:m1", message.get("id"));
-		// a thread is read from the main mailbox, where this message is not, so it opens on its own
+		// a thread is read from the main mailbox, where
+		// this message is not, so it opens on its own
 		assertFalse(message.containsKey("conversationId"));
 		assertEquals("Signed contract", message.get("subject"));
 		assertEquals(2, requests.size());
@@ -353,7 +359,8 @@ class MicrosoftOutlookArchiveUnitTests {
 				Map.of("id", "archive:m1", "attachmentId", "a1"));
 		assertEquals("archive:m1", saved.get("id"));
 		assertEquals("Contract.txt", saved.get("filePath"));
-		assertArrayEquals("signed".getBytes(StandardCharsets.UTF_8), Files.readAllBytes(folder.resolve("Contract.txt")));
+		assertArrayEquals("signed".getBytes(StandardCharsets.UTF_8),
+				Files.readAllBytes(folder.resolve("Contract.txt")));
 		assertEquals(ARCHIVE + "/messages/m1/attachments/a1/$value", requests.get(requests.size() - 1));
 	}
 
@@ -362,24 +369,25 @@ class MicrosoftOutlookArchiveUnitTests {
 		String refusal = "An email in the Online Archive can only be read here. Move it into the mailbox in Outlook "
 				+ "to reply to it, forward it or change it.";
 		Map<String, String> archived = Map.of("id", "archive:m1");
-		assertEquals(refusal, assertThrows(SemossPixelException.class,
-				() -> run(new MicrosoftOutlookMoveMailReactor(), Map.of("id", "archive:m1", "folder", "inbox")))
-				.getMessage());
-		assertEquals(refusal, assertThrows(SemossPixelException.class,
-				() -> run(new MicrosoftOutlookDeleteMailReactor(), archived)).getMessage());
-		assertEquals(refusal, assertThrows(SemossPixelException.class,
-				() -> run(new MicrosoftOutlookMarkMailReadReactor(), archived)).getMessage());
+		assertEquals(refusal,
+				assertThrows(SemossPixelException.class,
+						() -> run(new MicrosoftOutlookMoveMailReactor(), Map.of("id", "archive:m1", "folder", "inbox")))
+						.getMessage());
+		assertEquals(refusal,
+				assertThrows(SemossPixelException.class, () -> run(new MicrosoftOutlookDeleteMailReactor(), archived))
+						.getMessage());
+		assertEquals(refusal,
+				assertThrows(SemossPixelException.class, () -> run(new MicrosoftOutlookMarkMailReadReactor(), archived))
+						.getMessage());
 		assertEquals(refusal,
 				assertThrows(IllegalArgumentException.class,
 						() -> MicrosoftOutlookReplyMailReactor.draftReplyFor(insight.getUser(),
 								new ReplyMailRequest("archive:m1", "Thanks", false, false, null, List.of())))
 						.getMessage());
-		assertEquals(refusal,
-				assertThrows(IllegalArgumentException.class,
-						() -> new MicrosoftOutlookForwardMailReactor().draftForward(insight.getUser(),
-								new ForwardMailRequest("archive:m1", List.of("ada@example.com"), "FYI", false,
-										List.of())))
-						.getMessage());
+		assertEquals(refusal, assertThrows(IllegalArgumentException.class,
+				() -> new MicrosoftOutlookForwardMailReactor().draftForward(insight.getUser(),
+						new ForwardMailRequest("archive:m1", List.of("ada@example.com"), "FYI", false, List.of())))
+				.getMessage());
 		// refused before Graph is asked for anything
 		assertEquals(List.of(), requests);
 	}

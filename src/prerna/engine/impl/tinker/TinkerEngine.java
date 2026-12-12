@@ -35,9 +35,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.Vector;
 
+import org.apache.commons.io.FilenameUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.apache.tinkerpop.gremlin.neo4j.structure.Neo4jGraph;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversal;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.Graph;
@@ -66,14 +66,31 @@ public class TinkerEngine extends AbstractDatabaseEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(TinkerEngine.class);
 
-	public enum TINKER_DRIVER {
-		TG, XML, JSON, NEO4J
-	};
-
 	protected Graph g = null;
 	protected Map<String, String> typeMap = new HashMap<>();
 	protected Map<String, String> nameMap = new HashMap<>();
 	protected boolean useLabel = false;
+
+	public enum TINKER_DRIVER {
+		TG, XML, JSON;
+
+		/**
+		 * Get the driver that reads and writes a graph file, from the extension in the
+		 * file's name
+		 * 
+		 * @param filePath path or name of the graph file
+		 * @return the driver for that kind of file
+		 */
+		public static TINKER_DRIVER fromFileExtension(String filePath) {
+			String extension = FilenameUtils.getExtension(filePath);
+			for (TINKER_DRIVER driver : values()) {
+				if (driver.name().equalsIgnoreCase(extension)) {
+					return driver;
+				}
+			}
+			throw new IllegalArgumentException("Can only process .tg, .json, and .xml files");
+		}
+	}
 
 	@Override
 	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
@@ -110,42 +127,38 @@ public class TinkerEngine extends AbstractDatabaseEngine {
 		File fileL = new File(fileLocation);
 		classLogger.info("Opening graph:  " + Utility.cleanLogString(fileLocation));
 		TINKER_DRIVER tinkerDriver = TINKER_DRIVER.valueOf(smssProp.getProperty(Constants.TINKER_DRIVER));
-		if (tinkerDriver == TINKER_DRIVER.NEO4J) {
-			g = Neo4jGraph.open(fileLocation);
+		g = TinkerGraph.open();
+		// create index for default semoss types
+		if (this.typeMap != null) {
+			((TinkerGraph) g).createIndex(TinkerFrame.TINKER_TYPE, Vertex.class);
+			((TinkerGraph) g).createIndex(TinkerFrame.TINKER_ID, Vertex.class);
+			((TinkerGraph) g).createIndex(T.label.toString(), Edge.class);
+			((TinkerGraph) g).createIndex(TinkerFrame.TINKER_ID, Edge.class);
+		}
+		if (!fileL.exists() || !fileL.isFile()) {
+			classLogger
+					.info(SmssUtilities.getUniqueName(this.engineName, this.engineId) + " is an empty Tinker Engine");
 		} else {
-			g = TinkerGraph.open();
-			// create index for default semoss types
-			if (this.typeMap != null) {
-				((TinkerGraph) g).createIndex(TinkerFrame.TINKER_TYPE, Vertex.class);
-				((TinkerGraph) g).createIndex(TinkerFrame.TINKER_ID, Vertex.class);
-				((TinkerGraph) g).createIndex(T.label.toString(), Edge.class);
-				((TinkerGraph) g).createIndex(TinkerFrame.TINKER_ID, Edge.class);
-			}
-			if (!fileL.exists() || !fileL.isFile()) {
-				classLogger.info(
-						SmssUtilities.getUniqueName(this.engineName, this.engineId) + " is an empty Tinker Engine");
-			} else {
-				if (tinkerDriver == TINKER_DRIVER.TG) {
-					// user kyro to de-serialize the cached graph
-					Builder<GryoIo> builder = GryoIo.build();
-					builder.graph(g);
-					builder.onMapper(new MyGraphIoMappingBuilder());
-					GryoIo reader = builder.create();
-					reader.readGraph(fileLocation);
-				} else if (tinkerDriver == TINKER_DRIVER.JSON) {
-					// user kyro to de-serialize the cached graph
-					Builder<GraphSONIo> builder = GraphSONIo.build();
-					builder.graph(g);
-					builder.onMapper(new MyGraphIoMappingBuilder());
-					GraphSONIo reader = builder.create();
-					reader.readGraph(fileLocation);
-				} else if (tinkerDriver == TINKER_DRIVER.XML) {
-					Builder<GraphMLIo> builder = GraphMLIo.build();
-					builder.graph(g);
-					builder.onMapper(new MyGraphIoMappingBuilder());
-					GraphMLIo reader = builder.create();
-					reader.readGraph(fileLocation);
-				}
+			if (tinkerDriver == TINKER_DRIVER.TG) {
+				// user kyro to de-serialize the cached graph
+				Builder<GryoIo> builder = GryoIo.build();
+				builder.graph(g);
+				builder.onMapper(new MyGraphIoMappingBuilder());
+				GryoIo reader = builder.create();
+				reader.readGraph(fileLocation);
+			} else if (tinkerDriver == TINKER_DRIVER.JSON) {
+				// user kyro to de-serialize the cached graph
+				Builder<GraphSONIo> builder = GraphSONIo.build();
+				builder.graph(g);
+				builder.onMapper(new MyGraphIoMappingBuilder());
+				GraphSONIo reader = builder.create();
+				reader.readGraph(fileLocation);
+			} else if (tinkerDriver == TINKER_DRIVER.XML) {
+				Builder<GraphMLIo> builder = GraphMLIo.build();
+				builder.graph(g);
+				builder.onMapper(new MyGraphIoMappingBuilder());
+				GraphMLIo reader = builder.create();
+				reader.readGraph(fileLocation);
 			}
 		}
 	}
@@ -226,8 +239,6 @@ public class TinkerEngine extends AbstractDatabaseEngine {
 				builder.onMapper(new MyGraphIoMappingBuilder());
 				GraphMLIo writer = builder.create();
 				writer.writeGraph(fileLocation);
-			} else if (tinkerDriver == TINKER_DRIVER.NEO4J) {
-				g.tx().commit();
 			}
 			long endTime = System.currentTimeMillis();
 			classLogger.info("Successfully saved graph to file: " + Utility.normalizePath(fileLocation) + "("

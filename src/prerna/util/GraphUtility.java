@@ -27,55 +27,28 @@
  *******************************************************************************/
 package prerna.util;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversal;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.GraphTraversalSource;
 import org.apache.tinkerpop.gremlin.process.traversal.dsl.graph.__;
 import org.apache.tinkerpop.gremlin.structure.Edge;
 import org.apache.tinkerpop.gremlin.structure.Vertex;
-//import org.neo4j.graphdb.GraphDatabaseService;
-//import org.neo4j.graphdb.Label;
-//import org.neo4j.graphdb.ResourceIterator;
-//import org.neo4j.graphdb.Result;
-//import org.neo4j.graphdb.Transaction;
 
 import prerna.algorithm.api.SemossDataType;
 
 public class GraphUtility {
-
-	private static final Logger classLogger = LogManager.getLogger(GraphUtility.class);
-	private static final Pattern CYPHER_IDENTIFIER_PATTERN = Pattern.compile("^[A-Za-z0-9_\\-]+$");
 
 	private static String requireNonBlank(String value, String inputName) {
 		if (value == null || (value = value.trim()).isEmpty()) {
 			throw new IllegalArgumentException(inputName + " cannot be null or empty");
 		}
 		return value;
-	}
-
-	/**
-	 * Cypher doesn't support binding labels/property identifiers via JDBC
-	 * placeholders, so we validate against a strict allowlist and then quote.
-	 */
-	private static String quoteValidatedCypherIdentifier(String identifier, String inputName) {
-		String cleanedIdentifier = requireNonBlank(identifier, inputName);
-		if (!CYPHER_IDENTIFIER_PATTERN.matcher(cleanedIdentifier).matches()) {
-			throw new IllegalArgumentException("Invalid " + inputName + ": " + cleanedIdentifier);
-		}
-		return "`" + cleanedIdentifier + "`";
 	}
 
 	/**
@@ -281,266 +254,6 @@ public class GraphUtility {
 			properties.add(prop);
 		}
 		return properties;
-	}
-
-	////////////////////////////////////////////////////////////////////
-	//////////// Graph Utility Methods for Remote Neo4j ////////////////
-	////////////////////////////////////////////////////////////////////
-
-	/**
-	 * Get all the graph properties for all labels
-	 * 
-	 * @param dbService
-	 * @param label
-	 * @return
-	 */
-	public static List<String> getAllNodeProperties(Connection conn) {
-		String query = "MATCH (n) WITH KEYS (n) AS keys UNWIND keys AS key RETURN DISTINCT key ORDER BY key";
-		List<String> properties = new ArrayList<String>();
-		PreparedStatement statement = null;
-		ResultSet resultSet = null;
-		try {
-			statement = conn.prepareStatement(query);
-			resultSet = statement.executeQuery();
-			while (resultSet.next()) {
-				String property = resultSet.getString(1);
-				properties.add(property);
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve all node properties from remote Neo4j", e);
-		} finally {
-			ConnectionUtils.closeAllConnections(null, statement, resultSet);
-		}
-		return properties;
-	}
-
-	/**
-	 * Get all the labels for a graph
-	 * 
-	 * @param dbService
-	 * @return
-	 */
-	public static List<String> getNodeLabels(Connection conn) {
-		String query = "MATCH (n) RETURN DISTINCT LABELS(n)";
-		List<String> labels = new ArrayList<String>();
-		PreparedStatement statement = null;
-		ResultSet resultSet = null;
-		try {
-			statement = conn.prepareStatement(query);
-			resultSet = statement.executeQuery();
-			while (resultSet.next()) {
-				List<String> resultSetList = (ArrayList<String>) resultSet.getObject(1);
-				String label = resultSetList.get(0);
-				labels.add(label);
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve node labels from remote Neo4j", e);
-		} finally {
-			ConnectionUtils.closeAllConnections(null, statement, resultSet);
-		}
-		return labels;
-	}
-
-	/**
-	 * Get node properties using a label
-	 * 
-	 * @param conn
-	 * @param label
-	 * @return
-	 */
-	public static List<String> getProperties(Connection conn, String label) {
-		label = requireNonBlank(label, "label");
-		String query = "MATCH (n) WHERE ? IN LABELS(n) WITH KEYS (n) AS keys UNWIND keys AS key RETURN DISTINCT key";
-		List<String> properties = new ArrayList<String>();
-		PreparedStatement statement = null;
-		ResultSet resultSet = null;
-		try {
-			statement = conn.prepareStatement(query);
-			statement.setString(1, label);
-			resultSet = statement.executeQuery();
-			while (resultSet.next()) {
-				String property = resultSet.getString(1);
-				properties.add(property);
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve node properties for label '{}'", Utility.cleanLogString(label), e);
-		} finally {
-			ConnectionUtils.closeAllConnections(null, statement, resultSet);
-		}
-		return properties;
-	}
-
-	/**
-	 * Get node properties using node type property
-	 * 
-	 * @param conn
-	 * @param typeId
-	 * @param typeName
-	 * @return
-	 */
-	public static List<String> getProperties(Connection conn, String typeId, String typeName) {
-		List<String> properties = new ArrayList<String>();
-		String safeTypeId = quoteValidatedCypherIdentifier(typeId, "typeId");
-		typeName = requireNonBlank(typeName, "typeName");
-		String query = "MATCH (n) WHERE n." + safeTypeId
-				+ " = ? WITH KEYS (n) AS keys UNWIND keys AS key RETURN DISTINCT key";
-		PreparedStatement statement = null;
-		ResultSet resultSet = null;
-		try {
-			statement = conn.prepareStatement(query);
-			statement.setString(1, typeName);
-			resultSet = statement.executeQuery();
-			while (resultSet.next()) {
-				String property = resultSet.getString(1);
-				properties.add(property);
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve node properties for typeId '{}'", Utility.cleanLogString(typeId), e);
-		} finally {
-			ConnectionUtils.closeAllConnections(null, statement, resultSet);
-		}
-		return properties;
-	}
-
-	/**
-	 * Get graph edges using label
-	 * 
-	 * @param conn
-	 * @return
-	 */
-	public static Map<String, Object> getEdges(Connection conn) {
-		String query = "MATCH (n)-[r]->(p) RETURN DISTINCT labels(n) AS StartNode, TYPE(r) AS RelationshipName , labels(p) as EndNode";
-		Map<String, Object> edgeMap = new HashMap<>();
-		PreparedStatement statement = null;
-		ResultSet resultSet = null;
-		try {
-			statement = conn.prepareStatement(query);
-			resultSet = statement.executeQuery();
-			while (resultSet.next()) {
-				ArrayList<String> startNodeList = (ArrayList<String>) resultSet.getObject(1);
-				String startNode = startNodeList.get(0);
-				String relationship = resultSet.getString(2);
-				ArrayList<String> endNodeList = (ArrayList<String>) resultSet.getObject(3);
-				String endNode = endNodeList.get(0);
-				ArrayList<String> nodes = new ArrayList<>();
-				nodes.add(startNode);
-				nodes.add(endNode);
-				edgeMap.put(relationship, nodes);
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve graph edges from remote Neo4j", e);
-		} finally {
-			ConnectionUtils.closeAllConnections(null, statement, resultSet);
-		}
-		return edgeMap;
-	}
-
-	/**
-	 * Get graph edges using the type id
-	 * 
-	 * @param conn
-	 * @param typeId
-	 * @return
-	 */
-	public static Map<String, Object> getEdges(Connection conn, String typeId) {
-		String safeTypeId = quoteValidatedCypherIdentifier(typeId, "typeId");
-		String query = "MATCH (n)-[r]->(p) UNWIND n." + safeTypeId + " AS StartNode UNWIND p." + safeTypeId
-				+ " AS EndNode RETURN DISTINCT StartNode, TYPE(r) AS RelationshipName, EndNode";
-		Map<String, Object> edgeMap = new HashMap<>();
-		PreparedStatement statement = null;
-		ResultSet resultSet = null;
-		try {
-			statement = conn.prepareStatement(query);
-			resultSet = statement.executeQuery();
-			while (resultSet.next()) {
-				String startNode = resultSet.getString(1);
-				String relationship = resultSet.getString(2);
-				String endNode = resultSet.getString(3);
-				ArrayList<String> nodes = new ArrayList<>();
-				nodes.add(startNode);
-				nodes.add(endNode);
-				edgeMap.put(relationship, nodes);
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve graph edges for typeId '{}'", Utility.cleanLogString(typeId), e);
-		} finally {
-			ConnectionUtils.closeAllConnections(null, statement, resultSet);
-		}
-		return edgeMap;
-	}
-
-	/**
-	 * Get the metamodel using node labels
-	 * 
-	 * @param conn
-	 * @return
-	 */
-	public static Map<String, Object> getMetamodel(Connection conn) {
-		Map<String, Object> metamodel = new HashMap<>();
-		Map<String, Object> nodeMap = new HashMap<>();
-		// get edges
-		Map<String, Object> edges = GraphUtility.getEdges(conn);
-		// get nodes and properties
-		List<String> nodes = GraphUtility.getNodeLabels(conn);
-		for (String label : nodes) {
-			Map<String, String> propMap = new HashMap<>();
-			List<String> properties = GraphUtility.getProperties(conn, label);
-			// neo4j does not enforce types so we will assume strings
-			for (String prop : properties) {
-				propMap.put(prop, SemossDataType.STRING.toString());
-			}
-			nodeMap.put(label, propMap);
-		}
-		if (!nodeMap.isEmpty()) {
-			metamodel.put("nodes", nodeMap);
-			if (!edges.isEmpty()) {
-				metamodel.put("edges", edges);
-			}
-		}
-		return metamodel;
-	}
-
-	/**
-	 * Get the metamodel using node type property
-	 * 
-	 * @param conn
-	 * @return
-	 */
-	public static Map<String, Object> getMetamodel(Connection conn, String typeId) {
-		Map<String, Object> metamodel = new HashMap<>();
-		Map<String, Object> nodeMap = new HashMap<>();
-		// get edges
-		Map<String, Object> edges = GraphUtility.getEdges(conn, typeId);
-		// get nodes and properties
-		String safeTypeId = quoteValidatedCypherIdentifier(typeId, "typeId");
-		String query = "MATCH (n) RETURN DISTINCT n." + safeTypeId + " AS node_type";
-		PreparedStatement statement = null;
-		ResultSet resultSet = null;
-		try {
-			statement = conn.prepareStatement(query);
-			resultSet = statement.executeQuery();
-			while (resultSet.next()) {
-				String node = resultSet.getString("node_type");
-				Map<String, String> propMap = new HashMap<>();
-				List<String> properties = GraphUtility.getProperties(conn, typeId, node);
-				// neo4j does not enforce types so we will assume strings
-				for (String prop : properties) {
-					propMap.put(prop, SemossDataType.STRING.toString());
-				}
-				nodeMap.put(node, propMap);
-			}
-		} catch (SQLException e) {
-			classLogger.error("Failed to retrieve metamodel for typeId '{}'", Utility.cleanLogString(typeId), e);
-		} finally {
-			ConnectionUtils.closeAllConnections(null, statement, resultSet);
-		}
-		if (!nodeMap.isEmpty()) {
-			metamodel.put("nodes", nodeMap);
-			if (!edges.isEmpty()) {
-				metamodel.put("edges", edges);
-			}
-		}
-		return metamodel;
 	}
 
 }
