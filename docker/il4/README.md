@@ -1344,6 +1344,19 @@ registry-verified integrity hash) and independently verified with a real
 `npm ci`/`pnpm install --frozen-lockfile` in an isolated copy, confirming
 `undici@7.30.1` resolves cleanly with no other package affected.
 
+`cheerio` was later dropped from `js/node_env/package.json` altogether (the
+same change dev made in #3484): nothing in the worker, the pptx skill or any
+test requires it, and its selector chain (`cheerio-select` -> `css-select` 5
+-> `css-what` 6.2.2) carried three medium Inspector2 findings on `css-what`
+(CVE-2026-141399, CVE-2026-141400, CVE-2026-141401, fixed only in the
+ESM-only `css-what` 8.1.0, which `css-select` 5 and `cheerio-select` 2 do not
+declare support for). Removing it also drops its `parse5`, `undici`,
+`htmlparser2` and `domutils` subtree, so the `parse5*` and `undici`
+overrides that only served it were removed too; `image-size` stays pinned.
+A structural diff of the regenerated lockfile showed only that 25-package
+subtree removed, nothing added or changed, and `npm ci --omit=dev` plus a
+`require()` of every remaining direct dependency passed.
+
 `zod` was bumped from 3.25.76 to 4.6.7 in `js/node_env/package.json`/
 `package-lock.json`, closing GHSA-mrhx-c7xc-m3w5 / CVE-2023-54404 (HIGH,
 unbounded memory use validating oversized collections; fixed in 4.6.6). This
