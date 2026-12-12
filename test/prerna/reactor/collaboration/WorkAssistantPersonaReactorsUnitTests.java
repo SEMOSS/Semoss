@@ -84,7 +84,7 @@ class WorkAssistantPersonaReactorsUnitTests {
 		reactor.setInsight(mock(Insight.class));
 		NounStore store = new NounStore("set-assistant-persona");
 		if (enabled != null) {
-			store.makeNoun("enabled").addLiteral(enabled);
+			store.makeGenRowStruct("enabled").addLiteral(enabled);
 		}
 		reactor.setNounStore(store);
 		return reactor;

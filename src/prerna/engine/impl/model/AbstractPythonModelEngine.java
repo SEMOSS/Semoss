@@ -35,7 +35,6 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.logging.log4j.LogManager;
@@ -47,6 +46,7 @@ import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.ModelModalityEnum;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.batch.ModelBatchManager;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -99,18 +99,15 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	// string substitute vars
 	protected Map<String, String> vars = new HashMap<>();
 
-	/** Last Run:ai OAuth2 token pushed to the Python client for RUNAI_AUTH_REQUIRED engines */
+	/**
+	 * Last Run:ai OAuth2 token pushed to the Python client for RUNAI_AUTH_REQUIRED
+	 * engines
+	 */
 	private volatile String lastRunaiAuthToken = null;
 
 	@Override
-	public void open(String smssFilePath) throws Exception {
-		setSmssFilePath(smssFilePath);
-		this.open(Utility.loadProperties(smssFilePath));
-	}
-
-	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		if (!this.smssProp.containsKey(Settings.VAR_NAME)) {
 			String randomString = "v_" + Utility.getRandomString(6);
@@ -226,11 +223,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 			setPrefix();
 			this.lastRunaiAuthToken = null;
 		} catch (Exception e) {
-			classLogger.error("Failed to initialize the python process for engine: {}",
+			classLogger.error("Started the python process for model engine {} but the start script failed",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-			classLogger.warn(
-					"Able to start the python process for the python model engine {} but the start script failed",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId));
 			this.cpw.shutdown(false);
 			throw e;
 		}
@@ -322,8 +316,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		}
 		String pyToken = PyUtils.determineStringType(token);
 		String updateScript = "if hasattr(" + this.varName + ", 'client') and hasattr(" + this.varName
-				+ ".client, 'api_key'): " + this.varName + ".client.api_key = " + pyToken + "\n"
-				+ "if hasattr(" + this.varName + ", 'endpoint_tokenizer') and " + this.varName
+				+ ".client, 'api_key'): " + this.varName + ".client.api_key = " + pyToken + "\n" + "if hasattr("
+				+ this.varName + ", 'endpoint_tokenizer') and " + this.varName
 				+ ".endpoint_tokenizer is not None and hasattr(" + this.varName + ".endpoint_tokenizer, 'api_key'): "
 				+ this.varName + ".endpoint_tokenizer.api_key = " + pyToken;
 		this.pyTranslator.runEmptyPyNoCancelTrace(updateScript);
