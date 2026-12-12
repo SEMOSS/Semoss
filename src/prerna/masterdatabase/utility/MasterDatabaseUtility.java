@@ -100,6 +100,11 @@ public class MasterDatabaseUtility {
 		AbstractOwlCreator.syncIndexes(engine, conn, List.of(OwlIndex.of("ENGINE_ID_INDEX", "ENGINE", "ID"),
 				OwlIndex.of("ENGINECONCEPT_ENGINE_LOCALCONCEPTID_INDEX", "ENGINECONCEPT", "ENGINE", "LOCALCONCEPTID"),
 				OwlIndex.of("ENGINECONCEPT_PHYSICALNAMEID_INDEX", "ENGINECONCEPT", "PHYSICALNAMEID"),
+				// removing the CONCEPT rows an engine leaves behind asks whether any ENGINECONCEPT or
+				// ENGINERELATION row still refers to each of them
+				OwlIndex.of("ENGINECONCEPT_LOCALCONCEPTID_INDEX", "ENGINECONCEPT", "LOCALCONCEPTID"),
+				OwlIndex.of("ENGINECONCEPT_PARENTLOCALCONCEPTID_INDEX", "ENGINECONCEPT", "PARENTLOCALCONCEPTID"),
+				OwlIndex.of("ENGINERELATION_RELATIONID_INDEX", "ENGINERELATION", "RELATIONID"),
 				OwlIndex.of("CONCEPT_ID_INDEX", "CONCEPT", "LOCALCONCEPTID"),
 				// lookups by conceptual name run on engine sync (getAllLogicalNamesFromConceptualRDBMS)
 				OwlIndex.of("CONCEPT_CONCEPTUALNAME_INDEX", "CONCEPT", "CONCEPTUALNAME", "LOGICALNAME"),
@@ -159,6 +164,10 @@ public class MasterDatabaseUtility {
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("CONCEPT__CONCEPTUALNAME"));
 		qs.addSelector(new QueryColumnSelector("CONCEPT__LOGICALNAME"));
+		// a name can have thousands of rows that differ only by their id, when earlier
+		// syncs left their rows behind; only the distinct pairs are wanted, and the
+		// (conceptual name, logical name) index can answer that
+		qs.setDistinct(true);
 
 		Map<String, List<String>> ret = new HashMap<>();
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(engine, qs)) {

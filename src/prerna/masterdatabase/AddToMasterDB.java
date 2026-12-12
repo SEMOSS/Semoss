@@ -125,6 +125,17 @@ public class AddToMasterDB {
 	 * @return
 	 */
 	public boolean registerEngineLocal(String smssFile, Properties prop, String engineId) {
+		// the whole sync, so a removal of the rows nothing refers to cannot find the
+		// ids it reuses unreferenced between its CONCEPT rows and its ENGINECONCEPT rows
+		LocalMasterSyncLock.LOCK.lock();
+		try {
+			return registerEngineLocalUnlocked(smssFile, prop, engineId);
+		} finally {
+			LocalMasterSyncLock.LOCK.unlock();
+		}
+	}
+
+	private boolean registerEngineLocalUnlocked(String smssFile, Properties prop, String engineId) {
 		// we want to load in the OWL for the engine we want to synchronize into the
 		// the local master
 		// get the owl relative path from the base folder to get the full path
