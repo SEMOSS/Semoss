@@ -45,6 +45,23 @@ variable "build_vpc_cidr" {
   }
 }
 
+variable "build_nat_az_index" {
+  description = "Which of the three Availability Zones (0, 1 or 2) holds the build VPC's NAT gateway. Change it when CreateNatGateway fails with NatGatewayLimitExceeded: the limit is per Availability Zone and the default zone may already be full. The build subnets can reach a NAT in another zone."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = contains([0, 1, 2], var.build_nat_az_index)
+    error_message = "build_nat_az_index must be 0, 1 or 2."
+  }
+}
+
+variable "internet_facing_lb" {
+  description = "Give ONLY the three load-balancer subnets a route to an internet gateway, so the eks module can create an internet-facing NLB (lb_scheme = \"internet-facing\"). Nodes, pods, the database and the endpoints keep no internet path. Default false: the VPC has no internet path at all. Turning it on is an exposure decision: pair it with a narrow allowed_client_cidrs."
+  type        = bool
+  default     = false
+}
+
 variable "tags" {
   description = "Tags applied to every resource."
   type        = map(string)

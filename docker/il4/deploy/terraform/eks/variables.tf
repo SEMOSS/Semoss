@@ -61,6 +61,17 @@ variable "zookeeper_image_uri" {
   type        = string
 }
 
+variable "lb_scheme" {
+  description = "\"internal\" (default, reachable only from inside the VPC and networks routed to it) or \"internet-facing\" (public addresses; needs eks-network internet_facing_lb = true and a narrow allowed_client_cidrs). The CAC filter gates every request either way."
+  type        = string
+  default     = "internal"
+
+  validation {
+    condition     = contains(["internal", "internet-facing"], var.lb_scheme)
+    error_message = "lb_scheme must be \"internal\" or \"internet-facing\"."
+  }
+}
+
 variable "allowed_client_cidrs" {
   description = "CIDR blocks allowed to reach the NLB listener (loadBalancerSourceRanges; the networks your users connect from). Required, no default: the module never opens the service to the world by accident."
   type        = list(string)
