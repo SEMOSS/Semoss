@@ -29,7 +29,12 @@ package prerna.masterdatabase;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -37,6 +42,7 @@ import org.apache.logging.log4j.Logger;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.util.ConnectionUtils;
 import prerna.util.LocalMasterConceptIdHash;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
 
@@ -44,8 +50,11 @@ public class DeleteFromMasterDB {
 
 	private static final Logger classLogger = LogManager.getLogger(DeleteFromMasterDB.class);
 
+	/** How many ids one statement removing unreferenced rows is given. */
+	private static final int ID_BATCH_SIZE = 500;
+
 	/**
-	 * 
+	 *
 	 * @param engineId
 	 * @return
 	 */
@@ -55,6 +64,20 @@ public class DeleteFromMasterDB {
 		Connection conn = null;
 		try {
 			conn = localMasterEngine.getConnection();
+
+			// the CONCEPT and RELATION rows are shared by name across engines, so they are
+			// not simply the engine's to delete; but the ones only this engine held are left
+			// behind, with a new set added by the next sync, unless they are found here
+			// while the engine's rows still say which they are
+			Set<String> conceptIds = new LinkedHashSet<>();
+			Set<String> relationIds = new LinkedHashSet<>();
+			try {
+				readEngineIds(conn, engineId, conceptIds, relationIds);
+			} catch (SQLException e) {
+				classLogger.error("Error reading the concept and relation ids of engine {}",
+						Utility.cleanLogString(engineId), e);
+			}
+
 			String metaDeleteSql = "DELETE FROM conceptmetadata WHERE physicalnameid in (SELECT physicalnameid FROM engineconcept WHERE engine = ?)";
 			String relationDeleteSql = "DELETE FROM enginerelation WHERE engine = ?";
 			String conceptDeleteSql = "DELETE FROM engineconcept WHERE engine = ?";
@@ -72,9 +95,21 @@ public class DeleteFromMasterDB {
 							Utility.cleanLogString(engineId), sql, e);
 				}
 			}
+
+			// now the rows nothing refers to any longer
+			LocalMasterSyncLock.LOCK.lock();
+			try {
+				removeUnreferencedRows(conn, engineId, conceptIds, relationIds);
+			} catch (SQLException e) {
+				classLogger.error("Error removing the concept and relation rows left by engine {}",
+						Utility.cleanLogString(engineId), e);
+			} finally {
+				LocalMasterSyncLock.LOCK.unlock();
+			}
+
 			String kvDeleteSql = "DELETE FROM kvstore WHERE k like ?";
 			try (PreparedStatement statement = conn.prepareStatement(kvDeleteSql)) {
-				statement.setString(1, "'%" + engineId + "%PHYSICAL'");
+				statement.setString(1, "%" + engineId + "%PHYSICAL");
 				int rowsDeleted = statement.executeUpdate();
 				classLogger.info("Deleted {} rows for engine {} and query {}", rowsDeleted,
 						Utility.cleanLogString(engineId), kvDeleteSql);
@@ -93,6 +128,105 @@ public class DeleteFromMasterDB {
 			ConnectionUtils.closeAllConnectionsIfPooling(localMasterEngine, conn);
 		}
 		return true;
+	}
+
+	/**
+	 * Reads the CONCEPT ids and RELATION ids the engine's rows refer to.
+	 *
+	 * @param conn        the local master connection
+	 * @param engineId    the engine
+	 * @param conceptIds  gets the ids of the concepts, and of the properties' parents
+	 * @param relationIds gets the ids of the relations
+	 */
+	static void readEngineIds(Connection conn, String engineId, Set<String> conceptIds, Set<String> relationIds)
+			throws SQLException {
+		String conceptSql = "SELECT localconceptid FROM engineconcept WHERE engine = ? AND localconceptid IS NOT NULL"
+				+ " UNION SELECT parentlocalconceptid FROM engineconcept WHERE engine = ? AND parentlocalconceptid IS NOT NULL";
+		try (PreparedStatement statement = conn.prepareStatement(conceptSql)) {
+			statement.setString(1, engineId);
+			statement.setString(2, engineId);
+			try (ResultSet rs = statement.executeQuery()) {
+				while (rs.next()) {
+					conceptIds.add(rs.getString(1));
+				}
+			}
+		}
+
+		String relationSql = "SELECT DISTINCT relationid FROM enginerelation WHERE engine = ? AND relationid IS NOT NULL";
+		try (PreparedStatement statement = conn.prepareStatement(relationSql)) {
+			statement.setString(1, engineId);
+			try (ResultSet rs = statement.executeQuery()) {
+				while (rs.next()) {
+					relationIds.add(rs.getString(1));
+				}
+			}
+		}
+	}
+
+	/**
+	 * Removes the RELATION rows, and then the CONCEPT rows, from the ones given
+	 * that no other row refers to. Each sync of an engine gives its names new ids,
+	 * so those it leaves behind would otherwise stay for good, and the CONCEPT table
+	 * would grow by a row for every name on each sync.
+	 *
+	 * @param conn        the local master connection
+	 * @param engineId    the engine, for the log
+	 * @param conceptIds  the concepts the engine referred to
+	 * @param relationIds the relations the engine referred to
+	 */
+	static void removeUnreferencedRows(Connection conn, String engineId, Set<String> conceptIds,
+			Set<String> relationIds) throws SQLException {
+		// the concepts a removed relation joined are also candidates
+		Set<String> candidateConceptIds = new LinkedHashSet<>(conceptIds);
+
+		int relationsDeleted = 0;
+		for (List<String> batch : batches(relationIds)) {
+			String notReferenced = " WHERE id IN (" + QueryExecutionUtility.placeholders(batch.size()) + ")"
+					+ " AND NOT EXISTS (SELECT 1 FROM enginerelation WHERE enginerelation.relationid = relation.id)";
+			try (PreparedStatement statement = conn
+					.prepareStatement("SELECT sourceid, targetid FROM relation" + notReferenced)) {
+				QueryExecutionUtility.bindAll(statement, 1, batch);
+				try (ResultSet rs = statement.executeQuery()) {
+					while (rs.next()) {
+						candidateConceptIds.add(rs.getString(1));
+						candidateConceptIds.add(rs.getString(2));
+					}
+				}
+			}
+			try (PreparedStatement statement = conn.prepareStatement("DELETE FROM relation" + notReferenced)) {
+				QueryExecutionUtility.bindAll(statement, 1, batch);
+				relationsDeleted += statement.executeUpdate();
+			}
+		}
+		candidateConceptIds.remove(null);
+
+		int conceptsDeleted = 0;
+		for (List<String> batch : batches(candidateConceptIds)) {
+			String sql = "DELETE FROM concept WHERE localconceptid IN ("
+					+ QueryExecutionUtility.placeholders(batch.size()) + ")"
+					+ " AND NOT EXISTS (SELECT 1 FROM engineconcept WHERE engineconcept.localconceptid = concept.localconceptid)"
+					+ " AND NOT EXISTS (SELECT 1 FROM engineconcept WHERE engineconcept.parentlocalconceptid = concept.localconceptid)"
+					+ " AND NOT EXISTS (SELECT 1 FROM relation WHERE relation.sourceid = concept.localconceptid)"
+					+ " AND NOT EXISTS (SELECT 1 FROM relation WHERE relation.targetid = concept.localconceptid)"
+					+ " AND NOT EXISTS (SELECT 1 FROM enginerelation WHERE enginerelation.sourceconceptid = concept.localconceptid)"
+					+ " AND NOT EXISTS (SELECT 1 FROM enginerelation WHERE enginerelation.targetconceptid = concept.localconceptid)";
+			try (PreparedStatement statement = conn.prepareStatement(sql)) {
+				QueryExecutionUtility.bindAll(statement, 1, batch);
+				conceptsDeleted += statement.executeUpdate();
+			}
+		}
+
+		classLogger.info("Removed {} concept rows and {} relation rows that only engine {} referred to",
+				conceptsDeleted, relationsDeleted, Utility.cleanLogString(engineId));
+	}
+
+	private static List<List<String>> batches(Set<String> ids) {
+		List<String> all = new ArrayList<>(ids);
+		List<List<String>> batches = new ArrayList<>();
+		for (int i = 0; i < all.size(); i += ID_BATCH_SIZE) {
+			batches.add(all.subList(i, Math.min(i + ID_BATCH_SIZE, all.size())));
+		}
+		return batches;
 	}
 
 }
