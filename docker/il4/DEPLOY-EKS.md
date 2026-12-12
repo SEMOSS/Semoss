@@ -1,9 +1,11 @@
 # Deploying the IL4 image on Amazon EKS (Auto Mode): step by step
 
-> **Status: exercised once, on a disposable test deployment (2026-12-11).** The steps below are what ran, in that
-> order, on EKS Auto Mode in AWS GovCloud with Aurora PostgreSQL, S3 object storage and a three-node ZooKeeper.
-> Section "What was proven" lists exactly what passed and what did not get exercised. Anything marked **Not yet
-> proven** has not been run: do it in a test cluster before relying on it.
+> **Status: exercised twice on disposable test deployments (2026-12-11 and 2026-12-12).** The second run started from
+> a clean clone of this branch (commit `bc25a595b`) and used only the Terraform in `deploy/terraform` and this
+> document. The steps below are what ran, in that order, on EKS Auto Mode in AWS GovCloud with Aurora PostgreSQL, S3
+> object storage and a three-node ZooKeeper. Section "What was proven" lists exactly what passed, what failed and
+> what was changed because of it. Anything marked **Not yet proven** has not been run: do it in a test cluster
+> before relying on it.
 >
 > This replaces an earlier design that used EFS volumes and a Helm-installed load balancer controller. That design
 > was never run and is no longer the recommendation: with S3 storage the pods keep no state on disk, so there is
@@ -221,7 +223,7 @@ Create the ConfigMap `semoss-config`. These keys were used; angle brackets are y
 | `SEMOSS_CAC_ACCESS_KEYS_ALLOWED` | `false` |
 | `SEMOSS_REQUIRE_POSTGRES` | `true` (the container refuses to start on embedded databases) |
 | `CUSTOM_<NAME>_CONNECTION_URL`, `_DATABASE`, `_DRIVER`, `_RDBMS_TYPE`, `_SCHEMA` | for each of the eight system databases: `SECURITY`, `LM`, `SCHEDULER`, `THEMES`, `USER_TRACKING`, `AUDITLOGS`, `MODEL_INFERENCE_LOGS`, `PROMPT`. URL: `jdbc:postgresql://<aurora-writer-endpoint>:5432/<db>?currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120`; driver `org.postgresql.Driver`; type `POSTGRES`; schema `public`. |
-| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL without the extra options. Sessions then survive a pod replacement. |
+| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL without the extra options. **Measured on EKS with Aurora: this did not make a session visible to another pod, nor to a replacement pod** (step 13). Keep the load balancer's stickiness (step 10). |
 | `SEMOSS_STORAGE_PROVIDER`, `S3_BUCKET`, `S3_REGION` | `AWS`, the bucket, the region |
 | `SEMOSS_IS_CLUSTER`, `SEMOSS_IS_CLUSTER_ZK`, `ZK`, `ZK_SERVER` | `true`, `true`, and the three ZooKeeper client addresses `zookeeper-N.zookeeper.semoss.svc.cluster.local:2181`, comma-separated |
 | `AWS_REGION`, `AWS_DEFAULT_REGION`, `BEDROCK_REGION`, `AWS_USE_FIPS_ENDPOINT` | the region (all three), `true` |
@@ -306,7 +308,7 @@ metadata: {name: semoss, namespace: semoss}
 spec:
   serviceName: semoss
   replicas: 2
-  podManagementPolicy: Parallel
+  podManagementPolicy: OrderedReady               # see "A first start on an empty database" below
   selector: {matchLabels: {app: semoss}}
   template:
     metadata: {labels: {app: semoss}}
@@ -416,13 +418,21 @@ spec:
 Notes that cost time on the test:
 
 - **A read-only root works** with exactly those seven writable paths. Add nothing else without a reason.
-- **A stalled first start (open).** The probes above are the ones that ran, with Kubernetes' default one-second
-  timeout and a 10-minute startup window. When both pods started together, one of them stalled for about
-  9.5 minutes with no log output after the database connections and was killed by the startup probe (exit 143);
-  the second start of that pod took about a minute. The root cause was **not found**. Raising `timeoutSeconds`
-  (for example to 5) is a reasonable hardening step but was **not tried** and is not known to be the cause. If a
-  pod stalls, collect `kubectl logs --previous`, a thread dump (`kill -3` the JVM through `kubectl exec`) and the
-  node it ran on before restarting it.
+- **A first start on an empty database needs the pods started one at a time.** Found on the second test run
+  and explained from the pod logs. When both pods started together against a database with no schema, both ran
+  `CREATE TABLE IF NOT EXISTS CONCEPT ...` in the `localmaster` database at the same instant. PostgreSQL lets one
+  of two concurrent creators of the same table fail with `duplicate key value violates unique constraint
+  "pg_type_typname_nsp_index"`. The loser logged `Error initializing local master database schema` and
+  `STARTUP CHECK FAILED: security is not loaded` (and the other system databases), after which Tomcat was up but
+  `/Monolith/health/ready` answered **503** for as long as the JVM lived. The JVM does not exit, so only the startup
+  probe ends it (10 minutes), and the second start, with the schema in place, takes about a minute. This is almost
+  certainly the "stalled first start" of the first test run too (that one was seen without the log, so it is not
+  proven to be the same). The manifest therefore uses `podManagementPolicy: OrderedReady`: `semoss-1` starts only
+  after `semoss-0` is Ready, which is after the schema exists. Rolling updates already go one pod at a time under
+  either policy, so only a first deployment changes (about a minute and a half slower). **Not yet re-proven**: the
+  change was made after the race was found and has not been exercised on an empty database; deploy to a fresh
+  environment once and confirm both pods are Ready with no restart. If you scale up later, new pods find the schema
+  and are not affected.
 - **Node scale-out.** The first pods wait while Auto Mode launches nodes (about a minute or two). `Pending` pods
   with `FailedScheduling` right after the first apply are normal.
 
@@ -446,6 +456,7 @@ metadata:
     service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
     service.beta.kubernetes.io/aws-load-balancer-subnets: "<lb-subnet-1>,<lb-subnet-2>,<lb-subnet-3>"
     service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: stickiness.enabled=true,stickiness.type=source_ip
+    service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
 spec:
   type: LoadBalancer
   loadBalancerClass: eks.amazonaws.com/nlb
@@ -454,8 +465,13 @@ spec:
   ports: [{name: https, port: 443, targetPort: 8443, protocol: TCP}]
 ```
 
-Source-IP stickiness matters once there is more than one pod. With `SESSION_STORE=jdbc` a login also survives a
-change of pod, but stickiness keeps requests on one pod in normal running.
+Source-IP stickiness matters once there is more than one pod, because **the pods do not share sessions** (step 13).
+**Cross-zone load balancing must be on for the stickiness to work.** An NLB has one node per zone. With cross-zone
+off, a node sends traffic only to pods in its own zone, so a client whose DNS lookups return different NLB nodes
+alternates between the two pods. Measured from one client with cross-zone off: 20 requests split 8 and 13 between
+the pods, and `bootstrap.sh` failed 3 runs out of 3 with an intermittent `403` (its token request and its POST landed
+on different pods). With cross-zone on: 40 of 40 requests from one client went to one pod, over three different NLB
+node addresses, and `bootstrap.sh` succeeded 5 runs out of 5.
 
 The TLS certificate users see is the pod's own `server.bcfks`, so it must be issued for `<nlb-dns>` (or the name you
 put in front of it). The listener is **443**, not 8443: use `https://<nlb-dns>/...` with no port.
@@ -504,10 +520,19 @@ that user in the admin UI, or, on a deployment with no data worth keeping, reset
 
 **Check:** sign in with the administrator's card; the admin menu is present; the models appear and answer in chat.
 
-**Not yet proven:** the success path of this script on a database with no user, and the model calls. The test
-database had already registered a user (an earlier version of the script made the request that closed the window),
-so only the corrected token fetch and the closed-window path were exercised. Run it once on a new environment
-and update the script's status note.
+**Result on the second test run.** On a database with no user, the two requests the script makes (token from
+`/adminconfig/setInitialAdmins`, then the POST) returned `200` with `"success":true`, and no `/api` request had been made
+before them. The first full run of the script failed with `403` at that POST, because of the load-balancer routing
+described in step 10 (cross-zone off); the same two requests made by hand on one pod succeeded, so the admin was
+registered by the hand-made request, **not by the script run**. The script's own admin step has therefore **not** been
+seen to succeed end to end on an empty database. Its models step (`setEngineGlobal`) was proven: 4 of 4 models made public
+3 runs out of 3 directly against one pod, and 5 runs out of 5 through the NLB once cross-zone was on. After the models
+were public, Claude Sonnet 5-5 answered a prompt through `POST /Monolith/api/model-<id>/llm` (HTTP 200, reply `pong`)
+and Titan Embed Text V2 answered `POST .../embeddings` (HTTP 200); both ran on EKS with Bedrock reached privately. The
+embeddings call takes the field `values`, not `command`.
+
+**Not yet proven:** the script's admin step succeeding end to end on an empty database. Do it once on a new
+environment with the cross-zone setting in place and update the script's status note.
 
 ## Step 13. Prove rotation, failover and persistence
 
@@ -522,9 +547,26 @@ On the test deployment each of these was done and passed:
 3. **Card login for both certificate shapes.** A card whose certificate has an email subject-alternative-name
    (the shape that failed with HTTP 500 before Monolith `623a1320`) and one without. Both return 200 on both pods.
 
-Before relying on it, also run (**Not yet proven**): sign in, import or build an app, then rotate and confirm the
-app, its permissions and its published portal are intact; and check that two browsers on different pods see the same
-session after a pod is replaced.
+On the second run these were also done and passed:
+
+4. **An app created by the administrator survives a rotation.** `CreateProject` through `/api/engine/runPixel` as the
+   registered administrator created an app (its `.smss` file and its folder appeared in the S3 bucket under
+   `semoss-project/`). After `rollout restart` (about 2.5 minutes, no pod restarts) the app was still listed with the
+   same owner, the administrator could still make a model public, and the log of both pods again reported 248 platform apps
+   checked and none uploaded.
+
+What did **not** work, and is a known limit rather than a step to repeat:
+
+5. **Sessions are not shared between pods, and do not survive a pod replacement.** Measured with one cookie jar and a
+   valid CSRF token: the same cookie and token sent to the other pod gave `403` (immediately and 20 seconds later), and
+   that pod answered with a **new** session cookie and a different token, so it had not found the first pod's session.
+   After deleting the pod that held the session, the same cookie and token gave `403` on its replacement. This is with
+   `SESSION_STORE=jdbc`, `maxIdleBackup="0"` and the `tomcat_sessions` table present, and no error logged by either pod;
+   the README describes the opposite and records it as checked in a local lab with PostgreSQL 16 and two containers, so
+   the difference between that lab and EKS with Aurora has not been found. Plan on this: keep source-IP stickiness
+   with cross-zone on (step 10), and expect a request to be refused with `403` once after a pod is replaced or a
+   target changes state, until the page fetches a new CSRF token (reloading the page does it). With a card the user does
+   not log in again, because the card is presented on every request.
 
 ## Step 14. Deploy a new image later
 
@@ -549,7 +591,8 @@ files arrive with the new pod. Apps and project data are in S3 and PostgreSQL an
 | `ImagePullBackOff` | The node role lacks `AmazonEC2ContainerRegistryPullOnly`, the ECR or S3 endpoint is missing, or the image reference is wrong. The ZooKeeper image must be in your ECR (step 6). |
 | Pod crash-loops with a CAC message | Trust store or password file missing or unreadable by 10001, or the password has a disallowed character. |
 | Container exits at start naming `render_system_smss` | A system database is only partly configured, or the password has a backslash or newline. |
-| Pod `Running` but never `Ready` | Look for `startupComplete` in the log. If the log is silent for minutes, see the probe note in step 9. |
+| Pod `Running` but never `Ready`, the access log shows `/health/ready 503` | Search the pod log for `duplicate key value violates unique constraint "pg_type_typname_nsp_index"` and `STARTUP CHECK FAILED`: two pods raced on creating the schema (step 9). `kubectl -n semoss delete pod <pod>` restarts it at once instead of waiting for the startup probe; the second start finds the schema. Also check the pod log for its own `Server startup` line. |
+| An intermittent `403` on a POST that worked a moment ago (including `bootstrap.sh`) | Requests from one client reached two different pods and the pods do not share sessions. Check the NLB has cross-zone load balancing on (step 10): `aws elbv2 describe-load-balancer-attributes`. |
 | Target group unhealthy | The cluster security group blocks 8443 from the load balancer subnets. |
 | Card gives HTTP 500 right after login | The image's Monolith is older than `623a1320` (email-SAN card, optional form builder database). |
 | `setInitialAdmins` answers 404 | A user already exists (see step 12). |
@@ -563,21 +606,24 @@ On the test deployment, from a commit pinned to Monolith `623a1320`:
 
 | Area | Result |
 | --- | --- |
-| Image build from the pushed commit in CodeBuild | passed |
+| Terraform from a clean clone: `eks-network`, `pipeline`, `eks` applied unmodified | passed (60, 11 and 65 resources, no errors) |
+| Image build from the pushed commit in CodeBuild | passed (both runs) |
 | Aurora and the db-init Lambda, over verified TLS | passed |
 | Private-only cluster reached through an SSM tunnel | passed |
 | IRSA: the pod read the four secrets and S3 | passed |
 | Read-only root with seven writable `emptyDir` paths | passed |
-| S3 storage and ZooKeeper cluster mode, two replicas | passed |
-| Internal NLB with TLS passthrough, source-IP stickiness | passed |
+| S3 storage and ZooKeeper cluster mode, two replicas | passed (ZooKeeper: one leader, two followers) |
+| Internal NLB with TLS passthrough, source-IP stickiness | passed once cross-zone load balancing was turned on (it was not, and requests alternated between pods) |
 | CAC gate: 403 without a card, `/health` open | passed |
-| Card with an email subject-alternative-name | passed (200 on both pods) |
-| ZooKeeper leader failover | passed |
-| Rolling restart, platform apps found in S3 | passed (about 2.5 minutes) |
-| First-administrator step through `bootstrap.sh` | **partly**: corrected token fetch and closed-window path only |
-| Bedrock models made public and called | **not exercised** |
-| An imported app surviving rotation, two-pod session handoff | **not exercised** |
-| One pod's first start stalled for about 9.5 minutes | **open**: cause not found |
+| Card with an email subject-alternative-name | passed (first run, 200 on both pods) |
+| ZooKeeper leader failover | passed (first run) |
+| Rolling restart, platform apps found in S3 | passed (about 2.5 minutes, both runs) |
+| First start of two pods on an empty database | **failed**: schema-creation race, one pod 503 for 10 minutes; manifest changed to start pods in order, **not yet re-proven** |
+| First administrator registered on an empty database | passed by hand (200, `"success":true`); **the script's own admin step has not been seen to succeed** |
+| Bedrock models made public and called through the app | passed (Claude Sonnet 5-5 chat, Titan Embed Text V2 embeddings) |
+| An administrator-created app and the administrator role surviving a rotation | passed |
+| Session shared between pods, or surviving a pod replacement | **failed** (403, new session); cause not found; stickiness with cross-zone on is the mitigation |
+| Image scan | one critical (Tomcat 11.0.29, fixed only in the unreleased 11.0.30), three medium (`css-what`), four untriaged (`orjson`); unchanged between the runs |
 
 ## Evidence to keep with the change
 

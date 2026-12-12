@@ -216,9 +216,13 @@ locals {
     kind       = "StatefulSet"
     metadata   = { name = "semoss", namespace = local.ns }
     spec = {
-      serviceName         = "semoss"
-      replicas            = var.semoss_replicas
-      podManagementPolicy = "Parallel"
+      serviceName = "semoss"
+      replicas    = var.semoss_replicas
+      # OrderedReady: start semoss-1 only after semoss-0 is Ready. On a database with no schema yet, two pods that
+      # start together race on CREATE TABLE IF NOT EXISTS (PostgreSQL "pg_type_typname_nsp_index" duplicate key);
+      # the loser reports every system database "not loaded" and answers 503 until the startup probe kills it
+      # (about 10 minutes). Rolling updates are one pod at a time under either policy, so only a first start differs.
+      podManagementPolicy = "OrderedReady"
       selector            = { matchLabels = { app = "semoss" } }
       template = {
         metadata = { labels = { app = "semoss" } }
@@ -305,6 +309,10 @@ locals {
         "service.beta.kubernetes.io/aws-load-balancer-nlb-target-type"         = "ip"
         "service.beta.kubernetes.io/aws-load-balancer-subnets"                 = join(",", var.lb_subnet_ids)
         "service.beta.kubernetes.io/aws-load-balancer-target-group-attributes" = "stickiness.enabled=true,stickiness.type=source_ip"
+        # Cross-zone must be on for the stickiness above to hold: with it off, each NLB node (one per zone) only
+        # reaches pods in its own zone, so a client that resolves the DNS name to different nodes alternates between
+        # pods, and the pods do not share sessions (measured: a 20-request series from one client split 8 and 13 between the two pods).
+        "service.beta.kubernetes.io/aws-load-balancer-attributes" = "load_balancing.cross_zone.enabled=true"
       }
     }
     spec = {
