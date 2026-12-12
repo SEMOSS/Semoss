@@ -482,46 +482,18 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 		}
 
 		List<String> properties = this.getPropertyUris4PhysicalUri(conceptPhysical);
+		List<String> columnNames = new ArrayList<>();
 		for (String prop : properties) {
 			// pixel URI is always column/table
-			String columnName = Utility.getClassName(prop);
-			removeProp(tableName, columnName);
+			columnNames.add(Utility.getClassName(prop));
+		}
+		if (!columnNames.isEmpty()) {
+			removeProps(Map.of(tableName, columnNames));
 		}
 
-		boolean hasTriple = false;
-
-		classLogger.info("Removing downstream triples for concept='{}'", tableName);
-		// now repeat for the node itself
-		// remove everything downstream of the node
-		{
-			String query = "select ?s ?p ?o where { bind(<" + conceptPhysical + "> as ?s) {?s ?p ?o} }";
-
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
-				while (it.hasNext()) {
-					hasTriple = true;
-					IHeadersDataRow headerRows = it.next();
-					executeRemoveQuery(headerRows, this.baseDataEngine);
-				}
-			} catch (Exception e) {
-				classLogger.error("Error removing downstream triples for concept {}", tableName, e);
-			}
-		}
-
-		classLogger.info("Removing upstream triples for concept='{}'", tableName);
-		// repeat for upstream of the node
-		{
-			String query = "select ?s ?p ?o where { bind(<" + conceptPhysical + "> as ?o) {?s ?p ?o} }";
-
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine, query)) {
-				while (it.hasNext()) {
-					hasTriple = true;
-					IHeadersDataRow headerRows = it.next();
-					executeRemoveQuery(headerRows, this.baseDataEngine);
-				}
-			} catch (Exception e) {
-				classLogger.error("Error removing upstream triples for concept {}", tableName, e);
-			}
-		}
+		// now the node itself: everything downstream and upstream of it
+		classLogger.info("Removing the triples around concept='{}'", tableName);
+		boolean hasTriple = this.baseDataEngine.removeStatementsAround(conceptPhysical) > 0;
 
 		if (!hasTriple) {
 			throw new IllegalArgumentException("Cannot find concept in existing metadata to remove");
@@ -578,48 +550,45 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 	 * @return
 	 */
 	public NounMetadata removeProp(String tableName, String propertyCol) {
+		return removeProps(Map.of(tableName, List.of(propertyCol)));
+	}
+
+	/**
+	 * Removes properties from the OWL in one transaction. Each removal costs a
+	 * commit of the whole OWL, so a large update removes its columns with one call,
+	 * not one for each.
+	 *
+	 * @param columnsByTable the columns to remove, by the table they are in
+	 * @return
+	 */
+	public NounMetadata removeProps(Map<String, ? extends Collection<String>> columnsByTable) {
 		long start = System.currentTimeMillis();
-		// create the property URI
-		String property = null;
-		if (IRDFDatabase.isRDFDbType(this.dbType)) {
-			// THIS IS BECAUSE OF LEGACY QUERIES!!!
-			property = BASE_PROPERTY_URI + "/" + propertyCol;
-		} else {
-			property = BASE_PROPERTY_URI + "/" + propertyCol + "/" + tableName;
-		}
 
-		{
-			classLogger.info("Removing downstream of property ='{}/{}'", propertyCol, tableName);
-			// remove everything downstream of the property
-			String downstreamQuery = "select ?s ?p ?o where { bind(<" + property + "> as ?s) " + "{?s ?p ?o} }";
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine,
-					downstreamQuery)) {
-				while (it.hasNext()) {
-					IHeadersDataRow headerRows = it.next();
-					executeRemoveQuery(headerRows, this.baseDataEngine);
+		List<String> properties = new ArrayList<>();
+		columnsByTable.forEach((tableName, propertyCols) -> {
+			for (String propertyCol : propertyCols) {
+				// create the property URI
+				if (IRDFDatabase.isRDFDbType(this.dbType)) {
+					// THIS IS BECAUSE OF LEGACY QUERIES!!!
+					properties.add(BASE_PROPERTY_URI + "/" + propertyCol);
+				} else {
+					properties.add(BASE_PROPERTY_URI + "/" + propertyCol + "/" + tableName);
 				}
-			} catch (Exception e) {
-				classLogger.error("Error removing downstream triples for property {}/{}", propertyCol, tableName, e);
 			}
-		}
+		});
 
-		{
-			classLogger.info("Removing upstream of property ='{}/{}'", propertyCol, tableName);
-			// repeat for upstream of the property
-			String upstreamQuery = "select ?s ?p ?o where { bind(<" + property + "> as ?o) {?s ?p ?o} }";
-			try (IRawSelectWrapper it = WrapperManager.getInstance().getRawWrapper(this.baseDataEngine,
-					upstreamQuery)) {
-				while (it.hasNext()) {
-					IHeadersDataRow headerRows = it.next();
-					executeRemoveQuery(headerRows, this.baseDataEngine);
-				}
-			} catch (Exception e) {
-				classLogger.error("Error removing upstream triples for property {}/{}", propertyCol, tableName, e);
-			}
-		}
+		// remove everything downstream and upstream of the properties, found by the
+		// store's subject and object indexes; a query that matches every triple and
+		// then joins the property to it is a scan of the whole OWL for each of them
+		classLogger.info("Removing the triples around {} properties", properties.size());
+		this.baseDataEngine.removeStatementsAround(properties);
 
 		// remove from hash
-		this.propHash.remove(tableName + "%" + propertyCol);
+		columnsByTable.forEach((tableName, propertyCols) -> {
+			for (String propertyCol : propertyCols) {
+				this.propHash.remove(tableName + "%" + propertyCol);
+			}
+		});
 
 		long end = System.currentTimeMillis();
 		classLogger.info("Time for property removal = {}ms", (end - start));
@@ -1045,19 +1014,6 @@ public class WriteOWLEngine extends AbstractOWLEngine implements Closeable {
 				+ "} " + "{?start ?rel ?end}" + "Filter(?rel != <" + RDFS.SUBPROPERTYOF + ">)" + "Filter(?rel != "
 				+ Q_RELATION + ")" + "}";
 		return Utility.getVectorArrayOfReturn(query, engine, true);
-	}
-
-	private void executeRemoveQuery(IHeadersDataRow headerRows, RDFFileSesameEngine owlEngine) {
-		Object[] raw = headerRows.getRawValues();
-		String s = raw[0].toString();
-		String p = raw[1].toString();
-		String o = raw[2].toString();
-		boolean isLiteral = objectIsLiteral(p);
-		if (isLiteral) {
-			owlEngine.removeStatement(new Object[] { s, p, headerRows.getValues()[2], false });
-		} else {
-			owlEngine.removeStatement(new Object[] { s, p, o, true });
-		}
 	}
 
 	private void storeTripleToDelete(IHeadersDataRow headerRows, List<Object[]> dataToDelete) {
