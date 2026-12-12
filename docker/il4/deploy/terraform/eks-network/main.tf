@@ -90,6 +90,7 @@ resource "aws_subnet" "lb" {
   tags = {
     Name                              = "${local.prefix}-lb-${count.index}"
     "kubernetes.io/role/internal-elb" = "1"
+    "kubernetes.io/role/elb"          = var.internet_facing_lb ? "1" : null
   }
 }
 
@@ -112,10 +113,27 @@ resource "aws_route_table_association" "ep" {
   subnet_id      = aws_subnet.ep[count.index].id
   route_table_id = aws_route_table.eks.id
 }
+# Opt-in (internet_facing_lb): the load-balancer subnets alone get a route to an internet gateway so an
+# internet-facing NLB can be created. Nodes, pods, the database and the endpoints stay on the private route table
+# and keep no internet path. Off by default; the VPC then has no internet path at all.
+resource "aws_internet_gateway" "lb" {
+  count  = var.internet_facing_lb ? 1 : 0
+  vpc_id = aws_vpc.eks.id
+  tags   = { Name = "${local.prefix}-lb-igw" }
+}
+resource "aws_route_table" "lb_public" {
+  count  = var.internet_facing_lb ? 1 : 0
+  vpc_id = aws_vpc.eks.id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.lb[0].id
+  }
+  tags = { Name = "${local.prefix}-lb-public" }
+}
 resource "aws_route_table_association" "lb" {
   count          = 3
   subnet_id      = aws_subnet.lb[count.index].id
-  route_table_id = aws_route_table.eks.id
+  route_table_id = var.internet_facing_lb ? aws_route_table.lb_public[0].id : aws_route_table.eks.id
 }
 
 resource "aws_vpc_endpoint" "s3" {
@@ -176,7 +194,7 @@ resource "aws_subnet" "build_public" {
   count             = var.create_build_vpc ? 1 : 0
   vpc_id            = aws_vpc.build[0].id
   cidr_block        = cidrsubnet(var.build_vpc_cidr, 4, 0)
-  availability_zone = local.azs[0]
+  availability_zone = local.azs[var.build_nat_az_index]
   tags              = { Name = "${local.prefix}-build-public" }
 }
 resource "aws_subnet" "build_private" {
