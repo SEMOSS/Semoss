@@ -35,8 +35,10 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -69,6 +71,22 @@ public class AddToMasterDB {
 	private static final Logger classLogger = LogManager.getLogger(AddToMasterDB.class);
 
 	private LocalMasterConceptIdHash conceptIdHash = null;
+
+	/**
+	 * Logical names (lower case) already known for a conceptual name, for the
+	 * duration of one engine sync. Each conceptual name is read from the local
+	 * master at most once instead of once for every concept/property that uses it,
+	 * and names added during the sync are tracked here so they are not inserted
+	 * twice.
+	 */
+	private final Map<String, Set<String>> knownLogicalNames = new HashMap<>();
+
+	/**
+	 * Whether {@link #knownLogicalNames} holds every conceptual name in the local
+	 * master, so a name that is not in it has no logical names yet and need not be
+	 * looked up.
+	 */
+	private boolean knownLogicalNamesPreloaded = false;
 
 	/*
 	 *
@@ -130,6 +148,8 @@ public class AddToMasterDB {
 		try {
 			conn = localMaster.getConnection();
 			conceptIdHash = LocalMasterConceptIdHash.getInstance();
+			knownLogicalNames.clear();
+			preloadKnownLogicalNames();
 
 			String engineName = prop.getProperty(Constants.ENGINE_ALIAS);
 			if (engineName == null) {
@@ -272,6 +292,118 @@ public class AddToMasterDB {
 	}
 
 	/**
+	 * Logical names already stored for a conceptual name. Read from the local
+	 * master the first time a name is seen in this sync and cached after that.
+	 */
+	private Set<String> getKnownLogicalNames(String conceptualName) {
+		Set<String> known = this.knownLogicalNames.get(conceptualName);
+		if (known == null) {
+			known = new HashSet<>();
+			// when every name was preloaded, one that is missing has none yet
+			if (!this.knownLogicalNamesPreloaded) {
+				for (String logical : MasterDatabaseUtility.getAllLogicalNamesFromConceptualRDBMS(conceptualName)) {
+					if (logical != null) {
+						known.add(logical.toLowerCase());
+					}
+				}
+			}
+			this.knownLogicalNames.put(conceptualName, known);
+		}
+		return known;
+	}
+
+	/**
+	 * Reads the logical names of every conceptual name from the local master in
+	 * one query, instead of a query for each name as the sync meets it, which is
+	 * thousands of round trips for a large database. When the query fails, the
+	 * names are read one at a time.
+	 */
+	private void preloadKnownLogicalNames() {
+		this.knownLogicalNamesPreloaded = false;
+		long start = System.currentTimeMillis();
+		try {
+			Map<String, List<String>> all = MasterDatabaseUtility.getAllLogicalNamesByConceptualName();
+			for (Map.Entry<String, List<String>> entry : all.entrySet()) {
+				Set<String> known = new HashSet<>();
+				for (String logical : entry.getValue()) {
+					known.add(logical.toLowerCase());
+				}
+				this.knownLogicalNames.put(entry.getKey(), known);
+			}
+			this.knownLogicalNamesPreloaded = true;
+			classLogger.info("Preloaded the logical names of {} conceptual names in {} ms", all.size(),
+					System.currentTimeMillis() - start);
+		} catch (Exception e) {
+			this.knownLogicalNames.clear();
+			classLogger.warn("Failed to preload the logical names, so reading them one conceptual name at a time", e);
+		}
+	}
+
+	/**
+	 * Gets the id to use for a concept or property in the CONCEPT table and queues
+	 * the CONCEPT rows that are missing for it.
+	 *
+	 * Logical names are stored lower case, so they are compared lower case. The
+	 * previous comparison used the raw name, which never matched a name with an
+	 * upper case character and added another copy of that row on every sync.
+	 *
+	 * @param conceptPs      batch for the CONCEPT table
+	 * @param hashKey        key of the id in the concept id hash
+	 * @param conceptualName the conceptual name
+	 * @param logicals       the logical names the OWL has for the conceptual name
+	 * @return the id of the concept
+	 * @throws SQLException
+	 */
+	private String resolveConceptGuid(PreparedStatement conceptPs, String hashKey, String conceptualName,
+			Set<String> logicals) throws SQLException {
+		Set<String> known = getKnownLogicalNames(conceptualName);
+
+		if (this.conceptIdHash.containsKey(hashKey)) {
+			// this concept already exists
+			// so we will just grab the ID
+			String guid = this.conceptIdHash.get(hashKey);
+			// and add the logical names it does not have yet
+			for (String logical : logicals) {
+				String lowerLogical = logical.toLowerCase();
+				if (known.add(lowerLogical)) {
+					addConceptRow(conceptPs, guid, conceptualName, lowerLogical);
+				}
+			}
+			return guid;
+		}
+
+		// we need to create a new one
+		String guid = UUID.randomUUID().toString();
+		// store it in the hash
+		this.conceptIdHash.put(hashKey, guid);
+		// now insert it into the table
+		// TODO: we need to also store multiple logical names at some point
+		// right now, default is to add the conceptual name as a logical name
+		// and then all the logical names
+		Set<String> toInsert = new LinkedHashSet<>();
+		toInsert.add(conceptualName.toLowerCase());
+		for (String logical : logicals) {
+			toInsert.add(logical.toLowerCase());
+		}
+		for (String lowerLogical : toInsert) {
+			addConceptRow(conceptPs, guid, conceptualName, lowerLogical);
+		}
+		known.addAll(toInsert);
+		return guid;
+	}
+
+	private void addConceptRow(PreparedStatement conceptPs, String guid, String conceptualName, String logicalName)
+			throws SQLException {
+		int parameterIndex = 1;
+		conceptPs.setString(parameterIndex++, guid);
+		conceptPs.setString(parameterIndex++, conceptualName);
+		conceptPs.setString(parameterIndex++, logicalName);
+		conceptPs.setString(parameterIndex++, "NewDomain");
+		conceptPs.setString(parameterIndex++, "");
+		conceptPs.addBatch();
+	}
+
+	/**
 	 * Will add a concept and all of its properties into the local master This will
 	 * add the following information: The concept into the CONCEPT TABLE if it does
 	 * not already exist The properties of the concept into the CONCEPT TABLE if it
@@ -308,55 +440,7 @@ public class AddToMasterDB {
 		String conceptualName = owlReader.getConceptualName(conceptPhysicalUri);
 		Set<String> logicals = owlReader.getLogicalNames(conceptPhysicalUri);
 		// and check if it is already there or not
-		String conceptGuid = null;
-		if (this.conceptIdHash.containsKey(conceptualName + "_CONCEPTUAL")) {
-			// this concept already exists
-			// so we will just grab the ID
-			conceptGuid = this.conceptIdHash.get(conceptualName + "_CONCEPTUAL");
-
-			Collection<String> curLogicals = MasterDatabaseUtility
-					.getAllLogicalNamesFromConceptualRDBMS(conceptualName);
-			// add new logicals
-			if (!logicals.isEmpty()) {
-				for (String logical : logicals) {
-					if (!curLogicals.contains(logical)) {
-						parameterIndex = 1;
-						conceptPs.setString(parameterIndex++, conceptGuid);
-						conceptPs.setString(parameterIndex++, conceptualName);
-						conceptPs.setString(parameterIndex++, logical.toLowerCase());
-						conceptPs.setString(parameterIndex++, "NewDomain");
-						conceptPs.setString(parameterIndex++, "");
-						conceptPs.addBatch();
-					}
-				}
-			}
-		} else {
-			// we need to create a new one
-			conceptGuid = UUID.randomUUID().toString();
-			// store it in the hash
-			this.conceptIdHash.put(conceptualName + "_CONCEPTUAL", conceptGuid);
-			// now insert it into the table
-			// TODO: we need to also store multiple logical names at some point
-			// right now, default is to add the conceptual name as a logical name
-			parameterIndex = 1;
-			conceptPs.setString(parameterIndex++, conceptGuid);
-			conceptPs.setString(parameterIndex++, conceptualName);
-			conceptPs.setString(parameterIndex++, conceptualName.toLowerCase());
-			conceptPs.setString(parameterIndex++, "NewDomain");
-			conceptPs.setString(parameterIndex++, "");
-			conceptPs.addBatch();
-
-			// also add all the logical names
-			for (String logical : logicals) {
-				parameterIndex = 1;
-				conceptPs.setString(parameterIndex++, conceptGuid);
-				conceptPs.setString(parameterIndex++, conceptualName);
-				conceptPs.setString(parameterIndex++, logical.toLowerCase());
-				conceptPs.setString(parameterIndex++, "NewDomain");
-				conceptPs.setString(parameterIndex++, "");
-				conceptPs.addBatch();
-			}
-		}
+		String conceptGuid = resolveConceptGuid(conceptPs, conceptualName + "_CONCEPTUAL", conceptualName, logicals);
 
 		// now that we have either retrieved an existing concept id or made a new one
 		// we can add this to the ENGINECONCEPT table
@@ -486,56 +570,7 @@ public class AddToMasterDB {
 		Set<String> logicals = owlReader.getLogicalNames(propertyPhysicalUri);
 
 		// and check if it is already there or not
-		String propertyGuid = null;
-		if (this.conceptIdHash.containsKey(propertyConceptualName)) {
-			// this concept already exists
-			// so we will just grab the ID
-			propertyGuid = this.conceptIdHash.get(propertyConceptualName);
-
-			Collection<String> curLogicals = MasterDatabaseUtility
-					.getAllLogicalNamesFromConceptualRDBMS(propertyConceptualName);
-			// add new logicals
-			if (!logicals.isEmpty()) {
-				for (String logical : logicals) {
-					if (!curLogicals.contains(logical)) {
-						parameterIndex = 1;
-						conceptPs.setString(parameterIndex++, propertyGuid);
-						conceptPs.setString(parameterIndex++, propertyConceptualName);
-						conceptPs.setString(parameterIndex++, logical.toLowerCase());
-						conceptPs.setString(parameterIndex++, "NewDomain");
-						conceptPs.setString(parameterIndex++, "");
-						conceptPs.addBatch();
-					}
-				}
-			}
-		} else {
-			// we need to create a new one
-			propertyGuid = UUID.randomUUID().toString();
-			// store it in the hash
-			this.conceptIdHash.put(propertyConceptualName, propertyGuid);
-
-			// now insert it into the table
-			// TODO: we need to also store multiple logical names at some point
-			// right now, default is to add the conceptual name as a logical name
-			parameterIndex = 1;
-			conceptPs.setString(parameterIndex++, propertyGuid);
-			conceptPs.setString(parameterIndex++, propertyConceptualName);
-			conceptPs.setString(parameterIndex++, propertyConceptualName.toLowerCase());
-			conceptPs.setString(parameterIndex++, "NewDomain");
-			conceptPs.setString(parameterIndex++, "");
-			conceptPs.addBatch();
-
-			// also add all the logical names
-			for (String logical : logicals) {
-				parameterIndex = 1;
-				conceptPs.setString(parameterIndex++, propertyGuid);
-				conceptPs.setString(parameterIndex++, propertyConceptualName);
-				conceptPs.setString(parameterIndex++, logical.toLowerCase());
-				conceptPs.setString(parameterIndex++, "NewDomain");
-				conceptPs.setString(parameterIndex++, "");
-				conceptPs.addBatch();
-			}
-		}
+		String propertyGuid = resolveConceptGuid(conceptPs, propertyConceptualName, propertyConceptualName, logicals);
 
 		// now that we have either retrieved an existing property id or made a new one
 		// we can add this to the ENGINECONCEPT table
