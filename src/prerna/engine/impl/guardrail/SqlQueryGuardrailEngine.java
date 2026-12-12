@@ -42,6 +42,7 @@ import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.GuardrailTypeEnum;
 import prerna.engine.api.IEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.logging.IgnoreEngineLogging;
 import prerna.om.Insight;
@@ -143,8 +144,8 @@ public class SqlQueryGuardrailEngine extends AbstractGuardrailReactorFunctionEng
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		configurePolicy(smssProp);
 	}
 

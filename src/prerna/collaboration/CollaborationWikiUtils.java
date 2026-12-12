@@ -43,6 +43,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -55,6 +59,7 @@ import org.javatuples.Pair;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.cluster.util.ClusterUtil;
 import prerna.util.AssetUtility;
 
 /**
@@ -71,6 +76,16 @@ public final class CollaborationWikiUtils {
 	private static final Set<String> SYSTEM_FILES = Set.of("index.md", "log.md", "schema.md");
 	private static final Pattern ARCHIVE_LOG = Pattern.compile("^log-\\d{4}\\.md$");
 	private static final Pattern INLINE_AT = Pattern.compile("\\bat\\s*:\\s*([^,}\\r\\n]+)");
+	// a burst of wiki writes becomes one push this long after the first
+	private static final long PUSH_DELAY_SECONDS = 10;
+	private static final ScheduledExecutorService PUSHER = Executors.newSingleThreadScheduledExecutor(r -> {
+		Thread t = new Thread(r, "wiki-cluster-push");
+		t.setDaemon(true);
+		return t;
+	});
+	// asset projects with a push waiting, and what the wiki looked like at each one's last push
+	private static final Set<String> PUSH_PENDING = ConcurrentHashMap.newKeySet();
+	private static final Map<String, Long> PUSHED = new ConcurrentHashMap<>();
 	private static final int MAX_PROMPT_INDEX_LINES = 80;
 	private static final int MAX_PROMPT_INDEX_CHARS = 4_000;
 	private static final int MAX_RECENT_LOG_LINES = 25;
@@ -101,6 +116,11 @@ public final class CollaborationWikiUtils {
 	 * hand, can be reverted. A problem is logged and no more. Only the wiki folder is committed.
 	 */
 	public static void snapshot(User user, String message) {
+		commit(user, message);
+		schedulePush(user);
+	}
+
+	private static void commit(User user, String message) {
 		Path root = wikiDir(user);
 		if (root == null || !Files.isRegularFile(root.resolve("index.md"), LinkOption.NOFOLLOW_LINKS)) {
 			return;
@@ -135,6 +155,62 @@ public final class CollaborationWikiUtils {
 				classLogger.error("A change to the wiki could not be recorded in git", e);
 			}
 		}
+	}
+
+	/**
+	 * On a cluster, queues a push of the owner's asset project when the wiki differs from what was last pushed, so
+	 * pages survive a pod restart. Pushes are delayed and merged, and a failed one is logged and no more.
+	 */
+	private static void schedulePush(User user) {
+		if (!ClusterUtil.IS_CLUSTER) {
+			return;
+		}
+		Path root = wikiDir(user);
+		if (root == null || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		String projectId = user.getAssetProjectId(user.getPrimaryLogin());
+		Long last = PUSHED.get(projectId);
+		if (last != null && last == fingerprint(root)) {
+			return;
+		}
+		if (PUSH_PENDING.add(projectId)) {
+			PUSHER.schedule(() -> pushNow(projectId, root), PUSH_DELAY_SECONDS, TimeUnit.SECONDS);
+		}
+	}
+
+	private static void pushNow(String projectId, Path root) {
+		// cleared first, so a write during the push queues another
+		PUSH_PENDING.remove(projectId);
+		try {
+			long seen = fingerprint(root);
+			ClusterUtil.pushUserAsset(projectId);
+			PUSHED.put(projectId, seen);
+		} catch (Exception e) {
+			classLogger.error("The wiki could not be pushed to cluster storage", e);
+		}
+	}
+
+	/** A number that changes when any file under the wiki is added, removed, resized or touched. */
+	private static long fingerprint(Path root) {
+		long sum = 0;
+		try (Stream<Path> walk = Files.walk(root)) {
+			for (Path file : walk.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
+				long size = 0;
+				long modified = 0;
+				try {
+					size = Files.size(file);
+					modified = Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toMillis();
+				} catch (IOException e) {
+					// removed while walking: counts as gone
+					continue;
+				}
+				sum += (root.relativize(file).toString().hashCode() * 31L + size) * 31L + modified;
+			}
+		} catch (IOException e) {
+			classLogger.warn("Could not read the wiki to check for changes", e);
+		}
+		return sum;
 	}
 
 	/** Pages and notes the wiki keeps in git; a binary capture is not. */
@@ -339,8 +415,8 @@ public final class CollaborationWikiUtils {
 			Object role = profile == null || !(profile.get("role") instanceof Map<?, ?> r) ? null : r.get("value");
 			String title = first.isEmpty() ? "My notes" : first + "'s notes";
 			String domain = role == null || String.valueOf(role).isBlank()
-					? "What the owner has asked Teamwork to keep for later chats."
-					: "What the owner has asked Teamwork to keep for later chats, as a " + role + ".";
+					? "What the owner has asked " + CollaborationBrand.name() + " to keep for later chats."
+					: "What the owner has asked " + CollaborationBrand.name() + " to keep for later chats, as a " + role + ".";
 			ensureInitialized(user, title, domain);
 			snapshot(user, "notes: start");
 		} catch (RuntimeException e) {

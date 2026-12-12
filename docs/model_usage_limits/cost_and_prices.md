@@ -113,7 +113,7 @@ to fit the output in the cost left.
   rows logged before calls recorded a cost, priced per model at the model's base
   rates. No tier is used for those, since a window's prompt tokens added together
   would price every call as a long prompt. Such a row has no `COST_MICROS`, and
-  either no `USER_TYPE` or, once startup gives it one, `LOGGED_BEFORE_COST` set
+  either no `USER_TYPE` or `LOGGED_BEFORE_COST` set
   (`ModelInferenceLogsUtils.loggedBeforeCost`).
 
 ## Who changes prices

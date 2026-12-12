@@ -65,13 +65,10 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.AbstractDatabaseEngine;
 import prerna.engine.impl.InsightAdministrator;
 import prerna.engine.impl.SmssUtilities;
-import prerna.engine.impl.datastax.DataStaxGraphEngine;
-import prerna.engine.impl.neo4j.Neo4jEngine;
 import prerna.engine.impl.owl.AbstractOWLEngine;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.r.RNativeEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
-import prerna.engine.impl.tinker.JanusEngine;
 import prerna.engine.impl.tinker.TinkerEngine;
 import prerna.engine.impl.tinker.TinkerEngine.TINKER_DRIVER;
 import prerna.io.connector.secrets.ISecrets;
@@ -552,10 +549,9 @@ public final class UploadUtilities {
 					TinkerEngine.class.getName(), newLine, tab);
 
 			// tinker-specific properties
-			// neo4j does not have an extension
-			// basefolder/db/engine/engine
+			// basefolder/db/engine/engine.driverTypeExtension
 			String tinkerFilePath = " @BaseFolder@" + DIR_SEPARATOR + "db" + DIR_SEPARATOR + "@ENGINE@" + DIR_SEPARATOR
-					+ databaseName;
+					+ databaseName + "." + tinkerDriverType;
 			if (tinkerFilePath.contains("\\")) {
 				tinkerFilePath = tinkerFilePath.replace("\\", "/");
 			}
@@ -567,25 +563,13 @@ public final class UploadUtilities {
 				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
 				properties.put(Constants.OWL, owlFile.getName());
 				properties.put(Constants.TINKER_DRIVER, tinkerDriverType);
-				// if neo4j, point to the folder
-				if (tinkerDriverType == TINKER_DRIVER.NEO4J) {
-					properties.put(Constants.TINKER_FILE, tinkerFilePath);
-				} else {
-					// basefolder/db/engine/engine.driverTypeExtension
-					properties.put(Constants.TINKER_FILE, tinkerFilePath + "." + tinkerDriverType);
-				}
+				properties.put(Constants.TINKER_FILE, tinkerFilePath);
 
 				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
 			} else {
 				bufferedWriter.write(newLine);
 				writeSmssProperty(bufferedWriter, Constants.TINKER_DRIVER, tinkerDriverType);
-				// if neo4j, point to the folder
-				if (tinkerDriverType == TINKER_DRIVER.NEO4J) {
-					writeSmssProperty(bufferedWriter, Constants.TINKER_FILE, tinkerFilePath);
-				} else {
-					// basefolder/db/engine/engine.driverTypeExtension
-					writeSmssProperty(bufferedWriter, Constants.TINKER_FILE, tinkerFilePath + "." + tinkerDriverType);
-				}
+				writeSmssProperty(bufferedWriter, Constants.TINKER_FILE, tinkerFilePath);
 			}
 			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException ex) {
@@ -706,94 +690,6 @@ public final class UploadUtilities {
 	}
 
 	/**
-	 * Generate a janus database smss
-	 * 
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param janusConfPath
-	 * @param typeMap
-	 * @param nameMap
-	 * @return
-	 * @throws IOException
-	 */
-	public static File createTemporaryJanusGraphSmss(String databaseId, String databaseName, File owlFile,
-			String janusConfPath, Map<String, String> typeMap, Map<String, String> nameMap, boolean useLabel)
-			throws IOException {
-
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-
-		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
-
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
-		File dbTempSmss = new File(dbTempSmssLoc);
-		if (dbTempSmss.exists()) {
-			dbTempSmss.delete();
-		}
-
-		final String newLine = "\n";
-		final String tab = "\t";
-
-		// also write the base properties
-		try (FileWriter writer = new FileWriter(dbTempSmssLoc);
-				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
-			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile, JanusEngine.class.getName(),
-					newLine, tab);
-
-			// janus conf file location
-			// we will want to parameterize this
-			File f = new File(janusConfPath);
-			String fileBasePath = f.getParent();
-			janusConfPath = janusConfPath.replace(fileBasePath,
-					"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
-
-			if (janusConfPath.contains("\\")) {
-				janusConfPath = janusConfPath.replace("\\", "/");
-			}
-
-			if (secretStore != null) {
-				Map<String, Object> properties = new HashMap<>();
-				properties.put(Constants.ENGINE, databaseId);
-				properties.put(Constants.ENGINE_ALIAS, databaseName);
-				properties.put(Constants.ENGINE_TYPE, JanusEngine.class.getName());
-				properties.put(Constants.OWL, owlFile.getName());
-
-				properties.put(Constants.JANUS_CONF, janusConfPath);
-				if (useLabel) {
-					properties.put(Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
-
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
-			} else {
-				bufferedWriter.write(newLine);
-				writeSmssProperty(bufferedWriter, Constants.JANUS_CONF, janusConfPath);
-				// type map
-				// if we use the label we do not need the type map
-				if (useLabel) {
-					writeSmssProperty(bufferedWriter, Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					writeSmssProperty(bufferedWriter, Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				// name map
-				writeSmssProperty(bufferedWriter, Constants.NAME_MAP, GSON.toJson(nameMap));
-			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
-		} catch (IOException ex) {
-			classLogger.error("Failed to write JanusGraph database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
-			throw new IOException("Could not generate database smss file");
-		}
-
-		return dbTempSmss;
-	}
-
-	/**
 	 * Generate a tinker smss
 	 * 
 	 * @param databaseId
@@ -834,13 +730,10 @@ public final class UploadUtilities {
 
 			// tinker file location
 			// we will want to parameterize this
-			// if it is not a Neo4j as we do not move this onto the server yet
-			if (tinkerDriverType != TinkerEngine.TINKER_DRIVER.NEO4J) {
-				File f = new File(tinkerFilePath);
-				String fileBasePath = f.getParent();
-				tinkerFilePath = tinkerFilePath.replace(fileBasePath,
-						"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
-			}
+			File f = new File(tinkerFilePath);
+			String fileBasePath = f.getParent();
+			tinkerFilePath = tinkerFilePath.replace(fileBasePath,
+					"@BaseFolder@" + DIR_SEPARATOR + Constants.DATABASE_FOLDER + DIR_SEPARATOR + "@ENGINE@");
 			if (tinkerFilePath.contains("\\")) {
 				tinkerFilePath = tinkerFilePath.replace("\\", "/");
 			}
@@ -880,256 +773,6 @@ public final class UploadUtilities {
 			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
 		} catch (IOException ex) {
 			classLogger.error("Failed to write external Tinker database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
-			throw new IOException("Could not generate database smss file");
-		}
-
-		return dbTempSmss;
-	}
-
-	/**
-	 * Generate a temporary datastax smss
-	 * 
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param host
-	 * @param port
-	 * @param username
-	 * @param password
-	 * @param graphname
-	 * @param typeMap
-	 * @param nameMap
-	 * @param tinkerDriverType
-	 * @return
-	 * @throws IOException
-	 */
-	public static File createTemporaryDatastaxSmss(String databaseId, String databaseName, File owlFile, String host,
-			String port, String username, String password, String graphName, Map<String, String> typeMap,
-			Map<String, String> nameMap, boolean useLabel) throws IOException {
-
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-
-		String dbTempSmssLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
-
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
-		File dbTempSmss = new File(dbTempSmssLoc);
-		if (dbTempSmss.exists()) {
-			dbTempSmss.delete();
-		}
-
-		final String newLine = "\n";
-		final String tab = "\t";
-
-		// also write the base properties
-		try (FileWriter writer = new FileWriter(dbTempSmssLoc);
-				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
-			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile,
-					DataStaxGraphEngine.class.getName(), newLine, tab);
-
-			if (secretStore != null) {
-				Map<String, Object> properties = new HashMap<>();
-				properties.put(Constants.ENGINE, databaseId);
-				properties.put(Constants.ENGINE_ALIAS, databaseName);
-				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
-				properties.put(Constants.OWL, owlFile.getName());
-
-				properties.put("HOST", host);
-				properties.put(Constants.PORT, port);
-				if (username != null) {
-					properties.put(Constants.USERNAME, username);
-				}
-				if (password != null) {
-					properties.put(Constants.PASSWORD, password);
-				}
-				properties.put("GRAPH_NAME", graphName);
-				if (useLabel) {
-					properties.put(Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
-
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
-			} else {
-				bufferedWriter.write(newLine);
-				// host + port
-				writeSmssProperty(bufferedWriter, "HOST", host);
-				writeSmssProperty(bufferedWriter, Constants.PORT, port);
-				if (username != null) {
-					writeSmssProperty(bufferedWriter, Constants.USERNAME, username);
-				}
-				if (password != null) {
-					writeSmssProperty(bufferedWriter, Constants.PASSWORD, password);
-				}
-				writeSmssProperty(bufferedWriter, "GRAPH_NAME", graphName);
-
-				// type map
-				if (useLabel) {
-					writeSmssProperty(bufferedWriter, Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					writeSmssProperty(bufferedWriter, Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				// name map
-				writeSmssProperty(bufferedWriter, Constants.NAME_MAP, GSON.toJson(nameMap));
-			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
-		} catch (IOException ex) {
-			classLogger.error("Failed to write DataStax database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
-			throw new IOException("Could not generate database smss file");
-		}
-
-		return dbTempSmss;
-	}
-
-	/**
-	 * Generate a neo4j smss
-	 *
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param connectionStringKey
-	 * @param username
-	 * @param password
-	 * @return
-	 * @throws IOException
-	 */
-	public static File createTemporaryExternalNeo4jSmss(String databaseId, String databaseName, File owlFile,
-			String connectionStringKey, String username, String password, Map<String, String> typeMap,
-			Map<String, String> nameMap, boolean useLabel) throws IOException {
-
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-
-		String dbTempNeo4jLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
-
-		File dbTempSmss = new File(dbTempNeo4jLoc);
-		if (dbTempSmss.exists()) {
-			dbTempSmss.delete();
-		}
-
-		final String newLine = "\n";
-		final String tab = "\t";
-
-		// also write the base properties
-		try (FileWriter writer = new FileWriter(dbTempNeo4jLoc);
-				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
-			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile, Neo4jEngine.class.getName(),
-					newLine, tab);
-
-			if (secretStore != null) {
-				Map<String, Object> properties = new HashMap<>();
-				properties.put(Constants.ENGINE, databaseId);
-				properties.put(Constants.ENGINE_ALIAS, databaseName);
-				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
-				properties.put(Constants.OWL, owlFile.getName());
-
-				properties.put(Constants.CONNECTION_URL, connectionStringKey);
-				properties.put(Constants.USERNAME, username);
-				properties.put(Constants.PASSWORD, password);
-				if (useLabel) {
-					properties.put(Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
-
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
-			} else {
-				bufferedWriter.write(newLine);
-				// neo4j external properties
-				writeSmssProperty(bufferedWriter, Constants.CONNECTION_URL, connectionStringKey);
-				writeSmssProperty(bufferedWriter, Constants.USERNAME, username);
-				writeSmssProperty(bufferedWriter, Constants.PASSWORD, password);
-				// type map
-				if (useLabel) {
-					writeSmssProperty(bufferedWriter, Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					writeSmssProperty(bufferedWriter, Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				// name map
-				writeSmssProperty(bufferedWriter, Constants.NAME_MAP, GSON.toJson(nameMap));
-			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
-		} catch (IOException ex) {
-			classLogger.error("Failed to write external Neo4j database smss file for database {}: {}", databaseName,
-					ex.getMessage(), ex);
-			throw new IOException("Could not generate database smss file");
-		}
-
-		return dbTempSmss;
-	}
-
-	/**
-	 * Generate a neo4j smss
-	 *
-	 * @param databaseId
-	 * @param databaseName
-	 * @param owlFile
-	 * @param filePath
-	 * @return
-	 * @throws IOException
-	 */
-	public static File createTemporaryEmbeddedNeo4jSmss(String databaseId, String databaseName, File owlFile,
-			String filePath, Map<String, String> typeMap, Map<String, String> nameMap, boolean useLabel)
-			throws IOException {
-
-		ISecrets secretStore = SecretsFactory.getSecretConnector();
-
-		String dbTempNeo4jLoc = getEngineTempSmssLoc(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName);
-
-		// i am okay with deleting the .temp if it exists
-		// we dont leave this around
-		// and they should be deleted after loading
-		// so ideally this would never happen...
-		File dbTempSmss = new File(dbTempNeo4jLoc);
-		if (dbTempSmss.exists()) {
-			dbTempSmss.delete();
-		}
-
-		final String newLine = "\n";
-		final String tab = "\t";
-
-		// also write the base properties
-		try (FileWriter writer = new FileWriter(dbTempNeo4jLoc);
-				BufferedWriter bufferedWriter = new BufferedWriter(writer)) {
-			writeDefaultDatabaseSettings(bufferedWriter, databaseId, databaseName, owlFile, Neo4jEngine.class.getName(),
-					newLine, tab);
-
-			if (secretStore != null) {
-				Map<String, Object> properties = new HashMap<>();
-				properties.put(Constants.ENGINE, databaseId);
-				properties.put(Constants.ENGINE_ALIAS, databaseName);
-				properties.put(Constants.ENGINE_TYPE, TinkerEngine.class.getName());
-				properties.put(Constants.OWL, owlFile.getName());
-
-				properties.put(Constants.NEO4J_FILE, filePath);
-				if (useLabel) {
-					properties.put(Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					properties.put(Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				properties.put(Constants.NAME_MAP, GSON.toJson(nameMap));
-
-				secretStore.writeEngineSecrets(IEngine.CATALOG_TYPE.DATABASE, databaseId, databaseName, properties);
-			} else {
-				bufferedWriter.write(newLine);
-				// neo4j external properties
-				writeSmssProperty(bufferedWriter, Constants.NEO4J_FILE, filePath);
-				if (useLabel) {
-					writeSmssProperty(bufferedWriter, Constants.TINKER_USE_LABEL, useLabel);
-				} else {
-					writeSmssProperty(bufferedWriter, Constants.TYPE_MAP, GSON.toJson(typeMap));
-				}
-				// name map
-				writeSmssProperty(bufferedWriter, Constants.NAME_MAP, GSON.toJson(nameMap));
-			}
-			writeSmssProperty(bufferedWriter, IEngine.PIPELINE, "pipeline.json");
-		} catch (IOException ex) {
-			classLogger.error("Failed to write embedded Neo4j database smss file for database {}: {}", databaseName,
 					ex.getMessage(), ex);
 			throw new IOException("Could not generate database smss file");
 		}

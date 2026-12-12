@@ -38,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -57,11 +58,13 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.apache.commons.io.IOUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.gson.Gson;
+import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.algorithm.api.ITableDataFrame;
 import prerna.algorithm.api.SemossDataType;
@@ -79,6 +82,7 @@ import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.Join;
+import prerna.security.SecretRedactor;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -266,24 +270,52 @@ public abstract class AbstractSqlQueryUtil {
 		// create the iterator
 		Connection conn;
 		try {
-			if (userName == null && password == null) {
-				conn = DriverManager.getConnection(connectionUrl);
-			} else {
-				conn = DriverManager.getConnection(connectionUrl, userName, password);
-			}
+			conn = connect(connectionUrl, userName, password);
 		} catch (SQLException e) {
 			// 90048 = file written by H2 1.x, which 2.x cannot open
 			if (type == RdbmsTypeEnum.H2_DB && e.getErrorCode() == 90048) {
-				String message = "H2 database at " + connectionUrl
+				// the settings after the first ; can hold a password
+				String message = "H2 database at " + StringUtils.substringBefore(connectionUrl, ";")
 						+ " is in the old H2 1.x format. Run the SEMOSS h2-update-utility before starting this version.";
 				classLogger.error(message, e);
 				throw new SQLException(message, e);
 			}
-			classLogger.error("Failed to establish database connection to {}: {}", connectionUrl, e.getMessage(), e);
+			// the url can hold credentials, and some drivers repeat it in their errors
+			Throwable reason = SecretRedactor.redactException(e, connectionUrl, password);
+			classLogger.error("Failed to establish a {} connection: {}", type, reason.getMessage(), reason);
 			throw new SQLException("Could not get connection.");
 		}
 
 		return conn;
+	}
+
+	/**
+	 * Connects through the driver that accepts the url, so a connection that fails
+	 * carries that driver's reason. {@link DriverManager#getConnection} tries every
+	 * driver in turn and reports the first error, which can come from a driver of
+	 * another database.
+	 *
+	 * @param connectionUrl the JDBC url
+	 * @param userName      the user name, or null when the url holds it
+	 * @param password      the password, or null when the url holds it
+	 * @return the connection
+	 * @throws SQLException if no driver accepts the url or the driver cannot
+	 *                      connect
+	 */
+	private static Connection connect(String connectionUrl, String userName, String password) throws SQLException {
+		Properties credentials = new Properties();
+		if (userName != null) {
+			credentials.setProperty("user", userName);
+		}
+		if (password != null) {
+			credentials.setProperty("password", password);
+		}
+		Driver driver = DriverManager.getDriver(connectionUrl);
+		Connection connection = driver.connect(connectionUrl, credentials);
+		if (connection == null) {
+			throw new SQLException("JDBC driver " + driver.getClass().getName() + " did not open a connection");
+		}
+		return connection;
 	}
 
 	/**
@@ -294,6 +326,14 @@ public abstract class AbstractSqlQueryUtil {
 	 * @param con
 	 */
 	public abstract void enhanceConnection(Connection con);
+
+	/**
+	 * Use this when we need to set any properties on the connection pool for this
+	 * RDBMS type Example ::: A driver that only opens read only connections
+	 * 
+	 * @param dataSource
+	 */
+	public abstract void enhanceDataSource(HikariDataSource dataSource);
 
 	/**
 	 * Initialize the type conversion map to account for sql discrepancies in type
@@ -313,9 +353,9 @@ public abstract class AbstractSqlQueryUtil {
 	 * Replace a conneciton url to a file based db (H2, SQLite) with
 	 * "@BaseFolder@/db/@ENGINE@"
 	 * <p>
-	 * In {@link RDBMSNativeEngine#open(Properties) method we call {@link
-	 * #fillFileParameterizedConnectionUrl(String, String, String)} to turn back
-	 * into a useable conneciton url
+	 * In {@link RDBMSNativeEngine#open(Properties)} method we call
+	 * {@link #fillFileParameterizedConnectionUrl(String, String, String)} to turn
+	 * back into a usable connection url
 	 * </p>
 	 * 
 	 * @param connectionUrl
@@ -1184,6 +1224,16 @@ public abstract class AbstractSqlQueryUtil {
 	 */
 	public String getArithmeticDataTypeName() {
 		return "DECIMAL";
+	}
+
+	/**
+	 * Get the RDBMS type that a column which is not text is cast to when it is
+	 * searched with LIKE
+	 * 
+	 * @return the type name used in the CAST of the searched column
+	 */
+	public String getTextSearchDataTypeName() {
+		return "CHAR(50)";
 	}
 
 	/**

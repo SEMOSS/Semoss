@@ -45,6 +45,7 @@ import org.json.JSONObject;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.engine.api.IDatabaseEngine;
+import prerna.engine.api.IDatabaseEngine.DATABASE_TYPE;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IRDBMSEngine;
@@ -248,23 +249,13 @@ public class MakeDefaultRoomToolsForEngineReactor extends AbstractReactor {
 					+ "Only SELECT is supported by this tool. Build graph patterns and expressions using the actual "
 					+ "RDF classes, predicates, and literal types discovered from the data.";
 		}
-		if (engine instanceof IDatabaseEngine database && database.getDatabaseType() != null) {
-			switch (database.getDatabaseType()) {
-			case TINKER, JANUS_GRAPH, DATASTAX_GRAPH:
-				return context + "Graph query backend: Gremlin. Use reactor-help runPixel with the structured "
-						+ "Pixel route Database(database=[engineId]) | Select(logicalConcept__logicalProperty) | Collect(50); "
-						+ "replace the selector with names from this schema. The backend translates the query to Gremlin. "
-						+ "There is no GremlinQuery reactor or supported raw Gremlin string execution for these engines. "
-						+ "Do not use SqlQuery, SparqlQuery, or Query(\"g.V()...\"). Load the database exploration guide "
-						+ "for supported graph operations and result handling.";
-			case NEO4J:
-				return context + "Graph query dialect: Cypher, not Gremlin or SQL. Use the structured Pixel "
-						+ "Database | Select | Collect route with logical schema names through reactor-help runPixel. "
-						+ "SqlQuery and SparqlQuery are not supported for this engine. Check a specific native operation "
-						+ "only when needed; do not guess a CypherQuery or GremlinQuery reactor.";
-			default:
-				break;
-			}
+		if (engine instanceof IDatabaseEngine database && database.getDatabaseType() == DATABASE_TYPE.TINKER) {
+			return context + "Graph query backend: Gremlin. Use reactor-help runPixel with the structured "
+					+ "Pixel route Database(database=[engineId]) | Select(logicalConcept__logicalProperty) | Collect(50); "
+					+ "replace the selector with names from this schema. The backend translates the query to Gremlin. "
+					+ "There is no GremlinQuery reactor or supported raw Gremlin string execution for this engine. "
+					+ "Do not use SqlQuery, SparqlQuery, or Query(\"g.V()...\"). Load the database exploration guide "
+					+ "for supported graph operations and result handling.";
 		}
 		return context + "No SQL or SPARQL query tool was selected for this implementation. Inspect the schema "
 				+ "and consult the database skill for its supported route; do not assume SQL. "

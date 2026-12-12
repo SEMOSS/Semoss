@@ -42,6 +42,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 
@@ -56,8 +57,8 @@ public class RESTFunctionEngine extends AbstractFunctionEngine {
 	private String contentType = "JSON";
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.httpMethod = smssProp.getProperty("HTTP_METHOD");
 		if (this.httpMethod == null || (this.httpMethod = this.httpMethod.trim().toUpperCase()).isEmpty()

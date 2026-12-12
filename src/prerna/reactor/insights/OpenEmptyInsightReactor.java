@@ -63,7 +63,7 @@ public class OpenEmptyInsightReactor extends AbstractInsightReactor {
 			List<String> recipe = getRecipe();
 			if (recipe != null) {
 				for (String r : recipe) {
-					newRecipe.add(Utility.decodeURIComponent(r));
+					newRecipe.add(Utility.decodeURIComponentWhenEncoded(r));
 				}
 			}
 		} catch (IllegalArgumentException e) {

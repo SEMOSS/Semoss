@@ -771,7 +771,7 @@ final class AutomationRunExecutionService {
 		try {
 			Map<String, Object> config = (Map<String, Object>) node.get(AutomationConstants.NODE_FIELD_CONFIG);
 			Object value = AutomationDataExtractExecutor.execute(config, context.values(), nodeId, path -> {
-				String expression = "GetInsightAssetsBase64(filePath=" + AutomationRuntimeUtils.GSON.toJson(path)
+				String expression = "GetInsightAssetsBase64(filePath=" + AutomationRuntimeUtils.toPixelJson(path)
 						+ ");";
 				Object encoded = pixelExecutor.execute(expression);
 				if (!(encoded instanceof String text)) {
@@ -1488,7 +1488,7 @@ final class AutomationRunExecutionService {
 					"App Pixel node '" + nodeId + "' appId");
 			String expression = (String) config.get(AutomationConstants.CONFIG_PIXEL);
 			if (appIdValue != null && !appIdValue.toString().isBlank()) {
-				expression = "LoadApp(project=" + AutomationRuntimeUtils.GSON.toJson(appIdValue.toString()) + "); "
+				expression = "LoadApp(project=" + AutomationRuntimeUtils.toPixelJson(appIdValue.toString()) + "); "
 						+ expression;
 			}
 			Object value = pixelExecutor.execute(expression);

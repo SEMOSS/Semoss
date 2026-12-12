@@ -171,7 +171,7 @@ class AddDigitalTwinReactorUnitTests {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		NounStore store = new NounStore("add-digital-twin-test");
-		store.makeNoun(AbstractWorkspaceReactor.NAME).addLiteral(name);
+		store.makeGenRowStruct(AbstractWorkspaceReactor.NAME).addLiteral(name);
 		AddDigitalTwinReactor reactor = new AddDigitalTwinReactor();
 		reactor.setInsight(insight);
 		reactor.setNounStore(store);

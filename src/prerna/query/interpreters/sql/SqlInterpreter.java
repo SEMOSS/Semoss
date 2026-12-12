@@ -73,6 +73,7 @@ import prerna.query.querystruct.selectors.QueryColumnOrderBySelector.ORDER_BY_DI
 import prerna.query.querystruct.selectors.QueryColumnSelector;
 import prerna.query.querystruct.selectors.QueryConstantSelector;
 import prerna.query.querystruct.selectors.QueryCustomOrderBy;
+import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.query.querystruct.selectors.QueryIfSelector;
 import prerna.query.querystruct.selectors.QueryOpaqueSelector;
@@ -81,7 +82,6 @@ import prerna.reactor.qs.SubQueryExpression;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
-import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -185,8 +185,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 		StringBuilder query = new StringBuilder("SELECT ");
 		String distinct = "";
-		if (((SelectQueryStruct) this.qs).isDistinct()) {
-			distinct = "DISTINCT ";
+		if (selectsDistinctRows()) {
+			distinct = getDistinctSyntax();
 		}
 
 		// do we have a custom from?
@@ -259,6 +259,56 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 
 		return query.toString();
+	}
+
+	/**
+	 * Whether the query removes repeated rows.
+	 * 
+	 * @return true to return each row once
+	 */
+	protected boolean selectsDistinctRows() {
+		return ((SelectQueryStruct) this.qs).isDistinct();
+	}
+
+	/**
+	 * Get the syntax that follows SELECT to return each row once
+	 * 
+	 * @return the syntax, with a space after it
+	 */
+	protected String getDistinctSyntax() {
+		return "DISTINCT ";
+	}
+
+	/**
+	 * Whether each row the query returns already stands for a group of rows. A
+	 * GROUP BY returns one row per group, and an aggregate alone returns one row.
+	 * 
+	 * @return true when the query groups or aggregates
+	 */
+	protected boolean returnsOneRowPerGroup() {
+		return !((SelectQueryStruct) this.qs).getGroupBy().isEmpty()
+				|| this.qs.getSelectors().stream().anyMatch(SqlInterpreter::hasAggregate);
+	}
+
+	/**
+	 * Whether a selector is an aggregate or is calculated from one, such as a sum
+	 * divided by a count.
+	 * 
+	 * @param selector the selector to look through, or null
+	 * @return true when an aggregate is found
+	 */
+	private static boolean hasAggregate(IQuerySelector selector) {
+		if (selector instanceof QueryFunctionSelector function) {
+			return QueryFunctionHelper.isAggregate(function.getFunction())
+					|| function.getInnerSelector().stream().anyMatch(SqlInterpreter::hasAggregate);
+		}
+		if (selector instanceof QueryArithmeticSelector arithmetic) {
+			return hasAggregate(arithmetic.getLeftSelector()) || hasAggregate(arithmetic.getRightSelector());
+		}
+		if (selector instanceof QueryIfSelector conditional) {
+			return hasAggregate(conditional.getPrecedent()) || hasAggregate(conditional.getAntecedent());
+		}
+		return false;
 	}
 
 	//////////////////////////// adding selectors
@@ -395,13 +445,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					}
 				}
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to get the value of a subquery used as a constant", e);
 			} finally {
 				if (innerTask != null) {
 					try {
 						innerTask.close();
 					} catch (IOException e) {
-						classLogger.error(Constants.STACKTRACE, e);
+						classLogger.error("Failed to close the task of a subquery used as a constant", e);
 					}
 				}
 			}
@@ -639,7 +689,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		try {
 			innerInterpreter = this.getClass().getDeclaredConstructor().newInstance();
 		} catch (Exception e) {
-			logger.error(Constants.STACKTRACE, e);
+			logger.error("Failed to create a {} for a subquery join", this.getClass().getSimpleName(), e);
 		}
 		if (innerInterpreter == null) {
 			throw new NullPointerException("innerInterpreter cannot be null here.");
@@ -940,7 +990,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		try {
 			innerInterpreter = this.getClass().getDeclaredConstructor().newInstance();
 		} catch (Exception e) {
-			logger.error(Constants.STACKTRACE, e);
+			logger.error("Failed to create a {} for a subquery filter", this.getClass().getSimpleName(), e);
 		}
 		if (innerInterpreter == null) {
 			throw new NullPointerException("innerInterpreter cannot be null here.");
@@ -1077,33 +1127,26 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				newObjects.add(objects.get(i));
 				// always process as string
 				String myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
-				filterBuilder.append("( LOWER(");
-				boolean cast = SemossDataType.convertStringToDataType(leftDataType) != SemossDataType.STRING;
-				if (cast) {
-					filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as CHAR(50))");
-				} else {
-					filterBuilder.append(leftSelectorExpression);
+				String searchedText = leftSelectorExpression;
+				SemossDataType leftType = SemossDataType.convertStringToDataType(leftDataType);
+				if (leftType != SemossDataType.STRING) {
+					searchedText = buildTextCast(leftSelectorExpression, leftType);
 				}
-				filterBuilder.append(") " + thisFilterSearch + " (").append(myFilterFormatted.toLowerCase())
-						.append(")");
+				filterBuilder.append("( ")
+						.append(buildTextSearch(searchedText, thisFilterSearch, myFilterFormatted.toLowerCase()));
 				i++;
 				for (; i < size; i++) {
 					newObjects = new ArrayList<>();
 					newObjects.add(objects.get(i));
 					// always process as string
 					myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
-					filterBuilder.append(" OR LOWER(");
-					if (cast) {
-						filterBuilder.append("CAST(").append(leftSelectorExpression).append(" as CHAR(50))");
-					} else {
-						filterBuilder.append(leftSelectorExpression);
-					}
-					filterBuilder.append(") " + thisFilterSearch + " (").append(myFilterFormatted.toLowerCase())
-							.append(")");
+					filterBuilder.append(" OR ")
+							.append(buildTextSearch(searchedText, thisFilterSearch, myFilterFormatted.toLowerCase()));
 				}
 				filterBuilder.append(")");
 			} else {
-				filterBuilder.append("(").append(leftSelectorExpression).append(")");
+				filterBuilder.append("(").append(buildComparedColumn(leftSelectorExpression, leftDataType, objects))
+						.append(")");
 				String myFilterFormatted = getFormatedObject(leftDataType, objects, thisComparator);
 
 				if (thisComparator.trim().equals("==")) {
@@ -1121,6 +1164,41 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 
 		return filterBuilder;
+	}
+
+	/**
+	 * Build the column that a filter compares with its values
+	 * 
+	 * @param column   the SQL of the column
+	 * @param dataType the type of the column, or null when it is not known
+	 * @param values   the values it is compared with, without nulls
+	 * @return the SQL to compare
+	 */
+	protected String buildComparedColumn(String column, String dataType, List<Object> values) {
+		return column;
+	}
+
+	/**
+	 * Build the text of a column that is not text, so it can be searched
+	 * 
+	 * @param column the SQL of the column
+	 * @param type   the type of the column, or null when it is not known
+	 * @return the SQL of the text
+	 */
+	protected String buildTextCast(String column, SemossDataType type) {
+		return "CAST(" + column + " as " + this.queryUtil.getTextSearchDataTypeName() + ")";
+	}
+
+	/**
+	 * Build the search of a text value for a pattern, ignoring case
+	 * 
+	 * @param text       the SQL of the value to search
+	 * @param comparator LIKE or NOT LIKE, with a space on each side
+	 * @param pattern    the quoted pattern in lower case
+	 * @return the SQL of the search
+	 */
+	protected String buildTextSearch(String text, String comparator, String pattern) {
+		return "LOWER(" + text + ") " + comparator + " (" + pattern + ")";
 	}
 
 	/**
@@ -1567,7 +1645,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 
 				StringBuilder thisSort = createCustomOrderBy(identifier, customOrder);
 				this.orderBys.add(thisSort);
-				if (((SelectQueryStruct) this.qs).isDistinct()) {
+				if (selectsDistinctRows()) {
 					this.orderBySelectors.add(thisSort);
 				}
 			}
@@ -1966,7 +2044,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					retArr.add(new String[] { fromTable, fromCol, toTable, toCol });
 				}
 			} catch (QueryEvaluationException e) {
-				logger.error("ERROR in query for metadata ::: predURI = " + predURI);
+				logger.error("Failed to query the metadata of relationship {}", predURI, e);
 			}
 		}
 		// if everything is provided

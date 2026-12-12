@@ -54,6 +54,12 @@ import prerna.usertracking.AuditEventType;
 import prerna.usertracking.UserAuditTrailUtils;
 import prerna.util.Utility;
 
+/**
+ * Removes scheduled jobs. Each job leaves Quartz, with every trigger that fires
+ * it, before its SMSS_JOB_RECIPES row and tags are deleted, so a job Quartz
+ * could still run is never hidden from the job list. A run already going when
+ * its job is removed finishes, and no run starts after it.
+ */
 public class RemoveJobFromDBReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(RemoveJobFromDBReactor.class);
@@ -117,21 +123,23 @@ public class RemoveJobFromDBReactor extends AbstractReactor {
 				continue;
 			}
 
-			// Quartz job deletion
+			JobKey jobKey = JobKey.jobKey(jobId, jobGroup);
+			boolean inQuartz;
 			try {
-				JobKey job = JobKey.jobKey(jobId, jobGroup);
-				if (scheduler.checkExists(job)) {
-					jobDeleted = scheduler.deleteJob(job);
-				}
+				inQuartz = scheduler.checkExists(jobKey);
 			} catch (SchedulerException se) {
-				classLogger.error("Failed to delete Quartz job for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
+				classLogger.error("Failed to look up Quartz job for jobId '{}', jobGroup '{}': {}", jobId, jobGroup,
 						se.getMessage(), se);
-				jobDeleted = false;
+				jobDeletionResult.get("failed").add(jobId);
+				continue;
 			}
 
-			// Remove from SMSS_JOB_RECIPES table if it exists
-			if (SchedulerDatabaseUtility.existsInJobRecipesTable(jobId, jobGroup)) {
-				SchedulerDatabaseUtility.removeFromJobRecipesTable(jobId, jobGroup);
+			// a job id sent with a group it is not in finds nothing to remove
+			if (inQuartz || SchedulerDatabaseUtility.existsInJobRecipesTable(jobId, jobGroup)) {
+				// the job's row goes only once Quartz can no longer run it, and stays when
+				// either step fails, so the job stays listed while it could still run
+				jobDeleted = removeFromQuartz(scheduler, jobKey)
+						&& SchedulerDatabaseUtility.removeFromJobRecipesTable(jobId, jobGroup);
 			}
 
 			// Add jobId in the map based on deletion outcome
@@ -150,6 +158,30 @@ public class RemoveJobFromDBReactor extends AbstractReactor {
 		}
 
 		return retNoun;
+	}
+
+	/**
+	 * Removes a job from Quartz with every trigger that fires it: its schedule and
+	 * any run started now that has not begun.
+	 *
+	 * @param scheduler the scheduler
+	 * @param jobKey    the job to remove
+	 * @return true when Quartz holds neither the job nor a trigger of it afterward
+	 */
+	private static boolean removeFromQuartz(Scheduler scheduler, JobKey jobKey) {
+		try {
+			scheduler.deleteJob(jobKey);
+			if (scheduler.checkExists(jobKey) || !scheduler.getTriggersOfJob(jobKey).isEmpty()) {
+				classLogger.error("Quartz still holds job '{}' or a trigger of it after removing it",
+						Utility.cleanLogString(jobKey.toString()));
+				return false;
+			}
+			return true;
+		} catch (SchedulerException se) {
+			classLogger.error("Failed to remove Quartz job '{}': {}", Utility.cleanLogString(jobKey.toString()),
+					se.getMessage(), se);
+			return false;
+		}
 	}
 
 	/**
@@ -206,8 +238,12 @@ public class RemoveJobFromDBReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"This reactor deletes multiple jobs from both Quartz Scheduler and SMSS_JOB_RECIPES table, ensuring proper permission before deletion.")
+		return super.getReactorDefinition().description("""
+				Removes scheduled jobs. Each job leaves the scheduler, with every trigger that fires it, \
+				before its stored recipe and tags are deleted; a job either step fails for stays listed. \
+				A run already going finishes, and no run starts after it. The jobs' run history stays. \
+				Returns the ids removed as success and the others as failed. The user must be an admin \
+				or an editor of each job's group.""")
 				.key(ReactorKeysEnum.JOB_ID,
 						"Job IDs to delete. This list should have a corresponding entry in "
 								+ ReactorKeysEnum.JOB_GROUP.getKey())

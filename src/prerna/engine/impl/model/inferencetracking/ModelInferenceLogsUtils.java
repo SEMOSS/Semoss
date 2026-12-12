@@ -31,7 +31,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -62,9 +61,8 @@ import com.google.gson.ToNumberPolicy;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.auth.User;
-import prerna.auth.utils.LoginFilters;
-import prerna.auth.utils.LoginTypeFill;
 import prerna.auth.access.ModelUsageLimitRule.Metric;
+import prerna.auth.utils.LoginFilters;
 import prerna.engine.api.IHeadersDataRow;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
@@ -118,45 +116,7 @@ public class ModelInferenceLogsUtils {
 	// WORKSPACE_RESOURCE.RESOURCE_TYPE of a skill attached to a workspace
 	private static final String SKILL_RESOURCE_TYPE = "SKILL";
 
-	// A room with no login type takes the one its own model calls, or its own agent
-	// runs, were logged with, when they agree on one
-	private static final String FILL_ROOM_TYPES_FROM_MESSAGES = fillTypeFromRows("ROOM", "MESSAGE",
-			"s.ROOM_ID = ROOM.ROOM_ID AND s.USER_ID = ROOM.USER_ID");
-	private static final String FILL_ROOM_TYPES_FROM_RUNS = fillTypeFromRows("ROOM", "AGENT_RUN",
-			"s.ROOM_ID = ROOM.ROOM_ID AND s.USER_ID = ROOM.USER_ID");
-	// An action the run's owner decides takes the run's login type
-	private static final String FILL_ACTION_TYPES_FROM_RUNS = fillTypeFromRows("AGENT_RUN_ACTION", "AGENT_RUN",
-			"s.RUN_ID = AGENT_RUN_ACTION.RUN_ID AND s.USER_ID = AGENT_RUN_ACTION.USER_ID");
-
-	// The tables that store a user id beside its login type, given the type of the
-	// id's oldest login when they have none. MESSAGE is too large to fill before
-	// startup goes on, and fillMessageLoginTypesInBackground types it on a thread
-	private static final List<UserColumns> USER_COLUMNS = List.of(new UserColumns("ROOM", "USER_ID", "USER_TYPE"),
-			new UserColumns("AGENT_RUN", "USER_ID", "USER_TYPE"),
-			new UserColumns("AGENT_RUN_ACTION", "USER_ID", "USER_TYPE"),
-			new UserColumns("WORKSPACE", "OWNER", "OWNER_TYPE"), new UserColumns("AGENT", "AUTHOR", "AUTHOR_TYPE"));
-
 	static boolean initialized = false;
-
-	/**
-	 * A table's user id column and the login type column beside it.
-	 *
-	 * @param table      the table
-	 * @param idColumn   the user id column
-	 * @param typeColumn the login type column
-	 */
-	private record UserColumns(String table, String idColumn, String typeColumn) {
-	}
-
-	/**
-	 * Which of ROOM_ID and MODEL_ID an existing ROOM or MESSAGE table lacks before
-	 * the schema sync, which adds them.
-	 *
-	 * @param roomId  whether ROOM or MESSAGE lacks ROOM_ID
-	 * @param modelId whether ROOM or MESSAGE lacks MODEL_ID
-	 */
-	private record MissingIdColumns(boolean roomId, boolean modelId) {
-	}
 
 	/**
 	 * A workspace resource by the resource id and type a workspace lists it under.
@@ -185,15 +145,14 @@ public class ModelInferenceLogsUtils {
 	 * <p>
 	 * The stages run in order on one connection through
 	 * {@link QueryExecutionUtility#writeInStages}, each logged as it starts and
-	 * committed before the next runs: the tables and columns, then the id
-	 * backfills, then the indexes, then the login type fill. The schema statements
-	 * run one at a time, since several dialects commit DDL implicitly, and each
-	 * backfill runs in a write of its own. A ROOM or MESSAGE table that exists
-	 * without ROOM_ID or MODEL_ID before the sync gets the column from it, and the
-	 * column's values are then filled from INSIGHT_ID or AGENT_ID. The indexes the
-	 * OWL creator declares follow, as
+	 * committed before the next runs: the tables and columns, then the indexes. The
+	 * schema statements run one at a time, since several dialects commit DDL
+	 * implicitly. The indexes the OWL creator declares follow, as
 	 * {@link #syncOwlIndexes(IRDBMSEngine, ModelInferenceLogsOwlCreator)}
-	 * describes.
+	 * describes. The tables stage fills the ROOM_ID and MODEL_ID columns it adds to
+	 * an existing table in the same commit, and last, the rows stored without a
+	 * login type are filled on a virtual thread, so startup does not wait for them,
+	 * as {@link ModelInferenceLogsIdColumnsAndLoginTypeMigration} describes.
 	 *
 	 * @throws Exception if schema bootstrap or migration fails
 	 */
@@ -206,44 +165,25 @@ public class ModelInferenceLogsUtils {
 		}
 		List<Pair<String, List<Pair<String, String>>>> dbSchema = modelInfCreator.getDBSchema();
 
-		// The sync adds each declared column an existing table lacks, so a column
-		// missing before it is one the sync adds
-		MissingIdColumns missing = QueryExecutionUtility.read(modelInferenceLogsDb,
-				conn -> new MissingIdColumns(
-						existingTableLacksColumn(modelInferenceLogsDb, conn, "ROOM", "ROOM_ID")
-								|| existingTableLacksColumn(modelInferenceLogsDb, conn, "MESSAGE", "ROOM_ID"),
-						existingTableLacksColumn(modelInferenceLogsDb, conn, "ROOM", "MODEL_ID")
-								|| existingTableLacksColumn(modelInferenceLogsDb, conn, "MESSAGE", "MODEL_ID")));
+		// read before the sync, which adds the id columns an existing table lacks
+		ModelInferenceLogsIdColumnsAndLoginTypeMigration.MissingIdColumns missing = ModelInferenceLogsIdColumnsAndLoginTypeMigration
+				.findMissingIdColumns(modelInferenceLogsDb);
 
-		// the tables and columns the OWL creator schema declares; the old INSIGHT_ID
-		// keys of ROOM and MESSAGE go when the sync adds ROOM_ID
+		// the tables and columns the OWL creator schema declares. ROOM and MESSAGE
+		// move to the ROOM_ID and MODEL_ID columns the sync adds in the same commit,
+		// so the columns are kept only once they are filled
 		JdbcStage.Work tables = conn -> {
 			AbstractOwlCreator.syncSchema(modelInferenceLogsDb, conn, dbSchema);
-			if (missing.roomId()) {
-				dropRoomMessageConstraints(conn);
-			}
+			ModelInferenceLogsIdColumnsAndLoginTypeMigration.moveToIdColumns(conn, missing);
 		};
-		// the id columns the sync added are filled from the columns they replace
-		JdbcStage.Work idBackfills = conn -> {
-			if (missing.roomId()) {
-				migrateRoomAndMessageIds(modelInferenceLogsDb);
-			}
-			if (missing.modelId()) {
-				migrateAgentAndModelIds(modelInferenceLogsDb);
-			}
-		};
-		// the indexes the login type fill reads through
+		// the indexes the reads, and the login type fill, look rows up through
 		JdbcStage.Work indexes = conn -> syncIndexes(modelInferenceLogsDb, conn);
-		// the rows stored before their table kept the login type get one
-		JdbcStage.Work loginTypes = conn -> fillLoginTypes(modelInferenceLogsDb);
 		QueryExecutionUtility.writeInStages(modelInferenceLogsDb,
 				new JdbcStage("tables", "Creating the model inference tables and columns", tables),
-				new JdbcStage("id backfills", "Filling the ROOM_ID and MODEL_ID columns the sync added", idBackfills),
-				new JdbcStage("indexes", "Creating the model inference indexes", indexes),
-				new JdbcStage("login types",
-						"Filling the login types of rooms, agent runs and actions, workspaces and agents stored without one",
-						loginTypes));
+				new JdbcStage("indexes", "Creating the model inference indexes", indexes));
 		syncOwlIndexes(modelInferenceLogsDb, modelInfCreator);
+		// once every index exists, so no fill holds the rows an index waits on
+		ModelInferenceLogsIdColumnsAndLoginTypeMigration.startInBackground(modelInferenceLogsDb);
 	}
 
 	/**
@@ -263,7 +203,6 @@ public class ModelInferenceLogsUtils {
 	 * @param engine     the model inference logs database
 	 * @param owlCreator the creator that declares the indexes
 	 */
-	@SuppressWarnings("deprecation")
 	static void syncOwlIndexes(IRDBMSEngine engine, ModelInferenceLogsOwlCreator owlCreator) {
 		try {
 			QueryExecutionUtility.writeInStages(engine,
@@ -326,188 +265,6 @@ public class ModelInferenceLogsUtils {
 						"DATE_CREATED"),
 				OwlIndex.of("GUARDRAIL_LOCK_ENGINE_USER_INDEX", "GUARDRAIL_LOCK", "ENGINE_ID", "USER_ID",
 						"LOCKED_UNTIL")));
-	}
-
-	/**
-	 * Gives the rows that store a user id with no login type their type. A room
-	 * takes the type its own model calls, or else its own agent runs, were logged
-	 * with when they agree on one, and an action its run's type when the run's
-	 * owner decides it. The rest take the type of their id's oldest login, as
-	 * {@link LoginTypeFill} gives it; rows of an id with no login keep none. A
-	 * failure is logged and startup continues.
-	 *
-	 * @param engine model-inference logs engine
-	 */
-	static void fillLoginTypes(IRDBMSEngine engine) {
-		try {
-			int[] counts = runBackfill(engine, FILL_ROOM_TYPES_FROM_MESSAGES, FILL_ROOM_TYPES_FROM_RUNS,
-					FILL_ACTION_TYPES_FROM_RUNS);
-			if (counts[0] + counts[1] + counts[2] > 0) {
-				classLogger.info(
-						"Gave {} ROOM rows the login type of their model calls, {} the login type of their "
-								+ "agent runs, and {} AGENT_RUN_ACTION rows the login type of their run",
-						counts[0], counts[1], counts[2]);
-			}
-		} catch (Exception e) {
-			classLogger.warn("Unable to give rooms and agent run actions the login type of their own rows", e);
-		}
-		for (UserColumns columns : USER_COLUMNS) {
-			LoginTypeFill.fillFromOldestLogin(engine, columns.table(), columns.idColumn(), columns.typeColumn());
-		}
-	}
-
-	/**
-	 * Gives the MESSAGE rows stored with no login type the type of their user id's
-	 * oldest login, on a thread of its own so startup does not wait for it. Each
-	 * server types the users in its own random order, a few hundred messages per
-	 * commit ({@link LoginTypeFill#fillInBackground}). The rows were logged before
-	 * calls recorded their login type and cost, so each is marked
-	 * LOGGED_BEFORE_COST as it is typed, and its cost is still worked out from
-	 * current prices ({@link #sumModelUsageBeforeCost}). Call it after
-	 * {@link #initModelInferenceLogsDatabase()}.
-	 */
-	public static void fillMessageLoginTypesInBackground() {
-		LoginTypeFill.fillInBackground(SystemEngineRegistry.getModelInferenceLogsDb(), "MESSAGE", "USER_ID",
-				"USER_TYPE", "MESSAGE_ID", "LOGGED_BEFORE_COST");
-	}
-
-	/**
-	 * The update that gives each row of a table with no login type the type that
-	 * its matching rows in another table were stored with, when those rows have
-	 * exactly one type.
-	 *
-	 * @param target the table to fill, with USER_TYPE beside USER_ID
-	 * @param source the table to read the type from, aliased s, with USER_TYPE
-	 * @param match  the condition that a source row matches the target row
-	 * @return the update statement
-	 */
-	private static String fillTypeFromRows(String target, String source, String match) {
-		String typedSourceRows = " FROM " + source + " s WHERE " + match
-				+ " AND s.USER_TYPE IS NOT NULL AND s.USER_TYPE <> '')";
-		return "UPDATE " + target + " SET USER_TYPE = (SELECT MIN(s.USER_TYPE)" + typedSourceRows
-				+ " WHERE USER_TYPE IS NULL AND (SELECT COUNT(DISTINCT s.USER_TYPE)" + typedSourceRows + " = 1";
-	}
-
-	/**
-	 * Backfills {@code ROOM_ID} values from legacy {@code INSIGHT_ID} values. Both
-	 * updates run in one write on the shared executor, so the ROOM and MESSAGE
-	 * backfills commit together or not at all. A failure is logged and startup
-	 * continues.
-	 *
-	 * @param engine model-inference logs engine
-	 */
-	private static void migrateRoomAndMessageIds(IRDBMSEngine engine) {
-		try {
-			int[] counts = runBackfill(engine,
-					"UPDATE ROOM SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''",
-					"UPDATE MESSAGE SET ROOM_ID = INSIGHT_ID WHERE ROOM_ID IS NULL OR ROOM_ID = ''");
-			classLogger.info("Room/Message room_id migration updated {} ROOM rows and {} MESSAGE rows.", counts[0],
-					counts[1]);
-		} catch (Exception ex) {
-			classLogger.error("Failed to migrate legacy ROOM_ID fields", ex);
-		}
-	}
-
-	/**
-	 * Backfills {@code MODEL_ID} values from legacy {@code AGENT_ID} values. Both
-	 * updates run in one write on the shared executor, so the ROOM and MESSAGE
-	 * backfills commit together or not at all. A failure is logged and startup
-	 * continues.
-	 *
-	 * @param engine model-inference logs engine
-	 */
-	private static void migrateAgentAndModelIds(IRDBMSEngine engine) {
-		try {
-			int[] counts = runBackfill(engine,
-					"UPDATE ROOM SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''",
-					"UPDATE MESSAGE SET MODEL_ID = AGENT_ID WHERE MODEL_ID IS NULL OR MODEL_ID = ''");
-			classLogger.info("Room/Message model_id migration updated {} ROOM rows and {} MESSAGE rows.", counts[0],
-					counts[1]);
-		} catch (Exception ex) {
-			classLogger.error("Failed to migrate legacy AGENT_ID fields", ex);
-		}
-	}
-
-	/**
-	 * Runs the updates of one data migration stage, in order, in one write on the
-	 * shared executor.
-	 *
-	 * @param engine  model-inference logs engine
-	 * @param updates the stage's update statements
-	 * @return the update count of each statement, in order
-	 * @throws Exception if a statement fails; the whole stage is rolled back
-	 */
-	private static int[] runBackfill(IRDBMSEngine engine, String... updates) throws Exception {
-		return QueryExecutionUtility.write(engine, connection -> {
-			int[] counts = new int[updates.length];
-			try (Statement stmt = connection.createStatement()) {
-				for (int i = 0; i < updates.length; i++) {
-					counts[i] = stmt.executeUpdate(updates[i]);
-				}
-			}
-			return counts;
-		});
-	}
-
-	/**
-	 * Whether a table that exists lacks a column, as the database lists the table's
-	 * columns. A table that does not exist yet does not count, since the sync
-	 * creates it with every column, and neither does a table whose columns cannot
-	 * be read, which the database lists as none.
-	 *
-	 * @param engine model-inference logs engine
-	 * @param conn   database connection
-	 * @param table  the table
-	 * @param column the column, upper case
-	 * @return true when the table exists, its columns were read, and the column is
-	 *         not among them
-	 */
-	private static boolean existingTableLacksColumn(IRDBMSEngine engine, Connection conn, String table, String column) {
-		AbstractSqlQueryUtil queryUtil = engine.getQueryUtil();
-		String database = engine.getDatabase();
-		String schema = engine.getSchema();
-		if (!queryUtil.tableExists(conn, table, database, schema)) {
-			return false;
-		}
-		// the query util lists the column names upper case
-		List<String> columns = queryUtil.getTableColumns(conn, table, database, schema);
-		return !columns.isEmpty() && !columns.contains(column);
-	}
-
-	/**
-	 * Drops legacy ROOM/MESSAGE constraints when ROOM_ID migration requires a
-	 * constraint reset. A drop that fails, such as one of a constraint that does
-	 * not exist, is undone alone, so the stage's transaction goes on.
-	 *
-	 * @param conn connection whose transaction the stage owns
-	 */
-	private static void dropRoomMessageConstraints(Connection conn) {
-		String dropMessageFK = "ALTER TABLE MESSAGE DROP CONSTRAINT MESSAGE_INSIGHT_ID_ROOM_INSIGHT_ID_KEY";
-		String dropRoomPK = "ALTER TABLE ROOM DROP CONSTRAINT ROOM_KEY";
-		try {
-			QueryExecutionUtility.runUndoingOnFailure(conn, c -> executeSql(c, dropMessageFK));
-		} catch (Exception ex) {
-			classLogger.warn("Tried to drop MESSAGE_INSIGHT_ID_ROOM_INSIGHT_ID_KEY but it probably does not exist", ex);
-		}
-		try {
-			QueryExecutionUtility.runUndoingOnFailure(conn, c -> executeSql(c, dropRoomPK));
-		} catch (Exception ex) {
-			classLogger.warn("Tried to drop ROOM_KEY but it probably does not exist", ex);
-		}
-	}
-
-	/**
-	 * Executes a single SQL statement.
-	 *
-	 * @param conn database connection
-	 * @param sql  SQL statement to execute
-	 * @throws SQLException if execution fails
-	 */
-	private static void executeSql(Connection conn, String sql) throws SQLException {
-		try (Statement stmt = conn.createStatement()) {
-			classLogger.info("Running sql {}", sql);
-			stmt.execute(sql);
-		}
 	}
 
 	/**
@@ -2582,8 +2339,7 @@ public class ModelInferenceLogsUtils {
 	 * The condition that a {@code MESSAGE} row was logged before calls recorded
 	 * their login type and cost, so its cost is worked out from its model's current
 	 * prices. Such a row has no cost, and either no login type yet or the
-	 * LOGGED_BEFORE_COST mark that {@link #fillMessageLoginTypesInBackground} sets
-	 * as it gives the row one.
+	 * LOGGED_BEFORE_COST mark it got when startup gave it one.
 	 *
 	 * @param alias the MESSAGE table's alias with its dot, such as {@code m.}, or
 	 *              empty for none

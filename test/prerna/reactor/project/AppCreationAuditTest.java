@@ -163,7 +163,7 @@ class AppCreationAuditTest {
 		};
 		reactor.setInsight(insight);
 		var store = new NounStore("blocks-update-test");
-		store.makeNoun("json").add(new NounMetadata(Map.of("privateSource", "secret"), PixelDataType.MAP));
+		store.makeGenRowStruct("json").add(new NounMetadata(Map.of("privateSource", "secret"), PixelDataType.MAP));
 		reactor.setNounStore(store);
 		try (var security = mockStatic(SecurityProjectUtils.class);
 				var dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
@@ -221,7 +221,7 @@ class AppCreationAuditTest {
 		};
 		reactor.setInsight(insight);
 		NounStore store = new NounStore("app-creation-test");
-		store.makeNoun("json").add(new NounMetadata(Map.of("privateSource", "secret"), PixelDataType.MAP));
+		store.makeGenRowStruct("json").add(new NounMetadata(Map.of("privateSource", "secret"), PixelDataType.MAP));
 		reactor.setNounStore(store);
 		try (var helper = mockStatic(ProjectHelper.class);
 				var utility = mockStatic(Utility.class);

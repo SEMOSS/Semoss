@@ -104,7 +104,6 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -115,7 +114,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
-import prerna.auth.utils.LoginTypeFill;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.query.querystruct.SelectQueryStruct;
@@ -350,8 +350,8 @@ public final class AutomationRunStore {
 	 * startup after the scheduler DB and its OWL are initialized. Safe to call on
 	 * every startup (uses IF NOT EXISTS / metadata checks). Runs and waits kept
 	 * with no creator or resolver login type take the type of that id's oldest
-	 * login ({@link LoginTypeFill}). The tables with their keys and indexes, then
-	 * the login type fill, run as two stages through
+	 * login ({@link RowsWithNoLoginTypeMigration}). The tables with their keys and
+	 * indexes, then the login type fill, run as two stages through
 	 * {@link QueryExecutionUtility#writeInStages}, each logged as it starts and
 	 * committed when it finishes. A failure is logged and start up goes on.
 	 */
@@ -381,9 +381,11 @@ public final class AutomationRunStore {
 			// the runs and waits kept with no login type
 			// take the type of their id's oldest login
 			JdbcStage.Work loginTypes = conn -> {
-				LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY, CREATED_BY_TYPE);
-				LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY, CREATED_BY_TYPE);
-				LoginTypeFill.fillFromOldestLogin(schedulerDb, TABLE_AUTOMATION_RUN_WAITS,
+				RowsWithNoLoginTypeMigration.fillBeforeServing(schedulerDb, TABLE_AUTOMATION_RUNS, CREATED_BY,
+						CREATED_BY_TYPE);
+				RowsWithNoLoginTypeMigration.fillBeforeServing(schedulerDb, TABLE_AUTOMATION_RUN_WAITS, CREATED_BY,
+						CREATED_BY_TYPE);
+				RowsWithNoLoginTypeMigration.fillBeforeServing(schedulerDb, TABLE_AUTOMATION_RUN_WAITS,
 						AutomationConstants.RESOLVED_BY, AutomationConstants.RESOLVED_BY_TYPE);
 			};
 			QueryExecutionUtility.writeInStages(schedulerDb,

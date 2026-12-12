@@ -155,7 +155,7 @@ public class RunParameterRecipeReactor extends AbstractReactor {
 			int size = grs.size();
 			for (int i = 0; i < size; i++) {
 				String pixel = grs.get(i) + "";
-				recipe.add(Utility.decodeURIComponent(pixel));
+				recipe.add(Utility.decodeURIComponentWhenEncoded(pixel));
 			}
 		}
 
@@ -163,7 +163,7 @@ public class RunParameterRecipeReactor extends AbstractReactor {
 			List<String> values = this.curRow.getAllStrValues();
 			if (values != null && !values.isEmpty()) {
 				for (String pixel : values) {
-					recipe.add(Utility.decodeURIComponent(pixel));
+					recipe.add(Utility.decodeURIComponentWhenEncoded(pixel));
 				}
 			}
 		}

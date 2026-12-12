@@ -32,9 +32,6 @@ import java.util.Map;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
 import prerna.engine.impl.model.usage.ModelUsageGuard;
@@ -42,6 +39,7 @@ import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.PixelRunner;
+import prerna.sablecc2.PixelUtility;
 import prerna.sablecc2.comm.PixelJobManager;
 import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.sablecc2.om.PixelOperationType;
@@ -77,8 +75,6 @@ public class ModelPixelInvoker {
 
 	private static final Logger classLogger = LogManager.getLogger(ModelPixelInvoker.class);
 
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
-
 	/**
 	 * How long to wait between checks for new partial output while draining a
 	 * streaming model job.
@@ -104,7 +100,7 @@ public class ModelPixelInvoker {
 	 */
 	public static String buildModelPixel(IModelEngine engine, Room room, Map<String, Object> dataMap) {
 		return "LLM(engine='" + engine.getEngineId() + "',roomId='" + room.getId() + "',command='ignore'"
-				+ ",paramValues=[" + GSON.toJson(dataMap) + "]);";
+				+ ",paramValues=[" + PixelUtility.toPixelJson(dataMap) + "]);";
 	}
 
 	/**

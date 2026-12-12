@@ -49,7 +49,7 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
 import prerna.engine.api.StorageTypeEnum;
-import prerna.util.Constants;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -85,12 +85,12 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 	protected TranscribeClient transcribeClient = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY, "AWS Transcribe Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute AWS Transcribe");
 
-		super.open(smssProp);
+		super.openEngine(smssProp);
 
 		this.accessKey = smssProp.getProperty(ACCESS_KEY);
 		this.secretKey = smssProp.getProperty(SECRET_KEY);
@@ -134,7 +134,7 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 			}
 
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to connect function engine {} to Transcribe", this.engineId, e);
 			throw e;
 		}
 	}
@@ -172,7 +172,7 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 			output = transcriptionTextFromAudio(folderPath);
 
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to transcribe {}", filePath, e);
 			throw new IllegalArgumentException(e);
 		}
 
@@ -208,13 +208,14 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 					transcriptionText = getTranscriptionTextFromS3(jobName);
 					break;
 				} else if (status == TranscriptionJobStatus.FAILED) {
-					classLogger.error(Constants.STACKTRACE, "Transcription job failed.");
+					classLogger.error("Transcription job {} failed: {}", jobName,
+							response.transcriptionJob().failureReason());
 					throw new IllegalArgumentException("Transcription job failed.");
 				}
 				Thread.sleep(5000);
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to transcribe {}", audioFilePath, e);
 			throw e;
 		}
 		return transcriptionText;
@@ -238,15 +239,12 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 				JSONObject result = jsonobj.getJSONObject("results");
 				JSONArray transcripts = result.getJSONArray("transcripts");
 				transcriptionText = transcripts.getJSONObject(0).getString("transcript");
-			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
-				throw e;
 			} finally {
 				if (tempFile != null) {
 					try {
 						Files.deleteIfExists(tempFile);
 					} catch (IOException ioe) {
-						classLogger.warn("Unable to delete temp file: " + tempFile, ioe);
+						classLogger.warn("Unable to delete temp file {}", tempFile, ioe);
 					}
 				}
 				try {
@@ -257,7 +255,7 @@ public class AWSTranscribeFunctionEngine extends AbstractFunctionEngine {
 				}
 			}
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to get the transcript of job {}", jobName, e);
 			throw e;
 		}
 		return transcriptionText;

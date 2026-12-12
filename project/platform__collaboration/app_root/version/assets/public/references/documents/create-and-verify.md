@@ -2,6 +2,12 @@
 
 ## Establish the deliverable
 
+Default format: a document meant for a person to read (report, summary, memo, brief,
+analysis write-up) is a Word `.docx`, not Markdown. Use Markdown only when the owner
+asks for it, when they have stated a format preference (in this request, the room, or
+their saved memory), or for the owner's wiki, notes, and internal working files.
+Spreadsheets are `.xlsx` and presentations `.pptx`.
+
 Use the requested audience, format, scope, filename, and source material. For ordinary
 layout choices, choose a readable design and continue. Ask only for a missing decision
 that changes the substance or prevents useful work. Preserve a supplied template and

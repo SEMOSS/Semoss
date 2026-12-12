@@ -57,7 +57,6 @@ import prerna.util.Utility;
 // creates: a candidate is the same step, a new step under an item, an update, a close, a leftover, or dropped.
 // Only leftovers make new items, and only when two or more serve one outcome. Code keeps the owner rule, merges
 // candidates with the same words first, and caps item size. plan() writes nothing.
-// Plan: AGENTS_TASKS/teamwork/wiki/work-items-plan-2026-11-02.md
 public final class WorkReconcile {
 	// topics planned at once when they share no conversation
 	private static final int PLANNERS = 4;

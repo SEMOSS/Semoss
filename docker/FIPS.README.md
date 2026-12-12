@@ -132,6 +132,18 @@ default with a green build.
 asserts each variant is genuinely what it claims - including that the standard
 image contains **no** FIPS artifacts, which catches `FIPS_ENABLED` leaking.
 
+### 4.2 Netty
+
+Netty does TLS with BoringSSL when `netty-tcnative` is on the classpath, as it is
+in `WEB-INF/lib`. gRPC carries a copy of Netty that always has its own BoringSSL.
+`setenv.sh` makes both use BCJSSE instead, which keeps their connections inside
+the validated module:
+
+| Property | Covers | Used by |
+|----------|--------|---------|
+| `io.netty.handler.ssl.noOpenSsl=true` | Netty | Snowflake file uploads to S3 and Azure |
+| `io.grpc.netty.shaded.io.netty.handler.ssl.noOpenSsl=true` | Netty inside gRPC | Google OCR, Weaviate |
+
 
 ## 5. Build: the final images
 

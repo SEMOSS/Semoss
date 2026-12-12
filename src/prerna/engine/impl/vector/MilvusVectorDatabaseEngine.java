@@ -38,7 +38,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -59,6 +58,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.om.Insight;
 import prerna.query.querystruct.filters.IQueryFilter;
@@ -116,8 +116,8 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 	private int m = 24;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.apiKey = smssProp.getProperty(Constants.API_KEY);
 		if (this.apiKey == null || (this.apiKey = this.apiKey.trim()).isEmpty()) {
@@ -145,9 +145,8 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			try {
 				this.efConstruction = ((Number) Double.parseDouble(efConstructionInput)).intValue();
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid string value for ef construction '" + efConstructionInput
-						+ "'. Must be an integer value");
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.warn("Invalid {} value '{}' for vector database {}, using {}", EF_CONSTRUCTION,
+						efConstructionInput, this.engineId, this.efConstruction, e);
 			}
 		}
 		String mValueInput = this.smssProp.getProperty(M_VALUE);
@@ -155,8 +154,8 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			try {
 				this.m = ((Number) Double.parseDouble(mValueInput)).intValue();
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid string value for m value '" + mValueInput + "'. Must be an integer value");
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.warn("Invalid {} value '{}' for vector database {}, using {}", M_VALUE, mValueInput,
+						this.engineId, this.m, e);
 			}
 		}
 
@@ -306,7 +305,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 				classLogger.warn("No documents found to delete from Milvus vector database.");
 			}
 		} else {
-			classLogger.warn("Failed to delete documents from Milvus vector database: " + response);
+			classLogger.warn("Failed to delete documents from Milvus vector database: {}", response);
 		}
 		// Remove physical files
 		List<String> filesToRemoveFromCloud = new ArrayList<>();
@@ -318,7 +317,7 @@ public class MilvusVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 				try {
 					FileUtils.forceDelete(documentFile);
 				} catch (IOException e) {
-					classLogger.error(Constants.STACKTRACE, e);
+					classLogger.error("Failed to delete document {}", documentFile, e);
 				}
 				filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
 			}

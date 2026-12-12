@@ -35,6 +35,8 @@ parent-directory segments.
 | Build, ingest into, query, or lint your personal Markdown knowledge wiki | [wiki/llm-wiki.md](references/wiki/llm-wiki.md) |
 | Write, change, or publish one of the owner's skills | [skills/write-a-skill.md](references/skills/write-a-skill.md) |
 
+Return documents for people to read as Word (`.docx`) unless the owner asks for
+Markdown or has a stated format preference; see `files/write-and-deliver.md`.
 For Python execution, load the separate `python` skill. For creating or editing Word
 documents load `docx`; for Excel workbooks load `xlsx`; for presentations load `pptx`,
 when the corresponding skill is listed as available. Use this
