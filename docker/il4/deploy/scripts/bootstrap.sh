@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time first-run steps for a new SEMOSS deployment, in the order they must happen:
 #
-#   1. register the initial administrator (BEFORE anyone logs in with a card: the first card login otherwise
-#      creates an ordinary user and closes this step for good);
+#   1. register the initial administrator (BEFORE anyone logs in with a card: the first card request to any
+#      /Monolith/api/* path creates an ordinary user and closes this step for good, see "Why the order matters");
 #   2. make the Bedrock models public (models defined from files start private, so even an administrator
 #      cannot call them until this is done once; the flag is kept in PostgreSQL).
 #
@@ -11,7 +11,9 @@
 #                               [--models-json FILE] [--skip-admin] [--dry-run]
 #
 #   --host         the load balancer name the deployment's certificate is issued for (default port 443)
-#   --admin-id     the 10-digit DoD ID at the end of the administrator's certificate CN
+#   --admin-id     the 10-digit DoD ID at the end of the administrator's certificate CN. The card you present
+#                  with --cert/--key MUST be that administrator's card: the registered ID is what makes the
+#                  next login from that card an administrator.
 #   --cert/--key   a PEM client certificate and key curl presents. Required when the deployment requires a card
 #                  (the default): without one every request is turned away with 403 CAC_REQUIRED. A card on a
 #                  hardware token cannot be exported; present it through curl's PKCS#11 support by passing
@@ -24,10 +26,20 @@
 #   CA_BUNDLE      PEM file that signs the server certificate; without it curl uses the system store, and a
 #                  self-signed development certificate needs INSECURE=1 (development only).
 #
-# Status: NOT yet exercised end to end. The requests follow the endpoints the application exposes
-# (/Monolith/adminconfig/setInitialAdmins, /Monolith/api/auth/admin/engine/setEngineGlobal) and the manual steps
-# that were used on earlier deployments, but this script has only been checked with --dry-run and bash -n. Run it
-# once against a new environment and read the first response; fix this header when it has been proven.
+# Why the order matters. Monolith's CACFilter is mapped to /api/* and, with autoAdd on (the default), registers
+# every card holder it sees as a user on the first request. /adminconfig/* is not behind that filter, and
+# setInitialAdmins only works while the user table is empty (afterwards the AdminStartupFilter answers 404 for
+# the whole /adminconfig path). So this script gets its CSRF token and session from an /adminconfig path, never
+# from /api/config/fetchCsrf, and makes no /api request until the administrator is registered. Do not run
+# anything else that presents a card (a browser, a health probe with a card, check scripts) before this.
+# If the window has already closed, the step is reported and skipped; promote the existing user in the admin UI.
+#
+# Status. Proven on an EKS test deployment (2026-12-11): the token fetched from /adminconfig is returned with a
+# card, is accepted for the POST (a wrong token is refused 403, a good one reaches the endpoint), and the
+# closed-window case answers 404 and is handled. That no user is created by the /adminconfig requests follows
+# from the filter mappings in web.xml and was not observed (that database already had a user). NOT yet proven:
+# the success path on a database that has no user (200 with "success": true), and the setEngineGlobal calls.
+# Run it once against a new environment, read the first response, then update this paragraph.
 set -euo pipefail
 
 HOST=""; ADMIN_ID=""; CERT=""; KEY=""; MODELS_JSON=""; SKIP_ADMIN=0; DRY=0
@@ -40,7 +52,7 @@ while [ $# -gt 0 ]; do
     --models-json) MODELS_JSON="${2:?}"; shift 2 ;;
     --skip-admin) SKIP_ADMIN=1; shift ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -69,15 +81,18 @@ if [ "$DRY" -eq 1 ]; then
   [ -z "$MODELS_JSON" ] || say "would make the models in $MODELS_JSON public"
 fi
 
+# Fetch a CSRF token (and start the session held in the cookie jar) from the given path under /Monolith. Tomcat's
+# CSRF filter answers "X-CSRF-Token: Fetch" on any path, even one that then returns 404. The path matters: only
+# /api/* is behind the filter that registers a card holder as a user (see the header).
 csrf() {
-  "${CURL[@]}" -H "X-CSRF-Token: Fetch" -D - -o /dev/null "$BASE/Monolith/api/config/fetchCsrf" \
+  "${CURL[@]}" -H "X-CSRF-Token: Fetch" -D - -o /dev/null "$BASE/Monolith/$1" \
     | awk 'tolower($1)=="x-csrf-token:"{print $2}' | tr -d '\r'
 }
 
 # 1. initial administrator
 if [ "$SKIP_ADMIN" -eq 0 ]; then
   if [ "$DRY" -eq 1 ]; then :; else
-    TOKEN="$(csrf)"
+    TOKEN="$(csrf adminconfig/setInitialAdmins)"
     [ -n "$TOKEN" ] || { echo "no CSRF token returned: is the service up, and does it require a card (use --cert/--key)?" >&2; exit 1; }
     BODY="$("${CURL[@]}" -w '\n%{http_code}' -X POST -H "X-CSRF-Token: $TOKEN" \
       --data-urlencode "ids=[\"$ADMIN_ID\"]" "$BASE/Monolith/adminconfig/setInitialAdmins")"
@@ -86,7 +101,7 @@ if [ "$SKIP_ADMIN" -eq 0 ]; then
       200) printf '%s' "$BODY" | grep -q '"success"[[:space:]]*:[[:space:]]*true' \
              && say "initial administrator registered" \
              || { echo "setInitialAdmins answered 200 but not success: $BODY" >&2; exit 1; } ;;
-      404) say "the first-administrator window is already closed (an administrator or a user exists); continuing" ;;
+      404) say "the first-administrator window is already closed (a user already exists, so DoD ID ${ADMIN_ID:0:2}******** was NOT registered); promote that user in the admin UI if needed. Continuing" ;;
       403) echo "403: the deployment requires a card; present one with --cert/--key" >&2; exit 1 ;;
       *) echo "setInitialAdmins answered HTTP $CODE: $BODY" >&2; exit 1 ;;
     esac
@@ -105,7 +120,8 @@ PY
   [ -n "$IDS" ] || { echo "no models in $MODELS_JSON" >&2; exit 1; }
   while IFS=$'\t' read -r ID NAME; do
     if [ "$DRY" -eq 1 ]; then say "would make '$NAME' ($ID) public"; continue; fi
-    TOKEN="$(csrf)"
+    TOKEN="$(csrf api/config/fetchCsrf)"
+    [ -n "$TOKEN" ] || { echo "no CSRF token returned for '$NAME'" >&2; exit 1; }
     BODY="$("${CURL[@]}" -w '\n%{http_code}' -X POST -H "X-CSRF-Token: $TOKEN" \
       --data-urlencode "engineId=$ID" --data-urlencode "public=true" "$BASE/Monolith/api/auth/admin/engine/setEngineGlobal")"
     CODE="${BODY##*$'\n'}"
