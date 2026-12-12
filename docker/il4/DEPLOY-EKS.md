@@ -1,232 +1,300 @@
-# Deploying the IL4 image on Amazon EKS: step by step
+# Deploying the IL4 image on Amazon EKS (Auto Mode): step by step
 
-> **Status: designed, not yet exercised.** The container, its volumes, secrets,
-> CAC requirement and rotation behavior were proved on ECS Fargate
-> ([DEPLOY-ECS.md](./DEPLOY-ECS.md)). This runbook carries the same design to
-> Kubernetes. The manifests and commands have not been run from this repository
-> against a cluster. Where a step depends on behavior I could not confirm, it says
-> **Verify** and gives the check. Run the whole procedure in a test cluster and
-> complete step 14 before relying on it.
+> **Status: exercised once, on a disposable test deployment (2026-12-11).** The steps below are what ran, in that
+> order, on EKS Auto Mode in AWS GovCloud with Aurora PostgreSQL, S3 object storage and a three-node ZooKeeper.
+> Section "What was proven" lists exactly what passed and what did not get exercised. Anything marked **Not yet
+> proven** has not been run: do it in a test cluster before relying on it.
+>
+> This replaces an earlier design that used EFS volumes and a Helm-installed load balancer controller. That design
+> was never run and is no longer the recommendation: with S3 storage the pods keep no state on disk, so there is
+> no volume to back up, no EFS mount target to size, and a pod can be replaced freely.
 
-Placeholders: `<account>`, `<region>` (for example `us-gov-west-1`), `<repo>` (ECR
-repository), `<cluster>`, `<namespace>` (this runbook uses `semoss`), `<efs-id>`,
-`<prefix>`, `<digest>`. In GovCloud, ARNs start `arn:aws-us-gov:`. Keep real
-account IDs, ARNs and host names in your change record, not in this repository.
+Placeholders: `<account>`, `<region>` (for example `us-gov-west-1`), `<prefix>` (a short name prefix for every
+resource), `<cluster>` (`<prefix>-cluster`), `<digest>` (the image's `sha256:` digest), `<nlb-dns>`. In GovCloud
+ARNs start `arn:aws-us-gov:`. Keep real account IDs, ARNs and host names in your change record, not in this
+repository.
 
-Related: [DEPLOY-ECS.md](./DEPLOY-ECS.md), [README.md](./README.md) (image
-contents, persistence, CAC/PIV), [DEPLOYMENT-CHECKLIST.md](./DEPLOYMENT-CHECKLIST.md),
-[TLS.md](./TLS.md).
+Related: [DEPLOY-ECS.md](./DEPLOY-ECS.md) (the ECS Fargate version of the same design), the
+[GovCloud overview](./deploy/DEPLOY-GOVCLOUD.md), [README.md](./README.md) (image contents, persistence, CAC/PIV),
+[TLS.md](./TLS.md), [RDS.md](./RDS.md), [DEPLOYMENT-CHECKLIST.md](./DEPLOYMENT-CHECKLIST.md).
 
 ## How the deployment fits together
 
 ```
-client (CAC) ──TCP 8443, TLS passes through──▶ Network Load Balancer (Service type LoadBalancer)
-                                                    │
-                                              Pod (StatefulSet)
-        initContainer tls-init        ─▶ writes /run/secrets/*   (root, only CAP_CHOWN)
-        initContainer seed-semosshome ─▶ fills the home volume once
-        container semoss (10001:10001) ─▶ Tomcat on 8443
-                    ├─ /opt/semosshome                           ─ PVC (EFS, RWX)
-                    ├─ /opt/tomcat/webapps/Monolith/public_home   ─ PVC (EFS, RWX)
-                    ├─ /run/secrets                               ─ in-memory emptyDir, read-only in semoss
-                    └─ /tmp, tomcat temp/work/logs                ─ emptyDir (read-only root)
-                  PostgreSQL holds users, apps, permissions (not on the volumes)
+client (CAC) --TCP 443, TLS passes through--> internal Network Load Balancer (Service type LoadBalancer)
+                                                  | targets: pod IPs, source-IP stickiness, listener 443 -> 8443
+                                      StatefulSet "semoss" (2 pods, spread over zones)
+   initContainer tls-init         -> reads 4 secrets with IRSA, writes /run/secrets/*  (root, in-memory volume)
+   initContainer prepare-volumes  -> seeds /opt/semosshome from the image, sets ownership on the writable paths
+   container semoss (10001:10001, read-only root, all capabilities dropped)
+        |-- Aurora PostgreSQL (verify-full TLS): the 8 system databases, the session store
+        |-- S3 bucket: apps, project files, published portals (SEMOSS_STORAGE_PROVIDER=AWS)
+        |-- ZooKeeper StatefulSet (3 pods): cluster coordination (SEMOSS_IS_CLUSTER_ZK)
+        '-- emptyDir volumes: /opt/semosshome, public_home, /tmp, Tomcat temp/work/logs  (disposable)
 ```
 
-The same four rules as ECS: pass TLS through to Tomcat (CAC needs the card's
-certificate to arrive), keep both volumes persistent, require the CAC trust store,
-and keep PostgreSQL's records and the two volumes backed up together.
+The rules that carry over from ECS: pass TLS through to Tomcat (CAC needs the card's certificate to arrive),
+require the CAC trust store, keep every credential out of the repository, and deploy the image by digest.
 
----
+What is different from ECS and from the earlier EKS design:
+
+- **No volumes to keep.** Apps and project files live in S3 and the database holds the records, so every volume
+  in the pod is an `emptyDir`. A replaced pod finds its platform apps in S3 (the rolling-restart test below
+  re-checked 248 and re-uploaded none).
+- **No add-ons to install.** EKS Auto Mode runs the nodes (the built-in `general-purpose` pool), block storage and
+  the load balancer controller. A `Service` with `loadBalancerClass: eks.amazonaws.com/nlb` is enough.
+- **The cluster API is private only.** Nothing public. You reach it from a workstation through an SSM port-forward
+  to a small bastion (step 4).
 
 ## Step 1. Decide which image to deploy
 
-Use the same pipelines as ECS, described in step 1 of
-[DEPLOY-ECS.md](./DEPLOY-ECS.md): GitHub Actions `il4-container.yml` (copy to ECR by
-hand) or the CodeBuild "5.4" project (carries the CAC filter). The CodeBuild "6.0"
-project builds Monolith `v6.0.0`, which **has no CAC filter**; do not use it for an
-environment that must require a card.
+Use the IL4-dev pipeline described in step 1 of [DEPLOY-ECS.md](./DEPLOY-ECS.md): the GitHub Actions workflow
+`il4-container.yml`, or the CodeBuild project from `deploy/terraform/pipeline`. Both pin the Monolith commit in
+`MONOLITH_COMMIT`. **The pin must include `623a1320`** (a card with an email subject-alternative-name otherwise
+gets HTTP 500 on its first request) and `2b7c3e54`. The CodeBuild "6.0" project builds Monolith `v6.0.0`, which has
+no CAC filter; do not use it where a card is required.
 
-Every build re-resolves the Iron Bank base digests (`refresh_bases.py`), so a fresh
-build has the newest OS packages. **Deploy the image by digest**, never by a moving
-tag, and write down the harness commit, Monolith commit and base digests from the
-build log.
+Every build re-resolves the Iron Bank base digests, so a fresh build has the newest OS packages. Deploy **by
+digest**, never a moving tag, and write down the harness commit, Monolith commit and base digests from the build
+log.
 
-**Check:** you have an `<account>.dkr.ecr.<region>.amazonaws.com/<repo>@sha256:<digest>`
-reference.
+CodeBuild needs outbound internet to reach Iron Bank, so the pipeline runs in its own small VPC with a NAT
+gateway (a /24 is plenty), separate from the no-NAT VPC the cluster uses.
 
-## Step 2. Publish the image and scan it
+**Check:** you have `<account>.dkr.ecr.<region>.amazonaws.com/<prefix>-semoss-il4@sha256:<digest>`.
 
-Follow step 2 of [DEPLOY-ECS.md](./DEPLOY-ECS.md) (copy to ECR, find the digest, read
-the Inspector findings until the count is stable).
+## Step 2. Scan the image
 
-**Check:** only the accepted vendor-bundled Jackson and lz4 findings remain. Any OS
-finding means the bases are stale: rebuild.
+Read the Amazon Inspector findings for the digest until the count is stable
+(see step 2 of [DEPLOY-ECS.md](./DEPLOY-ECS.md)). Only the accepted vendor-bundled findings (Jackson, lz4) and any
+finding you have recorded a decision on should remain. On the test deployment that was one critical (Tomcat 11.0.29,
+fixed only in the unreleased 11.0.30; decision: wait), three medium (`css-what`) and four untriaged (`orjson`).
 
-## Step 3. Create or choose the cluster
+## Step 3. Create the network, the data layer and the cluster
 
-Requirements: Kubernetes version supported by your EKS release, nodes in private
-subnets with the **x86_64** architecture (the image is `linux/amd64`), the cluster's
-OIDC provider enabled for IAM roles for service accounts (IRSA), and a node security
-group that can reach EFS (TCP 2049), PostgreSQL, and the AWS service endpoints.
+All of this was Terraform in the test. The data layer is the same set of resources as `deploy/terraform/runtime`
+(KMS, Aurora, S3, secrets, the db-init Lambda, the Bedrock IAM policy), with Aurora instead of RDS and the
+ECS-specific files replaced by the cluster, the pod role and a bastion. **The EKS-specific Terraform is not in
+this repository yet**; the settings that matter are listed here so you can build the same thing.
 
-```bash
-eksctl create cluster --name <cluster> --region <region> --nodes 2 \
-  --node-type m6i.xlarge --node-private-networking --with-oidc
+**Network.** One VPC with no internet route: three private subnets for nodes and pods (a /23 each), three for the
+database (/26), three for the endpoints (/27) and three for the load balancer (/27). Add the S3 gateway endpoint
+and these interface endpoints: `ec2`, `ecr.api`, `ecr.dkr`, `sts`, `logs`, `elasticloadbalancing`, `autoscaling`,
+`eks`, `eks-auth`, `rds`, `monitoring`, `ssm`, `ssmmessages`, `ec2messages`, and for `secretsmanager`, `kms` and
+`bedrock-runtime` both the plain and the `-fips` endpoint (the pods set `AWS_USE_FIPS_ENDPOINT=true`). Their
+security group allows 443 from the VPC. Pods and the db-init Lambda then reach every AWS API privately. Add an
+endpoint for any other AWS service you enable.
+
+**Data layer.**
+
+- KMS key (one key for secrets, logs, S3, Aurora and the cluster's secret encryption).
+- Aurora PostgreSQL 18, writer plus one reader, `rds.force_ssl=1`, encrypted. The pods connect with
+  `sslmode=verify-full`, so the image must carry the RDS CA bundle ([RDS.md](./RDS.md)). Its security group accepts
+  5432 from the **EKS cluster security group** (nodes and pods share it) and from the db-init Lambda.
+- The db-init Lambda creates the eight system databases and the roles, as on ECS. It needs the Secrets Manager
+  and KMS endpoints and 5432 to Aurora. After a destroy its network interface can take about 20 minutes to
+  release, which holds up deleting its subnet.
+- S3 bucket, encrypted with the KMS key, versioned, public access blocked, TLS-only policy.
+- Four Secrets Manager secrets: the server keystore and its password, the CAC trust store and its password
+  ([TLS.md](./TLS.md), [README.md](./README.md#giving-the-connector-its-trust-store)). Passwords may contain only
+  `A-Za-z0-9._@%+=:,/-`.
+- An ECR repository for the application and one for ZooKeeper (step 6).
+
+**Cluster.**
+
+```hcl
+resource "aws_eks_cluster" "this" {
+  name                          = "<cluster>"
+  version                       = "<a supported version; 1.36 was used>"
+  bootstrap_self_managed_addons = false
+  access_config { authentication_mode = "API"  bootstrap_cluster_creator_admin_permissions = true }
+  vpc_config    { subnet_ids = <the three node subnets>  endpoint_private_access = true  endpoint_public_access = false }
+  compute_config {
+    enabled       = true
+    node_pools    = ["general-purpose"]
+    node_role_arn = <role with AmazonEKSWorkerNodeMinimalPolicy and AmazonEC2ContainerRegistryPullOnly>
+  }
+  kubernetes_network_config { elastic_load_balancing { enabled = true } }
+  storage_config            { block_storage { enabled = true } }
+  encryption_config { resources = ["secrets"]  provider { key_arn = <the KMS key> } }
+  enabled_cluster_log_types = ["api", "audit", "authenticator"]
+}
 ```
 
-Use your site's approved cluster definition instead if you have one. Fargate
-profiles are not suitable: EFS dynamic provisioning and the controller below need
-EC2 nodes in the setup described here.
+The cluster role needs `AmazonEKSClusterPolicy`, `AmazonEKSComputePolicy`, `AmazonEKSBlockStoragePolicy`,
+`AmazonEKSLoadBalancingPolicy` and `AmazonEKSNetworkingPolicy`, and its trust policy must allow both
+`sts:AssumeRole` and `sts:TagSession`. Create an `aws_iam_openid_connect_provider` from the cluster's OIDC issuer
+(client id `sts.amazonaws.com`) for the pod role.
 
-**Check:** `kubectl get nodes` shows the nodes `Ready` and
-`aws eks describe-cluster --name <cluster> --query cluster.identity.oidc.issuer`
-returns a URL.
+**Pod role (IRSA).** Trust the OIDC provider for `system:serviceaccount:semoss:semoss` with audience
+`sts.amazonaws.com`. Allow: the S3 bucket (list, get/put/delete objects, multipart), `kms:Decrypt` and
+`kms:GenerateDataKey` on the key via S3, `secretsmanager:GetSecretValue` on **exactly the four** TLS and CAC
+secrets (plus `kms:Decrypt` via Secrets Manager), and `bedrock:InvokeModel*` on the models you enable.
 
-## Step 4. Install the three cluster add-ons
+**Bastion.** A `t3.small` Amazon Linux instance in a private subnet with no inbound rule, `AmazonSSMManagedInstanceCore`,
+IMDSv2 required and an encrypted root volume. Add an ingress rule on the **cluster security group** for 443 from
+the bastion's security group. It needs no tools installed.
 
-1. **EFS CSI driver** (volumes):
+**Check:** `aws eks describe-cluster` says `ACTIVE`; the OIDC provider exists; Aurora is `available`; the db-init
+Lambda has run successfully.
 
-   ```bash
-   eksctl create iamserviceaccount --cluster <cluster> --namespace kube-system \
-     --name efs-csi-controller-sa --role-only --role-name <prefix>-efs-csi \
-     --attach-policy-arn arn:aws-us-gov:iam::aws:policy/service-role/AmazonEFSCSIDriverPolicy \
-     --approve
-   aws eks create-addon --cluster-name <cluster> --addon-name aws-efs-csi-driver \
-     --service-account-role-arn arn:aws-us-gov:iam::<account>:role/<prefix>-efs-csi
-   ```
-
-2. **AWS Load Balancer Controller** (the Network Load Balancer): install it with the
-   Helm chart and the IAM policy from the AWS documentation, with its service
-   account bound by IRSA.
-3. **Secrets**: this runbook uses an init container with IRSA (step 7), which needs
-   no extra add-on. If your site standardizes on External Secrets or the Secrets
-   Store CSI driver, see the note in step 7.
-
-**Check:** `kubectl get pods -n kube-system` shows the EFS CSI and load balancer
-controller pods `Running`.
-
-## Step 5. Create the namespace and the service account
+## Step 4. Reach the private cluster from your workstation
 
 ```bash
-kubectl create namespace semoss
-kubectl label namespace semoss pod-security.kubernetes.io/enforce=baseline   # see the note below
-
-# IAM role the pod assumes (secrets, and Bedrock if used)
-eksctl create iamserviceaccount --cluster <cluster> --namespace semoss --name semoss \
-  --role-name <prefix>-semoss --attach-policy-arn <policy-arn> --approve
+aws ssm start-session --region <region> --target <bastion-instance-id> \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters '{"host":["<cluster endpoint host, without https://>"],"portNumber":["443"],"localPortNumber":["8443"]}'
 ```
 
-The policy attached to that role needs:
-
-- `secretsmanager:GetSecretValue` on exactly the four TLS and CAC secrets from step 6
-- `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the models you
-  enable, if you use Bedrock
-- `kms:Decrypt` on the key, if the secrets use a customer-managed key
-
-Pod Security: the `tls-init` init container runs as root (it must `chown` the secret
-files to 10001), so the namespace cannot enforce `restricted`. `baseline` allows a
-root init container. If your policy forbids root entirely, use the Secrets Store CSI
-alternative in step 7 and enforce `restricted`.
-
-**Check:** `kubectl -n semoss get sa semoss -o yaml` shows the
-`eks.amazonaws.com/role-arn` annotation.
-
-## Step 6. Create the secrets in Secrets Manager
-
-The same four secrets as ECS step 3. The files are yours; never paste their
-contents into a chat, a ticket or a manifest.
+Leave it running. Build a kubeconfig that points at `https://localhost:8443` and sets `tls-server-name` to the
+cluster endpoint host, so the certificate still verifies:
 
 ```bash
-aws secretsmanager create-secret --name <prefix>-tls-keystore --secret-binary fileb://server.bcfks
-aws secretsmanager create-secret --name <prefix>-tls-keystore-password --secret-string file://server.password
-aws secretsmanager create-secret --name <prefix>-cac-truststore --secret-binary fileb://cac-truststore.bcfks
-aws secretsmanager create-secret --name <prefix>-cac-truststore-password --secret-string file://cac-truststore.password
+aws eks update-kubeconfig --region <region> --name <cluster> --kubeconfig ./kubeconfig
+# then in ./kubeconfig, for the cluster entry:
+#   server: https://localhost:8443
+#   tls-server-name: <cluster endpoint host>
+export KUBECONFIG=$PWD/kubeconfig
+kubectl get nodes
 ```
 
-Build the CAC trust store from the DoD PKI CA bundle as in
-[README.md](./README.md#giving-the-connector-its-trust-store). Its password may
-contain only `A-Za-z0-9._@%+=:,/-`. Put the PostgreSQL credentials in Secrets Manager
-too, and deliver them to the pod with your site's mechanism (step 9 uses a Kubernetes
-Secret created from them; do not commit that Secret to Git).
+The creator of the cluster is an admin through the access entry. Nodes appear a minute or two after the first pod
+is scheduled: Auto Mode creates them on demand.
 
-**Check:** `aws secretsmanager list-secrets --query 'SecretList[].Name'` shows them.
+**Check:** `kubectl get ns` works. If it hangs, the tunnel is down (it ends when the SSM session ends).
 
-## Step 7. Create the storage
-
-Set up the EFS file system exactly as ECS step 4 (encrypted, a mount target in each
-node subnet, a security group allowing TCP 2049 from the node security group,
-automatic backups on). You do **not** create access points by hand here; the CSI
-driver creates one per volume claim when the storage class says so.
+## Step 5. Namespace and service account
 
 ```yaml
-# storageclass.yaml
-apiVersion: storage.k8s.io/v1
-kind: StorageClass
-metadata: {name: semoss-efs}
-provisioner: efs.csi.aws.com
-parameters:
-  provisioningMode: efs-ap
-  fileSystemId: <efs-id>
-  directoryPerms: "750"
-  uid: "10001"
-  gid: "10001"
-  basePath: /semoss
-reclaimPolicy: Retain          # a deleted claim must not delete the data
-volumeBindingMode: Immediate
-```
-
-```yaml
-# pvcs.yaml
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: semoss-home, namespace: semoss}
-spec:
-  accessModes: [ReadWriteMany]
-  storageClassName: semoss-efs
-  resources: {requests: {storage: 50Gi}}     # EFS ignores the size; set a realistic number
+kind: Namespace
+metadata:
+  name: semoss
+  labels: {pod-security.kubernetes.io/enforce: baseline}
 ---
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: semoss-public-home, namespace: semoss}
+kind: ServiceAccount
+metadata:
+  name: semoss
+  namespace: semoss
+  annotations: {eks.amazonaws.com/role-arn: "arn:aws-us-gov:iam::<account>:role/<prefix>-semoss-pod"}
+```
+
+`baseline` is the strictest level that admits the `tls-init` and `prepare-volumes` init containers, which run as
+root (they must `chown` files to 10001). If your policy forbids root entirely, a different delivery of the secrets
+is needed; that is **Not yet proven**.
+
+## Step 6. Mirror ZooKeeper into your private registry
+
+The cluster has no internet route, and pulling a public image at run time is not acceptable. Copy the approved
+official image into your own ECR repository once, from a machine that can reach both (the tag below was used):
+
+```bash
+docker pull --platform linux/amd64 zookeeper:3.9.5
+docker tag  zookeeper:3.9.5 <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-zookeeper:3.9.5
+aws ecr get-login-password --region <region> | docker login --username AWS --password-stdin <account>.dkr.ecr.<region>.amazonaws.com
+docker push <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-zookeeper:3.9.5
+```
+
+Record its digest in the change record and scan it like the application image.
+
+## Step 7. Database credentials and configuration
+
+The pods read the database user and password from a Kubernetes Secret. Create it from the generated password
+without printing it, and never commit it:
+
+```bash
+kubectl -n semoss create secret generic semoss-db \
+  --from-literal=username=<db user> --from-file=password=<file holding the password>
+```
+
+(Secrets are envelope-encrypted by the cluster's KMS key. The password's source of truth stays in Secrets Manager.)
+
+Create the ConfigMap `semoss-config`. These keys were used; angle brackets are yours:
+
+| Key | Value |
+| --- | --- |
+| `CAC_PIV_REQUIRED`, `CAC_PIV_CLIENT_AUTH` | `true`, `true`. Never set `CAC_PIV_REQUIRED=false` in a deployment. |
+| `SEMOSS_CAC_ACCESS_KEYS_ALLOWED` | `false` |
+| `SEMOSS_REQUIRE_POSTGRES` | `true` (the container refuses to start on embedded databases) |
+| `CUSTOM_<NAME>_CONNECTION_URL`, `_DATABASE`, `_DRIVER`, `_RDBMS_TYPE`, `_SCHEMA` | for each of the eight system databases: `SECURITY`, `LM`, `SCHEDULER`, `THEMES`, `USER_TRACKING`, `AUDITLOGS`, `MODEL_INFERENCE_LOGS`, `PROMPT`. URL: `jdbc:postgresql://<aurora-writer-endpoint>:5432/<db>?currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120`; driver `org.postgresql.Driver`; type `POSTGRES`; schema `public`. |
+| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL without the extra options. Sessions then survive a pod replacement. |
+| `SEMOSS_STORAGE_PROVIDER`, `S3_BUCKET`, `S3_REGION` | `AWS`, the bucket, the region |
+| `SEMOSS_IS_CLUSTER`, `SEMOSS_IS_CLUSTER_ZK`, `ZK`, `ZK_SERVER` | `true`, `true`, and the three ZooKeeper client addresses `zookeeper-N.zookeeper.semoss.svc.cluster.local:2181`, comma-separated |
+| `AWS_REGION`, `AWS_DEFAULT_REGION`, `BEDROCK_REGION`, `AWS_USE_FIPS_ENDPOINT` | the region (all three), `true` |
+| `BEDROCK_MODELS` | the JSON list of models; see the README. Models start **private**; step 12 makes them public. |
+| `FE_ROUTE`, `SECURITY_ON`, `ENABLE_NATIVE`, `ENABLE_NATIVE_REGISTRATION`, `USER_TRACKING_ENABLED`, `AUDIT_LOGS_DATABASE_ENABLED`, `MODEL_INFERENCE_LOGS_ENABLED`, `PROMPT_DB_ENABLED` | `/Monolith`, `true`, and the rest as your site decides. Turn `ENABLE_NATIVE_REGISTRATION` off before anyone else can reach the site. |
+
+The user and password variables are not in the ConfigMap: each of `CUSTOM_<NAME>_USERNAME`,
+`CUSTOM_<NAME>_PASSWORD`, `SESSION_STORE_USER` and `SESSION_STORE_PASSWORD` is a `secretKeyRef` to `semoss-db`
+in the container's `env` (step 9).
+
+## Step 8. Deploy ZooKeeper
+
+Three pods, no persistent volume (the data is coordination state that ZooKeeper rebuilds), started in parallel. The
+script derives each pod's id from its name and gives its own entry `0.0.0.0`, which the ZooKeeper image requires
+inside a StatefulSet.
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata: {name: zookeeper, namespace: semoss}
 spec:
-  accessModes: [ReadWriteMany]
-  storageClassName: semoss-efs
-  resources: {requests: {storage: 10Gi}}
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: zookeeper}
+  ports: [{name: client, port: 2181}, {name: peer, port: 2888}, {name: election, port: 3888}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: zookeeper, namespace: semoss}
+spec:
+  serviceName: zookeeper
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: zookeeper}}
+  template:
+    metadata: {labels: {app: zookeeper}}
+    spec:
+      nodeSelector: {kubernetes.io/arch: amd64}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+           labelSelector: {matchLabels: {app: zookeeper}}}
+      containers:
+        - name: zookeeper
+          image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-zookeeper:3.9.5
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              ORD=${HOSTNAME##*-}
+              export ZOO_MY_ID=$((ORD + 1))
+              S=""
+              for i in 0 1 2; do
+                if [ "$i" = "$ORD" ]; then H=0.0.0.0; else H="zookeeper-$i.zookeeper.semoss.svc.cluster.local"; fi
+                S="$S server.$((i + 1))=$H:2888:3888;2181"
+              done
+              export ZOO_SERVERS="$S"
+              exec /docker-entrypoint.sh zkServer.sh start-foreground
+          env:
+            - {name: ZOO_4LW_COMMANDS_WHITELIST, value: "ruok,srvr"}
+            - {name: ZOO_ADMINSERVER_ENABLED, value: "false"}
+            - {name: ZOO_STANDALONE_ENABLED, value: "false"}
+            - {name: JVMFLAGS, value: "-Xmx512m"}
+          ports: [{containerPort: 2181}, {containerPort: 2888}, {containerPort: 3888}]
+          readinessProbe: {tcpSocket: {port: 2181}, periodSeconds: 10}
+          resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {memory: 1Gi}}
+          volumeMounts: [{name: data, mountPath: /data}, {name: datalog, mountPath: /datalog}]
+      volumes: [{name: data, emptyDir: {}}, {name: datalog, emptyDir: {}}]
 ```
 
-```bash
-kubectl apply -f storageclass.yaml -f pvcs.yaml
-```
-
-The access point forces `10001:10001`, which is what makes each volume writable by
-the application user; the image's root is read-only and cannot do it for you.
-
-**Check:** `kubectl -n semoss get pvc` shows both `Bound`.
-
-## Step 8. Create the configuration
-
-```bash
-kubectl -n semoss create configmap semoss-config \
-  --from-literal=SEMOSS_REQUIRE_POSTGRES=true \
-  --from-literal=CAC_PIV_CLIENT_AUTH=true \
-  --from-literal=FE_ROUTE=/Monolith \
-  --from-literal=AWS_REGION=<region> \
-  --from-literal=AWS_USE_FIPS_ENDPOINT=true
-```
-
-Add the system-database connection settings your site uses (the rehearsal task
-carries the `CUSTOM_*` database settings). Put credentials in a Kubernetes Secret
-(`kubectl create secret generic semoss-db --from-literal=...` from a file or your
-secret manager, with encryption at rest enabled on the cluster), and reference it
-with `secretKeyRef` below. **Never set `CAC_PIV_REQUIRED=false`** in a deployment: it
-is a local-development opt-out, and leaving it unset keeps CAC required.
+**Check:** all three pods `Running` and ready, and
+`kubectl -n semoss exec zookeeper-0 -- zkServer.sh status` shows `Mode: leader` on one pod and `Mode: follower` on
+the other two.
 
 ## Step 9. Deploy the application
 
-Save as `semoss.yaml`, set the image digest in **both** places, and apply it. The
-init container seeds the home volume once with the same lock-and-marker script as
-ECS, so two pods starting together do not copy twice.
+Save as `semoss.yaml`, set the image digest in **all three** places, add the `secretKeyRef` entries from step 7
+under `env`, and apply it.
 
 ```yaml
 apiVersion: apps/v1
@@ -234,103 +302,89 @@ kind: StatefulSet
 metadata: {name: semoss, namespace: semoss}
 spec:
   serviceName: semoss
-  replicas: 1
+  replicas: 2
+  podManagementPolicy: Parallel
   selector: {matchLabels: {app: semoss}}
   template:
     metadata: {labels: {app: semoss}}
     spec:
       serviceAccountName: semoss
       terminationGracePeriodSeconds: 60
-      securityContext:
-        seccompProfile: {type: RuntimeDefault}
-        fsGroup: 10001
+      nodeSelector: {kubernetes.io/arch: amd64}          # the image is linux/amd64
+      securityContext: {fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+           labelSelector: {matchLabels: {app: semoss}}}
       initContainers:
-        - name: tls-init
-          image: public.ecr.aws/aws-cli/aws-cli:2.27.0    # mirror it into ECR for an offline cluster
-          command: ["/bin/sh", "-c"]
+        - name: tls-init                                  # writes the four secret files with IRSA
+          image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-semoss-il4@sha256:<digest>
+          securityContext: {runAsUser: 0, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}
+          command: ["/opt/semoss-python/bin/python", "-I", "-c"]
           args:
             - |
-              set -e
-              aws secretsmanager get-secret-value --secret-id "$TLS_KEYSTORE" --query SecretBinary --output text | base64 -d > /run/secrets/server.bcfks
-              aws secretsmanager get-secret-value --secret-id "$TLS_PASSWORD" --query SecretString --output text > /run/secrets/server.password
-              aws secretsmanager get-secret-value --secret-id "$CAC_TRUSTSTORE" --query SecretBinary --output text | base64 -d > /run/secrets/cac-truststore.bcfks
-              aws secretsmanager get-secret-value --secret-id "$CAC_TRUSTSTORE_PASSWORD" --query SecretString --output text > /run/secrets/cac-truststore.password
-              chown 10001:10001 /run/secrets/*
-              chmod 600 /run/secrets/*
+              import os
+              import boto3
+              client = boto3.client("secretsmanager")
+              for env, name, binary in (
+                  ("TLS_KEYSTORE_SECRET_ARN", "server.bcfks", True),
+                  ("TLS_PASSWORD_SECRET_ARN", "server.password", False),
+                  ("CAC_TRUSTSTORE_SECRET_ARN", "cac-truststore.bcfks", True),
+                  ("CAC_TRUSTSTORE_PASSWORD_SECRET_ARN", "cac-truststore.password", False),
+              ):
+                  value = client.get_secret_value(SecretId=os.environ[env])
+                  data = value["SecretBinary"] if binary else value["SecretString"].encode()
+                  path = "/run/secrets/" + name
+                  fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                  with os.fdopen(fd, "wb") as handle:
+                      handle.write(data)
+                  os.chown(path, 10001, 10001)
           env:
-            - {name: AWS_REGION, value: <region>}
-            - {name: TLS_KEYSTORE, value: <prefix>-tls-keystore}
-            - {name: TLS_PASSWORD, value: <prefix>-tls-keystore-password}
-            - {name: CAC_TRUSTSTORE, value: <prefix>-cac-truststore}
-            - {name: CAC_TRUSTSTORE_PASSWORD, value: <prefix>-cac-truststore-password}
-          securityContext:
-            runAsUser: 0
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: false      # aws-cli writes to its home
-            capabilities: {drop: [ALL], add: [CHOWN]}
-          volumeMounts:
-            - {name: tls, mountPath: /run/secrets}
-        - name: seed-semosshome
-          image: <account>.dkr.ecr.<region>.amazonaws.com/<repo>@sha256:<digest>
+            - {name: TLS_KEYSTORE_SECRET_ARN, value: "<keystore secret ARN>"}
+            - {name: TLS_PASSWORD_SECRET_ARN, value: "<keystore password secret ARN>"}
+            - {name: CAC_TRUSTSTORE_SECRET_ARN, value: "<CAC trust store secret ARN>"}
+            - {name: CAC_TRUSTSTORE_PASSWORD_SECRET_ARN, value: "<CAC trust store password secret ARN>"}
+            - {name: AWS_REGION, value: "<region>"}
+            - {name: AWS_DEFAULT_REGION, value: "<region>"}
+            - {name: AWS_USE_FIPS_ENDPOINT, value: "true"}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+          volumeMounts: [{name: tls, mountPath: /run/secrets}]
+        - name: prepare-volumes                           # fills the home folder from the image, fixes ownership
+          image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-semoss-il4@sha256:<digest>
+          securityContext: {runAsUser: 0, allowPrivilegeEscalation: false}
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -eu
-              D=/mnt/semosshome
-              if [ -f "$D/.seeded" ]; then echo "semosshome already seeded - leaving it alone"; exit 0; fi
-              if mkdir "$D/.seed-lock" 2>/dev/null; then
-                echo "semosshome volume is empty - seeding from the image payload"
-                cp -a /opt/semosshome/. "$D/"
-                touch "$D/.seeded"
-                rmdir "$D/.seed-lock"
-                echo "seeded"
-              else
-                echo "another pod is seeding semosshome - waiting for it"
-                i=0
-                while [ ! -f "$D/.seeded" ]; do
-                  i=$((i + 1))
-                  if [ "$i" -gt 150 ]; then echo "timed out; if no pod is seeding, remove $D/.seed-lock" >&2; exit 1; fi
-                  sleep 2
-                done
-                echo "seeded by the other pod"
-              fi
-          securityContext:
-            runAsUser: 10001
-            runAsGroup: 10001
-            runAsNonRoot: true
-            allowPrivilegeEscalation: false
-            capabilities: {drop: [ALL]}
+              cp -a /opt/semosshome/. /mnt/semosshome/
+              chown 10001:10001 /mnt/public-home /mnt/semosshome /mnt/tmp /mnt/tomcat-logs /mnt/tomcat-temp /mnt/tomcat-work
+              chmod 1777 /mnt/tmp
           volumeMounts:
+            - {name: public-home, mountPath: /mnt/public-home}
             - {name: semosshome, mountPath: /mnt/semosshome}
+            - {name: tmp, mountPath: /mnt/tmp}
+            - {name: tomcat-logs, mountPath: /mnt/tomcat-logs}
+            - {name: tomcat-temp, mountPath: /mnt/tomcat-temp}
+            - {name: tomcat-work, mountPath: /mnt/tomcat-work}
       containers:
         - name: semoss
-          image: <account>.dkr.ecr.<region>.amazonaws.com/<repo>@sha256:<digest>
+          image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-semoss-il4@sha256:<digest>
+          envFrom: [{configMapRef: {name: semoss-config}}]
+          # env: the secretKeyRef entries from step 7, for example
+          #   - name: CUSTOM_SECURITY_USERNAME
+          #     valueFrom: {secretKeyRef: {name: semoss-db, key: username}}
           ports: [{name: https, containerPort: 8443}]
-          envFrom:
-            - configMapRef: {name: semoss-config}
-          # add the database settings and secretKeyRef entries for your site here
           securityContext:
+            runAsNonRoot: true
             runAsUser: 10001
             runAsGroup: 10001
-            runAsNonRoot: true
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-            capabilities: {drop: [ALL]}
-          resources:
-            requests: {cpu: "2", memory: 4Gi}
-            limits: {memory: 4Gi}
-          volumeMounts:
-            - {name: tls, mountPath: /run/secrets, readOnly: true}
-            - {name: semosshome, mountPath: /opt/semosshome}
-            - {name: public-home, mountPath: /opt/tomcat/webapps/Monolith/public_home}
-            - {name: tmp, mountPath: /tmp}
-            - {name: tomcat-temp, mountPath: /opt/tomcat/temp}
-            - {name: tomcat-work, mountPath: /opt/tomcat/work}
-            - {name: tomcat-logs, mountPath: /opt/tomcat/logs}
+            capabilities: {drop: ["ALL"]}
+          resources: {requests: {cpu: "2", memory: 4Gi}, limits: {memory: 4Gi}}
           startupProbe:
             httpGet: {path: /Monolith/health/ready, port: 8443, scheme: HTTPS}
             periodSeconds: 10
-            failureThreshold: 30           # up to 5 minutes for the first start
+            failureThreshold: 60
           readinessProbe:
             httpGet: {path: /Monolith/health/ready, port: 8443, scheme: HTTPS}
             periodSeconds: 15
@@ -338,56 +392,45 @@ spec:
             tcpSocket: {port: 8443}
             periodSeconds: 30
             failureThreshold: 6
+          volumeMounts:
+            - {name: tls, mountPath: /run/secrets, readOnly: true}
+            - {name: semosshome, mountPath: /opt/semosshome}
+            - {name: public-home, mountPath: /opt/tomcat/webapps/Monolith/public_home}
+            - {name: tmp, mountPath: /tmp}
+            - {name: tomcat-logs, mountPath: /opt/tomcat/logs}
+            - {name: tomcat-temp, mountPath: /opt/tomcat/temp}
+            - {name: tomcat-work, mountPath: /opt/tomcat/work}
       volumes:
         - {name: tls, emptyDir: {medium: Memory}}
-        - {name: semosshome, persistentVolumeClaim: {claimName: semoss-home}}
-        - {name: public-home, persistentVolumeClaim: {claimName: semoss-public-home}}
+        - {name: semosshome, emptyDir: {}}
+        - {name: public-home, emptyDir: {}}
         - {name: tmp, emptyDir: {}}
+        - {name: tomcat-logs, emptyDir: {}}
         - {name: tomcat-temp, emptyDir: {}}
         - {name: tomcat-work, emptyDir: {}}
-        - {name: tomcat-logs, emptyDir: {}}
 ```
 
-Notes on this manifest:
+Notes that cost time on the test:
 
-- **Verify the read-only root.** The ECS rehearsal ran with a writable root, and the
-  hardened compose profile uses a read-only root with writable `/tmp` and the three
-  Tomcat directories above. Start a test pod and confirm Tomcat, the Python worker
-  and the native libraries start. If something needs another writable path, add an
-  `emptyDir` for it rather than dropping `readOnlyRootFilesystem`.
-- **Probes.** An `httpGet` HTTPS probe checks the status code only and does not verify
-  the certificate or the `startupComplete` field. For the exact check, use
-  [readiness.py](./readiness.py), which is not baked into the image (it is bind-mounted
-  in the compose profile): put it in a ConfigMap, mount it with the CA that signed the
-  server certificate, and use
-  `exec: {command: [/opt/semoss-python/bin/python, /probe/readiness.py, --url, https://<name-on-the-certificate>:8443/Monolith/health/ready, --ca, /probe/ca.pem]}`.
-  The name must match the certificate and resolve to this pod (for example a
-  `hostAliases` entry), and the probe interpreter path **must be verified** in the
-  image. The health path is exempt from the CAC requirement, so a probe needs no card.
-- `tls-init` secrets live in a memory-backed `emptyDir`, so they never touch node
-  disk. **Alternative:** the Secrets Store CSI driver with the AWS provider can mount
-  the four secrets as files without a root init container. **Verify** it writes
-  binary secrets unchanged and that the files are readable by UID 10001 (mode and
-  `fsGroup`) before using it; the entrypoint refuses a trust store it cannot read.
-- A single replica is the tested shape. More than one replica needs the same shared
-  volumes (they are `ReadWriteMany`), the same PostgreSQL, and session stickiness
-  (step 10). See the multi-container notes in
-  [README.md](./README.md#persistence-container-rotation-and-more-than-one-container).
+- **A read-only root works** with exactly those seven writable paths. Add nothing else without a reason.
+- **A stalled first start (open).** The probes above are the ones that ran, with Kubernetes' default one-second
+  timeout and a 10-minute startup window. When both pods started together, one of them stalled for about
+  9.5 minutes with no log output after the database connections and was killed by the startup probe (exit 143);
+  the second start of that pod took about a minute. The root cause was **not found**. Raising `timeoutSeconds`
+  (for example to 5) is a reasonable hardening step but was **not tried** and is not known to be the cause. If a
+  pod stalls, collect `kubectl logs --previous`, a thread dump (`kill -3` the JVM through `kubectl exec`) and the
+  node it ran on before restarting it.
+- **Node scale-out.** The first pods wait while Auto Mode launches nodes (about a minute or two). `Pending` pods
+  with `FailedScheduling` right after the first apply are normal.
 
-```bash
-kubectl apply -f semoss.yaml
-kubectl -n semoss rollout status statefulset/semoss --timeout=10m
-```
-
-**Check:** the pod is `Running` and `Ready`. `kubectl -n semoss logs semoss-0 -c
-seed-semosshome` says the volume was empty and seeded (or already seeded on later
-starts). `kubectl -n semoss logs semoss-0 -c semoss` reaches Tomcat's `Server startup`
-line with no `ERROR`/`SEVERE` in the first minutes.
+**Check:** `kubectl -n semoss get pods` shows `semoss-0` and `semoss-1` as `1/1 Running`, and
+`kubectl -n semoss logs semoss-0 -c semoss` contains `Server startup in [...] milliseconds` (about 45 seconds
+after the init containers) with no `ERROR`/`SEVERE` in the first minutes.
 
 ## Step 10. Expose it with a Network Load Balancer
 
-TLS must pass through to Tomcat, so use a Service of type `LoadBalancer` for an NLB
-with a TCP listener, **not** an Ingress or an Application Load Balancer.
+TLS must pass through to Tomcat, so use a `Service` of type `LoadBalancer` for an NLB with a TCP listener, **not**
+an Ingress or an Application Load Balancer. In Auto Mode no add-on is needed.
 
 ```yaml
 apiVersion: v1
@@ -396,143 +439,145 @@ metadata:
   name: semoss
   namespace: semoss
   annotations:
-    service.beta.kubernetes.io/aws-load-balancer-type: external
-    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
     service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    service.beta.kubernetes.io/aws-load-balancer-subnets: "<lb-subnet-1>,<lb-subnet-2>,<lb-subnet-3>"
     service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: stickiness.enabled=true,stickiness.type=source_ip
 spec:
   type: LoadBalancer
+  loadBalancerClass: eks.amazonaws.com/nlb
+  loadBalancerSourceRanges: ["<the client ranges>"]
   selector: {app: semoss}
-  ports:
-    - {name: https, port: 8443, targetPort: 8443, protocol: TCP}
+  ports: [{name: https, port: 443, targetPort: 8443, protocol: TCP}]
 ```
 
-Source-IP stickiness matters once there is more than one pod, because a login lives
-in the memory of the pod that created it. Add a `NetworkPolicy` that allows ingress to
-8443 only from the load balancer subnets or the approved client ranges, and egress
-only to DNS, EFS (2049), PostgreSQL, the Secrets Manager / KMS / Bedrock endpoints,
-and the DoD OCSP responders if you enable revocation checking.
+Source-IP stickiness matters once there is more than one pod. With `SESSION_STORE=jdbc` a login also survives a
+change of pod, but stickiness keeps requests on one pod in normal running.
+
+The TLS certificate users see is the pod's own `server.bcfks`, so it must be issued for `<nlb-dns>` (or the name you
+put in front of it). The listener is **443**, not 8443: use `https://<nlb-dns>/...` with no port.
 
 ```bash
 kubectl apply -f service.yaml
-kubectl -n semoss get svc semoss -w          # wait for the EXTERNAL-IP / hostname
+kubectl -n semoss get svc semoss -w          # wait for the load balancer hostname
 ```
 
-**Check:** the NLB target group shows the pod IP `healthy`.
+**Check:** the target group lists each pod IP `healthy`. After a rollout the old targets sit in `draining` for a
+few minutes; that is normal. The NLB's own TCP health checks appear in the Tomcat access log as
+`null - 400 - 0` lines (a connection with no request); they are harmless.
 
-## Step 11. Verify the first start
+## Step 11. Verify the deployment
 
 From a host with a route to the NLB, and the CA that signed the server certificate:
 
 ```bash
-curl --fail --cacert approved-ca.pem https://<dns-name>:8443/Monolith/health/ready
+curl --fail --cacert approved-ca.pem https://<nlb-dns>/Monolith/health/ready      # 200, startupComplete: true
+curl -s -o /dev/null -w '%{http_code}\n' --cacert approved-ca.pem https://<nlb-dns>/Monolith/api/config   # 403
 ```
 
-It must return HTTP 200 with `startupComplete: true`. HTTP 200 from the UI alone is
-not enough.
+The second call has no card and must return **403** with `{"errorType":"CAC_REQUIRED",...}`; `/health*` is the only
+path reachable without one. A browser with no card is sent to `/Monolith/cacRequired/`.
 
-## Step 12. Verify CAC is enforced and works
+## Step 12. First administrator and the Bedrock models (do this before anyone signs in)
 
-1. **Without a card:** `curl -sk https://<dns-name>:8443/Monolith/api/config` returns
-   **403** with `{"errorType":"CAC_REQUIRED",...}`. A browser with no card that opens
-   a page under `/Monolith/` is redirected to `/Monolith/cacRequired/`. The pod log
-   shows one audit line per minute per client:
-   `a CAC/PIV client certificate is required and none was presented`.
-2. **With a card:** insert the card, **quit the browser completely**, reopen, browse to
-   `https://<dns-name>:8443/SemossWeb/packages/client/dist/`, choose the certificate
-   and sign in. Chrome caches "no certificate" for a TLS session, so a reload after
-   inserting the card does not prompt again.
-3. A user without a card who opens `/SemossWeb/...` sees the front end's generic
-   "Something went wrong!" page: that web application is separate, its static files
-   load without a certificate, and its API calls to `/Monolith/` return the 403. It is
-   the requirement working; the audit line above confirms it.
-4. **Source address.** Behind an NLB with `ip` targets the client address may be the
-   NLB's. **Verify** that the audit line and access log show what your policy needs;
-   the CAC filter's loopback exemption looks only at the TCP peer address, never at
-   `X-Forwarded-For`.
+The first card request to any `/Monolith/api/*` path registers that card holder as an ordinary user, and
+`setInitialAdmins` works only while no user exists. After that the whole `/adminconfig` path answers 404. So
+**nothing may present a card to the site until this step is done**: no browser, no probe with a card, no script
+that calls `/api/...`.
 
-## Step 13. Prove persistence with a pod rotation
+`deploy/scripts/bootstrap.sh` does it in the right order: it takes its session and CSRF token from an
+`/adminconfig` path (which is not behind the card filter and registers nobody), registers the DoD ID, and only then
+makes the models public through `/api/...`. The card you give it must be that administrator's.
 
-1. **Before.** Sign in and open (or import) an app. Record the app's `.smss` size
-   (`/opt/semosshome/project/<name>__<id>.smss`), its rows in the `project` and
-   `projectpermission` tables, and that its portal returns 200 with a byte count
-   (`GET /Monolith/public_home/<id>/portals/ 200 <bytes>` in the access log).
-2. **Replace every pod.**
+```bash
+CA_BUNDLE=approved-ca.pem deploy/scripts/bootstrap.sh --host <nlb-dns> --admin-id <10-digit DoD ID> \
+  --cert admin-card.pem --key admin-card.key --models-json bedrock-models.json
+```
 
-   ```bash
-   kubectl -n semoss rollout restart statefulset/semoss
-   kubectl -n semoss rollout status statefulset/semoss --timeout=10m
-   ```
+A card on a hardware token cannot be exported; either pass curl's PKCS#11 options through `CURL_EXTRA_ARGS` or do
+the two steps in a browser after registering the administrator (admin UI, Model catalog, make public). If the
+script reports that "the first-administrator window is already closed", someone already presented a card: promote
+that user in the admin UI, or, on a deployment with no data worth keeping, reset the security database.
 
-   With one replica this is an outage until the new pod is ready.
-3. **After.** The same app is listed, with the same permissions and the same portal
-   byte count, and `kubectl -n semoss logs semoss-0 -c seed-semosshome` says
-   `already seeded`.
+**Check:** sign in with the administrator's card; the admin menu is present; the models appear and answer in chat.
 
-If an app is missing or its portal is empty, **stop** and look at the volumes (step 16)
-before re-importing: importing an app that still has records can delete its
-permissions.
+**Not yet proven:** the success path of this script on a database with no user, and the model calls. The test
+database had already registered a user (an earlier version of the script made the request that closed the window),
+so only the corrected token fetch and the closed-window path were exercised. Run it once on a new environment
+and update the script's status note.
 
-## Step 14. Acceptance before you rely on it
+## Step 13. Prove rotation, failover and persistence
 
-Because this runbook has not been run, do all of the following in a test cluster and
-keep the output:
+On the test deployment each of these was done and passed:
 
-- Pod starts, seeds, and reaches ready (step 9)
-- Read-only root works, or the extra writable paths are identified (step 9 note)
-- NLB passes the card's certificate through (steps 11 and 12)
-- A rotation keeps apps, permissions and portals (step 13)
-- Two replicas (if you will run them) share both volumes and the database, and
-  stickiness keeps a login on one pod
-- Inspector count for the digest matches the accepted set
+1. **Pod rotation.** `kubectl -n semoss rollout restart statefulset/semoss` and
+   `kubectl -n semoss rollout status statefulset/semoss --timeout=10m`. It took about two and a half minutes for
+   both pods. Afterwards the startup log reported the platform apps found in S3 (248 checked, none uploaded again),
+   the card gave 200, a request without a card gave 403 and `/health` gave 200.
+2. **ZooKeeper failover.** Delete the leader pod; the ensemble elects a new leader and the SEMOSS pods keep serving.
+   Wait for the replacement to rejoin before the next test.
+3. **Card login for both certificate shapes.** A card whose certificate has an email subject-alternative-name
+   (the shape that failed with HTTP 500 before Monolith `623a1320`) and one without. Both return 200 on both pods.
 
-## Step 15. Deploy a new image later
+Before relying on it, also run (**Not yet proven**): sign in, import or build an app, then rotate and confirm the
+app, its permissions and its published portal are intact; and check that two browsers on different pods see the same
+session after a pod is replaced.
+
+## Step 14. Deploy a new image later
 
 1. Build, publish and scan (steps 1 and 2).
-2. Take a PostgreSQL snapshot and confirm the EFS backup is current.
-3. Change **only** the image digest, in both `seed-semosshome` and `semoss`:
-   `kubectl -n semoss set image statefulset/semoss seed-semosshome=<image> semoss=<image>`
-   (init containers are changed with `kubectl patch` or by editing the manifest).
-4. `kubectl -n semoss rollout status statefulset/semoss`, then repeat steps 11 to 13.
-5. **Rollback:** `kubectl -n semoss rollout undo statefulset/semoss`. Volumes and
-   databases are unchanged by a rollback; restore the PostgreSQL snapshot first if
-   the new image changed the schema.
+2. Take an Aurora snapshot.
+3. Change **only** the image digest, in `tls-init`, `prepare-volumes` and `semoss`:
+   `kubectl -n semoss set image statefulset/semoss tls-init=<image> prepare-volumes=<image> semoss=<image>`.
+4. `kubectl -n semoss rollout status statefulset/semoss`, then repeat steps 11 and 13.
+5. **Rollback:** `kubectl -n semoss rollout undo statefulset/semoss`. Restore the Aurora snapshot first if the new
+   image changed the schema.
 
-The seed step never overwrites a populated home volume, so an image upgrade does not
-touch users' apps, and **settings added in a newer image do not appear in an existing
-home volume**: see the migration notes in [README.md](./README.md). Moving an older
-deployment to this image also needs the `public_home` claim (step 7) and the CAC trust
-store secrets (step 6), or published apps are lost on restart and the container will
-not start.
+`prepare-volumes` copies the image's home folder into an empty directory on every start, so a new image's settings
+files arrive with the new pod. Apps and project data are in S3 and PostgreSQL and are not touched.
 
-## Step 16. Troubleshooting
+## Step 15. Troubleshooting
 
 | Symptom | Cause and action |
 | --- | --- |
-| Pod `Init:Error` at `tls-init` | The service account's IAM role lacks `secretsmanager:GetSecretValue` on a secret (or the KMS key), or IRSA is not bound; `kubectl logs semoss-0 -c tls-init`. |
-| Pod crash-loops with a CAC message | Trust store or its password file missing, unreadable by 10001, or the password has a disallowed character. Do not set `CAC_PIV_REQUIRED=false` in a deployment. |
-| PVC stays `Pending` | EFS CSI driver not installed, mount target missing in a node subnet, security group blocks 2049, or the storage class `fileSystemId` is wrong. |
-| Pod `Running` but never `Ready` | Look for `startupComplete` in the `semoss` log; raise the startup probe `failureThreshold`. |
-| Target group unhealthy | Node or load balancer security group blocks 8443, or a `NetworkPolicy` blocks the health check. |
-| Users asked to log in repeatedly | More than one pod and no source-IP stickiness on the target group. |
-| An API call returns **403** right after a rollout or scale event, while earlier calls worked | The login session lives in one pod's memory, and the NLB can send a new connection to a different pod when targets change state, even with source-IP stickiness. That pod has no session for the user. Reload to sign in on the pod you now reach. To avoid it, set `SESSION_STORE=jdbc` (see "Sessions across several containers" in the README) or run one replica. (Observed on ECS behind the same kind of NLB target group; not yet observed on EKS.) |
-| Published apps vanish after a restart | `public_home` is on an `emptyDir` or other ephemeral storage. |
-| App page shows 404 and `Could not find the requested resource` | The portal folder is empty. Opening an app can re-copy its portal from the project's source `portals` folder into `public_home`; if the source is empty the copy replaces a working portal with nothing. Confirm by listing both folders from a read-only debug pod (below). Recover by re-importing from the export, after reading "Never import an app that already exists" in [README.md](./README.md#persistence-container-rotation-and-more-than-one-container). |
-| After inserting a card the browser still shows the error page | Quit the browser fully and reopen. |
-| The front end shows "Something went wrong!" | Usually no certificate was presented; see step 12, item 3. |
+| `kubectl` hangs | The SSM port-forward ended. Start it again (step 4). |
+| Pod `Init:Error` at `tls-init` | The pod role lacks `secretsmanager:GetSecretValue` on a secret or `kms:Decrypt`, the service account lacks the role annotation, or the Secrets Manager endpoint is unreachable; `kubectl logs semoss-0 -c tls-init`. |
+| Pod `Pending`, `FailedScheduling` | Auto Mode is still launching a node; wait. If it persists, check the node subnets have free addresses and the cluster role has the five policies. |
+| `ImagePullBackOff` | The node role lacks `AmazonEC2ContainerRegistryPullOnly`, the ECR or S3 endpoint is missing, or the image reference is wrong. The ZooKeeper image must be in your ECR (step 6). |
+| Pod crash-loops with a CAC message | Trust store or password file missing or unreadable by 10001, or the password has a disallowed character. |
+| Container exits at start naming `render_system_smss` | A system database is only partly configured, or the password has a backslash or newline. |
+| Pod `Running` but never `Ready` | Look for `startupComplete` in the log. If the log is silent for minutes, see the probe note in step 9. |
+| Target group unhealthy | The cluster security group blocks 8443 from the load balancer subnets. |
+| Card gives HTTP 500 right after login | The image's Monolith is older than `623a1320` (email-SAN card, optional form builder database). |
+| `setInitialAdmins` answers 404 | A user already exists (see step 12). |
+| Models listed but "does not exist or no access" | They are still private; make each public (step 12). |
+| The front end shows "Something went wrong!" | Usually no certificate was presented; quit the browser fully and reopen it after inserting the card. |
+| Aurora connection refused or certificate error | The cluster security group is not allowed on 5432, or `sslmode=verify-full` cannot verify (see [RDS.md](./RDS.md)). |
 
-**Diagnosing a volume without changing it.** Run a short pod that mounts both claims
-with `readOnly: true`, prints `id`, `ls -lan` of the `public_home` folder,
-`find <public_home>/<id> -ls` and the project's
-`app_root/version/assets` folder, then delete it:
+## What was proven
 
-```bash
-kubectl -n semoss run vol-check --rm -it --restart=Never --image=<image> --overrides='<json with the two read-only claims>' -- /bin/sh
-```
+On the test deployment, from a commit pinned to Monolith `623a1320`:
 
-## Step 17. Evidence to keep with the change
+| Area | Result |
+| --- | --- |
+| Image build from the pushed commit in CodeBuild | passed |
+| Aurora and the db-init Lambda, over verified TLS | passed |
+| Private-only cluster reached through an SSM tunnel | passed |
+| IRSA: the pod read the four secrets and S3 | passed |
+| Read-only root with seven writable `emptyDir` paths | passed |
+| S3 storage and ZooKeeper cluster mode, two replicas | passed |
+| Internal NLB with TLS passthrough, source-IP stickiness | passed |
+| CAC gate: 403 without a card, `/health` open | passed |
+| Card with an email subject-alternative-name | passed (200 on both pods) |
+| ZooKeeper leader failover | passed |
+| Rolling restart, platform apps found in S3 | passed (about 2.5 minutes) |
+| First-administrator step through `bootstrap.sh` | **partly**: corrected token fetch and closed-window path only |
+| Bedrock models made public and called | **not exercised** |
+| An imported app surviving rotation, two-pod session handoff | **not exercised** |
+| One pod's first start stalled for about 9.5 minutes | **open**: cause not found |
 
-Image digest; harness commit, Monolith commit and the three base digests from the
-build log; the Inspector count for that digest; the manifest (or its hash) applied;
-results of steps 11 to 14; and the date of the last PostgreSQL snapshot and EFS
-backup.
+## Evidence to keep with the change
+
+Image digest; harness commit, Monolith commit and the three base digests from the build log; the Inspector count
+for that digest and the ZooKeeper digest; the manifests (or their hash) applied; results of steps 11 to 13; and the
+date of the last Aurora snapshot.

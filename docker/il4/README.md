@@ -746,7 +746,7 @@ image with these files):
 
 For the step-by-step ECS (Fargate) and EKS deployment, including the rotation
 test, see [DEPLOY-ECS.md](./DEPLOY-ECS.md) (exercised) and [DEPLOY-EKS.md](./DEPLOY-EKS.md)
-(designed, not yet exercised).
+(Auto Mode; exercised once on a test deployment, with the gaps listed in the document).
 
 An app in SEMOSS is two halves, and it is visible only while both exist:
 
