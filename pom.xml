@@ -713,12 +713,12 @@
 			<dependency>
 				<groupId>io.netty</groupId>
 				<artifactId>netty-bom</artifactId>
-				<version>4.1.139.Final</version>
+				<version>4.2.22.Final</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
-			<!-- converge reactor for the enforcer: reactor-netty 1.2.18 declares reactor-core 3.7.19 and
-				azure-core-http-netty declares reactor-netty 1.2.8. Also declared directly below so
+			<!-- converge reactor for the enforcer: reactor-netty 1.3.x declares reactor-core 3.8.x and
+				azure-core-http-netty declares an older reactor-netty. Also declared directly below so
 				the versions carry into Monolith. -->
 			<dependency>
 				<groupId>io.projectreactor</groupId>
@@ -728,12 +728,18 @@
 			<dependency>
 				<groupId>io.projectreactor.netty</groupId>
 				<artifactId>reactor-netty-core</artifactId>
-				<version>1.2.18</version>
+				<version>1.3.9</version>
 			</dependency>
 			<dependency>
 				<groupId>io.projectreactor.netty</groupId>
 				<artifactId>reactor-netty-http</artifactId>
-				<version>1.2.18</version>
+				<version>1.3.9</version>
+			</dependency>
+			<!-- azure-identity 1.19.0 (azure-core 1.61) brings azure-xml 1.2.1, azure-storage-blob 12.31.2 brings 1.2.0 -->
+			<dependency>
+				<groupId>com.azure</groupId>
+				<artifactId>azure-xml</artifactId>
+				<version>1.2.1</version>
 			</dependency>
 			<!-- asm: maven-core brings asm 9.9.1 (CVE fixes in 9.11); asm-commons/asm-util are declared directly -->
 			<dependency>
@@ -2230,7 +2236,7 @@
 		<dependency>
 			<groupId>com.azure</groupId>
 			<artifactId>azure-identity</artifactId>
-			<version>1.17.0</version>
+			<version>1.19.0</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.azure</groupId>
@@ -3342,18 +3348,18 @@
 			<artifactId>reactor-core</artifactId>
 			<version>3.8.7</version>
 		</dependency>
-		<!-- Stay on reactor-netty 1.2.x: 1.3.x requires Netty 4.2 and we are on 4.1. 1.2.18 is the
-			latest 1.2.x and runs on reactor-core 3.8. Declared directly, not managed, so the
-			version also wins in Monolith (azure-core-http-netty would otherwise pull 1.2.8) -->
+		<!-- reactor-netty 1.3.x needs Netty 4.2 (netty-bom above) and runs on reactor-core 3.8; this
+			is the line azure-core-http-netty 1.17+ ships with. Declared directly, not managed, so the
+			version also wins in Monolith (older azure-core-http-netty would pull 1.2.x) -->
 		<dependency>
 			<groupId>io.projectreactor.netty</groupId>
 			<artifactId>reactor-netty-core</artifactId>
-			<version>1.2.18</version>
+			<version>1.3.9</version>
 		</dependency>
 		<dependency>
 			<groupId>io.projectreactor.netty</groupId>
 			<artifactId>reactor-netty-http</artifactId>
-			<version>1.2.18</version>
+			<version>1.3.9</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.fasterxml.uuid/java-uuid-generator -->
 		<dependency>
