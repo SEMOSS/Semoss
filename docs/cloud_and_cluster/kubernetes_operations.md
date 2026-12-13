@@ -12,7 +12,7 @@ The probe was one request per second from outside the cluster VPC through the lo
 
 | Setting | Why |
 | --- | --- |
-| `lifecycle.preStop.sleep.seconds: 30` on the `semoss` container, and `terminationGracePeriodSeconds` of at least 120 | The load balancer keeps sending new connections to a pod for some seconds after the pod starts to terminate. Without the delay a rolling restart failed about three requests per pod swap (7 of 239). With it, 0 of 195 and 0 of 193. The grace period must cover the delay plus Tomcat's own shutdown. |
+| `lifecycle.preStop.sleep.seconds: 30` on the `semoss` container, and `terminationGracePeriodSeconds` of at least 120 | The load balancer keeps sending new connections to a pod for some seconds after the pod starts to terminate. Without the delay a rolling restart failed about three requests per pod swap (7 of 239). With it, three runs failed 0 of 195, 0 of 193 and 3 of 185: Kubernetes calls a new pod Ready before the load balancer has marked its target healthy, so a short gap remains while the second pod is replaced. A pod readiness gate is the usual remedy; it is untested here. The grace period must cover the delay plus Tomcat's own shutdown. |
 | `topologySpreadConstraints` on the zone label with `whenUnsatisfiable: DoNotSchedule` and `minDomains` set to the number of zones you want covered (3 for ZooKeeper) | A soft spread (`ScheduleAnyway`) let a drain put two of three ZooKeeper pods on one node, so losing it would lose the quorum. Without `minDomains` only zones that already have a node count, so two pods shared a zone while a third zone sat empty. |
 | Required `podAntiAffinity` on `kubernetes.io/hostname` for ZooKeeper and for `semoss` | Never two of the same kind on one node, even when the cluster spans fewer zones than pods. |
 | A `PodDisruptionBudget` with `maxUnavailable: 1` for each StatefulSet | A drain or node replacement takes one pod at a time and waits for the evicted pod to be Ready again. With `maxUnavailable: 1` a single-replica deployment can still be drained. |
@@ -23,13 +23,14 @@ The probe was one request per second from outside the cluster VPC through the lo
 
 | Disruption | Result |
 | --- | --- |
-| Delete one `semoss` pod | 0 of 82 failed; the pod was Ready again in about 75 seconds |
+| Delete one `semoss` pod (each pod in turn) | 0 of 106 failed for each; the pod was Ready again in under 2 minutes |
 | Delete the ZooKeeper leader | new leader, the pod rejoined in about 20 seconds, 0 failures |
-| Rolling restart of `semoss` | 0 of 195 and 0 of 193 failed, about 3.5 minutes |
-| Drain the node holding one `semoss` and one ZooKeeper pod | 0 of 178 failed; all pods Ready in about 3 minutes; ZooKeeper back to one pod per zone |
-| Two ZooKeeper pods deleted together | quorum lost for about 20 seconds; 0 of 313 failed; the `semoss` pods did not restart and logged no ZooKeeper error |
-| Aurora failover to the other instance | about 45 seconds; 0 of 49 failed; no pod restarted (the pool logged broken connections and recovered) |
-| Both `semoss` pods deleted at once | **full outage of about 80 seconds**; both Ready after about 2.5 minutes. Not a voluntary disruption, so the budgets do not prevent it |
+| Rolling restart of `semoss` | 0 of 195, 0 of 193 and **3 of 185** failed in three runs, about 3.5 minutes; the three failures were one ten-second gap while the second pod was replaced |
+| Drain a node in each zone in turn | 0 of 178, 203, 204 and 170 failed; all pods Ready in about 3 to 3.5 minutes; ZooKeeper back to one pod per zone |
+| Two ZooKeeper pods deleted together | quorum lost for about 20 seconds; 0 of 313 and 0 of 19 failed in two runs; the `semoss` pods did not restart and logged no ZooKeeper error |
+| Aurora failover to the other instance | about 45 seconds; 0 of 49 and 0 of 60 failed in two runs; no pod restarted (the pool logged broken connections and recovered) |
+| Both `semoss` pods deleted at once | **full outage of about two minutes** (23 of 84 requests failed); both Ready after about 3 minutes. Not a voluntary disruption, so the budgets do not prevent it |
+| Evict a ZooKeeper pod while another is down | refused three times (`TooManyRequests`); nothing failed |
 
 After each of these the administrator could still sign in, public models were still public and a model call worked: that state lives in the database and object store, not in the pods.
 
