@@ -1,0 +1,44 @@
+# Running several SEMOSS pods on Kubernetes
+
+Settings that kept a multi-pod deployment answering through rolling restarts, node drains and database failover, and the behaviour to expect when something is disrupted. Cluster layout, images and properties come from [SEMOSS-deployment](https://github.com/SEMOSS/SEMOSS-deployment); this page covers only what to carry into the manifests and what to expect.
+
+## Where this was measured
+
+An Amazon EKS Auto Mode cluster (Kubernetes 1.36): two `semoss` pods in a StatefulSet, a three-pod ZooKeeper StatefulSet, Aurora PostgreSQL with two instances, S3 for assets, `SESSION_STORE=jdbc`, and a Network Load Balancer passing TLS straight through to the pods. The image was the IL4 build. The application behaviour below (ZooKeeper loss, database failover, first start) comes from code shared with `dev`, but `dev` builds have not been run through these drills, and the load-balancer behaviour is specific to NLB with IP targets.
+
+The probe was one request per second from outside the cluster VPC through the load balancer to `/Monolith/api/config/fetchCsrf`, counting every answer that is not 200.
+
+## Settings to carry into the manifests
+
+| Setting | Why |
+| --- | --- |
+| `lifecycle.preStop.sleep.seconds: 30` on the `semoss` container, and `terminationGracePeriodSeconds` of at least 120 | The load balancer keeps sending new connections to a pod for some seconds after the pod starts to terminate. Without the delay a rolling restart failed about three requests per pod swap (7 of 239). With it, 0 of 195 and 0 of 193. The grace period must cover the delay plus Tomcat's own shutdown. |
+| `topologySpreadConstraints` on the zone label with `whenUnsatisfiable: DoNotSchedule` and `minDomains` set to the number of zones you want covered (3 for ZooKeeper) | A soft spread (`ScheduleAnyway`) let a drain put two of three ZooKeeper pods on one node, so losing it would lose the quorum. Without `minDomains` only zones that already have a node count, so two pods shared a zone while a third zone sat empty. |
+| Required `podAntiAffinity` on `kubernetes.io/hostname` for ZooKeeper and for `semoss` | Never two of the same kind on one node, even when the cluster spans fewer zones than pods. |
+| A `PodDisruptionBudget` with `maxUnavailable: 1` for each StatefulSet | A drain or node replacement takes one pod at a time and waits for the evicted pod to be Ready again. With `maxUnavailable: 1` a single-replica deployment can still be drained. |
+| `podManagementPolicy: OrderedReady` for `semoss` | Two pods starting together against a database with no schema raced on `CREATE TABLE IF NOT EXISTS`; the loser answered 503 until its startup probe killed it (about 10 minutes). Rolling updates are one pod at a time either way, so only the first start differs. |
+| NLB target-group stickiness `source_ip` and cross-zone load balancing on | Sessions are not shared between pods (see the limits below), so a client has to stay on one pod. With cross-zone off, each load-balancer node only reaches pods in its own zone and a client's requests alternated between pods. |
+
+## Measured behaviour
+
+| Disruption | Result |
+| --- | --- |
+| Delete one `semoss` pod | 0 of 82 failed; the pod was Ready again in about 75 seconds |
+| Delete the ZooKeeper leader | new leader, the pod rejoined in about 20 seconds, 0 failures |
+| Rolling restart of `semoss` | 0 of 195 and 0 of 193 failed, about 3.5 minutes |
+| Drain the node holding one `semoss` and one ZooKeeper pod | 0 of 178 failed; all pods Ready in about 3 minutes; ZooKeeper back to one pod per zone |
+| Two ZooKeeper pods deleted together | quorum lost for about 20 seconds; 0 of 313 failed; the `semoss` pods did not restart and logged no ZooKeeper error |
+| Aurora failover to the other instance | about 45 seconds; 0 of 49 failed; no pod restarted (the pool logged broken connections and recovered) |
+| Both `semoss` pods deleted at once | **full outage of about 80 seconds**; both Ready after about 2.5 minutes. Not a voluntary disruption, so the budgets do not prevent it |
+
+After each of these the administrator could still sign in, public models were still public and a model call worked: that state lives in the database and object store, not in the pods.
+
+## Limits
+
+- **Sessions are not shared between pods and do not survive a pod replacement.** With `SESSION_STORE=jdbc` and the `tomcat_sessions` table present, the same cookie and CSRF token sent to the other pod gave 403 and that pod issued a new session; no error was logged and the cause was not found. Keep source-IP stickiness, and expect one refused request after a pod is replaced or a target changes state, until the page fetches a new CSRF token.
+- **A probe pinned by stickiness only sees the pod it is pinned to.** Restart or drain both pods, or probe from two source addresses.
+- **Not tested:** loss of a real node or zone (the test account denied instance termination), an image-to-image upgrade and rollback, load and soak runs.
+
+## Reading the result of a drill
+
+Count non-200 answers per second of probe, not per drill: three failures spread over a pod swap is the signature of a missing `preStop` delay, and a run of failures lasting until a node returns is a placement problem. Keep the counts and the pod placement afterwards (`kubectl get pods -o wide`) with the deployment record.

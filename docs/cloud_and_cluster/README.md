@@ -10,6 +10,7 @@ SEMOSS can run as a local application node or as multiple nodes sharing system d
 | Run local backend changes | [Monolith Docker quick start](https://github.com/SEMOSS/Monolith#quick-start-with-docker) |
 | Add local databases, vectors, storage, or functions | [Supporting engine examples](../../docker-compose-examples/engines/README.md) |
 | Configure Kubernetes, infrastructure, or semoss-artifacts properties | [SEMOSS-deployment](https://github.com/SEMOSS/SEMOSS-deployment) |
+| Run several pods on Kubernetes and plan for disruptions | [Running several SEMOSS pods on Kubernetes](kubernetes_operations.md) |
 
 ## State and coordination
 
@@ -45,6 +46,7 @@ For agents and skills, deploy platform project descriptors and asset folders as 
 ## Detailed guides
 
 - [Local Docker setup](docker_deployment.md)
+- [Running several SEMOSS pods on Kubernetes](kubernetes_operations.md)
 - [Local Docker configuration](../deployment/docker_configuration.md)
 - [Central asset storage](central_cloud_storage.md)
 - [Redis and ZooKeeper synchronization](cluster_synchronization.md)
