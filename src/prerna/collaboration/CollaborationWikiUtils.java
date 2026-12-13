@@ -533,7 +533,10 @@ public final class CollaborationWikiUtils {
 							existing.clear();
 						}
 						next.addAll(existing);
-						if (!existing.isEmpty() && !block.isEmpty()) {
+						// a new bullet joins the list above it without a blank line
+						boolean joinsList = !existing.isEmpty() && !block.isEmpty()
+								&& existing.get(existing.size() - 1).trim().startsWith("- ") && block.get(0).trim().startsWith("- ");
+						if (!existing.isEmpty() && !block.isEmpty() && !joinsList) {
 							next.add("");
 						}
 					}
