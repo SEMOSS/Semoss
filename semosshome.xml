@@ -35,6 +35,8 @@
 				<include>AuditLogs.smss</include>
 				<include>Collaboration**/*</include>
 				<include>Collaboration.smss</include>
+				<include>Notification**/*</include>
+				<include>Notification.smss</include>
 			</includes>
 		</fileSet>
 		<fileSet>

@@ -38,8 +38,8 @@
 		     individual <version> elements. -->
 		<!-- FIPS BouncyCastle. Each artifact ships on its own patch track, so these
 		     three versions are not expected to match one another. Keep them in sync
-		     with the BC_*_VERSION build args in docker/Dockerfile.tomcat and the
-		     properties of the same name in Monolith/pom.xml.
+		     with the BC_*_VERSION build args in docker/Dockerfile.tomcat. Monolith
+		     takes them from the dependencyManagement below.
 		     Only bcpkix-fips is declared as a dependency; bc-fips and bcutil-fips
 		     arrive through it and are listed in dependencyManagement because both
 		     are declared upstream as open ranges (bcpkix-fips wants bcutil-fips
@@ -64,8 +64,17 @@
 		<!-- OpenAPI annotations for reactor contracts (AbstractReactor2); keep in step with Monolith's swagger.version -->
 		<swagger.version>2.2.30</swagger.version>
 		<guava.version>33.7.2-jre</guava.version>
+		<gson.version>2.14.0</gson.version>
+		<!-- protobuf-java and protobuf-java-util -->
+		<protobuf.version>4.33.5</protobuf.version>
+		<!-- org.glassfish.jaxb jaxb-core, jaxb-runtime and txw2 -->
+		<jaxb.version>4.0.9</jaxb.version>
+		<jakarta.xml.bind.version>4.0.5</jakarta.xml.bind.version>
+		<commons-codec.version>1.19.0</commons-codec.version>
+		<!-- Version 0.41.0 updates SSHJ's cryptography baseline. -->
+		<sshj.version>0.41.0</sshj.version>
 		<jackson3.version>3.1.8</jackson3.version>
-		<!-- Keep these security pins in sync with Monolith/pom.xml. -->
+		<!-- Security pins. Monolith gets these versions through its semoss dependency. -->
 		<lz4.version>1.11.4</lz4.version>
 		<databricks.jdbc.version>2.8.4</databricks.jdbc.version>
 		<tika.version>3.3.3</tika.version>
@@ -853,6 +862,64 @@
 				<artifactId>conscrypt-openjdk-uber</artifactId>
 				<version>2.10.0</version>
 			</dependency>
+			<!-- Monolith imports this dependencyManagement, and a pin here wins there over the
+			     versions declared below. Semoss declares gson and protobuf-java-util directly,
+			     at newer versions than libraries-bom pins, so they are pinned here too. -->
+			<dependency>
+				<groupId>com.google.code.gson</groupId>
+				<artifactId>gson</artifactId>
+				<version>${gson.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.google.protobuf</groupId>
+				<artifactId>protobuf-java</artifactId>
+				<version>${protobuf.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.google.protobuf</groupId>
+				<artifactId>protobuf-java-util</artifactId>
+				<version>${protobuf.version}</version>
+			</dependency>
+			<!-- Monolith's REST and SAML libraries bring these at other versions: RESTEasy
+			     needs jaxb 4.0.9 and the SAML library joda-time 2.10.5. -->
+			<dependency>
+				<groupId>org.glassfish.jaxb</groupId>
+				<artifactId>jaxb-core</artifactId>
+				<version>${jaxb.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.glassfish.jaxb</groupId>
+				<artifactId>jaxb-runtime</artifactId>
+				<version>${jaxb.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.glassfish.jaxb</groupId>
+				<artifactId>txw2</artifactId>
+				<version>${jaxb.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>joda-time</groupId>
+				<artifactId>joda-time</artifactId>
+				<version>2.10.5</version>
+			</dependency>
+			<!-- Declared directly below too. Monolith takes these versions from here:
+			     RESTEasy brings jakarta.xml.bind-api 3.0.1, the SAML library commons-codec
+			     1.16.1, and Monolith's fips profile declares sshj without a version. -->
+			<dependency>
+				<groupId>jakarta.xml.bind</groupId>
+				<artifactId>jakarta.xml.bind-api</artifactId>
+				<version>${jakarta.xml.bind.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>commons-codec</groupId>
+				<artifactId>commons-codec</artifactId>
+				<version>${commons-codec.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>com.hierynomus</groupId>
+				<artifactId>sshj</artifactId>
+				<version>${sshj.version}</version>
+			</dependency>
 		</dependencies>
 	</dependencyManagement>
 	<dependencies>
@@ -1137,7 +1204,7 @@
 		<dependency>
 		    <groupId>jakarta.xml.bind</groupId>
 		    <artifactId>jakarta.xml.bind-api</artifactId>
-		    <version>4.0.5</version>
+		    <version>${jakarta.xml.bind.version}</version>
 		    <scope>compile</scope>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/javax.xml.bind/jaxb-api -->
@@ -1165,7 +1232,7 @@
 		<dependency>
 			<groupId>commons-codec</groupId>
 			<artifactId>commons-codec</artifactId>
-			<version>1.19.0</version>
+			<version>${commons-codec.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>commons-collections</groupId>
@@ -2893,13 +2960,12 @@
 			<version>${databricks.jdbc.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.hierynomus/sshj -->
-		<!-- Version 0.41.0 updates SSHJ's cryptography baseline. Keep this synchronized
-			 with Monolith/pom.xml, which removes non-FIPS bcprov/bcpkix/bcutil-jdk18on
-			 at runtime in the fips profile. -->
+		<!-- Monolith's fips profile declares sshj again, at this version, to leave the
+			 non-FIPS bcprov/bcpkix/bcutil-jdk18on out of the war. -->
 		<dependency>
 			<groupId>com.hierynomus</groupId>
 			<artifactId>sshj</artifactId>
-			<version>0.41.0</version>
+			<version>${sshj.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>org.slf4j</groupId>
@@ -3068,7 +3134,7 @@
 		<dependency>
 			<groupId>com.google.code.gson</groupId>
 			<artifactId>gson</artifactId>
-			<version>2.14.0</version>
+			<version>${gson.version}</version>
 		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/com.google.guava/guava -->
 		<dependency>
@@ -3094,7 +3160,7 @@
 		<dependency>
 			<groupId>com.google.protobuf</groupId>
 			<artifactId>protobuf-java-util</artifactId>
-			<version>4.33.5</version>
+			<version>${protobuf.version}</version>
 			<exclusions>
 				<exclusion>
 					<groupId>com.google.code.gson</groupId>
