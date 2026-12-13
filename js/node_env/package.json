@@ -19,6 +19,6 @@
     "zod": "^3.23.8"
   },
   "overrides": {
-    "image-size": "^2.0.3"
+    "image-size": "2.0.4"
   }
 }
