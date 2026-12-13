@@ -117,8 +117,14 @@ locals {
     apiVersion = "v1"
     kind       = "Namespace"
     metadata = {
-      name   = local.ns
-      labels = { "pod-security.kubernetes.io/enforce" = "baseline" }
+      name = local.ns
+      labels = {
+        "pod-security.kubernetes.io/enforce" = "baseline"
+        # EKS Auto Mode adds a readiness gate to every pod created here: a pod is not Ready until its load balancer
+        # target is healthy, so a rolling restart does not take the last serving pod out of the load balancer. The
+        # upstream controller's elbv2.k8s.aws label is not in the Auto Mode webhook's selector; this one is.
+        "eks.amazonaws.com/pod-readiness-gate-inject" = "enabled"
+      }
     }
   }
 
