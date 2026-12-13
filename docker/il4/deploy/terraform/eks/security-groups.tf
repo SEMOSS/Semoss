@@ -49,14 +49,3 @@ resource "aws_vpc_security_group_egress_rule" "https_to_endpoints" {
   ip_protocol                  = "tcp"
   referenced_security_group_id = var.endpoint_sg_id
 }
-
-# Pods and nodes reach the interface endpoints on 443 (egress is open on the
-# cluster SG by default). Let the endpoint SG see the cluster SG explicitly too.
-resource "aws_vpc_security_group_ingress_rule" "endpoints_from_cluster" {
-  security_group_id            = var.endpoint_sg_id
-  description                  = "HTTPS from the EKS cluster"
-  from_port                    = 443
-  to_port                      = 443
-  ip_protocol                  = "tcp"
-  referenced_security_group_id = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
-}

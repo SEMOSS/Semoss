@@ -240,6 +240,11 @@ Three pods, no persistent volume (the data is coordination state that ZooKeeper 
 script derives each pod's id from its name and gives its own entry `0.0.0.0`, which the ZooKeeper image requires
 inside a StatefulSet.
 
+Placement is a hard rule: one pod per zone and never two on a node. A soft spread let a node drain put two of the
+three pods on one node, and losing that node then lost the quorum. `minDomains: 3` makes the scheduler wait for a
+node in a zone that has none (Auto Mode adds it) instead of doubling up in a zone that has one. A
+`PodDisruptionBudget` lets a drain or a node replacement take one pod at a time.
+
 ```yaml
 apiVersion: v1
 kind: Service
@@ -263,8 +268,12 @@ spec:
     spec:
       nodeSelector: {kubernetes.io/arch: amd64}
       topologySpreadConstraints:
-        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+        - {maxSkew: 1, minDomains: 3, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: DoNotSchedule,
            labelSelector: {matchLabels: {app: zookeeper}}}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - {topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app: zookeeper}}}
       containers:
         - name: zookeeper
           image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-zookeeper:3.9.5
@@ -290,9 +299,16 @@ spec:
           resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {memory: 1Gi}}
           volumeMounts: [{name: data, mountPath: /data}, {name: datalog, mountPath: /datalog}]
       volumes: [{name: data, emptyDir: {}}, {name: datalog, emptyDir: {}}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: zookeeper, namespace: semoss}
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app: zookeeper}}
 ```
 
-**Check:** all three pods `Running` and ready, and
+**Check:** all three pods `Running` and ready, one in each zone (`kubectl -n semoss get pods -o wide`), and
 `kubectl -n semoss exec zookeeper-0 -- zkServer.sh status` shows `Mode: leader` on one pod and `Mode: follower` on
 the other two.
 
@@ -314,12 +330,16 @@ spec:
     metadata: {labels: {app: semoss}}
     spec:
       serviceAccountName: semoss
-      terminationGracePeriodSeconds: 60
+      terminationGracePeriodSeconds: 120                 # the 30 s preStop below, then Tomcat's own shutdown
       nodeSelector: {kubernetes.io/arch: amd64}          # the image is linux/amd64
       securityContext: {fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       topologySpreadConstraints:
-        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+        - {maxSkew: 1, minDomains: 2, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: DoNotSchedule,
            labelSelector: {matchLabels: {app: semoss}}}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - {topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app: semoss}}}
       initContainers:
         - name: tls-init                                  # writes the four secret files with IRSA
           image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-semoss-il4@sha256:<digest>
@@ -386,6 +406,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
           resources: {requests: {cpu: "2", memory: 4Gi}, limits: {memory: 4Gi}}
+          lifecycle:
+            preStop: {sleep: {seconds: 30}}                 # keep serving while the load balancer drops this pod
           startupProbe:
             httpGet: {path: /Monolith/health/ready, port: 8443, scheme: HTTPS}
             periodSeconds: 10
@@ -413,9 +435,24 @@ spec:
         - {name: tomcat-logs, emptyDir: {}}
         - {name: tomcat-temp, emptyDir: {}}
         - {name: tomcat-work, emptyDir: {}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: semoss, namespace: semoss}
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app: semoss}}
 ```
 
 Notes that cost time on the test:
+
+- **Rolling updates and drains are gentle only with the `preStop` delay.** The load balancer removes a pod from its
+  target group some seconds after the pod starts to terminate, and keeps sending it new connections meanwhile. Without
+  the delay a rolling restart under one request per second failed 7 of 239 requests (three or so per pod swap).
+  With a 30-second `preStop` the same drill failed 0 of 195 and 0 of 193 in two runs, and draining a node failed 0 of
+  178 (3 of 417 before). The restart takes about a minute longer for it. The `PodDisruptionBudget` and the hard
+  placement above make a drain move one pod at a time and keep each pod in its own zone; `minDomains` is what made
+  Auto Mode add a node in the third zone.
 
 - **A read-only root works** with exactly those seven writable paths. Add nothing else without a reason.
 - **A first start on an empty database needs the pods started one at a time.** Found on the second test run
@@ -539,8 +576,8 @@ environment with the cross-zone setting in place and update the script's status 
 On the test deployment each of these was done and passed:
 
 1. **Pod rotation.** `kubectl -n semoss rollout restart statefulset/semoss` and
-   `kubectl -n semoss rollout status statefulset/semoss --timeout=10m`. It took about two and a half minutes for
-   both pods. Afterwards the startup log reported the platform apps found in S3 (248 checked, none uploaded again),
+   `kubectl -n semoss rollout status statefulset/semoss --timeout=10m`. It took about three and a half minutes for
+   both pods (two and a half before the 30-second `preStop`). Afterwards the startup log reported the platform apps found in S3 (248 checked, none uploaded again),
    the card gave 200, a request without a card gave 403 and `/health` gave 200.
 2. **ZooKeeper failover.** Delete the leader pod; the ensemble elects a new leader and the SEMOSS pods keep serving.
    Wait for the replacement to rejoin before the next test.
@@ -617,7 +654,9 @@ On the test deployment, from a commit pinned to Monolith `623a1320`:
 | CAC gate: 403 without a card, `/health` open | passed |
 | Card with an email subject-alternative-name | passed (first run, 200 on both pods) |
 | ZooKeeper leader failover | passed (first run) |
-| Rolling restart, platform apps found in S3 | passed (about 2.5 minutes, both runs) |
+| Rolling restart, platform apps found in S3 | passed (about 3.5 minutes with the `preStop`; 2.5 before it) |
+| Rolling restart and node drain under one request per second, with the `preStop`, hard placement and budgets | passed: 0 failures in 195 and 193 requests (restart, two runs) and 0 in 178 (drain); 7 of 239 and 3 of 417 before |
+| ZooKeeper placement after a drain | one pod per zone, no two on a node (before: two pods on one node, which would have lost the quorum with it) |
 | First start of two pods on an empty database | **failed**: schema-creation race, one pod 503 for 10 minutes; manifest changed to start pods in order, **not yet re-proven** |
 | First administrator registered on an empty database | passed by hand (200, `"success":true`); **the script's own admin step has not been seen to succeed** |
 | Bedrock models made public and called through the app | passed (Claude Sonnet 5-5 chat, Titan Embed Text V2 embeddings) |
