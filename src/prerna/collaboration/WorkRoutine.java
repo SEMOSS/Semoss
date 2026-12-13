@@ -1198,10 +1198,24 @@ final class WorkRoutine {
 			return "failed";
 		}
 		boolean sent = run != null && AutomationConstants.STATUS_SUCCESS.equals(run.get(AutomationConstants.STATUS));
-		finish(slot, "completed", summary,
+		finish(slot, "completed", appliedReport(runId, summary),
 				sent ? null : "The " + kind.noun() + " was saved but could not be delivered.",
 				(String) result.get(AutomationConstants.ROOM_ID), started, sent ? null : CAUSE_DELIVERY);
 		return "completed";
+	}
+
+	// a routine with an apply step keeps its final report, not the agent text with its raw edit blocks
+	private static String appliedReport(String runId, String summary) {
+		for (Map<String, Object> node : AutomationRunStore.getNodeOutputsForRun(runId)) {
+			if ("apply".equals(node.get(AutomationConstants.NODE_ID)) && node.get(AutomationConstants.PARENT_NODE_ID) == null
+					&& AutomationConstants.NODE_STATUS_SUCCESS.equals(node.get(AutomationConstants.STATUS))
+					&& node.get(AutomationConstants.OUTPUT_VALUE) instanceof String out
+					&& AutomationRuntimeUtils.GSON.fromJson(out, Object.class) instanceof Map<?, ?> result
+					&& result.get("report") instanceof String report && !report.isBlank()) {
+				return report;
+			}
+		}
+		return summary;
 	}
 
 	/** The run's top-level result node, or null when the run never reached it. */
