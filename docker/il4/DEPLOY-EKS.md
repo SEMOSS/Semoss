@@ -449,8 +449,12 @@ Notes that cost time on the test:
 - **Rolling updates and drains are gentle only with the `preStop` delay.** The load balancer removes a pod from its
   target group some seconds after the pod starts to terminate, and keeps sending it new connections meanwhile. Without
   the delay a rolling restart under one request per second failed 7 of 239 requests (three or so per pod swap).
-  With a 30-second `preStop` the same drill failed 0 of 195 and 0 of 193 in two runs, and draining a node failed 0 of
-  178 (3 of 417 before). The restart takes about a minute longer for it. The `PodDisruptionBudget` and the hard
+  With a 30-second `preStop` the same drill failed 0 of 195, 0 of 193 and 3 of 185 in three runs, and four node drains
+  failed none (3 of 417 before). The three failures were one ten-second gap while the second pod was being replaced:
+  Kubernetes calls the new pod Ready before the load balancer has marked its target healthy, so for a few seconds the
+  pinned client had no healthy target. A pod readiness gate is the usual remedy; whether EKS Auto Mode supports one has
+  not been tested, so plan for a few failed requests during a rolling restart. The restart takes about a minute longer
+  for the delay. The `PodDisruptionBudget` and the hard
   placement above make a drain move one pod at a time and keep each pod in its own zone; `minDomains` is what made
   Auto Mode add a node in the third zone.
 
@@ -655,7 +659,7 @@ On the test deployment, from a commit pinned to Monolith `623a1320`:
 | Card with an email subject-alternative-name | passed (first run, 200 on both pods) |
 | ZooKeeper leader failover | passed (first run) |
 | Rolling restart, platform apps found in S3 | passed (about 3.5 minutes with the `preStop`; 2.5 before it) |
-| Rolling restart and node drain under one request per second, with the `preStop`, hard placement and budgets | passed: 0 failures in 195 and 193 requests (restart, two runs) and 0 in 178 (drain); 7 of 239 and 3 of 417 before |
+| Rolling restart and node drain under one request per second, with the `preStop`, hard placement and budgets | restart: 0 of 195, 0 of 193 and 3 of 185 failed in three runs (7 of 239 before); drain: 0 failures in four drains (3 of 417 before) |
 | ZooKeeper placement after a drain | one pod per zone, no two on a node (before: two pods on one node, which would have lost the quorum with it) |
 | First start of two pods on an empty database | **failed**: schema-creation race, one pod 503 for 10 minutes; manifest changed to start pods in order, **not yet re-proven** |
 | First administrator registered on an empty database | passed by hand (200, `"success":true`); **the script's own admin step has not been seen to succeed** |
@@ -686,16 +690,17 @@ pinned to. Restart or drain both pods, or run the probe from two source addresse
 
 | # | Drill | Result (settings in this document) | Before the placement and shutdown settings |
 | --- | --- | --- | --- |
-| 1 | Delete one `semoss` pod | 0 of 82 failed; the pod was Ready again in about 75 seconds | same |
+| 1 | Delete one `semoss` pod (each pod in turn) | 0 of 106 failed for each pod; the pod was Ready again in under 2 minutes | same |
 | 2 | Delete the ZooKeeper leader | new leader elected, the pod rejoined in about 20 seconds, 0 failures | same |
-| 3 | `rollout restart` of `semoss` | 0 of 195 and 0 of 193 failed (two runs), about 3.5 minutes | 7 of 239 failed, about three per pod swap |
-| 4 | Delete both `semoss` pods at once | **full outage of about 80 seconds**, both pods Ready after about 2.5 minutes | same |
-| 5 | Aurora failover to the other instance | about 45 seconds; 0 of 49 failed; no pod restarted (the pool logged broken connections and recovered) | same |
-| 6 | `kubectl drain` of the node holding `semoss-0` and `zookeeper-0` | 0 of 178 failed; every pod Ready again in about 3 minutes, ZooKeeper back to one pod per zone | 3 of 417 failed; two ZooKeeper pods ended up on one node |
-| 7 | Both other ZooKeeper pods deleted together (quorum lost) | quorum back in about 20 seconds; 0 of 313 failed; the `semoss` pods did not restart and logged no ZooKeeper error | same |
+| 3 | `rollout restart` of `semoss` | 0 of 195, 0 of 193 and **3 of 185** failed (three runs), about 3.5 minutes; the three failures were one ten-second gap while the second pod was replaced | 7 of 239 failed, about three per pod swap |
+| 4 | Delete both `semoss` pods at once | **full outage of about two minutes** (23 of 84 requests failed), both pods Ready after about 3 minutes | same |
+| 5 | Aurora failover to the other instance | about 45 seconds; 0 of 49 and 0 of 60 failed (two runs); no pod restarted (the pool logged broken connections and recovered) | same |
+| 6 | `kubectl drain` of a node in each zone in turn (the one holding `semoss-0` and `zookeeper-0`, the one holding `semoss-1` and `zookeeper-1`, and the third) | 0 of 178, 203, 204 and 170 failed; every pod Ready again in about 3 to 3.5 minutes, ZooKeeper back to one pod per zone | 3 of 417 failed; two ZooKeeper pods ended up on one node |
+| 7 | Two ZooKeeper pods deleted together (quorum lost) | quorum back in about 20 seconds; 0 of 313 and 0 of 19 failed (two runs); the `semoss` pods did not restart and logged no ZooKeeper error | same |
+| 8 | Evict a ZooKeeper pod while another is down | all three attempts refused (`TooManyRequests`, the budget allowed 0 disruptions); nothing failed | no budget existed |
 
 What the drills changed in the manifests, all of it in the steps above: the 30-second `preStop` (drill 3), the hard zone
-spread with `minDomains`, the anti-affinity and the `PodDisruptionBudget`s (drill 6), and the removal of the extra rule
+spread with `minDomains`, the anti-affinity and the `PodDisruptionBudget`s (drills 6 and 8), and the removal of the extra rule
 on the endpoints security group, which the next `eks-network` apply would have undone.
 
 What to expect, so it is not mistaken for a fault:
@@ -709,6 +714,9 @@ What to expect, so it is not mistaken for a fault:
 - An Aurora failover costs about 45 seconds of database writes; requests that do not need the database keep answering.
 
 **Not covered, so not claimed:**
+
+- **A rolling restart with no failed requests.** Three runs gave 0, 0 and 3 failures (drill 3). Try a pod readiness gate
+  (the `elbv2.k8s.aws/pod-readiness-gate-inject` namespace label) and measure again; it is untested on EKS Auto Mode.
 
 - **Loss of a node or a zone.** The test account denied `ec2:TerminateInstances`, so no node was terminated; drill 7 is a
   substitute for the ZooKeeper side only. Run a real node termination, and a zone loss, on a deployment that allows it
