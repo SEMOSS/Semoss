@@ -11,8 +11,11 @@ locals {
   zk_fqdns          = [for i in range(3) : "zookeeper-${i}.zookeeper.${local.ns}.svc.cluster.local"]
   zk_connect_string = join(",", [for f in local.zk_fqdns : "${f}:2181"])
 
-  db_hostport   = "${aws_rds_cluster.this.endpoint}:${aws_rds_cluster.this.port}"
-  db_url_params = "currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120"
+  db_hostport = "${aws_rds_cluster.this.endpoint}:${aws_rds_cluster.this.port}"
+  # targetServerType=primary makes the driver refuse a connection to a read-only instance. After an Aurora failover the
+  # cluster endpoint can still resolve to the demoted writer for a few seconds; a connection made then is healthy but
+  # read-only, the pool keeps it, and writes through it fail until the pod restarts (measured: minutes).
+  db_url_params = "currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120&targetServerType=primary"
 
   system_db_env = merge([
     for p, d in local.system_databases : merge(
@@ -32,7 +35,11 @@ locals {
     local.system_db_env,
     {
       SESSION_STORE     = "jdbc"
-      SESSION_STORE_URL = "jdbc:postgresql://${local.db_hostport}/${local.system_databases["SECURITY"].database}?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+      SESSION_STORE_URL = "jdbc:postgresql://${local.db_hostport}/${local.system_databases["SECURITY"].database}?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&targetServerType=primary"
+
+      # Re-resolve the database endpoint every 5 s instead of the JVM default of 30 s, so a failover is followed sooner.
+      # Anything given in extra_environment is kept.
+      CATALINA_OPTS = join(" ", compact(["-Dsun.net.inetaddr.ttl=5", lookup(var.extra_environment, "CATALINA_OPTS", "")]))
 
       SECURITY_ON                    = "true"
       ENABLE_NATIVE                  = "true"
