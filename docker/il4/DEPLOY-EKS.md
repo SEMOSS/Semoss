@@ -664,6 +664,62 @@ On the test deployment, from a commit pinned to Monolith `623a1320`:
 | Session shared between pods, or surviving a pod replacement | **failed** (403, new session); cause not found; stickiness with cross-zone on is the mitigation |
 | Image scan | one critical (Tomcat 11.0.29, fixed only in the unreleased 11.0.30), three medium (`css-what`), four untriaged (`orjson`); unchanged between the runs |
 
+## Failure drills: what happens, and what is still open
+
+Run on a disposable deployment before this one went anywhere near production. Method: one request per second with a
+card, from a host outside the cluster VPC through the load balancer, to a cheap endpoint
+(`/Monolith/api/config/fetchCsrf`), counting every answer that is not 200. After each drill the administrator could still
+sign in, the public models were still public and a model call through the app still worked, because that state is in
+Aurora and S3. Repeat the drills on your own deployment and keep the counts with the evidence below.
+
+```bash
+# on the client host; CA, card certificate and key as in step 11
+while true; do
+  printf '%s %s\n' "$(date -u +%T)" "$(curl -s --max-time 4 --cacert server.pem --cert card.pem --key card.key \
+    -H 'X-CSRF-Token: Fetch' -o /dev/null -w '%{http_code} %{time_total}' "https://$NLB/Monolith/api/config/fetchCsrf" || echo '000 fail')" >> probe.log
+  sleep 1
+done
+```
+
+Source-IP stickiness pins one client to one pod, so a drill only shows a failure if it touches the pod the probe is
+pinned to. Restart or drain both pods, or run the probe from two source addresses.
+
+| # | Drill | Result (settings in this document) | Before the placement and shutdown settings |
+| --- | --- | --- | --- |
+| 1 | Delete one `semoss` pod | 0 of 82 failed; the pod was Ready again in about 75 seconds | same |
+| 2 | Delete the ZooKeeper leader | new leader elected, the pod rejoined in about 20 seconds, 0 failures | same |
+| 3 | `rollout restart` of `semoss` | 0 of 195 and 0 of 193 failed (two runs), about 3.5 minutes | 7 of 239 failed, about three per pod swap |
+| 4 | Delete both `semoss` pods at once | **full outage of about 80 seconds**, both pods Ready after about 2.5 minutes | same |
+| 5 | Aurora failover to the other instance | about 45 seconds; 0 of 49 failed; no pod restarted (the pool logged broken connections and recovered) | same |
+| 6 | `kubectl drain` of the node holding `semoss-0` and `zookeeper-0` | 0 of 178 failed; every pod Ready again in about 3 minutes, ZooKeeper back to one pod per zone | 3 of 417 failed; two ZooKeeper pods ended up on one node |
+| 7 | Both other ZooKeeper pods deleted together (quorum lost) | quorum back in about 20 seconds; 0 of 313 failed; the `semoss` pods did not restart and logged no ZooKeeper error | same |
+
+What the drills changed in the manifests, all of it in the steps above: the 30-second `preStop` (drill 3), the hard zone
+spread with `minDomains`, the anti-affinity and the `PodDisruptionBudget`s (drill 6), and the removal of the extra rule
+on the endpoints security group, which the next `eks-network` apply would have undone.
+
+What to expect, so it is not mistaken for a fault:
+
+- Deleting the pods yourself (drill 4) is not a voluntary disruption, so the budgets do not stop it. Use `rollout restart`
+  or `drain` for planned work; both go one pod at a time.
+- A drain waits for the evicted pod to be Ready again before it takes the next one, and the replacement may need a new
+  node (about two to three minutes).
+- ZooKeeper can lose its quorum for about 20 seconds without a visible effect on requests. Losing two pods in the same
+  zone or node is what the placement rules exist to prevent.
+- An Aurora failover costs about 45 seconds of database writes; requests that do not need the database keep answering.
+
+**Not covered, so not claimed:**
+
+- **Loss of a node or a zone.** The test account denied `ec2:TerminateInstances`, so no node was terminated; drill 7 is a
+  substitute for the ZooKeeper side only. Run a real node termination, and a zone loss, on a deployment that allows it
+  before relying on the placement rules.
+- **An image-to-image upgrade and rollback** (step 14). Only one image existed in the registry. Run it with the release
+  candidate.
+- **Sessions across pods** (step 13, item 5): still failing, still mitigated by stickiness.
+- Negative CAC tests (expired or revoked card, unreachable revocation list), certificate rotation, load and soak runs.
+- The cosmetic `rds.force_ssl` difference that every `eks` plan shows on the Aurora parameter group
+  (`apply_method`); it changes nothing in the database.
+
 ## Evidence to keep with the change
 
 Image digest; harness commit, Monolith commit and the three base digests from the build log; the Inspector count
