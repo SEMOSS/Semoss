@@ -12,7 +12,8 @@ The probe was one request per second from outside the cluster VPC through the lo
 
 | Setting | Why |
 | --- | --- |
-| `lifecycle.preStop.sleep.seconds: 30` on the `semoss` container, and `terminationGracePeriodSeconds` of at least 120 | The load balancer keeps sending new connections to a pod for some seconds after the pod starts to terminate. Without the delay a rolling restart failed about three requests per pod swap (7 of 239). With it, three runs failed 0 of 195, 0 of 193 and 3 of 185: Kubernetes calls a new pod Ready before the load balancer has marked its target healthy, so a short gap remains while the second pod is replaced. A pod readiness gate is the usual remedy; it is untested here. The grace period must cover the delay plus Tomcat's own shutdown. |
+| `lifecycle.preStop.sleep.seconds: 30` on the `semoss` container, and `terminationGracePeriodSeconds` of at least 120 | The load balancer keeps sending new connections to a pod for some seconds after the pod starts to terminate. Without the delay a rolling restart failed about three requests per pod swap (7 of 239). With it, three runs failed 0 of 195, 0 of 193 and 3 of 185: Kubernetes calls a new pod Ready before the load balancer has marked its target healthy, so a short gap remains while the second pod is replaced. The readiness gate in the next row closes that gap. The grace period must cover the delay plus Tomcat's own shutdown. |
+| A pod readiness gate for the load balancer. On EKS Auto Mode, label the namespace `eks.amazonaws.com/pod-readiness-gate-inject: enabled` before the pods are created | A pod then stays not Ready until its load balancer target is healthy, so a rolling restart does not move on to the next pod while the new one cannot yet take traffic. Four rolling restarts with the label on failed 0 of 1,022 requests (three without it failed 3 of 185 in one run). Pods created before the label do not get the gate until they are recreated. Auto Mode's webhook selects on this label, not on the `elbv2.k8s.aws/pod-readiness-gate-inject` label that the AWS Load Balancer Controller documents; on a cluster that runs that controller instead, use its label (not tried here). Keep the `preStop` delay as well: the gate covers pods starting, the delay covers pods stopping. |
 | `topologySpreadConstraints` on the zone label with `whenUnsatisfiable: DoNotSchedule` and `minDomains` set to the number of zones you want covered (3 for ZooKeeper) | A soft spread (`ScheduleAnyway`) let a drain put two of three ZooKeeper pods on one node, so losing it would lose the quorum. Without `minDomains` only zones that already have a node count, so two pods shared a zone while a third zone sat empty. |
 | Required `podAntiAffinity` on `kubernetes.io/hostname` for ZooKeeper and for `semoss` | Never two of the same kind on one node, even when the cluster spans fewer zones than pods. |
 | A `PodDisruptionBudget` with `maxUnavailable: 1` for each StatefulSet | A drain or node replacement takes one pod at a time and waits for the evicted pod to be Ready again. With `maxUnavailable: 1` a single-replica deployment can still be drained. |
@@ -25,7 +26,8 @@ The probe was one request per second from outside the cluster VPC through the lo
 | --- | --- |
 | Delete one `semoss` pod (each pod in turn) | 0 of 106 failed for each; the pod was Ready again in under 2 minutes |
 | Delete the ZooKeeper leader | new leader, the pod rejoined in about 20 seconds, 0 failures |
-| Rolling restart of `semoss` | 0 of 195, 0 of 193 and **3 of 185** failed in three runs, about 3.5 minutes; the three failures were one ten-second gap while the second pod was replaced |
+| Rolling restart of `semoss`, `preStop` only | 0 of 195, 0 of 193 and **3 of 185** failed in three runs, about 3.5 minutes; the three failures were one ten-second gap while the second pod was replaced |
+| Rolling restart of `semoss`, `preStop` and readiness gate | 0 of 254, 256, 257 and 255 failed in four runs, about 4.5 minutes (the first run ran partly on pods created before the label) |
 | Drain a node in each zone in turn | 0 of 178, 203, 204 and 170 failed; all pods Ready in about 3 to 3.5 minutes; ZooKeeper back to one pod per zone |
 | Two ZooKeeper pods deleted together | quorum lost for about 20 seconds; 0 of 313 and 0 of 19 failed in two runs; the `semoss` pods did not restart and logged no ZooKeeper error |
 | Aurora failover to the other instance | about 45 seconds; 0 of 49 and 0 of 60 failed in two runs; no pod restarted (the pool logged broken connections and recovered) |
@@ -38,7 +40,8 @@ After each of these the administrator could still sign in, public models were st
 
 - **Sessions are not shared between pods and do not survive a pod replacement.** With `SESSION_STORE=jdbc` and the `tomcat_sessions` table present, the same cookie and CSRF token sent to the other pod gave 403 and that pod issued a new session; no error was logged and the cause was not found. Keep source-IP stickiness, and expect one refused request after a pod is replaced or a target changes state, until the page fetches a new CSRF token.
 - **A probe pinned by stickiness only sees the pod it is pinned to.** Restart or drain both pods, or probe from two source addresses.
-- **Not tested:** loss of a real node or zone (the test account denied instance termination), an image-to-image upgrade and rollback, load and soak runs.
+- **Four clean restarts are evidence, not proof.** The readiness gate was measured on one deployment, against a client pinned to one pod (both pods were restarted each time). Repeat the restart on your own before relying on it.
+- **Not tested:** the other disruptions with the gate on, loss of a real node or zone (the test account denied instance termination), an image-to-image upgrade and rollback, load and soak runs.
 
 ## Reading the result of a drill
 
