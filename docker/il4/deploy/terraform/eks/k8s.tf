@@ -180,12 +180,25 @@ locals {
         metadata = { labels = { app = "zookeeper" } }
         spec = {
           nodeSelector = local.amd64
+          # Hard rules: a soft zone spread let a node drain put two of the three ZooKeeper pods on one node, so losing
+          # that node lost quorum. One pod per zone, and never two on a node. minDomains matters: without it only
+          # zones that already have a node count, so two pods could share a zone while a third zone sat empty;
+          # with it the scheduler waits and Auto Mode adds a node in the missing zone.
           topologySpreadConstraints = [{
             maxSkew           = 1
+            minDomains        = 3
             topologyKey       = "topology.kubernetes.io/zone"
-            whenUnsatisfiable = "ScheduleAnyway"
+            whenUnsatisfiable = "DoNotSchedule"
             labelSelector     = { matchLabels = { app = "zookeeper" } }
           }]
+          affinity = {
+            podAntiAffinity = {
+              requiredDuringSchedulingIgnoredDuringExecution = [{
+                topologyKey   = "kubernetes.io/hostname"
+                labelSelector = { matchLabels = { app = "zookeeper" } }
+              }]
+            }
+          }
           containers = [{
             name    = "zookeeper"
             image   = var.zookeeper_image_uri
@@ -211,6 +224,28 @@ locals {
     }
   }
 
+  # One voluntary disruption at a time (node drain, Auto Mode node replacement). A drain waits until the evicted
+  # pod is Ready again before it takes the next one, so it can no longer remove quorum or both application pods.
+  m_zk_pdb = {
+    apiVersion = "policy/v1"
+    kind       = "PodDisruptionBudget"
+    metadata   = { name = "zookeeper", namespace = local.ns }
+    spec = {
+      maxUnavailable = 1
+      selector       = { matchLabels = { app = "zookeeper" } }
+    }
+  }
+
+  m_semoss_pdb = {
+    apiVersion = "policy/v1"
+    kind       = "PodDisruptionBudget"
+    metadata   = { name = "semoss", namespace = local.ns }
+    spec = {
+      maxUnavailable = 1
+      selector       = { matchLabels = { app = "semoss" } }
+    }
+  }
+
   m_semoss = {
     apiVersion = "apps/v1"
     kind       = "StatefulSet"
@@ -227,8 +262,9 @@ locals {
       template = {
         metadata = { labels = { app = "semoss" } }
         spec = {
-          serviceAccountName            = local.k8s_service_account
-          terminationGracePeriodSeconds = 60
+          serviceAccountName = local.k8s_service_account
+          # Must cover the preStop delay below plus Tomcat's own shutdown.
+          terminationGracePeriodSeconds = 120
           nodeSelector                  = local.amd64
           securityContext = {
             seccompProfile = { type = "RuntimeDefault" }
@@ -236,10 +272,19 @@ locals {
           }
           topologySpreadConstraints = [{
             maxSkew           = 1
+            minDomains        = min(var.semoss_replicas, 3)
             topologyKey       = "topology.kubernetes.io/zone"
-            whenUnsatisfiable = "ScheduleAnyway"
+            whenUnsatisfiable = "DoNotSchedule"
             labelSelector     = { matchLabels = { app = "semoss" } }
           }]
+          affinity = {
+            podAntiAffinity = {
+              requiredDuringSchedulingIgnoredDuringExecution = [{
+                topologyKey   = "kubernetes.io/hostname"
+                labelSelector = { matchLabels = { app = "semoss" } }
+              }]
+            }
+          }
           initContainers = [
             {
               name    = "tls-init"
@@ -285,6 +330,9 @@ locals {
               [{ name = "tls", mountPath = "/run/secrets", readOnly = true }],
               [for v in sort(keys(local.writable_volumes)) : { name = v, mountPath = local.writable_volumes[v] }],
             )
+            # The load balancer keeps sending new connections to a pod for several seconds after the pod starts to
+            # terminate (target deregistration is asynchronous). Keep serving through that window, then let Tomcat stop.
+            lifecycle      = { preStop = { sleep = { seconds = 30 } } }
             startupProbe   = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 10, failureThreshold = 60 }
             readinessProbe = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 15 }
             livenessProbe  = { tcpSocket = { port = 8443 }, periodSeconds = 30, failureThreshold = 6 }
@@ -340,12 +388,12 @@ resource "local_file" "m_00_namespace" {
 
 resource "local_file" "m_20_zookeeper" {
   filename = "${path.module}/manifests/20-zookeeper.yaml"
-  content  = join("---\n", [yamlencode(local.m_zk_service), yamlencode(local.m_zk)])
+  content  = join("---\n", [yamlencode(local.m_zk_service), yamlencode(local.m_zk), yamlencode(local.m_zk_pdb)])
 }
 
 resource "local_file" "m_30_semoss" {
   filename = "${path.module}/manifests/30-semoss.yaml"
-  content  = yamlencode(local.m_semoss)
+  content  = join("---\n", [yamlencode(local.m_semoss), yamlencode(local.m_semoss_pdb)])
 }
 
 resource "local_file" "m_40_service" {
