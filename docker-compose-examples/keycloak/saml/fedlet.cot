@@ -1,0 +1,5 @@
+cot-name=semoss-cot
+sun-fm-cot-status=Active
+sun-fm-trusted-providers=http://localhost:8180/realms/semoss, semoss
+sun-fm-saml2-readerservice-url=
+sun-fm-saml2-writerservice-url=

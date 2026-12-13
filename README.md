@@ -112,6 +112,10 @@ The [Compose guide](docker-compose-examples/README.md) documents supporting serv
 
 The [engine examples](docker-compose-examples/engines/README.md) provide optional services and connection instructions for vector databases, ClickHouse, object storage, SFTP, and mail functions. Start only the services you need, then configure the corresponding engine in SEMOSS. These examples share the `semoss-net` Docker network with the platform examples.
 
+### Test SAML login
+
+The [Keycloak example](docker-compose-examples/keycloak/README.md) runs a login server next to a single-node example, so you can sign in to SEMOSS with SAML on your own machine.
+
 ## Complete deployments
 
 For Kubernetes and infrastructure deployment, or semoss-artifacts property configuration, see [SEMOSS-deployment](https://github.com/SEMOSS/SEMOSS-deployment).
