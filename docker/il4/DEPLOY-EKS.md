@@ -224,8 +224,9 @@ Create the ConfigMap `semoss-config`. These keys were used; angle brackets are y
 | `CAC_PIV_REQUIRED`, `CAC_PIV_CLIENT_AUTH` | `true`, `true`. Never set `CAC_PIV_REQUIRED=false` in a deployment. |
 | `SEMOSS_CAC_ACCESS_KEYS_ALLOWED` | `false` |
 | `SEMOSS_REQUIRE_POSTGRES` | `true` (the container refuses to start on embedded databases) |
-| `CUSTOM_<NAME>_CONNECTION_URL`, `_DATABASE`, `_DRIVER`, `_RDBMS_TYPE`, `_SCHEMA` | for each of the eight system databases: `SECURITY`, `LM`, `SCHEDULER`, `THEMES`, `USER_TRACKING`, `AUDITLOGS`, `MODEL_INFERENCE_LOGS`, `PROMPT`. URL: `jdbc:postgresql://<aurora-writer-endpoint>:5432/<db>?currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120`; driver `org.postgresql.Driver`; type `POSTGRES`; schema `public`. |
-| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL without the extra options. **Measured on EKS with Aurora: this did not make a session visible to another pod, nor to a replacement pod** (step 13). Keep the load balancer's stickiness (step 10). |
+| `CUSTOM_<NAME>_CONNECTION_URL`, `_DATABASE`, `_DRIVER`, `_RDBMS_TYPE`, `_SCHEMA` | for each of the eight system databases: `SECURITY`, `LM`, `SCHEDULER`, `THEMES`, `USER_TRACKING`, `AUDITLOGS`, `MODEL_INFERENCE_LOGS`, `PROMPT`. URL: `jdbc:postgresql://<aurora-writer-endpoint>:5432/<db>?currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120&targetServerType=primary`; driver `org.postgresql.Driver`; type `POSTGRES`; schema `public`. |
+| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL with only `sslmode`, `sslfactory` and `targetServerType=primary`. **Measured on EKS with Aurora: this did not make a session visible to another pod, nor to a replacement pod** (step 13). Keep the load balancer's stickiness (step 10). |
+| `CATALINA_OPTS` | `-Dsun.net.inetaddr.ttl=5`: the JVM re-resolves the database endpoint every 5 seconds instead of 30, so a failover is followed sooner. Anything you add in `extra_environment` is kept after it. |
 | `SEMOSS_STORAGE_PROVIDER`, `S3_BUCKET`, `S3_REGION` | `AWS`, the bucket, the region |
 | `SEMOSS_IS_CLUSTER`, `SEMOSS_IS_CLUSTER_ZK`, `ZK`, `ZK_SERVER` | `true`, `true`, and the three ZooKeeper client addresses `zookeeper-N.zookeeper.semoss.svc.cluster.local:2181`, comma-separated |
 | `AWS_REGION`, `AWS_DEFAULT_REGION`, `BEDROCK_REGION`, `AWS_USE_FIPS_ENDPOINT` | the region (all three), `true` |
@@ -706,7 +707,7 @@ pinned to. Restart or drain both pods, or run the probe from two source addresse
 | 2 | Delete the ZooKeeper leader | new leader elected, the pod rejoined in about 20 seconds, 0 failures | same |
 | 3 | `rollout restart` of `semoss` | `preStop` only: 0 of 195, 0 of 193 and **3 of 185** failed (three runs), about 3.5 minutes; the three failures were one ten-second gap while the second pod was replaced. With the readiness gate added: 0 of 254, 256, 257 and 255 (four runs), about 4.5 minutes | 7 of 239 failed, about three per pod swap |
 | 4 | Delete both `semoss` pods at once | **full outage of about two minutes** (23 of 84 requests failed), both pods Ready after about 3 minutes | same |
-| 5 | Aurora failover to the other instance | about 45 seconds; 0 of 49 and 0 of 60 failed (two runs); no pod restarted (the pool logged broken connections and recovered) | same |
+| 5 | Aurora failover to the other instance | the cluster is `available` again in about 35 to 45 seconds. The first runs probed a request that does not touch the database (0 of 49 and 0 of 60 failed) and so missed a fault; with a probe that writes to the security database at about 5 writes per second, see "Aurora failover and read-only connections" below | same |
 | 6 | `kubectl drain` of a node in each zone in turn (the one holding `semoss-0` and `zookeeper-0`, the one holding `semoss-1` and `zookeeper-1`, and the third) | 0 of 178, 203, 204 and 170 failed; every pod Ready again in about 3 to 3.5 minutes, ZooKeeper back to one pod per zone | 3 of 417 failed; two ZooKeeper pods ended up on one node |
 | 7 | Two ZooKeeper pods deleted together (quorum lost) | quorum back in about 20 seconds; 0 of 313 and 0 of 19 failed (two runs); the `semoss` pods did not restart and logged no ZooKeeper error | same |
 | 8 | Evict a ZooKeeper pod while another is down | all three attempts refused (`TooManyRequests`, the budget allowed 0 disruptions); nothing failed | no budget existed |
@@ -723,7 +724,38 @@ What to expect, so it is not mistaken for a fault:
   node (about two to three minutes).
 - ZooKeeper can lose its quorum for about 20 seconds without a visible effect on requests. Losing two pods in the same
   zone or node is what the placement rules exist to prevent.
-- An Aurora failover costs about 45 seconds of database writes; requests that do not need the database keep answering.
+- An Aurora failover costs about 5 to 10 seconds of failed database writes ("Could not get connection") and about 45 seconds until the cluster reports `available`; requests that do not need the database keep answering.
+
+### Aurora failover and read-only connections
+
+A probe that does not touch the database cannot see this, so drill 5 was repeated with one that does: five parallel loops,
+about 5 writes per second in all, each writing a small row to the security database through the load balancer
+(`SetUserMetadata`, a delete and an insert in one transaction), and counting every answer that reports an error.
+
+**The fault.** Right after a failover the cluster endpoint can still resolve to the instance that has just been demoted.
+A new connection made in that moment is healthy but read-only. The pool (HikariCP, default settings) keeps it, because it
+passes validation, and every write through it fails with `cannot execute UPDATE in a read-only transaction` until the pod
+restarts or the connection reaches its 30-minute maximum age. In the baseline runs the pods logged 1,389, 1,196 and 822
+of those errors in the 150 seconds after the cluster was `available` again, and one pod was still failing four minutes
+after the failover. Some of the failing writes (the sign-in timestamp) are caught and logged, so no client sees them.
+
+**The change.** `targetServerType=primary` on every JDBC URL makes the driver refuse a read-only server, so the pool retries
+instead of keeping the connection; `-Dsun.net.inetaddr.ttl=5` shortens the JVM's DNS cache so the retry finds the new writer
+sooner. Both are in `k8s.tf`.
+
+| Run (pods restarted first, two failovers each) | Writes failed | Seconds with failures | Read-only errors in the 150 s after |
+| --- | --- | --- | --- |
+| Baseline | 36 of 818 and 34 of 425 (also 27 of 436, 0 of 833) | 8 to 14 | 1,389, 1,196 and 822 (the other pod had 0 in the first run) |
+| `targetServerType=primary` only | 82 of 751 and 0 of 824 | 30 (the JVM's default DNS cache), then none | 0, 0, 0, 0 |
+| and the 5 second DNS cache | 25 of 857 and 34 of 808 | 5 and 9 | 0, 0, 0, 0 |
+
+What this does and does not show: the read-only connections are gone in all four runs with the change, which is the
+repeatable result. The failed writes during the failover itself did not go away; they last about as long as Aurora takes to
+promote the new writer (the instance events show 7 to 10 seconds from the call), and the runs vary by a few seconds. Two
+failovers per setting is not enough to say the DNS cache made them shorter, only that it removed the 30 second window.
+The other fault seen in the same runs, `current transaction is aborted, commands ignored until end of transaction block`
+(a pooled connection handed out again after an error without a rollback), still turned up once or twice in some runs; it is in
+the application, not in this configuration.
 
 **Not covered, so not claimed:**
 
