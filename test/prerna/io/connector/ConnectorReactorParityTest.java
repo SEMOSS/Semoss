@@ -223,18 +223,33 @@ class ConnectorReactorParityTest {
 	 */
 	private static Map<Class<?>, List<Class<?>>> operations() {
 		Map<Class<?>, List<Class<?>>> operations = new LinkedHashMap<>();
-		try (ScanResult scan = new ClassGraph().enableClassInfo().acceptPackages("prerna.io.connector").scan()) {
-			for (ClassInfo info : scan.getSubclasses(AbstractConnectorAppReactor.class.getName())) {
+		try (ScanResult scan = new ClassGraph().enableClasspath().enableClassInfo()
+				.acceptPackages("prerna.io.connector").scan()) {
+			for (ClassInfo info : scan.getAllSubclasses(AbstractConnectorAppReactor.class.getName())) {
 				String packageName = info.getPackageName();
 				boolean shared = packageName.equals("prerna.io.connector.mail")
 						|| packageName.equals("prerna.io.connector.calendar");
-				if (shared && info.isAbstract() && info.getSubclasses().filter(ClassInfo::isAbstract).isEmpty()) {
-					operations.put(info.loadClass(),
-							info.getSubclasses().filter(subclass -> !subclass.isAbstract()).loadClasses());
+				if (shared && info.isAbstract() && info.getAllSubclasses().filter(ClassInfo::isAbstract).isEmpty()) {
+					operations.put(load(info), info.getAllSubclasses().filter(subclass -> !subclass.isAbstract())
+							.stream().map(ConnectorReactorParityTest::load).toList());
 				}
 			}
 		}
 		return operations;
+	}
+
+	/**
+	 * Loads a class the scan found, without running its static initializer.
+	 *
+	 * @param info the class the scan found
+	 * @return the loaded class
+	 */
+	private static Class<?> load(ClassInfo info) {
+		try {
+			return Class.forName(info.getName(), false, ConnectorReactorParityTest.class.getClassLoader());
+		} catch (ClassNotFoundException e) {
+			throw new IllegalArgumentException("Could not load class " + info.getName(), e);
+		}
 	}
 
 	private static JSONObject tool(Class<?> reactor) throws Exception {

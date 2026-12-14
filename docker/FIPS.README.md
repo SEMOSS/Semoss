@@ -1,7 +1,7 @@
 # FIPS 140-3 Builds
 
-How SEMOSS produces a FIPS 140-3 image, what changes across the three repos, and
-what is deliberately still out of scope.
+How SEMOSS produces a FIPS 140-3 image, which part each of the three repos owns,
+and what approved-only mode does and does not catch.
 
 
 ## 1. What is actually being validated
@@ -25,7 +25,7 @@ computing a non-approved algorithm. See section 8.
 
 | Repo | Owns |
 |------|------|
-| **Semoss** | `Dockerfile.tomcat` (both tomcat bases), the six final Dockerfiles, all the docker workflows, `PBEncryptionUtility` |
+| **Semoss** | `Dockerfile.tomcat` (both tomcat bases), the seven final Dockerfiles, all the docker workflows, `PBEncryptionUtility` |
 | **semoss-artifacts** | `update_latest_dev.sh`, `artifacts/lib/pom.xml`, `context-*.xml` |
 | **Monolith** | `libraries.xml` / `libraries-fips.xml`, the local dev overlay, `fips-check.sh` |
 
@@ -44,11 +44,12 @@ rather than left to whoever runs the build.
 
 ## 3. Publish: Monolith
 
-A normal deploy publishes **three** artifacts under one version. No flag:
+Every deploy build publishes the war and both libraries tarballs under one
+version, with no flag:
 
 ```
 monolith-<ver>.war                     shared by both image variants
-monolith-<ver>-libraries.tar.gz        includes BouncyCastle
+monolith-<ver>-libraries.tar.gz        includes the BouncyCastle -fips jars
 monolith-<ver>-libraries-fips.tar.gz   BouncyCastle removed
 ```
 
@@ -92,17 +93,19 @@ With `FIPS_ENABLED=true` it, in this order:
    Maven, keytool and the Playwright installer keep working TLS
 4. Appends the FIPS block to `setenv.sh`
 
-**Step 2 must precede step 3.** JKS integrity checking is SHA-1 based, so once
-approved-only mode is in force keytool can no longer read the source truststore.
+**Step 2 runs on the JDK defaults.** keytool, Maven and every JVM other than
+Tomcat read the JDK default `java.security`, which step 3 leaves untouched. Only
+the Tomcat JVM reads `java.security.fips` and runs in approved-only mode, both
+set through `setenv.sh`.
 
 Hashes are pinned in the Dockerfile rather than fetched next to the jars.
 Downloading an artifact and its checksum from the same source verifies nothing.
 
 ### 4.1 TLS defaults
 
-Swapping the provider list is not enough on its own - three JDK defaults name
-SunJSSE machinery that is no longer registered, and each one fails late rather
-than at startup:
+Swapping the provider list is not enough on its own - the JDK TLS defaults also
+have to resolve to BCJSSE and BCFIPS, and a default that does not fails late
+rather than at startup:
 
 | Setting | JDK default | FIPS value | Set in |
 |---------|-------------|------------|--------|
@@ -110,18 +113,17 @@ than at startup:
 | `ssl.TrustManagerFactory.algorithm` | `PKIX` | `PKIX` (pinned) | `java.security.fips` |
 | `javax.net.ssl.trustStoreProvider` | unset | `BCFIPS` | `setenv.sh` |
 
-- **`SunX509` is a SunJSSE-only algorithm name.** BCJSSE registers `PKIX` and its
-  `X.509` alias, nothing else. Leave the default in place and
+- **`SunX509` is a SunJSSE-only algorithm name.** BCJSSE registers its key
+  manager as `X.509`, with the aliases `X509` and `PKIX`, and has no `SunX509`.
+  Leave the default in place and
   `KeyManagerFactory.getDefaultAlgorithm()` still returns `SunX509`, so every
   default-constructed `SSLContext` throws `NoSuchAlgorithmException` - usually
   seen as `Default SSLContext not available` on the first outbound HTTPS call.
 - `ssl.TrustManagerFactory.algorithm` already defaults to `PKIX`, but it is
   written explicitly so a JDK default change cannot move it.
-- **`BCFKS` is registered by BCFIPS only.** Without
-  `javax.net.ssl.trustStoreProvider`, `TrustStoreManager` walks the provider list
-  in order, asks SUN for `BCFKS` first, and swallows the resulting
-  `KeyStoreException` into an empty trust anchor set. The failure then shows up
-  at handshake time as `PKIX path building failed`, not at load time.
+- **`BCFKS` is registered by BCFIPS only.** `setenv.sh` names BCFIPS as
+  `javax.net.ssl.trustStoreProvider`, so BCJSSE opens the BCFKS truststore
+  through BCFIPS by name.
 
 Both `java.security.fips` lines are written by deleting the JDK entries and
 appending ours, never by in-place substitution - a substitution silently no-ops
@@ -169,7 +171,8 @@ semoss:<ver>-ubuntu22
 semoss:<ver>-ubuntu22-fips
 ```
 
-Same pattern for ubuntu24, ubuntu26, ubi8, ubi9, al2023 and cuda.
+Same pattern for ubuntu24, ubuntu26, ubi8, ubi9, al2023 and cuda, whose flavour
+is `ubuntu22-cuda`.
 
 
 ## 6. Resolve: semoss-artifacts
@@ -213,7 +216,9 @@ Env var substitution in Tomcat config needs
 which `setenv.sh` sets for all images. Without it the `:-` defaults still apply,
 so nothing breaks on an older base.
 
-The setenv.sh is predefined in Dockerfile.tomcat inside the FIPS_ENABLED=true block.
+`Dockerfile.tomcat` writes `setenv.sh` for every image, including the
+`PROPERTY_SOURCE` line, and appends the session variable defaults in its
+`FIPS_ENABLED=true` block.
 
 
 ## 8. What approved-only mode does and does not catch
@@ -284,15 +289,16 @@ hash. The same floor applies to MinIO/S3 keys and to
 on a non-FIPS deployment, and that ciphertext cannot be decrypted on a FIPS one.
 Use 14+ characters everywhere.
 
-**SFTP uses an explicit algorithm policy under FIPS.** Excluding SSHJ's ordinary
-Bouncy Castle dependencies controls packaging; it does not automatically filter
-SSHJ's advertised algorithms. `SFTPStorageEngine.createSshConfig()` selects the
-restricted configuration when `org.bouncycastle.fips.approved_only=true` or
-`SEMOSS_FIPS=true`, and requires BCFIPS to be the first provider and actually in
-approved-only mode. Standard mode retains SSHJ defaults.
+**SFTP uses an explicit algorithm policy under FIPS.** Every SSHJ security
+profile offers algorithms outside the FIPS policy, so
+`SFTPStorageEngine.createSshConfig()` selects the restricted configuration when
+`org.bouncycastle.fips.approved_only=true` or `SEMOSS_FIPS=true`, and requires
+BCFIPS to be the first provider and actually in approved-only mode. Standard mode
+uses SSHJ's widest profile, `SecurityProfile.LEGACY`, so older SFTP servers still
+connect.
 
 See [SSHJ algorithm inventory and FIPS policy](SSHJ-FIPS.md) for every reviewed
-SSHJ 0.41.0 algorithm, the enabled list, exclusion reasons, and verification
+SSHJ 0.50.0 algorithm, the enabled list, exclusion reasons, and verification
 limits. Password authentication still processes the server's public host key.
 This negotiation policy does not by itself establish full FIPS conformity.
 
@@ -305,13 +311,15 @@ cd Monolith/local-docker-testing
 ./createLocalFipsDockerScript.sh --push   # and publish
 ```
 
-Builds Monolith with `-P dev,fips`, verifies no BouncyCastle in the war, then
-overlays it on a `-fips` base via `Dockerfile.fips`.
+Builds Semoss, then Monolith with `-P dev,fips`, then puts the war on a `-fips`
+`semoss-dev` image via `Dockerfile.fips`, which fails the build if that image is
+not `-fips` or the war carries any BouncyCastle jar.
 
 This is the **only** place the Maven `fips` profile is used. CI does not use it,
 because the tarball split handles the same thing and yields both variants from
 one build. Local dev needs it because `Dockerfile.fips` consumes the raw `dev`
 war, which has no `packagingExcludes` and no tarball split.
 
-Compose stacks are in `local-docker-compose-fips/`, with project names prefixed
-so a FIPS and a non-FIPS stack can run side by side.
+Compose stacks are in `local-docker-compose-fips/`, under their own project
+names (`local-monolith-fips-*`), so their volumes stay separate from the
+non-FIPS stacks.
