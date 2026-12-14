@@ -48,7 +48,7 @@ public class SetRoomNameReactor extends AbstractReactor {
 		User user = requireUser();
 		String roomId = this.keyValue.get(this.keysToGet[0]);
 		String roomName = this.keyValue.get(this.keysToGet[1]);
-		boolean output = ModelInferenceLogsUtils.doSetNameForRoom(user.getPrimaryLoginToken().getId(), roomId,
+		boolean output = ModelInferenceLogsUtils.doSetNameForRoom(User.getPrimaryUserIdAndTypePair(user), roomId,
 				roomName);
 		// the cached room backfills an empty name from its first prompt; keep it in
 		// step

@@ -73,7 +73,9 @@ public class PermissionSubject {
 	/** What the subject is */
 	private SubjectCategory category;
 	private String id;
-	/** The user's login type, the group's type, or an app's or engine's catalog type */
+	/**
+	 * The user's login type, the group's type, or an app's or engine's catalog type
+	 */
 	private String type;
 
 	public PermissionSubject() {
@@ -97,8 +99,9 @@ public class PermissionSubject {
 	 * Builds the subject for one person.
 	 *
 	 * @param id   the person's user id
-	 * @param type the person's login type, or null when the target keeps only the
-	 *             id, as a project, an engine or an insight does
+	 * @param type the person's login type, such as {@code NATIVE}; null on a
+	 *             project, an engine or an insight takes the type of the id's sole
+	 *             login
 	 * @return the person
 	 */
 	public static PermissionSubject ofUser(String id, String type) {

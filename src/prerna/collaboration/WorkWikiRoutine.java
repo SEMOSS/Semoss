@@ -41,7 +41,7 @@ import prerna.util.Constants;
 /**
  * Opt-in weekly knowledge-wiki maintenance routine: runs structural lint and log rotation on the owner's
  * {@code llm-wiki} bundle, checks active pages against the last 7 days of live Microsoft 365 email and
- * Teams messages for stale claims or contradictions, and emails/stores a concise maintenance summary.
+ * Teams messages for stale claims or contradictions, and keeps a concise maintenance summary, emailed only when the owner opts in.
  */
 public final class WorkWikiRoutine {
 	public static final String ID = "wiki-maintenance";
@@ -52,7 +52,7 @@ public final class WorkWikiRoutine {
 	static final WorkRoutine.Kind KIND = new WorkRoutine.Kind(ID, "WORK_WIKI_ROUTINE", "WorkRunWikiRoutine();",
 			"Weekly notes maintenance", "wiki-maintenance.automation.json", "maintenance", "weekly notes maintenance",
 			"maintenance report",
-			Map.of("time", "08:00", "days", List.of("MON"), "timezone", "UTC", "preferences", ""),
+			Map.of("time", "08:00", "days", List.of("MON"), "timezone", "UTC", "preferences", "", "emailReport", false),
 			WorkWikiRoutine::settings, WorkWikiRoutine::inputs, null);
 
 	private WorkWikiRoutine() {
@@ -92,12 +92,19 @@ public final class WorkWikiRoutine {
 		if (((List<?>) config.get("days")).size() != 1) {
 			throw new IllegalArgumentException("Choose one day of the week for notes maintenance");
 		}
+		// the report is always kept in Routines; the email is the owner's choice
+		Object email = input.getOrDefault("emailReport", false);
+		if (!(email instanceof Boolean)) {
+			throw new IllegalArgumentException("emailReport must be true or false");
+		}
+		config.put("emailReport", email);
 	}
 
 	private static Map<String, Object> inputs(Map<String, Object> row, Map<String, Object> config) {
 		Map<String, Object> inputs = new LinkedHashMap<>();
 		inputs.put("lookback_days", LOOKBACK_DAYS);
 		inputs.put("brain_enabled", CollaborationUtils.brainEnabled());
+		inputs.put("email_report", Boolean.TRUE.equals(config.get("emailReport")));
 		Path skillDir = SkillProjects.resolveSkillDir(Constants.SKILL_COLLABORATION);
 		Path scriptsDir = skillDir == null ? null : skillDir.resolve("references/wiki/scripts");
 		inputs.put("wiki_scripts_dir",

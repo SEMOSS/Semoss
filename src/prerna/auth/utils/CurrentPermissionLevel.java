@@ -215,11 +215,9 @@ final class CurrentPermissionLevel {
 			return null;
 		}
 
-		// The user's own grants, on the id of every login they are signed in with,
-		// since the person permission tables keep only the user id
+		// The user's own grants, on every login they are signed in with
 		SelectQueryStruct ownLevels = currentLevelsQuery(tables.userTable(), target);
-		ownLevels.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==",
-				AbstractSecurityUtils.getUserFiltersQs(user)));
+		ownLevels.addExplicitFilter(AbstractSecurityUtils.getUserGrantsFilter(user, tables.userTable()));
 		Integer own = readHighestLevelId(ownLevels, target);
 
 		// The grants of the teams the user is in now; no team query runs when they
@@ -253,11 +251,8 @@ final class CurrentPermissionLevel {
 	 */
 	static Integer levelIdOf(String userId, String userType, PermissionTargetResource target) {
 		GrantTables tables = requireProjectOrEngineTables(target.getResourceType());
-		// The person permission tables keep only the user id, so the own grants
-		// match the id alone; the login type narrows only the team memberships
 		SelectQueryStruct ownLevels = currentLevelsQuery(tables.userTable(), target);
-		ownLevels
-				.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==", userId));
+		ownLevels.addExplicitFilter(AbstractSecurityUtils.getLoginGrantsFilter(tables.userTable(), userId, userType));
 		Integer own = readHighestLevelId(ownLevels, target);
 
 		SelectQueryStruct teamLevels = currentLevelsQuery(tables.teamTable(), target);
@@ -288,7 +283,9 @@ final class CurrentPermissionLevel {
 	 */
 	static Map<String, LevelAndTeam> currentLevelByResourceId(TargetResourceType type, String userId, String userType) {
 		GrantTables tables = requireProjectOrEngineTables(type);
-		return currentLevelByResourceId(tables, userId, customTeamsFilter(tables.teamTable(), userId, userType),
+		return currentLevelByResourceId(tables,
+				AbstractSecurityUtils.getLoginGrantsFilter(tables.userTable(), userId, userType),
+				customTeamsFilter(tables.teamTable(), userId, userType),
 				"the access of " + Utility.cleanLogString(userId), "the access of " + userId);
 	}
 
@@ -309,7 +306,7 @@ final class CurrentPermissionLevel {
 	 */
 	static Map<String, LevelAndTeam> currentLevelByResourceId(TargetResourceType type, User user) {
 		GrantTables tables = requireProjectOrEngineTables(type);
-		return currentLevelByResourceId(tables, AbstractSecurityUtils.getUserFiltersQs(user),
+		return currentLevelByResourceId(tables, AbstractSecurityUtils.getUserGrantsFilter(user, tables.userTable()),
 				currentTeamsFilter(user, tables.teamTable()), "the user's access", "your access");
 	}
 
@@ -317,22 +314,23 @@ final class CurrentPermissionLevel {
 	 * Reads the level in effect on every project or engine for the logins and teams
 	 * given, for both forms of {@code currentLevelByResourceId}.
 	 *
-	 * @param tables  the permission tables of projects or of engines
-	 * @param userIds the login id, or the login ids, whose own grants count
-	 * @param teams   a filter on the team permission table for the teams whose
-	 *                grants count, or null for none
-	 * @param logged  what is read, for the log when it fails
-	 * @param shown   what is read, for the error when it fails
+	 * @param tables the permission tables of projects or of engines
+	 * @param own    a filter on the person permission table for the logins whose
+	 *               own grants count
+	 * @param teams  a filter on the team permission table for the teams whose
+	 *               grants count, or null for none
+	 * @param logged what is read, for the log when it fails
+	 * @param shown  what is read, for the error when it fails
 	 * @return the level in effect on each project or engine id, with the team that
 	 *         gives it
 	 */
-	private static Map<String, LevelAndTeam> currentLevelByResourceId(GrantTables tables, Object userIds,
+	private static Map<String, LevelAndTeam> currentLevelByResourceId(GrantTables tables, IQueryFilter own,
 			IQueryFilter teams, String logged, String shown) {
 		String userTable = tables.userTable();
 		SelectQueryStruct ownGrants = new SelectQueryStruct();
 		ownGrants.addSelector(new QueryColumnSelector(userTable + "__" + tables.idColumn()));
 		ownGrants.addSelector(new QueryColumnSelector(userTable + "__PERMISSION"));
-		ownGrants.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(userTable + "__USERID", "==", userIds));
+		ownGrants.addExplicitFilter(own);
 		filterToGrantsInEffect(ownGrants, userTable);
 
 		// Each resource keeps the highest level of the person's own grants and,
@@ -394,7 +392,7 @@ final class CurrentPermissionLevel {
 		String idColumn = tables.idColumn();
 
 		SelectQueryStruct own = highestLevelPerResourceQuery(tables.userTable(), idColumn);
-		own.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(tables.userTable() + "__USERID", "==", userId));
+		own.addExplicitFilter(AbstractSecurityUtils.getLoginGrantsFilter(tables.userTable(), userId, userType));
 		qs.addRelation(new SubqueryRelationship(own, ownAlias, "left.outer.join",
 				new String[] { ownAlias + "__" + idColumn, resourceIdCol, "=" }));
 
@@ -630,8 +628,7 @@ final class CurrentPermissionLevel {
 		}
 
 		SelectQueryStruct ownInsights = insightGrantsQuery("USERINSIGHTPERMISSION", projectId);
-		ownInsights.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==",
-				AbstractSecurityUtils.getUserFiltersQs(user)));
+		ownInsights.addExplicitFilter(AbstractSecurityUtils.getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 		if (hasRow(ownInsights, project)) {
 			return true;
 		}

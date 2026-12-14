@@ -55,10 +55,10 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.SystemEngineRegistry;
 
 /**
- * A disposable security database for tests of who a reactor works for. It
- * holds an admin with no permission on anything, and one database, one project
- * and one insight with an owner, an editor and a user who has asked for access.
- * A test in any package extends it and runs a reactor as one of those users.
+ * A disposable security database for tests of who a reactor works for. It holds
+ * an admin with no permission on anything, and one database, one project and
+ * one insight with an owner, an editor and a user who has asked for access. A
+ * test in any package extends it and runs a reactor as one of those users.
  */
 public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSecurityUtilsUnitTestsSetup {
 
@@ -112,7 +112,7 @@ public abstract class AbstractReactorPermissionUnitTestsSetup extends AbstractSe
 		UnitTestSecurityAuthUtils.createProject(PROJECT, PROJECT, this.owner);
 		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(this.owner, PROJECT, EDITOR_ID, EDIT);
 		UnitTestSecurityAuthUtils.createInsight(PROJECT, INSIGHT, "an insight", "grid");
-		SecurityInsightUtils.addInsightUser(this.owner, EDITOR_ID, PROJECT, INSIGHT, EDIT, null);
+		SecurityInsightUtils.addInsightUser(this.owner, EDITOR_ID, null, PROJECT, INSIGHT, EDIT, null);
 	}
 
 	/**

@@ -51,15 +51,25 @@ import prerna.util.AssetUtility;
 import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.sandbox.SandboxPaths;
 
+/**
+ * Turns a saved notebook cell of a blocks app into a Python MCP tool for that
+ * app.
+ *
+ * @deprecated blocks app notebooks are being phased out
+ */
+@Deprecated
 public class MakeNotebookCellMCPReactor extends AbstractReactor {
 
+	@Deprecated
 	public MakeNotebookCellMCPReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey(), ReactorKeysEnum.MODEL.getKey(),
 				ReactorKeysEnum.COMMENT_KEY.getKey(), "cellId" };
 		this.keyRequired = new int[] { 0, 0, 0, 1 };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();
@@ -102,7 +112,7 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 			}
 		}
 
-		INotebookHelper helper = project.getNotebookHelper();
+		INotebookHelper helper = project.getBlocksNotebookHelper();
 		Map<String, String> functionNameToCellId = helper.transformNotebookCellToMcpDriver(pythonMcpDriver, modelEngine,
 				this.insight, cellId);
 
@@ -129,7 +139,10 @@ public class MakeNotebookCellMCPReactor extends AbstractReactor {
 		String outputFileLoc = projectAssetFolder + MCPUtility.PY_MCP_RELATIVE_PATH;
 		mcpPyFileLoc = mcpPyFileLoc.replace("\\", "/");
 		outputFileLoc = outputFileLoc.replace("\\", "/");
-		String script = "smssutil.add_function_to_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc
+		// a sandboxed worker needs the deposited paths
+		String workerSrc = SandboxPaths.toWorkerPath(user, mcpPyFileLoc, true);
+		String workerDest = SandboxPaths.toWorkerPath(user, outputFileLoc, true);
+		String script = "smssutil.add_function_to_mcp(src_file='" + workerSrc + "', dest_file='" + workerDest
 				+ "', function_name='" + functionNameToCellId.keySet().iterator().next() + "', function_name_to_cell="
 				+ (GSON.toJson(functionNameToCellId)) + ")";
 		Map<String, Object> mcpJson = (Map<String, Object>) insight.getPyTranslator().runScript(script);

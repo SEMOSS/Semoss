@@ -54,7 +54,7 @@ public class SecurityPasswordResetUtilsUnitTests extends AbstractSecurityUtilsUn
 		boolean publisher = false;
 		boolean exporter = false;
 
-		boolean success = SecurityUpdateUtils.registerUser(id, name, email, password, type, phone, phoneextension,
+		boolean success = SecurityUpdateUtils.registerUser(null, id, name, email, password, type, phone, phoneextension,
 				countrycode, admin, publisher, exporter, null);
 
 		assertTrue(success, "Insertion of new user should be successful");

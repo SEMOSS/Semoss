@@ -735,10 +735,24 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static List<Map<String, Object>> listChatMessages(String accessToken, String chatId, int maxBodyChars,
 			int limit, boolean includeDisplayBody, Timeout timeout) throws Exception {
+		return listChatMessages(accessToken, chatId, maxBodyChars, limit, includeDisplayBody, timeout, null);
+	}
+
+	/**
+	 * As above, reading only the messages sent before {@code before} (an ISO-8601
+	 * instant), so a caller can page back past the newest {@code limit}. A null or
+	 * blank {@code before} starts at the newest message.
+	 */
+	public static List<Map<String, Object>> listChatMessages(String accessToken, String chatId, int maxBodyChars,
+			int limit, boolean includeDisplayBody, Timeout timeout, String before) throws Exception {
 		try {
 			requireValue(chatId, "Chat ID is required to read Microsoft Teams chat messages.");
 
 			String url = chatPath(chatId) + "/messages?$top=" + pageSize(limit) + "&$orderby=createdDateTime%20desc";
+			if (before != null && !before.isBlank()) {
+				// Graph needs the filter on the same property as the orderby
+				url += "&$filter=createdDateTime%20lt%20" + parseBefore(before);
+			}
 			List<Map<String, Object>> result = new ArrayList<>();
 			for (Map<String, Object> message : getPagedValues(accessToken, url, limit, timeout)) {
 				Map<String, Object> described = MicrosoftTeamsMessageMapper.toMessage(message, maxBodyChars, false);
@@ -752,6 +766,16 @@ public class MicrosoftTeamsMessageHelper {
 		} catch (Exception e) {
 			classLogger.error("Failed to read the messages of Microsoft Teams chat '{}'.", chatId, e);
 			throw e;
+		}
+	}
+
+	/** Normalizes a before value to an instant Graph accepts in a filter. */
+	private static String parseBefore(String before) {
+		try {
+			return Instant.parse(before.trim()).toString();
+		} catch (DateTimeParseException e) {
+			throw new IllegalArgumentException(
+					"before must be an ISO-8601 UTC time such as 2026-12-07T14:03:22Z, copied from a message's createdDateTime.");
 		}
 	}
 

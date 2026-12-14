@@ -72,6 +72,26 @@ public class ModelUsageRequestUnitTests {
 	}
 
 	@Test
+	void filesSentByTheirPathCountFromTheirSize() {
+		String messages = "[{\"parts\": [{\"type\": \"MEDIA\", \"mediaInfo\": {\"fileName\": \"report.pdf\", "
+				+ "\"mimeType\": \"application/pdf\", \"filePath\": \"/semoss/room/r1/report.pdf\", "
+				+ "\"fileSize\": 300000}}, {\"type\": \"MEDIA\", \"mediaInfo\": "
+				+ "{\"filePath\": \"/semoss/room/r1/chart.png\", \"fileSize\": 10}}]}]";
+		long estimate = ModelUsageRequest.estimateTokens(messages);
+		// 300,000 bytes of PDF is six pages; the image's type is taken from its name
+		long media = 6 * ModelUsageRequest.PDF_PAGE_TOKENS + ModelUsageRequest.IMAGE_TOKENS;
+		assertTrue(estimate >= media + 16, String.valueOf(estimate));
+		assertTrue(estimate < media + 100, String.valueOf(estimate));
+	}
+
+	@Test
+	void aPathWithoutASizeCountsAsText() {
+		// the estimate never reads a file, so a path alone is only its text
+		String messages = "[{\"mediaInfo\": {\"mimeType\": \"application/pdf\", \"filePath\": \"/etc/hosts\"}}]";
+		assertTrue(ModelUsageRequest.estimateTokens(messages) < 100);
+	}
+
+	@Test
 	void anythingThatIsNotTextIsCountedAsJson() {
 		long estimate = ModelUsageRequest.estimateTokens(List.of(Map.of("role", "user", "content", "hi")));
 		assertTrue(estimate > 16);

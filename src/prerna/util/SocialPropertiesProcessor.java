@@ -34,7 +34,9 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -140,26 +142,31 @@ public final class SocialPropertiesProcessor {
 	 */
 	public void setLoginsAllowed() {
 		this.loginsAllowedMap = new HashMap<>();
-		// define the default provider set
-		Set<String> defaultProviders = AuthProvider.getSocialPropKeys();
+		// every key of a known provider, such as microsoft and its alias ms, starts out
+		// not allowed
+		for (String provider : AuthProvider.getSocialPropKeys()) {
+			this.loginsAllowedMap.put(provider, false);
+		}
 
 		// get all _login props
+		Map<String, AuthProvider> allProviders = AuthProvider.getSocialPropKeysToEnum();
 		Set<String> loginProps = socialData.stringPropertyNames().stream().filter(str -> str.endsWith("_login"))
 				.collect(Collectors.toSet());
 		for (String prop : loginProps) {
-			// prop ex. ms_login
+			// prop ex. microsoft_login
 			// get provider from prop by split on _
 			String provider = prop.split("_login")[0];
-
-			this.loginsAllowedMap.put(provider, Boolean.parseBoolean(socialData.getProperty(prop)));
-			// remove the provider from the defaultProvider list
-			defaultProviders.remove(provider);
-		}
-
-		// for loop through the defaultProviders list to make sure we set the rest to
-		// false
-		for (String provider : defaultProviders) {
-			this.loginsAllowedMap.put(provider, false);
+			AuthProvider thisProvider = allProviders.get(provider);
+			if (thisProvider == null) {
+				this.loginsAllowedMap.put(provider, Boolean.parseBoolean(socialData.getProperty(prop)));
+				continue;
+			}
+			// all keys of a known provider take its login setting, read as
+			// getProviderProperty reads it, so microsoft and ms always agree
+			boolean allowed = Boolean.parseBoolean(getProviderProperty(thisProvider, "login"));
+			for (String key : thisProvider.getSocialPrefixes()) {
+				this.loginsAllowedMap.put(key, allowed);
+			}
 		}
 
 		// get if registration is allowed
@@ -184,33 +191,32 @@ public final class SocialPropertiesProcessor {
 
 		// define the allProviders set
 		Map<String, AuthProvider> allProviders = AuthProvider.getSocialPropKeysToEnum();
+		Set<AuthProvider> listed = new HashSet<>();
 
 		// get all _login props
 		Set<String> loginProps = socialData.stringPropertyNames().stream().filter(str -> str.endsWith("_login"))
 				.collect(Collectors.toSet());
 		for (String prop : loginProps) {
-			// check if it allowed
-			Boolean isAllowed = Boolean.parseBoolean(socialData.getProperty(prop));
-			if (!isAllowed) {
+			// get provider from prop by split on _; a key that names no provider is not
+			// listed
+			AuthProvider thisProvider = allProviders.get(prop.split("_login")[0]);
+			if (thisProvider == null) {
 				continue;
 			}
 
-			// get provider from prop by split on _
-			String provider = prop.split("_login")[0];
-
-			// get the name if it exists
-			String name = allProviders.get(provider).getDisplayName();
-			if (socialData.get(provider + "_display_name") != null) {
-				String value = socialData.getProperty(provider + "_display_name");
-				if (value != null && !(value = value.trim()).isEmpty()) {
-					name = value;
-				}
+			// check if it allowed, and list each provider once, such as for both
+			// microsoft_login and ms_login
+			boolean isAllowed = Boolean.parseBoolean(getProviderProperty(thisProvider, "login"));
+			if (!isAllowed || !listed.add(thisProvider)) {
+				continue;
 			}
 
-			AuthProvider thisProvider = allProviders.get(provider);
+			// get the name if it exists
+			String name = getProviderProperty(thisProvider, "display_name", thisProvider.getDisplayName()).trim();
+
 			Map<String, Object> providerMap = new HashMap<>();
 			providerMap.put("name", name);
-			providerMap.put("provider", provider);
+			providerMap.put("provider", thisProvider.getSocialPrefix());
 			providerMap.put("isOauth", thisProvider.isOAuth());
 			providerMap.put("label", thisProvider.getLabel());
 			this.availableProviders.add(providerMap);
@@ -224,30 +230,24 @@ public final class SocialPropertiesProcessor {
 	 * @return {@code true} when access keys are permitted
 	 */
 	public boolean accessKeyAllowed(AuthProvider provider) {
-		String prefix = provider.toString().toLowerCase();
-		boolean accessKeysAllowed = Boolean
-				.parseBoolean(SocialPropertiesUtil.getInstance().getProperty(prefix + "_access_keys_allowed") + "");
-		// LEGACY
-		if (!accessKeysAllowed && provider == AuthProvider.MICROSOFT) {
-			accessKeysAllowed = Boolean
-					.parseBoolean(SocialPropertiesUtil.getInstance().getProperty("ms_access_keys_allowed") + "");
-		}
-
-		return accessKeysAllowed;
+		return Boolean.parseBoolean(getProviderProperty(provider, "access_keys_allowed"));
 	}
 
 	/**
 	 * Updates provider-scoped properties by prefixing each incoming key with the
-	 * provider name.
+	 * provider's own social.properties key, so {@code ms} and {@code microsoft}
+	 * both write {@code microsoft_} keys.
 	 *
-	 * @param provider provider prefix (for example {@code google})
+	 * @param provider the provider's name or alias (for example {@code google} or
+	 *                 {@code ms}), or a configured provider's own key
 	 * @param mods     key/value updates without provider prefix
 	 * @throws Exception if the update cannot be persisted
 	 */
 	public void updateProviderProperties(String provider, Map<String, String> mods) throws Exception {
+		String providerKey = AuthProvider.getSocialPrefixForPath(provider);
 		Map<String, String> updates = new HashMap<>(mods.size());
 		for (String mod : mods.keySet()) {
-			updates.put(provider + "_" + mod, mods.get(mod));
+			updates.put(providerKey + "_" + mod, mods.get(mod));
 		}
 		updateAllProperties(updates);
 	}
@@ -421,6 +421,76 @@ public final class SocialPropertiesProcessor {
 	 */
 	public String getProperty(String key, String defaultValue) {
 		return this.socialData.getProperty(key, defaultValue);
+	}
+
+	/**
+	 * Returns one of a provider's settings, read under each key the provider's
+	 * settings may use until one has a value: for Microsoft
+	 * {@code microsoft_userinfo_url}, then {@code ms_userinfo_url}. A provider key
+	 * that names no known provider, such as a configured provider's own key, is
+	 * read as it is. A blank value counts as no value.
+	 *
+	 * @param providerKey the provider's name or alias, such as {@code microsoft} or
+	 *                    {@code ms}, or a configured provider's own key
+	 * @param key         the setting's name after the provider key, such as
+	 *                    {@code userinfo_url}
+	 * @return the value, or {@code null} when no key has one
+	 */
+	public String getProviderProperty(String providerKey, String key) {
+		String lowerKey = providerKey.trim().toLowerCase(Locale.ROOT);
+		AuthProvider provider = AuthProvider.getSocialPropKeysToEnum().get(lowerKey);
+		List<String> prefixes = provider != null ? provider.getSocialPrefixes() : List.of(lowerKey);
+		for (String prefix : prefixes) {
+			String value = this.socialData.getProperty(prefix + "_" + key);
+			if (!ValueUtils.isBlank(value)) {
+				return value;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Returns one of a provider's settings as
+	 * {@link #getProviderProperty(String, String)} does, or a default when no key
+	 * has a value.
+	 *
+	 * @param providerKey  the provider's name or alias, or a configured provider's
+	 *                     own key
+	 * @param key          the setting's name after the provider key
+	 * @param defaultValue the value when no key has one
+	 * @return the configured value or {@code defaultValue}
+	 */
+	public String getProviderProperty(String providerKey, String key, String defaultValue) {
+		String value = getProviderProperty(providerKey, key);
+		return value != null ? value : defaultValue;
+	}
+
+	/**
+	 * Returns one of a known provider's settings as
+	 * {@link #getProviderProperty(String, String)} does, such as
+	 * {@code microsoft_userinfo_url}, then {@code ms_userinfo_url}.
+	 *
+	 * @param provider the provider the setting belongs to
+	 * @param key      the setting's name after the provider key, such as
+	 *                 {@code userinfo_url}
+	 * @return the value, or {@code null} when no key has one
+	 */
+	public String getProviderProperty(AuthProvider provider, String key) {
+		return getProviderProperty(provider.getSocialPrefix(), key);
+	}
+
+	/**
+	 * Returns one of a known provider's settings as
+	 * {@link #getProviderProperty(String, String)} does, or a default when no key
+	 * has a value.
+	 *
+	 * @param provider     the provider the setting belongs to
+	 * @param key          the setting's name after the provider key
+	 * @param defaultValue the value when no key has one
+	 * @return the configured value or {@code defaultValue}
+	 */
+	public String getProviderProperty(AuthProvider provider, String key, String defaultValue) {
+		return getProviderProperty(provider.getSocialPrefix(), key, defaultValue);
 	}
 
 	/**

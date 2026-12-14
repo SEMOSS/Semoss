@@ -27,7 +27,9 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,15 +43,18 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import prerna.auth.AccessToken;
+import prerna.auth.AuthProvider;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
+import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
 
 public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
@@ -137,6 +142,53 @@ public class SecurityUserUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSe
 		} finally {
 			ConnectionUtils.closeAllConnectionsIfPooling(securityDb, conn, ps, null);
 		}
+	}
+
+	@Test
+	void testGetNamesAndEmails_matchesEachLoginAndPeopleWithNoLoginType() throws Exception {
+		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
+		try {
+			SecurityUpdateUtils.addOAuthUser(signIn("names-ada", "Ada Google", "ada@gmail.test", AuthProvider.GOOGLE));
+			SecurityUpdateUtils
+					.addOAuthUser(signIn("names-ada", "Ada Microsoft", "ada@outlook.test", AuthProvider.MICROSOFT));
+			SecurityUpdateUtils.registerInitialAdmin("names-first-admin");
+			QueryExecutionUtility.executeUpdate(securityDb, "UPDATE SMSS_USER SET NAME=?, EMAIL=? WHERE ID=?", ps -> {
+				ps.setString(1, "First Admin");
+				ps.setString(2, "first@admin.test");
+				ps.setString(3, "names-first-admin");
+			});
+
+			Pair<String, String> adaGoogle = Pair.with("names-ada", AuthProvider.GOOGLE.getLabel());
+			Pair<String, String> adaMicrosoft = Pair.with("names-ada", AuthProvider.MICROSOFT.getLabel());
+			Pair<String, String> adaWithNoType = Pair.with("names-ada", null);
+			Pair<String, String> firstAdminAsSaml = Pair.with("names-first-admin", AuthProvider.SAML.getLabel());
+			Pair<String, String> nobody = Pair.with("names-nobody", AuthProvider.NATIVE.getLabel());
+			Map<Pair<String, String>, String[]> found = SecurityUserUtils
+					.getNamesAndEmails(List.of(adaGoogle, adaMicrosoft, adaWithNoType, firstAdminAsSaml, nobody));
+
+			assertArrayEquals(new String[] { "Ada Google", "ada@gmail.test" }, found.get(adaGoogle));
+			assertArrayEquals(new String[] { "Ada Microsoft", "ada@outlook.test" }, found.get(adaMicrosoft));
+			// with no login type, one of the id's accounts
+			assertTrue(List.of("Ada Google", "Ada Microsoft").contains(found.get(adaWithNoType)[0]));
+			// the first admin's account, kept with no login type, stands for its id under
+			// any type
+			assertArrayEquals(new String[] { "First Admin", "first@admin.test" }, found.get(firstAdminAsSaml));
+			assertFalse(found.containsKey(nobody));
+		} finally {
+			QueryExecutionUtility.executeUpdate(securityDb, "DELETE FROM SMSS_USER WHERE ID IN (?,?)", ps -> {
+				ps.setString(1, "names-ada");
+				ps.setString(2, "names-first-admin");
+			});
+		}
+	}
+
+	private static AccessToken signIn(String id, String name, String email, AuthProvider provider) {
+		AccessToken token = new AccessToken();
+		token.setProvider(provider);
+		token.setId(id);
+		token.setName(name);
+		token.setEmail(email);
+		return token;
 	}
 
 	@Test

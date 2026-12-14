@@ -386,6 +386,11 @@ public final class InternalUtility {
 		DIHelper.getInstance().setProjectProperty(projectId, project);
 	}
 
+	/** Whether this is the catalog instance registered on this server for the given project id. */
+	public static boolean isLoadedProject(String projectId, IProject project) {
+		return projectId != null && project != null && DIHelper.getInstance().getProjectProperty(projectId) == project;
+	}
+
 	/**
 	 * Registers a project that is being created on this server: the path of its
 	 * smss file, the project object and its id, so the file watcher leaves it to

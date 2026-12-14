@@ -58,11 +58,15 @@ import prerna.auth.User;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.ValueUtils;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
-/** A work item's chats against an in-memory H2 Collaboration schema: links, the list, item merge, the old column. */
+/**
+ * A work item's chats against an in-memory H2 Collaboration schema: links, the
+ * list, item merge, the old column.
+ */
 class WorkTaskRoomDbUnitTests {
 
 	private Connection connection;
@@ -105,15 +109,16 @@ class WorkTaskRoomDbUnitTests {
 		user = new User();
 		user.setAccessToken(token);
 		logs = mockStatic(ModelInferenceLogsUtils.class);
-		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(eq(userId), anyList())).thenAnswer(call -> {
-			List<Map<String, Object>> found = new ArrayList<>();
-			for (Object roomId : (List<?>) call.getArgument(1)) {
-				if (openChats.containsKey(roomId)) {
-					found.add(openChats.get(roomId));
-				}
-			}
-			return found;
-		});
+		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(eq(Pair.with(userId, "NATIVE")), anyList()))
+				.thenAnswer(call -> {
+					List<Map<String, Object>> found = new ArrayList<>();
+					for (Object roomId : (List<?>) call.getArgument(1)) {
+						if (openChats.containsKey(roomId)) {
+							found.add(openChats.get(roomId));
+						}
+					}
+					return found;
+				});
 	}
 
 	@AfterEach
@@ -189,16 +194,14 @@ class WorkTaskRoomDbUnitTests {
 		openChats.put(roomId, room);
 	}
 
-	@SuppressWarnings("unchecked")
 	private Map<String, Object> listed(String taskId) {
-		List<Map<String, Object>> items = (List<Map<String, Object>>) WorkTaskUtils.listMyWork(user, Map.of())
-				.get("workItems");
+		List<Map<String, Object>> items = ValueUtils
+				.toStringKeyMaps(WorkTaskUtils.listMyWork(user, Map.of()).get("workItems"));
 		return items.stream().filter(item -> taskId.equals(item.get("id"))).findFirst().orElseThrow();
 	}
 
-	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> rooms(Map<String, Object> task) {
-		return (List<Map<String, Object>>) task.get("rooms");
+		return ValueUtils.toStringKeyMaps(task.get("rooms"));
 	}
 
 	private static List<Object> roomIds(Map<String, Object> task) {

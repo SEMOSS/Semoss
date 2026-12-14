@@ -53,10 +53,14 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.engine.api.IRawSelectWrapper;
 import prerna.query.querystruct.SelectQueryStruct;
+import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.util.JdbcTestDatabase;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.SystemEngineRegistry;
 
 class PromptUtilsUnitTests {
 
@@ -64,10 +68,10 @@ class PromptUtilsUnitTests {
 	void metadataReplacementIsAtomicAndPermissionValidationPrecedesWrite() throws Exception {
 		try (var db = new JdbcTestDatabase();
 				var queries = mockStatic(QueryExecutionUtility.class, CALLS_REAL_METHODS)) {
-			User user = mock(User.class, RETURNS_DEEP_STUBS);
-			when(user.getPrimaryLoginToken().getId()).thenReturn("owner");
+			User user = signedIn("owner");
 			queries.when(() -> QueryExecutionUtility.flushRsToMap(eq(db.engine), any(SelectQueryStruct.class)))
-					.thenReturn(List.of(new HashMap<>(Map.of("CREATED_BY", "owner", "GLOBAL", false))));
+					.thenReturn(List.of(new HashMap<>(
+							Map.of("CREATED_BY", "owner", "CREATED_BY_TYPE", "NATIVE", "GLOBAL", false))));
 			db.execute(
 					"CREATE TABLE PROMPTMETA (PROMPT_ID VARCHAR, METAKEY VARCHAR, METAVALUE VARCHAR CHECK (METAVALUE <> 'reject'), METAORDER INT)",
 					"INSERT INTO PROMPTMETA VALUES ('p','tag','original',0)");
@@ -82,6 +86,35 @@ class PromptUtilsUnitTests {
 			assertThrows(IllegalArgumentException.class,
 					() -> PromptUtils.updatePromptMetadata("missing", Map.of(), user));
 			verify(db.engine, never()).getConnection();
+		}
+	}
+
+	@Test
+	void onlyTheLoginThatSavedAPromptCanChangeIt() throws Exception {
+		try (var db = new JdbcTestDatabase();
+				var queries = mockStatic(QueryExecutionUtility.class, CALLS_REAL_METHODS)) {
+			db.execute(
+					"CREATE TABLE PROMPTMETA (PROMPT_ID VARCHAR, METAKEY VARCHAR, METAVALUE VARCHAR, METAORDER INT)");
+			User user = signedIn("owner");
+			Map<String, Object> saved = new HashMap<>(
+					Map.of("CREATED_BY", "owner", "CREATED_BY_TYPE", "MICROSOFT", "GLOBAL", false));
+			queries.when(() -> QueryExecutionUtility.flushRsToMap(eq(db.engine), any(SelectQueryStruct.class)))
+					.thenReturn(List.of(saved));
+			// the same id under another login type is someone else
+			assertThrows(IllegalArgumentException.class,
+					() -> PromptUtils.updatePromptMetadata("p", Map.of("tag", List.of("mine")), user));
+			assertEquals(0, db.count("PROMPTMETA"));
+
+			// a prompt kept with no creator login type is no login's
+			saved.remove("CREATED_BY_TYPE");
+			assertThrows(IllegalArgumentException.class,
+					() -> PromptUtils.updatePromptMetadata("p", Map.of("tag", List.of("mine")), user));
+			assertEquals(0, db.count("PROMPTMETA"));
+
+			// the login that saved it changes it
+			saved.put("CREATED_BY_TYPE", AuthProvider.NATIVE.getLabel());
+			PromptUtils.updatePromptMetadata("p", Map.of("tag", List.of("mine")), user);
+			assertEquals(1, db.count("PROMPTMETA"));
 		}
 	}
 
@@ -104,22 +137,25 @@ class PromptUtilsUnitTests {
 	void promptVersionsPreserveContextAndDeleteAllOwnedRows() throws Exception {
 		try (var db = new JdbcTestDatabase();
 				var queries = mockStatic(QueryExecutionUtility.class, CALLS_REAL_METHODS);
-				var wrappers = mockStatic(prerna.rdf.engine.wrappers.WrapperManager.class)) {
+				var wrappers = mockStatic(WrapperManager.class)) {
 			db.execute(
-					"CREATE TABLE PROMPT (ID VARCHAR, TITLE VARCHAR, CONTEXT CLOB, VERSION INT, INTENT VARCHAR, CREATED_BY VARCHAR, DATE_CREATED TIMESTAMP, IS_LATEST BOOLEAN, GLOBAL BOOLEAN)",
+					"CREATE TABLE PROMPT (ID VARCHAR, TITLE VARCHAR, CONTEXT CLOB, VERSION INT, INTENT VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, DATE_CREATED TIMESTAMP, IS_LATEST BOOLEAN, GLOBAL BOOLEAN)",
 					"CREATE TABLE PROMPTMETA (PROMPT_ID VARCHAR, METAKEY VARCHAR, METAVALUE VARCHAR, METAORDER INT)");
-			var manager = mock(prerna.rdf.engine.wrappers.WrapperManager.class);
-			var rows = mock(prerna.engine.api.IRawSelectWrapper.class);
-			wrappers.when(prerna.rdf.engine.wrappers.WrapperManager::getInstance).thenReturn(manager);
+			var manager = mock(WrapperManager.class);
+			var rows = mock(IRawSelectWrapper.class);
+			wrappers.when(WrapperManager::getInstance).thenReturn(manager);
 			when(manager.getRawWrapper(eq(db.engine), any(SelectQueryStruct.class))).thenReturn(rows);
-			User user = mock(User.class, RETURNS_DEEP_STUBS);
-			when(user.getPrimaryLoginToken().getId()).thenReturn("owner");
+			User user = signedIn("owner");
 			queries.when(() -> QueryExecutionUtility.flushRsToMap(eq(db.engine), any(SelectQueryStruct.class)))
-					.thenReturn(List.of(new HashMap<>(Map.of("CREATED_BY", "owner", "GLOBAL", false))));
+					.thenReturn(List.of(new HashMap<>(
+							Map.of("CREATED_BY", "owner", "CREATED_BY_TYPE", "NATIVE", "GLOBAL", false))));
 			Map<String, Object> details = new HashMap<>(
 					Map.of("title", "title", "context", "  context  ", "intent", "intent", "tags", List.of("tag")));
-			String id = PromptUtils.addPrompt(details, user, "owner");
+			String id = PromptUtils.addPrompt(details, user);
 			assertEquals("  context  ", db.value("SELECT CONTEXT FROM PROMPT"));
+			// the prompt keeps the login that saved it, its id and login type
+			assertEquals("owner", db.value("SELECT CREATED_BY FROM PROMPT"));
+			assertEquals("NATIVE", db.value("SELECT CREATED_BY_TYPE FROM PROMPT"));
 			details.put("id", id);
 			details.put("context", "new context");
 			PromptUtils.editPrompt(details, user);
@@ -132,16 +168,45 @@ class PromptUtilsUnitTests {
 	}
 
 	@Test
+	void aNewPromptIsSavedWithItsTagsAndMetadataOrNotAtAll() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute(
+					"CREATE TABLE PROMPT (ID VARCHAR, TITLE VARCHAR, CONTEXT CLOB, VERSION INT, INTENT VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, DATE_CREATED TIMESTAMP, IS_LATEST BOOLEAN, GLOBAL BOOLEAN)",
+					"CREATE TABLE PROMPTMETA (PROMPT_ID VARCHAR, METAKEY VARCHAR, METAVALUE VARCHAR CHECK (METAVALUE <> 'reject'), METAORDER INT)");
+			User user = signedIn("owner");
+			Map<String, Object> details = new HashMap<>(Map.of("title", "title", "context", "context", "tags",
+					List.of("reject"), "metaMap", new HashMap<>(Map.of("domain", List.of("finance")))));
+
+			// a tag the database refuses rolls back the prompt row and its metadata
+			db.manual();
+			assertThrows(IllegalArgumentException.class, () -> PromptUtils.addPrompt(details, user));
+			assertEquals(0, db.count("PROMPT"));
+			assertEquals(0, db.count("PROMPTMETA"));
+			verify(db.connection).rollback();
+			verify(db.connection, never()).commit();
+
+			details.put("tags", List.of("ok"));
+			String id = PromptUtils.addPrompt(details, user);
+			assertEquals(id, db.value("SELECT ID FROM PROMPT"));
+			assertEquals("ok", db.value("SELECT METAVALUE FROM PROMPTMETA WHERE METAKEY='tag'"));
+			assertEquals("finance", db.value("SELECT METAVALUE FROM PROMPTMETA WHERE METAKEY='domain'"));
+			verify(db.connection).commit();
+			// a prompt and its metadata are saved on the prompt database alone
+			db.registry.verify(SystemEngineRegistry::getSecurityDb, never());
+		}
+	}
+
+	@Test
 	void promptVersionWriteIsAtomicAndKeepsOneLatestVersion() throws Exception {
 		try (var db = new JdbcTestDatabase();
 				var queries = mockStatic(QueryExecutionUtility.class, CALLS_REAL_METHODS)) {
 			db.execute(
-					"CREATE TABLE PROMPT (ID VARCHAR, TITLE VARCHAR CHECK (TITLE <> 'reject'), CONTEXT CLOB, VERSION INT, INTENT VARCHAR, CREATED_BY VARCHAR, DATE_CREATED TIMESTAMP, IS_LATEST BOOLEAN, GLOBAL BOOLEAN)",
+					"CREATE TABLE PROMPT (ID VARCHAR, TITLE VARCHAR CHECK (TITLE <> 'reject'), CONTEXT CLOB, VERSION INT, INTENT VARCHAR, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR, DATE_CREATED TIMESTAMP, IS_LATEST BOOLEAN, GLOBAL BOOLEAN)",
 					"CREATE TABLE PROMPTMETA (PROMPT_ID VARCHAR, METAKEY VARCHAR, METAVALUE VARCHAR, METAORDER INT)");
 			User user = owner(db, queries);
 			Map<String, Object> details = new HashMap<>(
 					Map.of("title", "title", "context", "context", "tags", List.of()));
-			String id = PromptUtils.addPrompt(details, user, "owner");
+			String id = PromptUtils.addPrompt(details, user);
 			assertEquals(0, db.value("SELECT VERSION FROM PROMPT"));
 			details.put("id", id);
 			details.put("title", "reject");
@@ -191,9 +256,10 @@ class PromptUtilsUnitTests {
 			initialize(db);
 			assertEquals(6, db.count("PROMPTMETAKEYS"));
 			assertEquals("single", db.value("SELECT SINGLEMULTI FROM PROMPTMETAKEYS WHERE METAKEY='markdown'"));
-			// a table and a column lookup for each of the three tables, then the seed
-			verify(db.engine, times(7)).getConnection();
-			verify(db.connection, times(6)).rollback();
+			// a table and a column lookup for each of the three tables, the seed, then
+			// the read of the prompts with no creator login type
+			verify(db.engine, times(8)).getConnection();
+			verify(db.connection, times(7)).rollback();
 			verify(db.connection, times(1)).commit();
 			verify(db.engine, never()).commit();
 
@@ -217,10 +283,20 @@ class PromptUtilsUnitTests {
 	}
 
 	private static User owner(JdbcTestDatabase db, org.mockito.MockedStatic<QueryExecutionUtility> queries) {
+		User user = signedIn("owner");
+		queries.when(() -> QueryExecutionUtility.flushRsToMap(eq(db.engine), any(SelectQueryStruct.class))).thenReturn(
+				List.of(new HashMap<>(Map.of("CREATED_BY", "owner", "CREATED_BY_TYPE", "NATIVE", "GLOBAL", false))));
+		return user;
+	}
+
+	/**
+	 * A signed in user with one native login.
+	 */
+	private static User signedIn(String id) {
 		User user = mock(User.class, RETURNS_DEEP_STUBS);
-		when(user.getPrimaryLoginToken().getId()).thenReturn("owner");
-		queries.when(() -> QueryExecutionUtility.flushRsToMap(eq(db.engine), any(SelectQueryStruct.class)))
-				.thenReturn(List.of(new HashMap<>(Map.of("CREATED_BY", "owner", "GLOBAL", false))));
+		when(user.getPrimaryLogin()).thenReturn(AuthProvider.NATIVE);
+		when(user.getLogins()).thenReturn(List.of(AuthProvider.NATIVE));
+		when(user.getAccessToken(AuthProvider.NATIVE).getId()).thenReturn(id);
 		return user;
 	}
 

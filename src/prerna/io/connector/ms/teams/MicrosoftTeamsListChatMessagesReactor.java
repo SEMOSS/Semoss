@@ -71,9 +71,11 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 	/** The most a caller can ask for, so a pixel cannot pull a whole history. */
 	private static final int MAX_LIMIT = 200;
 
+	private static final String BEFORE = "before";
+
 	public MicrosoftTeamsListChatMessagesReactor() {
-		this.keysToGet = new String[] { CHAT_ID, ReactorKeysEnum.LIMIT.getKey(), MAX_BODY_CHARS, "includeDisplayBody" };
-		this.keyRequired = new int[] { 1, 0, 0, 0 };
+		this.keysToGet = new String[] { CHAT_ID, ReactorKeysEnum.LIMIT.getKey(), MAX_BODY_CHARS, "includeDisplayBody", BEFORE };
+		this.keyRequired = new int[] { 1, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -91,12 +93,20 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 			User user = this.insight.getUser();
 			String accessToken = MicrosoftLoginUtils.getValidAccessToken(user);
 			List<Map<String, Object>> messages = MicrosoftTeamsMessageHelper.listChatMessages(accessToken, chatId,
-					maxBodyChars, limit, Boolean.parseBoolean(this.keyValue.get("includeDisplayBody")));
+					maxBodyChars, limit, Boolean.parseBoolean(this.keyValue.get("includeDisplayBody")), null,
+					ValueUtils.trimToNull(this.keyValue.get(BEFORE)));
 
 			Map<String, Object> output = new LinkedHashMap<>();
 			output.put(CHAT_ID, chatId);
 			output.put("count", messages.size());
 			output.put("messages", messages);
+			// a full page means older messages may exist; pass this back as before to read them
+			if (!messages.isEmpty() && messages.size() >= limit) {
+				Object oldest = messages.get(messages.size() - 1).get("createdDateTime");
+				if (oldest != null) {
+					output.put("nextBefore", oldest);
+				}
+			}
 			return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
 		} catch (SemossPixelException e) {
 			classLogger.error("Error while reading the messages of Microsoft Teams chat '{}'", chatId, e);
@@ -114,11 +124,13 @@ public class MicrosoftTeamsListChatMessagesReactor extends AbstractMicrosoftTeam
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Read the messages of a Microsoft Teams chat, newest first by when each was sent.")
+				.description("Read the messages of a Microsoft Teams chat, newest first by when each was sent. When the result has nextBefore, older messages exist: call again with before set to it to read the next older page.")
 				.key(CHAT_ID, CHAT_ID_DESCRIPTION).key(MAX_BODY_CHARS, MAX_BODY_CHARS_DESCRIPTION)
 				.key(ReactorKeysEnum.LIMIT,
 						"Optional maximum number of messages to return. Defaults to " + DEFAULT_LIMIT
 								+ " and is capped at " + MAX_LIMIT + ".")
+				.key(BEFORE,
+						"Optional ISO-8601 UTC time such as 2026-12-07T14:03:22Z. Only messages sent before it are returned. Use the nextBefore of a previous result to page back through a long chat.")
 				.key("includeDisplayBody",
 						"Optional boolean for whether each message also carries displayBody, its formatted original for showing in a UI, with media labels. Defaults to false.");
 	}

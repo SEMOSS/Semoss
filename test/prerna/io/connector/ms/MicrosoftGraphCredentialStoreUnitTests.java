@@ -154,9 +154,8 @@ class MicrosoftGraphCredentialStoreUnitTests {
 	@Test
 	void renewalSavesThroughAPackageAllowedToUseTheSecurityDatabase() {
 		// JdbcTestDatabase mocks the registry, which skips its caller check, so this
-		// runs the real one. No security
-		// database is loaded here, so a save that passes the check fails only for want
-		// of one.
+		// runs the real one. No security database is loaded here, so a save that passes
+		// the check fails only for want of one.
 		assumeFalse(SystemEngineRegistry.isSecurityDbLoaded());
 		assertThrows(IllegalStateException.class,
 				() -> MicrosoftGraphCredentialStore.update(token("new-access", "new-refresh", 3_600_000L)));
@@ -173,8 +172,9 @@ class MicrosoftGraphCredentialStoreUnitTests {
 
 	private static JdbcTestDatabase database() throws Exception {
 		JdbcTestDatabase db = new JdbcTestDatabase();
-		db.execute("CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_EMAIL VARCHAR, "
-				+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)");
+		db.execute(
+				"CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_TYPE VARCHAR, USER_EMAIL VARCHAR, "
+						+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)");
 		return db;
 	}
 

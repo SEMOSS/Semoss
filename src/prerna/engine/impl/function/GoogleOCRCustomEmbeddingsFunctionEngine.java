@@ -43,6 +43,7 @@ import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IFunctionEngine;
 import prerna.engine.api.IStorageEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 import prerna.om.Insight;
 import prerna.om.InsightStore;
@@ -56,12 +57,12 @@ public class GoogleOCRCustomEmbeddingsFunctionEngine extends GoogleOCRFunctionEn
 	private static final Logger classLogger = LogManager.getLogger(GoogleOCRCustomEmbeddingsFunctionEngine.class);
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
 		// preset these - don't need user to define
 		smssProp.putIfAbsent(IFunctionEngine.NAME_KEY,
 				"Google OCR Custom Embeddings - For Use With Vector Database Engines");
 		smssProp.putIfAbsent(IFunctionEngine.DESCRIPTION_KEY, "Execute Google OCR");
-		super.open(smssProp);
+		super.openEngine(smssProp);
 	}
 
 	@Override
@@ -77,7 +78,7 @@ public class GoogleOCRCustomEmbeddingsFunctionEngine extends GoogleOCRFunctionEn
 			try {
 				return PDFUtility.pdfContainsImages(fileToProcess.getAbsolutePath());
 			} catch (IOException e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to check whether {} contains images", fileToProcess.getName(), e);
 			}
 		}
 		return false;
@@ -137,7 +138,7 @@ public class GoogleOCRCustomEmbeddingsFunctionEngine extends GoogleOCRFunctionEn
 
 			return writer.getRowsInCsv();
 		} catch (Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+			classLogger.error("Failed to extract the text of {} with Google OCR", fileToProcess.getName(), e);
 			throw new IllegalArgumentException(e);
 		}
 	}

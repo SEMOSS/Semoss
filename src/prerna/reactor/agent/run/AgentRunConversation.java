@@ -1,3 +1,30 @@
+/*******************************************************************************
+ * Copyright 2015 Defense Health Agency (DHA)
+ *
+ * If your use of this software does not include any GPLv2 components:
+ * 	Licensed under the Apache License, Version 2.0 (the "License");
+ * 	you may not use this file except in compliance with the License.
+ * 	You may obtain a copy of the License at
+ *
+ * 	  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * 	Unless required by applicable law or agreed to in writing, software
+ * 	distributed under the License is distributed on an "AS IS" BASIS,
+ * 	WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * 	See the License for the specific language governing permissions and
+ * 	limitations under the License.
+ * ----------------------------------------------------------------------------
+ * If your use of this software includes any GPLv2 components:
+ * 	This program is free software; you can redistribute it and/or
+ * 	modify it under the terms of the GNU General Public License
+ * 	as published by the Free Software Foundation; either version 2
+ * 	of the License, or (at your option) any later version.
+ *
+ * 	This program is distributed in the hope that it will be useful,
+ * 	but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * 	GNU General Public License for more details.
+ *******************************************************************************/
 package prerna.reactor.agent.run;
 
 import java.nio.charset.StandardCharsets;
@@ -171,7 +198,7 @@ public final class AgentRunConversation {
 			return;
 		}
 		// The run the same user started in the room just before this one
-		String previousRunId = AgentRunStore.getPreviousRunId(next.roomId(), next.userId(), next.runId());
+		String previousRunId = AgentRunStore.getPreviousRunId(next.roomId(), next.userIdAndType(), next.runId());
 		// The save checks that run itself: one that completed, or whose turn is
 		// already saved, is left as it is
 		if (previousRunId != null) {
@@ -248,7 +275,7 @@ public final class AgentRunConversation {
 	private static boolean saveLocked(AgentRunRecord run, String text) {
 		String runId = run.runId();
 		// The room as saved, read again now that this save holds its lock
-		Room room = ModelInferenceLogsUtils.getRoomById(run.roomId(), run.userId());
+		Room room = ModelInferenceLogsUtils.getRoomById(run.roomId(), run.userIdAndType());
 		// A room with no saved row has nowhere to keep the turn
 		if (room == null) {
 			logger.info("AgentRunConversation: room={} of runId={} has no saved row; nothing to save", run.roomId(),
@@ -302,7 +329,7 @@ public final class AgentRunConversation {
 			room.getMessages().add(buildStoppedReply(room, run, last.getMessageId(), partialText));
 		}
 		// One write saves the question, the results and the reply together
-		if (!RoomMessageStore.persist(room, run.userId())) {
+		if (!RoomMessageStore.persist(room, run.userIdAndType())) {
 			logger.warn("AgentRunConversation: room={} was not updated for runId={}", room.getId(), runId);
 			return false;
 		}
@@ -363,7 +390,7 @@ public final class AgentRunConversation {
 	 */
 	private static boolean laterRunWrote(Room room, AgentRunRecord run) {
 		// Runs the same user started in the room since this one started
-		Set<String> laterRunIds = AgentRunStore.getLaterRunIds(run.roomId(), run.userId(), run.runId());
+		Set<String> laterRunIds = AgentRunStore.getLaterRunIds(run.roomId(), run.userIdAndType(), run.runId());
 		if (laterRunIds.isEmpty()) {
 			return false;
 		}

@@ -1,0 +1,37 @@
+# Adds SAML login through semoss-keycloak.yml to a single-node SEMOSS example.
+# Not a stack of its own: add it as a second -f, from docker-compose-examples.
+#
+# Run:    docker compose -f semoss-with-postgres.yml -f keycloak/semoss-saml.yml up
+#
+# The paths below start at docker-compose-examples, the folder of the first -f.
+services:
+  semoss:
+    environment:
+      ENABLE_SAML: "true"
+      # which of the values Keycloak sends become the SEMOSS user. names joined
+      # with + are put together with a space
+      SAML_ID: uid
+      SAML_USERNAME: uid
+      SAML_NAME: firstName+lastName
+      SAML_EMAIL: email
+      SAML_GROUPS: groups
+      SAML_PROVIDER: provider
+      # the id of the first administrator, for a SEMOSS with no users yet
+      SMSS_INITIAL_ADMIN: alice
+      # the SAML filter that sends everyone who is not signed in to the identity
+      # provider: sp, where SEMOSS sends it a login request, idp, where the
+      # identity provider starts the login through its idpssoinit endpoint, or
+      # none. set it when starting, as in SAML_FILTER=sp docker compose ...
+      SAML_FILTER: "${SAML_FILTER:-none}"
+      # the domain of the session cookie the SAML filter sets: a parent domain,
+      # such as example.com, so the SEMOSS addresses under it share one login.
+      # a browser keeps the cookie only on an address under that domain
+      # SAML_FILTER_COOKIE_DOMAIN: example.com
+      # true makes Keycloak groups SEMOSS teams, and only lets their people in
+      SAML_TEAMS: "${SAML_TEAMS:-false}"
+      # lets every browser keep the login cookie over plain HTTP
+      MONOLITH_COOKIE_SET_SECURE: "false"
+    command: /bin/bash /opt/start-with-saml.sh
+    volumes:
+      - ./keycloak/saml:/opt/semoss-saml:ro
+      - ./keycloak/start-with-saml.sh:/opt/start-with-saml.sh:ro

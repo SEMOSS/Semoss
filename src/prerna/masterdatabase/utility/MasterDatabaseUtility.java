@@ -64,9 +64,9 @@ import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.PixelDataType;
-import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.QueryExecutionUtility;
+import prerna.util.QueryExecutionUtility.JdbcStage;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.AbstractSqlQueryUtil;
 
@@ -81,19 +81,13 @@ public class MasterDatabaseUtility {
 			owlCreator.remakeOwl(database);
 		}
 
-		Connection conn = null;
 		try {
-			conn = database.getConnection();
-			executeInitLocalMaster(database, conn, owlCreator.getDBSchema());
-
-			if (!conn.getAutoCommit()) {
-				conn.commit();
-			}
+			QueryExecutionUtility.writeInStages(database,
+					new JdbcStage("tables", "Creating the local master tables, columns and indexes",
+							conn -> executeInitLocalMaster(database, conn, owlCreator.getDBSchema())));
 		} catch (SQLException e) {
 			classLogger.error("Error initializing local master database schema.", e);
 			throw e;
-		} finally {
-			ConnectionUtils.closeAllConnectionsIfPooling(database, conn, null, null);
 		}
 	}
 
@@ -132,7 +126,7 @@ public class MasterDatabaseUtility {
 				classLogger.info("Running sql {}", sql);
 				executeSql(conn, sql);
 			} else {
-				if (!queryUtil.tableExists(engine, "XRAYCONFIGS", database, schema)) {
+				if (!queryUtil.tableExists(conn, "XRAYCONFIGS", database, schema)) {
 					String sql = queryUtil.createTable("XRAYCONFIGS", colNames, types);
 					classLogger.info("Running sql {}", sql);
 					executeSql(conn, sql);

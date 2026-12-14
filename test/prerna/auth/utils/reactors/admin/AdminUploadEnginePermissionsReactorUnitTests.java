@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -186,7 +187,8 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 			uiu.when(() -> UploadInputUtility.getFilePath(ns, insight)).thenReturn(filePath);
 			util.when(() -> Utility.normalizePath(filePath)).thenReturn(filePath);
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), anyString())).thenReturn(null);
+			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), isNull(), anyString()))
+					.thenReturn(null);
 
 			NounMetadata result = reactor.execute();
 
@@ -211,7 +213,8 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 			sau.when(() -> SecurityAdminUtils.getInstance(user)).thenReturn(s);
 			uiu.when(() -> UploadInputUtility.getFilePath(ns, insight)).thenReturn(filePath);
 			util.when(() -> Utility.normalizePath(filePath)).thenReturn(filePath);
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), anyString())).thenReturn(null);
+			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), isNull(), anyString()))
+					.thenReturn(null);
 			doThrow(new IllegalArgumentException("User user1 does not exist")).when(s).addUsersToEngines(any(), any());
 
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, reactor::execute);
@@ -249,7 +252,8 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 				{ "eng1", "user1", "READ_ONLY" }, { "eng2", "user2", "EDIT" }, { "eng1", "user3", "OWNER" } });
 
 		try (MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), anyString())).thenReturn(null);
+			seu.when(() -> SecurityEngineUtils.getUserEnginePermission(anyString(), isNull(), anyString()))
+					.thenReturn(null);
 
 			Map<String, List<Map<String, Object>>> rows = invokeReadExcelFile(it);
 
@@ -266,8 +270,8 @@ public class AdminUploadEnginePermissionsReactorUnitTests {
 				new Object[][] { { "eng1", "existingUser", "READ_ONLY" }, { "eng1", "newUser", "EDIT" } });
 
 		try (MockedStatic<SecurityEngineUtils> seu = Mockito.mockStatic(SecurityEngineUtils.class)) {
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission("existingUser", "eng1")).thenReturn(3);
-			seu.when(() -> SecurityEngineUtils.getUserEnginePermission("newUser", "eng1")).thenReturn(null);
+			seu.when(() -> SecurityEngineUtils.getUserEnginePermission("existingUser", null, "eng1")).thenReturn(3);
+			seu.when(() -> SecurityEngineUtils.getUserEnginePermission("newUser", null, "eng1")).thenReturn(null);
 
 			Map<String, List<Map<String, Object>>> rows = invokeReadExcelFile(it);
 

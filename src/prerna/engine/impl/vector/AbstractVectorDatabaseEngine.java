@@ -64,6 +64,7 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.impl.AbstractEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.engine.impl.vector.metadata.VectorDatabaseMetadataCSVTable;
@@ -146,8 +147,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	protected Map<String, String> vars = new HashMap<>();
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		if (this.smssProp.containsKey(Constants.CONTENT_LENGTH)) {
 			this.contentLength = Integer.parseInt(this.smssProp.getProperty(Constants.CONTENT_LENGTH));
@@ -499,7 +500,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 				+ INDEXED_FOLDER_NAME);
 	}
 
-	// the stored copy of a listed document, or null unless it is an existing regular file directly inside the documents folder
+	// the stored copy of a listed document, or null unless it is an existing
+	// regular file directly inside the documents folder
 	public static File storedDocument(File documentsDir, String fileName) {
 		if (documentsDir == null || fileName == null || fileName.isEmpty() || ".".equals(fileName)
 				|| "..".equals(fileName) || fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0
@@ -519,11 +521,13 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		}
 	}
 
-	// the stored copy to delete with a removed document, or null (logged) when there is none to delete safely
+	// the stored copy to delete with a removed document, or null (logged) when
+	// there is none to delete safely
 	protected static File storedDocumentToRemove(File documentsDir, String documentName) {
 		File file = storedDocument(documentsDir, documentName);
 		if (file == null) {
-			classLogger.warn("Not deleting a stored copy of '{}': it is missing or not a file directly in the documents folder",
+			classLogger.warn(
+					"Not deleting a stored copy of '{}': it is missing or not a file directly in the documents folder",
 					documentName);
 		}
 		return file;
@@ -607,12 +611,13 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * 
-	 * @param message
-	 * @param e
-	 * @return
+	 * The error detail of a file that could not be embedded, or only partly.
+	 *
+	 * @param message what failed, shown to the user
+	 * @param e       the cause, null when there is none
+	 * @return the error detail for {@link FileEmbeddingStatus#error()}
 	 */
-	private Map<String, Object> buildEmbeddingError(String message, Exception e) {
+	protected Map<String, Object> buildEmbeddingError(String message, Exception e) {
 		Map<String, Object> error = new HashMap<>();
 		error.put(Constants.ERROR_MESSAGE, message != null ? message : "Embedding failed");
 		if (e != null) {
@@ -888,11 +893,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// set the model props to false
 			// incase those values were incorrect
 			modelPropsLoaded = false;
-			classLogger.error("Failed to initialize python start commands for vector database: '{}'",
+			classLogger.error("Started the python process for vector database {} but the start script failed",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-			classLogger.warn(
-					"Able to start the python process for the vector database '{}' but the start script failed.",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId));
 			this.cpw.shutdown(false);
 			throw e;
 		}

@@ -119,8 +119,8 @@ class AddDigitalTwinReactorUnitTests {
 				eq(IProject.PROJECT_TYPE.WORKSPACE), eq(false), isNull(), isNull(), eq(user), any()));
 		security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), eq(twinId)));
 		InOrder order = inOrder(ModelInferenceLogsUtils.class, CatalogDependencySync.class);
-		order.verify(workspaces,
-				() -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(twinId), any(), any(), any(), any(), any()));
+		order.verify(workspaces, () -> ModelInferenceLogsUtils.createNewWorkspaceEntry(eq(twinId), any(), any(), any(),
+				any(), any(), any()));
 		order.verify(sync, () -> CatalogDependencySync.syncWorkspace(user, twinId));
 	}
 
@@ -171,7 +171,7 @@ class AddDigitalTwinReactorUnitTests {
 		Insight insight = mock(Insight.class);
 		when(insight.getUser()).thenReturn(user);
 		NounStore store = new NounStore("add-digital-twin-test");
-		store.makeNoun(AbstractWorkspaceReactor.NAME).addLiteral(name);
+		store.makeGenRowStruct(AbstractWorkspaceReactor.NAME).addLiteral(name);
 		AddDigitalTwinReactor reactor = new AddDigitalTwinReactor();
 		reactor.setInsight(insight);
 		reactor.setNounStore(store);

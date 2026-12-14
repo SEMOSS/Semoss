@@ -37,6 +37,7 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -123,7 +124,7 @@ class AgentRunServiceRoomTreeUnitTests {
 
 		assertEquals(List.of("grandchild", "continuation", "child", "person", "run1", "run2"), runIds(tree));
 		assertEquals(List.of("r1", "r1-sub", "r1-sub-sub"), List.copyOf(tree.rooms().keySet()));
-		assertEquals("alice", tree.rooms().get("r1-sub-sub"));
+		assertEquals(Pair.with("alice", null), tree.rooms().get("r1-sub-sub"));
 	}
 
 	@Test
@@ -131,7 +132,7 @@ class AgentRunServiceRoomTreeUnitTests {
 		AgentRunService.RoomTree tree = AgentRunService.roomTree("r1", "bob", null);
 
 		assertEquals(List.of("bob-run"), runIds(tree));
-		assertEquals(Map.of("r1", "bob"), tree.rooms());
+		assertEquals(Map.of("r1", Pair.with("bob", null)), tree.rooms());
 	}
 
 	@Test

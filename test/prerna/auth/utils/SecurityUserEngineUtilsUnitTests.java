@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -87,7 +88,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
 		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		Integer permission = SecurityUserEngineUtils.getUserEnginePermission(userId, "eid1");
+		Integer permission = SecurityUserEngineUtils.getUserEnginePermission(userId, null, "eid1");
 		assertNotNull(permission);
 		assertEquals(1, permission); // OWNER = 1
 	}
@@ -97,7 +98,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		Integer permission = SecurityUserEngineUtils.getUserEnginePermission("nonexistent", "eid1");
+		Integer permission = SecurityUserEngineUtils.getUserEnginePermission("nonexistent", null, "eid1");
 		assertNull(permission);
 	}
 
@@ -266,7 +267,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
 		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		assertTrue(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", userId));
+		assertTrue(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", userId, null));
 	}
 
 	@Test
@@ -277,7 +278,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		User user2 = UnitTestSecurityAuthUtils.createUser("notadmin", false);
 		String user2Id = user2.getAccessToken(AuthProvider.NATIVE).getId();
 
-		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id));
+		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id, null));
 	}
 
 	@Test
@@ -301,7 +302,7 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		});
 		ExpiredAccessRemoval.removeAllEndedAccess();
 
-		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id));
+		assertFalse(SecurityUserEngineUtils.checkUserHasAccessToEngine("eid1", user2Id, null));
 		assertNull(SecurityModelUsageLimitUtils.getLimit(direct));
 	}
 
@@ -323,13 +324,15 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(user, user3Id, "eid1", "READ_ONLY");
 
 		String userId = user.getAccessToken(AuthProvider.NATIVE).getId();
-		List<String> userIds = Arrays.asList(userId, user2Id, user3Id);
+		List<Pair<String, String>> userIds = List.of(Pair.with(userId, "NATIVE"), Pair.with(user2Id, "NATIVE"),
+				Pair.with(user3Id, "NATIVE"));
 
-		Map<String, Integer> permissions = SecurityUserEngineUtils.getUserEnginePermissions(userIds, "eid1");
+		Map<Pair<String, String>, Integer> permissions = SecurityUserEngineUtils.getUserEnginePermissions(userIds,
+				"eid1");
 		assertEquals(3, permissions.size());
-		assertEquals(1, permissions.get(userId)); // OWNER
-		assertEquals(2, permissions.get(user2Id)); // EDIT
-		assertEquals(3, permissions.get(user3Id)); // READ_ONLY
+		assertEquals(1, permissions.get(Pair.with(userId, "NATIVE"))); // OWNER
+		assertEquals(2, permissions.get(Pair.with(user2Id, "NATIVE"))); // EDIT
+		assertEquals(3, permissions.get(Pair.with(user3Id, "NATIVE"))); // READ_ONLY
 	}
 
 	@Test
@@ -337,7 +340,8 @@ public class SecurityUserEngineUtilsUnitTests extends AbstractSecurityUtilsUnitT
 		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
 		UnitTestSecurityAuthUtils.createEngine("eid1", "ename1", user);
 
-		Map<String, Integer> permissions = SecurityUserEngineUtils.getUserEnginePermissions(new ArrayList<>(), "eid1");
+		Map<Pair<String, String>, Integer> permissions = SecurityUserEngineUtils
+				.getUserEnginePermissions(new ArrayList<>(), "eid1");
 		assertTrue(permissions.isEmpty());
 	}
 

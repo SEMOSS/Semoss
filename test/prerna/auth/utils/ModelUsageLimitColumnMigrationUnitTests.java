@@ -56,7 +56,6 @@ import prerna.util.SystemEngineRegistry;
  * The copy of the four limit columns into MODELUSAGELIMIT, run again as a
  * second server starting at the same time would
  */
-@SuppressWarnings("deprecation")
 class ModelUsageLimitColumnMigrationUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 
 	private static final String[][] ENGINE_LIMIT_COLUMNS = { { "USAGERESTRICTION", "VARCHAR(255)" },

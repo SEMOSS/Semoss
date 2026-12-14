@@ -2,9 +2,20 @@
 
 LibreOffice document conversion over HTTP, published as
 `quay.io/semoss/unoserver`. SEMOSS sends it a file and gets the converted file
-back. It backs the `ConvertFileUnoserver` reactor, the file conversion agent hook,
-and the `InspectPptx` agent tool, which renders a deck to PDF before a vision
-model reviews it.
+back. Only the SEMOSS server calls it; its address is never handed to Python or
+to the browser.
+
+## What SEMOSS converts with it
+
+| Where | What happens |
+|-------|--------------|
+| Chat and agent attachments | A `.doc`, `.ppt`, `.xls` or `.rtf` file is converted when it is attached, into a `.docx`, `.pptx` or `.xlsx` beside it in the room with the same name, such as `report.doc` beside `report.docx`. The message refers to the converted file, so every model reads it like any Word, PowerPoint or Excel attachment. Both files stay in the room and sync to cloud storage with it. When the name is taken, the converted file gets the next copy number, such as `report (2).docx`. |
+| Agent `ReadFile` tool | Reads `.doc`, `.ppt`, `.xls` and `.rtf` files as Markdown, through a short-lived converted copy in the working directory. |
+| `ConvertFileUnoserver` reactor | Converts a file to the format asked for. |
+| `JdocFileConvertHook` agent hook | After an agent run, converts the file named by the agent's `filePath` parameter to a PDF beside it in the room. |
+| `InspectPptx` agent tool | Renders a deck to PDF before a vision model reviews it. |
+
+Without `UNOSERVER` set, attachments in these formats are attached as they are.
 
 ```bash
 docker compose -f semoss-unoserver.yml up -d

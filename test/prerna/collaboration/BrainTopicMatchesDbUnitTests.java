@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -70,8 +71,9 @@ import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
 
 /**
- * Re-sorting after a topic changes, against an in-memory H2 Collaboration schema: which conversations a preview
- * scores, which scores become rows, and what move, also_link and reject leave behind. Also which topics a chat can
+ * Re-sorting after a topic changes, against an in-memory H2 Collaboration
+ * schema: which conversations a preview scores, which scores become rows, and
+ * what move, also_link and reject leave behind. Also which topics a chat can
  * still be linked to once a topic is gone.
  */
 class BrainTopicMatchesDbUnitTests {
@@ -104,7 +106,8 @@ class BrainTopicMatchesDbUnitTests {
 				for (Pair<String, String> column : table.getValue1()) {
 					// quoted as the server quotes them: H2 2.x reserves words such as VALUE
 					String name = column.getValue0();
-					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " " + column.getValue1());
+					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " "
+							+ column.getValue1());
 				}
 				statement.execute("CREATE TABLE " + table.getValue0() + " (" + String.join(", ", columns) + ")");
 			}
@@ -164,8 +167,8 @@ class BrainTopicMatchesDbUnitTests {
 				List.of(new BrainTopicMatches.Link(A, "you", true, true)), 85, 40);
 		assertEquals(List.of(BrainTopicMatches.ALSO_LINK), row.get("ops"));
 		assertEquals(BrainTopicMatches.ALSO_LINK, row.get("op"));
-		Map<String, Object> unlinked = BrainTopicMatches.match(T, scores(T, 0.9, "other", 0.1), Set.of(), List.of(),
-				85, 40);
+		Map<String, Object> unlinked = BrainTopicMatches.match(T, scores(T, 0.9, "other", 0.1), Set.of(), List.of(), 85,
+				40);
 		assertEquals(List.of(BrainTopicMatches.ALSO_LINK), unlinked.get("ops"));
 	}
 
@@ -199,12 +202,12 @@ class BrainTopicMatchesDbUnitTests {
 		thread("failed", "2026-10-18 10:00:00", false, false);
 		thread("automated", "2026-10-17 10:00:00", false, false);
 		thread("elsewhere", "2026-10-16 10:00:00", false, false);
-		Map<String, Object> summary = Map.of("results", List.of(
-				result("fits-less", "needs_me", scores(T, 0.75, "other", 0.25), null),
-				result("fits", "fyi", scores(T, 0.95, "other", 0.05), null),
-				result("failed", null, null, "model timed out"),
-				result("automated", "automated", scores(T, 0.95, "other", 0.05), null),
-				result("elsewhere", "fyi", scores(A, 0.9, T, 0.1), null)));
+		Map<String, Object> summary = Map.of("results",
+				List.of(result("fits-less", "needs_me", scores(T, 0.75, "other", 0.25), null),
+						result("fits", "fyi", scores(T, 0.95, "other", 0.05), null),
+						result("failed", null, null, "model timed out"),
+						result("automated", "automated", scores(T, 0.95, "other", 0.05), null),
+						result("elsewhere", "fyi", scores(A, 0.9, T, 0.1), null)));
 
 		List<Map<String, Object>> rows = BrainTopicMatches.matches(ownerId, ownerType, T, summary);
 		assertEquals(List.of("fits", "fits-less"), rows.stream().map(row -> row.get("threadId")).toList());
@@ -225,7 +228,8 @@ class BrainTopicMatchesDbUnitTests {
 		sql("INSERT INTO WORK_ITEM (OWNER_ID, OWNER_TYPE, ITEM_ID, THREAD_ID, ORIGIN, STATUS, LINK_TOPIC_ID) "
 				+ "VALUES (?, ?, 'owner-topic', 'x', 'brain', 'open', ?)", ownerId, ownerType, A);
 		sql("INSERT INTO WORK_ITEM_HISTORY (OWNER_ID, OWNER_TYPE, HISTORY_ID, ITEM_ID, CHANGED_BY, FIELD, OLD_VALUE, "
-				+ "NEW_VALUE) VALUES (?, ?, 'h1', 'owner-topic', 'you', 'linkTopicId', NULL, ?)", ownerId, ownerType, A);
+				+ "NEW_VALUE) VALUES (?, ?, 'h1', 'owner-topic', 'you', 'linkTopicId', NULL, ?)", ownerId, ownerType,
+				A);
 		sql("INSERT INTO WORK_ITEM (OWNER_ID, OWNER_TYPE, ITEM_ID, THREAD_ID, ORIGIN, STATUS) "
 				+ "VALUES (?, ?, 'owner-card', 'x', 'you', 'open')", ownerId, ownerType);
 		sql("INSERT INTO BRAIN_THREAD_ROOM (OWNER_ID, OWNER_TYPE, ROOM_ID, THREAD_ID, STATE) "
@@ -379,8 +383,9 @@ class BrainTopicMatchesDbUnitTests {
 
 	// ---- helpers ----
 
-	// runs call on the owner's chat while another thread holds the chat-topic lock; that thread deletes the topic
-	// once call is waiting for the lock, as a delete during the classifier's model call would
+	// runs call on the owner's chat while another thread holds the chat-topic lock;
+	// that thread deletes the topic once call is waiting for the lock, as a delete
+	// during the classifier's model call would
 	private void deletedWhileWaiting(String topicId, Executable call) throws Throwable {
 		Object lock = CollaborationDbUtils.ownerLock("topic-room", ownerId, ownerType);
 		Thread caller = Thread.currentThread();
@@ -400,7 +405,7 @@ class BrainTopicMatchesDbUnitTests {
 			}
 		});
 		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
-			logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(anyString(), anyList())).thenReturn(
+			logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(any(), anyList())).thenReturn(
 					List.of(Map.of("ROOM_ID", "chat", "PROJECT_ID", CollaborationUtils.COLLABORATION_PROJECT_ID)));
 			holder.start();
 			held.await();
@@ -454,7 +459,8 @@ class BrainTopicMatchesDbUnitTests {
 
 		BrainThreadUtils.linkThreadTopic(user, "x", T, true, false);
 
-		// the guess is gone and remembered as wrong, the owner's own link stays as a secondary
+		// the guess is gone and remembered as wrong,
+		// the owner's own link stays as a secondary
 		assertEquals(List.of(List.of(T, "you", true), List.of(B, "you", false)), links("x"));
 		assertEquals(Set.of(A), rejections("x"));
 		assertLearned();
@@ -532,11 +538,11 @@ class BrainTopicMatchesDbUnitTests {
 				"Subject " + threadId, muted, automated, Timestamp.valueOf(lastMessageAt));
 	}
 
-	private void link(String threadId, String topicId, String source, boolean primary, String version,
-			String changedBy) throws Exception {
+	private void link(String threadId, String topicId, String source, boolean primary, String version, String changedBy)
+			throws Exception {
 		sql("INSERT INTO BRAIN_THREAD_TOPIC (OWNER_ID, OWNER_TYPE, THREAD_ID, TOPIC_ID, SOURCE, CONFIDENCE, "
-				+ "IS_PRIMARY, CLASSIFIER_VERSION, CHANGED_BY) VALUES (?, ?, ?, ?, ?, 90, ?, ?, ?)", ownerId,
-				ownerType, threadId, topicId, source, primary, version, changedBy);
+				+ "IS_PRIMARY, CLASSIFIER_VERSION, CHANGED_BY) VALUES (?, ?, ?, ?, ?, 90, ?, ?, ?)", ownerId, ownerType,
+				threadId, topicId, source, primary, version, changedBy);
 	}
 
 	// [topic, source, primary] per link, primary first

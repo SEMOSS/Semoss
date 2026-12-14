@@ -313,58 +313,6 @@ public class SmssUtilities {
 				Utility.normalizePath(tinkerFile.replace(ENGINE_REPLACEMENT, getUniqueName(engineName, engineId))));
 	}
 
-	/**
-	 * Get the data file for an embedded neo4j graph
-	 * 
-	 * @param prop
-	 * @return
-	 */
-	public static File getNeo4jFile(Properties prop) {
-		if (prop.getProperty(Constants.NEO4J_FILE) == null) {
-			return null;
-		}
-		String baseFolder = Utility.getBaseFolder();
-		String neo4jFile = null;
-		String neoConfPath = prop.getProperty(Constants.NEO4J_FILE);
-		if (neoConfPath.contains("@BaseFolder@")) {
-			neo4jFile = neoConfPath.replace("@BaseFolder@", baseFolder);
-		} else {
-			// could be external file outside of semoss base folder
-			neo4jFile = neoConfPath;
-		}
-		String engineId = prop.getProperty(Constants.ENGINE);
-		String engineName = prop.getProperty(Constants.ENGINE_ALIAS);
-
-		return new File(
-				Utility.normalizePath(neo4jFile.replace(ENGINE_REPLACEMENT, getUniqueName(engineName, engineId))));
-	}
-
-	/**
-	 * Get the data file
-	 * 
-	 * @param prop
-	 * @return
-	 */
-	public static File getJanusFile(Properties prop) {
-		if (prop.getProperty(Constants.JANUS_CONF) == null) {
-			return null;
-		}
-		String baseFolder = Utility.getBaseFolder();
-		String janusFile = null;
-		String janusConfPath = prop.getProperty(Constants.JANUS_CONF);
-		if (janusConfPath.contains("@BaseFolder@")) {
-			janusFile = janusConfPath.replace("@BaseFolder@", baseFolder);
-		} else {
-			// could be external file outside of semoss base folder
-			janusFile = janusConfPath;
-		}
-		String engineId = prop.getProperty(Constants.ENGINE);
-		String engineName = prop.getProperty(Constants.ENGINE_ALIAS);
-
-		return new File(
-				Utility.normalizePath(janusFile.replace(ENGINE_REPLACEMENT, getUniqueName(engineName, engineId))));
-	}
-
 	//////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////
 	//////////////////////////////////////////////////////////////

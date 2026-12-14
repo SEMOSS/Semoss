@@ -41,10 +41,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ValueUtils;
 
 /**
- * The dependency graph around an engine or a project the user can view, for its
- * Ontology tab: what it uses and what uses it, as nodes and edges in one shape,
- * each node with the user's own access to it and each edge with what it means
- * for the user, as {@link UserCatalogDependencyGraph} reads it.
+ * The dependency graph around an engine or a project the user can view, or a
+ * discoverable one, for its Ontology tab: what it uses and what uses it, as
+ * nodes and edges in one shape, each node with the user's own access to it and
+ * each edge with what it means for the user, as
+ * {@link UserCatalogDependencyGraph} reads it.
  */
 public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 
@@ -62,7 +63,7 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 		User user = requireUser();
 		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
-		String catalogType = SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
+		String catalogType = SecurityCatalogDependencyUtils.resolveVisibleCatalogType(user, catalogId);
 		CatalogDependencyDirection direction = CatalogDependencyDirection.parse(this.keyValue.get(DIRECTION));
 		Integer depth = ValueUtils.parseNonNegativeWholeNumber(this.keyValue.get(DEPTH), DEPTH);
 		return new NounMetadata(UserCatalogDependencyGraph.read(user, catalogId, catalogType, direction, depth),
@@ -71,19 +72,17 @@ public class GetCatalogDependencyGraphReactor extends AbstractReactor {
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Get the dependency graph around an engine or project the user can view: what it uses "
-						+ "and what uses it, as nodes and edges. Each node has its side (ROOT, DEPENDENCIES or DEPENDENTS), its "
-						+ "depth, and the user's own permission on it (1 owner, 2 edit, 3 read only) with its "
-						+ "accessSource (DIRECT, TEAM or PUBLIC) and any requestedPermission that waits. An item "
-						+ "private to the user has only its id and type, and nothing below it is read. Items that "
-						+ "use it and that the user cannot view are counted in hiddenCount and stand behind one "
-						+ "node, with an edge in the role HIDDEN to each node one of them uses. Each edge runs from "
-						+ "the item that uses to the item that is used, with its role, isDelegated when the used "
-						+ "item gives the using item a permission, and access: OWN when the user can use the used "
-						+ "item, DELEGATED when delegated permissions cover every path of the user's calls that "
-						+ "reaches it, GAP when a path reaches it with nothing to cover it, or null when no path of "
-						+ "the user's reaches it.")
+		return super.getReactorDefinition().description("""
+				Get the dependency graph around an engine or project the user can view, or a discoverable one: what it \
+				uses and what uses it, as nodes and edges. Each node has its side (ROOT, DEPENDENCIES or DEPENDENTS), \
+				its depth, and the user's own permission on it (1 owner, 2 edit, 3 read only) with its accessSource \
+				(DIRECT, TEAM or PUBLIC) and any requestedPermission that waits. An item private to the user has only \
+				its id and type, and nothing below it is read. Items that use it and that the user cannot view are \
+				counted in hiddenCount and stand behind one node, with an edge in the role HIDDEN to each node one of \
+				them uses. Each edge runs from the item that uses to the item that is used, with its role, isDelegated \
+				when the used item gives the using item a permission, and access: OWN when the user can use the used \
+				item, DELEGATED when delegated permissions cover every path of the user's calls that reaches it, GAP \
+				when a path reaches it with nothing to cover it, or null when no path of the user's reaches it.""")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id to start from")
 				.key(DIRECTION, "Optional: DEPENDENCIES, DEPENDENTS or BOTH (the default)")
 				.key(DEPTH, "Optional: how many links to follow at most each way; no limit by default")

@@ -24,7 +24,19 @@ SEMOSS separates platform metadata into system databases. They can use embedded 
 
 [SecurityEngineUtils](../../src/prerna/auth/utils/SecurityEngineUtils.java) and [SecurityProjectUtils](../../src/prerna/auth/utils/SecurityProjectUtils.java) manage engine/project metadata and access. Agent workspaces and skills are projects of types `WORKSPACE` and `SKILL`, so their reusable identity and permissions participate in this catalog.
 
-External connector state also lives in the security database: `GITHUB_APP` holds the configured app, `GITHUB_PROJECT_LINK` maps projects to repositories, and `MS_GRAPH_SUBSCRIPTION` holds Microsoft change-notification subscriptions and subscriber credentials. [SecurityExternalConnectorsUtils](../../src/prerna/auth/utils/SecurityExternalConnectorsUtils.java) manages these records. See [Monolith webhooks](../integrations/monolith_webhooks.md) for setup, delivery, and renewal behavior.
+External connector state also lives in the security database: `GITHUB_APP` holds the configured app, `GITHUB_PROJECT_LINK` maps projects to repositories, `MS_GRAPH_CREDENTIAL` holds the Microsoft sign ins people save for background work, one per Microsoft login (`USER_ID`, and `USER_TYPE`, which is `MICROSOFT`), and `MS_GRAPH_SUBSCRIPTION` holds Microsoft change-notification subscriptions and subscriber credentials. [SecurityExternalConnectorsUtils](../../src/prerna/auth/utils/SecurityExternalConnectorsUtils.java) manages these records. See [Monolith webhooks](../integrations/monolith_webhooks.md) for setup, delivery, and renewal behavior.
+
+## Scheduler database
+
+The scheduler database holds the Quartz job store and the platform's own tables beside it, defined in [SchedulerOwlCreator](../../src/prerna/reactor/scheduler/SchedulerOwlCreator.java).
+
+| Table | Role |
+| --- | --- |
+| `SMSS_JOB_RECIPES` | One row per scheduled job: the pixel it runs, its schedule, and the id and login type of the login that owns it (`USER_ID`, `USER_TYPE`) |
+| `AUTOMATION_RUNS` | One row per Automation run, with the id and login type of the login that started it (`CREATED_BY`, `CREATED_BY_TYPE`); a run no signed in user started is the `system` user with no type |
+| `AUTOMATION_RUN_WAITS` | Points where a run waits for input, with the login whose run made the wait (`CREATED_BY`, `CREATED_BY_TYPE`) and the login that resolved it (`RESOLVED_BY`, `RESOLVED_BY_TYPE`) |
+
+`ListAllJobs` lists the jobs one login owns from a user id and an optional `userType`; left out, it lists the jobs of the user id under any login type.
 
 ## Prompt database
 
@@ -35,21 +47,22 @@ With the integration of GenAI capabilities, managing prompts effectively is cruc
 *   **Purpose**: To store, categorize, and manage prompts that can be used with various LLMs integrated into SEMOSS. This allows users to save, reuse, and share effective prompts with access control via a `GLOBAL` flag.
 *   **Tables**:
     *   `PROMPT`: Stores the core prompt data. Supports versioning — updates create a new row with an incremented `VERSION` and the previous row's `IS_LATEST` is set to `false`.
-        *   `ID` (VARCHAR) — Unique prompt identifier (UUID)
-        *   `TITLE` (VARCHAR) — Prompt name
-        *   `CONTEXT` (CLOB) — The prompt text/template
-        *   `VERSION` (INTEGER) — Version number, starting at 0
-        *   `INTENT` (VARCHAR) — Optional description of the prompt's purpose
-        *   `CREATED_BY` (VARCHAR) — User ID of the creator
-        *   `DATE_CREATED` (TIMESTAMP) — Creation timestamp
-        *   `IS_LATEST` (BOOLEAN) — Whether this is the current version
-        *   `GLOBAL` (BOOLEAN) — Whether the prompt is visible to all users. When `false`, only the creator can see it.
+        *   `ID` (VARCHAR) - Unique prompt identifier (UUID)
+        *   `TITLE` (VARCHAR) - Prompt name
+        *   `CONTEXT` (CLOB) - The prompt text/template
+        *   `VERSION` (INTEGER) - Version number, starting at 0
+        *   `INTENT` (VARCHAR) - Optional description of the prompt's purpose
+        *   `CREATED_BY` (VARCHAR) - User ID of the login that saved this version
+        *   `CREATED_BY_TYPE` (VARCHAR) - Login type of the login that saved this version
+        *   `DATE_CREATED` (TIMESTAMP) - Creation timestamp
+        *   `IS_LATEST` (BOOLEAN) - Whether this is the current version
+        *   `GLOBAL` (BOOLEAN) - Whether the prompt is visible to all users. When `false`, only the login that saved it can see it.
     *   `PROMPTMETA`: Stores tags and arbitrary key-value metadata for prompts. Tags are stored with `METAKEY='tag'`; other metadata uses the actual key name.
         *   `PROMPT_ID` (VARCHAR) — Foreign key to `PROMPT.ID`
         *   `METAKEY` (VARCHAR) — The metadata category (e.g., `"tag"`, `"department"`, `"region"`)
         *   `METAVALUE` (VARCHAR) — The metadata value
         *   `METAORDER` (INTEGER) — Ordering within a given metakey
-    *   `PROMPTMETAKEYS`: Registry of available metadata keys, synced from the security database's `USERMETAKEYS` table on first use. Stores display configuration for each metakey.
+    *   `PROMPTMETAKEYS`: Registry of the metadata keys a prompt can have (markdown, description, tag, domain, data classification and data restrictions), with the display configuration of each.
         *   `METAKEY` (VARCHAR) — The metadata key name
         *   `SINGLEMULTI` (VARCHAR) — Whether the key accepts single or multiple values
         *   `DISPLAYORDER` (INTEGER) — Display ordering
@@ -58,10 +71,10 @@ With the integration of GenAI capabilities, managing prompts effectively is cruc
 
 ### Access Control
 
-Prompt visibility and modification are governed by the `GLOBAL` flag and the `CREATED_BY` field:
+Prompt visibility and modification are governed by the `GLOBAL` flag and the login that saved the prompt (`CREATED_BY` and `CREATED_BY_TYPE`, its user ID and login type). A prompt belongs to a user when its `CREATED_BY` and `CREATED_BY_TYPE` match one of the user's logins, or when its `CREATED_BY` matches a login's ID and it has no `CREATED_BY_TYPE`.
 
-*   **Listing/Viewing**: Users see prompts where `GLOBAL = true` OR `CREATED_BY = <their user ID>`. This applies uniformly to regular users and admins.
-*   **Updating**: Regular users can only update prompts they created. Admins can update prompts they created or any global prompt, but cannot update another user's non-global prompt.
+*   **Listing/Viewing**: Users see prompts where `GLOBAL = true` and the prompts that belong to them. This applies uniformly to regular users and admins.
+*   **Updating**: Regular users can only update prompts that belong to them. Admins can update their own prompts or any global prompt, but cannot update another user's non-global prompt.
 *   **Deleting**: Same authorization rules as updating.
 *   **GetPromptMetaValues**: Restricted to admin users only.
 
@@ -76,7 +89,7 @@ Prompt visibility and modification are governed by the `GLOBAL` flag and the `CR
     *   `checkPromptTitle(...)` — Checks if an accessible prompt with the given title exists.
     *   `getAvailableMetaValues(...)` — Returns distinct metadata values with usage counts, grouped by metakey.
     *   `updatePromptMetadata(...)` — Replaces specific metadata fields for a prompt.
-*   **`prerna.prompt.AbstractPromptUtils.java`**: Handles database initialization and schema migration, including adding new columns (e.g., `GLOBAL`) to existing tables.
+*   **Startup**: `PromptUtils` creates the tables and adds the columns an existing table lacks.
 *   **`prerna.prompt.PromptOwlCreator.java`**: Defines the OWL representation of the prompt database schema.
 *   **Reactors** (in `src/prerna/reactor/prompt/`):
     *   `AddPromptReactor` — Creates a prompt, returns the new prompt UUID.
@@ -89,22 +102,37 @@ Prompt visibility and modification are governed by the `GLOBAL` flag and the `CR
 
 See each reactor class for Pixel usage, parameters, and return types.
 
+## Other tables that record a user
+
+A user is an id and a login type, so these tables keep both:
+
+| Database | Table | User columns |
+| --- | --- | --- |
+| Notifications | `NOTIFICATION_EVENT` | The login that made the notification (`CREATED_BY`, `CREATED_BY_TYPE`) |
+| Themes | `BLOCKS_TABLE` | The login that added the block (`CREATED_BY`, `CREATED_BY_TYPE`) |
+| User tracking | `INSIGHT_OPENS` | The user who opened the insight (`USERID`, `TYPE`) |
+| Security | `MS_GRAPH_CREDENTIAL` | The Microsoft login the credential belongs to (`USER_ID`, `USER_TYPE`) |
+
+Query struct reads for a user, such as the prompt and room lists, use [LoginFilters](../../src/prerna/auth/utils/LoginFilters.java), which matches the id and the login type of the user.
+
 ## Model-inference database
 
 The model-inference database supports the persistent AI application, not only usage reporting. It must be initialized for the room, workspace, and durable agent services described in these docs. Its schema is defined in [ModelInferenceLogsOwlCreator](../../src/prerna/engine/impl/model/inferencetracking/ModelInferenceLogsOwlCreator.java).
 
 | Table | Role |
 | --- | --- |
-| `AGENT` | Model/inference metadata retained by the logging schema; distinct from a reusable WORKSPACE agent |
-| `MESSAGE` | Inference records, model/room associations, timing, and token usage |
+| `AGENT` | Model/inference metadata retained by the logging schema, with the author's id and login type (`AUTHOR`, `AUTHOR_TYPE`); distinct from a reusable WORKSPACE agent |
+| `MESSAGE` | Inference records, model/room associations, timing, token usage, and the user's id and login type (`USER_ID`, `USER_TYPE`) |
 | `FEEDBACK` | Feedback associated with model messages |
-| `ROOM` | Conversation identity, user/project/model associations, options, and serialized `MESSAGES` |
-| `WORKSPACE` | Agent identity, authored prompt, active state, and `CONFIG_JSON` |
+| `ROOM` | Conversation identity, the owner's id and login type (`USER_ID`, `USER_TYPE`), project/model associations, options, and serialized `MESSAGES` |
+| `WORKSPACE` | Agent identity, the owner's id and login type (`OWNER`, `OWNER_TYPE`), authored prompt, active state, and `CONFIG_JSON`; built-in agents have no owner |
 | `WORKSPACE_RESOURCE` | Attached resources such as MCP projects, skills, and prompts |
 | `AGENT_RUN` | Run ID, parent run, room/workspace/model/harness, request, progress, status, final output, errors, and the owner's id and login type (`USER_ID`, `USER_TYPE`) |
-| `AGENT_RUN_ACTION` | Pending tool action, arguments, decision/execution state, and result |
+| `AGENT_RUN_ACTION` | Pending tool action, arguments, decision/execution state, result, and the id and login type of the user who decides it (`USER_ID`, `USER_TYPE`) |
 | `GUARDRAIL_HIT` | Guardrail check hits that an engine's hit limits count: the engine, check, action, room, and the user's id and login type |
 | `GUARDRAIL_LOCK` | Users locked out of an engine after their hits reached one of its limits: when the lock started and ends, and who cleared it early |
+
+A user is an id and a login type, so every table that records a user keeps both, and every read for a user matches both. A `MESSAGE` row marked `LOGGED_BEFORE_COST` was logged before calls recorded their cost, so usage reports and cost limits price it at its model's current prices ([cost and prices](../model_usage_limits/cost_and_prices.md)).
 
 ### Conversation versus inference records
 
