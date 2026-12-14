@@ -157,6 +157,8 @@ class ProjectRemoteMCPUnitTests {
 		// Any external MCP key counts, not only the endpoint
 		assertThrows(IllegalAccessException.class, () -> ProjectRemoteMCP.requireUserCanSaveSmss(user, project,
 				smss(IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB, "500")));
+		assertThrows(IllegalAccessException.class, () -> ProjectRemoteMCP.requireUserCanSaveSmss(user, project,
+				smss(IProject.MCP_PRIVATE_KEY_FILE, "/keys/client.pem")));
 
 		admins.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
 		assertDoesNotThrow(() -> ProjectRemoteMCP.requireUserCanSaveSmss(user, project, withEndpoint));
@@ -396,6 +398,127 @@ class ProjectRemoteMCPUnitTests {
 			profile.remove(prefix + key);
 			when(project.getSmssProp()).thenReturn(smss(key, "user-supplied"));
 			assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+		}
+
+		@Nested
+		class SmssProfile {
+			private Properties values;
+
+			@BeforeEach
+			void moveProfileToSmss() {
+				values = smss(IProject.MCP_ENDPOINT, ENDPOINT, IProject.MCP_AUTH_SCHEME, "private_key_jwt",
+						IProject.MCP_TOKEN_ENDPOINT, "https://issuer.example.test/token", IProject.MCP_CLIENT_ID,
+						"test-client", IProject.MCP_ASSERTION_AUDIENCE, "https://issuer.example.test/audience",
+						IProject.MCP_PRIVATE_KEY_FILE, folder.resolve("private.pem").toString(),
+						IProject.MCP_TOKEN_AUDIENCE, "test-platform", IProject.MCP_KEY_ID, "test-key");
+				when(project.getSmssProp()).thenReturn(values);
+				profile.clear();
+				registryAccess.when(InternalUtility::getRDFMapFileLocation)
+						.thenReturn(folder.resolve("RDF_Map.prop").toString());
+			}
+
+			private void approve() throws IOException {
+				Files.writeString(folder.resolve(PrivateKeyJwtProfile.APPROVAL_FILE),
+						PrivateKeyJwtProfile.fingerprint(PROJECT_ID, values) + "\n");
+			}
+
+			@Test
+			void existingApprovalsRemainValidAcrossUpgrades() {
+				values.setProperty(IProject.MCP_PRIVATE_KEY_FILE, "/run/secrets/mcp/client.pem");
+				assertEquals("46520f13670f20ba5b9f99e6aca15b962043df9ad116f36aef76259fc2daf32e",
+						PrivateKeyJwtProfile.fingerprint(PROJECT_ID, values));
+			}
+
+			@Test
+			void aCompleteSmssRequiresApprovalEvenWhenThereIsNoRdfProfile() throws IOException {
+				IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+				for (String key : values.stringPropertyNames()) {
+					if (!IProject.MCP_AUTH_SCHEME.equals(key)) {
+						assertFalse(refusal.getMessage().contains(values.getProperty(key)), key);
+					}
+				}
+				approve();
+				assertDoesNotThrow(() -> connect(ENDPOINT));
+			}
+
+			@Test
+			void anApprovedSmssNeedsNeitherTokenAudienceNorKeyId() throws IOException {
+				values.remove(IProject.MCP_TOKEN_AUDIENCE);
+				values.remove(IProject.MCP_KEY_ID);
+				approve();
+				assertDoesNotThrow(() -> connect(ENDPOINT));
+			}
+
+			@Test
+			void unrelatedSmssEditsDoNotRequireReapproval() throws IOException {
+				approve();
+				values.setProperty(IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS, "30");
+				assertDoesNotThrow(() -> connect(ENDPOINT));
+			}
+
+			@Test
+			void aCompleteRdfProfileIgnoresUnapprovedSmssSettings() {
+				profile.setProperty(prefix + "MCP_ENDPOINT", ENDPOINT);
+				profile.setProperty(prefix + "TOKEN_ENDPOINT", "https://issuer.example.test/token");
+				profile.setProperty(prefix + "CLIENT_ID", "server-client");
+				profile.setProperty(prefix + "ASSERTION_AUDIENCE", "server-audience");
+				profile.setProperty(prefix + "PRIVATE_KEY_FILE", folder.resolve("server.pem").toString());
+				values.setProperty(IProject.MCP_TOKEN_ENDPOINT, "invalid");
+				values.setProperty(IProject.MCP_PRIVATE_KEY_FILE, "relative.pem");
+				assertDoesNotThrow(() -> connect(ENDPOINT));
+			}
+
+			@ParameterizedTest
+			@ValueSource(strings = { IProject.MCP_ENDPOINT, IProject.MCP_TOKEN_ENDPOINT, IProject.MCP_CLIENT_ID,
+					IProject.MCP_ASSERTION_AUDIENCE, IProject.MCP_PRIVATE_KEY_FILE })
+			void approvalDoesNotSupplyMissingValues(String key) throws IOException {
+				values.remove(key);
+				approve();
+				assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+			}
+
+			@ParameterizedTest
+			@ValueSource(strings = { IProject.MCP_ENDPOINT, IProject.MCP_TOKEN_ENDPOINT, IProject.MCP_CLIENT_ID,
+					IProject.MCP_ASSERTION_AUDIENCE, IProject.MCP_TOKEN_AUDIENCE, IProject.MCP_PRIVATE_KEY_FILE,
+					IProject.MCP_KEY_ID })
+			void changingAnySigningSettingInvalidatesApproval(String key) throws IOException {
+				approve();
+				String changed = values.getProperty(key) + "-changed";
+				values.setProperty(key, changed);
+				IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
+						() -> connect(values.getProperty(IProject.MCP_ENDPOINT)));
+				assertFalse(refusal.getMessage().contains(changed));
+			}
+
+			@Test
+			void approvalIsBoundToTheRegisteredProjectAndItsExactEndpoint() throws IOException {
+				approve();
+				assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT + "/"));
+				registryAccess.when(() -> InternalUtility.isLoadedProject(PROJECT_ID, project)).thenReturn(false);
+				assertThrows(IllegalStateException.class, () -> connect(ENDPOINT));
+				when(project.getProjectId()).thenReturn("other-project");
+				registryAccess.when(() -> InternalUtility.isLoadedProject("other-project", project)).thenReturn(true);
+				assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+			}
+
+			@ParameterizedTest
+			@ValueSource(strings = { "MCP_ENDPOINT", "TOKEN_ENDPOINT", "KEY_ID" })
+			void evenAPartialRdfProfileTakesPrecedenceOverAnApprovedSmss(String key) throws IOException {
+				approve();
+				profile.setProperty(prefix + key, values.getProperty(key.equals("MCP_ENDPOINT") ? key : "MCP_" + key));
+				assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+			}
+
+			@Test
+			void approvalDoesNotPermitHttpOrRelativeKeyPaths() throws IOException {
+				values.setProperty(IProject.MCP_TOKEN_ENDPOINT, "http://issuer.example.test/token");
+				approve();
+				assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+				values.setProperty(IProject.MCP_TOKEN_ENDPOINT, "https://issuer.example.test/token");
+				values.setProperty(IProject.MCP_PRIVATE_KEY_FILE, "relative.pem");
+				approve();
+				assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+			}
 		}
 
 		private void connect(String endpoint) {
