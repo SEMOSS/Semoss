@@ -285,7 +285,9 @@ locals {
               [{ name = "tls", mountPath = "/run/secrets", readOnly = true }],
               [for v in sort(keys(local.writable_volumes)) : { name = v, mountPath = local.writable_volumes[v] }],
             )
-            startupProbe   = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 10, failureThreshold = 60 }
+            # Probe every 2 s: the pod only joins the load balancer after this probe succeeds, so a 10 s period added
+            # about 5 s on average to every start (measured). 300 x 2 s keeps the 10 minute budget a slow start had.
+            startupProbe   = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 2, failureThreshold = 300 }
             readinessProbe = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 15 }
             livenessProbe  = { tcpSocket = { port = 8443 }, periodSeconds = 30, failureThreshold = 6 }
           }]

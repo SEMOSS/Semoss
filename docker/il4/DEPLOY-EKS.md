@@ -388,8 +388,8 @@ spec:
           resources: {requests: {cpu: "2", memory: 4Gi}, limits: {memory: 4Gi}}
           startupProbe:
             httpGet: {path: /Monolith/health/ready, port: 8443, scheme: HTTPS}
-            periodSeconds: 10
-            failureThreshold: 60
+            periodSeconds: 2          # the pod joins the load balancer only after this passes; 300 x 2 s = the 10 minute budget
+            failureThreshold: 300
           readinessProbe:
             httpGet: {path: /Monolith/health/ready, port: 8443, scheme: HTTPS}
             periodSeconds: 15
@@ -484,6 +484,12 @@ kubectl -n semoss get svc semoss -w          # wait for the load balancer hostna
 **Check:** the target group lists each pod IP `healthy`. After a rollout the old targets sit in `draining` for a
 few minutes; that is normal. The NLB's own TCP health checks appear in the Tomcat access log as
 `null - 400 - 0` lines (a connection with no request); they are harmless.
+
+A new target needs about 30 s to turn `healthy` after the pod is `ContainersReady`, and the pod stays not `Ready`
+(the readiness gate) until then. Measured with the health-check interval at 10 s and at 5 s and the healthy
+threshold at 3 and at 2: the wait was 29 to 30 s every time, so the
+`aws-load-balancer-healthcheck-*` annotations do not shorten it. Plan for it in rolling updates: two pods start
+one after the other, each about 30 s longer than the application's own start.
 
 ## Step 11. Verify the deployment
 
