@@ -269,6 +269,14 @@ disrupt shared or production services.
   deferred FIPS work), and residual risk. Record the applicable authorization
   decision before operational sensitive-data use. A checked checklist is not an ATO.
 
+- [ ] **O06 - Disruption drills (EKS).** On a disposable copy of the deployment,
+  run the drills in [DEPLOY-EKS.md](./DEPLOY-EKS.md#failure-drills-what-happens-and-what-is-still-open):
+  pod deletion, ZooKeeper leader loss, rolling restart, node drain, database
+  failover, and (where the account allows it) real node and zone loss, with a
+  one-request-per-second probe counting failures. Confirm one ZooKeeper pod per
+  zone afterwards and that the budgets serialise a drain. Evidence: failure
+  counts per drill and the pod placement afterwards.
+
 ## 6. Recurring maintenance
 
 Use the approved frequencies and deadlines from the tailored baseline; the

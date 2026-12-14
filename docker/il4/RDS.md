@@ -43,6 +43,13 @@ DNS alias. In SEMOSS, use `RDBMS_TYPE=POSTGRES` and this `CONNECTION_URL` shape:
 jdbc:postgresql://example.cluster-EXAMPLE.us-gov-west-1.rds.amazonaws.com:5432/application?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=30
 ```
 
+For an Aurora cluster endpoint add `&targetServerType=primary`. After a failover
+the endpoint can still resolve to the demoted instance for a few seconds, and a
+connection made then is healthy but read-only; the pool keeps it and writes
+through it fail until the connection is recycled. With the parameter the driver
+refuses a read-only server and the pool retries. Measured on EKS in
+[DEPLOY-EKS.md](DEPLOY-EKS.md#aurora-failover-and-read-only-connections).
+
 `DefaultJavaSSLFactory` selects the image's Java truststore, which now includes
 the GovCloud RDS roots. `sslmode=verify-full` requires certificate-chain and
 hostname validation. Keep credentials separate from the URL.

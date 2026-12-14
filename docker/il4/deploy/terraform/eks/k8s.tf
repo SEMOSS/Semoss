@@ -11,8 +11,11 @@ locals {
   zk_fqdns          = [for i in range(3) : "zookeeper-${i}.zookeeper.${local.ns}.svc.cluster.local"]
   zk_connect_string = join(",", [for f in local.zk_fqdns : "${f}:2181"])
 
-  db_hostport   = "${aws_rds_cluster.this.endpoint}:${aws_rds_cluster.this.port}"
-  db_url_params = "currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120"
+  db_hostport = "${aws_rds_cluster.this.endpoint}:${aws_rds_cluster.this.port}"
+  # targetServerType=primary makes the driver refuse a connection to a read-only instance. After an Aurora failover the
+  # cluster endpoint can still resolve to the demoted writer for a few seconds; a connection made then is healthy but
+  # read-only, the pool keeps it, and writes through it fail until the pod restarts (measured: minutes).
+  db_url_params = "currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120&targetServerType=primary"
 
   system_db_env = merge([
     for p, d in local.system_databases : merge(
@@ -32,7 +35,11 @@ locals {
     local.system_db_env,
     {
       SESSION_STORE     = "jdbc"
-      SESSION_STORE_URL = "jdbc:postgresql://${local.db_hostport}/${local.system_databases["SECURITY"].database}?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+      SESSION_STORE_URL = "jdbc:postgresql://${local.db_hostport}/${local.system_databases["SECURITY"].database}?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&targetServerType=primary"
+
+      # Re-resolve the database endpoint every 5 s instead of the JVM default of 30 s, so a failover is followed sooner.
+      # Anything given in extra_environment is kept.
+      CATALINA_OPTS = join(" ", compact(["-Dsun.net.inetaddr.ttl=5", lookup(var.extra_environment, "CATALINA_OPTS", "")]))
 
       SECURITY_ON                    = "true"
       ENABLE_NATIVE                  = "true"
@@ -117,8 +124,14 @@ locals {
     apiVersion = "v1"
     kind       = "Namespace"
     metadata = {
-      name   = local.ns
-      labels = { "pod-security.kubernetes.io/enforce" = "baseline" }
+      name = local.ns
+      labels = {
+        "pod-security.kubernetes.io/enforce" = "baseline"
+        # EKS Auto Mode adds a readiness gate to every pod created here: a pod is not Ready until its load balancer
+        # target is healthy, so a rolling restart does not take the last serving pod out of the load balancer. The
+        # upstream controller's elbv2.k8s.aws label is not in the Auto Mode webhook's selector; this one is.
+        "eks.amazonaws.com/pod-readiness-gate-inject" = "enabled"
+      }
     }
   }
 
@@ -180,12 +193,25 @@ locals {
         metadata = { labels = { app = "zookeeper" } }
         spec = {
           nodeSelector = local.amd64
+          # Hard rules: a soft zone spread let a node drain put two of the three ZooKeeper pods on one node, so losing
+          # that node lost quorum. One pod per zone, and never two on a node. minDomains matters: without it only
+          # zones that already have a node count, so two pods could share a zone while a third zone sat empty;
+          # with it the scheduler waits and Auto Mode adds a node in the missing zone.
           topologySpreadConstraints = [{
             maxSkew           = 1
+            minDomains        = 3
             topologyKey       = "topology.kubernetes.io/zone"
-            whenUnsatisfiable = "ScheduleAnyway"
+            whenUnsatisfiable = "DoNotSchedule"
             labelSelector     = { matchLabels = { app = "zookeeper" } }
           }]
+          affinity = {
+            podAntiAffinity = {
+              requiredDuringSchedulingIgnoredDuringExecution = [{
+                topologyKey   = "kubernetes.io/hostname"
+                labelSelector = { matchLabels = { app = "zookeeper" } }
+              }]
+            }
+          }
           containers = [{
             name    = "zookeeper"
             image   = var.zookeeper_image_uri
@@ -211,6 +237,28 @@ locals {
     }
   }
 
+  # One voluntary disruption at a time (node drain, Auto Mode node replacement). A drain waits until the evicted
+  # pod is Ready again before it takes the next one, so it can no longer remove quorum or both application pods.
+  m_zk_pdb = {
+    apiVersion = "policy/v1"
+    kind       = "PodDisruptionBudget"
+    metadata   = { name = "zookeeper", namespace = local.ns }
+    spec = {
+      maxUnavailable = 1
+      selector       = { matchLabels = { app = "zookeeper" } }
+    }
+  }
+
+  m_semoss_pdb = {
+    apiVersion = "policy/v1"
+    kind       = "PodDisruptionBudget"
+    metadata   = { name = "semoss", namespace = local.ns }
+    spec = {
+      maxUnavailable = 1
+      selector       = { matchLabels = { app = "semoss" } }
+    }
+  }
+
   m_semoss = {
     apiVersion = "apps/v1"
     kind       = "StatefulSet"
@@ -227,8 +275,9 @@ locals {
       template = {
         metadata = { labels = { app = "semoss" } }
         spec = {
-          serviceAccountName            = local.k8s_service_account
-          terminationGracePeriodSeconds = 60
+          serviceAccountName = local.k8s_service_account
+          # Must cover the preStop delay below plus Tomcat's own shutdown.
+          terminationGracePeriodSeconds = 120
           nodeSelector                  = local.amd64
           securityContext = {
             seccompProfile = { type = "RuntimeDefault" }
@@ -236,10 +285,19 @@ locals {
           }
           topologySpreadConstraints = [{
             maxSkew           = 1
+            minDomains        = min(var.semoss_replicas, 3)
             topologyKey       = "topology.kubernetes.io/zone"
-            whenUnsatisfiable = "ScheduleAnyway"
+            whenUnsatisfiable = "DoNotSchedule"
             labelSelector     = { matchLabels = { app = "semoss" } }
           }]
+          affinity = {
+            podAntiAffinity = {
+              requiredDuringSchedulingIgnoredDuringExecution = [{
+                topologyKey   = "kubernetes.io/hostname"
+                labelSelector = { matchLabels = { app = "semoss" } }
+              }]
+            }
+          }
           initContainers = [
             {
               name    = "tls-init"
@@ -285,6 +343,9 @@ locals {
               [{ name = "tls", mountPath = "/run/secrets", readOnly = true }],
               [for v in sort(keys(local.writable_volumes)) : { name = v, mountPath = local.writable_volumes[v] }],
             )
+            # The load balancer keeps sending new connections to a pod for several seconds after the pod starts to
+            # terminate (target deregistration is asynchronous). Keep serving through that window, then let Tomcat stop.
+            lifecycle      = { preStop = { sleep = { seconds = 30 } } }
             startupProbe   = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 10, failureThreshold = 60 }
             readinessProbe = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 15 }
             livenessProbe  = { tcpSocket = { port = 8443 }, periodSeconds = 30, failureThreshold = 6 }
@@ -340,12 +401,12 @@ resource "local_file" "m_00_namespace" {
 
 resource "local_file" "m_20_zookeeper" {
   filename = "${path.module}/manifests/20-zookeeper.yaml"
-  content  = join("---\n", [yamlencode(local.m_zk_service), yamlencode(local.m_zk)])
+  content  = join("---\n", [yamlencode(local.m_zk_service), yamlencode(local.m_zk), yamlencode(local.m_zk_pdb)])
 }
 
 resource "local_file" "m_30_semoss" {
   filename = "${path.module}/manifests/30-semoss.yaml"
-  content  = yamlencode(local.m_semoss)
+  content  = join("---\n", [yamlencode(local.m_semoss), yamlencode(local.m_semoss_pdb)])
 }
 
 resource "local_file" "m_40_service" {

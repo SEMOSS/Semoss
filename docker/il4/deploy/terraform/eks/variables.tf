@@ -299,7 +299,7 @@ variable "lb_subnet_ids" {
 }
 
 variable "endpoint_sg_id" {
-  description = "Security group of the interface VPC endpoints. The module adds a rule letting the cluster and the db-init Lambda reach it on 443. The eks-network module creates the endpoints and this group."
+  description = "Security group of the interface VPC endpoints. It must admit 443 from the cluster and the db-init Lambda; the group the eks-network module creates admits the whole VPC CIDR, which covers both. This module no longer adds its own rule to it, because a rule added from here is removed again by the next eks-network apply."
   type        = string
 }
 
