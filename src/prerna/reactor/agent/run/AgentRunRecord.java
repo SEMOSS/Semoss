@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.reactor.agent.run;
 
+import org.javatuples.Pair;
+
 /**
  * One {@code AGENT_RUN} row, read back into memory.
  *
@@ -46,4 +48,14 @@ package prerna.reactor.agent.run;
  */
 public record AgentRunRecord(String runId, String roomId, AgentRunStatus status, AgentRunRequest request, String userId,
 		String userType, String jobId) {
+
+	/**
+	 * Returns the run owner's id and login type, the user the run's room is read
+	 * and saved for.
+	 *
+	 * @return the owner's id and login type; the type is null when the row has none
+	 */
+	public Pair<String, String> userIdAndType() {
+		return Pair.with(userId, userType);
+	}
 }

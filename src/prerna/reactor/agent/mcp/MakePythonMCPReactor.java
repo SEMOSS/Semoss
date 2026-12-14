@@ -49,6 +49,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
+import prerna.util.sandbox.SandboxPaths;
 
 public class MakePythonMCPReactor extends AbstractReactor {
 
@@ -115,7 +116,7 @@ public class MakePythonMCPReactor extends AbstractReactor {
 //				}
 //				modelEngine = Utility.getModel(modelId);
 //			}
-//			INotebookHelper helper = ((IProject) engine).getNotebookHelper();
+//			INotebookHelper helper = ((IProject) engine).getBlocksNotebookHelper();
 //			functionNameToCellId = helper.transformNotebookToMcpDriver(
 //					engineAssetsFolder + "/py/" + MCPUtility.MCP_PY_FILE_NAME, modelEngine, this.insight);
 //			// add file to git
@@ -153,7 +154,10 @@ public class MakePythonMCPReactor extends AbstractReactor {
 //			script = "smssutil.gen_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc
 //					+ "', function_name_to_cell=" + (new Gson().toJson(functionNameToCellId)) + ")";
 //		}
-		String script = "smssutil.gen_mcp(src_file='" + mcpPyFileLoc + "', dest_file='" + outputFileLoc + "')";
+		// a sandboxed worker needs the deposited paths
+		String workerSrc = SandboxPaths.toWorkerPath(user, mcpPyFileLoc, true);
+		String workerDest = SandboxPaths.toWorkerPath(user, outputFileLoc, true);
+		String script = "smssutil.gen_mcp(src_file='" + workerSrc + "', dest_file='" + workerDest + "')";
 		Map<String, Object> mcpJson = (Map<String, Object>) insight.getPyTranslator().runScript(script);
 
 		// add tags

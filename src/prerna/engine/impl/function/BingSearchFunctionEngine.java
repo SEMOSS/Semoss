@@ -46,6 +46,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.security.HttpHelperUtility;
 import prerna.util.Constants;
 
@@ -143,8 +144,8 @@ public class BingSearchFunctionEngine extends AbstractFunctionEngine {
 	private String timezone = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.apiKey = smssProp.getProperty(API_KEY_KEY);
 		if (StringUtils.isEmpty(this.apiKey)) {

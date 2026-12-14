@@ -51,6 +51,7 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftGraphAppTokenProvider;
 import prerna.io.connector.ms.MicrosoftGraphDriveClient;
@@ -237,8 +238,8 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		String configuredConflict = smssProp.getProperty(MS_CONFLICT_BEHAVIOR);
 		if (configuredConflict != null && !configuredConflict.trim().isEmpty()) {
@@ -850,7 +851,8 @@ public abstract class AbstractMicrosoftGraphStorageEngine extends AbstractStorag
 	 * @throws Exception if the request fails
 	 */
 	protected Map<String, Object> graphGet(String url) throws Exception {
-		// every url sent here carries the token, nextLinks included, so none may leave Graph
+		// every url sent here carries the token,
+		// nextLinks included, so none may leave Graph
 		String response = HttpHelperUtility.getRequest(
 				ConnectorGuards.requireUnder(url, MicrosoftTokenFiller.MS_GRAPH_BASE_API),
 				MicrosoftLoginUtils.getBearerHeader(this.tokenProvider.getAccessToken()), null, null, null);

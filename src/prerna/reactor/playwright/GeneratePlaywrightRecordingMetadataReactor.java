@@ -36,10 +36,12 @@ import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.gson.reflect.TypeToken;
 import com.microsoft.playwright.Page;
 
+import prerna.auth.User;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -102,8 +104,8 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 			}
 			// In Playground mode, use the model already selected for that room. The
 			// explicit engine is the fallback used by the standalone recorder.
-			String userId = this.insight.getUser().getPrimaryLoginToken().getId();
-			String roomEngineId = sourceRoom == null ? "" : resolveRoomModelId(sourceRoom, userId);
+			Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(this.insight.getUser());
+			String roomEngineId = sourceRoom == null ? "" : resolveRoomModelId(sourceRoom, userIdAndType);
 			String engineId = !roomEngineId.isBlank() ? roomEngineId : requestedEngineId;
 			if (engineId.isBlank()) {
 				throw new IllegalArgumentException("No model is available for recording metadata generation");
@@ -137,8 +139,7 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 		}
 		RemoteBrowserSession session = RemoteBrowserSessionManager.getInstance().getSession(sessionId)
 				.orElseThrow(() -> new IllegalArgumentException("Remote browser session was not found"));
-		String userId = this.insight.getUser().getPrimaryLoginToken().getId();
-		if (!userId.equals(session.getUserId())) {
+		if (!session.isOwnedBy(this.insight.getUser())) {
 			throw new IllegalArgumentException("Remote browser session does not belong to the current user");
 		}
 		return session;
@@ -149,7 +150,7 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 	 * {@code modelId}; newer room writers may also populate {@code ROOM.MODEL_ID}.
 	 * Resolve both representations so old and new rooms behave identically.
 	 */
-	static String resolveRoomModelId(Room room, String userId) {
+	static String resolveRoomModelId(Room room, Pair<String, String> userIdAndType) {
 		if (room == null) {
 			return "";
 		}
@@ -168,8 +169,8 @@ public class GeneratePlaywrightRecordingMetadataReactor extends AbstractReactor 
 
 		// A cached Room can predate the latest UpdateRoomOptions call. Read the
 		// persisted row once before declaring the room model unavailable.
-		if (userId != null && !userId.isBlank() && room.getId() != null) {
-			Room persisted = ModelInferenceLogsUtils.getRoomById(room.getId(), userId);
+		if (userIdAndType != null && !ValueUtils.isBlank(userIdAndType.getValue0()) && room.getId() != null) {
+			Room persisted = ModelInferenceLogsUtils.getRoomById(room.getId(), userIdAndType);
 			if (persisted != null && persisted != room) {
 				resolved = clean(persisted.getModelId());
 				if (resolved.isBlank()) {

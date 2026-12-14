@@ -44,7 +44,7 @@ public class JiraTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "email", "locale" };
 
 	@Override
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return USER_INFO_URL;
 	}
 

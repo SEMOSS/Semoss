@@ -38,6 +38,7 @@ import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.model.ModelTokenLimits;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.InputMessage;
@@ -51,7 +52,7 @@ import prerna.util.Utility;
 public class RemoteModelEngine implements IModelEngine {
 
 	String smssFilePath = null;
-	Properties smssProp = null;
+	CaseInsensitiveProperties smssProp = null;
 
 	@Override
 	public void setEngineId(String engineId) {
@@ -86,10 +87,8 @@ public class RemoteModelEngine implements IModelEngine {
 
 	@Override
 	public void open(Properties smssProp) throws Exception {
-		// TODO Auto-generated method stub
-		this.smssProp = smssProp;
-		SecretRedactor.recordSecrets(smssProp.getProperty(Constants.ENGINE), smssProp);
-
+		setSmssProp(smssProp);
+		SecretRedactor.recordSecrets(getEngineId(), this.smssProp);
 	}
 
 	@Override
@@ -107,9 +106,7 @@ public class RemoteModelEngine implements IModelEngine {
 
 	@Override
 	public void setSmssProp(Properties smssProp) {
-		// TODO Auto-generated method stub
-		this.smssProp = smssProp;
-
+		this.smssProp = CaseInsensitiveProperties.of(smssProp);
 	}
 
 	@Override

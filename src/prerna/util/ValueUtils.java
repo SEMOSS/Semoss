@@ -336,6 +336,29 @@ public final class ValueUtils {
 	}
 
 	/**
+	 * The maps in a value read as an untyped list, such as a list of parsed JSON
+	 * objects, each with text keys as {@link #toStringKeyMap(Object)} gives them.
+	 * Items that are not maps are left out.
+	 *
+	 * @param value a collection, or anything else
+	 * @return a new list of the maps, in their order; null when the value is not a
+	 *         collection
+	 */
+	public static List<Map<String, Object>> toStringKeyMaps(Object value) {
+		if (!(value instanceof Collection<?> items)) {
+			return null;
+		}
+		List<Map<String, Object>> maps = new ArrayList<>();
+		for (Object item : items) {
+			Map<String, Object> map = toStringKeyMap(item);
+			if (map != null) {
+				maps.add(map);
+			}
+		}
+		return maps;
+	}
+
+	/**
 	 * Read a set of values that may come as one value, a collection, nested
 	 * collections, or comma separated text, or any mixture of them.
 	 *

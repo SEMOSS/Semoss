@@ -233,8 +233,7 @@ public class MicrosoftGraphUserSearchClient {
 						java.nio.charset.StandardCharsets.UTF_8.toString()));
 				uri = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/users?" + String.join("&", queryParams);
 			} else {
-				uri = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/groups/"
-						+ ConnectorGuards.segment(groupId)
+				uri = MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/groups/" + ConnectorGuards.segment(groupId)
 						+ "/members/microsoft.graph.user?" + String.join("&", queryParams);
 			}
 		} else {
@@ -314,22 +313,23 @@ public class MicrosoftGraphUserSearchClient {
 	 * @throws IOException If an error occurs during the token exchange.
 	 */
 	private synchronized AccessToken refreshSystemAccessToken() throws IOException {
-		String clientId = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_client_id");
+		SocialPropertiesUtil social = SocialPropertiesUtil.getInstance();
+		String clientId = social.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_client_id");
 		if (isBlank(clientId)) {
-			clientId = SocialPropertiesUtil.getInstance().getProperty("ms_client_id");
+			clientId = social.getProviderProperty(AuthProvider.MICROSOFT, "client_id");
 		}
-		String clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_secret_key");
+		String clientSecret = social.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_secret_key");
 		if (isBlank(clientSecret)) {
-			clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_secret_key");
+			clientSecret = social.getProviderProperty(AuthProvider.MICROSOFT, "secret_key");
 		}
-		String tenantId = SocialPropertiesUtil.getInstance().getProperty("ms_tenant");
+		String tenantId = social.getProviderProperty(AuthProvider.MICROSOFT, "tenant");
 		if (isBlank(clientId) || isBlank(clientSecret) || isBlank(tenantId)) {
 			classLogger.warn("MS Graph system credentials are not configured, cannot refresh app token");
 			return null;
 		}
 
 		String tokenEndpoint = "https://login.microsoftonline.com/" + tenantId + "/oauth2/v2.0/token";
-		String scope = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_scope");
+		String scope = social.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_scope");
 		if (isBlank(scope)) {
 			scope = "https://graph.microsoft.com/.default";
 		}
@@ -390,8 +390,8 @@ public class MicrosoftGraphUserSearchClient {
 	 * @return
 	 */
 	private boolean shouldUseSystemCredentials() {
-		return Boolean.parseBoolean(
-				"" + SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_application_credentials"));
+		return Boolean.parseBoolean(SocialPropertiesUtil.getInstance().getProviderProperty(AuthProvider.MICROSOFT,
+				"graphapi_application_credentials"));
 	}
 
 	/**

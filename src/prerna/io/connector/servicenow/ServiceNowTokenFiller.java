@@ -45,14 +45,14 @@ public class ServiceNowTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "email", "id" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
-		String instanceUrl = socialData.getProperty(prefix + "instance_url");
+	protected String getDefaultAuthorizeUrl(String providerKey) {
+		String instanceUrl = socialData.getProviderProperty(providerKey, "instance_url");
 		return ValueUtils.isBlank(instanceUrl) ? null : instanceUrl + "/oauth_auth.do";
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
-		String instanceUrl = socialData.getProperty(prefix + "instance_url");
+	protected String getDefaultTokenUrl(String providerKey) {
+		String instanceUrl = socialData.getProviderProperty(providerKey, "instance_url");
 		return ValueUtils.isBlank(instanceUrl) ? null : instanceUrl + "/oauth_token.do";
 	}
 

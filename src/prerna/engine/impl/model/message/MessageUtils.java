@@ -27,8 +27,10 @@
  *******************************************************************************/
 package prerna.engine.impl.model.message;
 
+import java.io.IOException;
 import java.lang.reflect.Type;
 import java.net.Socket;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,6 +50,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonSerializer;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.IModelEngine;
@@ -92,7 +95,33 @@ public class MessageUtils {
 		}
 	};
 
-	// For DB: skips "room", "insight", "socket", and "base64Data"
+	/*
+	 * Messages are written by two Gson instances because they go to two readers.
+	 * Both skip "room", "insight" and "socket", and write parts through
+	 * MessagePartAdapter.
+	 *
+	 * GSON_FOR_DB writes the record a room saves and reloads. - A file is saved as
+	 * its fileLocation, relative to the room folder, so the record stays right when
+	 * the room folder is pulled onto another server or the SEMOSS home moves. -
+	 * Media bytes (base64Data) are never saved. A reloaded message reads them again
+	 * from its room file, and media held only in memory is not kept. - Each message
+	 * keeps its paramMap.
+	 *
+	 * GSON_FOR_PY writes the history for one model call, read by the model engine's
+	 * Python on this server. - A file in the room folder goes as filePath: its
+	 * absolute path, checked to stay inside the room folder (MEDIA_FOR_PY), with
+	 * its size in bytes in fileSize for the usage limit estimate. Python reads the
+	 * file. Media held only in memory has no file, so it goes as base64Data. -
+	 * paramMap is left out. The call's own parameters reach Python as the call's
+	 * keyword arguments. - toJsonArrayWithImageData then rewrites tool outputs:
+	 * image references become filePath blocks, and a filePath or fileSize Java did
+	 * not write is removed.
+	 *
+	 * One Gson cannot serve both. An absolute path saved with a message breaks when
+	 * the room folder moves, and would later be read as if Java had just checked
+	 * it. A relative path means nothing to Python, which does not know the room
+	 * folder.
+	 */
 	private static final Gson GSON_FOR_DB = new GsonBuilder().disableHtmlEscaping()
 			.registerTypeAdapter(MessagePart.class, new MessagePartAdapter())
 			.addSerializationExclusionStrategy(NO_ROOM_INSIGHT_SOCKET_EXCLUSION)
@@ -108,10 +137,38 @@ public class MessageUtils {
 				}
 			}).create();
 
-	// For Python: skips "room", "insight", "socket", "paramMap", includes
-	// base64Data
+	// The keys of a file Python reads, in media and in tool output blocks: its
+	// checked absolute path, and its size in bytes, which the usage limit estimate
+	// (ModelUsageRequest) counts the file from
+	static final String FILE_PATH = "filePath";
+	static final String FILE_SIZE = "fileSize";
+
+	// Media fields as Gson writes them by default
+	private static final Gson MEDIA_GSON = new GsonBuilder().disableHtmlEscaping().create();
+
+	/**
+	 * Writes media for Python: media with a file in its room folder goes as that
+	 * file's checked absolute path in filePath, for Python to read, with its size
+	 * in fileSize, and media held only in memory goes as its base64Data.
+	 */
+	private static final JsonSerializer<MessageInputMedia> MEDIA_FOR_PY = (media, type, context) -> {
+		Path file = media.findRoomFile();
+		if (file == null) {
+			// loads base64Data when it is not held yet
+			media.getBase64Data();
+		}
+		JsonObject serialized = MEDIA_GSON.toJsonTree(media).getAsJsonObject();
+		if (file != null) {
+			serialized.remove("base64Data");
+			addFileReference(serialized, file);
+		}
+		return serialized;
+	};
+
+	// For one model call's history; see the comment above GSON_FOR_DB
 	private static final Gson GSON_FOR_PY = new GsonBuilder().disableHtmlEscaping()
 			.registerTypeAdapter(MessagePart.class, new MessagePartAdapter())
+			.registerTypeAdapter(MessageInputMedia.class, MEDIA_FOR_PY)
 			.addSerializationExclusionStrategy(NO_ROOM_INSIGHT_SOCKET_EXCLUSION)
 			.addSerializationExclusionStrategy(new ExclusionStrategy() {
 				@Override
@@ -500,8 +557,9 @@ public class MessageUtils {
 	}
 
 	/**
-	 * Serializes messages for Python/model execution and ensures image parts
-	 * contain base64 payloads.
+	 * Serializes messages for Python/model execution. Media and tool output images
+	 * with a file in the room folder go as the file's checked absolute path in
+	 * filePath, which Python reads; media held only in memory goes as base64Data.
 	 *
 	 * @param msgs messages to serialize
 	 * @return JSON array string; {@code "[]"} when empty
@@ -515,22 +573,13 @@ public class MessageUtils {
 				msg.normalizeForWrite();
 			}
 		}
-		// Ensure base64Data is loaded for all images
-		for (AbstractMessage msg : msgs) {
-			if (msg != null) {
-				for (MessagePart part : msg.getParts()) {
-					if (part instanceof MediaMessagePart media && media.getMediaInfo() != null) {
-						MessageInputMedia img = media.getMediaInfo();
-						img.setBase64Data(img.getBase64Data());
-					}
-				}
-			}
-		}
 		JsonArray serializedMessages = GSON_FOR_PY.toJsonTree(msgs).getAsJsonArray();
 		for (int messageIndex = 0; messageIndex < msgs.size(); messageIndex++) {
 			AbstractMessage message = msgs.get(messageIndex);
+			// Every tool output is checked, with or without a room folder, so a filePath
+			// written by a tool or a client never reaches Python
 			String roomFolderPath = message == null ? null : message.getRoomFolderPath();
-			if (roomFolderPath == null || !serializedMessages.get(messageIndex).isJsonObject()) {
+			if (!serializedMessages.get(messageIndex).isJsonObject()) {
 				continue;
 			}
 
@@ -555,7 +604,7 @@ public class MessageUtils {
 					continue;
 				}
 				String output = outputElement.getAsString();
-				String resolved = resolveToolOutputImageRefs(output, roomFolderPath);
+				String resolved = resolveToolOutputFileRefs(output, roomFolderPath);
 				if (!resolved.equals(output)) {
 					toolResult.addProperty("output", resolved);
 				}
@@ -565,83 +614,196 @@ public class MessageUtils {
 	}
 
 	/**
-	 * Detects a {@code SEMOSSMultimodalToolResponse} envelope in a tool output
-	 * string and expands any {@code {"type":"image","image":[...]}} image-reference
-	 * blocks into inline base64 {@code image} or {@code document} blocks - one
-	 * output block per path. Blocks of other types are passed through unchanged.
-	 * Returns the original string on any parse error or if the envelope is absent.
+	 * Removes every filePath and fileSize from a message history a caller built,
+	 * from its media and from the tool output envelopes in it, so Python reads only
+	 * files Java resolved itself and the usage limit estimate counts only sizes
+	 * Java wrote.
+	 *
+	 * @param messageJson the caller's message_json
+	 * @return the history without file paths
+	 * @throws IllegalArgumentException when the history is not a JSON array
 	 */
-	private static String resolveToolOutputImageRefs(String output, String roomFolderPath) {
+	public static String removeFileReferences(String messageJson) {
+		JsonArray messages;
 		try {
-			JsonObject parsed = JsonParser.parseString(output).getAsJsonObject();
-			if (!parsed.has(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY)) {
-				return output;
+			messages = JsonParser.parseString(messageJson).getAsJsonArray();
+		} catch (RuntimeException e) {
+			throw new IllegalArgumentException("message_json must be a JSON array of messages");
+		}
+		for (JsonElement messageElement : messages) {
+			if (!messageElement.isJsonObject()) {
+				continue;
 			}
-			JsonElement blocksElement = parsed.get(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY);
-			if (!blocksElement.isJsonArray() || blocksElement.getAsJsonArray().isEmpty()) {
-				return output;
+			JsonObject message = messageElement.getAsJsonObject();
+			JsonElement mediaInputs = message.get("mediaInputs");
+			if (mediaInputs != null && mediaInputs.isJsonArray()) {
+				mediaInputs.getAsJsonArray().forEach(MessageUtils::removeFileReference);
 			}
-			JsonArray blocks = blocksElement.getAsJsonArray();
-			JsonArray resolved = new JsonArray();
-			boolean anyResolved = false;
-
-			for (JsonElement el : blocks) {
-				if (!el.isJsonObject()) {
-					return output;
+			JsonElement parts = message.get("parts");
+			if (parts == null || !parts.isJsonArray()) {
+				continue;
+			}
+			for (JsonElement partElement : parts.getAsJsonArray()) {
+				if (!partElement.isJsonObject()) {
+					continue;
 				}
-				JsonObject block = el.getAsJsonObject();
-				String type = block.has("type") ? block.get("type").getAsString() : null;
-				if ("image".equals(type) && block.has("image") && !block.has("data")) {
-					JsonElement imageEl = block.get("image");
-					List<String> relPaths = new ArrayList<>();
-					if (imageEl.isJsonArray()) {
-						for (JsonElement pathEl : imageEl.getAsJsonArray()) {
-							if (!pathEl.isJsonPrimitive() || !pathEl.getAsJsonPrimitive().isString()) {
-								return output;
-							}
-							relPaths.add(pathEl.getAsString());
-						}
-					} else if (imageEl.isJsonPrimitive() && imageEl.getAsJsonPrimitive().isString()) {
-						relPaths.add(imageEl.getAsString());
-					} else {
-						return output;
+				JsonObject part = partElement.getAsJsonObject();
+				removeFileReference(part.get("mediaInfo"));
+				removeFileReference(part.get("media_info"));
+				for (String toolResultKey : List.of("toolResult", "tool_result")) {
+					JsonElement toolResult = part.get(toolResultKey);
+					if (toolResult == null || !toolResult.isJsonObject()) {
+						continue;
 					}
-					if (relPaths.isEmpty()) {
-						return output;
+					JsonElement output = toolResult.getAsJsonObject().get("output");
+					if (output != null && output.isJsonPrimitive() && output.getAsJsonPrimitive().isString()) {
+						toolResult.getAsJsonObject().addProperty("output",
+								resolveToolOutputFileRefs(output.getAsString(), null));
 					}
-					for (String relPath : relPaths) {
-						Path resolvedPath = Utility.resolveContainedFile(roomFolderPath, relPath);
-						String absPath = resolvedPath.toString();
-						String format = MessageInputMedia.extractFormat(absPath);
-						String mime = MessageInputMedia.guessMimeType(absPath, format);
-						String b64 = MessageInputMedia.encodeFileToBase64(absPath);
-						if (b64.isEmpty()) {
-							return output;
-						}
-						String blockType = mime.startsWith("image/") ? "image" : "document";
-						JsonObject inlined = new JsonObject();
-						inlined.addProperty("type", blockType);
-						inlined.addProperty("data", b64);
-						inlined.addProperty("mimeType", mime);
-						resolved.add(inlined);
-						anyResolved = true;
-					}
-				} else {
-					resolved.add(block);
 				}
 			}
+		}
+		return messages.toString();
+	}
 
-			if (!anyResolved) {
-				return output;
-			}
-			JsonObject out = new JsonObject();
-			out.add(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY, resolved);
-			return out.toString();
+	/**
+	 * Writes the file a model call sends by its path: its checked absolute path,
+	 * and its size as the file holds it now, left out when it cannot be read.
+	 */
+	private static void addFileReference(JsonObject holder, Path file) {
+		holder.addProperty(FILE_PATH, file.toString());
+		try {
+			holder.addProperty(FILE_SIZE, Files.size(file));
+		} catch (IOException e) {
+			classLogger.warn("Could not read the size of the file {} sent by its path: {}",
+					Utility.cleanLogString(file.toString()), e.getMessage());
+		}
+	}
 
-		} catch (Exception e) {
-			// Not the expected format or parse error - pass through unchanged
+	/**
+	 * Removes the file reference keys from a media or tool output block.
+	 *
+	 * @return whether the block held either key
+	 */
+	private static boolean removeFileReference(JsonElement holder) {
+		if (holder == null || !holder.isJsonObject()) {
+			return false;
+		}
+		boolean removedPath = holder.getAsJsonObject().remove(FILE_PATH) != null;
+		boolean removedSize = holder.getAsJsonObject().remove(FILE_SIZE) != null;
+		return removedPath || removedSize;
+	}
+
+	/**
+	 * Rewrites a {@code SEMOSSMultimodalToolResponse} envelope in a tool output for
+	 * Python. Each {@code {"type":"image","image":[...]}} reference block becomes
+	 * one {@code image} or {@code document} block per path, holding the file's
+	 * checked absolute path in filePath, its size in fileSize and its MIME type,
+	 * for Python to read. Python reads every filePath it is given, and tool output
+	 * comes from tools and clients, so a filePath or fileSize already in the output
+	 * is removed. Returns the original string when it is not an envelope or nothing
+	 * changes.
+	 *
+	 * @param output         the tool output
+	 * @param roomFolderPath the room folder references resolve in, or null to only
+	 *                       remove file paths
+	 * @return the output Python receives
+	 */
+	static String resolveToolOutputFileRefs(String output, String roomFolderPath) {
+		JsonObject parsed;
+		try {
+			parsed = JsonParser.parseString(output).getAsJsonObject();
+		} catch (RuntimeException e) {
+			// Not an envelope
 			return output;
 		}
+		JsonElement blocksElement = parsed.get(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY);
+		if (blocksElement == null || !blocksElement.isJsonArray()) {
+			return output;
+		}
+		JsonArray blocks = blocksElement.getAsJsonArray();
+		boolean removed = false;
+		for (JsonElement block : blocks) {
+			if (removeFileReference(block)) {
+				removed = true;
+			}
+		}
+		String resolved = null;
+		if (roomFolderPath != null) {
+			try {
+				resolved = resolveImageRefs(blocks, roomFolderPath);
+			} catch (RuntimeException e) {
+				// A block not in the expected shape leaves its references unresolved
+				resolved = null;
+			}
+		}
+		if (resolved != null) {
+			return resolved;
+		}
+		return removed ? parsed.toString() : output;
+	}
+
+	/**
+	 * Turns each image reference block of an envelope into one block per referenced
+	 * file in the room folder, holding the file's checked absolute path, its size
+	 * and its MIME type.
+	 *
+	 * @param blocks         the envelope's blocks
+	 * @param roomFolderPath the room folder the references resolve in
+	 * @return the rewritten envelope, or null when there is no reference or one
+	 *         does not name a file in the room folder
+	 */
+	private static String resolveImageRefs(JsonArray blocks, String roomFolderPath) {
+		JsonArray resolved = new JsonArray();
+		boolean anyResolved = false;
+		for (JsonElement el : blocks) {
+			if (!el.isJsonObject()) {
+				return null;
+			}
+			JsonObject block = el.getAsJsonObject();
+			String type = block.has("type") ? block.get("type").getAsString() : null;
+			if (!"image".equals(type) || !block.has("image") || block.has("data")) {
+				resolved.add(block);
+				continue;
+			}
+			JsonElement imageEl = block.get("image");
+			List<String> relPaths = new ArrayList<>();
+			if (imageEl.isJsonArray()) {
+				for (JsonElement pathEl : imageEl.getAsJsonArray()) {
+					if (!pathEl.isJsonPrimitive() || !pathEl.getAsJsonPrimitive().isString()) {
+						return null;
+					}
+					relPaths.add(pathEl.getAsString());
+				}
+			} else if (imageEl.isJsonPrimitive() && imageEl.getAsJsonPrimitive().isString()) {
+				relPaths.add(imageEl.getAsString());
+			}
+			if (relPaths.isEmpty()) {
+				return null;
+			}
+			for (String relPath : relPaths) {
+				Path file;
+				try {
+					file = Utility.resolveContainedFile(roomFolderPath, relPath);
+				} catch (IOException | IllegalArgumentException e) {
+					return null;
+				}
+				String absPath = file.toString();
+				String mime = MessageInputMedia.guessMimeType(absPath, MessageInputMedia.extractFormat(absPath));
+				JsonObject reference = new JsonObject();
+				reference.addProperty("type", mime.startsWith("image/") ? "image" : "document");
+				addFileReference(reference, file);
+				reference.addProperty("mimeType", mime);
+				resolved.add(reference);
+				anyResolved = true;
+			}
+		}
+		if (!anyResolved) {
+			return null;
+		}
+		JsonObject out = new JsonObject();
+		out.add(MCPUtility.SEMOSS_MULTIMODAL_TOOL_RESPONSE_KEY, resolved);
+		return out.toString();
 	}
 
 	/**

@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -88,7 +89,7 @@ class WorkRoutineRoomUnitTests {
 	private MockedStatic<ModelInferenceLogsUtils> logs;
 	private User user;
 	private Insight insight;
-	private final Map<String, String> owners = new HashMap<>();
+	private final Map<String, Pair<String, String>> owners = new HashMap<>();
 	private final Map<String, String> messages = new HashMap<>();
 	private final Map<String, String> projects = new HashMap<>();
 	private final Map<String, Map<String, Object>> options = new HashMap<>();
@@ -101,16 +102,18 @@ class WorkRoutineRoomUnitTests {
 		IRDBMSEngine engine = mock(IRDBMSEngine.class);
 		when(engine.getConnection()).thenReturn(connection);
 		when(engine.getQueryUtil()).thenReturn(SqlQueryUtilFactory.initialize(RdbmsTypeEnum.H2_DB));
-		when(engine.getPreparedStatement(anyString())).thenAnswer(call -> connection.prepareStatement(call.getArgument(0)));
+		when(engine.getPreparedStatement(anyString()))
+				.thenAnswer(call -> connection.prepareStatement(call.getArgument(0)));
 		registry = mockStatic(SystemEngineRegistry.class);
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		try (Statement statement = connection.createStatement()) {
 			for (String table : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
 					"WORK_CUSTOM_ROUTINE", "WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE")) {
-				statement.execute("CREATE TABLE " + table + " (OWNER_ID VARCHAR, OWNER_TYPE VARCHAR, ROUTINE_ID VARCHAR, "
-						+ "SETTINGS_JSON CLOB, ENABLED BOOLEAN, RUN_STATUS VARCHAR, STARTED_AT TIMESTAMP, "
-						+ "FINISHED_AT TIMESTAMP, LAST_SUCCESS_AT TIMESTAMP, ROOM_ID VARCHAR, RUN_ID VARCHAR, "
-						+ "SUMMARY CLOB, ERROR CLOB, ERROR_CAUSE VARCHAR, UPDATED_AT TIMESTAMP)");
+				statement.execute(
+						"CREATE TABLE " + table + " (OWNER_ID VARCHAR, OWNER_TYPE VARCHAR, ROUTINE_ID VARCHAR, "
+								+ "SETTINGS_JSON CLOB, ENABLED BOOLEAN, RUN_STATUS VARCHAR, STARTED_AT TIMESTAMP, "
+								+ "FINISHED_AT TIMESTAMP, LAST_SUCCESS_AT TIMESTAMP, ROOM_ID VARCHAR, RUN_ID VARCHAR, "
+								+ "SUMMARY CLOB, ERROR CLOB, ERROR_CAUSE VARCHAR, UPDATED_AT TIMESTAMP)");
 			}
 		}
 		user = owner("owner-one");
@@ -121,36 +124,37 @@ class WorkRoutineRoomUnitTests {
 		models = mockStatic(BrainTopicModel.class);
 		models.when(() -> BrainTopicModel.engine(any())).thenReturn("collaboration-model");
 		rooms = mockStatic(RoomUtils.class);
-		rooms.when(() -> RoomUtils.createRoomIfNotExists(anyString(), any(), isNull(), anyString(),
-				isNull(), anyMap(), isNull(), anyString(), isNull())).thenAnswer(call -> {
-			String id = call.getArgument(0);
-			Insight caller = call.getArgument(1);
-			String ownerId = caller.getUser().getPrimaryLoginToken().getId();
-			if (owners.containsKey(id) && !ownerId.equals(owners.get(id))) {
-				throw new IllegalArgumentException("Room is not valid for this user");
-			}
-			owners.putIfAbsent(id, ownerId);
-			messages.putIfAbsent(id, "[]");
-			projects.putIfAbsent(id, call.getArgument(7));
-			options.putIfAbsent(id, call.getArgument(5));
-			return storedRoom(id);
-		});
+		rooms.when(() -> RoomUtils.createRoomIfNotExists(anyString(), any(), isNull(), anyString(), isNull(), anyMap(),
+				isNull(), anyString(), isNull())).thenAnswer(call -> {
+					String id = call.getArgument(0);
+					Insight caller = call.getArgument(1);
+					Pair<String, String> owner = User.getPrimaryUserIdAndTypePair(caller.getUser());
+					if (owners.containsKey(id) && !owner.equals(owners.get(id))) {
+						throw new IllegalArgumentException("Room is not valid for this user");
+					}
+					owners.putIfAbsent(id, owner);
+					messages.putIfAbsent(id, "[]");
+					projects.putIfAbsent(id, call.getArgument(7));
+					options.putIfAbsent(id, call.getArgument(5));
+					return storedRoom(id);
+				});
 		logs = mockStatic(ModelInferenceLogsUtils.class);
 		logs.when(() -> ModelInferenceLogsUtils.doCheckRoomExists(anyString()))
 				.thenAnswer(call -> owners.containsKey(call.getArgument(0)));
-		logs.when(() -> ModelInferenceLogsUtils.getRoomById(anyString(), anyString())).thenAnswer(call -> {
+		logs.when(() -> ModelInferenceLogsUtils.getRoomById(anyString(), any())).thenAnswer(call -> {
 			String id = call.getArgument(0);
 			return call.getArgument(1).equals(owners.get(id)) ? storedRoom(id) : null;
 		});
-		logs.when(() -> ModelInferenceLogsUtils.llm2_updateRoomMessages(anyString(), anyString(), anyString())).thenAnswer(call -> {
-			writes++;
-			if (failPersist) {
-				return false;
-			}
-			assertEquals(owners.get(call.getArgument(0)), call.getArgument(1));
-			messages.put(call.getArgument(0), call.getArgument(2));
-			return true;
-		});
+		logs.when(() -> ModelInferenceLogsUtils.llm2_updateRoomMessages(anyString(), any(), anyString()))
+				.thenAnswer(call -> {
+					writes++;
+					if (failPersist) {
+						return false;
+					}
+					assertEquals(owners.get(call.getArgument(0)), call.getArgument(1));
+					messages.put(call.getArgument(0), call.getArgument(2));
+					return true;
+				});
 	}
 
 	@AfterEach
@@ -196,7 +200,7 @@ class WorkRoutineRoomUnitTests {
 		InputMessage followup = InputMessage.builder(room).withText("Which meetings need preparation?").build();
 		followup.setParentMessageId(room.getMessages().getFirst().getMessageId());
 		room.getMessages().add(followup);
-		RoomMessageStore.persist(room, "owner-one");
+		RoomMessageStore.persist(room, Pair.with("owner-one", "NATIVE"));
 
 		assertEquals(id, open(WorkInboxRoutine.ID));
 		assertEquals(2, storedRoom(id).getMessages().size());
@@ -241,7 +245,8 @@ class WorkRoutineRoomUnitTests {
 			completed(other, WorkInboxRoutine.ID, STARTED, "Second owner's output");
 			String second = (String) WorkRoutineRoom.open(insight(other), WorkInboxRoutine.ID, STARTED).get("roomId");
 			assertNotEquals(first, second);
-			assertEquals("Second owner's output", ((ResponseMessage) storedRoom(second).getMessages().getFirst()).getContent());
+			assertEquals("Second owner's output",
+					((ResponseMessage) storedRoom(second).getMessages().getFirst()).getContent());
 		} finally {
 			other.removeUserMemory();
 		}
@@ -276,7 +281,8 @@ class WorkRoutineRoomUnitTests {
 		try (MockedStatic<AutomationRunStore> history = runHistory(WorkExpenseRoutine.KIND, "run-1",
 				AutomationConstants.STATUS_SUCCESS)) {
 			assertEquals("automation-room", open(WorkExpenseRoutine.ID));
-			assertEquals("agent-room", WorkRoutineRoom.open(insight, WorkExpenseRoutine.ID, null, "run-1").get("roomId"));
+			assertEquals("agent-room",
+					WorkRoutineRoom.open(insight, WorkExpenseRoutine.ID, null, "run-1").get("roomId"));
 			assertThrows(IllegalArgumentException.class,
 					() -> WorkRoutineRoom.open(insight(other), WorkExpenseRoutine.ID, null, "run-1"));
 			rooms.verifyNoInteractions();
@@ -316,8 +322,8 @@ class WorkRoutineRoomUnitTests {
 		String latest = open(WorkInboxRoutine.ID);
 		CollaborationDbUtils.update("UPDATE WORK_INBOX_ROUTINE SET RUN_ID = ?", "run-1");
 		List<String> closed = new ArrayList<>();
-		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString())).thenAnswer(call -> {
-			assertEquals("owner-one", call.getArgument(0));
+		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString())).thenAnswer(call -> {
+			assertEquals(Pair.with("owner-one", "NATIVE"), call.getArgument(0));
 			closed.add(call.getArgument(1));
 			return true;
 		});
@@ -342,7 +348,7 @@ class WorkRoutineRoomUnitTests {
 	@Test
 	void aChatThatCannotBeDeletedKeepsTheRunToTryAgain() {
 		completed(user, WorkInboxRoutine.ID, STARTED, "Saved output");
-		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString())).thenReturn(false);
+		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString())).thenReturn(false);
 		try (MockedStatic<AutomationRunStore> history = runHistory("run-1", AutomationConstants.STATUS_SUCCESS)) {
 			assertThrows(IllegalStateException.class,
 					() -> WorkRoutineRoom.deleteRun(insight, WorkInboxRoutine.ID, "run-1"));
@@ -353,12 +359,15 @@ class WorkRoutineRoomUnitTests {
 	@Test
 	void deletingEveryRunTakesEachRoutinesRunsRoomsAndScheduleIncludingTheOwnersOwn() throws Exception {
 		completed(user, WorkInboxRoutine.ID, STARTED, "Saved output");
-		CollaborationDbUtils.update("INSERT INTO WORK_CUSTOM_ROUTINE (OWNER_ID, OWNER_TYPE, ROUTINE_ID, SETTINGS_JSON, ENABLED) "
-				+ "VALUES (?, ?, ?, ?, ?)", "owner-one", AuthProvider.NATIVE.getLabel(), "custom-1", "{}", true);
+		CollaborationDbUtils.update(
+				"INSERT INTO WORK_CUSTOM_ROUTINE (OWNER_ID, OWNER_TYPE, ROUTINE_ID, SETTINGS_JSON, ENABLED) "
+						+ "VALUES (?, ?, ?, ?, ?)",
+				"owner-one", AuthProvider.NATIVE.getLabel(), "custom-1", "{}", true);
 		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(true);
-		utility.when(() -> Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT)).thenReturn("https://semoss.test/Monolith");
+		utility.when(() -> Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT))
+				.thenReturn("https://semoss.test/Monolith");
 		List<String> closed = new ArrayList<>();
-		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString())).thenAnswer(call -> {
+		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString())).thenAnswer(call -> {
 			closed.add(call.getArgument(1));
 			return true;
 		});
@@ -386,14 +395,15 @@ class WorkRoutineRoomUnitTests {
 			assertTrue(closed.containsAll(List.of("agent-room", "loop-room", "custom-agent-room")));
 			history.verify(() -> AutomationRunStore.deleteRuns(scope, custom));
 			verify(scheduler, times(6)).deleteJob(any());
-			recipes.verify(() -> SchedulerDatabaseUtility.removeFromJobRecipesTable(anyString(), anyString()), times(6));
+			recipes.verify(() -> SchedulerDatabaseUtility.removeFromJobRecipesTable(anyString(), anyString()),
+					times(6));
 		}
 	}
 
 	@Test
 	void deletingEveryRunAlsoTakesTheRunsOfOwnRoutinesDeletedWithoutThem() {
 		List<String> closed = new ArrayList<>();
-		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString())).thenAnswer(call -> {
+		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString())).thenAnswer(call -> {
 			closed.add(call.getArgument(1));
 			return true;
 		});
@@ -401,10 +411,13 @@ class WorkRoutineRoomUnitTests {
 		String gone = WorkCustomRoutine.KIND.automationId() + ":gone-1";
 		try (MockedStatic<AutomationRunStore> history = mockStatic(AutomationRunStore.class);
 				MockedStatic<AgentCodeExecutionContext> code = mockStatic(AgentCodeExecutionContext.class)) {
-			// no row names that routine any more; the owner's other automations in the scope are not Collaboration's
-			history.when(() -> AutomationRunStore.getRunsForProject(scope, -1)).thenReturn(List.of(
-					Map.of(AutomationConstants.RUN_ID, "run-g", AutomationConstants.AUTOMATION_ID, gone),
-					Map.of(AutomationConstants.RUN_ID, "run-x", AutomationConstants.AUTOMATION_ID, "owners-automation")));
+			// no row names that routine any more; the owner's other automations in the
+			// scope are not Collaboration's
+			history.when(() -> AutomationRunStore.getRunsForProject(scope, -1))
+					.thenReturn(List.of(
+							Map.of(AutomationConstants.RUN_ID, "run-g", AutomationConstants.AUTOMATION_ID, gone),
+							Map.of(AutomationConstants.RUN_ID, "run-x", AutomationConstants.AUTOMATION_ID,
+									"owners-automation")));
 			history.when(() -> AutomationRunStore.getRunsForAutomation(scope, gone, -1))
 					.thenReturn(List.of(Map.of(AutomationConstants.RUN_ID, "run-g")));
 			history.when(() -> AutomationRunStore.getNodeOutputsForRun("run-g"))
@@ -421,13 +434,16 @@ class WorkRoutineRoomUnitTests {
 
 	@Test
 	void deletingAnOwnRoutineStopsItsRunAndTakesItsRunsRoomsAndSchedule() throws Exception {
-		CollaborationDbUtils.update("INSERT INTO WORK_CUSTOM_ROUTINE (OWNER_ID, OWNER_TYPE, ROUTINE_ID, SETTINGS_JSON, ENABLED, "
-				+ "RUN_STATUS, STARTED_AT, RUN_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", "owner-one", AuthProvider.NATIVE.getLabel(),
-				"custom-1", "{}", true, "running", CollaborationDbUtils.toTimestamp(STARTED, "startedAt"), "run-c");
+		CollaborationDbUtils.update(
+				"INSERT INTO WORK_CUSTOM_ROUTINE (OWNER_ID, OWNER_TYPE, ROUTINE_ID, SETTINGS_JSON, ENABLED, "
+						+ "RUN_STATUS, STARTED_AT, RUN_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				"owner-one", AuthProvider.NATIVE.getLabel(), "custom-1", "{}", true, "running",
+				CollaborationDbUtils.toTimestamp(STARTED, "startedAt"), "run-c");
 		registry.when(SystemEngineRegistry::isSchedulerDbLoaded).thenReturn(true);
-		utility.when(() -> Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT)).thenReturn("https://semoss.test/Monolith");
+		utility.when(() -> Utility.getDIHelperProperty(Constants.SCHEDULER_ENDPOINT))
+				.thenReturn("https://semoss.test/Monolith");
 		List<String> closed = new ArrayList<>();
-		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString())).thenAnswer(call -> {
+		logs.when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString())).thenAnswer(call -> {
 			closed.add(call.getArgument(1));
 			return true;
 		});
@@ -437,7 +453,8 @@ class WorkRoutineRoomUnitTests {
 		SchedulerFactorySingleton factory = mock(SchedulerFactorySingleton.class);
 		when(factory.getScheduler()).thenReturn(scheduler);
 		try (MockedStatic<AutomationRunStore> history = mockStatic(AutomationRunStore.class);
-				MockedStatic<RunAutomationDefinitionReactor> automations = mockStatic(RunAutomationDefinitionReactor.class);
+				MockedStatic<RunAutomationDefinitionReactor> automations = mockStatic(
+						RunAutomationDefinitionReactor.class);
 				MockedStatic<AgentCodeExecutionContext> code = mockStatic(AgentCodeExecutionContext.class);
 				MockedStatic<SchedulerFactorySingleton> factories = mockStatic(SchedulerFactorySingleton.class);
 				MockedStatic<SchedulerDatabaseUtility> recipes = mockStatic(SchedulerDatabaseUtility.class)) {
@@ -468,17 +485,21 @@ class WorkRoutineRoomUnitTests {
 
 	@Test
 	void deletingEveryRunRefusesWhileARoutineRunsAndDeletesNothing() {
-		CollaborationDbUtils.update("INSERT INTO WORK_INBOX_ROUTINE (OWNER_ID, OWNER_TYPE, SETTINGS_JSON, ENABLED, RUN_STATUS, "
-				+ "STARTED_AT) VALUES (?, ?, ?, ?, ?, ?)", "owner-one", AuthProvider.NATIVE.getLabel(), "{}", true, "running",
-				CollaborationDbUtils.now());
+		CollaborationDbUtils.update(
+				"INSERT INTO WORK_INBOX_ROUTINE (OWNER_ID, OWNER_TYPE, SETTINGS_JSON, ENABLED, RUN_STATUS, "
+						+ "STARTED_AT) VALUES (?, ?, ?, ?, ?, ?)",
+				"owner-one", AuthProvider.NATIVE.getLabel(), "{}", true, "running", CollaborationDbUtils.now());
 		try (MockedStatic<AutomationRunStore> history = mockStatic(AutomationRunStore.class)) {
 			assertThrows(IllegalStateException.class, () -> WorkRoutineRoom.deleteAll(user));
 			history.verify(() -> AutomationRunStore.deleteRuns(anyString(), anyString()), never());
-			logs.verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString()), never());
+			logs.verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString()), never());
 		}
 	}
 
-	/** The scheduler's record of one of the owner's inbox runs: its output and the rooms its agent worked in. */
+	/**
+	 * The scheduler's record of one of the owner's inbox runs: its output and the
+	 * rooms its agent worked in.
+	 */
 	private MockedStatic<AutomationRunStore> runHistory(String runId, String status) {
 		return runHistory(WorkInboxRoutine.KIND, runId, status);
 	}
@@ -524,7 +545,7 @@ class WorkRoutineRoomUnitTests {
 	private Room storedRoom(String id) {
 		Room room = new Room();
 		room.setId(id);
-		room.setUserId(owners.get(id));
+		room.setUserIdAndType(owners.get(id));
 		room.setProjectId(projects.get(id));
 		room.setOptionsMap(options.get(id));
 		room.setMessages(RoomMessageStore.loadFromPersistedJson(room, messages.get(id)));

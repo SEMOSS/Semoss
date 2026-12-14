@@ -363,7 +363,7 @@ class AgentEngineChainUnitTests extends AbstractSecurityUtilsUnitTestsSetup {
 		token.setUsername(id);
 		token.setEmail(id + "@test.com");
 		token.setProvider(AuthProvider.NATIVE);
-		assertTrue(SecurityUpdateUtils.registerUser(id, id, id + "@test.com", "Test123!",
+		assertTrue(SecurityUpdateUtils.registerUser(null, id, id, id + "@test.com", "Test123!",
 				AuthProvider.NATIVE.getLabel(), "5555555555", "001", "US", false, false, false, null));
 		User user = new User();
 		user.setPrimaryLogin(AuthProvider.NATIVE);

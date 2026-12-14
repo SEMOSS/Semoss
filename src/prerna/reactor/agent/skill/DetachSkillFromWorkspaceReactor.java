@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.agent.skill;
 
+import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -38,7 +39,6 @@ import prerna.auth.utils.CatalogDependencyRole;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
-import prerna.engine.impl.model.inferencetracking.reactors.workspaces.AbstractWorkspaceReactor;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
@@ -54,8 +54,11 @@ import prerna.util.ValueUtils;
 /**
  * Detaches a skill from a workspace. Mirrors
  * {@link AttachSkillToWorkspaceReactor}: removes the
- * {@code WORKSPACE_RESOURCE__} row, the matching {@code CONFIG_JSON.skills[]}
- * entry, and the {@code CATALOGDEPENDENCIES} entry.
+ * {@code WORKSPACE_RESOURCE__} row and the matching
+ * {@code CONFIG_JSON.skills[]} entry in one write
+ * ({@link ModelInferenceLogsUtils#detachSkillFromWorkspace(String, String)}),
+ * then the {@code CATALOGDEPENDENCIES} entry; a dependency write that fails is
+ * a warning in the reply.
  *
  * <p>
  * No-op when the attachment does not exist. Does not delete the skill itself;
@@ -104,22 +107,17 @@ public class DetachSkillFromWorkspaceReactor extends AbstractReactor {
 					"Workspace " + workspaceId + " does not exist or user does not have permission to edit it");
 		}
 
+		int deleted;
+		try {
+			deleted = ModelInferenceLogsUtils.detachSkillFromWorkspace(workspaceId, skillId);
+		} catch (SQLException e) {
+			throw new IllegalArgumentException("Failed to detach skill from workspace: " + e.getMessage(), e);
+		}
+
 		Map<String, Object> response = new HashMap<>();
 		response.put("workspace_id", workspaceId);
-
-		int deleted = ModelInferenceLogsUtils.deleteWorkspaceResource(workspaceId, skillId,
-				AbstractWorkspaceReactor.SKILL_RESOURCE_TYPE);
 		response.put("skill_id", skillId);
 		response.put("removed", deleted > 0);
-
-		try {
-			ModelInferenceLogsUtils.removeSkillFromWorkspaceConfigJson(workspaceId, skillId);
-		} catch (Exception mirrorEx) {
-			classLogger.warn(
-					"Detached skill '{}' from workspace '{}' but failed to mirror removal out of CONFIG_JSON.skills",
-					skillId, workspaceId, mirrorEx);
-			response.put("warning", "Skill detached but CONFIG_JSON sync failed: " + mirrorEx.getMessage());
-		}
 
 		if (deleted > 0) {
 			try {

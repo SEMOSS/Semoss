@@ -182,15 +182,15 @@ public final class ConnectorScopeAccess {
 	 * them.
 	 *
 	 * @param provider the provider
-	 * @param key      its key in social.properties, such as {@code ms}
+	 * @param key      its key in social.properties, such as {@code microsoft}
 	 * @return the scopes, normalized
 	 */
 	private static Set<String> getRequestedScopes(AuthProvider provider, String key) {
-		String prefix = AuthProvider.getSocialPrefixForPath(key) + "_";
+		String providerKey = AuthProvider.getSocialPrefixForPath(key);
 		IAccessTokenFiller filler = provider.newTokenFiller();
 		String scope = filler instanceof AbstractOAuthTokenFiller
-				? ((AbstractOAuthTokenFiller) filler).getRequestedScope(prefix)
-				: SocialPropertiesUtil.getInstance().getProperty(prefix + "scope");
+				? ((AbstractOAuthTokenFiller) filler).getRequestedScope(providerKey)
+				: SocialPropertiesUtil.getInstance().getProviderProperty(providerKey, "scope");
 
 		Set<String> requested = new HashSet<>();
 		if (scope == null) {

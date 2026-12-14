@@ -41,6 +41,12 @@ for building project client apps. Every variant already sets `UNOSERVER` and
 `NODE_SERVER_ENDPOINT` to their container names, so bringing them up is all it
 takes to turn those features on.
 
+## SAML login
+
+[keycloak/](keycloak/) runs a Keycloak login server next to a single-node
+variant, set up so you can sign in to SEMOSS with SAML right away. See
+[keycloak/README.md](keycloak/README.md).
+
 ## Usage
 
 All variants attach to a shared Docker network named `semoss-net` (so the optional

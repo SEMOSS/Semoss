@@ -60,6 +60,14 @@ class MaskingPatternConverterUnitTests {
 	}
 
 	@Test
+	void masksASecretInAListOfAssignments() {
+		assertEquals("jdbc:athena://AwsRegion=us-east-1;User=AKIA;Password=" + MASK, MaskingPatternConverter
+				.mask("jdbc:athena://AwsRegion=us-east-1;User=AKIA;Password=wJalr;XUt/nFE;Schema=default"));
+		assertEquals("url=jdbc:sqlserver://db;encrypt=true;password=" + MASK + ", retries=2",
+				MaskingPatternConverter.mask("url=jdbc:sqlserver://db;encrypt=true;password=x, retries=2"));
+	}
+
+	@Test
 	void leavesValuesUnderOtherKeys() {
 		String message = "Opened engine ENGINE=abc with MAX_TOKENS=1000 and \"model\":\"gpt\"";
 

@@ -48,7 +48,9 @@ class AdminThemeUtilsUnitTests {
 
 	@Test
 	void requiresAdminAndPreservesSerializedThemeText() throws Exception {
-		try (var db = new JdbcTestDatabase(); var admin = mockStatic(SecurityAdminUtils.class)) {
+		try (var db = new JdbcTestDatabase();
+				var admin = mockStatic(SecurityAdminUtils.class);
+				var playground = mockStatic(PlaygroundThemeUtils.class)) {
 			User user = mock(User.class);
 			assertNull(AdminThemeUtils.getInstance(user));
 			verify(db.engine, never()).getConnection();
@@ -101,6 +103,54 @@ class AdminThemeUtilsUnitTests {
 			assertTrue(themes.setActiveTheme("x' OR '1'='1"));
 			assertEquals(0, db.count("ADMIN_THEME WHERE IS_ACTIVE"));
 			assertEquals(2, refreshes[0]);
+		}
+	}
+
+	@Test
+	void everyWriteThatCanChangeTheActiveThemeSavesItAndRefreshesTheCache() throws Exception {
+		try (var db = new JdbcTestDatabase();
+				var admin = mockStatic(SecurityAdminUtils.class);
+				var playground = mockStatic(PlaygroundThemeUtils.class)) {
+			User user = mock(User.class);
+			admin.when(() -> SecurityAdminUtils.userIsAdmin(user)).thenReturn(true);
+			var themes = AdminThemeUtils.getInstance(user);
+			db.execute("CREATE TABLE ADMIN_THEME (ID VARCHAR, THEME_NAME VARCHAR, THEME_MAP CLOB, IS_ACTIVE BOOLEAN)",
+					"INSERT INTO ADMIN_THEME VALUES ('old','old',NULL,TRUE),('other','other',NULL,FALSE)");
+			db.manual();
+
+			// clearing the active theme leaves none active
+			assertTrue(themes.setAllThemesInactive());
+			assertEquals(0, db.count("ADMIN_THEME WHERE IS_ACTIVE"));
+			playground.verify(PlaygroundThemeUtils::refreshCacheFromActiveTheme, times(1));
+
+			// a new active theme is the only active one, saved in one commit
+			String created = themes.createAdminTheme("new", "{}", true);
+			assertNotNull(created);
+			verify(db.connection, times(2)).commit();
+			assertEquals(created, db.value("SELECT ID FROM ADMIN_THEME WHERE IS_ACTIVE"));
+			playground.verify(PlaygroundThemeUtils::refreshCacheFromActiveTheme, times(2));
+
+			// a new inactive theme cannot change the active one
+			assertNotNull(themes.createAdminTheme("idle", "{}", false));
+			assertEquals(created, db.value("SELECT ID FROM ADMIN_THEME WHERE IS_ACTIVE"));
+			playground.verify(PlaygroundThemeUtils::refreshCacheFromActiveTheme, times(2));
+
+			// editing another theme to active moves the active theme to it
+			assertTrue(themes.editAdminTheme("other", "other", "{}", true));
+			assertEquals("other", db.value("SELECT ID FROM ADMIN_THEME WHERE IS_ACTIVE"));
+			assertEquals(1, db.count("ADMIN_THEME WHERE IS_ACTIVE"));
+			playground.verify(PlaygroundThemeUtils::refreshCacheFromActiveTheme, times(3));
+
+			// editing the active theme to inactive leaves none active
+			assertTrue(themes.editAdminTheme("other", "other", "{}", false));
+			assertEquals(0, db.count("ADMIN_THEME WHERE IS_ACTIVE"));
+			playground.verify(PlaygroundThemeUtils::refreshCacheFromActiveTheme, times(4));
+
+			// deleting a theme refreshes the cache, since it may have been the active one
+			assertTrue(themes.setActiveTheme(created));
+			assertTrue(themes.deleteAdminTheme(created));
+			assertEquals(0, db.count("ADMIN_THEME WHERE IS_ACTIVE"));
+			playground.verify(PlaygroundThemeUtils::refreshCacheFromActiveTheme, times(6));
 		}
 	}
 

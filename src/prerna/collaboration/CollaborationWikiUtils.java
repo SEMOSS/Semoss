@@ -32,6 +32,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -43,6 +45,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -55,7 +61,10 @@ import org.javatuples.Pair;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
+import prerna.cluster.util.ClusterUtil;
 import prerna.util.AssetUtility;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
 /**
  * Helpers for the owner's persistent OKF v0.2 Markdown knowledge wiki stored at
@@ -68,13 +77,27 @@ public final class CollaborationWikiUtils {
 
 	public static final String WIKI_DIR = "llm-wiki";
 	private static final String SOURCES_PREFIX = "references/sources/";
+	private static final String ARCHIVE_PREFIX = "_archive/";
+	private static final int WIKI_VERSION = 2;
+	private static final List<String> FOLDERS = List.of("concepts", "analyses", "references", "references/sources");
 	private static final Set<String> SYSTEM_FILES = Set.of("index.md", "log.md", "schema.md");
 	private static final Pattern ARCHIVE_LOG = Pattern.compile("^log-\\d{4}\\.md$");
 	private static final Pattern INLINE_AT = Pattern.compile("\\bat\\s*:\\s*([^,}\\r\\n]+)");
-	private static final int MAX_PROMPT_INDEX_LINES = 80;
-	private static final int MAX_PROMPT_INDEX_CHARS = 4_000;
+	private static final int MAX_PROMPT_INDEX_LINES = 50;
+	private static final int MAX_PROMPT_INDEX_CHARS = 2_500;
+	// a burst of wiki writes becomes one push this long after the first
+	private static final long PUSH_DELAY_SECONDS = 10;
+	private static final ScheduledExecutorService PUSHER = Executors.newSingleThreadScheduledExecutor(r -> {
+		Thread t = new Thread(r, "wiki-cluster-push");
+		t.setDaemon(true);
+		return t;
+	});
+	// asset projects with a push waiting, and what the wiki looked like at each one's last push
+	private static final Set<String> PUSH_PENDING = ConcurrentHashMap.newKeySet();
+	private static final Map<String, Long> PUSHED = new ConcurrentHashMap<>();
 	private static final int MAX_RECENT_LOG_LINES = 25;
 	private static final int MAX_SUMMARY_CHARS = 180;
+	public static final int DEFAULT_MAX_ACTIVE_PAGES = 40;
 	private static final String GENERATOR = "semoss-agent/llm-wiki";
 
 	private CollaborationWikiUtils() {
@@ -101,6 +124,11 @@ public final class CollaborationWikiUtils {
 	 * hand, can be reverted. A problem is logged and no more. Only the wiki folder is committed.
 	 */
 	public static void snapshot(User user, String message) {
+		commit(user, message);
+		schedulePush(user);
+	}
+
+	private static void commit(User user, String message) {
 		Path root = wikiDir(user);
 		if (root == null || !Files.isRegularFile(root.resolve("index.md"), LinkOption.NOFOLLOW_LINKS)) {
 			return;
@@ -135,6 +163,62 @@ public final class CollaborationWikiUtils {
 				classLogger.error("A change to the wiki could not be recorded in git", e);
 			}
 		}
+	}
+
+	/**
+	 * On a cluster, queues a push of the owner's asset project when the wiki differs from what was last pushed, so
+	 * pages survive a pod restart. Pushes are delayed and merged, and a failed one is logged and no more.
+	 */
+	private static void schedulePush(User user) {
+		if (!ClusterUtil.IS_CLUSTER) {
+			return;
+		}
+		Path root = wikiDir(user);
+		if (root == null || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		String projectId = user.getAssetProjectId(user.getPrimaryLogin());
+		Long last = PUSHED.get(projectId);
+		if (last != null && last == fingerprint(root)) {
+			return;
+		}
+		if (PUSH_PENDING.add(projectId)) {
+			PUSHER.schedule(() -> pushNow(projectId, root), PUSH_DELAY_SECONDS, TimeUnit.SECONDS);
+		}
+	}
+
+	private static void pushNow(String projectId, Path root) {
+		// cleared first, so a write during the push queues another
+		PUSH_PENDING.remove(projectId);
+		try {
+			long seen = fingerprint(root);
+			ClusterUtil.pushUserAsset(projectId);
+			PUSHED.put(projectId, seen);
+		} catch (Exception e) {
+			classLogger.error("The wiki could not be pushed to cluster storage", e);
+		}
+	}
+
+	/** A number that changes when any file under the wiki is added, removed, resized or touched. */
+	private static long fingerprint(Path root) {
+		long sum = 0;
+		try (Stream<Path> walk = Files.walk(root)) {
+			for (Path file : walk.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
+				long size = 0;
+				long modified = 0;
+				try {
+					size = Files.size(file);
+					modified = Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS).toMillis();
+				} catch (IOException e) {
+					// removed while walking: counts as gone
+					continue;
+				}
+				sum += (root.relativize(file).toString().hashCode() * 31L + size) * 31L + modified;
+			}
+		} catch (IOException e) {
+			classLogger.warn("Could not read the wiki to check for changes", e);
+		}
+		return sum;
 	}
 
 	/** Pages and notes the wiki keeps in git; a binary capture is not. */
@@ -221,6 +305,11 @@ public final class CollaborationWikiUtils {
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("exists", hasIndex);
 		out.put("pageCount", pages.size());
+		int version = wikiVersion(root);
+		out.put("wikiVersion", version);
+		out.put("latestWikiVersion", WIKI_VERSION);
+		out.put("activePageCount", pages.stream().filter(p -> isActiveCompiled((String) p.get("path"))).count());
+		out.put("setupState", setupState(root, version));
 		out.put("pages", pages);
 		out.put("recentLog", recentLog);
 		return out;
@@ -253,6 +342,10 @@ public final class CollaborationWikiUtils {
 
 	/** Writes a Markdown page (never overwriting immutable {@code references/sources/*}). */
 	public static Map<String, Object> writePage(User user, String relPath, String content, String logEntry) {
+		return writePage(user, relPath, content, logEntry, false);
+	}
+
+	static Map<String, Object> writePage(User user, String relPath, String content, String logEntry, boolean createOnly) {
 		if (content == null) {
 			throw new IllegalArgumentException("content is required");
 		}
@@ -263,11 +356,25 @@ public final class CollaborationWikiUtils {
 			if (isReadonly(rel)) {
 				throw new IllegalArgumentException("Source captures under references/sources/ are immutable: " + rel);
 			}
+			if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS) && isActiveCompiled(rel)) {
+				int activeCount = countActivePagesLocked(root);
+				int cap = maxActivePages();
+				if (activeCount >= cap) {
+					throw new IllegalArgumentException("Active notes cap reached (" + activeCount + "/" + cap
+							+ "); update an existing note or archive an inactive one first.");
+				}
+			}
 			try {
 				if (target.getParent() != null) {
 					Files.createDirectories(target.getParent());
 				}
-				Files.writeString(target, content, StandardCharsets.UTF_8);
+				if (createOnly) {
+					Files.writeString(target, content, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE_NEW);
+				} else {
+					Files.writeString(target, content, StandardCharsets.UTF_8);
+				}
+			} catch (java.nio.file.FileAlreadyExistsException e) {
+				throw new IllegalArgumentException("Note already exists: " + rel, e);
 			} catch (IOException e) {
 				throw new IllegalStateException("Could not write wiki page: " + e.getMessage(), e);
 			}
@@ -316,6 +423,211 @@ public final class CollaborationWikiUtils {
 		}
 	}
 
+	/** Moves an active compiled page into {@code _archive/}, removes it from {@code index.md}, and logs it. */
+	public static Map<String, Object> archivePage(User user, String relPath, String reason) {
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			Path target = resolveSafe(root, relPath);
+			String rel = normalizeRel(root, target);
+			if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+				throw new IllegalArgumentException("Wiki page not found: " + rel);
+			}
+			if (isSystemFile(rel) || isReadonly(rel) || isArchived(rel)) {
+				throw new IllegalArgumentException("Cannot archive system, source, or already-archived page: " + rel);
+			}
+			String destRel = ARCHIVE_PREFIX + rel;
+			Path dest = resolveSafe(root, destRel);
+			try {
+				if (dest.getParent() != null) {
+					Files.createDirectories(dest.getParent());
+				}
+				Files.move(target, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+				removeIndexEntryLocked(root, rel);
+				String note = reason == null || reason.isBlank() ? "Archived inactive note" : reason.trim();
+				prependLogLocked(root, "**Archive**: Moved `" + rel + "` to `" + destRel + "` (" + note + ").");
+			} catch (IOException e) {
+				throw new IllegalStateException("Could not archive wiki page: " + e.getMessage(), e);
+			}
+			Map<String, Object> out = new LinkedHashMap<>();
+			out.put("archived", true);
+			out.put("from", rel);
+			out.put("to", destRel);
+			return out;
+		}
+	}
+
+	/** Surgically replaces or appends one H2 section in a compiled page, preserving frontmatter and other sections. */
+	public static Map<String, Object> patchSection(User user, String relPath, String heading, String sectionContent,
+			String mode, String logEntry) {
+		String targetHeading = heading == null ? "" : heading.replaceFirst("^#+\\s*", "").trim();
+		if (targetHeading.isEmpty()) {
+			throw new IllegalArgumentException("heading is required");
+		}
+		String patchMode = mode == null || mode.isBlank() ? "replace" : mode.trim().toLowerCase(Locale.ROOT);
+		if (!"replace".equals(patchMode) && !"append".equals(patchMode)) {
+			throw new IllegalArgumentException("mode must be replace or append");
+		}
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			Path target = resolveSafe(root, relPath);
+			String rel = normalizeRel(root, target);
+			if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+				throw new IllegalArgumentException("Wiki page not found: " + rel);
+			}
+			if (isReadonly(rel)) {
+				throw new IllegalArgumentException("Source captures under references/sources/ are immutable: " + rel);
+			}
+			try {
+				String raw = Files.readString(target, StandardCharsets.UTF_8);
+				List<String> lines = new ArrayList<>(List.of(raw.split("\\R", -1)));
+				int fmEnd = -1;
+				if (!lines.isEmpty() && "---".equals(lines.get(0).trim())) {
+					for (int i = 1; i < lines.size(); i++) {
+						if ("---".equals(lines.get(i).trim())) {
+							fmEnd = i;
+							break;
+						}
+					}
+				}
+				int bodyStart = fmEnd >= 0 ? fmEnd + 1 : 0;
+				int secStart = -1;
+				int secEnd = lines.size();
+				boolean inFence = false;
+				for (int i = bodyStart; i < lines.size(); i++) {
+					String line = lines.get(i);
+					if (line.startsWith("```")) {
+						inFence = !inFence;
+					}
+					if (!inFence && line.startsWith("## ")) {
+						String found = line.substring(3).trim();
+						if (secStart < 0 && found.equalsIgnoreCase(targetHeading)) {
+							secStart = i;
+						} else if (secStart >= 0) {
+							secEnd = i;
+							break;
+						}
+					}
+				}
+				List<String> block = new ArrayList<>();
+				if (sectionContent != null && !sectionContent.isBlank()) {
+					for (String ln : sectionContent.trim().split("\\R")) {
+						block.add(ln.stripTrailing());
+					}
+				}
+				List<String> next = new ArrayList<>();
+				if (secStart >= 0) {
+					// footnote definitions that close the page stay after the new section text
+					int bodyEnd = secEnd == lines.size() ? footnotesStart(lines, secStart + 1, secEnd) : secEnd;
+					next.addAll(lines.subList(0, secStart));
+					next.add(lines.get(secStart));
+					next.add("");
+					if ("append".equals(patchMode)) {
+						List<String> existing = new ArrayList<>(lines.subList(secStart + 1, bodyEnd));
+						while (!existing.isEmpty() && existing.get(0).isBlank()) {
+							existing.remove(0);
+						}
+						while (!existing.isEmpty() && existing.get(existing.size() - 1).isBlank()) {
+							existing.remove(existing.size() - 1);
+						}
+						if (existing.size() == 1 && "_None recorded yet._".equals(existing.get(0).trim())) {
+							existing.clear();
+						}
+						next.addAll(existing);
+						// a new bullet joins the list above it without a blank line
+						boolean joinsList = !existing.isEmpty() && !block.isEmpty()
+								&& existing.get(existing.size() - 1).trim().startsWith("- ") && block.get(0).trim().startsWith("- ");
+						if (!existing.isEmpty() && !block.isEmpty() && !joinsList) {
+							next.add("");
+						}
+					}
+					next.addAll(block);
+					next.add("");
+					next.addAll(lines.subList(bodyEnd, lines.size()));
+				} else {
+					next.addAll(lines);
+					while (!next.isEmpty() && next.get(next.size() - 1).isBlank()) {
+						next.remove(next.size() - 1);
+					}
+					next.add("");
+					next.add("## " + targetHeading);
+					next.add("");
+					next.addAll(block);
+				}
+				String now = DateTimeFormatter.ISO_INSTANT
+						.format(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
+				if (fmEnd > 0) {
+					for (int i = 1; i < fmEnd && i < next.size(); i++) {
+						if (next.get(i).startsWith("generated:")) {
+							next.set(i, INLINE_AT.matcher(next.get(i)).replaceFirst("at: " + now));
+							break;
+						}
+					}
+				}
+				String updated = String.join("\n", next).stripTrailing() + "\n";
+				Files.writeString(target, updated, StandardCharsets.UTF_8);
+				String note = logEntry != null && !logEntry.isBlank() ? logEntry
+						: "**Update**: Patched `## " + targetHeading + "` in `" + rel + "` (" + patchMode + ").";
+				prependLogLocked(root, note);
+				Map<String, Object> out = new LinkedHashMap<>();
+				out.put("saved", true);
+				out.put("path", rel);
+				out.put("heading", targetHeading);
+				out.put("mode", patchMode);
+				return out;
+			} catch (IOException e) {
+				throw new IllegalStateException("Could not patch wiki page: " + e.getMessage(), e);
+			}
+		}
+	}
+
+	public static int maxActivePages() {
+		String raw = Utility.getDIHelperProperty(Constants.COLLAB_WIKI_MAX_PAGES);
+		if (raw != null && !raw.isBlank()) {
+			try {
+				return Math.max(5, Integer.parseInt(raw.trim()));
+			} catch (NumberFormatException ignored) {
+			}
+		}
+		return DEFAULT_MAX_ACTIVE_PAGES;
+	}
+
+	private static boolean isArchived(String rel) {
+		return rel.startsWith(ARCHIVE_PREFIX) || "_archive".equals(rel);
+	}
+
+	private static boolean isActiveCompiled(String rel) {
+		return rel.endsWith(".md") && !isSystemFile(rel) && !isReadonly(rel) && !isArchived(rel);
+	}
+
+	private static int countActivePagesLocked(Path root) {
+		if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+			return 0;
+		}
+		try (Stream<Path> walk = Files.walk(root)) {
+			return (int) walk.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+					.filter(p -> !isHiddenRel(root, p))
+					.map(p -> normalizeRel(root, p))
+					.filter(CollaborationWikiUtils::isActiveCompiled)
+					.count();
+		} catch (IOException e) {
+			return 0;
+		}
+	}
+
+	private static void removeIndexEntryLocked(Path root, String rel) throws IOException {
+		Path indexPath = root.resolve("index.md");
+		if (!Files.isRegularFile(indexPath, LinkOption.NOFOLLOW_LINKS)) {
+			return;
+		}
+		List<String> kept = new ArrayList<>();
+		for (String line : Files.readString(indexPath, StandardCharsets.UTF_8).split("\\R", -1)) {
+			if (!line.contains("(/" + rel + ")") && !line.contains("(" + rel + ")")) {
+				kept.add(line);
+			}
+		}
+		Files.writeString(indexPath, String.join("\n", kept).stripTrailing() + "\n", StandardCharsets.UTF_8);
+	}
+
 	/** Initializes minimal OKF v0.2 skeleton files if {@code index.md} does not exist yet. */
 	public static void ensureInitialized(User user, String title, String domain) {
 		synchronized (wikiLock(user)) {
@@ -324,28 +636,117 @@ public final class CollaborationWikiUtils {
 		}
 	}
 
-	/**
-	 * Starts the owner's notes at the end of setup: the folders, a schema, and an index titled with their first name,
-	 * scoped to their role when they gave one. Does nothing when the notes exist; a problem is logged and no more.
-	 */
+	private static int wikiVersion(Path root) {
+		Path index = root.resolve("index.md");
+		if (!Files.isRegularFile(index, LinkOption.NOFOLLOW_LINKS)) {
+			return 0;
+		}
+		try {
+			String raw = Files.readString(index);
+			return Integer.parseInt(parseFrontmatter(raw).getOrDefault("llm_wiki_version", "1"));
+		} catch (NumberFormatException e) {
+			return -1;
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not read Notes version", e);
+		}
+	}
+
+	private static String setupState(Path root, int version) {
+		if (version < 0 || version > WIKI_VERSION) {
+			return "unsupported";
+		}
+		if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+			return "initialize";
+		}
+		try (var entries = Files.list(root)) {
+			if (entries.findAny().isEmpty()) {
+				return "initialize";
+			}
+			for (String file : SYSTEM_FILES) {
+				Path path = root.resolve(file);
+				if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) == 0) {
+					return "repair";
+				}
+			}
+		} catch (IOException e) {
+			throw new IllegalStateException("Could not inspect Notes", e);
+		}
+		if (FOLDERS.stream().anyMatch(f -> !Files.isDirectory(root.resolve(f), LinkOption.NOFOLLOW_LINKS))) {
+			return "repair";
+		}
+		return version < WIKI_VERSION ? "upgrade" : "ready";
+	}
+
+	/** Onboarding is best effort. Manual setup reports failures to the caller. */
 	public static void startNotes(User user) {
 		try {
-			if (user == null || exists(user)) {
-				return;
+			if (user != null) {
+				setupNotes(user, "initialize");
 			}
-			Map<String, Object> profile = BrainProfileUtils.getProfile(user);
-			String name = profile == null || profile.get("name") == null ? "" : String.valueOf(profile.get("name")).trim();
-			String first = name.isEmpty() ? "" : name.split("\\s+")[0];
-			Object role = profile == null || !(profile.get("role") instanceof Map<?, ?> r) ? null : r.get("value");
-			String title = first.isEmpty() ? "My notes" : first + "'s notes";
-			String domain = role == null || String.valueOf(role).isBlank()
-					? "What the owner has asked Teamwork to keep for later chats."
-					: "What the owner has asked Teamwork to keep for later chats, as a " + role + ".";
-			ensureInitialized(user, title, domain);
-			snapshot(user, "notes: start");
 		} catch (RuntimeException e) {
 			classLogger.warn("Could not start the owner's notes", e);
 		}
+	}
+
+	public static Map<String, Object> setupNotes(User user, String action) {
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			validateStructure(root);
+			String state = setupState(root, wikiVersion(root));
+			if ("unsupported".equals(state)) {
+				throw new IllegalArgumentException("This Notes version cannot be updated by this server.");
+			}
+			if ("build".equals(action)) {
+				if (!"ready".equals(state)) {
+					throw new IllegalArgumentException("Finish setting up Notes first.");
+				}
+				if (countActivePagesLocked(root) > 0) {
+					return Map.of("changed", false);
+				}
+				String page = CollaborationStarterNotes.overview(user);
+				String path = "concepts/work-overview.md";
+				writePage(user, path, page, "**Create**: Created a starter work overview.", true);
+				ensureIndexEntry(user, path, "Work overview", "A place to track current work, important people and decisions.");
+			} else {
+				if (!"initialize".equals(action) && !"repair".equals(action) && !"upgrade".equals(action)) {
+					throw new IllegalArgumentException("Unknown Notes action");
+				}
+				if ("ready".equals(state) || ("initialize".equals(action) && !state.equals(action))) {
+					return Map.of("changed", false);
+				}
+				if (!state.equals(action)) {
+					throw new IllegalArgumentException("Notes changed. Refresh before continuing.");
+				}
+				initializeFromProfile(user, root);
+				if ("repair".equals(action)) {
+					try (var files = Files.walk(root)) {
+						files.filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS) && !isHiddenRel(root, p))
+								.map(p -> normalizeRel(root, p)).filter(CollaborationWikiUtils::isActiveCompiled)
+								.sorted().forEach(path -> ensureIndexEntry(user, path, titleFromPath(path), ""));
+					} catch (IOException e) {
+						throw new IllegalStateException("Could not rebuild the Notes index", e);
+					}
+				}
+			}
+			snapshot(user, "notes: " + action);
+			return Map.of("changed", true);
+		}
+	}
+
+	private static void initializeFromProfile(User user, Path root) {
+		Map<String, Object> profile = BrainProfileUtils.getProfile(user);
+		String name = profile == null || profile.get("name") == null ? "" : String.valueOf(profile.get("name")).trim();
+		int comma = name.indexOf(',');
+		if (comma > 0) {
+			name = name.substring(comma + 1).strip();
+		}
+		String first = name.isEmpty() ? "" : name.split("\\s+")[0];
+		Object role = profile == null || !(profile.get("role") instanceof Map<?, ?> r) ? null : r.get("value");
+		String title = first.isEmpty() ? "My notes" : first + "'s notes";
+		String domain = role == null || String.valueOf(role).isBlank()
+				? "What the owner has asked " + CollaborationBrand.name() + " to keep for later chats."
+				: "What the owner has asked " + CollaborationBrand.name() + " to keep for later chats, as a " + role + ".";
+		initializeLocked(root, title, domain);
 	}
 
 	/** Adds {@code relPath} to root {@code index.md} under its matching section if not already linked. */
@@ -422,6 +823,44 @@ public final class CollaborationWikiUtils {
 		if (Files.isRegularFile(indexPath, LinkOption.NOFOLLOW_LINKS)) {
 			return;
 		}
+		initializeLocked(root, title, domain);
+	}
+
+	private static void validateStructure(Path root) {
+		if (Files.isSymbolicLink(root) || FOLDERS.stream().anyMatch(f -> Files.isSymbolicLink(root.resolve(f)))
+				|| SYSTEM_FILES.stream().anyMatch(f -> Files.isSymbolicLink(root.resolve(f)))) {
+			throw new IllegalArgumentException("Notes setup requires regular files and folders.");
+		}
+	}
+
+	private static void replaceText(Path path, String content) throws IOException {
+		Path tmp = Files.createTempFile(path.getParent(), ".setup-", ".tmp");
+		try {
+			Files.writeString(tmp, content);
+			Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+		} finally {
+			Files.deleteIfExists(tmp);
+		}
+	}
+
+	private static String upgradeIndex(String raw) {
+		String marker = "llm_wiki_version: " + WIKI_VERSION;
+		Matcher header = Pattern.compile("(?s)\\A---\\R(.*?)(?m:^---[ \\t]*$)").matcher(raw);
+		if (!header.find()) {
+			if (raw.startsWith("---")) {
+				throw new IllegalArgumentException("Check the front matter in index.md before upgrading.");
+			}
+			return "---\nokf_version: \"0.2\"\n" + marker + "\n---\n\n" + raw;
+		}
+		String fields = header.group(1);
+		Matcher version = Pattern.compile("(?m)^llm_wiki_version[ \\t]*:.*$").matcher(fields);
+		String updated = version.find() ? version.replaceFirst(marker) : fields + marker + "\n";
+		return raw.substring(0, header.start(1)) + updated + raw.substring(header.end(1));
+	}
+
+	private static void initializeLocked(Path root, String title, String domain) {
+		validateStructure(root);
+		Path indexPath = root.resolve("index.md");
 		String safeTitle = (title == null || title.isBlank()) ? "Personal Work Wiki" : cleanSingleLine(title);
 		String safeDomain = (domain == null || domain.isBlank()) ? "Compiled personal knowledge wiki."
 				: cleanSingleLine(domain);
@@ -432,26 +871,64 @@ public final class CollaborationWikiUtils {
 			Files.createDirectories(root.resolve("references/sources"));
 
 			String schema = String.join("\n", "---", "type: Wiki Schema", "title: Wiki Schema",
-					"description: Scope, page types, naming, and maintenance conventions for " + safeTitle + ".",
+					"description: Scope, page templates, budgets, and maintenance rules for " + safeTitle + ".",
 					"tags: [governance]", "generated: { by: " + GENERATOR + ", at: " + now + " }",
-					"---", "", "# Wiki Schema", "", "## Domain", "", safeDomain, "", "## Page types", "",
-					"- `concepts/` - durable topics, people, projects, and systems.",
-					"- `analyses/` - synthesized answers, comparisons, and decisions worth keeping.",
-					"- `references/sources/` - immutable source captures.", "", "## Types", "",
-					"Set `type` in frontmatter, lowercase: concept, project, person, system, decision, analysis, or source.",
+					"---", "", "# Wiki Schema", "", "## Domain", "", safeDomain, "", "## Templates & Folders", "",
+					"- `concepts/` -> `workstream` (Overview, Key People & Sources, Decisions, Open Questions; max 150 lines) "
+							+ "or `reference` (Summary, Key Rules / Terms, Sources; max 150 lines).",
+					"- `analyses/` -> `decision` (Decision, Context & Options, Rationale, Date & Owner; max 120 lines) "
+							+ "or `analysis` (Takeaway, Findings, Comparison / Evidence; max 200 lines).",
+					"- Fallback: `note` (`concepts/`, max 150 lines) with custom headings only when no default or custom template fits.",
+					"- `references/sources/` -> immutable source captures (`source`).",
+					"- `_archive/` -> inactive pages older than 90 days moved out of `index.md`.", "",
+					"## Custom Templates", "",
+					"Add user-defined templates here (or via `wiki.define_template(...)`) as `- `<type>` (`<folder>/`, max <N> lines): Heading 1, Heading 2, ...`.",
+					"", "## Governance",
+					"", "- Active page cap: " + maxActivePages() + " compiled pages.",
+					"- Always prefer `wiki.create_from_template(...)` for new pages and `wiki.patch_section(...)` for updates "
+							+ "instead of rewriting whole files.",
+					"- Omit empty sections rather than writing placeholder filler.",
+					"- Check `wiki.find_collisions(title, slug)` before creating a new page; patch existing pages rather than duplicating.",
+					"- People bios, aliases, and agent behavior do not get standalone pages here.",
 					"", "## Naming", "",
 					"Lowercase kebab-case filenames. Standard Markdown links rooted at `/`.", "");
-			Files.writeString(root.resolve("schema.md"), schema, StandardCharsets.UTF_8);
+			Path schemaPath = root.resolve("schema.md");
+			Path logPath = root.resolve("log.md");
+			String previous = Files.exists(indexPath) ? Files.readString(indexPath) : "";
+			String upgraded = previous.isBlank() ? "" : upgradeIndex(previous);
+			if (!Files.exists(schemaPath) || Files.size(schemaPath) == 0) {
+				replaceText(schemaPath, schema);
+			} else if (wikiVersion(root) < 2) {
+				// v1 -> v2. Preserve owner-defined templates and domain text.
+				String old = Files.readString(schemaPath);
+				StringBuilder additions = new StringBuilder();
+				if (!old.contains("## Custom Templates")) {
+					additions.append("\n\n## Custom Templates\n\nAdd templates with `wiki.define_template(...)`.\n");
+				}
+				if (!old.contains("Fallback: `note`") || !old.contains("Omit empty sections")) {
+					additions.append("\n\n## Notes conventions\n\n- Fallback: `note` in `concepts/` when no template fits.\n")
+							.append("- Omit empty sections.\n");
+				}
+				if (!additions.isEmpty()) {
+					replaceText(schemaPath, old + additions);
+				}
+			}
 
-			String index = String.join("\n", "---", "okf_version: \"0.2\"", "---", "", "# " + safeTitle, "",
+			String index = String.join("\n", "---", "okf_version: \"0.2\"", "llm_wiki_version: " + WIKI_VERSION, "---", "", "# " + safeTitle, "",
 					safeDomain, "", "## Governance", "",
 					"- [Wiki Schema](/schema.md) - Scope, page types, naming, and maintenance conventions.", "",
 					"## Concepts", "", "No concept pages have been added yet.", "", "## Analyses", "",
 					"No analysis pages have been added yet.", "");
-			Files.writeString(indexPath, index, StandardCharsets.UTF_8);
-
-			Files.writeString(root.resolve("log.md"), "# Wiki Log\n", StandardCharsets.UTF_8);
-			prependLogLocked(root, "**Initialization**: Created the wiki bundle.\n  - Changed: `index.md`, `log.md`, `schema.md`");
+			if (!Files.exists(logPath)) {
+				Files.writeString(logPath, "# Wiki Log\n", StandardOpenOption.CREATE_NEW);
+			}
+			if (Files.size(logPath) == 0) {
+				replaceText(logPath, "# Wiki Log\n");
+			}
+			prependLogLocked(root, "**Setup**: Prepared Notes version " + WIKI_VERSION + ".");
+			if (previous.isBlank() || !previous.equals(upgraded)) {
+				replaceText(indexPath, previous.isBlank() ? index : upgraded);
+			}
 		} catch (IOException e) {
 			throw new IllegalStateException("Could not initialize wiki bundle: " + e.getMessage(), e);
 		}
@@ -535,6 +1012,115 @@ public final class CollaborationWikiUtils {
 
 	private static boolean isReadonly(String rel) {
 		return rel.startsWith(SOURCES_PREFIX) || "references/sources".equals(rel);
+	}
+
+	/** Whether text looks like a key, token, or password, so it is kept out of automatic note edits. */
+	public static boolean looksSecret(String text) {
+		return BrainMemoryUtils.looksSecret(text);
+	}
+
+	private static final Pattern FOOTNOTE_DEF = Pattern.compile("^\\[\\^[^\\]]+\\]:.*");
+	private static final int MAX_AUTO_SECTION_CHARS = 1200;
+
+	/** Index of the first footnote definition in the closing run of footnotes, or end when there are none. */
+	static int footnotesStart(List<String> lines, int from, int end) {
+		int i = end;
+		while (i > from && (lines.get(i - 1).isBlank() || FOOTNOTE_DEF.matcher(lines.get(i - 1)).matches())) {
+			i--;
+		}
+		for (int j = i; j < end; j++) {
+			if (FOOTNOTE_DEF.matcher(lines.get(j)).matches()) {
+				return j;
+			}
+		}
+		return end;
+	}
+
+	/** Characters in the named level-2 section outside code fences, or -1 when the page has no such section. */
+	static int sectionChars(List<String> lines, String heading) {
+		int start = 0;
+		if (!lines.isEmpty() && "---".equals(lines.get(0).trim())) {
+			for (int i = 1; i < lines.size(); i++) {
+				if ("---".equals(lines.get(i).trim())) {
+					start = i + 1;
+					break;
+				}
+			}
+		}
+		boolean inFence = false;
+		boolean inSection = false;
+		int size = -1;
+		for (int i = start; i < lines.size(); i++) {
+			String line = lines.get(i);
+			if (line.startsWith("```")) {
+				inFence = !inFence;
+			}
+			if (!inFence && line.startsWith("## ")) {
+				if (inSection) {
+					break;
+				}
+				if (line.substring(3).trim().equalsIgnoreCase(heading)) {
+					inSection = true;
+					size = 0;
+				}
+			} else if (inSection) {
+				size += line.length() + 1;
+			}
+		}
+		return size;
+	}
+
+	/**
+	 * A small edit to a section that already exists on an active note page, for unattended runs. It is refused for
+	 * system pages, archives and sources, for text that looks like a secret, for a replace that would drop most of
+	 * the section, and for an append the section already holds.
+	 */
+	public static Map<String, Object> patchExistingSection(User user, String relPath, String heading,
+			String sectionContent, String mode, String reason) {
+		String targetHeading = heading == null ? "" : heading.replaceFirst("^#+\\s*", "").trim();
+		String patchMode = mode == null || mode.isBlank() ? "append" : mode.trim().toLowerCase(Locale.ROOT);
+		String text = sectionContent == null ? "" : sectionContent.strip();
+		if (targetHeading.isEmpty() || text.isEmpty() || text.length() > MAX_AUTO_SECTION_CHARS) {
+			throw new IllegalArgumentException("A section heading and 1 to " + MAX_AUTO_SECTION_CHARS + " characters of text are required");
+		}
+		if (looksSecret(text)) {
+			throw new IllegalArgumentException("Section text looks like it holds a secret");
+		}
+		String why = reason == null ? "" : reason.replaceAll("\\s+", " ").strip();
+		if (why.length() > 160) {
+			why = why.substring(0, 160);
+		}
+		if (why.isEmpty() || looksSecret(why)) {
+			why = "weekly maintenance";
+		}
+		synchronized (wikiLock(user)) {
+			Path root = requireWikiDir(user);
+			Path target = resolveSafe(root, relPath);
+			String rel = normalizeRel(root, target);
+			if (!isActiveCompiled(rel) || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+				throw new IllegalArgumentException("This page cannot be edited automatically: " + rel);
+			}
+			try {
+				String raw = Files.readString(target, StandardCharsets.UTF_8);
+				List<String> lines = List.of(raw.split("\\R", -1));
+				int size = sectionChars(lines, targetHeading);
+				if (size < 0) {
+					throw new IllegalArgumentException("Section not found on " + rel + ": " + targetHeading);
+				}
+				if ("replace".equals(patchMode) && text.length() < size * 0.5) {
+					throw new IllegalArgumentException("The new text would drop most of the section");
+				}
+				if ("append".equals(patchMode) && raw.contains(text)) {
+					throw new IllegalArgumentException("The page already says this");
+				}
+			} catch (java.io.IOException e) {
+				throw new IllegalStateException("Could not read " + rel, e);
+			}
+			Map<String, Object> out = patchSection(user, rel, targetHeading, text, patchMode,
+					"Weekly maintenance: " + why);
+			out.put("path", rel);
+			return out;
+		}
 	}
 
 	private static boolean isSystemFile(String rel) {

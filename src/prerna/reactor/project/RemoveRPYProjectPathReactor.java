@@ -34,6 +34,7 @@ import prerna.reactor.frame.r.util.AbstractRJavaTranslator;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.AssetUtility;
+import prerna.util.sandbox.SandboxPaths;
 
 public class RemoveRPYProjectPathReactor extends AbstractReactor {
 
@@ -55,7 +56,8 @@ public class RemoveRPYProjectPathReactor extends AbstractReactor {
 		folderName = folderName.replace("\\", "/");
 
 		if (pyt != null) {
-			pyt.runScript("import sys", "sys.path.remove('" + folderName + "')");
+			String workerFolder = SandboxPaths.toWorkerPath(this.insight.getUser(), folderName, false);
+			pyt.runScript("import sys", "sys.path.remove('" + workerFolder + "')");
 		}
 		if (rt != null) {
 			rt.runR("setwd('" + "NA" + "')");

@@ -428,8 +428,8 @@ public final class CatalogDependencySync {
 	/**
 	 * A blocks app's BLOCK_ENGINE dependencies, read from its saved blocks json. An
 	 * app with no blocks json records none. The file is read here rather than
-	 * through {@link IProject#getEngineDependencies()}, which gives null both for
-	 * no blocks json and for one it cannot read.
+	 * through {@link IProject#getBlocksEngineDependencies()}, which gives null both
+	 * for no blocks json and for one it cannot read.
 	 *
 	 * @param user      who asks or who saved the blocks, recorded on each row
 	 * @param projectId the app's id

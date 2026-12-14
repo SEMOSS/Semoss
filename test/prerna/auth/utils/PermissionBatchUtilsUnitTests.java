@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -273,7 +274,7 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		assertBlocked(changes.get(0), "The end date nope for user strangerid is not a valid date");
 		assertBlocked(changes.get(1), "The change for user managerid does not say which access level to give");
-		// a project keeps only the id, so a person needs no login type there
+		// a person given with no login type takes the type of their id's sole login
 		assertAllowed(changes.get(2));
 		assertAllowed(changes.get(3));
 		assertBlocked(changes.get(4), "user readerid is in the batch more than once");
@@ -487,7 +488,7 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		assertTrue(e.getMessage().contains("Only this project's editors and owners can change who can use it"));
 		assertEquals(List.of(), UnitTestGroupTables.members(securityDb, GROUP_ID));
-		assertNull(SecurityProjectUtils.getUserProjectPermission("strangerid", PROJECT_ID));
+		assertNull(SecurityProjectUtils.getUserProjectPermission("strangerid", null, PROJECT_ID));
 	}
 
 	///
@@ -611,8 +612,8 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		// the person gets the access the batch gives, but the other project's request
 		// is left as it is
-		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("managerid", PROJECT_ID));
-		assertNull(SecurityProjectUtils.getUserProjectPermission("managerid", OTHER_PROJECT_ID));
+		assertEquals(3, SecurityProjectUtils.getUserProjectPermission("managerid", null, PROJECT_ID));
+		assertNull(SecurityProjectUtils.getUserProjectPermission("managerid", null, OTHER_PROJECT_ID));
 		assertEquals("NEW_REQUEST", requestDecision(otherRequestId));
 	}
 
@@ -655,11 +656,11 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 		assertEquals(1, result.get("targets"));
 		assertEquals(4, result.get("changes"));
-		Map<String, Integer> levels = SecurityProjectUtils
-				.getUserProjectPermissions(List.of("strangerid", "readerid", "editorid"), PROJECT_ID);
-		assertEquals(2, levels.get("strangerid"));
-		assertEquals(1, levels.get("readerid"));
-		assertFalse(levels.containsKey("editorid"));
+		Map<Pair<String, String>, Integer> levels = SecurityProjectUtils.getUserProjectPermissions(
+				List.of(login("strangerid"), login("readerid"), login("editorid")), PROJECT_ID);
+		assertEquals(2, levels.get(login("strangerid")));
+		assertEquals(1, levels.get(login("readerid")));
+		assertFalse(levels.containsKey(login("editorid")));
 		assertEquals(3, SecurityGroupProjectUtils.getGroupProjectPermission(GROUP_ID, CUSTOM, PROJECT_ID));
 	}
 
@@ -675,8 +676,9 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 				() -> SecurityAccessPermissionBatchUtils.saveBatches(editor, List.of(good, bad)));
 
 		assertTrue(e.getMessage().startsWith("Some changes cannot be made: project " + OTHER_PROJECT_ID));
-		assertFalse(SecurityProjectUtils.getUserProjectPermissions(List.of("strangerid"), PROJECT_ID)
-				.containsKey("strangerid"));
+		assertFalse(SecurityProjectUtils
+				.getUserProjectPermissions(List.of(Pair.with("strangerid", (String) null)), PROJECT_ID)
+				.containsKey(Pair.with("strangerid", (String) null)));
 	}
 
 	@Test
@@ -711,8 +713,9 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 				() -> SecurityAccessPermissionBatchUtils.saveBatches(admin, List.of(batch)));
 
 		assertTrue(e.getMessage().contains("Only a model's grants can have usage limits"));
-		assertNull(
-				SecurityUserEngineUtils.getUserEnginePermissions(List.of("strangerid"), ENGINE_ID).get("strangerid"));
+		assertNull(SecurityUserEngineUtils
+				.getUserEnginePermissions(List.of(Pair.with("strangerid", (String) null)), ENGINE_ID)
+				.get(Pair.with("strangerid", (String) null)));
 	}
 
 	@Test
@@ -748,8 +751,10 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 		SecurityAccessPermissionBatchUtils.saveBatches(admin, List.of(projectBatch(add)));
 
 		directory.verify(() -> MicrosoftGraphUserLookup.addMissingUser(admin, "directory-user"));
-		assertEquals(3, SecurityProjectUtils.getUserProjectPermissions(List.of("directory-user"), PROJECT_ID)
-				.get("directory-user"));
+		assertEquals(3,
+				SecurityProjectUtils
+						.getUserProjectPermissions(List.of(Pair.with("directory-user", (String) null)), PROJECT_ID)
+						.get(Pair.with("directory-user", (String) null)));
 	}
 
 	///
@@ -941,6 +946,11 @@ class PermissionBatchUtilsUnitTests extends AbstractSecurityUtilsUnitTestsSetup 
 
 	private static PermissionChange remove(String userId) {
 		return new PermissionChange(PermissionChange.Action.REMOVE, user(userId), null);
+	}
+
+	/** A login by its id alone, which reads its grants under any login type. */
+	private static Pair<String, String> login(String userId) {
+		return Pair.with(userId, (String) null);
 	}
 
 	private static PermissionChange addTeam(String groupId, String level) {

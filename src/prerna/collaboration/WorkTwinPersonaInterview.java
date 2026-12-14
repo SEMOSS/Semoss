@@ -337,7 +337,7 @@ public final class WorkTwinPersonaInterview {
 		String ownerId = owner.getValue0();
 		String ownerType = owner.getValue1();
 		if (model == null) {
-			throw new IllegalArgumentException("The interview needs Teamwork's text model; an admin sets "
+			throw new IllegalArgumentException("The interview needs " + CollaborationBrand.name() + "'s text model; an admin sets "
 					+ Constants.COLLAB_LLM_ENGINE_ID + " in RDF_Map.prop. Your style can still be written by hand");
 		}
 		boolean starting = sources != null && !sources.isEmpty();

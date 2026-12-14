@@ -384,9 +384,10 @@ public final class AgentRunner {
 			// The run's context, which the harness reads: room, model, insight,
 			// question, media, folder, sandbox and agent config
 			AgentRunContext ctx = AgentRunContext.builder().room(room).modelEngine(modelEngine).insight(insight)
-					.userId(room.getUserId()).input(input).userText(userText).runId(runId).sandboxPolicy(sandboxPolicy)
-					.mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls).spawnDepth(resolveSpawnDepth())
-					.resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig).build();
+					.userIdAndType(room.getUserIdAndType()).input(input).userText(userText).runId(runId)
+					.sandboxPolicy(sandboxPolicy).mediaInputPaths(mediaInputPaths).mediaUrls(mediaUrls)
+					.spawnDepth(resolveSpawnDepth()).resumeMode(resumeMode).agentTarget(target).agentConfig(agentConfig)
+					.build();
 
 			// The harness the caller names, or SemossAgentHarness when none is named;
 			// an unknown name is refused
@@ -400,7 +401,7 @@ public final class AgentRunner {
 			// A root run that is not a resume asks for a room name on a thread of its
 			// own; the namer keeps a name the person set
 			if (!resumeMode && ctx.getSpawnDepth() == 0) {
-				AgentRoomNamer.nameRoomAsync(roomId, userText, modelId, room.getUserId(), insight,
+				AgentRoomNamer.nameRoomAsync(roomId, userText, modelId, room.getUserIdAndType(), insight,
 						agentRun == null ? null : agentRun.getAgentId());
 			}
 

@@ -49,6 +49,7 @@ import com.google.gson.Gson;
 
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 class RoomMCPTest {
 
@@ -62,7 +63,6 @@ class RoomMCPTest {
 	 * project id has to be stamped onto the tool to build an iframe URL.
 	 */
 	@Test
-	@SuppressWarnings("unchecked")
 	void enrichesRoomToolWithInsightExecutionAndSystemAppUi() throws Exception {
 		String roomId = "room-mcp-test";
 		Path roomFolder = tempDir.resolve("room").resolve(roomId);
@@ -94,7 +94,7 @@ class RoomMCPTest {
 		Room room;
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
-			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
+			room = new Room(roomId, "user", "NATIVE", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(options), null, null);
 		}
 
@@ -103,7 +103,7 @@ class RoomMCPTest {
 		String llmName = String.valueOf(tools.get(0).get("name"));
 		Map<String, Object> lookup = room.getToolLookupByLLMName().get(llmName);
 		assertTrue(lookup.containsKey("_meta"));
-		Map<String, Object> meta = (Map<String, Object>) lookup.get("_meta");
+		Map<String, Object> meta = ValueUtils.toStringKeyMap(lookup.get("_meta"));
 
 		// The fixture declares a wrong SMSS_ENGINE_ID on purpose: the room replaces it,
 		// so a generator never has to write it.
@@ -114,7 +114,7 @@ class RoomMCPTest {
 		assertNull(meta.get(MCPUtility.SMSS_PROJECT_ID));
 
 		// the system app URI survives the engine/tool meta merge intact
-		Map<String, Object> ui = (Map<String, Object>) meta.get(MCPUtility.SMSS_MCP_UI);
+		Map<String, Object> ui = ValueUtils.toStringKeyMap(meta.get(MCPUtility.SMSS_MCP_UI));
 		assertEquals("system://browser-automation/", ui.get(MCPUtility.UI_RESOURCE_URI));
 	}
 
@@ -145,7 +145,7 @@ class RoomMCPTest {
 		Room room;
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
-			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
+			room = new Room(roomId, "user", "NATIVE", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(options), null, null);
 		}
 
@@ -174,7 +174,7 @@ class RoomMCPTest {
 		Room room;
 		try (MockedStatic<Utility> utility = mockStatic(Utility.class, CALLS_REAL_METHODS)) {
 			utility.when(Utility::getBaseFolder).thenReturn(tempDir.toString());
-			room = new Room(roomId, "user", "Room", null, null, null, true, now, now, "[]", false,
+			room = new Room(roomId, "user", "NATIVE", "Room", null, null, null, true, now, now, "[]", false,
 					new Gson().toJson(Map.of()), null, null);
 		}
 

@@ -98,7 +98,7 @@ public class GetUserConversationRoomsReactor extends AbstractReactor {
 
 		// Call new overload of getUserConversations
 		List<Map<String, Object>> output = ModelInferenceLogsUtils.getUserConversations(
-				user.getPrimaryLoginToken().getId(), projectId, limit, offset, sortDir, search, pinned,
+				User.getPrimaryUserIdAndTypePair(user), projectId, limit, offset, sortDir, search, pinned,
 				roomOptionsSearch, includeUnnamedRooms, includeChildRooms);
 
 		return new NounMetadata(output, PixelDataType.VECTOR);

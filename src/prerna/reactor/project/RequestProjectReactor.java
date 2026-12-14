@@ -57,7 +57,7 @@ public class RequestProjectReactor extends AbstractReactor {
 		String userId = token.getId();
 		String userType = token.getProvider().toString();
 		// check user permission for the project
-		Integer currentUserPermission = SecurityProjectUtils.getUserProjectPermission(userId, projectId);
+		Integer currentUserPermission = SecurityProjectUtils.getUserProjectPermission(userId, userType, projectId);
 		// make sure requesting new level of permission
 		int requestPermission = -1;
 		try {

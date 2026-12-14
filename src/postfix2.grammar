@@ -11,14 +11,17 @@ Helpers
  digit = ['0' .. '9'];
  underscore = '_';
  
+ // a backslash and the character after it are one escape, as in JSON: "a\\"
+ // is the text a\ and ends at its last quote, and "a\"b" is the text a"b
+ backslash = '\';
+ escaped_char = backslash all;
+
  double_quote = '"';
- escaped_double_quote = '\"';
- not_double_quote = [all - '"'] | escaped_double_quote;
+ not_double_quote = [all - ['"' + '\']] | escaped_char;
  double_quote_word = double_quote not_double_quote* double_quote;
- 
+
  single_quote = ''';
- escaped_single_quote = '\' ''';
- not_single_quote = [all - '''] | escaped_single_quote;
+ not_single_quote = [all - [''' + '\']] | escaped_char;
  single_quote_word = single_quote not_single_quote* single_quote;
  
  not_hash = [all - '#'];

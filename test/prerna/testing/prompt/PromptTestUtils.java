@@ -278,8 +278,8 @@ public class PromptTestUtils {
 		if (isAdmin) {
 			try {
 				// Add user to security database with admin privileges
-				SecurityUpdateUtils.registerUser(username, username, username + "@test.com", "testpassword", "native",
-						null, null, null, isAdmin, false, false, null);
+				SecurityUpdateUtils.registerUser(null, username, username, username + "@test.com", "testpassword",
+						"native", null, null, null, isAdmin, false, false, null);
 			} catch (Exception e) {
 				// User might already exist, which is fine
 				classLogger.debug("Note: User " + username + " may already exist in database: " + e.getMessage());

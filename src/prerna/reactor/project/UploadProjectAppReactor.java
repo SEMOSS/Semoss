@@ -482,11 +482,6 @@ public class UploadProjectAppReactor extends AbstractReactor {
 	}
 
 	/**
-	 * Deletes each file or folder that exists, logging the ones it cannot delete.
-	 *
-	 * @param fileToDelete the files and folders to delete
-	 */
-	/**
 	 * The external MCP endpoint of an existing project the user owns, which an
 	 * upload naming the same project id replaces.
 	 *
@@ -504,6 +499,11 @@ public class UploadProjectAppReactor extends AbstractReactor {
 		return project == null ? null : project.getRemoteMCPEndpoint();
 	}
 
+	/**
+	 * Deletes each file or folder that exists, logging the ones it cannot delete.
+	 *
+	 * @param fileToDelete the files and folders to delete
+	 */
 	private void cleanUpFolders(File... fileToDelete) {
 		for (File f : fileToDelete) {
 			if (f != null && f.exists()) {

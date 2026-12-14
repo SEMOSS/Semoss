@@ -700,11 +700,12 @@ public class Constants {
 	public static final String PROJECT_REACTOR_SHARED_PACKAGES = "PROJECT_REACTOR_SHARED_PACKAGES";
 	public static final String CHROOT_DIR = "CHROOT_DIR";
 
-	// FAKECHROOT (the default) / NAMESPACE (legacy NSJAIL is accepted) / NONO / OPENSHELL.
-	// Any other value, including OFF and SECCOMP_ONLY, means FAKECHROOT: only
-	// CHROOT_ENABLE=false turns jailing off. Parsed in prerna.util.sandbox.SandboxSettings.
-	// OPENSHELL runs the worker as the main process of an OpenShell sandbox instead of a
-	// child process of Tomcat. See prerna.util.openshell.OpenShellTransport.
+	// FAKECHROOT (the default) / NAMESPACE (legacy NSJAIL is accepted) /
+	// NONO / OPENSHELL. Any other value, including OFF and SECCOMP_ONLY,
+	// means FAKECHROOT: only CHROOT_ENABLE=false turns jailing off. Parsed
+	// in prerna.util.sandbox.SandboxSettings. OPENSHELL runs the worker as
+	// the main process of an OpenShell sandbox instead of a child process
+	// of Tomcat. See prerna.util.openshell.OpenShellTransport.
 	public static final String SANDBOX_MODE = "SANDBOX_MODE";
 	public static final String SANDBOX_MODE_NONO = "NONO";
 	public static final String SANDBOX_MODE_OPENSHELL = "OPENSHELL";
@@ -770,9 +771,6 @@ public class Constants {
 	public static final String TINKER_FILE = "TINKER_FILE";
 	public static final String TINKER_DRIVER = "TINKER_DRIVER";
 	public static final String TINKER_USE_LABEL = "TINKER_USE_LABEL";
-	public static final String NEO4J_FILE = "NEO4J_FILE";
-	// Janus Engine
-	public static final String JANUS_CONF = "JANUS_CONF";
 
 	// R Engine
 	public static final String SMSS_DATA_TYPES = "DATA_TYPES";
@@ -966,6 +964,7 @@ public class Constants {
 	public static final String USER_MAP_USERNAME = "username";
 	// MAP user
 	public static final String MAP_USERID = "userid";
+	public static final String MAP_USER_TYPE = "type";
 	public static final String MAP_EMAIL = "email";
 	public static final String MAP_NAME = "name";
 	public static final String MAP_USERNAME = "username";
@@ -1011,11 +1010,20 @@ public class Constants {
 	public static final String MCP_ENABLED = "MCP_ENABLED";
 
 	// Remote MCP client/transport tuning
-	/** How long (seconds) the client waits for a tool-call or list response. Default: 60. */
+	/**
+	 * How long (seconds) the client waits for a tool-call or list response.
+	 * Default: 60.
+	 */
 	public static final String MCP_CLIENT_REQUEST_TIMEOUT_SECONDS = "MCP_CLIENT_REQUEST_TIMEOUT_SECONDS";
-	/** How long (seconds) the client waits for the MCP initialize handshake. Default: 20. */
+	/**
+	 * How long (seconds) the client waits for the MCP initialize handshake.
+	 * Default: 20.
+	 */
 	public static final String MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS = "MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS";
-	/** How long (seconds) the transport waits to establish a TCP/TLS connection. Default: 10. */
+	/**
+	 * How long (seconds) the transport waits to establish a TCP/TLS connection.
+	 * Default: 10.
+	 */
 	public static final String MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS = "MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS";
 	/** Maximum inbound message size in MiB. Default: 16. */
 	public static final String MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB = "MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB";
@@ -1031,8 +1039,11 @@ public class Constants {
 	// collaboration db (Brain and Work)
 	public static final String COLLABORATION_DATABASE_ENABLED = "COLLABORATION_DATABASE_ENABLED";
 	public static final String COLLABORATION_DB = "Collaboration";
-	// true (default) = legacy Brain ingestion, Topics, and auto-built Work; false = live mode
+	// true (default) = legacy Brain ingestion,
+	// Topics, and auto-built Work; false = live mode
 	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
+	// max active compiled pages in the owner's llm-wiki notes bundle (default 40)
+	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";
@@ -1050,14 +1061,17 @@ public class Constants {
 	public static final String COLLAB_WORK_ITEMS_PARALLEL = "COLLAB_WORK_ITEMS_PARALLEL";
 	// threads one work items run reads at once (default 5)
 	public static final String COLLAB_WORK_EXTRACT_PARALLEL = "COLLAB_WORK_EXTRACT_PARALLEL";
-	// reasoning effort sent with Work's model calls (low, medium, high); unset sends none
+	// reasoning effort sent with Work's model
+	// calls (low, medium, high); unset sends none
 	public static final String COLLAB_WORK_REASONING_EFFORT = "COLLAB_WORK_REASONING_EFFORT";
-	// reasoning effort for grouping candidates into work items; unset uses COLLAB_WORK_REASONING_EFFORT
+	// reasoning effort for grouping candidates into work
+	// items; unset uses COLLAB_WORK_REASONING_EFFORT
 	public static final String COLLAB_WORK_GROUP_EFFORT = "COLLAB_WORK_GROUP_EFFORT";
-	// "false" keeps a done claim to steps of its own thread; otherwise it may finish a step on another thread of the
-	// topic when it names the same thing
+	// "false" keeps a done claim to steps of its own thread; otherwise it may
+	// finish a step on another thread of the topic when it names the same thing
 	public static final String COLLAB_WORK_CLOSE_ACROSS = "COLLAB_WORK_CLOSE_ACROSS";
-	// hours between looks for new topics in incoming mail (default 24; 0 turns the look off)
+	// hours between looks for new topics in incoming
+	// mail (default 24; 0 turns the look off)
 	public static final String COLLAB_TOPIC_WATCH_HOURS = "COLLAB_TOPIC_WATCH_HOURS";
 	// threads the classifier sorts at once (default 8)
 	public static final String COLLAB_CLASSIFY_PARALLEL = "COLLAB_CLASSIFY_PARALLEL";
@@ -1066,7 +1080,8 @@ public class Constants {
 	// minutes a routine's agent step may run before the routine stops (default 10)
 	public static final String COLLAB_ROUTINE_TIMEOUT_MINUTES = "COLLAB_ROUTINE_TIMEOUT_MINUTES";
 
-	// largest file in MB the agents' ReadFile tool extracts as a document: pdf, docx, pptx, xlsx (default 100)
+	// largest file in MB the agents' ReadFile tool extracts as a document: pdf,
+	// docx, pptx, xlsx (default 100)
 	public static final String DOCUMENT_READ_MAX_FILE_MB = "DOCUMENT_READ_MAX_FILE_MB";
 
 	// default model key

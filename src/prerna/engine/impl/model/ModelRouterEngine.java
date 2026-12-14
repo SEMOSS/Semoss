@@ -42,7 +42,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -63,6 +62,7 @@ import prerna.engine.api.IModelRouterEngine;
 import prerna.engine.api.ITypeSafeEngine;
 import prerna.engine.api.ModelModalityEnum;
 import prerna.engine.api.ModelTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessageInputMedia;
@@ -122,7 +122,8 @@ import prerna.util.Utility;
  * mode. Every route requires a description. Keyword matching is used as a
  * fallback when classification fails.</li>
  * <li><b>typesafe</b>: Decision-only classification through ITypeSafeEngine.
- * Route descriptions become choice criteria; failed evaluations use keyword fallback.</li>
+ * Route descriptions become choice criteria; failed evaluations use keyword
+ * fallback.</li>
  * <li><b>weighted</b>: Deterministic weighted round-robin is applied across
  * routes whose weight is greater than zero. For example, weights of 30 and 70
  * produce an exact 30/70 split during each cycle.</li>
@@ -132,9 +133,10 @@ import prerna.util.Utility;
  *
  * <p>
  * Sticky routing is disabled by default. When enabled, the first turn selects a
- * route, and later turns in that room reuse it. This keeps a conversation on one model and
- * avoids repeated classifier calls in {@code llm} mode. In {@code weighted}
- * mode, traffic is therefore divided by conversation rather than by request.
+ * route, and later turns in that room reuse it. This keeps a conversation on
+ * one model and avoids repeated classifier calls in {@code llm} mode. In
+ * {@code weighted} mode, traffic is therefore divided by conversation rather
+ * than by request.
  * </p>
  *
  * <p>
@@ -351,8 +353,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	// -------------------------------------------------------------------------
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		reloadConfig();
 		classLogger.info("ModelRouterEngine '{}' loaded: {} route(s), mode={}, sticky={}", this.engineId,
 				this.routes.size(), this.routingMode, this.sticky);
@@ -466,8 +468,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 
 		String mode = resolvedMode(cfg);
 		if (!MODE_KEYWORD.equals(mode) && !isClassificationMode(mode) && !MODE_WEIGHTED.equals(mode)) {
-			throw new IllegalArgumentException("ModelRouterEngine: unknown mode '" + mode + "' in " + configName
-					+ ". Valid modes are: " + MODE_KEYWORD + ", " + MODE_LLM + ", " + MODE_TYPESAFE + ", " + MODE_WEIGHTED);
+			throw new IllegalArgumentException(
+					"ModelRouterEngine: unknown mode '" + mode + "' in " + configName + ". Valid modes are: "
+							+ MODE_KEYWORD + ", " + MODE_LLM + ", " + MODE_TYPESAFE + ", " + MODE_WEIGHTED);
 		}
 
 		Set<String> seenNames = new HashSet<>();
@@ -490,8 +493,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 
 			if (isClassificationMode(mode) && trimOrNull(rc.description) == null) {
 				throw new IllegalArgumentException(
-						"ModelRouterEngine: classification mode requires a description on every route - route '" + name + "' in "
-								+ configName + " is missing one");
+						"ModelRouterEngine: classification mode requires a description on every route - route '" + name
+								+ "' in " + configName + " is missing one");
 			}
 		}
 
@@ -500,7 +503,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 					"ModelRouterEngine: classification mode requires classifier_engine in " + configName);
 		}
 		if (MODE_TYPESAFE.equals(mode) && cfg.routes.size() < 2) {
-			throw new IllegalArgumentException("ModelRouterEngine: decision classification requires at least two routes");
+			throw new IllegalArgumentException(
+					"ModelRouterEngine: decision classification requires at least two routes");
 		}
 		if (MODE_WEIGHTED.equals(mode) && totalWeight <= 0) {
 			throw new IllegalArgumentException(
@@ -703,7 +707,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 
 		trace.put("selected_engine_id", primaryEngineId);
 		String selectedRoute = routeNameForEngine(primaryEngineId);
-		if (selectedRoute != null) trace.putIfAbsent("selected_route_name", selectedRoute);
+		if (selectedRoute != null)
+			trace.putIfAbsent("selected_route_name", selectedRoute);
 		List<Map<String, Object>> attempts = new ArrayList<>();
 		trace.put("attempts", attempts);
 		List<String> candidates = buildCandidateList(primaryEngineId);
@@ -748,9 +753,11 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 				attempt.put("engine_name", targetEngine.getDisplayName());
 				trace.put("fallback_used", !candidateId.equals(primaryEngineId));
 				attachRouteMetadata(response, candidateId, targetEngine, trace);
-				classLogger.info("ModelRouterEngine '{}' trace={} source={} classifierEngine={} classifierStatus={} selected={} served={} ({})",
-						this.engineId, trace.get("trace_id"), trace.get("selection_source"), trace.get("classifier_engine_id"),
-						trace.get("classifier_status"), primaryEngineId, trace.get("served_engine_id"), trace.get("served_engine_name"));
+				classLogger.info(
+						"ModelRouterEngine '{}' trace={} source={} classifierEngine={} classifierStatus={} selected={} served={} ({})",
+						this.engineId, trace.get("trace_id"), trace.get("selection_source"),
+						trace.get("classifier_engine_id"), trace.get("classifier_status"), primaryEngineId,
+						trace.get("served_engine_id"), trace.get("served_engine_name"));
 				if (classLogger.isDebugEnabled()) {
 					classLogger.debug("ModelRouterEngine routing trace: {}", new Gson().toJson(trace));
 				}
@@ -769,7 +776,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 
 		classLogger.warn("ModelRouterEngine '{}' trace={}: no destination succeeded; classifier={}, source={}",
 				this.engineId, trace.get("trace_id"), trace.get("classifier_status"), trace.get("selection_source"));
-		if (classLogger.isDebugEnabled()) classLogger.debug("ModelRouterEngine routing trace: {}", new Gson().toJson(trace));
+		if (classLogger.isDebugEnabled())
+			classLogger.debug("ModelRouterEngine routing trace: {}", new Gson().toJson(trace));
 		if (lastFailure instanceof RuntimeException) {
 			throw (RuntimeException) lastFailure;
 		}
@@ -802,9 +810,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 	// -------------------------------------------------------------------------
 
 	/**
-	 * The user turn to route on: the resolved input message when the user wrote
-	 * it, otherwise the latest user-written input in the room. Tool results are
-	 * agent output, not the user's request. Null when no user input has text.
+	 * The user turn to route on: the resolved input message when the user wrote it,
+	 * otherwise the latest user-written input in the room. Tool results are agent
+	 * output, not the user's request. Null when no user input has text.
 	 */
 	private static InputMessage routingMessage(InputMessage inputMessage, Room room) {
 		if (isUserInput(inputMessage)) {
@@ -823,7 +831,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		return !message.hasToolResultPart() && !promptText(message).isEmpty();
 	}
 
-	/** The UI prompt when present, otherwise the full prompt; trimmed, never null. */
+	/**
+	 * The UI prompt when present, otherwise the full prompt; trimmed, never null.
+	 */
 	private static String promptText(InputMessage message) {
 		String text = message.getInputUIPrompt();
 		if (text == null || text.trim().isEmpty()) {
@@ -883,7 +893,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 			}
 			Matcher matcher = route.keywordPattern.matcher(routingText);
 			if (matcher.find()) {
-				trace.put("selection_source", trace.containsKey("classifier_engine_id") ? "keyword_fallback" : "keyword");
+				trace.put("selection_source",
+						trace.containsKey("classifier_engine_id") ? "keyword_fallback" : "keyword");
 				trace.put("selected_route_name", route.name);
 				classLogger.info("ModelRouterEngine keyword '{}' matched route '{}'", matcher.group(1), route.name);
 				return route.engineId;
@@ -938,7 +949,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 			}
 			trace.put("classifier_status", "invalid_choice");
 			trace.put("classifier_error", "Classifier returned a name outside the configured routes");
-			classLogger.warn("ModelRouterEngine: classifier returned unknown route '{}', falling back to keyword", routeName);
+			classLogger.warn("ModelRouterEngine: classifier returned unknown route '{}', falling back to keyword",
+					routeName);
 		} catch (Exception e) {
 			trace.put("classifier_status", "error");
 			trace.put("classifier_error", e.getClass().getSimpleName());
@@ -961,8 +973,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		for (Route route : this.routes) {
 			criteria.put(route.name, route.description);
 		}
-		Map<String, Object> question = Map.of("type", "choice",
-				"instructions", "Choose the route that best matches the user's request.", "criteria", criteria);
+		Map<String, Object> question = Map.of("type", "choice", "instructions",
+				"Choose the route that best matches the user's request.", "criteria", criteria);
 		Map<String, String> images = classifierImages(classifier, routingMessage);
 		Object state = routingText;
 		if (!images.isEmpty()) {
@@ -974,23 +986,25 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		Map<String, Object> request = new LinkedHashMap<>();
 		request.put("state", state);
 		request.put("questions", Map.of("route", question));
-		if (trace.containsKey("classifier_model")) request.put("model", trace.get("classifier_model"));
+		if (trace.containsKey("classifier_model"))
+			request.put("model", trace.get("classifier_model"));
 		trace.put("classifier_request", request);
-		TypeSafeModelEngineResponse response = classifier.evaluate(state, Map.of("route", question), images,
-				insight, Map.of());
+		TypeSafeModelEngineResponse response = classifier.evaluate(state, Map.of("route", question), images, insight,
+				Map.of());
 		if (response != null && response.getResponse() != null) {
 			Map<String, Object> result = new LinkedHashMap<>();
 			for (String key : List.of("model", "answers", "usage")) {
-				if (response.getResponse().containsKey(key)) result.put(key, response.getResponse().get(key));
+				if (response.getResponse().containsKey(key))
+					result.put(key, response.getResponse().get(key));
 			}
 			trace.put("classifier_response", result);
-			if (result.get("model") instanceof String model) trace.put("classifier_model", model);
+			if (result.get("model") instanceof String model)
+				trace.put("classifier_model", model);
 		}
 		if (response == null || response.getResponse() == null
 				|| !(response.getResponse().get("answers") instanceof Map<?, ?> answers)
-				|| !(answers.get("route") instanceof Map<?, ?> answer)
-				|| !"choice".equals(answer.get("type")) || !(answer.get("choice") instanceof String choice)
-				|| choice.isBlank()) {
+				|| !(answers.get("route") instanceof Map<?, ?> answer) || !"choice".equals(answer.get("type"))
+				|| !(answer.get("choice") instanceof String choice) || choice.isBlank()) {
 			throw new IllegalArgumentException("ModelRouterEngine: decision classifier did not return a route choice");
 		}
 		return choice;
@@ -1022,7 +1036,9 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		return images;
 	}
 
-	/** Retains the existing prompt and chat transport for ordinary LLM classifiers. */
+	/**
+	 * Retains the existing prompt and chat transport for ordinary LLM classifiers.
+	 */
 	private String classifyRouteWithChatModel(IModelEngine classifierEngine, String routingText, Room room,
 			Map<String, Object> trace) {
 		StringBuilder routeList = new StringBuilder();
@@ -1043,7 +1059,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 
 		Map<String, Object> request = new LinkedHashMap<>();
 		request.put("prompt", classificationPrompt);
-		if (trace.containsKey("classifier_model")) request.put("model", trace.get("classifier_model"));
+		if (trace.containsKey("classifier_model"))
+			request.put("model", trace.get("classifier_model"));
 		trace.put("classifier_request", request);
 		Map<String, Object> params = new HashMap<>();
 		InputMessage msg = InputMessage.builder(room).withText(classificationPrompt)
@@ -1102,8 +1119,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 		}
 	}
 
-	private void attachRouteMetadata(AskModelEngineResponse<?> response, String targetEngineId, IModelEngine targetEngine,
-			Map<String, Object> trace) {
+	private void attachRouteMetadata(AskModelEngineResponse<?> response, String targetEngineId,
+			IModelEngine targetEngine, Map<String, Object> trace) {
 		try {
 			Map<String, Object> metadata = response.getMetadata();
 			if (metadata == null) {
@@ -1123,7 +1140,8 @@ public class ModelRouterEngine extends AbstractModelEngine implements IModelRout
 			trace.put("served_engine_id", metadata.get(METADATA_ROUTED_ENGINE_ID));
 			trace.put("served_engine_name", metadata.get(METADATA_ROUTED_ENGINE_NAME));
 			String routeName = targetEngineId.equals(trace.get("selected_engine_id"))
-					&& trace.get("selected_route_name") instanceof String selected ? selected : routeNameForEngine(targetEngineId);
+					&& trace.get("selected_route_name") instanceof String selected ? selected
+							: routeNameForEngine(targetEngineId);
 			if (routeName != null) {
 				metadata.put(METADATA_ROUTED_ROUTE_NAME, routeName);
 			}

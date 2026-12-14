@@ -67,7 +67,7 @@ public class RemoveUserRoomReactor extends AbstractReactor {
 		organizeKeys();
 		User user = requireUser();
 		String roomId = this.keyValue.get(this.keysToGet[0]);
-		boolean result = ModelInferenceLogsUtils.doSetRoomToInactive(user.getPrimaryLoginToken().getId(), roomId);
+		boolean result = ModelInferenceLogsUtils.doSetRoomToInactive(User.getPrimaryUserIdAndTypePair(user), roomId);
 		if (result) {
 			AgentCodeExecutionContext.removeForRoom(user, roomId);
 			RoomMessageStore.evictRedisProjection(roomId);

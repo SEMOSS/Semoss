@@ -59,23 +59,27 @@ import prerna.util.Utility;
 import prerna.util.git.GitRepoUtils;
 import prerna.util.gson.GsonUtility;
 
+/**
+ * Creates a blocks app project from the given blocks json and commits the json
+ * to the project's portals folder.
+ *
+ * @deprecated the blocks app is being phased out
+ */
+@Deprecated
 public class CreateAppFromBlocksReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(CreateAppFromBlocksReactor.class);
 
 	private static final String CLASS_NAME = CreateAppFromBlocksReactor.class.getName();
 
-	/*
-	 * This class is used to construct a new project using an existing project as a
-	 * template. It can be considered a deep copy in that all insights from the
-	 * template are also copied to the new project
-	 */
+	@Deprecated
 	public CreateAppFromBlocksReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.CATALOG_NAME.getKey() + "," + ReactorKeysEnum.PROJECT.getKey(),
-				ReactorKeysEnum.GLOBAL.getKey(),
-				ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey(), ReactorKeysEnum.JSON.getKey() };
+				ReactorKeysEnum.GLOBAL.getKey(), ReactorKeysEnum.PROVIDER.getKey(), ReactorKeysEnum.URL.getKey(),
+				ReactorKeysEnum.JSON.getKey() };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		Logger logger = getLogger(CLASS_NAME);

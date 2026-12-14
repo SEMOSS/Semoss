@@ -357,13 +357,13 @@ public class PipelineTranslation extends LazyTranslation {
 		}
 
 		if (PipelineTranslation.codeBlocks.contains(reactorId)) {
-			// we need to process codeblock a bit different
-			// we want to decode what we input
+			// code reaches here as written, as LazyTranslation decodes an <encode> block;
+			// code sent URI-encoded inside the block is decoded once more
 			NounStore store = reactor.getNounStore();
 			GenRowStruct struct = store.getGenRowStruct("all");
 			if (struct != null && !struct.isEmpty()) {
 				String value = struct.get(0).toString();
-				value = Utility.decodeURIComponent(value);
+				value = Utility.decodeURIComponentWhenEncoded(value);
 				NounMetadata noun = new NounMetadata(value, PixelDataType.CONST_STRING);
 				Map<String, Object> nounMapRet = processNounMetadata(noun);
 				op.addRowInput(nounMapRet);

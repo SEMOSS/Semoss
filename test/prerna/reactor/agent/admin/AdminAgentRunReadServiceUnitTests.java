@@ -97,11 +97,10 @@ class AdminAgentRunReadServiceUnitTests {
 				"INSERT INTO ROOM VALUES ('r1', 'alice', 'Quarterly report', TRUE), "
 						+ "('r2', 'bob', 'Ticket triage', FALSE), ('r3', 'alice', 'Vendor review', NULL)");
 		run("run1", null, "r1", "agent-a", "alice", "NATIVE", "COMPLETED", "10:00", "10:00", "10:05");
-		// a run that stores no login type belongs to its id under any type
-		run("run2", null, "r1", "agent-a", "alice", null, "RUNNING", "11:00", "11:00", null);
+		run("run2", null, "r1", "agent-a", "alice", "NATIVE", "RUNNING", "11:00", "11:00", null);
 		// a subagent's own room holds only its run, so it shows nested in r1
 		run("run2-child", "run2", "r1-sub", "agent-b", "alice", "NATIVE", "FAILED", "11:01", "11:01", "11:02");
-		run("run3", null, "r2", "agent-b", "bob", null, "FAILED", "09:00", "09:00", "09:01");
+		run("run3", null, "r2", "agent-b", "bob", "MICROSOFT", "FAILED", "09:00", "09:00", "09:01");
 		// a run with no room is not a conversation to open
 		run("run4", null, null, "agent-b", "bob", "MICROSOFT", "COMPLETED", "12:00", "12:00", "12:01");
 		run("run5", null, "r3", "agent-a", "alice", "MICROSOFT", "COMPLETED", "08:00", "08:00", "08:05");
@@ -169,9 +168,8 @@ class AdminAgentRunReadServiceUnitTests {
 		assertEquals(false, alice.get("isClosed"));
 
 		Map<String, Object> bob = rooms.get(1);
-		// a room whose runs store no login type takes its id's login when the id has
-		// just one; a user with no name shows their username, and an agent with no
-		// display name its name
+		// a user with no name shows their username, and an agent with no display name
+		// its name
 		assertEquals("MICROSOFT", bob.get("userType"));
 		assertEquals("bob.smith", bob.get("userName"));
 		assertEquals("agent_b", bob.get("agentName"));
@@ -200,7 +198,7 @@ class AdminAgentRunReadServiceUnitTests {
 	}
 
 	@Test
-	void aRoomWithNoStoredLoginTypeIsShownByIdWhenItsIdHasTwoLogins() throws Exception {
+	void aRoomWithNoStoredLoginTypeIsShownByItsIdAlone() throws Exception {
 		db.execute(
 				"INSERT INTO SMSS_USER VALUES ('dana', 'Dana Native', 'dana', 'dana@example.com', 'NATIVE'), "
 						+ "('dana', 'Dana Contoso', 'dana.c', 'dana@contoso.com', 'MICROSOFT')",
@@ -252,9 +250,8 @@ class AdminAgentRunReadServiceUnitTests {
 				reads.getRooms(new AgentRunStore.RoomFilter(null, "alice", "NATIVE", null, ANY_STATUS), 25, 0)));
 		Map<String, Object> contoso = reads
 				.getRooms(new AgentRunStore.RoomFilter(null, "alice", "MICROSOFT", null, ANY_STATUS), 25, 0);
-		// r1's run with no login type matches alice under either login
-		assertEquals(List.of("r1", "r3"), roomIds(contoso));
-		assertEquals(2L, contoso.get("total"));
+		assertEquals(List.of("r3"), roomIds(contoso));
+		assertEquals(1L, contoso.get("total"));
 		assertEquals(1L, rooms(contoso).get(0).get("runCount"));
 	}
 
@@ -291,8 +288,7 @@ class AdminAgentRunReadServiceUnitTests {
 
 	@Test
 	void offersTheUsersOfTheListedRoomsByIdAndLoginType() {
-		// alice's run with no login type is offered under her logins, not on its own;
-		// bob's runs store none, so he shows as the one login his id has
+		// each user is an id and a login type, so alice shows once for each login
 		assertEquals(List.of(List.of("alice", "NATIVE", "Alice Doe"), List.of("bob", "MICROSOFT", "bob.smith"),
 				List.of("alice", "MICROSOFT", "Alice Contoso")), users(reads.getUserOptions(null, 25)));
 
@@ -307,7 +303,7 @@ class AdminAgentRunReadServiceUnitTests {
 		List<Map<String, Object>> runs = reads.getRunsForRoom("r1", "alice", null);
 		assertEquals(List.of("run2", "run1"), runs.stream().map(run -> run.get("runId")).toList());
 		assertEquals("GPT Model", runs.get(0).get("modelName"));
-		assertNull(runs.get(0).get("userType"));
+		assertEquals("NATIVE", runs.get(0).get("userType"));
 		assertEquals("NATIVE", runs.get(1).get("userType"));
 		// rooms are kept per user, so another user's room of the same id is not theirs
 		assertEquals(List.of(), reads.getRunsForRoom("r1", "bob", null));
