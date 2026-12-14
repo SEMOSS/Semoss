@@ -112,6 +112,10 @@ The [Compose guide](docker-compose-examples/README.md) documents supporting serv
 
 The [engine examples](docker-compose-examples/engines/README.md) provide optional services and connection instructions for vector databases, ClickHouse, object storage, SFTP, and mail functions. Start only the services you need, then configure the corresponding engine in SEMOSS. These examples share the `semoss-net` Docker network with the platform examples.
 
+### Test SAML login
+
+The [Keycloak example](docker-compose-examples/keycloak/README.md) runs a login server next to a single-node example, so you can sign in to SEMOSS with SAML on your own machine.
+
 ## Complete deployments
 
 For Kubernetes and infrastructure deployment, or semoss-artifacts property configuration, see [SEMOSS-deployment](https://github.com/SEMOSS/SEMOSS-deployment).
@@ -159,7 +163,7 @@ workspace/
 └── Monolith/
 ```
 
-Build Semoss before Monolith. Their `ci.version` values must match because Monolith depends on `org.semoss:semoss` with the `shaded-dependencies` classifier. A successful `mvn install` here makes that artifact available to the local Monolith build.
+Build Semoss before Monolith. Their `ci.version` values must match because Monolith depends on the `org.semoss:semoss` jar. A successful `mvn install` here makes that artifact available to the local Monolith build.
 
 Follow [Monolith's Docker quick start](https://github.com/SEMOSS/Monolith#quick-start-with-docker) to build both repositories and run the resulting `local-monolith` image. The published-image examples in this repository do not include unbuilt local source changes. Frontend development is documented in [semoss-ui](https://github.com/SEMOSS/semoss-ui#readme).
 

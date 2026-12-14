@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 import prerna.auth.User;
+import prerna.io.connector.ConnectorOutput;
 import prerna.io.connector.ConnectorPage;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -40,6 +41,9 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * Gmail's labels.
  */
 public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor {
+
+	/** Optional scope, registered by providers that can page one folder's children. */
+	protected static final String PARENT_ID = "parentId";
 
 	/** How many folders come back when a caller does not say. */
 	private static final int DEFAULT_LIMIT = 100;
@@ -74,6 +78,7 @@ public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor
 					readCount(LIMIT, DEFAULT_LIMIT, MAX_LIMIT));
 
 			Map<String, Object> output = new LinkedHashMap<>();
+			ConnectorOutput.putIfPresent(output, PARENT_ID, readString(PARENT_ID));
 			output.put(OFFSET, offset);
 			output.put("count", page.items().size());
 			output.put("hasMore", page.hasMore());
@@ -101,6 +106,10 @@ public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor
 
 	@Override
 	protected final String describeKey(String key) {
+		if (PARENT_ID.equals(key)) {
+			return "Optional folder id or well known name such as inbox. Return only its immediate children, with "
+					+ "depth relative to it. The page and each child carry the requested parentId.";
+		}
 		if (LIMIT.equals(key)) {
 			return "Optional number of folders to return. Defaults to " + DEFAULT_LIMIT + " and is capped at "
 					+ MAX_LIMIT + ".";
