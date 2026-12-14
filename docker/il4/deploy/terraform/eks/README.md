@@ -75,14 +75,15 @@ S3 storage, a three-pod ZooKeeper, IRSA, and the NLB with TLS passthrough. The C
 (registered by hand), the four Bedrock models (made public, then a chat call and an embeddings call through the app), an
 administrator-created app and a rolling restart all passed. DEPLOY-EKS.md lists each result.
 
-Two defects found by that run are fixed in this module and not yet re-proven on a fresh environment: the SEMOSS
-StatefulSet now starts its pods in order (two pods started together on an empty database raced creating the schema, and
-one stayed 503 for ten minutes), and the Service sets cross-zone load balancing on (without it one client alternated
-between pods, which do not share sessions). The cross-zone setting was applied to the live test Service and measured
-(40 of 40 requests to one pod); the ordered start was not.
+Two defects found by that run are fixed in this module: the SEMOSS StatefulSet now starts its pods in order (two pods
+started together on an empty database raced creating the schema, and one stayed 503 for ten minutes), and the Service
+sets cross-zone load balancing on (without it one client alternated between pods). On 2026-12-14 the ordered start was
+re-proven on a fresh environment built from IL4-dev plus the open pull requests: the first pod was Ready in 69 s and the
+second started only after it, and `bootstrap.sh`'s own administrator and models steps both succeeded. The cross-zone
+setting was not re-measured on that environment.
 
-Not proven: the sessions being shared between pods (they were not: see DEPLOY-EKS.md step 13), the first-administrator
-step of `bootstrap.sh` succeeding on its own, a second Availability Zone failing, the `kms_key_arn` (bring your own key)
-path, `s3_sse_kms = false`, and Pod Security `restricted` (the two init containers run as root). `terraform plan` right
+Sessions between pods: not shared on the first run, shared on two later ones, cause not found (see DEPLOY-EKS.md
+step 13). Not proven: a second Availability Zone failing on this fresh environment, the `kms_key_arn` (bring your own
+key) path, `s3_sse_kms = false`, and Pod Security `restricted` (the two init containers run as root). `terraform plan` right
 after a fresh apply proposes one cosmetic in-place update of the Aurora parameter group (tags); the first deployment
 showed the same.

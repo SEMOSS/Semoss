@@ -727,13 +727,15 @@ image with these files):
 
 - A real CAC login moving between ECS tasks or EKS pods, a load balancer, three
   containers under load. Run the acceptance steps in the deployment runbooks.
-  **The EKS check was made on 2026-12-12 (EKS Auto Mode, Aurora PostgreSQL 18, two pods, `SESSION_STORE=jdbc`) and
-  the lab result above was not reproduced.** A CAC session and its CSRF token, sent to the other pod, were refused
-  with 403 and the other pod issued a new session cookie (immediately and after 20 seconds); after the pod that held
-  the session was deleted, the same cookie and token gave 403 on its replacement. Neither pod logged an error, and the
-  `tomcat_sessions` table existed. The cause was not found (the table was not inspected). Until it is, treat sessions as
-  per-pod: keep source-IP stickiness, turn cross-zone load balancing on (see DEPLOY-EKS.md step 10), and expect one
-  refused request after a pod is replaced.
+  **The EKS check was made three times (EKS Auto Mode, Aurora PostgreSQL 18, two pods, `SESSION_STORE=jdbc`).** On
+  2026-12-12 the lab result above was not reproduced: a CAC session and its CSRF token, sent to the other pod, were
+  refused with 403 and the other pod issued a new session cookie (immediately and after 20 seconds); after the pod that
+  held the session was deleted, the same cookie and token gave 403 on its replacement. On 2026-12-13 and 2026-12-14
+  (the second on a freshly built environment) the serving pod was force-deleted and the old cookie and CSRF token were
+  accepted by the other pod (within about 3 seconds on the second). The cause of the difference was not found (the
+  table was not inspected in the first run). Until it is, do not depend on it: keep source-IP stickiness, turn
+  cross-zone load balancing on (see DEPLOY-EKS.md step 10), repeat the forced-deletion check on every new environment,
+  and expect one refused request after a pod is replaced.
 - Only the login moves. What the old container held in memory for the user (open
   insights, Python/Node/Java worker processes) does not, so the user may have to
   reopen an insight.
