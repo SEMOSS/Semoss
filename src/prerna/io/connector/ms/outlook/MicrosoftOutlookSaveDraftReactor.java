@@ -94,7 +94,7 @@ public class MicrosoftOutlookSaveDraftReactor extends AbstractSaveDraftReactor {
 	}
 
 	// a Brain emailRef is mapped to its Outlook id, and only for mail in the owner's own Brain
-	private static String outlookId(User user, String id) {
+	static String outlookId(User user, String id) {
 		if (!id.startsWith("email:")) {
 			return id;
 		}

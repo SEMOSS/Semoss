@@ -29,38 +29,22 @@ package prerna.reactor.collaboration;
 
 import java.util.Map;
 
-import prerna.collaboration.WorkWikiRoutine;
+import prerna.collaboration.WorkRoutineRoom;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkRunWikiRoutine(); runs on the chosen day; now=[true] triggers a run immediately on the scheduler
+/** @deprecated An existing scheduler recipe removes itself on its next firing. */
+@Deprecated
 public class WorkRunWikiRoutineReactor extends AbstractCollaborationReactor {
-	private static final String NOW = "now";
-	private static final String MANUAL = "manual";
-
-	public WorkRunWikiRoutineReactor() {
-		this.keysToGet = new String[] { NOW, MANUAL };
-		this.keyRequired = new int[] { 0, 0 };
-	}
-
 	@Override
 	public NounMetadata execute() {
-		getUser();
-		if (Boolean.TRUE.equals(getBoolean(NOW))) {
-			WorkWikiRoutine.runNow(this.insight.getUser());
-			return mapResult(Map.of("status", "started"));
-		}
-		if (Boolean.TRUE.equals(getBoolean(MANUAL))) {
-			return mapResult(WorkWikiRoutine.runManual(this.insight));
-		}
-		return mapResult(WorkWikiRoutine.run(this.insight));
+		return mapResult(WorkRoutineRoom.retire(getUser(), "wiki-maintenance"));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Runs the signed-in user's weekly notes maintenance routine on its selected day, or now on the scheduler with now=true")
-				.key(NOW, "Start a run now, off the schedule")
-				.key(MANUAL, "Set by the scheduler on the run that now=true started");
+		return super.getReactorDefinition().noKeys()
+				.description("Removes the signed-in user's retired wiki-maintenance schedule")
+				.output(Map.class, "Retirement status");
 	}
 }

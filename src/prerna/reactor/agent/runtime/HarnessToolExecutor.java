@@ -55,6 +55,7 @@ import com.google.gson.reflect.TypeToken;
 import prerna.auth.User;
 import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationRunMode;
+import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.IRoomWriteGuard;
 import prerna.engine.impl.model.Room;
@@ -733,6 +734,9 @@ final class HarnessToolExecutor {
 		String twinRefusal = twinRefusal(ctx, tc.rawToolName);
 		if (twinRefusal != null) {
 			return new ToolExecOutcome(twinRefusal, false);
+		}
+		if (!WorkExecutiveEmailRoutine.allowsTool(ctx.getRoom(), tc.rawToolName)) {
+			return new ToolExecOutcome("This tool is unavailable in this room. Nothing was run.", false);
 		}
 		// A scheduled routine has nobody to approve an ask tool, so it is refused
 		if (CollaborationRunMode.isRoutine(ctx.getRoom()) && isAskTool(tc.toolCall)) {
