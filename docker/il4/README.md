@@ -668,6 +668,41 @@ Bootstrap/admin endpoints and authentication policy must be restricted before
 network exposure. Review data-source passwords, SSO, proxy trust, upload limits,
 external databases, backup, audit retention, and network policy for your deployment.
 
+### Start-up time and Tomcat's jar scan
+
+A cold start takes about 72 s from pod creation to Ready on EKS (container started at 6 s, Tomcat up at 35 s, containers
+ready at 41 s, then about 31 s for the load balancer's health checks). Before the jar scan below was skipped it took
+about 102 s. Measured on the same deployment, same base commit, two starts of the new image against four of the old:
+
+| Step | Before | After |
+| --- | --- | --- |
+| Tomcat starts deploying Monolith, to the application's first log line | 26.3 s | 2.5 s |
+| Tomcat's reported "Server startup" | 42.4 s | 13.8 to 14.3 s |
+| Pod created to containers ready | 71 s | 41 s |
+| Pod created to Ready (load balancer healthy, readiness gate) | 102 s | 72 s |
+| Two-pod rolling restart | 4 min 29 s | 3 min 28 s |
+
+The 26 s was Tomcat reading all 723 jars in `WEB-INF/lib` (about 300,000 entries, 718 MB) for web fragments, servlet
+annotations and `ServletContainerInitializer`s. Monolith declares its servlets, filters and listeners in `web.xml` and
+keeps its own classes in `WEB-INF/classes`, so for almost every jar the scan finds nothing. [conf/jar-scan.properties](./conf/jar-scan.properties)
+is appended to `catalina.properties` and tells Tomcat to skip every jar except 16 that need it: `log4j-jakarta-web` (the
+only web fragment), the Jersey and RESTEasy families, `mcp-core` and `openam-federation-library`.
+
+[tests/check_jar_scan.py](./tests/check_jar_scan.py) runs in the image build and fails it if Tomcat would skip a jar that
+carries any of that metadata. When it fails after a dependency change, add the jar it names to `jarsToScan`. The check
+looks for `web-fragment.xml`, `ServletContainerInitializer` service files, `@WebServlet`, `@WebFilter`, `@WebListener`,
+`@HandlesTypes`, and the JAX-RS types Jersey's initializer inspects (`@Path`, `@Provider`, `@ApplicationPath`, subclasses of
+`Application`). Skipped jars are also not searched for JSP tag libraries; the one JSP in the image uses none.
+
+Checked after the change: 18 requests (health, configuration with two different cards, the admin, GitHub, Microsoft Graph,
+SAML and public-home paths, a database write through `runPixel`, and an LLM call) returned the same status codes and
+sizes as before, and the start-up log has the same set of warning and error messages. That compares behaviour, not the
+registered servlets themselves.
+
+An image pull is not part of those numbers. A node that does not have the 2.1 GB image adds its pull time: 50 s and 57 s
+on two nodes in this deployment. The rest of a cold start is the 6 s to start the container, about 11 s of start-up
+checks before Tomcat, 10 s of application start, and the load balancer's three 10 s health checks.
+
 ### Sessions across several containers
 
 A login session normally lives in the memory of the one container that created
