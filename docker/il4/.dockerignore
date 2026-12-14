@@ -33,6 +33,7 @@ conf/**
 !conf/context.xml
 !conf/logging.properties
 !conf/setenv.sh
+!conf/jar-scan.properties
 !tests/
 tests/**
 !tests/test_assemble.py
@@ -43,6 +44,7 @@ tests/**
 !tests/functional_smoke.py
 !tests/test_functional_smoke.py
 !tests/check_audio.py
+!tests/check_jar_scan.py
 !tests/JdbcTlsTest.java
 !tests/RdsTrustTest.java
 !python-dependencies/
