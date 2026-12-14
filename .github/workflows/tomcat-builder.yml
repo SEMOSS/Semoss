@@ -111,11 +111,11 @@ jobs:
               test -f "$JAVA_HOME/lib/security/cacerts.bcfks"
               grep -q "^security.provider.1=org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider" "$JAVA_HOME/conf/security/java.security.fips"
               grep -q "^security.provider.2=org.bouncycastle.jsse.provider.BouncyCastleJsseProvider" "$JAVA_HOME/conf/security/java.security.fips"
-              # TLS defaults. SunX509 is a SunJSSE-only algorithm name and BCFKS
-              # is a BCFIPS-only store type, so leaving either default in place
-              # breaks TLS at first use rather than at startup. Exactly one line
-              # each - a stale JDK default left behind would still match a plain
-              # grep and win, since the last assignment is the one that applies.
+              # TLS defaults. SunX509 is a SunJSSE-only algorithm name, so leaving
+              # the JDK default in place breaks TLS at first use rather than at
+              # startup. setenv.sh names BCFIPS, the only provider of BCFKS, as the
+              # truststore provider. Exactly one line each, so the file holds only
+              # the PKIX value the build appends.
               sec_fips="$JAVA_HOME/conf/security/java.security.fips"
               test "$(grep -c "^ssl.KeyManagerFactory.algorithm=" "$sec_fips")" = 1
               test "$(grep -c "^ssl.TrustManagerFactory.algorithm=" "$sec_fips")" = 1
