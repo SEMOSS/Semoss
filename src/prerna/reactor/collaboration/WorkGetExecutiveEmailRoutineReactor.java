@@ -27,24 +27,27 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import prerna.collaboration.WorkAgendaRoutine;
+import java.util.Map;
+
+import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class WorkGetAgendaRoutineReactor extends AbstractCollaborationReactor {
-	public WorkGetAgendaRoutineReactor() {
+public class WorkGetExecutiveEmailRoutineReactor extends AbstractCollaborationReactor {
+	public WorkGetExecutiveEmailRoutineReactor() {
 		this.keysToGet = new String[] {};
 	}
 
 	@Override
 	public NounMetadata execute() {
 		getUser();
-		return mapResult(WorkAgendaRoutine.get(this.insight));
+		return mapResult(WorkExecutiveEmailRoutine.get(this.insight));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Returns the signed-in user's weekly agenda routine settings and latest agendas").noKeys();
+				.description("Returns the signed-in user's Executive Email Assistant settings and latest report")
+				.noKeys().output(Map.class, "Schedule, availability and latest report");
 	}
 }

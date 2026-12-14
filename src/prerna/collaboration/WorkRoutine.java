@@ -142,8 +142,7 @@ final class WorkRoutine {
 	 */
 	static final int MAX_PREFERENCES = 2000;
 	private static final String GROUP = SchedulerConstants.COLLABORATION_ROUTINES_GROUP;
-	// an unscheduled routine keeps a durable job for
-	// trigger(); its cron trigger never comes due
+	// A section of the daily brief keeps a durable job for the brief to trigger without its own due date.
 	private static final String NEVER = "0 0 0 1 1 ? 2099";
 	private static final String OWNED = " WHERE OWNER_ID = ? AND OWNER_TYPE = ?";
 	private static final Set<String> TERMINAL = Set.of(AutomationConstants.STATUS_SUCCESS,
@@ -166,10 +165,7 @@ final class WorkRoutine {
 			return "collaboration:" + id;
 		}
 
-		/**
-		 * Whether the owner picks a time and days; an unscheduled kind's job runs only
-		 * when {@link #trigger} fires it.
-		 */
+		/** Whether the owner picks a time and days. */
 		boolean scheduled() {
 			return defaults.containsKey("time");
 		}
@@ -181,6 +177,9 @@ final class WorkRoutine {
 		}
 
 		String timedOut() {
+			if (this == WorkExecutiveEmailRoutine.KIND) {
+				return "The Executive Email Assistant ran out of time. Check Outlook Drafts for any replies it saved.";
+			}
 			return "The " + label + " ran out of time before it finished, so nothing was delivered. Ask it for less, "
 					+ "such as fewer emails to read, then run it again.";
 		}
@@ -507,34 +506,6 @@ final class WorkRoutine {
 	}
 
 	/**
-	 * Fires an unscheduled routine's durable job, now or after a delay, with the
-	 * Pixel this run executes in place of the job's recipe, as the owner on the
-	 * scheduler like a Run now. Nothing happens while the routine is off.
-	 */
-	static void trigger(Kind kind, Pair<String, String> owner, String pixel, Duration delay) {
-		Slot slot = new Slot(kind, owner, null);
-		Map<String, Object> row = stored(slot);
-		if (row == null || !Boolean.TRUE.equals(row.get("enabled")) || !schedulerAvailable()) {
-			return;
-		}
-		try {
-			Scheduler scheduler = SchedulerFactorySingleton.getInstance().getScheduler();
-			// after a restart the scheduler stands by until a schedule is saved; a fired
-			// trigger would wait with it
-			SchedulerDatabaseUtility.startScheduler(scheduler);
-			JobDataMap data = new JobDataMap(Map.of(JobConfigKeys.PIXEL, pixel));
-			if (delay == null) {
-				scheduler.triggerJob(jobKey(slot), data);
-			} else {
-				scheduler.scheduleJob(TriggerBuilder.newTrigger().forJob(jobKey(slot)).usingJobData(data)
-						.startAt(Date.from(Instant.now().plus(delay))).build());
-			}
-		} catch (SchedulerException e) {
-			throw new IllegalStateException("Could not start the " + kind.label(), e);
-		}
-	}
-
-	/**
 	 * Deletes one routine of a many-per-owner kind: stops its run if one is going,
 	 * then deletes its runs with the chats and agent rooms they made, its schedule
 	 * and its row.
@@ -583,21 +554,15 @@ final class WorkRoutine {
 
 	/** Runs one routine; now runs it on a day off its schedule too (Run now). */
 	static Map<String, Object> run(Kind kind, Insight insight, String routineId, boolean now) {
-		return run(kind, insight, routineId, now, Map.of());
-	}
-
-	/**
-	 * The same, with the inputs a trigger supplies, such as the mail that set an
-	 * unscheduled routine off.
-	 */
-	static Map<String, Object> run(Kind kind, Insight insight, String routineId, boolean now,
-			Map<String, Object> triggerInputs) {
 		User user = insight.getUser();
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		Slot slot = new Slot(kind, owner, routineId);
 		Map<String, Object> row = stored(slot);
 		if (row == null || !Boolean.TRUE.equals(row.get("enabled"))) {
 			return Map.of("status", "skipped");
+		}
+		if (kind == WorkExecutiveEmailRoutine.KIND && "running".equals(row.get("status"))) {
+			settle(slot);
 		}
 		Map<String, Object> config = settings(kind, row);
 		LocalDate today = LocalDate.now(ZoneId.of((String) config.get("timezone")));
@@ -620,7 +585,8 @@ final class WorkRoutine {
 				+ "FINISHED_AT = NULL, ROOM_ID = NULL, RUN_ID = NULL, SUMMARY = NULL, ERROR = NULL, ERROR_CAUSE = NULL"
 				+ slot.where()
 				// a run already going keeps the row; Run now while it runs is skipped
-				+ " AND ENABLED = ?" + (now ? " AND (RUN_STATUS IS NULL OR RUN_STATUS <> 'running')" : ""),
+				+ " AND ENABLED = ?" + (now || kind == WorkExecutiveEmailRoutine.KIND
+						? " AND (RUN_STATUS IS NULL OR RUN_STATUS <> 'running')" : ""),
 				slot.args(of(today.toString(), "running", startedAt), true));
 		if (claimed == 0) {
 			return Map.of("status", "skipped");
@@ -686,7 +652,6 @@ final class WorkRoutine {
 			if (config.containsKey("preferences")) {
 				inputs.put("preferences", config.get("preferences"));
 			}
-			inputs.putAll(triggerInputs);
 			String runId = UUID.randomUUID().toString();
 			// Attach before running; no row means the routine
 			// was paused or a newer run took the day.
@@ -1198,24 +1163,10 @@ final class WorkRoutine {
 			return "failed";
 		}
 		boolean sent = run != null && AutomationConstants.STATUS_SUCCESS.equals(run.get(AutomationConstants.STATUS));
-		finish(slot, "completed", appliedReport(runId, summary),
+		finish(slot, "completed", summary,
 				sent ? null : "The " + kind.noun() + " was saved but could not be delivered.",
 				(String) result.get(AutomationConstants.ROOM_ID), started, sent ? null : CAUSE_DELIVERY);
 		return "completed";
-	}
-
-	// a routine with an apply step keeps its final report, not the agent text with its raw edit blocks
-	private static String appliedReport(String runId, String summary) {
-		for (Map<String, Object> node : AutomationRunStore.getNodeOutputsForRun(runId)) {
-			if ("apply".equals(node.get(AutomationConstants.NODE_ID)) && node.get(AutomationConstants.PARENT_NODE_ID) == null
-					&& AutomationConstants.NODE_STATUS_SUCCESS.equals(node.get(AutomationConstants.STATUS))
-					&& node.get(AutomationConstants.OUTPUT_VALUE) instanceof String out
-					&& AutomationRuntimeUtils.GSON.fromJson(out, Object.class) instanceof Map<?, ?> result
-					&& result.get("report") instanceof String report && !report.isBlank()) {
-				return report;
-			}
-		}
-		return summary;
 	}
 
 	/** The run's top-level result node, or null when the run never reached it. */
@@ -1267,7 +1218,7 @@ final class WorkRoutine {
 		Object delivery = config.getOrDefault("delivery", "email");
 		// kept in Routines, or a section of the daily brief,
 		// which says itself that the section is missing
-		if ("none".equals(delivery) || WorkCustomRoutine.BRIEF.equals(delivery)) {
+		if (kind == WorkExecutiveEmailRoutine.KIND || "none".equals(delivery) || WorkCustomRoutine.BRIEF.equals(delivery)) {
 			return;
 		}
 		String what = config.get("name") instanceof String name && !name.isBlank() ? "routine \"" + name + "\""
