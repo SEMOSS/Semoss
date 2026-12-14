@@ -44,7 +44,6 @@ dependencies = [
     "matplotlib>=3.11.0",
     "nltk>=3.10.4",
     "numpy>=2.2.6",
-    "omega-memory[server]>=1.5.13",
     "onnxruntime>=1.24.1",
     "openai[bedrock]==3.68.0",
     "openpyxl>=3.1.5",
