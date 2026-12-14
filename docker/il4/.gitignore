@@ -42,6 +42,7 @@
 !conf/context.xml
 !conf/logging.properties
 !conf/setenv.sh
+!conf/jar-scan.properties
 !tests/
 !tests/*.py
 !tests/*.java
