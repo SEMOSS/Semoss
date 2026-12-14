@@ -481,13 +481,15 @@ public class ReactorFactory {
 	 */
 	private static void loadFromCP(String... packages) {
 		try {
-			ScanResult sr = new ClassGraph().whitelistPackages(packages).scan();
-			ClassInfoList classes = sr.getClassesImplementing(IReactor.class.getName());
+			ScanResult sr = new ClassGraph().enableClasspath().enableClassInfo().acceptPackages(packages).scan();
+			ClassInfoList classes = sr.getAllClassesImplementing(IReactor.class.getName());
 
 			for (int classIndex = 0; classIndex < classes.size(); classIndex++) {
 				String name = classes.get(classIndex).getSimpleName();
 				String packageName = classes.get(classIndex).getPackageName();
-				Class actualClass = classes.get(classIndex).loadClass();
+				// loaded without running static initializers
+				Class actualClass = Class.forName(classes.get(classIndex).getName(), false,
+						ReactorFactory.class.getClassLoader());
 
 				// ignore abstract and engines
 				if (!Modifier.isAbstract(actualClass.getModifiers())
@@ -520,7 +522,7 @@ public class ReactorFactory {
 					reactors.put(reactorName.toUpperCase(), actualClass);
 				}
 			}
-		} catch (Exception e) {
+		} catch (Exception | LinkageError e) {
 			classLogger.error("Error scanning classpath to load reactors", e);
 		}
 	}
