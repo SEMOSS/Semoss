@@ -191,9 +191,15 @@ variable "endpoint_subnet_ids" {
 }
 
 variable "task_egress_https_cidrs" {
-  description = "Where the tasks and the db-init Lambda may open TCP 443 when create_vpc_endpoints is false. Default 0.0.0.0/0 assumes a NAT route to the AWS APIs (egress is still limited to port 443). If your VPC already has endpoints for ECR, Logs, Secrets Manager, KMS, Bedrock and S3, set this to the VPC CIDR. Ignored when create_vpc_endpoints is true (egress is then limited to the endpoints and the S3 prefix list)."
+  description = "Where the tasks and the db-init Lambda may open TCP 443 when create_vpc_endpoints is false. Default 0.0.0.0/0 assumes a NAT route to the AWS APIs (egress is still limited to port 443). If your VPC already has interface endpoints for ECR, Logs, Secrets Manager, KMS and Bedrock, set this to the VPC CIDR. An S3 GATEWAY endpoint is not reachable through a CIDR (it routes to S3's public addresses), so with no NAT also set task_egress_prefix_list_ids, or image layers cannot be pulled. Ignored when create_vpc_endpoints is true (egress is then limited to the endpoints and the S3 prefix list)."
   type        = list(string)
   default     = ["0.0.0.0/0"]
+}
+
+variable "task_egress_prefix_list_ids" {
+  description = "Managed prefix lists the tasks and ZooKeeper may open TCP 443 to when create_vpc_endpoints is false. Use it for the S3 gateway endpoint that already exists in your VPC: the prefix list com.amazonaws.<region>.s3 (look it up with aws ec2 describe-prefix-lists). Not needed when task_egress_https_cidrs is 0.0.0.0/0 (a NAT carries S3 traffic) or when create_vpc_endpoints is true."
+  type        = list(string)
+  default     = []
 }
 
 # ---------------------------------------------------------------------------
