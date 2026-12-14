@@ -161,7 +161,6 @@
 				<configuration>
 					<archive>
 						<manifestEntries>
-							<Build-Date>${maven.build.timestamp}</Build-Date>
 							<CI-Version>${project.version}</CI-Version>
 						</manifestEntries>
 					</archive>
