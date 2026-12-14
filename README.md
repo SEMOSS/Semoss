@@ -163,7 +163,7 @@ workspace/
 └── Monolith/
 ```
 
-Build Semoss before Monolith. Their `ci.version` values must match because Monolith depends on `org.semoss:semoss` with the `shaded-dependencies` classifier. A successful `mvn install` here makes that artifact available to the local Monolith build.
+Build Semoss before Monolith. Their `ci.version` values must match because Monolith depends on the `org.semoss:semoss` jar. A successful `mvn install` here makes that artifact available to the local Monolith build.
 
 Follow [Monolith's Docker quick start](https://github.com/SEMOSS/Monolith#quick-start-with-docker) to build both repositories and run the resulting `local-monolith` image. The published-image examples in this repository do not include unbuilt local source changes. Frontend development is documented in [semoss-ui](https://github.com/SEMOSS/semoss-ui#readme).
 
