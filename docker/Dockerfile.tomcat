@@ -38,7 +38,7 @@ ARG FIPS_ENABLED=false
 # BC_FIPS_VERSION, confirm the new version is on the CMVP active list, not just
 # published to Maven Central.
 ARG BC_FIPS_VERSION=2.1.3
-ARG BCTLS_FIPS_VERSION=2.1.24
+ARG BCTLS_FIPS_VERSION=2.1.25
 ARG BCPKIX_FIPS_VERSION=2.1.13
 ARG BCUTIL_FIPS_VERSION=2.1.8
 
@@ -173,7 +173,7 @@ RUN if [ "$FIPS_ENABLED" != "true" ]; then echo "FIPS_ENABLED=$FIPS_ENABLED - sk
 	wget -q $M2/bcpkix-fips/${BCPKIX_FIPS_VERSION}/bcpkix-fips-${BCPKIX_FIPS_VERSION}.jar; \
 	wget -q $M2/bcutil-fips/${BCUTIL_FIPS_VERSION}/bcutil-fips-${BCUTIL_FIPS_VERSION}.jar; \
 	{ echo "f55fc476ede820d5c03fe87e6ced5bb0095e1dc30b387445846a3ff0274f8c0e  bc-fips-${BC_FIPS_VERSION}.jar"; \
-	  echo "d2233207daecc2dfccdc317a53bd874b12c21a6dc5be78e390d8826eb726194c  bctls-fips-${BCTLS_FIPS_VERSION}.jar"; \
+	  echo "af604aa5b337725872651067a819ebc03aa298685572b0b2ad5343c786faad0a  bctls-fips-${BCTLS_FIPS_VERSION}.jar"; \
 	  echo "cf161ba2f6b4505816f4661663b3e0771184a50ee5b178a0018c817b336f0e5c  bcpkix-fips-${BCPKIX_FIPS_VERSION}.jar"; \
 	  echo "f44904f61552c823bcc3686a24052ee3135212d547754eaa2ff6532e210103cb  bcutil-fips-${BCUTIL_FIPS_VERSION}.jar"; } > sha256.manifest; \
 	sha256sum -c sha256.manifest; \

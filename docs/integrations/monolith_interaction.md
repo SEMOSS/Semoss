@@ -94,7 +94,7 @@ See [agent runs](../agents/agent_runs.md) and [the SEMOSS harness](../agents/sem
 
 ## Build and deploy together
 
-Build and install Semoss before building Monolith, with matching `ci.version` values. Monolith consumes the core artifact's `shaded-dependencies` classifier. The current backend uses Java 21 and Tomcat 11/Jakarta Servlet 6.1.
+Build and install Semoss before building Monolith, with matching `ci.version` values. Monolith consumes the core `org.semoss:semoss` jar. The current backend uses Java 21 and Tomcat 11/Jakarta Servlet 6.1.
 
 Use [Monolith's local Docker workflow](https://github.com/SEMOSS/Monolith#quick-start-with-docker) to test local Java changes. Its image preserves the base image's `web.xml`; verify the effective descriptor when testing routes or filters. Package matching frontend and platform project assets when changing workbench agents or skills.
 

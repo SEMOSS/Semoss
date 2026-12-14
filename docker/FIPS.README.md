@@ -52,9 +52,9 @@ monolith-<ver>-libraries.tar.gz        includes BouncyCastle
 monolith-<ver>-libraries-fips.tar.gz   BouncyCastle removed
 ```
 
-The war is shared because it contains only `semoss-<ver>-shaded-dependencies.jar`,
+The war is shared because the only library it contains is `semoss-<ver>.jar`,
 which Semoss builds and which does not differ between variants. Publishing it
-twice would duplicate 82 MB for nothing.
+twice would only duplicate it.
 
 `libraries-fips.xml` excludes BouncyCastle **by filename**, not by Maven scope.
 That is what lets both tarballs come out of one build: scope changes what lands
