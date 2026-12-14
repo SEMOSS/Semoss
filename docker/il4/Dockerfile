@@ -96,6 +96,7 @@ COPY session_store.py /opt/python-check/session_store.py
 COPY seed_platform_projects.py seed_engine_tags.py /opt/python-check/
 COPY python-dependencies/validate.py /opt/python-check/validate.py
 COPY tests/check_audio.py /opt/python-check/check_audio.py
+COPY tests/check_jar_scan.py /opt/python-check/check_jar_scan.py
 COPY --from=assembly /out/java/ /opt/java/
 COPY --from=assembly /out/tomcat/ /opt/tomcat/
 COPY --from=assembly /out/fips/ /opt/fips/
@@ -105,6 +106,9 @@ COPY --from=assembly /out/provenance/ /opt/provenance/
 COPY --from=assembly --chown=10001:10001 /out/semosshome/ /opt/semosshome/
 COPY conf/server.xml conf/context.xml conf/logging.properties /opt/tomcat/conf/
 COPY conf/setenv.sh /opt/tomcat/bin/setenv.sh
+COPY conf/jar-scan.properties /tmp/jar-scan.properties
+# Later definitions of the same key replace the distribution's, so appending is enough (see the file for why).
+RUN cat /tmp/jar-scan.properties >> /opt/tomcat/conf/catalina.properties && rm /tmp/jar-scan.properties
 COPY entrypoint.sh /usr/local/bin/semoss-entrypoint
 COPY render_system_smss.py /usr/local/bin/render_system_smss.py
 COPY render_bedrock_models.py /usr/local/bin/render_bedrock_models.py
@@ -153,6 +157,9 @@ RUN --network=none javac -d /opt/rds-check /opt/rds-check/RdsTrust.java /opt/rds
       /opt/semoss-ca/us-gov-west-1-bundle.pem /opt/semoss-ca/us-gov-east-1-bundle.pem && \
     chmod 0644 /opt/semoss-ca/* && \
     cp /opt/semoss-ca/roots-sha256.txt /opt/provenance/aws-rds-govcloud-roots.txt
+
+# Fails the build if Tomcat would skip a jar that carries servlet metadata (conf/jar-scan.properties).
+RUN --network=none /opt/semoss-python/bin/python /opt/python-check/check_jar_scan.py
 
 USER 10001:10001
 WORKDIR /opt/semosshome
