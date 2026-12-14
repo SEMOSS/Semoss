@@ -37,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -70,10 +71,10 @@ public final class ProjectRemoteMCP {
 
 	// the smss keys of a project's external MCP server; the project reads them only
 	// when MCP_ENDPOINT has a value
-	private static final List<String> EXTERNAL_MCP_KEYS = List.of(IProject.MCP_ENDPOINT, IProject.MCP_AUTH_SCHEME,
-			IProject.MCP_AUTH_TOKEN, IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS,
-			IProject.MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS, IProject.MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS,
-			IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB);
+	private static final List<String> EXTERNAL_MCP_KEYS = Stream.concat(PrivateKeyJwtProfile.SMSS_KEYS.stream(),
+			Stream.of(IProject.MCP_AUTH_SCHEME, IProject.MCP_AUTH_TOKEN, IProject.MCP_CLIENT_REQUEST_TIMEOUT_SECONDS,
+					IProject.MCP_CLIENT_INITIALIZATION_TIMEOUT_SECONDS, IProject.MCP_TRANSPORT_CONNECT_TIMEOUT_SECONDS,
+					IProject.MCP_TRANSPORT_MAX_RESPONSE_SIZE_MB)).toList();
 
 	/**
 	 * An external MCP server for a project: its http or https url, and the optional
@@ -159,7 +160,7 @@ public final class ProjectRemoteMCP {
 	private ProjectRemoteMCP() {
 	}
 
-	/** Whether this scheme gets a bearer token with the project's administrator-configured signing key. */
+	/** Whether this scheme gets a bearer token with the project's administrator-approved signing key. */
 	public static boolean usesPrivateKeyJwt(String authScheme) {
 		return "private_key_jwt".equalsIgnoreCase(ValueUtils.trimToNull(authScheme));
 	}
@@ -174,18 +175,20 @@ public final class ProjectRemoteMCP {
 		if (!InternalUtility.isLoadedProject(projectId, project)) {
 			throw new IllegalStateException("MCP private_key_jwt authentication requires the registered project.");
 		}
-		// Only the administrator's settings can authorize a destination or select a signing key.
-		Properties settings = InternalUtility.getCoreProp();
-		String prefix = "MCP_PRIVATE_KEY_JWT." + projectId + ".";
-		String approvedEndpoint = requiredSetting(settings, prefix, "MCP_ENDPOINT");
+		Properties settings = PrivateKeyJwtProfile.fromRdf(projectId, InternalUtility.getCoreProp());
+		if (settings.isEmpty()) {
+			settings = PrivateKeyJwtProfile.approvedSmss(projectId, project.getSmssProp(),
+					InternalUtility.getRDFMapFileLocation());
+		}
+		String approvedEndpoint = requiredSetting(settings, IProject.MCP_ENDPOINT);
 		if (!approvedEndpoint.equals(ValueUtils.trimToNull(endpoint))) {
 			throw new IllegalArgumentException("The MCP endpoint does not match this project's private_key_jwt profile.");
 		}
 		managedMcpEndpoint(approvedEndpoint);
-		URI tokenEndpoint = httpsEndpoint(requiredSetting(settings, prefix, "TOKEN_ENDPOINT"), "token");
+		URI tokenEndpoint = httpsEndpoint(requiredSetting(settings, IProject.MCP_TOKEN_ENDPOINT), "token");
 		Path keyFile;
 		try {
-			keyFile = Path.of(requiredSetting(settings, prefix, "PRIVATE_KEY_FILE"));
+			keyFile = Path.of(requiredSetting(settings, IProject.MCP_PRIVATE_KEY_FILE));
 		} catch (InvalidPathException e) {
 			throw new IllegalArgumentException("The MCP private_key_jwt PRIVATE_KEY_FILE must be an absolute path.");
 		}
@@ -193,14 +196,14 @@ public final class ProjectRemoteMCP {
 			throw new IllegalArgumentException("The MCP private_key_jwt PRIVATE_KEY_FILE must be an absolute path.");
 		}
 		PrivateKeyJwtTokenProvider provider = new PrivateKeyJwtTokenProvider(tokenEndpoint,
-				requiredSetting(settings, prefix, "CLIENT_ID"), requiredSetting(settings, prefix, "ASSERTION_AUDIENCE"),
-				ValueUtils.trimToNull(settings.getProperty(prefix + "TOKEN_AUDIENCE")),
-				ValueUtils.trimToNull(settings.getProperty(prefix + "KEY_ID")), keyFile, Clock.systemUTC());
+				requiredSetting(settings, IProject.MCP_CLIENT_ID), requiredSetting(settings, IProject.MCP_ASSERTION_AUDIENCE),
+				ValueUtils.trimToNull(settings.getProperty(IProject.MCP_TOKEN_AUDIENCE)),
+				ValueUtils.trimToNull(settings.getProperty(IProject.MCP_KEY_ID)), keyFile, Clock.systemUTC());
 		return RemoteMCP.withBearerTokenProvider(project, approvedEndpoint, config, provider::getAccessToken);
 	}
 
-	private static String requiredSetting(Properties settings, String prefix, String key) {
-		return ValueUtils.requireNonBlank(settings == null ? null : settings.getProperty(prefix + key),
+	private static String requiredSetting(Properties settings, String key) {
+		return ValueUtils.requireNonBlank(settings.getProperty(key),
 				"The project's MCP private_key_jwt profile requires " + key + ".");
 	}
 
