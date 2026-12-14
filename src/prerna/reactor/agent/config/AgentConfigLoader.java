@@ -52,6 +52,7 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.collaboration.BrainProfileUtils;
 import prerna.collaboration.CollaborationDriveFiles;
 import prerna.collaboration.CollaborationMemoryRunHook;
+import prerna.collaboration.CollaborationNotesSetupAgent;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationSkills;
 import prerna.collaboration.CollaborationUtils;
@@ -908,6 +909,12 @@ public final class AgentConfigLoader {
 	 */
 	private static List<IAgentRunHook> withBuiltInRunHooks(Room room, List<IAgentRunHook> configured,
 			boolean digitalTwin) {
+		if (!digitalTwin && CollaborationNotesSetupAgent.isSetupRoom(room)) {
+			// the one-time notes setup run only needs its notes committed afterwards
+			List<IAgentRunHook> setup = new ArrayList<>(configured);
+			setup.add(new CollaborationNotesSetupAgent.AfterRun());
+			return setup;
+		}
 		if (digitalTwin || !CollaborationRunMode.isChat(room)) {
 			return configured;
 		}

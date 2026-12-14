@@ -252,7 +252,7 @@ public class UnitTestSecurityAuthUtils {
 	}
 
 	static User createAdminAddedUser(String prefix, boolean admin) {
-		return doCreateUser(prefix + "@test.com", "ADMIN_ADDED_USER", "ADMIN_ADDED_USER", prefix + "@test.com", admin);
+		return doCreateUser(prefix + "@test.com", null, null, prefix + "@test.com", admin);
 	}
 
 	static User doCreateUser(String id, String name, String username, String email, boolean admin) {
@@ -261,7 +261,7 @@ public class UnitTestSecurityAuthUtils {
 		AccessToken at = doCreateAccessToken(id, name, username, email);
 		user.setAccessToken(at);
 
-		assertTrue(SecurityUpdateUtils.registerUser(at.getId(), at.getName(), at.getEmail(), "Test123!",
+		assertTrue(SecurityUpdateUtils.registerUser(null, at.getId(), at.getName(), at.getEmail(), "Test123!",
 				AuthProvider.NATIVE.getLabel(), "5555555555", "001", "US", admin, false, false, null));
 
 		return user;
@@ -381,8 +381,8 @@ public class UnitTestSecurityAuthUtils {
 	}
 
 	/**
-	 * Adds an insight to a project as test setup, the way the platform does for
-	 * no user.
+	 * Adds an insight to a project as test setup, the way the platform does for no
+	 * user.
 	 *
 	 * @param projectId   the project
 	 * @param insightId   the insight

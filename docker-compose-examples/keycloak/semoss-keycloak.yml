@@ -1,0 +1,53 @@
+name: semoss-keycloak
+
+# Keycloak - a login server to test SAML login against. It starts with a realm
+# named "semoss" that already knows SEMOSS and has two people to sign in as.
+# Image: https://quay.io/repository/keycloak/keycloak
+#
+# Run:    docker compose -f keycloak/semoss-keycloak.yml up -d --wait
+# Stop:   docker compose -f keycloak/semoss-keycloak.yml down       (add -v to also wipe the realm)
+# Check:  curl http://localhost:8180/realms/semoss/protocol/saml/descriptor
+# Poke:   http://localhost:8180/admin                  (admin console, admin / admin)
+#
+# Then start SEMOSS with semoss-saml.yml. See README.md in this folder.
+#
+# NOTE ON THE REALM: realm/semoss-realm.json is read the first time Keycloak
+# starts. From then on the realm lives in the data volume, along with whatever
+# you change in the admin console. To load an edited file, wipe the volume.
+#
+# NOTE ON SECURITY: start-dev, plain HTTP and these passwords are for local
+# testing only.
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    container_name: semoss-keycloak
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # the address browsers use. Keycloak puts it in everything it sends, so it
+      # stays the same when SEMOSS reads the settings by container name
+      KC_HOSTNAME: http://localhost:8180
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "8180:8080"
+    volumes:
+      - ./realm:/opt/keycloak/data/import:ro
+      - keycloak_data:/opt/keycloak/data
+    healthcheck:
+      # the image has no curl, so ask the health port through bash
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - semoss-net
+
+volumes:
+  keycloak_data:
+
+networks:
+  # shared with the SEMOSS compose files so SEMOSS can reach this by container name
+  semoss-net:
+    external: true

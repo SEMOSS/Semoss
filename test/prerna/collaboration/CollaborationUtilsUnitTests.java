@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -41,6 +42,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -88,8 +90,8 @@ class CollaborationUtilsUnitTests {
 
 	@Test
 	void aBlankThreadIdIsNoThread() {
-		assertNull(CollaborationUtils.threadIdOf(collaboration(Map.of(CollaborationUtils.ROOM_OPTION_SOURCE,
-				Map.of("threadId", " ")))));
+		assertNull(CollaborationUtils
+				.threadIdOf(collaboration(Map.of(CollaborationUtils.ROOM_OPTION_SOURCE, Map.of("threadId", " ")))));
 	}
 
 	@Test
@@ -104,7 +106,7 @@ class CollaborationUtilsUnitTests {
 	void aRoutineRoomStaysUnattendedForItsOwnRunAndIsTheOwnersChatOnceTheyFollowUp() {
 		Room routine = room(null, Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true));
 		routine.setId("routine-room");
-		routine.setUserId("owner-one");
+		routine.setUserIdAndType(Pair.with("owner-one", "NATIVE"));
 		try (MockedStatic<ModelInferenceLogsUtils> logs = mockStatic(ModelInferenceLogsUtils.class)) {
 			// the routine's first turn, then the same run resumed
 			CollaborationUtils.handOverRoutineRoom(routine, "routine-run");
@@ -114,15 +116,15 @@ class CollaborationUtilsUnitTests {
 			CollaborationUtils.handOverRoutineRoom(routine, "routine-run");
 			assertEquals(CollaborationRunMode.ROUTINE, CollaborationRunMode.of(routine));
 			assertFalse(CollaborationUtils.isAssistantRoom(routine));
-			logs.verify(() -> ModelInferenceLogsUtils.setRoomOptions(anyString(), anyString(), anyMap()), never());
+			logs.verify(() -> ModelInferenceLogsUtils.setRoomOptions(anyString(), any(), anyMap()), never());
 
 			CollaborationUtils.handOverRoutineRoom(routine, "follow-up-run");
 
 			assertEquals(CollaborationRunMode.CHAT, CollaborationRunMode.of(routine));
 			assertTrue(CollaborationUtils.isAssistantRoom(routine));
 			assertTrue(CollaborationUtils.isCollaborationRoom(routine));
-			logs.verify(() -> ModelInferenceLogsUtils.setRoomOptions(eq("routine-room"), eq("owner-one"),
-					eq(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true,
+			logs.verify(() -> ModelInferenceLogsUtils.setRoomOptions(eq("routine-room"),
+					eq(Pair.with("owner-one", "NATIVE")), eq(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true,
 							CollaborationUtils.ROOM_OPTION_ROUTINE_HANDED_OVER, true))));
 		}
 		// a client options write keeps it, so only the server hands a room over

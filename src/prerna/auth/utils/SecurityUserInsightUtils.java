@@ -27,7 +27,6 @@
  *******************************************************************************/
 package prerna.auth.utils;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -64,11 +63,10 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	 */
 	public static String getActualUserInsightPermission(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Collection<String> userIds = getUserFiltersQs(user);
 
 		// if user is owner
 		// they can do whatever they want
-		if (SecurityUserProjectUtils.userIsOwner(userIds, projectId)) {
+		if (SecurityUserProjectUtils.userIsOwner(user, projectId)) {
 			return AccessPermissionEnum.OWNER.getPermission();
 		}
 
@@ -76,7 +74,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 		String userPermission = null;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
 			if (wrapper.hasNext()) {
@@ -111,13 +109,12 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean userCanViewInsight(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Collection<String> userIds = getUserFiltersQs(user);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 
 		boolean canView = false;
 		try (IRawSelectWrapper wrapper = WrapperManager.getInstance().getRawWrapper(securityDb, qs)) {
@@ -141,13 +138,12 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean userCanEditInsight(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Collection<String> userIds = getUserFiltersQs(user);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 
 		// Any one of the user's logins holding edit or owner is enough
 		boolean canEdit = false;
@@ -180,13 +176,12 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	 */
 	public static boolean userIsInsightOwner(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Collection<String> userIds = getUserFiltersQs(user);
 
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 
 		// Any one of the user's logins holding OWNER makes the user an owner
 		boolean isOwner = false;
@@ -219,11 +214,10 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 	 */
 	static int getMaxUserInsightPermission(User user, String projectId, String insightId) {
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		Collection<String> userIds = getUserFiltersQs(user);
 
 		// if user is owner of the app
 		// they can do whatever they want
-		if (SecurityUserProjectUtils.userIsOwner(userIds, projectId)) {
+		if (SecurityUserProjectUtils.userIsOwner(user, projectId)) {
 			// owner of project is owner of all the insights
 			return AccessPermissionEnum.OWNER.getId();
 		}
@@ -232,7 +226,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		qs.addSelector(new QueryColumnSelector("USERINSIGHTPERMISSION__PERMISSION"));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__INSIGHTID", "==", insightId));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__USERID", "==", userIds));
+		qs.addExplicitFilter(getUserGrantsFilter(user, "USERINSIGHTPERMISSION"));
 		// Ascending ids put the highest level first, and a user with no grant counts
 		// as Read-Only
 		qs.addOrderBy(new QueryColumnOrderBySelector("USERINSIGHTPERMISSION__PERMISSION"));
@@ -321,6 +315,7 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 		boolean hasPermission = permission != null && !(permission = permission.trim()).isEmpty();
 		SelectQueryStruct qs = new SelectQueryStruct();
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__ID", "id"));
+		qs.addSelector(new QueryColumnSelector("SMSS_USER__TYPE", "type"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__NAME", "name"));
 		qs.addSelector(new QueryColumnSelector("PERMISSION__NAME", "permission"));
 		qs.addSelector(new QueryColumnSelector("SMSS_USER__EMAIL", "email"));
@@ -336,8 +331,8 @@ class SecurityUserInsightUtils extends AbstractSecurityUtils {
 			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PERMISSION", "==",
 					AccessPermissionEnum.getIdByPermission(permission)));
 		}
-		// Joined to SMSS_USER by id alone, since USERINSIGHTPERMISSION keeps no login
-		// type, and to PERMISSION for the level's name
+		// Joined to SMSS_USER for each login's own grant, and to PERMISSION for the
+		// level's name
 		qs.addRelation("SMSS_USER", "USERINSIGHTPERMISSION", "inner.join");
 		qs.addRelation("USERINSIGHTPERMISSION", "PERMISSION", "inner.join");
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USERINSIGHTPERMISSION__PROJECTID", "==", projectId));

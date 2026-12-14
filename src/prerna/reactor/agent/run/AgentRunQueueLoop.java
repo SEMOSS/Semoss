@@ -519,7 +519,7 @@ final class AgentRunQueueLoop {
 			activeRun.attachLease(lease);
 
 			// A room closed while the run waited takes no turn; the run is cancelled.
-			if (ModelInferenceLogsUtils.isRoomInActive(record.userId(), roomId)) {
+			if (ModelInferenceLogsUtils.isRoomInActive(record.userIdAndType(), roomId)) {
 				// The claim and the context are given back before the row is cancelled
 				activeRun.close();
 				cleanupInsight(runId, insightHandle);

@@ -59,17 +59,20 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 		// @formatter:off
 		// an engine whose calls the inference logs record, a model or a vector database, added on
 		// its first logged call (ModelEngineInferenceLogsWorker): AGENT_ID is the engine id,
-		// AGENT_TYPE its catalog subtype and AUTHOR the user whose call added it. MESSAGE.AGENT_ID
-		// and ROOM.AGENT_ID point here. A reusable agent is a WORKSPACE row, not an AGENT row
+		// AGENT_TYPE its catalog subtype, and AUTHOR and AUTHOR_TYPE the id and login type of the
+		// user whose call added it. MESSAGE.AGENT_ID and ROOM.AGENT_ID point here. A reusable agent
+		// is a WORKSPACE row, not an AGENT row
 		addTable("AGENT", Arrays.asList(
 				Pair.with("AGENT_ID", VARCHAR_50),
 				Pair.with("AGENT_NAME", VARCHAR_255),
 				Pair.with("DESCRIPTION", VARCHAR_255),
 				Pair.with("AGENT_TYPE", VARCHAR_50),
 				Pair.with("AUTHOR", VARCHAR_255),
+				Pair.with("AUTHOR_TYPE", VARCHAR_255),
 				Pair.with("DATE_CREATED", TIMESTAMP_DATATYPE_NAME)));
 
-		// a conversation room, one row per ROOM_ID and USER_ID, the user who owns it. It names the
+		// a conversation room, one row per ROOM_ID and owner, the user whose id and login type are
+		// USER_ID and USER_TYPE (no type on a room whose owner's login was not known). It names the
 		// insight and project it was opened in, the engine it started with (AGENT_ID, AGENT_TYPE)
 		// and the model it last used (MODEL_ID), and holds the conversation itself in MESSAGES, the
 		// durable copy RoomMessageStore reads and writes, with its OPTIONS and ROOM_CONTEXT.
@@ -84,6 +87,7 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("USER_ID", VARCHAR_255),
 				Pair.with("USER_NAME", VARCHAR_255),
 				Pair.with("USER_EMAIL_ID", VARCHAR_50),
+				Pair.with("USER_TYPE", VARCHAR_255),
 				Pair.with("AGENT_TYPE", VARCHAR_50),
 				Pair.with("AGENT_ID", VARCHAR_50),
 				Pair.with("IS_ACTIVE", BOOLEAN_DATATYPE_NAME),
@@ -138,7 +142,11 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("BILLED_SUBJECT_TYPE", VARCHAR_255),
 				// the call's cost in millionths of a dollar, on the RESPONSE row, or null
 				// when the model has no known prices
-				Pair.with("COST_MICROS", BIGINT_DATATYPE_NAME)));
+				Pair.with("COST_MICROS", BIGINT_DATATYPE_NAME),
+				// true on a row logged before calls recorded their login type and cost, once
+				// startup gives it a login type; the cost of such a row is worked out from
+				// its model's current prices when it is read
+				Pair.with("LOGGED_BEFORE_COST", BOOLEAN_DATATYPE_NAME)));
 
 		// a user's feedback on one model response in their room: MESSAGE_ID is the response, RATING
 		// the user's true or false rating and FEEDBACK_TEXT their comment. SubmitLlmFeedbackReactor
@@ -151,17 +159,19 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("RATING", BOOLEAN_DATATYPE_NAME)));
 
 		// an agent, one row per WORKSPACE project, keyed by its project id: its NAME, DESCRIPTION,
-		// OWNER (the id of the user who made it) and SYSTEM_PROMPT, and IS_ACTIVE, false when the
-		// agent is turned off. CONFIG_JSON holds the agent's full configuration (system_prompt,
-		// model_id, mcps, budgets, hooks, subagents and more), written by the workspace reactors,
-		// such as AddWorkspaceReactor, EditWorkspaceReactor and AttachSkillToWorkspaceReactor.
-		// AgentConfigLoader builds each run's configuration from it: the prompt is
-		// CONFIG_JSON.system_prompt, or SYSTEM_PROMPT when that is empty, and the MCPs combine the
-		// WORKSPACE_RESOURCE rows, CONFIG_JSON.mcps and the room's options. A room runs as an agent
-		// through ROOM.WORKSPACE_ID
+		// OWNER and OWNER_TYPE (the id and login type of the user who made it) and SYSTEM_PROMPT,
+		// and IS_ACTIVE, false when the agent is turned off. CONFIG_JSON holds the agent's full
+		// configuration (system_prompt, model_id, mcps, budgets, hooks, subagents and more), written
+		// by the workspace reactors, such as AddWorkspaceReactor, EditWorkspaceReactor and
+		// AttachSkillToWorkspaceReactor. AgentConfigLoader builds each run's configuration from it:
+		// the prompt is CONFIG_JSON.system_prompt, or SYSTEM_PROMPT when that is empty, and the MCPs
+		// combine the WORKSPACE_RESOURCE rows, CONFIG_JSON.mcps and the room's options. A room runs
+		// as an agent through ROOM.WORKSPACE_ID. WORKSPACE_WORKSPACE_ID_UNIQUE refuses a second row
+		// of an agent, such as two servers seeding a system agent at once
 		addTable("WORKSPACE", Arrays.asList(
 				Pair.with("WORKSPACE_ID", VARCHAR_255),
 				Pair.with("OWNER", VARCHAR_255),
+				Pair.with("OWNER_TYPE", VARCHAR_255),
 				Pair.with("NAME", VARCHAR_255),
 				Pair.with("DESCRIPTION", CLOB_DATATYPE_NAME),
 				Pair.with("SYSTEM_PROMPT", CLOB_DATATYPE_NAME),
@@ -169,18 +179,21 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("IS_ACTIVE", BOOLEAN_DATATYPE_NAME),
 				Pair.with("DATE_CREATED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("DATE_UPDATED", TIMESTAMP_DATATYPE_NAME)));
+		addIndex(OwlIndex.unique("WORKSPACE_WORKSPACE_ID_UNIQUE", "WORKSPACE", "WORKSPACE_ID"));
 
-		// a resource attached to an agent, one row per WORKSPACE_ID and RESOURCE_ID: an engine
-		// (RESOURCE_TYPE its engine type, RESOURCE_SUBTYPE its subtype), a project (PROJECT, with
-		// the project type), a saved prompt (PROMPT) or a skill (SKILL, with any pinned version in
-		// RESOURCE_SUBTYPE). AgentConfigLoader reads the engine and project rows as the agent's
-		// MCPs
+		// a resource attached to an agent, one row per WORKSPACE_ID, RESOURCE_ID and RESOURCE_TYPE,
+		// which WORKSPACE_RESOURCE_UNIQUE keeps: an engine (RESOURCE_TYPE its engine type,
+		// RESOURCE_SUBTYPE its subtype), a project (PROJECT, with the project type), a saved prompt
+		// (PROMPT) or a skill (SKILL, with any pinned version in RESOURCE_SUBTYPE). AgentConfigLoader
+		// reads the engine and project rows as the agent's MCPs
 		addTable("WORKSPACE_RESOURCE", Arrays.asList(
 				Pair.with("WORKSPACE_RESOURCE_ID", VARCHAR_255),
 				Pair.with("WORKSPACE_ID", VARCHAR_255),
 				Pair.with("RESOURCE_ID", VARCHAR_255),
 				Pair.with("RESOURCE_TYPE", VARCHAR_255),
 				Pair.with("RESOURCE_SUBTYPE", VARCHAR_255)));
+		addIndex(OwlIndex.unique("WORKSPACE_RESOURCE_UNIQUE", "WORKSPACE_RESOURCE", "WORKSPACE_ID", "RESOURCE_ID",
+				"RESOURCE_TYPE"));
 
 		// one row per agent run, the durable record AgentRunStore keeps: the room, agent
 		// (WORKSPACE_ID), model and HARNESS_TYPE it runs with, PARENT_RUN_ID when it is a subagent
@@ -217,7 +230,9 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 		// keeps the tool, its TOOL_ARGS and TOOL_META, any UI to show (HAS_UI, UI_URL), and STATUS,
 		// which starts PENDING and records what the user chose, APPROVED, EDITED, REJECTED or
 		// RESPONDED, with DECIDED_AT, the user's EDITED_ARGS and the tool's RESULT and TOOL_STATUS.
-		// Deciding every pending action returns the run to SUBMITTED
+		// USER_ID and USER_TYPE are the id and login type of the user who decides it, the run's
+		// owner or the person a human delegation asks. Deciding every pending action returns the
+		// run to SUBMITTED
 		addTable("AGENT_RUN_ACTION", Arrays.asList(
 				Pair.with("ACTION_ID", VARCHAR_50),
 				Pair.with("RUN_ID", VARCHAR_50),
@@ -235,7 +250,8 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("TOOL_STATUS", VARCHAR_50),
 				Pair.with("DATE_CREATED", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("DECIDED_AT", TIMESTAMP_DATATYPE_NAME),
-				Pair.with("USER_ID", VARCHAR_255)));
+				Pair.with("USER_ID", VARCHAR_255),
+				Pair.with("USER_TYPE", VARCHAR_255)));
 
 		// a guardrail check hit that an engine's hit limits count: one row each time a check named
 		// in one of the engine's hitLimits flags a call (ACTION BLOCK, MASK or RESPOND), with the

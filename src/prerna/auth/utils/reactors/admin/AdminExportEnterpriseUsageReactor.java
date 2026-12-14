@@ -57,7 +57,7 @@ import org.apache.commons.text.StringEscapeUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jfree.chart.ChartFactory;
-import org.jfree.chart.ChartUtilities;
+import org.jfree.chart.ChartUtils;
 import org.jfree.chart.axis.NumberAxis;
 import org.jfree.chart.axis.NumberTickUnit;
 import org.jfree.chart.block.BlockBorder;
@@ -779,7 +779,7 @@ public class AdminExportEnterpriseUsageReactor extends AbstractReactor {
 			axis.setTickMarksVisible(false);
 		}
 		return "data:image/png;base64,"
-				+ Base64.getEncoder().encodeToString(ChartUtilities.encodeAsPNG(chart.createBufferedImage(1400, 460)));
+				+ Base64.getEncoder().encodeToString(ChartUtils.encodeAsPNG(chart.createBufferedImage(1400, 460)));
 	}
 
 	private static String xml(Object value) {

@@ -30,7 +30,7 @@ This interface defines the primary operations supported by model engines:
 This abstract class provides a common foundation for most model engine implementations.
 
 *   **Lifecycle and Configuration**:
-    *   Handles the `open(Properties smssProp)` method to load SMSS properties.
+    *   Loads the SMSS properties in `openEngine(CaseInsensitiveProperties smssProp)`. An engine with opening steps of its own overrides it and calls `super.openEngine(smssProp)` first. The argument and `this.smssProp` are the same object.
     *   Integrates with `prerna.io.connector.secrets.SecretsFactory` and `ISecrets` to securely retrieve API keys or other sensitive credentials defined in the SMSS file or an external secret store.
 *   **Usage Tracking and Logging**:
     *   Reads `KEEP_CONVERSATION_HISTORY`; the shared engine base also reads `KEEP_INPUT_OUTPUT`. Persistent room messages and inference usage records are distinct stores; see [internal databases](../platform_services/internal_databases.md#model-inference-database).

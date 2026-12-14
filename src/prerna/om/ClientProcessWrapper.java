@@ -59,6 +59,7 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.SystemUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.google.common.base.Strings;
 import com.google.gson.GsonBuilder;
@@ -133,28 +134,35 @@ public class ClientProcessWrapper {
 	// the same JSON protocol, so it reuses NativePySocketClient.
 	private boolean nodeServer = false;
 	private SymlinkHelper chrootSymlinkHelper;
-	/** Whose permissions gate write-back; bound by {@code User} when the client is created. */
+	/**
+	 * Whose permissions gate write-back; bound by {@code User} when the client is
+	 * created.
+	 */
 	private prerna.auth.User user;
 	// OPENSHELL mode: owns the sandbox + port-forward for this worker's lifetime
 	private OpenShellTransport openshell;
 	/**
-	 * The sandbox belongs to the user, not to this wrapper: shutdown detaches and leaves
-	 * it running, and {@code OpenShellUserSandboxes} decides when it is deleted.
+	 * The sandbox belongs to the user, not to this wrapper: shutdown detaches and
+	 * leaves it running, and {@code OpenShellUserSandboxes} decides when it is
+	 * deleted.
 	 */
 	private boolean openshellUserScoped = false;
 	/**
-	 * One write-back at a time: python blocks, shell commands and teardown all reconcile,
-	 * and two reconciles interleaving over the same root would race their writes.
+	 * One write-back at a time: python blocks, shell commands and teardown all
+	 * reconcile, and two reconciles interleaving over the same root would race
+	 * their writes.
 	 */
 	private final ReentrantLock fetchBackLock = new ReentrantLock();
 	/**
-	 * Set when a change set was drained from the worker but could not be applied. The
-	 * worker has already forgotten those paths, so only a full capture can recover them.
+	 * Set when a change set was drained from the worker but could not be applied.
+	 * The worker has already forgotten those paths, so only a full capture can
+	 * recover them.
 	 */
 	private volatile boolean fullCaptureOwed = false;
 	/**
-	 * Project roots written back since they were last published to cluster storage. Pushing
-	 * is what lets another server pull the change, and from there its sandboxes refresh.
+	 * Project roots written back since they were last published to cluster storage.
+	 * Pushing is what lets another server pull the change, and from there its
+	 * sandboxes refresh.
 	 */
 	private final Set<String> unpublishedRoots = ConcurrentHashMap.newKeySet();
 	private final Map<String, Long> lastPublished = new ConcurrentHashMap<>();
@@ -257,9 +265,10 @@ public class ClientProcessWrapper {
 			}
 			boolean serverRunning = debug && port > 0;
 			if (!serverRunning) {
-				// How the worker is jailed is decided in one place, whatever the mode. User-authored
-				// python gets a SymlinkHelper from User.startPythonSocketServerAndClient; engine-owned
-				// workers and Project python pass null and so are never jailed.
+				// How the worker is jailed is decided in one place, whatever the mode.
+				// User-authored python gets a SymlinkHelper from
+				// User.startPythonSocketServerAndClient; engine-owned workers and Project
+				// python pass null and so are never jailed.
 				ISandbox sandbox = SandboxFactory.of(this.chrootSymlinkHelper, this.user);
 				applyWorker(sandbox.spawnWorker(new WorkerSpec(nativePyServer ? WorkerKind.PYTHON : WorkerKind.JAVA,
 						this.port, this.serverDirectory, this.venvPath, this.timeout, this.loggerLevel,
@@ -273,8 +282,7 @@ public class ClientProcessWrapper {
 					this.socketClient = new SocketClient(threadLoggerCtx);
 				}
 				this.socketClient.setCpw(this);
-				classLogger.info(
-						"Connecting socket client: udsPath={} port={} openshell={} nativePyServer={}",
+				classLogger.info("Connecting socket client: udsPath={} port={} openshell={} nativePyServer={}",
 						this.udsPath, this.port, this.openshell != null, this.nativePyServer);
 				if (this.udsPath != null) {
 					this.socketClient.connectUds(this.udsPath);
@@ -301,7 +309,10 @@ public class ClientProcessWrapper {
 		}
 	}
 
-	/** Takes over what a sandbox started: the process, where to connect, and what must be cleaned up. */
+	/**
+	 * Takes over what a sandbox started: the process, where to connect, and what
+	 * must be cleaned up.
+	 */
 	private void applyWorker(WorkerHandle worker) {
 		this.process = worker.process();
 		this.prefix = worker.prefix();
@@ -316,8 +327,8 @@ public class ClientProcessWrapper {
 			this.openshell = worker.openshell();
 			this.openshellUserScoped = worker.userScoped();
 			if (worker.reattached()) {
-				// Another connection may have drained changes this one never applied; start this
-				// connection's write-back from the whole tree.
+				// Another connection may have drained changes this one never applied; start
+				// this connection's write-back from the whole tree.
 				this.fullCaptureOwed = true;
 			}
 		}
@@ -385,11 +396,11 @@ public class ClientProcessWrapper {
 	 *
 	 * <p>
 	 * Cost is proportional to the change: a block that writes three files produces
-	 * three paths and one small tar, instead of a tar per transported root. It falls
-	 * back to {@link #fetchBackTransportedRoots()} whenever the worker's answer cannot
-	 * be trusted — no watcher, the first call after materialise (everything in the tree
-	 * arrived before the watch existed), a kernel queue overflow, or a change set past
-	 * the worker's cap.
+	 * three paths and one small tar, instead of a tar per transported root. It
+	 * falls back to {@link #fetchBackTransportedRoots()} whenever the worker's
+	 * answer cannot be trusted — no watcher, the first call after materialise
+	 * (everything in the tree arrived before the watch existed), a kernel queue
+	 * overflow, or a change set past the worker's cap.
 	 *
 	 * @return number of files written back
 	 */
@@ -398,7 +409,8 @@ public class ClientProcessWrapper {
 			return 0;
 		}
 		if (this.openshell == null) {
-			// NONO deposits files locally on disk; a local walk is cheap and needs no tar/watcher.
+			// NONO deposits files locally on disk; a local
+			// walk is cheap and needs no tar/watcher.
 			return isLocalTransporterSync() ? fetchBackTransportedRoots() : 0;
 		}
 		fetchBackLock.lock();
@@ -418,8 +430,8 @@ public class ClientProcessWrapper {
 				classLogger.warn("Change query failed; falling back to a full reconcile", e);
 			}
 		}
-		// The snapshot is taken even when a full capture is owed: it drains the worker's
-		// pending set, which the full capture is about to cover anyway.
+		// The snapshot is taken even when a full capture is owed: it drains the
+		// worker's pending set, which the full capture is about to cover anyway.
 		if (snapshot == null || this.fullCaptureOwed || truthy(snapshot.get("overflow"))
 				|| truthy(snapshot.get("baseline")) || Boolean.FALSE.equals(snapshot.get("coverage"))) {
 			return fetchBackTransportedRoots();
@@ -499,9 +511,9 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Bring host-side changes into the sandbox before a block runs: another user's write-back,
-	 * a cluster pull, an upload in the UI. Without this a sandbox computes on the copy it was
-	 * given at first use for as long as it lives.
+	 * Bring host-side changes into the sandbox before a block runs: another user's
+	 * write-back, a cluster pull, an upload in the UI. Without this a sandbox
+	 * computes on the copy it was given at first use for as long as it lives.
 	 */
 	public void refreshTransportedRoots() {
 		if (this.openshell == null || this.chrootSymlinkHelper == null) {
@@ -529,9 +541,10 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Push written-back project roots to cluster storage and announce them, so servers that
-	 * have the project loaded pull the change. Batched: a root is pushed at most every ten
-	 * seconds, and whatever is left is pushed when the connection is released.
+	 * Push written-back project roots to cluster storage and announce them, so
+	 * servers that have the project loaded pull the change. Batched: a root is
+	 * pushed at most every ten seconds, and whatever is left is pushed when the
+	 * connection is released.
 	 *
 	 * @param force push everything pending now (teardown)
 	 */
@@ -589,9 +602,10 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * User assets are per-user by construction: the folder is {@code Asset__<id>}, where the
-	 * id is the user's own asset project id for one of their logins. Anything else under
-	 * {@code user/} belongs to somebody else and must never be written back.
+	 * User assets are per-user by construction: the folder is {@code Asset__<id>},
+	 * where the id is the user's own asset project id for one of their logins.
+	 * Anything else under {@code user/} belongs to somebody else and must never be
+	 * written back.
 	 *
 	 * @param normalized absolute user-asset root
 	 * @return true when the asset belongs to this user
@@ -618,9 +632,9 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * A room is writable only by the member who owns it. Rooms are rows in the model
-	 * inference logs database ({@code ROOM.USER_ID}), not insights in this build, and
-	 * sharing grants participation rather than edit rights.
+	 * A room is writable only by the member who owns it. Rooms are rows in the
+	 * model inference logs database ({@code ROOM.USER_ID}), not insights in this
+	 * build, and sharing grants participation rather than edit rights.
 	 *
 	 * @param normalized absolute room root
 	 * @return true when the session's user owns the room
@@ -637,7 +651,7 @@ public class ClientProcessWrapper {
 			for (prerna.auth.AuthProvider provider : user.getLogins()) {
 				prerna.auth.AccessToken token = user.getAccessToken(provider);
 				if (token != null && prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils
-						.doCheckRoomExistsForUser(roomId, token.getId())) {
+						.doCheckRoomExistsForUser(roomId, Pair.with(token.getId(), provider.getLabel()))) {
 					return true;
 				}
 			}
@@ -651,12 +665,13 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * A read-only member must not be able to modify a project through the sandbox: the
-	 * worker runs outside the platform's permission checks, so without this gate a
-	 * read-only user could write a file with {@code Py()} and have it published to the
-	 * project folder. Every root is decided by its own space: projects on the platform
-	 * permission lookup, rooms on {@code ROOM.USER_ID} in the model-inference-logs
-	 * database, user assets on the caller's own asset project id.
+	 * A read-only member must not be able to modify a project through the sandbox:
+	 * the worker runs outside the platform's permission checks, so without this
+	 * gate a read-only user could write a file with {@code Py()} and have it
+	 * published to the project folder. Every root is decided by its own space:
+	 * projects on the platform permission lookup, rooms on {@code ROOM.USER_ID} in
+	 * the model-inference-logs database, user assets on the caller's own asset
+	 * project id.
 	 *
 	 * @param normalized absolute transported root
 	 * @return true when write-back into this root is allowed
@@ -666,8 +681,9 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Static permission gate shared by {@link ClientProcessWrapper} and {@link prerna.util.sandbox.NonoSandbox}
-	 * so both Python and shell write-backs enforce the exact same room/asset/project edit checks.
+	 * Static permission gate shared by {@link ClientProcessWrapper} and
+	 * {@link prerna.util.sandbox.NonoSandbox} so both Python and shell write-backs
+	 * enforce the exact same room/asset/project edit checks.
 	 */
 	public static boolean canWriteBack(prerna.auth.User user, String normalized) {
 		if (TransportedRoots.isRoom(normalized)) {
@@ -702,14 +718,14 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Reconcile the sandbox copies of this session's transported roots back onto the
-	 * host, so a file written by {@code Py()} or a shell command is visible to the
-	 * platform (asset browser, MCP generators, git) without waiting for logout.
+	 * Reconcile the sandbox copies of this session's transported roots back onto
+	 * the host, so a file written by {@code Py()} or a shell command is visible to
+	 * the platform (asset browser, MCP generators, git) without waiting for logout.
 	 *
 	 * <p>
-	 * Called at the execution boundary. Throttled: a REPL that runs many small blocks
-	 * must not tar its roots per call, and the reconcile itself skips files that are
-	 * identical or where the sandbox copy is older.
+	 * Called at the execution boundary. Throttled: a REPL that runs many small
+	 * blocks must not tar its roots per call, and the reconcile itself skips files
+	 * that are identical or where the sandbox copy is older.
 	 *
 	 * @return number of files written back
 	 */
@@ -766,9 +782,10 @@ public class ClientProcessWrapper {
 		try {
 			this.lastShutdownCleansUp = cleanUpFolder;
 			this.shutdownCount++;
-			// OPENSHELL / NONO: the last reconcile must run while the sandbox is still alive. A
-			// session-scoped worker is the sandbox's main process, so stopping the socket
-			// below ends the sandbox, and a capture attempted after that finds it Completed.
+			// OPENSHELL / NONO: the last reconcile must run while the sandbox
+			// is still alive. A session-scoped worker is the sandbox's main
+			// process, so stopping the socket below ends the sandbox, and a
+			// capture attempted after that finds it Completed.
 			if (this.openshell != null || isLocalTransporterSync()) {
 				try {
 					fetchBackTransportedRoots();
@@ -972,9 +989,10 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * Makes a file the host just wrote readable by the worker. Outside OpenShell the worker
-	 * shares the host's files, so the path is returned as it is. Takes no lock: it runs on the
-	 * socket reader thread, and the write-back waits on a reply that only that thread can read.
+	 * Makes a file the host just wrote readable by the worker. Outside OpenShell
+	 * the worker shares the host's files, so the path is returned as it is. Takes
+	 * no lock: it runs on the socket reader thread, and the write-back waits on a
+	 * reply that only that thread can read.
 	 *
 	 * @param hostPath the file the engine worker wrote on the host
 	 * @return the path the worker should open
@@ -986,7 +1004,8 @@ public class ClientProcessWrapper {
 	}
 
 	/**
-	 * @return the tmp folder a nono worker may read and write, or null outside nono mode
+	 * @return the tmp folder a nono worker may read and write, or null outside nono
+	 *         mode
 	 */
 	public java.nio.file.Path nonoResultDir() {
 		if (!isLocalTransporterSync()) {

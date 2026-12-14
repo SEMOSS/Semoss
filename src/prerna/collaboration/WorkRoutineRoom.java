@@ -52,8 +52,9 @@ import prerna.reactor.automation.run.AutomationRunStore;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
 
 /**
- * The owner's routine runs: their history, the latest runs for the sidebar, deleting one, and opening one completed
- * output, in the room its agent worked in or, for a routine with no agent, a private chat that starts with it.
+ * The owner's routine runs: their history, the latest runs for the sidebar,
+ * deleting one, and opening one completed output, in the room its agent worked
+ * in or, for a routine with no agent, a private chat that starts with it.
  */
 public final class WorkRoutineRoom {
 	private static final int MAX_RUNS = 30;
@@ -63,7 +64,8 @@ public final class WorkRoutineRoom {
 	private static final Set<String> FAILED = Set.of(AutomationConstants.STATUS_FAILED,
 			AutomationConstants.STATUS_INTERRUPTED);
 
-	private WorkRoutineRoom() { }
+	private WorkRoutineRoom() {
+	}
 
 	// a routine id names its kind and its row
 	private record Target(WorkRoutine.Kind kind, String customId, Pair<String, String> owner, Map<String, Object> row) {
@@ -115,7 +117,10 @@ public final class WorkRoutineRoom {
 		return new Target(kind, customId, owner, row);
 	}
 
-	/** The routine's past runs for the signed-in owner, newest first, from the scheduler history. */
+	/**
+	 * The routine's past runs for the signed-in owner, newest first, from the
+	 * scheduler history.
+	 */
 	public static List<Map<String, Object>> runs(Insight insight, String routineId) {
 		WorkRoutine.Slot slot = target(insight, routineId).slot();
 		List<Map<String, Object>> runs = new ArrayList<>();
@@ -128,10 +133,12 @@ public final class WorkRoutineRoom {
 			item.put("startedAt", CollaborationDbUtils.toIso(started));
 			item.put("finishedAt", CollaborationDbUtils.toIso(finished));
 			item.put("status", status(run));
-			item.put("trigger", AutomationConstants.TRIGGER_MANUAL.equals(run.get(AutomationConstants.TRIGGER_TYPE))
-					? "manual" : "scheduled");
+			item.put("trigger",
+					AutomationConstants.TRIGGER_MANUAL.equals(run.get(AutomationConstants.TRIGGER_TYPE)) ? "manual"
+							: "scheduled");
 			item.put("durationMs", started == null || finished == null ? null : finished.getTime() - started.getTime());
-			// a run that failed after its result node still has output to discuss, so the history checks the node
+			// a run that failed after its result node still has output to discuss, so the
+			// history checks the node
 			item.put("hasOutput", output(slot, (String) run.get(AutomationConstants.RUN_ID)) != null);
 			runs.add(item);
 		}
@@ -139,14 +146,16 @@ public final class WorkRoutineRoom {
 	}
 
 	/**
-	 * The owner's routines that ran last, newest first, each with its latest runs: the routine id, a custom routine's
-	 * name (null for the system routines, which the client names), and each run's id, status and times. A running run
-	 * of the owner's own routine also names its room, where it can be watched.
+	 * The owner's routines that ran last, newest first, each with its latest runs:
+	 * the routine id, a custom routine's name (null for the system routines, which
+	 * the client names), and each run's id, status and times. A running run of the
+	 * owner's own routine also names its room, where it can be watched.
 	 */
 	public static List<Map<String, Object>> recentRuns(Insight insight) {
 		User user = insight.getUser();
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-		// the rows say when each routine last started, so only the routines shown read their run history
+		// the rows say when each routine last started, so
+		// only the routines shown read their run history
 		List<Last> last = new ArrayList<>();
 		for (WorkRoutine.Slot slot : slots(owner)) {
 			Map<String, Object> row = WorkRoutine.stored(slot);
@@ -160,7 +169,8 @@ public final class WorkRoutineRoom {
 		for (Last routine : last.subList(0, Math.min(RECENT_ROUTINES, last.size()))) {
 			WorkRoutine.Slot slot = routine.slot();
 			if ("running".equals(routine.row().get("status"))) {
-				// a run that ended or went stale reads as it does on Routines, never as running forever
+				// a run that ended or went stale reads as it
+				// does on Routines, never as running forever
 				WorkRoutine.settle(slot);
 			}
 			List<Map<String, Object>> runs = new ArrayList<>();
@@ -176,7 +186,8 @@ public final class WorkRoutineRoom {
 				item.put("runId", runId);
 				item.put("status", status);
 				item.put("startedAt", CollaborationDbUtils.toIso(started));
-				item.put("finishedAt", CollaborationDbUtils.toIso((Timestamp) run.get(AutomationConstants.COMPLETED_AT)));
+				item.put("finishedAt",
+						CollaborationDbUtils.toIso((Timestamp) run.get(AutomationConstants.COMPLETED_AT)));
 				// only the owner's own routines run in a room Collaboration opens
 				item.put("roomId", "running".equals(status) && slot.routineId() != null ? roomOf(runId) : null);
 				runs.add(item);
@@ -195,14 +206,15 @@ public final class WorkRoutineRoom {
 	}
 
 	// one routine's row, ranked by when the routine last started
-	private record Last(WorkRoutine.Slot slot, Map<String, Object> row, Instant startedAt) { }
+	private record Last(WorkRoutine.Slot slot, Map<String, Object> row, Instant startedAt) {
+	}
 
 	/** An automation run's status in the words Routines uses. */
 	private static String status(Map<String, Object> run) {
 		String status = String.valueOf(run.get(AutomationConstants.STATUS));
 		return AutomationConstants.STATUS_SUCCESS.equals(status) ? "completed"
 				: AutomationConstants.STATUS_CANCELLED.equals(status) ? "stopped"
-				: FAILED.contains(status) ? "failed" : "running";
+						: FAILED.contains(status) ? "failed" : "running";
 	}
 
 	/** Stops the owner's running run of the routine, so it can be run again. */
@@ -210,7 +222,10 @@ public final class WorkRoutineRoom {
 		WorkRoutine.stop(target(insight, routineId).slot());
 	}
 
-	/** The room a run's agent works in, from its first node that names one; null until the agent starts. */
+	/**
+	 * The room a run's agent works in, from its first node that names one; null
+	 * until the agent starts.
+	 */
 	private static String roomOf(String runId) {
 		for (Map<String, Object> node : AutomationRunStore.getNodeOutputsForRun(runId)) {
 			if (node.get(AutomationConstants.PARENT_NODE_ID) == null
@@ -222,8 +237,9 @@ public final class WorkRoutineRoom {
 	}
 
 	/**
-	 * Deletes one finished run of the owner's routine from its history, with the chats opened from it and the rooms its
-	 * agent worked in. When it was the routine's latest run, Routines stops showing its result too.
+	 * Deletes one finished run of the owner's routine from its history, with the
+	 * chats opened from it and the rooms its agent worked in. When it was the
+	 * routine's latest run, Routines stops showing its result too.
 	 *
 	 * @return the rooms deleted, so a client showing one can leave it
 	 */
@@ -240,10 +256,12 @@ public final class WorkRoutineRoom {
 			throw new IllegalArgumentException("This run is still going. Delete it once it has finished.");
 		}
 		Set<String> roomIds = rooms(target, id);
-		// the chats go first, so after a failure deleting the run again finishes the job
+		// the chats go first, so after a failure
+		// deleting the run again finishes the job
 		deleteRooms(user, target, roomIds);
 		AutomationRunStore.deleteRun(AutomationProjectService.inlineRunScope(user), slot.automationId(), id);
-		// the row keeps its start, which orders the sidebar, and the older runs stay in the history
+		// the row keeps its start, which orders the
+		// sidebar, and the older runs stay in the history
 		CollaborationDbUtils.update("UPDATE " + slot.kind().table() + " SET RUN_STATUS = NULL, FINISHED_AT = NULL, "
 				+ "ROOM_ID = NULL, RUN_ID = NULL, SUMMARY = NULL, ERROR = NULL, ERROR_CAUSE = NULL" + slot.where()
 				+ " AND RUN_ID = ?", slot.args(new Object[0], id));
@@ -251,8 +269,9 @@ public final class WorkRoutineRoom {
 	}
 
 	/**
-	 * Deletes every run of all the owner's routines, with the chats opened from them and the rooms their agents worked
-	 * in, and removes each routine's schedule. Reset calls it before it deletes the routine rows, which name the
+	 * Deletes every run of all the owner's routines, with the chats opened from
+	 * them and the rooms their agents worked in, and removes each routine's
+	 * schedule. Reset calls it before it deletes the routine rows, which name the
 	 * routines; while one is running it refuses before deleting anything.
 	 *
 	 * @return the runs deleted
@@ -268,12 +287,14 @@ public final class WorkRoutineRoom {
 			}
 		}
 		String scope = AutomationProjectService.inlineRunScope(user);
-		// runs of the owner's own routines that were deleted without them, which no row names any more
+		// runs of the owner's own routines that were
+		// deleted without them, which no row names any more
 		String custom = WorkCustomRoutine.KIND.automationId() + ":";
 		Set<String> named = new HashSet<>();
 		slots.forEach(slot -> named.add(slot.automationId()));
 		for (Map<String, Object> run : AutomationRunStore.getRunsForProject(scope, -1)) {
-			if (run.get(AutomationConstants.AUTOMATION_ID) instanceof String id && id.startsWith(custom) && named.add(id)) {
+			if (run.get(AutomationConstants.AUTOMATION_ID) instanceof String id && id.startsWith(custom)
+					&& named.add(id)) {
 				slots.add(new WorkRoutine.Slot(WorkCustomRoutine.KIND, owner, id.substring(custom.length())));
 			}
 		}
@@ -285,7 +306,10 @@ public final class WorkRoutineRoom {
 		return deleted;
 	}
 
-	/** Deletes every run of one routine, with the chats opened from them and the rooms their agents worked in. */
+	/**
+	 * Deletes every run of one routine, with the chats opened from them and the
+	 * rooms their agents worked in.
+	 */
 	static int deleteRuns(User user, WorkRoutine.Slot slot) {
 		String scope = AutomationProjectService.inlineRunScope(user);
 		Target target = new Target(slot.kind(), slot.routineId(), slot.owner(), WorkRoutine.stored(slot));
@@ -298,8 +322,8 @@ public final class WorkRoutineRoom {
 	// the five system routines and each of the owner's own
 	private static List<WorkRoutine.Slot> slots(Pair<String, String> owner) {
 		List<WorkRoutine.Slot> slots = new ArrayList<>();
-		for (WorkRoutine.Kind kind : List.of(WorkInboxRoutine.KIND, WorkAgendaRoutine.KIND, WorkEventPlanningRoutine.KIND,
-				WorkExpenseRoutine.KIND, WorkWikiRoutine.KIND)) {
+		for (WorkRoutine.Kind kind : List.of(WorkInboxRoutine.KIND, WorkAgendaRoutine.KIND,
+				WorkEventPlanningRoutine.KIND, WorkExpenseRoutine.KIND, WorkWikiRoutine.KIND)) {
 			slots.add(new WorkRoutine.Slot(kind, owner, null));
 		}
 		for (String routineId : WorkRoutine.routineIds(WorkCustomRoutine.KIND, owner)) {
@@ -308,7 +332,8 @@ public final class WorkRoutineRoom {
 		return slots;
 	}
 
-	// every run's agent gets rooms of its own, and only the run's history names them; plus the chats opened from it
+	// every run's agent gets rooms of its own, and only the run's history names
+	// them; plus the chats opened from it
 	private static Set<String> rooms(Target target, String runId) {
 		Set<String> roomIds = new LinkedHashSet<>();
 		for (Map<String, Object> node : AutomationRunStore.getNodeOutputsForRun(runId)) {
@@ -327,7 +352,7 @@ public final class WorkRoutineRoom {
 	// as deleting a chat does
 	private static void deleteRooms(User user, Target target, Set<String> roomIds) {
 		for (String roomId : roomIds) {
-			if (!ModelInferenceLogsUtils.doSetRoomToInactive(target.owner().getValue0(), roomId)) {
+			if (!ModelInferenceLogsUtils.doSetRoomToInactive(target.owner(), roomId)) {
 				throw new IllegalStateException("The run's chats could not be deleted. Try again.");
 			}
 			AgentCodeExecutionContext.removeForRoom(user, roomId);
@@ -335,14 +360,21 @@ public final class WorkRoutineRoom {
 		}
 	}
 
-	/** The run, only when it is this owner's run of this routine; the client id is never trusted alone. */
+	/**
+	 * The run, only when it is this owner's run of this routine; the client id is
+	 * never trusted alone.
+	 */
 	private static Map<String, Object> ownRun(WorkRoutine.Slot slot, User user, String runId) {
 		Map<String, Object> run = AutomationRunStore.getRunDetail(runId);
-		return run != null && AutomationProjectService.inlineRunScope(user).equals(run.get(AutomationConstants.PROJECT_ID))
+		return run != null
+				&& AutomationProjectService.inlineRunScope(user).equals(run.get(AutomationConstants.PROJECT_ID))
 				&& slot.automationId().equals(run.get(AutomationConstants.AUTOMATION_ID)) ? run : null;
 	}
 
-	/** One run's result text, only when the run is this owner's run of this routine; null when it has none. */
+	/**
+	 * One run's result text, only when the run is this owner's run of this routine;
+	 * null when it has none.
+	 */
 	private static String runOutput(WorkRoutine.Slot slot, User user, String runId) {
 		return ownRun(slot, user, runId) == null ? null : output(slot, runId);
 	}
@@ -369,8 +401,9 @@ public final class WorkRoutineRoom {
 	}
 
 	/**
-	 * Opens the latest output, or with a run id that past run's output. A routine whose answer is its agent's opens the
-	 * room that agent worked in, tool calls and all; the others get a chat that starts with the output.
+	 * Opens the latest output, or with a run id that past run's output. A routine
+	 * whose answer is its agent's opens the room that agent worked in, tool calls
+	 * and all; the others get a chat that starts with the output.
 	 */
 	public static Map<String, Object> open(Insight insight, String routineId, String startedAt, String runId) {
 		Target target = target(insight, routineId);
@@ -381,7 +414,8 @@ public final class WorkRoutineRoom {
 		String runStarted;
 		String roomId;
 		if (runId != null && !runId.isBlank()) {
-			// the run must be this owner's run of this routine; the client id is never trusted alone
+			// the run must be this owner's run of this
+			// routine; the client id is never trusted alone
 			summary = runOutput(target.slot(), insight.getUser(), runId.trim());
 			Map<String, Object> run = summary == null ? null : AutomationRunStore.getRunDetail(runId.trim());
 			if (run == null) {
@@ -391,23 +425,25 @@ public final class WorkRoutineRoom {
 			runStarted = started == null ? "" : String.valueOf(started);
 			roomId = target.runRoom(runId.trim());
 		} else {
-			if (row == null || !"completed".equals(row.get("status"))
-					|| !(row.get("summary") instanceof String latest) || latest.isBlank()
-					|| !(row.get("startedAt") instanceof String latestStarted)) {
+			if (row == null || !"completed".equals(row.get("status")) || !(row.get("summary") instanceof String latest)
+					|| latest.isBlank() || !(row.get("startedAt") instanceof String latestStarted)) {
 				throw new IllegalArgumentException("This routine has no completed output to discuss");
 			}
 			if (startedAt != null && !latestStarted.equals(startedAt)) {
-				throw new IllegalArgumentException("The routine output has changed. Refresh Routines and open the latest output.");
+				throw new IllegalArgumentException(
+						"The routine output has changed. Refresh Routines and open the latest output.");
 			}
 			summary = latest;
 			runStarted = latestStarted;
-			// the run's own chat, the one History opens, so deleting the run finds it; a chat opened earlier stays
+			// the run's own chat, the one History opens, so deleting the run finds it; a
+			// chat opened earlier stays
 			String earlier = target.latestRoom(latestStarted);
 			roomId = row.get("runId") instanceof String latestRun && !ModelInferenceLogsUtils.doCheckRoomExists(earlier)
 					? target.runRoom(latestRun)
 					: earlier;
 		}
-		// past the same checks as a chat: the owner's own run, with output, and still the one shown
+		// past the same checks as a chat: the owner's
+		// own run, with output, and still the one shown
 		if (kind.agent() != null) {
 			return Map.of("roomId", agentRoom(target, runId));
 		}
@@ -423,16 +459,18 @@ public final class WorkRoutineRoom {
 			String date = runStarted.length() >= 10 ? " - " + runStarted.substring(0, 10) : "";
 			RoomUtils.createRoomIfNotExists(roomId, insight, null, kind.jobName() + date, null, options, null,
 					CollaborationUtils.COLLABORATION_PROJECT_ID, null);
-			// A deterministic message makes retries safe even if the room was created before persistence failed.
-			RoomMessageStore.appendPlatformMessageIfAbsent(roomId, insight.getUser().getPrimaryLoginToken().getId(),
+			// A deterministic message makes retries safe even if the room was created
+			// before persistence failed.
+			RoomMessageStore.appendPlatformMessageIfAbsent(roomId, User.getPrimaryUserIdAndTypePair(insight.getUser()),
 					messageId, summary, null);
 		}
 		return Map.of("roomId", roomId);
 	}
 
 	/**
-	 * The room the run's agent answered in, which already holds the output after its tool calls and the reference
-	 * documents the run read: the past run's, else the latest run's from the routine's row.
+	 * The room the run's agent answered in, which already holds the output after
+	 * its tool calls and the reference documents the run read: the past run's, else
+	 * the latest run's from the routine's row.
 	 */
 	private static String agentRoom(Target target, String runId) {
 		Object roomId;

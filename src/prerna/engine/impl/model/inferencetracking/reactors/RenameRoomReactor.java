@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking.reactors;
 
+import prerna.auth.User;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.reactor.AbstractReactor;
 import prerna.sablecc2.om.PixelDataType;
@@ -46,7 +47,7 @@ public class RenameRoomReactor extends AbstractReactor {
 		String roomId = this.keyValue.get(ReactorKeysEnum.ROOM_ID.getKey());
 		String roomName = this.keyValue.get(ReactorKeysEnum.NAME.getKey());
 
-		boolean result = ModelInferenceLogsUtils.doSetNameForRoom(insight.getUser().getPrimaryLoginToken().getId(),
+		boolean result = ModelInferenceLogsUtils.doSetNameForRoom(User.getPrimaryUserIdAndTypePair(insight.getUser()),
 				roomId, roomName);
 
 		return new NounMetadata(result, PixelDataType.BOOLEAN);

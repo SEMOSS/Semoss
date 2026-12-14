@@ -14,17 +14,18 @@ ARG JDK_VERSION=25.0.5.1
 
 # FIPS 140-3 build switch. This file produces two images from one definition:
 #
-#   docker build -f Dockerfile.tomcat -t quay.io/semoss/tomcat-builder:11.0.29 .
+#   docker build -f Dockerfile.tomcat -t quay.io/semoss/tomcat-builder:11.0.30 .
 #   docker build -f Dockerfile.tomcat --build-arg FIPS_ENABLED=true \
-#       -t quay.io/semoss/tomcat-builder:11.0.29-fips .
+#       -t quay.io/semoss/tomcat-builder:11.0.30-fips .
 #
-# With FIPS_ENABLED=false nothing below is installed, so the non-FIPS image is
-# byte-identical to what it was before this switch existed. Downstream images
-# pick a base with --build-arg TOMCAT_TAG=11.0.29-fips.
+# With FIPS_ENABLED=false nothing FIPS-related below is installed. Downstream
+# images pick a base with --build-arg TOMCAT_TAG_SUFFIX=-fips.
 #
-# IMPORTANT: a -fips base must be paired with a war built using -P dev,fips.
-# A default war carries BouncyCastle in WEB-INF/lib, which would sit alongside
-# the validated bc-fips on the system classloader - two copies of the
+# IMPORTANT: a -fips base must be paired with a Monolith WEB-INF/lib that holds no
+# BouncyCastle: the libraries-fips tarball, which update_latest_dev.sh resolves
+# when SEMOSS_FIPS=true, or a war built locally with -P dev,fips. The standard
+# libraries tarball carries BouncyCastle, which would sit alongside the
+# validated bc-fips on the system classloader - two copies of the
 # org.bouncycastle.* namespace across two classloaders. That combination boots
 # cleanly and is quietly non-compliant.
 ARG FIPS_ENABLED=false
@@ -38,15 +39,16 @@ ARG FIPS_ENABLED=false
 # BC_FIPS_VERSION, confirm the new version is on the CMVP active list, not just
 # published to Maven Central.
 ARG BC_FIPS_VERSION=2.1.3
-ARG BCTLS_FIPS_VERSION=2.1.24
+ARG BCTLS_FIPS_VERSION=2.1.25
 ARG BCPKIX_FIPS_VERSION=2.1.13
 ARG BCUTIL_FIPS_VERSION=2.1.8
 
 # Maven default version
-ARG MAVEN_HOME=/opt/apache-maven-3.10.0
+ARG MAVEN_VERSION=3.10.3
+ARG MAVEN_HOME=/opt/apache-maven-${MAVEN_VERSION}
 
 # Tomcat default version
-ARG TOMCAT_VERSION=11.0.29
+ARG TOMCAT_VERSION=11.0.30
 ARG TOMCAT_HOME=/opt/apache-tomcat-${TOMCAT_VERSION}
 
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG} AS builder
@@ -58,6 +60,7 @@ ARG TOMCAT_HOME=/opt/apache-tomcat-${TOMCAT_VERSION}
 # Tomcat and Maven
 ARG TOMCAT_HOME
 ARG TOMCAT_VERSION
+ARG MAVEN_VERSION
 ARG MAVEN_HOME
 
 # JAVA arguments
@@ -127,21 +130,21 @@ RUN fetch() { out="$1"; shift; for url in "$@"; do wget --timeout=30 --tries=2 -
 	&& echo '# container environment variables. Tomcat keeps its SystemPropertySource too,' >> $TOMCAT_HOME/bin/setenv.sh \
 	&& echo '# so -D overrides still work. Used by the <Manager> in conf/context.xml.' >> $TOMCAT_HOME/bin/setenv.sh \
 	&& echo 'CATALINA_OPTS="$CATALINA_OPTS -Dorg.apache.tomcat.util.digester.PROPERTY_SOURCE=org.apache.tomcat.util.digester.EnvironmentPropertySource"' >> $TOMCAT_HOME/bin/setenv.sh \
-	&& fetch apache-maven-3.10.0-bin.tar.gz \
-		https://repo1.maven.org/maven2/org/apache/maven/apache-maven/3.10.0/apache-maven-3.10.0-bin.tar.gz \
-		https://archive.apache.org/dist/maven/maven-3/3.10.0/binaries/apache-maven-3.10.0-bin.tar.gz \
-	&& tar -zxvf apache-maven-*.tar.gz \
-	&& mkdir /opt/apache-maven-3.10.0 \
-	&& mv apache-maven-3.10.0/* /opt/apache-maven-3.10.0/ \
-	&& rm -r apache-maven-3.10.0 \
-	&& rm apache-maven-3.10.0-bin.tar.gz \
+	&& fetch apache-maven-${MAVEN_VERSION}-bin.tar.gz \
+		https://repo1.maven.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz \
+		https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz \
+	&& tar -zxvf apache-maven-${MAVEN_VERSION}-bin.tar.gz \
+	&& mkdir ${MAVEN_HOME} \
+	&& mv apache-maven-${MAVEN_VERSION}/* ${MAVEN_HOME}/ \
+	&& rm -r apache-maven-${MAVEN_VERSION} \
+	&& rm apache-maven-${MAVEN_VERSION}-bin.tar.gz \
 	&& apt-get -y install nano \
 	&& echo '#!/bin/sh' > $TOMCAT_HOME/bin/start.sh \
 	&& echo 'exec catalina.sh run' >> $TOMCAT_HOME/bin/start.sh \
 	&& echo '#!/bin/sh' > $TOMCAT_HOME/bin/stop.sh \
 	&& echo 'shutdown.sh -force' >> $TOMCAT_HOME/bin/stop.sh \
 	&& chmod 777 $TOMCAT_HOME/bin/*.sh \
-	&& chmod 777 /opt/apache-maven-3.10.0/bin/*.cmd \
+	&& chmod 777 ${MAVEN_HOME}/bin/*.cmd \
 	&& apt-get clean all
 
 # OpenShell CLI (and its gateway package), used by SANDBOX_MODE=OPENSHELL. The runtime images copy
@@ -154,9 +157,9 @@ RUN apt-get update -y \
 # ---------------------------------------------------------------------------
 # FIPS 140-3 wiring. Entirely skipped when FIPS_ENABLED != true.
 #
-# Step order matters: the truststore is converted BEFORE the provider swap,
-# because JKS integrity checking is SHA-1 based and keytool can no longer read
-# the source store once approved-only mode is in force.
+# keytool, Maven and every JVM other than Tomcat run with the JDK default
+# java.security, which this block leaves untouched. Only the Tomcat JVM reads
+# java.security.fips and runs in approved-only mode, both set through setenv.sh.
 # ---------------------------------------------------------------------------
 RUN if [ "$FIPS_ENABLED" != "true" ]; then echo "FIPS_ENABLED=$FIPS_ENABLED - skipping FIPS wiring"; exit 0; fi; \
 	set -eux; \
@@ -173,13 +176,14 @@ RUN if [ "$FIPS_ENABLED" != "true" ]; then echo "FIPS_ENABLED=$FIPS_ENABLED - sk
 	wget -q $M2/bcpkix-fips/${BCPKIX_FIPS_VERSION}/bcpkix-fips-${BCPKIX_FIPS_VERSION}.jar; \
 	wget -q $M2/bcutil-fips/${BCUTIL_FIPS_VERSION}/bcutil-fips-${BCUTIL_FIPS_VERSION}.jar; \
 	{ echo "f55fc476ede820d5c03fe87e6ced5bb0095e1dc30b387445846a3ff0274f8c0e  bc-fips-${BC_FIPS_VERSION}.jar"; \
-	  echo "d2233207daecc2dfccdc317a53bd874b12c21a6dc5be78e390d8826eb726194c  bctls-fips-${BCTLS_FIPS_VERSION}.jar"; \
+	  echo "af604aa5b337725872651067a819ebc03aa298685572b0b2ad5343c786faad0a  bctls-fips-${BCTLS_FIPS_VERSION}.jar"; \
 	  echo "cf161ba2f6b4505816f4661663b3e0771184a50ee5b178a0018c817b336f0e5c  bcpkix-fips-${BCPKIX_FIPS_VERSION}.jar"; \
 	  echo "f44904f61552c823bcc3686a24052ee3135212d547754eaa2ff6532e210103cb  bcutil-fips-${BCUTIL_FIPS_VERSION}.jar"; } > sha256.manifest; \
 	sha256sum -c sha256.manifest; \
 	rm sha256.manifest; \
 	\
-	# 2. Convert the truststore while the stock providers can still read JKS.
+	# 2. Convert the JDK truststore to BCFKS. keytool runs on the JDK default
+	#    providers and loads BCFIPS from -providerpath to write the BCFKS store.
 	keytool -importkeystore -noprompt \
 		-srckeystore ${JAVA_HOME}/lib/security/cacerts -srcstoretype JKS -srcstorepass changeit \
 		-destkeystore ${JAVA_HOME}/lib/security/cacerts.bcfks -deststoretype BCFKS -deststorepass changeit \
@@ -206,10 +210,11 @@ RUN if [ "$FIPS_ENABLED" != "true" ]; then echo "FIPS_ENABLED=$FIPS_ENABLED - sk
 	#
 	#    The ssl.*ManagerFactory.algorithm defaults are rewritten to PKIX in the
 	#    same pass. The JDK ships ssl.KeyManagerFactory.algorithm=SunX509, an
-	#    algorithm name only SunJSSE implements - BCJSSE registers PKIX (and its
-	#    X.509 alias) and nothing else. With SunJSSE dropped from the provider
-	#    list, KeyManagerFactory.getDefaultAlgorithm() still returns SunX509 and
-	#    every default-constructed SSLContext dies with NoSuchAlgorithmException,
+	#    algorithm name only SunJSSE implements - BCJSSE registers its key
+	#    manager as X.509 (aliases X509 and PKIX) and has no SunX509. With
+	#    SunJSSE dropped from the provider list,
+	#    KeyManagerFactory.getDefaultAlgorithm() still returns SunX509 and every
+	#    default-constructed SSLContext dies with NoSuchAlgorithmException,
 	#    typically surfacing as "Default SSLContext not available" on the first
 	#    outbound HTTPS call rather than at startup.
 	#
@@ -238,22 +243,24 @@ RUN if [ "$FIPS_ENABLED" != "true" ]; then echo "FIPS_ENABLED=$FIPS_ENABLED - sk
 	{ echo ''; \
 	  echo '# --- FIPS 140-3 ---'; \
 	  echo 'FIPS_LIB="$JAVA_HOME/lib/fips"'; \
-	  echo '# Prepended, not assigned, so a container-level CLASSPATH survives. The'; \
-	  echo '# provider jars must come first regardless.'; \
+	  echo '# catalina.sh clears CLASSPATH before sourcing this file and appends'; \
+	  echo '# bootstrap.jar after it, so the provider jars lead the system classpath.'; \
 	  echo "CLASSPATH=\"\$FIPS_LIB/bc-fips-${BC_FIPS_VERSION}.jar:\$FIPS_LIB/bctls-fips-${BCTLS_FIPS_VERSION}.jar:\$FIPS_LIB/bcpkix-fips-${BCPKIX_FIPS_VERSION}.jar:\$FIPS_LIB/bcutil-fips-${BCUTIL_FIPS_VERSION}.jar\${CLASSPATH:+:\$CLASSPATH}\""; \
 	  echo 'export CLASSPATH'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Djava.security.properties==$JAVA_HOME/conf/security/java.security.fips"'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Dorg.bouncycastle.fips.approved_only=true"'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Djavax.net.ssl.trustStore=$JAVA_HOME/lib/security/cacerts.bcfks"'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Djavax.net.ssl.trustStoreType=BCFKS"'; \
-	  echo '# BCFKS is registered by BCFIPS only. Naming the provider explicitly'; \
-	  echo '# keeps TrustStoreManager off the "try every provider in order" path,'; \
-	  echo '# where SUN is asked for BCFKS first and the resulting'; \
-	  echo '# KeyStoreException is swallowed into an empty trust anchor set - TLS'; \
-	  echo '# then fails at handshake time with PKIX path building failed instead'; \
-	  echo '# of at load time.'; \
+	  echo '# BCFKS is registered by BCFIPS only; BCJSSE opens the truststore'; \
+	  echo '# through BCFIPS by name.'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Djavax.net.ssl.trustStoreProvider=BCFIPS"'; \
 	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Djavax.net.ssl.trustStorePassword=changeit"'; \
+	  echo '# Netty does TLS with BoringSSL when netty-tcnative is on the classpath,'; \
+	  echo '# as it is in WEB-INF/lib, and BoringSSL bypasses the provider list. This'; \
+	  echo '# makes Netty use BCJSSE. gRPC carries its own copy of Netty, which has a'; \
+	  echo '# property of its own.'; \
+	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Dio.netty.handler.ssl.noOpenSsl=true"'; \
+	  echo 'CATALINA_OPTS="$CATALINA_OPTS -Dio.grpc.netty.shaded.io.netty.handler.ssl.noOpenSsl=true"'; \
 	  echo '# Session id entropy. conf/context.xml reads these; without them Tomcat'; \
 	  echo '# defaults to SHA1PRNG, which BCFIPS does not implement, so JSESSIONID'; \
 	  echo '# generation silently falls through to SUN.'; \
@@ -268,8 +275,8 @@ ARG TOMCAT_HOME
 ARG MAVEN_HOME
 ARG FIPS_ENABLED
 LABEL maintainer="semoss@semoss.org"
-# Lets downstream builds and running containers self-identify:
-#   docker inspect -f '{{index .Config.Labels "org.semoss.fips"}}' <image>
+# Marks which variant a tomcat-builder image is:
+#   docker inspect -f '{{index .Config.Labels "org.semoss.fips"}}' quay.io/semoss/tomcat-builder:<tag>
 LABEL org.semoss.fips="${FIPS_ENABLED}"
 ENV SEMOSS_FIPS=${FIPS_ENABLED}
 

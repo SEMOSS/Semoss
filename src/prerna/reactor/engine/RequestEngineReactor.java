@@ -67,7 +67,7 @@ public class RequestEngineReactor extends AbstractReactor {
 		String userId = token.getId();
 		String userType = token.getProvider().toString();
 		// check user permission for the engine
-		Integer currentUserPermission = SecurityEngineUtils.getUserEnginePermission(userId, engineId);
+		Integer currentUserPermission = SecurityEngineUtils.getUserEnginePermission(userId, userType, engineId);
 		if (currentUserPermission != null && requestPermission == currentUserPermission) {
 			throw new IllegalArgumentException(
 					"This user already has access to this engine with the given permission level");
