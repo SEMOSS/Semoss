@@ -48,6 +48,7 @@ import java.util.Properties;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -58,9 +59,11 @@ import org.mockito.Mockito;
 import prerna.auth.User;
 import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.security.SecretRedactor;
+import prerna.util.InternalUtility;
 
 class ProjectRemoteMCPUnitTests {
 
@@ -298,6 +301,106 @@ class ProjectRemoteMCPUnitTests {
 
 		assertTrue(text.contains(ENDPOINT), text);
 		assertFalse(text.contains("secret-token"), text);
+	}
+
+	@Test
+	void switchingToPrivateKeyJwtDropsTheOldStaticToken() throws IOException {
+		Path smss = folder.resolve("project.smss");
+		Files.writeString(smss, IProject.MCP_AUTH_TOKEN + "\told-static-token\n");
+		IProject project = project(smss, smss(IProject.MCP_AUTH_TOKEN, "old-static-token"));
+
+		ProjectRemoteMCP.save(project, ENDPOINT, " PRIVATE_KEY_JWT ", "old-static-token");
+
+		assertEquals("", read(smss).getProperty(IProject.MCP_AUTH_TOKEN));
+		assertEquals("", project.getSmssProp().getProperty(IProject.MCP_AUTH_TOKEN));
+	}
+
+	@Nested
+	class PrivateKeyJwtBinding {
+		private final String prefix = "MCP_PRIVATE_KEY_JWT." + PROJECT_ID + ".";
+		private final Properties profile = new Properties();
+		private final Project project = mock(Project.class);
+		private MockedStatic<InternalUtility> registryAccess;
+
+		@BeforeEach
+		void registerProjectAndProfile() {
+			registryAccess = Mockito.mockStatic(InternalUtility.class);
+			when(project.getProjectId()).thenReturn(PROJECT_ID);
+			when(project.getCatalogType()).thenReturn(IEngine.CATALOG_TYPE.PROJECT);
+			registryAccess.when(() -> InternalUtility.isLoadedProject(PROJECT_ID, project)).thenReturn(true);
+			registryAccess.when(InternalUtility::getCoreProp).thenReturn(profile);
+			profile.setProperty(prefix + "MCP_ENDPOINT", ENDPOINT);
+			profile.setProperty(prefix + "TOKEN_ENDPOINT", "https://issuer.example.test/token");
+			profile.setProperty(prefix + "CLIENT_ID", "test-client");
+			profile.setProperty(prefix + "ASSERTION_AUDIENCE", "https://issuer.example.test/audience");
+			profile.setProperty(prefix + "KEY_ID", "test-key");
+			profile.setProperty(prefix + "PRIVATE_KEY_FILE", folder.resolve("private.pem").toString());
+		}
+
+		@AfterEach
+		void closeRegistry() {
+			registryAccess.close();
+		}
+
+		@Test
+		void onlyTheRegisteredProjectCanUseItsProfile() {
+			assertDoesNotThrow(() -> connect(ENDPOINT));
+			registryAccess.when(() -> InternalUtility.isLoadedProject(PROJECT_ID, project)).thenReturn(false);
+			assertThrows(IllegalStateException.class, () -> connect(ENDPOINT));
+		}
+
+		@Test
+		void anOrdinaryBearerConnectionDoesNotConsultTheSigningProfile() {
+			assertDoesNotThrow(() -> ProjectRemoteMCP.connect(project, "http://localhost/mcp", "Bearer", "test", null));
+			registryAccess.verifyNoInteractions();
+		}
+
+		@ParameterizedTest
+		@ValueSource(strings = { "https://other.example/mcp", ENDPOINT + "/", ENDPOINT + "?token=untrusted" })
+		void anyOtherDestinationIsRefusedWithoutEchoingItsUrl(String endpoint) {
+			IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> connect(endpoint));
+			assertFalse(failure.getMessage().contains(endpoint));
+		}
+
+		@ParameterizedTest
+		@ValueSource(strings = { "http://mcp.example.com/mcp", "https://user@mcp.example.com/mcp",
+				"https://mcp.example.com/mcp#fragment", "://invalid" })
+		void bothManagedEndpointsRequireHttpsAndExcludeCredentialsAndFragments(String unsafe) {
+			profile.setProperty(prefix + "TOKEN_ENDPOINT", unsafe);
+			assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+			profile.setProperty(prefix + "MCP_ENDPOINT", unsafe);
+			profile.setProperty(prefix + "TOKEN_ENDPOINT", "https://issuer.example.test/token");
+			assertThrows(IllegalArgumentException.class, () -> connect(unsafe));
+		}
+
+		@Test
+		void anImplicitMcpPathAndARelativeKeyFileAreRefused() {
+			profile.setProperty(prefix + "MCP_ENDPOINT", "https://mcp.example.com/");
+			assertThrows(IllegalArgumentException.class, () -> connect("https://mcp.example.com/"));
+			profile.setProperty(prefix + "MCP_ENDPOINT", ENDPOINT);
+			profile.setProperty(prefix + "PRIVATE_KEY_FILE", "relative.pem");
+			assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+		}
+
+		@Test
+		void theSigningProfileAcceptsAnOmittedOrBlankKeyId() {
+			profile.remove(prefix + "KEY_ID");
+			assertDoesNotThrow(() -> connect(ENDPOINT));
+			profile.setProperty(prefix + "KEY_ID", "  ");
+			assertDoesNotThrow(() -> connect(ENDPOINT));
+		}
+
+		@ParameterizedTest
+		@ValueSource(strings = { "MCP_ENDPOINT", "TOKEN_ENDPOINT", "CLIENT_ID", "ASSERTION_AUDIENCE", "PRIVATE_KEY_FILE" })
+		void aProfileMustSupplyItsOwnSettings(String key) {
+			profile.remove(prefix + key);
+			when(project.getSmssProp()).thenReturn(smss(key, "user-supplied"));
+			assertThrows(IllegalArgumentException.class, () -> connect(ENDPOINT));
+		}
+
+		private void connect(String endpoint) {
+			ProjectRemoteMCP.connect(project, endpoint, " PRIVATE_KEY_JWT ", null, null);
+		}
 	}
 
 	private static IProject project(Path smss, Properties smssProp) {

@@ -33,6 +33,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,18 +50,25 @@ import prerna.reactor.agent.mcp.MCPUtility;
 
 class CollaborationAgentToolsUnitTests {
 
-	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> allDefinitions() throws Exception {
 		Method method = CollaborationAgentTools.class.getDeclaredMethod("definitions", boolean.class, boolean.class,
 				boolean.class);
 		method.setAccessible(true);
-		return (List<Map<String, Object>>) method.invoke(null, true, true, true);
+		// each tool copied with string keys; its values are the ones the run
+		// returned, so changing a value changes that run's definition
+		List<Map<String, Object>> tools = new ArrayList<>();
+		for (Object tool : (List<?>) method.invoke(null, true, true, true)) {
+			Map<String, Object> definition = new LinkedHashMap<>();
+			((Map<?, ?>) tool).forEach((key, value) -> definition.put(String.valueOf(key), value));
+			tools.add(definition);
+		}
+		return tools;
 	}
 
 	@Test
 	void everyDedicatedToolHasAViewAndItsOwnApprovalSchema() throws Exception {
 		List<Map<String, Object>> tools = allDefinitions();
-		assertEquals(60, tools.size());
+		assertEquals(59, tools.size());
 		for (Map<String, Object> value : tools) {
 			JSONObject tool = new JSONObject(value);
 			JSONObject meta = tool.getJSONObject("_meta");
@@ -135,7 +144,7 @@ class CollaborationAgentToolsUnitTests {
 			scopes.when(() -> ConnectorScopeAccess.requestsAnyScope(AuthProvider.MICROSOFT,
 					List.of("OnlineMeetingTranscript.Read.All"))).thenReturn(true);
 			List<Map<String, Object>> tools = allDefinitions();
-			assertEquals(61, tools.size());
+			assertEquals(60, tools.size());
 			JSONObject tool = new JSONObject(tools.stream()
 					.filter(value -> "GetMeetingTranscript".equals(value.get("name"))).findFirst().orElseThrow());
 			// a read, so it runs without waiting for the owner and a routine keeps it

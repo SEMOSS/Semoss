@@ -36,6 +36,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -100,6 +101,12 @@ public final class LiveMailService {
 
 	public static Map<String, Object> search(User user, String query, String person, String from, String to,
 			String folder, Boolean unreadOnly, Boolean focusedOnly, Integer limit) {
+		return search(user, query, person, null, from, to, folder, unreadOnly, focusedOnly, limit);
+	}
+
+	// sender limits the result to messages whose "from" matches; person matches the sender or any recipient
+	public static Map<String, Object> search(User user, String query, String person, String sender, String from,
+			String to, String folder, Boolean unreadOnly, Boolean focusedOnly, Integer limit) {
 		int max = limit == null ? DEFAULT_LIMIT : Math.max(1, Math.min(MAX_LIMIT, limit));
 		Timestamp after = CollaborationDbUtils.toTimestamp(from, "from");
 		Timestamp before = CollaborationDbUtils.toTimestamp(to, "to");
@@ -112,7 +119,9 @@ public final class LiveMailService {
 		List<String> phrases = extractExplicitPhrases(query);
 		List<String> tokens = extractTokens(query);
 		List<String> personWords = splitPersonWords(person);
-		boolean searching = !phrases.isEmpty() || !tokens.isEmpty() || !personWords.isEmpty();
+		List<String> senderWords = splitPersonWords(sender);
+		boolean searching = !phrases.isEmpty() || !tokens.isEmpty() || !personWords.isEmpty()
+				|| !senderWords.isEmpty();
 
 		LiveMailGate gate = LiveMailGate.forUser(user);
 		List<Map<String, Object>> rawMessages;
@@ -120,7 +129,8 @@ public final class LiveMailService {
 		String resolvedFolder = null;
 
 		if (BrainMessageSource.fixturePath() != null) {
-			rawMessages = searchFixture(user, phrases, tokens, personWords, afterInstant, beforeInstant);
+			rawMessages = searchFixture(user, phrases, tokens, personWords, senderWords, afterInstant,
+					beforeInstant);
 		} else {
 			String token;
 			try {
@@ -132,8 +142,8 @@ public final class LiveMailService {
 			}
 			resolvedFolder = resolveFolder(token, folder, searching);
 			FetchResult fetched = searching
-					? searchGraph(user, token, resolvedFolder, phrases, tokens, person, personWords, afterInstant,
-							beforeInstant)
+					? searchGraph(user, token, resolvedFolder, phrases, tokens, person, personWords, sender,
+							senderWords, afterInstant, beforeInstant)
 					: filterGraph(user, token, resolvedFolder, afterInstant, beforeInstant);
 			rawMessages = fetched.messages();
 			truncated = fetched.truncated();
@@ -149,6 +159,9 @@ public final class LiveMailService {
 				continue;
 			}
 			if (!personWords.isEmpty() && !matchesPerson(message, personWords)) {
+				continue;
+			}
+			if (!senderWords.isEmpty() && !matchesEmailObj(message.get("from"), senderWords)) {
 				continue;
 			}
 			String conversationId = CollaborationDbUtils.asString(message.get("conversationId"));
@@ -213,24 +226,38 @@ public final class LiveMailService {
 	}
 
 	private static FetchResult searchGraph(User user, String token, String folder, List<String> phrases,
-			List<String> tokens, String person, List<String> personWords, Instant after, Instant before) {
+			List<String> tokens, String person, List<String> personWords, String sender, List<String> senderWords,
+			Instant after, Instant before) {
 		List<String> queryClauses = buildSearchClauses(phrases, tokens);
+		List<String> senderClauses = buildSenderClauses(sender, senderWords);
 		List<String> personClauses = buildPersonClauses(person, personWords);
-		List<String> combined = new ArrayList<>(queryClauses);
+		List<String> peopleClauses = new ArrayList<>(senderClauses);
+		peopleClauses.addAll(personClauses);
+		// the sender comes first so the term cap never drops it
+		List<String> combined = new ArrayList<>(senderClauses);
+		for (String q : queryClauses) {
+			if (combined.size() < MAX_SEARCH_TERMS && !combined.contains(q)) {
+				combined.add(q);
+			}
+		}
 		for (String p : personClauses) {
 			if (combined.size() < MAX_SEARCH_TERMS && !combined.contains(p)) {
 				combined.add(p);
 			}
 		}
+		if (combined.isEmpty() && !(personWords.isEmpty() && senderWords.isEmpty())) {
+			// only initials were given, so list the mail and let the in-memory name match decide
+			return filterGraph(user, token, folder, after, before);
+		}
 		String primaryKql = String.join(" AND ", combined);
 		FetchResult res = runSearchPages(user, token, folder, primaryKql, after, before);
-		if (res.messages().isEmpty() && !queryClauses.isEmpty() && !personClauses.isEmpty()) {
+		if (res.messages().isEmpty() && !queryClauses.isEmpty() && !peopleClauses.isEmpty()) {
 			// Fallback: person display name in mailbox may differ from query words; filter in memory
 			res = runSearchPages(user, token, folder, String.join(" AND ", queryClauses), after, before);
 		}
 		if (res.messages().isEmpty() && !phrases.isEmpty()) {
 			List<String> splitClauses = buildSearchClauses(List.of(), splitPhraseAndTokens(phrases, tokens));
-			for (String p : personClauses) {
+			for (String p : peopleClauses) {
 				if (splitClauses.size() < MAX_SEARCH_TERMS && !splitClauses.contains(p)) {
 					splitClauses.add(p);
 				}
@@ -386,15 +413,25 @@ public final class LiveMailService {
 	}
 
 	private static List<Map<String, Object>> searchFixture(User user, List<String> phrases, List<String> tokens,
-			List<String> personWords, Instant after, Instant before) {
+			List<String> personWords, List<String> senderWords, Instant after, Instant before) {
 		List<String> terms = new ArrayList<>(tokens);
 		if (terms.isEmpty() && !phrases.isEmpty()) {
 			for (String phrase : phrases) {
 				terms.addAll(List.of(phrase.split("\\s+")));
 			}
 		}
-		if (terms.isEmpty() && !personWords.isEmpty()) {
-			terms.addAll(personWords);
+		if (terms.isEmpty()) {
+			// initials are no use as text terms; the in-memory name match handles them
+			for (String word : personWords) {
+				if (!isInitial(word)) {
+					terms.add(word);
+				}
+			}
+			for (String word : senderWords) {
+				if (!isInitial(word)) {
+					terms.add(word);
+				}
+			}
 		}
 		try {
 			List<Map<String, Object>> found = BrainMessageSource.current().search(user, terms, false, after, before,
@@ -497,6 +534,9 @@ public final class LiveMailService {
 		}
 		List<String> clauses = new ArrayList<>();
 		for (String word : personWords) {
+			if (isInitial(word)) {
+				continue;
+			}
 			String normalized = word.startsWith("@") ? word.substring(1) : word;
 			String clean = sanitizeKql(normalized);
 			if (!clean.isEmpty()) {
@@ -504,6 +544,42 @@ public final class LiveMailService {
 			}
 		}
 		return clauses;
+	}
+
+	// KQL from: clauses; initials stay out (the in-memory match covers them) and several words are ANDed, any order
+	private static List<String> buildSenderClauses(String sender, List<String> senderWords) {
+		if (sender == null || sender.isBlank()) {
+			return List.of();
+		}
+		String trimmed = sender.trim();
+		if (trimmed.indexOf('@') > 0) {
+			String clean = sanitizeKql(trimmed);
+			return clean.isEmpty() ? List.of() : List.of(fromClause(clean));
+		}
+		List<String> clauses = new ArrayList<>();
+		for (String word : senderWords) {
+			if (isInitial(word)) {
+				continue;
+			}
+			String clean = sanitizeKql(word.startsWith("@") ? word.substring(1) : word);
+			if (!clean.isEmpty()) {
+				clauses.add(fromClause(clean));
+			}
+		}
+		return clauses;
+	}
+
+	private static String fromClause(String clean) {
+		return clean.indexOf(' ') >= 0 ? "from:\\\"" + clean + "\\\"" : "from:" + clean;
+	}
+
+	private static String squash(String word) {
+		return word.replaceAll("[.,]", "");
+	}
+
+	// a single letter once periods and commas are gone, as in "s." for a surname initial
+	private static boolean isInitial(String word) {
+		return squash(word).length() == 1;
 	}
 
 	private static String sanitizeKql(String value) {
@@ -516,7 +592,7 @@ public final class LiveMailService {
 		}
 		List<String> words = new ArrayList<>();
 		for (String w : person.trim().toLowerCase(Locale.ROOT).split("[\\s,]+")) {
-			if (!w.isBlank()) {
+			if (!w.isBlank() && !squash(w).isEmpty()) {
 				words.add(w);
 			}
 		}
@@ -568,8 +644,25 @@ public final class LiveMailService {
 		}
 		String name = CollaborationDbUtils.asString(addr.get("name"));
 		String email = CollaborationDbUtils.asString(addr.get("address"));
-		String combined = ((name == null ? "" : name) + " " + (email == null ? "" : email)).toLowerCase(Locale.ROOT);
-		return words.stream().allMatch(combined::contains);
+		String nameLower = name == null ? "" : name.toLowerCase(Locale.ROOT);
+		String emailLower = email == null ? "" : email.toLowerCase(Locale.ROOT);
+		// periods and commas are ignored on both sides; longer words match as substrings
+		String squashed = squash(nameLower + " " + emailLower);
+		// first letters of the name's words and of the address's local part
+		String local = emailLower.indexOf('@') >= 0 ? emailLower.substring(0, emailLower.indexOf('@')) : emailLower;
+		Set<Character> initials = new HashSet<>();
+		for (String part : (nameLower + " " + local).split("[\\s._,-]+")) {
+			if (!part.isEmpty()) {
+				initials.add(part.charAt(0));
+			}
+		}
+		for (String word : words) {
+			String w = squash(word);
+			if (w.length() == 1 ? !initials.contains(w.charAt(0)) : !squashed.contains(w)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static Instant parseInstant(Object value) {

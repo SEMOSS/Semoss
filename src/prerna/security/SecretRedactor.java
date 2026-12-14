@@ -43,6 +43,8 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
+
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
@@ -79,6 +81,20 @@ public final class SecretRedactor {
 
 	private static final Map<String, Set<String>> SECRETS_BY_OWNER = new ConcurrentHashMap<>();
 	private static volatile List<String> secretsLongestFirst = List.of();
+
+	/**
+	 * An exception as it is logged: the message without secrets, and the stack
+	 * trace of the exception it stands for.
+	 */
+	private static final class RedactedException extends Exception {
+
+		private static final long serialVersionUID = 1L;
+
+		private RedactedException(String message, Throwable cause, StackTraceElement[] stackTrace) {
+			super(message, cause);
+			setStackTrace(stackTrace);
+		}
+	}
 
 	private SecretRedactor() {
 
@@ -192,6 +208,31 @@ public final class SecretRedactor {
 			return redactJson(json);
 		}
 		return value;
+	}
+
+	/**
+	 * Copies an exception so it can be logged without its secrets. The message of
+	 * the exception and of each of its causes is passed to
+	 * {@link #redactError(String)}, and every stack trace is kept. A message in the
+	 * copy starts with the class of the exception it came from.
+	 *
+	 * @param exception the exception
+	 * @param secrets   values the caller knows are secret, removed as well; one
+	 *                  that is null or too short to replace on sight is ignored
+	 * @return the copy
+	 */
+	public static Exception redactException(Throwable exception, String... secrets) {
+		RedactedException copy = null;
+		for (Throwable thrown : ExceptionUtils.getThrowableList(exception).reversed()) {
+			String message = thrown.toString();
+			for (String secret : secrets) {
+				if (secret != null && secret.length() >= MIN_SECRET_LENGTH) {
+					message = message.replace(secret, AuditSanitizer.REDACTED);
+				}
+			}
+			copy = new RedactedException(redactError(message), copy, thrown.getStackTrace());
+		}
+		return copy;
 	}
 
 	private static Object redactItems(Collection<?> items, Object original) {

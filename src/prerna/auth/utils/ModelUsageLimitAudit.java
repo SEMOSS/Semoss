@@ -198,16 +198,18 @@ final class ModelUsageLimitAudit {
 	}
 
 	/**
-	 * Records the usage limits removed with a grant to a model that ended, which
-	 * SEMOSS removes itself: a person's Direct Limits, a team's Team Limit or an
-	 * app's App Limit. A failure to record is logged, since the grant is already
-	 * removed.
+	 * Records the usage limits on a model that SEMOSS removes itself, with SEMOSS
+	 * as the actor: a person's Direct Limits, a team's Team Limit or an app's App
+	 * Limit, removed with a grant that ended or on their own. A failure to record
+	 * is logged, since the limits are already removed.
 	 *
-	 * @param engineId the model
-	 * @param removed  the limits on the grant, by key, as they were before the
-	 *                 removal
+	 * @param engineId  the model
+	 * @param removed   the limits, by key, as they were before the removal
+	 * @param reason    why they were removed, such as EXPIRED
+	 * @param withGrant whether they went with the grant they were on
 	 */
-	static void recordRemovedWithExpiredGrant(String engineId, Map<ModelUsageLimitKey, ModelUsageLimit> removed) {
+	static void recordRemovedBySemoss(String engineId, Map<ModelUsageLimitKey, ModelUsageLimit> removed, String reason,
+			boolean withGrant) {
 		try {
 			if (removed.isEmpty() || !Utility.isUserTrackingEnabled()) {
 				return;
@@ -217,8 +219,10 @@ final class ModelUsageLimitAudit {
 			for (Map.Entry<ModelUsageLimitKey, ModelUsageLimit> entry : removed.entrySet()) {
 				ModelUsageLimitKey key = entry.getKey();
 				Map<String, Object> details = details(key);
-				details.put("removedWithGrant", true);
-				details.put("reason", "EXPIRED");
+				if (withGrant) {
+					details.put("removedWithGrant", true);
+				}
+				details.put("reason", reason);
 				AuditEvent event = event(key, entry.getValue(), null).systemActor()
 						.target(AuditTargetType.MODEL, engineId, modelName).context(null, engineId, null, null);
 				if (key.isDirect()) {
@@ -227,7 +231,7 @@ final class ModelUsageLimitAudit {
 				UserAuditTrailUtils.recordEvent(event.details(details));
 			}
 		} catch (Exception e) {
-			classLogger.warn("Unable to audit the usage limits removed with an expired grant", e);
+			classLogger.warn("Unable to audit the usage limits SEMOSS removed on model {}", engineId, e);
 		}
 	}
 }

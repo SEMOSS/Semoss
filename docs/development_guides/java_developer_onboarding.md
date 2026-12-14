@@ -32,7 +32,7 @@ cd ../Monolith
 mvn clean package
 ```
 
-The `ci.version` values must match: Monolith consumes `org.semoss:semoss` with classifier `shaded-dependencies`. `install` makes the core artifact available locally. Monolith produces `target/monolith-<version>.war`.
+The `ci.version` values must match: Monolith consumes the `org.semoss:semoss` jar. `install` makes the core artifact available locally. Monolith produces `target/monolith-<version>.war`.
 
 Use `-DskipTests` when intentionally skipping test execution. The default `dev` profile is the local build path; the `deploy` profile adds release packaging and signing. Semoss's development build also configures the [Git commit hooks](../../hooks/README.md).
 

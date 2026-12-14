@@ -30,6 +30,9 @@ package prerna.project.impl;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +45,7 @@ import prerna.auth.User;
 import prerna.auth.utils.CatalogAdminSettings;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.engine.impl.RemoteMCP;
 import prerna.project.api.IProject;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -92,9 +96,14 @@ public final class ProjectRemoteMCP {
 		 */
 		public ExternalServer {
 			endpoint = ValueUtils.requireNonBlank(endpoint, "An external MCP server needs an endpoint");
-			validateEndpoint(endpoint);
 			authScheme = ValueUtils.trimToNull(authScheme);
-			authToken = ValueUtils.trimToNull(authToken);
+			if (usesPrivateKeyJwt(authScheme)) {
+				managedMcpEndpoint(endpoint);
+				authToken = null;
+			} else {
+				validateEndpoint(endpoint);
+				authToken = ValueUtils.trimToNull(authToken);
+			}
 		}
 
 		/**
@@ -148,6 +157,73 @@ public final class ProjectRemoteMCP {
 	}
 
 	private ProjectRemoteMCP() {
+	}
+
+	/** Whether this scheme gets a bearer token with the project's administrator-configured signing key. */
+	public static boolean usesPrivateKeyJwt(String authScheme) {
+		return "private_key_jwt".equalsIgnoreCase(ValueUtils.trimToNull(authScheme));
+	}
+
+	static RemoteMCP connect(Project project, String endpoint, String authScheme, String authToken,
+			RemoteMCP.RemoteMCPConfig config) {
+		if (!usesPrivateKeyJwt(authScheme)) {
+			return new RemoteMCP(project, endpoint, authScheme, authToken, config);
+		}
+
+		String projectId = project.getProjectId();
+		if (!InternalUtility.isLoadedProject(projectId, project)) {
+			throw new IllegalStateException("MCP private_key_jwt authentication requires the registered project.");
+		}
+		// Only the administrator's settings can authorize a destination or select a signing key.
+		Properties settings = InternalUtility.getCoreProp();
+		String prefix = "MCP_PRIVATE_KEY_JWT." + projectId + ".";
+		String approvedEndpoint = requiredSetting(settings, prefix, "MCP_ENDPOINT");
+		if (!approvedEndpoint.equals(ValueUtils.trimToNull(endpoint))) {
+			throw new IllegalArgumentException("The MCP endpoint does not match this project's private_key_jwt profile.");
+		}
+		managedMcpEndpoint(approvedEndpoint);
+		URI tokenEndpoint = httpsEndpoint(requiredSetting(settings, prefix, "TOKEN_ENDPOINT"), "token");
+		Path keyFile;
+		try {
+			keyFile = Path.of(requiredSetting(settings, prefix, "PRIVATE_KEY_FILE"));
+		} catch (InvalidPathException e) {
+			throw new IllegalArgumentException("The MCP private_key_jwt PRIVATE_KEY_FILE must be an absolute path.");
+		}
+		if (!keyFile.isAbsolute()) {
+			throw new IllegalArgumentException("The MCP private_key_jwt PRIVATE_KEY_FILE must be an absolute path.");
+		}
+		PrivateKeyJwtTokenProvider provider = new PrivateKeyJwtTokenProvider(tokenEndpoint,
+				requiredSetting(settings, prefix, "CLIENT_ID"), requiredSetting(settings, prefix, "ASSERTION_AUDIENCE"),
+				ValueUtils.trimToNull(settings.getProperty(prefix + "TOKEN_AUDIENCE")),
+				ValueUtils.trimToNull(settings.getProperty(prefix + "KEY_ID")), keyFile, Clock.systemUTC());
+		return RemoteMCP.withBearerTokenProvider(project, approvedEndpoint, config, provider::getAccessToken);
+	}
+
+	private static String requiredSetting(Properties settings, String prefix, String key) {
+		return ValueUtils.requireNonBlank(settings == null ? null : settings.getProperty(prefix + key),
+				"The project's MCP private_key_jwt profile requires " + key + ".");
+	}
+
+	private static void managedMcpEndpoint(String endpoint) {
+		URI uri = httpsEndpoint(endpoint, "MCP");
+		// A root URL would make the transport select its default /mcp path instead of the pinned URL.
+		if (uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath())) {
+			throw new IllegalArgumentException("The private_key_jwt MCP endpoint must include the explicit MCP path.");
+		}
+	}
+
+	private static URI httpsEndpoint(String endpoint, String label) {
+		try {
+			URI uri = new URI(endpoint);
+			if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getRawUserInfo() == null
+					&& uri.getRawFragment() == null) {
+				return uri;
+			}
+		} catch (URISyntaxException e) {
+			// Do not include the supplied URL in error messages.
+		}
+		throw new IllegalArgumentException("The private_key_jwt " + label
+				+ " endpoint must be an HTTPS URL with a host and no user information or fragment.");
 	}
 
 	/**

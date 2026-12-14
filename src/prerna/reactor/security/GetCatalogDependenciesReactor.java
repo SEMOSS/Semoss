@@ -40,9 +40,9 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.ValueUtils;
 
 /**
- * What an engine or a project the user can view depends on, all the way down,
- * as the user may see it: each dependency once, with what it is and the user's
- * own access to it, and each link between them, as
+ * What an engine or a project the user can view, or a discoverable one, depends
+ * on, all the way down, as the user may see it: each dependency once, with what
+ * it is and the user's own access to it, and each link between them, as
  * {@link UserCatalogDependencies} reads them.
  */
 public class GetCatalogDependenciesReactor extends AbstractReactor {
@@ -58,25 +58,23 @@ public class GetCatalogDependenciesReactor extends AbstractReactor {
 		User user = requireUser();
 		String catalogId = ValueUtils.requireNonBlank(this.keyValue.get(ReactorKeysEnum.CATALOG_ID.getKey()),
 				"A catalog id is required");
-		SecurityCatalogDependencyUtils.resolveCatalogTypeForViewer(user, catalogId);
+		SecurityCatalogDependencyUtils.resolveVisibleCatalogType(user, catalogId);
 		return new NounMetadata(UserCatalogDependencies.read(user, catalogId), PixelDataType.MAP);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition()
-				.description("Get what an engine or project the user can view depends on, all the way down. Each "
-						+ "dependency is listed once in dependencies, with its catalog_id, catalog_type, "
-						+ "catalog_name, catalog_subtype, description and tags, whether it is public "
-						+ "(catalog_global) or discoverable (catalog_discoverable), the user's permission_name on "
-						+ "it (OWNER, EDIT or READ_ONLY) from their own grant or a team's, any access_permission "
-						+ "they have asked for that waits, the ids of what it depends on, and "
-						+ "can_view_dependencies, whether they can use it and everything below it. A dependency "
-						+ "the user cannot use is listed and nothing below it is read; one that is also not "
-						+ "discoverable is private (is_private) and has only its id and type. dependencyIds has "
-						+ "the ids of the ones the engine or project depends on itself. links has each link as "
-						+ "parent_id, catalog_id, is_automatic, role, dependency_name and dependency_description, "
-						+ "one per role.")
+		return super.getReactorDefinition().description("""
+				Get what an engine or project the user can view, or a discoverable one, depends on, all the way down. \
+				Each dependency is listed once in dependencies, with its catalog_id, catalog_type, catalog_name, \
+				catalog_subtype, description and tags, whether it is public (catalog_global) or discoverable \
+				(catalog_discoverable), the user's permission_name on it (OWNER, EDIT or READ_ONLY) from their own \
+				grant or a team's, any access_permission they have asked for that waits, the ids of what it depends \
+				on, and can_view_dependencies, whether they can use it and everything below it. A dependency the user \
+				cannot use is listed and nothing below it is read; one that is also not discoverable is private \
+				(is_private) and has only its id and type. dependencyIds has the ids of the ones the engine or project \
+				depends on itself. links has each link as parent_id, catalog_id, is_automatic, role, dependency_name \
+				and dependency_description, one per role.""")
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
 				.output(Map.class, "dependencies, dependencyIds and links");
 	}

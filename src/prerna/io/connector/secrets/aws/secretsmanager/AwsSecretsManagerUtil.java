@@ -39,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonSyntaxException;
+import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.IEngine;
@@ -98,7 +99,8 @@ public final class AwsSecretsManagerUtil extends AbstractSecrets {
 
 	private static final String PATH_SEPARATOR = "/";
 
-	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
+			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 	private static final Type MAP_TYPE = new TypeToken<Map<String, Object>>() {
 	}.getType();
 
@@ -332,8 +334,9 @@ public final class AwsSecretsManagerUtil extends AbstractSecrets {
 		try {
 			data = GSON.fromJson(value, MAP_TYPE);
 		} catch (JsonSyntaxException e) {
-			throw new IllegalArgumentException("Invalid format for secret '" + secretName
-					+ "'. Must be a valid string representation of a map", e);
+			throw new IllegalArgumentException(
+					"Invalid format for secret '" + secretName + "'. Must be a valid string representation of a map",
+					e);
 		}
 		if (data == null) {
 			throw new IllegalArgumentException(
@@ -373,8 +376,7 @@ public final class AwsSecretsManagerUtil extends AbstractSecrets {
 
 		if (description != null && description.deletedDate() != null) {
 			this.secretsClient.restoreSecret(r -> r.secretId(secretName));
-			classLogger.info("Restored secret '{}' in AWS Secrets Manager that was scheduled for deletion",
-					secretName);
+			classLogger.info("Restored secret '{}' in AWS Secrets Manager that was scheduled for deletion", secretName);
 		}
 		this.secretsClient.putSecretValue(r -> r.secretId(secretName).secretString(value));
 	}

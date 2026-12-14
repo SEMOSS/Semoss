@@ -36,6 +36,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
@@ -84,13 +85,13 @@ class CollaborationNotificationScopeTest {
 	void collaborationNotificationsLandInTheCollaborationInboxAndOpenTheirRoom() {
 		try (MockedStatic<NotificationDbUtils> db = mockStatic(NotificationDbUtils.class)) {
 			NotificationService.createCollaborationNotification(" n-1 ", "DELEGATION_RESPONSE", "jane-id", "NATIVE",
-					"Ryan Weiler responded to your request", "Open the conversation to read their response.",
-					"ryan-id", "room-1", "{\"actionId\":\"action-1\"}");
+					"Ryan Weiler responded to your request", "Open the conversation to read their response.", "ryan-id",
+					"MS", "room-1", "{\"actionId\":\"action-1\"}");
 
 			db.verify(() -> NotificationDbUtils.insertNotificationEventIfAbsent("n-1", "DELEGATION_RESPONSE", "APP",
 					"SYSTEM__COLLABORATION", "USER", "jane-id", "NATIVE", "Ryan Weiler responded to your request",
 					"Open the conversation to read their response.", "NORMAL", "BELL", "USER", "ryan-id", "ROOM",
-					"room-1", "{\"actionId\":\"action-1\"}", "ryan-id"));
+					"room-1", "{\"actionId\":\"action-1\"}", Pair.with("ryan-id", "MS")));
 		}
 	}
 
@@ -98,13 +99,13 @@ class CollaborationNotificationScopeTest {
 	void aCollaborationNotificationWithoutARoomOpensNothing() {
 		try (MockedStatic<NotificationDbUtils> db = mockStatic(NotificationDbUtils.class)) {
 			NotificationService.createCollaborationNotification("n-2", "DELEGATION_REQUEST", "ryan-id", "MS",
-					"Jane Doe sent you a request", "Open the request to review it and respond.", "jane-id", " ",
-					null);
+					"Jane Doe sent you a request", "Open the request to review it and respond.", "jane-id", "NATIVE",
+					" ", null);
 
 			db.verify(() -> NotificationDbUtils.insertNotificationEventIfAbsent("n-2", "DELEGATION_REQUEST", "APP",
 					"SYSTEM__COLLABORATION", "USER", "ryan-id", "MS", "Jane Doe sent you a request",
 					"Open the request to review it and respond.", "NORMAL", "BELL", "USER", "jane-id", "NONE", null,
-					null, "jane-id"));
+					null, Pair.with("jane-id", "NATIVE")));
 		}
 	}
 
@@ -112,11 +113,11 @@ class CollaborationNotificationScopeTest {
 	void collaborationNotificationsNeedARecipientAndAShortTitle() {
 		try (MockedStatic<NotificationDbUtils> db = mockStatic(NotificationDbUtils.class)) {
 			assertThrows(IllegalArgumentException.class,
-					() -> NotificationService.createCollaborationNotification("n-3", "DELEGATION_REQUEST", " ",
-							"MS", "Title", "Message", "jane-id", "room-1", null));
+					() -> NotificationService.createCollaborationNotification("n-3", "DELEGATION_REQUEST", " ", "MS",
+							"Title", "Message", "jane-id", "NATIVE", "room-1", null));
 			assertThrows(IllegalArgumentException.class,
-					() -> NotificationService.createCollaborationNotification("n-4", "DELEGATION_REQUEST",
-							"ryan-id", "MS", "x".repeat(256), "Message", "jane-id", "room-1", null));
+					() -> NotificationService.createCollaborationNotification("n-4", "DELEGATION_REQUEST", "ryan-id",
+							"MS", "x".repeat(256), "Message", "jane-id", "NATIVE", "room-1", null));
 			db.verifyNoInteractions();
 		}
 	}

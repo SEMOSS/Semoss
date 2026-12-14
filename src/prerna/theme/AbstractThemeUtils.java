@@ -27,17 +27,17 @@
  *******************************************************************************/
 package prerna.theme;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import java.util.List;
 
+import org.javatuples.Pair;
+
+import prerna.auth.utils.RowsWithNoLoginTypeMigration;
 import prerna.engine.api.IRDBMSEngine;
+import prerna.engine.impl.owl.AbstractOwlCreator;
 import prerna.util.QueryExecutionUtility;
 import prerna.util.SystemEngineRegistry;
-import prerna.util.sql.AbstractSqlQueryUtil;
 
 public abstract class AbstractThemeUtils {
-
-	private static final Logger classLogger = LogManager.getLogger(AbstractThemeUtils.class);
 
 	static boolean initialized = false;
 
@@ -54,88 +54,34 @@ public abstract class AbstractThemeUtils {
 		if (owlCreator.needsRemake(themeDb)) {
 			owlCreator.remakeOwl(themeDb);
 		}
-		initialize();
+		initialize(themeDb, owlCreator.getDBSchema());
 		initialized = true;
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
 	}
 
 	/**
-	 * Creates the theme tables when they do not exist. Each DDL statement runs and
-	 * commits on its own through the engine, with no transaction across statements,
-	 * since several dialects commit DDL implicitly. Table lookups run in their own
-	 * reads on the shared executor.
+	 * Creates the theme tables and adds the columns they lack, as
+	 * {@link ThemeOwlCreator} declares them, then gives the blocks saved with no
+	 * creator login type the type of their creator id's oldest login. The tables
+	 * and columns are made in one write, which rolls back when one of them fails;
+	 * dialects that commit DDL implicitly keep the statements run before the
+	 * failure, and the next start adds the rest. The login type fill logs its own
+	 * failure and never stops startup.
 	 *
-	 * @throws Exception when a table cannot be looked up or created
+	 * @param themeDb  the theme database
+	 * @param dbSchema each table with its columns and their types
+	 * @throws Exception when a table or column cannot be created
 	 */
-	private static void initialize() throws Exception {
-		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
-		String[] adminThemeColNames = null;
-		String[] adminThemeTypes = null;
-		String[] blocksTableTypes = null;
-
-		// ADMIN_THEME
-		AbstractSqlQueryUtil queryUtil = themeDb.getQueryUtil();
-
-		adminThemeColNames = new String[] { "ID", "THEME_NAME", "THEME_MAP", "IS_ACTIVE" };
-		adminThemeTypes = new String[] { "varchar(255)", "varchar(255)", queryUtil.getClobDataTypeName(),
-				queryUtil.getBooleanDataTypeName() };
-		if (queryUtil.allowsIfExistsTableSyntax()) {
-			themeDb.insertData(queryUtil.createTableIfNotExists(ThemeDbTable.ADMIN_THEME.getThemeDbTableName(),
-					adminThemeColNames, adminThemeTypes));
-		} else {
-			if (!tableExists(themeDb, ThemeDbTable.ADMIN_THEME.getThemeDbTableName())) {
-				themeDb.insertData(queryUtil.createTable(ThemeDbTable.ADMIN_THEME.getThemeDbTableName(),
-						adminThemeColNames, adminThemeTypes));
-			}
-		}
-
-		// BLOCKS_TABLE
-		blocksTableTypes = BlocksThemeUtils.getThemeColTypes(queryUtil);
-		if (queryUtil.allowsIfExistsTableSyntax()) {
-			themeDb.insertData(queryUtil.createTableIfNotExists(ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(),
-					BlocksThemeUtils.BLOCK_COLUMN_NAMES, blocksTableTypes));
-		} else {
-			if (!tableExists(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName())) {
-				themeDb.insertData(queryUtil.createTable(ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(),
-						BlocksThemeUtils.BLOCK_COLUMN_NAMES, blocksTableTypes));
-				populateBlocksTemplateTable(BlocksThemeUtils.BLOCK_COLUMN_NAMES, blocksTableTypes, queryUtil);
-			}
-		}
-	}
-
-	/**
-	 * Checks whether a theme table exists, in one read on the shared executor.
-	 *
-	 * @param themeDb   the theme database
-	 * @param tableName table to look up
-	 * @return true when the table exists; false when it does not or the lookup
-	 *         query fails
-	 * @throws Exception when the connection cannot be acquired or released
-	 */
-	private static boolean tableExists(IRDBMSEngine themeDb, String tableName) throws Exception {
-		return QueryExecutionUtility.read(themeDb, connection -> themeDb.getQueryUtil().tableExists(connection,
-				tableName, themeDb.getDatabase(), themeDb.getSchema()));
-	}
-
-	/**
-	 * Clears the blocks table so it can be filled with the template blocks. The
-	 * delete is a data migration stage and runs in one write on the shared
-	 * executor.
-	 *
-	 * @param blocksTemplateColNames blocks table columns
-	 * @param blocksTemplateTypes    blocks table column types
-	 * @param queryUtil              dialect of the theme database
-	 * @throws Exception when the rows cannot be deleted
-	 */
-	private static void populateBlocksTemplateTable(String[] blocksTemplateColNames, String[] blocksTemplateTypes,
-			AbstractSqlQueryUtil queryUtil) throws Exception {
-		IRDBMSEngine themeDb = SystemEngineRegistry.getThemesDb();
-
-		classLogger.info("Rebuilding Blocks_Table Table");
-
-		// delete the contents of the entire table
-		QueryExecutionUtility.executeUpdate(themeDb, "DELETE FROM " + ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(),
-				QueryExecutionUtility.NO_PARAMETERS);
+	private static void initialize(IRDBMSEngine themeDb, List<Pair<String, List<Pair<String, String>>>> dbSchema)
+			throws Exception {
+		QueryExecutionUtility.write(themeDb, connection -> {
+			AbstractOwlCreator.syncSchema(themeDb, connection, dbSchema);
+			return null;
+		});
+		// the blocks kept with no creator login type take the type of their id's
+		// oldest login
+		RowsWithNoLoginTypeMigration.fillBeforeServing(themeDb, ThemeDbTable.BLOCKS_TABLE.getThemeDbTableName(),
+				"CREATED_BY", "CREATED_BY_TYPE");
 	}
 
 	/**

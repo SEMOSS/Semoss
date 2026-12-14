@@ -37,6 +37,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.Map;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedStatic;
@@ -53,6 +54,8 @@ import prerna.util.Utility;
 
 class TwinFileDecisionUnitTests {
 
+	private static final Pair<String, String> OWNER = Pair.with("owner", "NATIVE");
+
 	@ParameterizedTest(name = "{0} removal in {1}")
 	@CsvSource({ "approve,twin-1", "reject,twin-1", "approve,changed-twin" })
 	void anOwnerDecisionRunsOnlyTheApprovedChangeInItsOriginalChat(String decision, String roomTwin) {
@@ -60,11 +63,11 @@ class TwinFileDecisionUnitTests {
 		Map<String, Object> file = Map.of("path", "agent:/files/plan.pdf");
 		Map<String, Object> meta = Map.of("SMSS_TOOL_KIND", CollaborationAgentTools.TOOL_KIND,
 				CollaborationAgentTools.TWIN_APPROVAL_PROJECT, "twin-1");
-		Map<String, Object> action = Map.of("status", "PENDING", "userId", "owner", "roomId", "original-room",
-				"runId", "run", "toolCallId", "call", "parentMessageId", "message", "toolName", tool,
+		Map<String, Object> action = Map.of("status", "PENDING", "userId", "owner", "userType", "NATIVE", "roomId",
+				"original-room", "runId", "run", "toolCallId", "call", "parentMessageId", "message", "toolName", tool,
 				"toolArgs", file, "toolMeta", meta);
 		Insight insight = mock(Insight.class);
-		when(insight.getUserId()).thenReturn("owner");
+		when(insight.getUserIdAndType()).thenReturn(OWNER);
 		when(insight.getRoomId()).thenReturn("different-room");
 		Room room = mock(Room.class);
 		when(room.getOptionsMap()).thenReturn(Map.of("workspace", roomTwin));
@@ -78,8 +81,8 @@ class TwinFileDecisionUnitTests {
 				MockedStatic<RoomUtils> rooms = mockStatic(RoomUtils.class);
 				MockedStatic<Utility> models = mockStatic(Utility.class);
 				MockedStatic<AgentRunStreamService> streams = mockStatic(AgentRunStreamService.class)) {
-			actions.when(() -> AgentRunActionStore.getActionById("action", "owner")).thenReturn(action);
-			actions.when(() -> AgentRunActionStore.claimForExecution("action", "run", "owner")).thenReturn(true);
+			actions.when(() -> AgentRunActionStore.getActionById("action", OWNER)).thenReturn(action);
+			actions.when(() -> AgentRunActionStore.claimForExecution("action", "run", OWNER)).thenReturn(true);
 			rooms.when(() -> RoomUtils.getOrLoadRoom("original-room", insight)).thenReturn(room);
 			models.when(() -> Utility.getModel("model")).thenReturn(model);
 			streams.when(AgentRunStreamService::get).thenReturn(stream);
@@ -94,7 +97,7 @@ class TwinFileDecisionUnitTests {
 			if (!"twin-1".equals(roomTwin)) {
 				assertThrows(IllegalStateException.class,
 						() -> handler.handleDecision("action", decision, null, null, null, Map.of()));
-				actions.verify(() -> AgentRunActionStore.claimForExecution("action", "run", "owner"), never());
+				actions.verify(() -> AgentRunActionStore.claimForExecution("action", "run", OWNER), never());
 				tools.verify(() -> CollaborationAgentTools.execute(tool, file, insight), never());
 				return;
 			}
@@ -102,10 +105,12 @@ class TwinFileDecisionUnitTests {
 			String status = approved ? "APPROVED" : "REJECTED";
 			String result = approved ? "Removed the copy." : "Tool call rejected by user.";
 			String toolStatus = approved ? "success" : "cancelled";
-			actions.when(() -> AgentRunActionStore.markDecided("action", "run", "owner", null, result, status, toolStatus))
+			actions.when(
+					() -> AgentRunActionStore.markDecided("action", "run", OWNER, null, result, status, toolStatus))
 					.thenReturn(true);
 			assertEquals(result, handler.handleDecision("action", decision, null, null, null, Map.of()));
-			actions.verify(() -> AgentRunActionStore.markDecided("action", "run", "owner", null, result, status, toolStatus));
+			actions.verify(
+					() -> AgentRunActionStore.markDecided("action", "run", OWNER, null, result, status, toolStatus));
 			if (approved) {
 				tools.verify(() -> CollaborationAgentTools.execute(tool, file, insight));
 			} else {

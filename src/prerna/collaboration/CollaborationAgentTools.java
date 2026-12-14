@@ -320,7 +320,8 @@ public final class CollaborationAgentTools {
 			"ListMyWork", "[Work: the owner's tracked to-do list and work items]",
 			"SaveDraft", "[Outlook: saves a draft in the owner's drafts folder for them to review; it never sends]",
 			"SearchMail",
-			"[Microsoft 365, live: searches the owner's mail across subject, body, and participants, or filters by "
+			"[Microsoft 365, live: searches the owner's mail across subject, body, and participants (sender: mail from one "
+					+ "person), or filters by "
 					+ "folder, dates, unreadOnly, or focusedOnly, with keep-out rules applied]",
 			"ReadThread",
 			"[Microsoft 365, live: reads an email conversation's messages as clean text with keep-out rules applied]",
@@ -467,7 +468,7 @@ public final class CollaborationAgentTools {
 			String input) {
 		JSONObject tool = tools().get(toolName);
 		if (tool == null) {
-			return ToolExecutionResult.error(null, "Unknown Teamwork tool: " + toolName);
+			return ToolExecutionResult.error(null, "Unknown " + CollaborationBrand.name() + " tool: " + toolName);
 		}
 		// models fill optional arguments with "" (ListTopics status "" failed,
 		// accountId "" matched no topic),

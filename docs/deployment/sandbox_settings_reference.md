@@ -48,6 +48,11 @@ Note: the namespace, nono and OpenShell python workers do not link `CHROOT_SYMLI
 OpenShell) `INSIGHT_CACHE_DIR` into their jail, but a Java worker in those modes still runs in a
 fakechroot jail, which does.
 
+`py/` under the SEMOSS home is never linked: each chroot gets a read-only copy of it. A
+`CHROOT_SYMLINK_PATHS` entry that holds `py/` or the insight cache, such as the SEMOSS home or a
+folder above it, is left out as a whole and logged as a warning; list the folders inside it that
+are needed instead.
+
 ## Generic (every sandbox)
 
 | Key | Default | Image template | Container env | Meaning |

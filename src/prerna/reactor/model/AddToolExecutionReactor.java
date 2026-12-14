@@ -33,6 +33,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.javatuples.Pair;
+
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.cluster.util.ClusterUtil;
@@ -53,6 +55,7 @@ import prerna.sablecc2.om.PixelOperationType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 /**
  * Adds a tool execution result to a room without applying Playground project
@@ -100,18 +103,17 @@ public class AddToolExecutionReactor extends AbstractReactor {
 			paramMap = new HashMap<>();
 		}
 
-		@SuppressWarnings("unchecked")
-		List<Map<String, Object>> responseParts = getList(RESPONSE_PARTS_KEY);
+		List<Map<String, Object>> responseParts = ValueUtils.toStringKeyMaps(getList(RESPONSE_PARTS_KEY));
 		String hiddenMessage = this.keyValue.get(HIDDEN_MESSAGE_KEY);
 
 		User user = requireUser();
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 		if (!SecurityEngineUtils.userCanViewEngine(user, modelId)) {
 			throw new IllegalArgumentException(
 					"Model " + modelId + " does not exist or user does not have access to this model");
 		}
 
-		if (!ModelInferenceLogsUtils.validUserRoom(roomId, userId)) {
+		if (!ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType)) {
 			throw new IllegalArgumentException("User does not have access to room " + roomId);
 		}
 
@@ -155,10 +157,10 @@ public class AddToolExecutionReactor extends AbstractReactor {
 				if (hiddenMessage != null && !hiddenMessage.isEmpty()
 						&& responseMessage.getMessageType() == MessageType.RESPONSE_TEXT) {
 					appendHiddenPairWithPersist(room, modelEngine, hiddenMessage, responseMessage.getMessageId(),
-							userId, extraMessages);
+							userIdAndType, extraMessages);
 				}
 			} else if (responseMessage.getMessageType() == MessageType.RESPONSE_TEXT) {
-				RoomMessageStore.persist(room, userId);
+				RoomMessageStore.persist(room, userIdAndType);
 			} else if (responseMessage.getMessageType() == MessageType.RESPONSE_TOOL) {
 				room.updateToolResponseMeta(responseMessage);
 			}
@@ -190,10 +192,10 @@ public class AddToolExecutionReactor extends AbstractReactor {
 	}
 
 	private void appendHiddenPairWithPersist(Room room, IModelEngine modelEngine, String hiddenMessage,
-			String hiddenParentId, String userId, List<AbstractMessage> extrasOut) {
+			String hiddenParentId, Pair<String, String> userIdAndType, List<AbstractMessage> extrasOut) {
 		synchronized (room) {
 			try (RoomMessageStore.RoomMutationLock ignored = RoomMessageStore.acquireMutationLock(room)) {
-				RoomMessageStore.refreshFromLatestProjection(room, userId);
+				RoomMessageStore.refreshFromLatestProjection(room, userIdAndType);
 				boolean parentExists = room.getMessages().stream()
 						.anyMatch(message -> hiddenParentId.equals(message.getMessageId()));
 				if (!parentExists) {
@@ -201,7 +203,7 @@ public class AddToolExecutionReactor extends AbstractReactor {
 							"Cannot append hidden cancellation messages because the parent response no longer exists");
 				}
 				MessageUtils.appendHiddenPair(room, modelEngine, hiddenMessage, hiddenParentId, extrasOut);
-				RoomMessageStore.persist(room, userId);
+				RoomMessageStore.persist(room, userIdAndType);
 			}
 		}
 	}

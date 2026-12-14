@@ -2,7 +2,7 @@
 
 Engines of the `DATABASE` catalog type provide connectivity to various database systems, enabling data querying, manipulation, and metadata discovery. They typically extend `prerna.engine.impl.AbstractDatabaseEngine` and implement `prerna.engine.api.IDatabaseEngine`.
 
-These engines are fundamental for accessing and working with structured and semi-structured data from sources like relational databases (PostgreSQL, MySQL, Oracle, SQL Server, H2), RDF triple stores (Jena, Sesame), graph databases (Neo4j, JanusGraph), and more.
+These engines are fundamental for accessing and working with structured and semi-structured data from sources like relational databases (PostgreSQL, MySQL, Oracle, SQL Server, H2), RDF triple stores (Jena, Sesame), graph databases (TinkerPop), and more.
 
 ## Core Concepts for Database Engines
 
@@ -10,10 +10,10 @@ These engines are fundamental for accessing and working with structured and semi
 
 This interface defines the specific contract for database engines in SEMOSS. Key methods include:
 
-*   `execQuery(String query)`: Executes a native query string (e.g., SQL, SPARQL, Cypher) directly against the database. It typically returns an `IRawSelectWrapper` for iterating through the results.
+*   `execQuery(String query)`: Executes a native query string (e.g., SQL, SPARQL) directly against the database. It typically returns an `IRawSelectWrapper` for iterating through the results.
 *   `insertData(String query)` / `removeData(String query)`: Executes data modification language (DML) statements like INSERT, UPDATE, DELETE.
 *   `commit()`: Commits the current transaction if the underlying database supports transactional operations and is not in auto-commit mode.
-*   `getDatabaseType()`: Returns a `IDatabaseEngine.DATABASE_TYPE` enum (e.g., `RDBMS`, `JENA`, `NEO4J`, `TINKER`) which identifies the specific kind of database technology.
+*   `getDatabaseType()`: Returns a `IDatabaseEngine.DATABASE_TYPE` enum (e.g., `RDBMS`, `JENA`, `RDF4J`, `TINKER`) which identifies the specific kind of database technology.
 *   `getOWLEngineFactory()`: Provides access to the `OWLEngineFactory`. This factory manages the engine's semantic metadata, usually stored in an OWL (Web Ontology Language) file. This metadata layer allows for conceptual querying and data interpretation beyond the physical schema. This is crucial for engines that are "explorable" and have a semantic layer.
 *   `query(SelectQueryStruct qs)` (inherited from `prerna.engine.api.IExplorable`): Executes a SEMOSS `SelectQueryStruct` object. This requires the engine (or its helpers) to translate the abstract `QueryStruct` into the native query language of the database.
 *   `getTables()`: Returns a list of table/collection/concept names available in the database.
@@ -204,20 +204,12 @@ The `SelectQueryStruct` provides a structured and flexible way to define complex
     *   For these engines, the OWL file itself often *is* the primary data store, not just metadata.
 *   **SMSS Configuration**: For `RDFFileJenaEngine`, it includes the `OWL` property pointing to the RDF file path. Jena-specific settings might also be included.
 
-### `prerna.engine.impl.neo4j.Neo4jEngine`
-*   **Purpose**: Connects to Neo4j graph databases.
+### `prerna.engine.impl.tinker.TinkerEngine`
+*   **Purpose**: Manages property graphs stored as files, using the TinkerPop graph computing framework.
 *   **Implementation Highlights**:
-    *   Uses the Neo4j Java driver (Bolt protocol) to execute Cypher queries.
-    *   Translates `SelectQueryStruct` elements (or parts of them, often focusing on graph traversal patterns) into Cypher.
-    *   Manages sessions and transactions with the Neo4j server.
-*   **SMSS Configuration**: Neo4j Bolt URI (e.g., `bolt://localhost:7687`), username, password.
-
-### `prerna.engine.impl.tinker.JanusEngine`
-*   **Purpose**: Interfaces with JanusGraph, a distributed graph database, which uses the TinkerPop graph computing framework.
-*   **Implementation Highlights**:
-    *   Translates `SelectQueryStruct` graph patterns into Gremlin queries.
-    *   Interacts with JanusGraph using its TinkerPop API, typically by submitting Gremlin traversals.
-*   **SMSS Configuration**: JanusGraph connection properties, which can be complex and specify the storage backend (e.g., Cassandra, HBase), indexing backend (e.g., Elasticsearch), and graph name. Often points to a JanusGraph properties file.
+    *   Loads the graph file into an in-memory `TinkerGraph` when the engine opens and writes it back on `commit()`.
+    *   Translates `SelectQueryStruct` graph patterns into Gremlin traversals.
+*   **SMSS Configuration**: `TINKER_FILE` (path of the graph file), `TINKER_DRIVER` (format of the file: `TG`, `JSON`, or `XML`), `NAME_MAP` (property that holds the name of each type of node), and either `TYPE_MAP` (property that holds each node's type) or `TINKER_USE_LABEL` (`true` when the node label is its type).
 
 ## Database engines in agent workbenches
 

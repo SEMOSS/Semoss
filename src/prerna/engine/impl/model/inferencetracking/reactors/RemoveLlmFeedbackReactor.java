@@ -48,7 +48,7 @@ public class RemoveLlmFeedbackReactor extends AbstractReactor {
 		User user = requireUser();
 
 		String messageId = this.keyValue.get(this.keysToGet[0]);
-		if (!ModelInferenceLogsUtils.userIsMessageAuthor(user.getPrimaryLoginToken().getId(), messageId)) {
+		if (!ModelInferenceLogsUtils.userIsMessageAuthor(User.getPrimaryUserIdAndTypePair(user), messageId)) {
 			throw new SemossPixelException("User is not the author of this message and cannot remove feedback");
 		}
 		ModelInferenceLogsUtils.removeFeedback(messageId);

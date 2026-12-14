@@ -102,7 +102,8 @@ class RemoteBrowserRecordingServiceTest {
 		BrowserContext context = noOpProxy(BrowserContext.class);
 		Page page = noOpProxy(Page.class);
 		PlaywrightSession playwrightSession = PlaywrightSession.forRemoteViewer(context, page, 120);
-		RemoteBrowserSession session = new RemoteBrowserSession("session", "user", playwrightSession, 1280, 800);
+		RemoteBrowserSession session = new RemoteBrowserSession("session", "user", "NATIVE", playwrightSession, 1280,
+				800);
 		session.setRecordingEnabled(true);
 		return session;
 	}

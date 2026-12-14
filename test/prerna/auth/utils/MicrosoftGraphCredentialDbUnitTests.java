@@ -32,11 +32,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.Timestamp;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 
@@ -50,8 +55,10 @@ class MicrosoftGraphCredentialDbUnitTests {
 			var columns = new SecurityOwlCreator(db.engine.getQueryUtil()).getDBSchema().stream()
 					.filter(table -> "MS_GRAPH_CREDENTIAL".equals(table.getValue0())).findFirst().orElseThrow()
 					.getValue1();
-			db.execute("CREATE TABLE MS_GRAPH_CREDENTIAL (" + String.join(", ", columns.stream()
-					.map(column -> column.getValue0() + " " + column.getValue1()).toList()) + ")");
+			db.execute("CREATE TABLE MS_GRAPH_CREDENTIAL ("
+					+ String.join(", ",
+							columns.stream().map(column -> column.getValue0() + " " + column.getValue1()).toList())
+					+ ")");
 			db.execute("CREATE UNIQUE INDEX IX_MSGC_USER_UNIQUE ON MS_GRAPH_CREDENTIAL(USER_ID)");
 			Timestamp expiry = Timestamp.valueOf("2026-10-12 12:00:00");
 			SecurityExternalConnectorsUtils.upsertMicrosoftGraphCredential("one", "one@example.test", " old ",
@@ -68,16 +75,55 @@ class MicrosoftGraphCredentialDbUnitTests {
 			assertEquals(shorterExpiry, saved.get("tokenExpiration"));
 			assertEquals(created, db.value("SELECT CREATED_ON FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = 'one'"));
 			assertEquals(2, db.count("MS_GRAPH_CREDENTIAL"));
+			// each credential is a Microsoft login's, its id and login type
+			assertEquals(2L, db.value("SELECT COUNT(*) FROM MS_GRAPH_CREDENTIAL WHERE USER_TYPE = 'MICROSOFT'"));
+			assertEquals("MICROSOFT", saved.get("userType"));
 			assertNull(SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("' OR 1=1 --"));
-			assertEquals("other", SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("two").get("accessToken"));
+			assertEquals("other",
+					SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("two").get("accessToken"));
+		}
+	}
+
+	@Test
+	void aCredentialAnotherSaveInsertsFirstIsUpdatedAndKeepsItsCreationTime() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute("CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR, USER_TYPE VARCHAR, USER_EMAIL VARCHAR, "
+					+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)",
+					"CREATE UNIQUE INDEX IX_MSGC_USER_UNIQUE ON MS_GRAPH_CREDENTIAL(USER_ID)");
+			String url = db.connection.getMetaData().getURL();
+			AtomicBoolean raced = new AtomicBoolean();
+			// another save inserts the login's row
+			// between this save's update and its insert
+			doAnswer(invocation -> {
+				if (raced.compareAndSet(false, true)) {
+					try (Connection other = DriverManager.getConnection(url); var statement = other.createStatement()) {
+						statement.execute(
+								"INSERT INTO MS_GRAPH_CREDENTIAL (USER_ID, USER_TYPE, ACCESS_TOKEN, REFRESH_TOKEN, CREATED_ON) "
+										+ "VALUES ('one', 'MICROSOFT', 'first', 'first-refresh', TIMESTAMP '2026-12-01 00:00:00')");
+					}
+				}
+				return invocation.callRealMethod();
+			}).when(db.connection).prepareStatement(startsWith("INSERT INTO MS_GRAPH_CREDENTIAL"));
+
+			SecurityExternalConnectorsUtils.upsertMicrosoftGraphCredential("one", "one@example.test", "second",
+					"second-refresh", null);
+			assertTrue(raced.get());
+			assertEquals(1, db.count("MS_GRAPH_CREDENTIAL"));
+			var saved = SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("one");
+			assertEquals("second", saved.get("accessToken"));
+			assertEquals("second-refresh", saved.get("refreshToken"));
+			assertEquals("one@example.test", saved.get("userEmail"));
+			assertEquals(1L, db.value(
+					"SELECT COUNT(*) FROM MS_GRAPH_CREDENTIAL WHERE CREATED_ON = TIMESTAMP '2026-12-01 00:00:00'"));
 		}
 	}
 
 	@Test
 	void renewalUpdatesOnlyAStoredCredentialAndNeverAddsOne() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
-			db.execute("CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_EMAIL VARCHAR, "
-					+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)");
+			db.execute(
+					"CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_TYPE VARCHAR, USER_EMAIL VARCHAR, "
+							+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)");
 			assertFalse(SecurityExternalConnectorsUtils.updateMicrosoftGraphCredential("one", null, "access", "refresh",
 					null));
 			assertEquals(0, db.count("MS_GRAPH_CREDENTIAL"));
@@ -86,8 +132,8 @@ class MicrosoftGraphCredentialDbUnitTests {
 					"old-refresh", null);
 			Object created = db.value("SELECT CREATED_ON FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = 'one'");
 			Timestamp expiry = Timestamp.valueOf("2026-10-12 12:00:00");
-			assertTrue(SecurityExternalConnectorsUtils.updateMicrosoftGraphCredential("one", "after@example.test", "new",
-					"new-refresh", expiry));
+			assertTrue(SecurityExternalConnectorsUtils.updateMicrosoftGraphCredential("one", "after@example.test",
+					"new", "new-refresh", expiry));
 			var saved = SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("one");
 			assertEquals("after@example.test", saved.get("userEmail"));
 			assertEquals("new", saved.get("accessToken"));
@@ -95,6 +141,23 @@ class MicrosoftGraphCredentialDbUnitTests {
 			assertEquals(expiry, saved.get("tokenExpiration"));
 			assertEquals(created, db.value("SELECT CREATED_ON FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = 'one'"));
 			assertEquals(1, db.count("MS_GRAPH_CREDENTIAL"));
+		}
+	}
+
+	@Test
+	void credentialsSavedWithNoLoginTypeAreMicrosoftLogins() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute(
+					"CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_TYPE VARCHAR, USER_EMAIL VARCHAR, "
+							+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)",
+					"INSERT INTO MS_GRAPH_CREDENTIAL (USER_ID, ACCESS_TOKEN, REFRESH_TOKEN) VALUES ('one', 'access', 'refresh')");
+			SecurityExternalConnectorsUtils.fillMicrosoftGraphCredentialLoginTypes();
+			assertEquals("MICROSOFT", db.value("SELECT USER_TYPE FROM MS_GRAPH_CREDENTIAL WHERE USER_ID = 'one'"));
+			// the row is the Microsoft login's now
+			assertEquals("access",
+					SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("one").get("accessToken"));
+			assertTrue(SecurityExternalConnectorsUtils.deleteMicrosoftGraphCredential("one"));
+			assertEquals(0, db.count("MS_GRAPH_CREDENTIAL"));
 		}
 	}
 
@@ -123,16 +186,18 @@ class MicrosoftGraphCredentialDbUnitTests {
 	@Test
 	void failedUpdateRollsBackAndDoesNotExposeDatabasePayload() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
-			db.execute("CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_EMAIL VARCHAR(8), "
-					+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)");
+			db.execute(
+					"CREATE TABLE MS_GRAPH_CREDENTIAL (USER_ID VARCHAR PRIMARY KEY, USER_TYPE VARCHAR, USER_EMAIL VARCHAR(8), "
+							+ "ACCESS_TOKEN CLOB, REFRESH_TOKEN CLOB, TOKEN_EXPIRATION TIMESTAMP, CREATED_ON TIMESTAMP, UPDATED_ON TIMESTAMP)");
 			SecurityExternalConnectorsUtils.upsertMicrosoftGraphCredential("one", "before", "access", "refresh", null);
 			String testSecret = "test-only-payload-never-exposed";
 			IllegalStateException failure = assertThrows(IllegalStateException.class,
-					() -> SecurityExternalConnectorsUtils.upsertMicrosoftGraphCredential("one", testSecret,
-							testSecret, testSecret, null));
+					() -> SecurityExternalConnectorsUtils.upsertMicrosoftGraphCredential("one", testSecret, testSecret,
+							testSecret, null));
 			assertFalse(failure.toString().contains(testSecret));
 			assertNull(failure.getCause());
-			assertEquals("access", SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("one").get("accessToken"));
+			assertEquals("access",
+					SecurityExternalConnectorsUtils.getMicrosoftGraphCredential("one").get("accessToken"));
 			verify(db.connection).rollback();
 		}
 	}

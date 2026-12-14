@@ -1452,8 +1452,8 @@ public class GetEngineUsageReactor extends AbstractReactor {
 		addUsage(usage, INTRODUCTION, INTRODUCTION_LABEL,
 				"""
 						A **Database** engine is a connected data source (RDBMS, RDF, graph, NoSQL, and others).
-						Choose a supported query route for the actual engine: SqlQuery for relational engines, SparqlQuery for RDF SELECTs, and structured Database | Select | Collect pipelines for Tinker/JanusGraph/DataStax graph engines.
-						Those graph engines translate structured queries to Gremlin/Cypher internally
+						Choose a supported query route for the actual engine: SqlQuery for relational engines, SparqlQuery for RDF SELECTs, and structured Database | Select | Collect pipelines for Tinker graph engines.
+						Tinker engines translate structured queries to Gremlin internally
 
 						## What you can do
 

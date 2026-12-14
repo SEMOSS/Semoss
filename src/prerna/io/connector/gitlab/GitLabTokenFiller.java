@@ -36,7 +36,7 @@ import prerna.io.connector.AbstractOAuthTokenFiller;
  * not use {@code response_mode}.
  * <p>
  * The default userinfo parsing assumes GitLab's {@code /api/v4/user} response
- * shape; override {@code {prefix}jsonPattern}/{@code {prefix}beanProps} if the
+ * shape; override the provider's {@code jsonPattern}/{@code beanProps} if the
  * configured {@code userinfo_url} returns something else (e.g. the OIDC
  * {@code /oauth/userinfo} endpoint).
  */

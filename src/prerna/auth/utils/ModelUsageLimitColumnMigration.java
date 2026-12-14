@@ -166,9 +166,9 @@ final class ModelUsageLimitColumnMigration {
 	@Deprecated
 	static boolean copyLimits(IRDBMSEngine securityDb, String table, List<String> columns) {
 		if ("ENGINEPERMISSION".equals(table)) {
-			// a person's limit on a model is copied with no login type, since a grant keeps
-			// only the user id; setLimit gives it the one login type SMSS_USER has for the
-			// user id, and start up fills in the rest it can
+			// a person's limit on a model is copied with no login type, as the grants it
+			// moves from have none yet; setLimit gives it the one login type SMSS_USER
+			// has for the user id, and start up fills in the rest it can
 			return copyLimits(securityDb, table, columns, ENGINE_LIMIT_COLUMNS, "ENGINEID", "USERID",
 					(engineId, userId) -> ModelUsageLimitKey.direct(engineId, userId, null), true);
 		}

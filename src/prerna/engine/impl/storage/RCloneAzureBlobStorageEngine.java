@@ -34,7 +34,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -46,6 +45,7 @@ import com.azure.storage.blob.sas.BlobContainerSasPermission;
 import com.azure.storage.blob.sas.BlobServiceSasSignatureValues;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class RCloneAzureBlobStorageEngine extends AbstractRCloneStorageEngine {
@@ -77,8 +77,8 @@ public class RCloneAzureBlobStorageEngine extends AbstractRCloneStorageEngine {
 	private transient boolean generateDynamicSAS = true;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.accountName = smssProp.getProperty(AZ_ACCOUNT_NAME);
 		this.primaryKey = smssProp.getProperty(AZ_PRIMARY_KEY);
