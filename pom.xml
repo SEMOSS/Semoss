@@ -280,18 +280,33 @@
 						<goals>
 							<goal>run</goal>
 						</goals>
+						<!-- Writes META-INF/semoss/<artifactId>/build.properties, which VersionReactor
+						     reads: the version, the build time in UTC and the commit the build came from.
+						     CI checkouts set GITHUB_SHA, local builds ask git, and a build with neither
+						     records unknown. Maven's own META-INF/maven/.../pom.properties is left to the
+						     jar plugin. -->
 						<configuration>
 							<target>
-								<mkdir dir="${project.build.outputDirectory}/META-INF/maven/${project.groupId}/${project.artifactId}"/>
+								<property environment="env"/>
 								<tstamp>
 									<format property="build.timestamp.utc" pattern="yyyy-MM-dd HH:mm:ss z" timezone="UTC"/>
 								</tstamp>
-								<propertyfile file="${project.build.outputDirectory}/META-INF/maven/${project.groupId}/${project.artifactId}/pom.properties">
-									<entry key="groupId" value="${project.groupId}"/>
-									<entry key="artifactId" value="${project.artifactId}"/>
+								<condition property="build.commit" value="${env.GITHUB_SHA}">
+									<isset property="env.GITHUB_SHA"/>
+								</condition>
+								<exec executable="git" dir="${project.basedir}" outputproperty="git.head" errorproperty="git.head.error" resultproperty="git.head.result" failonerror="false" failifexecutionfails="false">
+									<arg value="rev-parse"/>
+									<arg value="HEAD"/>
+								</exec>
+								<condition property="build.commit" value="${git.head}">
+									<equals arg1="${git.head.result}" arg2="0"/>
+								</condition>
+								<property name="build.commit" value="unknown"/>
+								<mkdir dir="${project.build.outputDirectory}/META-INF/semoss/${project.artifactId}"/>
+								<propertyfile file="${project.build.outputDirectory}/META-INF/semoss/${project.artifactId}/build.properties">
 									<entry key="version" value="${project.version}"/>
-									<entry key="ci.version" value="${project.version}"/>
 									<entry key="build.date" value="${build.timestamp.utc}"/>
+									<entry key="build.commit" value="${build.commit}"/>
 								</propertyfile>
 							</target>
 						</configuration>
