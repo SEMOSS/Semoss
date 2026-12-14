@@ -175,7 +175,9 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: semoss
-  labels: {pod-security.kubernetes.io/enforce: baseline}
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    eks.amazonaws.com/pod-readiness-gate-inject: enabled   # pods are Ready only when their NLB target is healthy
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -222,8 +224,9 @@ Create the ConfigMap `semoss-config`. These keys were used; angle brackets are y
 | `CAC_PIV_REQUIRED`, `CAC_PIV_CLIENT_AUTH` | `true`, `true`. Never set `CAC_PIV_REQUIRED=false` in a deployment. |
 | `SEMOSS_CAC_ACCESS_KEYS_ALLOWED` | `false` |
 | `SEMOSS_REQUIRE_POSTGRES` | `true` (the container refuses to start on embedded databases) |
-| `CUSTOM_<NAME>_CONNECTION_URL`, `_DATABASE`, `_DRIVER`, `_RDBMS_TYPE`, `_SCHEMA` | for each of the eight system databases: `SECURITY`, `LM`, `SCHEDULER`, `THEMES`, `USER_TRACKING`, `AUDITLOGS`, `MODEL_INFERENCE_LOGS`, `PROMPT`. URL: `jdbc:postgresql://<aurora-writer-endpoint>:5432/<db>?currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120`; driver `org.postgresql.Driver`; type `POSTGRES`; schema `public`. |
-| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL without the extra options. **Measured on EKS with Aurora: this did not make a session visible to another pod, nor to a replacement pod** (step 13). Keep the load balancer's stickiness (step 10). |
+| `CUSTOM_<NAME>_CONNECTION_URL`, `_DATABASE`, `_DRIVER`, `_RDBMS_TYPE`, `_SCHEMA` | for each of the eight system databases: `SECURITY`, `LM`, `SCHEDULER`, `THEMES`, `USER_TRACKING`, `AUDITLOGS`, `MODEL_INFERENCE_LOGS`, `PROMPT`. URL: `jdbc:postgresql://<aurora-writer-endpoint>:5432/<db>?currentSchema=public&sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory&connectTimeout=10&socketTimeout=120&targetServerType=primary`; driver `org.postgresql.Driver`; type `POSTGRES`; schema `public`. |
+| `SESSION_STORE`, `SESSION_STORE_URL` | `jdbc`, and the security database's URL with only `sslmode`, `sslfactory` and `targetServerType=primary`. **Measured on EKS with Aurora: this did not make a session visible to another pod, nor to a replacement pod** (step 13). Keep the load balancer's stickiness (step 10). |
+| `CATALINA_OPTS` | `-Dsun.net.inetaddr.ttl=5`: the JVM re-resolves the database endpoint every 5 seconds instead of 30, so a failover is followed sooner. Anything you add in `extra_environment` is kept after it. |
 | `SEMOSS_STORAGE_PROVIDER`, `S3_BUCKET`, `S3_REGION` | `AWS`, the bucket, the region |
 | `SEMOSS_IS_CLUSTER`, `SEMOSS_IS_CLUSTER_ZK`, `ZK`, `ZK_SERVER` | `true`, `true`, and the three ZooKeeper client addresses `zookeeper-N.zookeeper.semoss.svc.cluster.local:2181`, comma-separated |
 | `AWS_REGION`, `AWS_DEFAULT_REGION`, `BEDROCK_REGION`, `AWS_USE_FIPS_ENDPOINT` | the region (all three), `true` |
@@ -239,6 +242,11 @@ in the container's `env` (step 9).
 Three pods, no persistent volume (the data is coordination state that ZooKeeper rebuilds), started in parallel. The
 script derives each pod's id from its name and gives its own entry `0.0.0.0`, which the ZooKeeper image requires
 inside a StatefulSet.
+
+Placement is a hard rule: one pod per zone and never two on a node. A soft spread let a node drain put two of the
+three pods on one node, and losing that node then lost the quorum. `minDomains: 3` makes the scheduler wait for a
+node in a zone that has none (Auto Mode adds it) instead of doubling up in a zone that has one. A
+`PodDisruptionBudget` lets a drain or a node replacement take one pod at a time.
 
 ```yaml
 apiVersion: v1
@@ -263,8 +271,12 @@ spec:
     spec:
       nodeSelector: {kubernetes.io/arch: amd64}
       topologySpreadConstraints:
-        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+        - {maxSkew: 1, minDomains: 3, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: DoNotSchedule,
            labelSelector: {matchLabels: {app: zookeeper}}}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - {topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app: zookeeper}}}
       containers:
         - name: zookeeper
           image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-zookeeper:3.9.5
@@ -290,9 +302,16 @@ spec:
           resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {memory: 1Gi}}
           volumeMounts: [{name: data, mountPath: /data}, {name: datalog, mountPath: /datalog}]
       volumes: [{name: data, emptyDir: {}}, {name: datalog, emptyDir: {}}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: zookeeper, namespace: semoss}
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app: zookeeper}}
 ```
 
-**Check:** all three pods `Running` and ready, and
+**Check:** all three pods `Running` and ready, one in each zone (`kubectl -n semoss get pods -o wide`), and
 `kubectl -n semoss exec zookeeper-0 -- zkServer.sh status` shows `Mode: leader` on one pod and `Mode: follower` on
 the other two.
 
@@ -314,12 +333,16 @@ spec:
     metadata: {labels: {app: semoss}}
     spec:
       serviceAccountName: semoss
-      terminationGracePeriodSeconds: 60
+      terminationGracePeriodSeconds: 120                 # the 30 s preStop below, then Tomcat's own shutdown
       nodeSelector: {kubernetes.io/arch: amd64}          # the image is linux/amd64
       securityContext: {fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       topologySpreadConstraints:
-        - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway,
+        - {maxSkew: 1, minDomains: 2, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: DoNotSchedule,
            labelSelector: {matchLabels: {app: semoss}}}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - {topologyKey: kubernetes.io/hostname, labelSelector: {matchLabels: {app: semoss}}}
       initContainers:
         - name: tls-init                                  # writes the four secret files with IRSA
           image: <account>.dkr.ecr.<region>.amazonaws.com/<prefix>-semoss-il4@sha256:<digest>
@@ -386,6 +409,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
           resources: {requests: {cpu: "2", memory: 4Gi}, limits: {memory: 4Gi}}
+          lifecycle:
+            preStop: {sleep: {seconds: 30}}                 # keep serving while the load balancer drops this pod
           startupProbe:
             httpGet: {path: /Monolith/health/ready, port: 8443, scheme: HTTPS}
             periodSeconds: 10
@@ -413,9 +438,38 @@ spec:
         - {name: tomcat-logs, emptyDir: {}}
         - {name: tomcat-temp, emptyDir: {}}
         - {name: tomcat-work, emptyDir: {}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: semoss, namespace: semoss}
+spec:
+  maxUnavailable: 1
+  selector: {matchLabels: {app: semoss}}
 ```
 
 Notes that cost time on the test:
+
+- **Rolling updates and drains are gentle only with the `preStop` delay.** The load balancer removes a pod from its
+  target group some seconds after the pod starts to terminate, and keeps sending it new connections meanwhile. Without
+  the delay a rolling restart under one request per second failed 7 of 239 requests (three or so per pod swap).
+  With a 30-second `preStop` the same drill failed 0 of 195, 0 of 193 and 3 of 185 in three runs, and four node drains
+  failed none (3 of 417 before). The three failures were one ten-second gap while the second pod was being replaced:
+  Kubernetes called the new pod Ready before the load balancer had marked its target healthy, so for a few seconds the
+  pinned client had no healthy target.
+- **The readiness gate closes that gap, and its label is not the upstream one.** On EKS Auto Mode the namespace label is
+  `eks.amazonaws.com/pod-readiness-gate-inject: enabled`; the `elbv2.k8s.aws/pod-readiness-gate-inject` label from the
+  AWS Load Balancer Controller documentation is not in the selector of Auto Mode's `mpod.eks.amazonaws.com` webhook (read from the
+  webhook configuration; the upstream label was not tried).
+  Pods created after the label exists get a `target-health.eks.amazonaws.com/<target group>` readiness gate and are Ready
+  only when the load balancer reports the target healthy. Four rolling restarts with the label on failed 0 of 254, 256,
+  257 and 255 requests (the first of the four ran partly on pods created before the label). A restart takes about
+  4.5 minutes with the gate, against about 3.5 without. Four clean runs against one failed run in three is good
+  evidence, not proof. Pods that already exist do not get the gate until they are recreated, so label the namespace
+  before the first deploy or restart the pods once afterwards. The `preStop` delay is still needed: the gate covers pods
+  coming up, the delay covers pods going away.
+- **Drains and placement.** The `PodDisruptionBudget` and the hard
+  placement above make a drain move one pod at a time and keep each pod in its own zone; `minDomains` is what made
+  Auto Mode add a node in the third zone.
 
 - **A read-only root works** with exactly those seven writable paths. Add nothing else without a reason.
 - **A first start on an empty database needs the pods started one at a time.** Found on the second test run
@@ -539,8 +593,8 @@ environment with the cross-zone setting in place and update the script's status 
 On the test deployment each of these was done and passed:
 
 1. **Pod rotation.** `kubectl -n semoss rollout restart statefulset/semoss` and
-   `kubectl -n semoss rollout status statefulset/semoss --timeout=10m`. It took about two and a half minutes for
-   both pods. Afterwards the startup log reported the platform apps found in S3 (248 checked, none uploaded again),
+   `kubectl -n semoss rollout status statefulset/semoss --timeout=10m`. It took about three and a half minutes for
+   both pods (two and a half before the 30-second `preStop`). Afterwards the startup log reported the platform apps found in S3 (248 checked, none uploaded again),
    the card gave 200, a request without a card gave 403 and `/health` gave 200.
 2. **ZooKeeper failover.** Delete the leader pod; the ensemble elects a new leader and the SEMOSS pods keep serving.
    Wait for the replacement to rejoin before the next test.
@@ -617,13 +671,107 @@ On the test deployment, from a commit pinned to Monolith `623a1320`:
 | CAC gate: 403 without a card, `/health` open | passed |
 | Card with an email subject-alternative-name | passed (first run, 200 on both pods) |
 | ZooKeeper leader failover | passed (first run) |
-| Rolling restart, platform apps found in S3 | passed (about 2.5 minutes, both runs) |
+| Rolling restart, platform apps found in S3 | passed (about 3.5 minutes with the `preStop`; 2.5 before it) |
+| Rolling restart and node drain under one request per second, with the `preStop`, hard placement and budgets | restart: 0 of 195, 0 of 193 and 3 of 185 failed in three runs, then 0 of 1,022 in four runs with the readiness gate (7 of 239 before any of it); drain: 0 failures in four drains (3 of 417 before) |
+| ZooKeeper placement after a drain | one pod per zone, no two on a node (before: two pods on one node, which would have lost the quorum with it) |
 | First start of two pods on an empty database | **failed**: schema-creation race, one pod 503 for 10 minutes; manifest changed to start pods in order, **not yet re-proven** |
 | First administrator registered on an empty database | passed by hand (200, `"success":true`); **the script's own admin step has not been seen to succeed** |
 | Bedrock models made public and called through the app | passed (Claude Sonnet 5-5 chat, Titan Embed Text V2 embeddings) |
 | An administrator-created app and the administrator role surviving a rotation | passed |
 | Session shared between pods, or surviving a pod replacement | **failed** (403, new session); cause not found; stickiness with cross-zone on is the mitigation |
 | Image scan | one critical (Tomcat 11.0.29; the pin is now 11.0.30 and the rescan is not yet done), three medium (`css-what`), four untriaged (`orjson`); unchanged between the runs |
+
+## Failure drills: what happens, and what is still open
+
+Run on a disposable deployment before this one went anywhere near production. Method: one request per second with a
+card, from a host outside the cluster VPC through the load balancer, to a cheap endpoint
+(`/Monolith/api/config/fetchCsrf`), counting every answer that is not 200. After each drill the administrator could still
+sign in, the public models were still public and a model call through the app still worked, because that state is in
+Aurora and S3. Repeat the drills on your own deployment and keep the counts with the evidence below.
+
+```bash
+# on the client host; CA, card certificate and key as in step 11
+while true; do
+  printf '%s %s\n' "$(date -u +%T)" "$(curl -s --max-time 4 --cacert server.pem --cert card.pem --key card.key \
+    -H 'X-CSRF-Token: Fetch' -o /dev/null -w '%{http_code} %{time_total}' "https://$NLB/Monolith/api/config/fetchCsrf" || echo '000 fail')" >> probe.log
+  sleep 1
+done
+```
+
+Source-IP stickiness pins one client to one pod, so a drill only shows a failure if it touches the pod the probe is
+pinned to. Restart or drain both pods, or run the probe from two source addresses.
+
+| # | Drill | Result (settings in this document) | Before the placement and shutdown settings |
+| --- | --- | --- | --- |
+| 1 | Delete one `semoss` pod (each pod in turn) | 0 of 106 failed for each pod; the pod was Ready again in under 2 minutes | same |
+| 2 | Delete the ZooKeeper leader | new leader elected, the pod rejoined in about 20 seconds, 0 failures | same |
+| 3 | `rollout restart` of `semoss` | `preStop` only: 0 of 195, 0 of 193 and **3 of 185** failed (three runs), about 3.5 minutes; the three failures were one ten-second gap while the second pod was replaced. With the readiness gate added: 0 of 254, 256, 257 and 255 (four runs), about 4.5 minutes | 7 of 239 failed, about three per pod swap |
+| 4 | Delete both `semoss` pods at once | **full outage of about two minutes** (23 of 84 requests failed), both pods Ready after about 3 minutes | same |
+| 5 | Aurora failover to the other instance | the cluster is `available` again in about 35 to 45 seconds. The first runs probed a request that does not touch the database (0 of 49 and 0 of 60 failed) and so missed a fault; with a probe that writes to the security database at about 5 writes per second, see "Aurora failover and read-only connections" below | same |
+| 6 | `kubectl drain` of a node in each zone in turn (the one holding `semoss-0` and `zookeeper-0`, the one holding `semoss-1` and `zookeeper-1`, and the third) | 0 of 178, 203, 204 and 170 failed; every pod Ready again in about 3 to 3.5 minutes, ZooKeeper back to one pod per zone | 3 of 417 failed; two ZooKeeper pods ended up on one node |
+| 7 | Two ZooKeeper pods deleted together (quorum lost) | quorum back in about 20 seconds; 0 of 313 and 0 of 19 failed (two runs); the `semoss` pods did not restart and logged no ZooKeeper error | same |
+| 8 | Evict a ZooKeeper pod while another is down | all three attempts refused (`TooManyRequests`, the budget allowed 0 disruptions); nothing failed | no budget existed |
+
+What the drills changed in the manifests, all of it in the steps above: the 30-second `preStop` and the namespace readiness-gate label (drill 3), the hard zone
+spread with `minDomains`, the anti-affinity and the `PodDisruptionBudget`s (drills 6 and 8), and the removal of the extra rule
+on the endpoints security group, which the next `eks-network` apply would have undone.
+
+What to expect, so it is not mistaken for a fault:
+
+- Deleting the pods yourself (drill 4) is not a voluntary disruption, so the budgets do not stop it. Use `rollout restart`
+  or `drain` for planned work; both go one pod at a time.
+- A drain waits for the evicted pod to be Ready again before it takes the next one, and the replacement may need a new
+  node (about two to three minutes).
+- ZooKeeper can lose its quorum for about 20 seconds without a visible effect on requests. Losing two pods in the same
+  zone or node is what the placement rules exist to prevent.
+- An Aurora failover costs about 5 to 10 seconds of failed database writes ("Could not get connection") and about 45 seconds until the cluster reports `available`; requests that do not need the database keep answering.
+
+### Aurora failover and read-only connections
+
+A probe that does not touch the database cannot see this, so drill 5 was repeated with one that does: five parallel loops,
+about 5 writes per second in all, each writing a small row to the security database through the load balancer
+(`SetUserMetadata`, a delete and an insert in one transaction), and counting every answer that reports an error.
+
+**The fault.** Right after a failover the cluster endpoint can still resolve to the instance that has just been demoted.
+A new connection made in that moment is healthy but read-only. The pool (HikariCP, default settings) keeps it, because it
+passes validation, and every write through it fails with `cannot execute UPDATE in a read-only transaction` until the pod
+restarts or the connection reaches its 30-minute maximum age. In the baseline runs the pods logged 1,389, 1,196 and 822
+of those errors in the 150 seconds after the cluster was `available` again, and one pod was still failing four minutes
+after the failover. Some of the failing writes (the sign-in timestamp) are caught and logged, so no client sees them.
+
+**The change.** `targetServerType=primary` on every JDBC URL makes the driver refuse a read-only server, so the pool retries
+instead of keeping the connection; `-Dsun.net.inetaddr.ttl=5` shortens the JVM's DNS cache so the retry finds the new writer
+sooner. Both are in `k8s.tf`.
+
+| Run (pods restarted first, two failovers each) | Writes failed | Seconds with failures | Read-only errors in the 150 s after |
+| --- | --- | --- | --- |
+| Baseline | 36 of 818 and 34 of 425 (also 27 of 436, 0 of 833) | 8 to 14 | 1,389, 1,196 and 822 (the other pod had 0 in the first run) |
+| `targetServerType=primary` only | 82 of 751 and 0 of 824 | 30 (the JVM's default DNS cache), then none | 0, 0, 0, 0 |
+| and the 5 second DNS cache | 25 of 857 and 34 of 808 | 5 and 9 | 0, 0, 0, 0 |
+
+What this does and does not show: the read-only connections are gone in all four runs with the change, which is the
+repeatable result. The failed writes during the failover itself did not go away; they last about as long as Aurora takes to
+promote the new writer (the instance events show 7 to 10 seconds from the call), and the runs vary by a few seconds. Two
+failovers per setting is not enough to say the DNS cache made them shorter, only that it removed the 30 second window.
+The other fault seen in the same runs, `current transaction is aborted, commands ignored until end of transaction block`
+(a pooled connection handed out again after an error without a rollback), still turned up once or twice in some runs; it is in
+the application, not in this configuration.
+
+**Not covered, so not claimed:**
+
+- **A rolling restart with no failed requests, beyond four runs.** With the readiness gate (the Auto Mode namespace label)
+  four restarts lost nothing, against one failed run in three before it. That is four runs on one deployment; repeat it
+  on yours before relying on it, and note it was run against one pod behind stickiness (both pods were restarted each time).
+
+- **Loss of a node or a zone.** The test account denied `ec2:TerminateInstances`, so no node was terminated; drill 7 is a
+  substitute for the ZooKeeper side only. Run a real node termination, and a zone loss, on a deployment that allows it
+  before relying on the placement rules.
+- **An image-to-image upgrade and rollback** (step 14). Only one image existed in the registry. Run it with the release
+  candidate.
+- **Sessions across pods** (step 13, item 5): still failing, still mitigated by stickiness.
+- Negative CAC tests (expired or revoked card, unreachable revocation list), certificate rotation, load and soak runs.
+- The cosmetic `rds.force_ssl` difference that every `eks` plan shows on the Aurora parameter group
+  (`apply_method`); it changes nothing in the database.
 
 ## Evidence to keep with the change
 
