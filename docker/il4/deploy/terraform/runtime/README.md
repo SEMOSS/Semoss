@@ -141,8 +141,11 @@ terraform output -raw first_run                # exact commands with your ARNs
   These services were confirmed to exist in `us-gov-west-1`; confirm them in `us-gov-east-1`.
 - `create_vpc_endpoints = false` (default): you provide the path. `task_egress_https_cidrs` defaults to
   `0.0.0.0/0` on **port 443 only** (a NAT is assumed). With your own endpoints set it to the VPC CIDR, and
-  make sure the FIPS endpoints above exist. Leave `create_vpc_endpoints` off if the VPC already has endpoints with
-  private DNS for the same services (a duplicate cannot be created).
+  make sure the FIPS endpoints above exist. **With no NAT, also set `task_egress_prefix_list_ids` to the S3 prefix
+  list** (`com.amazonaws.<region>.s3`): the S3 gateway endpoint carries the image-layer downloads and is not reachable
+  through a CIDR rule, so without it every task fails with `CannotPullContainerError ... i/o timeout`. Leave
+  `create_vpc_endpoints` off if the VPC already has endpoints with private DNS for the same services (a duplicate
+  cannot be created).
 - Inbound: only `allowed_client_cidrs` on the NLB listener. Internal NLB by default; internet-facing needs
   `nlb_internal = false` and public `nlb_subnet_ids`.
 

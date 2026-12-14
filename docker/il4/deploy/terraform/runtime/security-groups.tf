@@ -228,6 +228,20 @@ resource "aws_vpc_security_group_egress_rule" "https_to_cidr" {
   cidr_ipv4         = each.value.cidr
 }
 
+resource "aws_vpc_security_group_egress_rule" "https_to_prefix_list" {
+  for_each = var.create_vpc_endpoints ? {} : {
+    for pair in setproduct(keys(local.s3_clients), var.task_egress_prefix_list_ids) :
+    "${pair[0]}|${pair[1]}" => { sg = local.s3_clients[pair[0]], pl = pair[1] }
+  }
+
+  security_group_id = each.value.sg
+  description       = "HTTPS to a managed prefix list (task_egress_prefix_list_ids), e.g. an existing S3 gateway endpoint"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  prefix_list_id    = each.value.pl
+}
+
 resource "aws_vpc_security_group_ingress_rule" "endpoints_from_clients" {
   for_each = var.create_vpc_endpoints ? local.https_clients : {}
 
