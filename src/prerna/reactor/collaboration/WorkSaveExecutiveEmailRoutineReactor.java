@@ -27,14 +27,15 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import prerna.collaboration.WorkEventPlanningRoutine;
+import java.util.Map;
+
+import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-import java.util.Map;
 
-public class WorkSaveEventPlanningRoutineReactor extends AbstractCollaborationReactor {
-	public WorkSaveEventPlanningRoutineReactor() {
+public class WorkSaveExecutiveEmailRoutineReactor extends AbstractCollaborationReactor {
+	public WorkSaveExecutiveEmailRoutineReactor() {
 		this.keysToGet = new String[] { "settings" };
 		this.keyRequired = new int[] { 1 };
 	}
@@ -42,14 +43,15 @@ public class WorkSaveEventPlanningRoutineReactor extends AbstractCollaborationRe
 	@Override
 	public NounMetadata execute() {
 		getUser();
-		return mapResult(WorkEventPlanningRoutine.save(this.insight.getUser(), getMapFromKeyOrCurRow("settings")));
+		return mapResult(WorkExecutiveEmailRoutine.save(this.insight.getUser(), getMapFromKeyOrCurRow("settings")));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Opts the signed-in user into event planning for their pinned meetings, or pauses it")
+				.description("Schedules or pauses the signed-in user's Executive Email Assistant")
 				.key("settings", key -> key.type(Map.class).description(
-						"The event planning settings, as a map: enabled (true or false), time (HH:mm, 24-hour), days (a list of exactly one weekday, MON to SUN), timezone (an IANA time zone), meetings (up to 10 pinned meetings, each a map with kind series or event, id and title), ignored (meetings to ignore, in the same form) and preferences (optional free text). Turning it on needs at least one pinned meeting, and a meeting cannot be both pinned and ignored."));
+						"enabled (boolean), time (HH:mm), days (one or more weekdays MON to SUN) and timezone (IANA)"))
+				.output(Map.class, "Saved schedule, availability and latest report");
 	}
 }

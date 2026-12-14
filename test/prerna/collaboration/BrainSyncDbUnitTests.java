@@ -91,8 +91,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
 /**
  * A sync cut off after its import and the next one picking up, and the
  * schedule's turn for an owner, against an in-memory H2 Collaboration schema:
- * no message imported twice, the after-import steps owed once more, one expense
- * review per request, and an owner whose Microsoft sign-in expired.
+ * no message imported twice, the after-import steps owed once more, and an owner whose Microsoft sign-in expired.
  */
 class BrainSyncDbUnitTests {
 
@@ -102,10 +101,7 @@ class BrainSyncDbUnitTests {
 	private Connection connection;
 	private MockedStatic<SystemEngineRegistry> registry;
 	private MockedStatic<WorkThreadInsights> insights;
-	private MockedStatic<WorkExpenseRoutine> expenses;
 	private MockedStatic<WorkTwinUpdates> twinUpdates;
-	// the message keys each expense review was started for
-	private final List<List<String>> reviews = new ArrayList<>();
 	private User user;
 	private String ownerId;
 	private String ownerType;
@@ -142,22 +138,9 @@ class BrainSyncDbUnitTests {
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		// summaries need a model; queued work is not under test here
 		insights = mockStatic(WorkThreadInsights.class);
-		// the review itself runs on the scheduler; what is under test is how often it
-		// is asked for
-		expenses = mockStatic(WorkExpenseRoutine.class);
 		// the check of the owner's Digital Twins a sync starts when one is due runs as
 		// a job of its own
 		twinUpdates = mockStatic(WorkTwinUpdates.class);
-		expenses.when(() -> WorkExpenseRoutine.onNewMail(anyString(), anyString(), any())).thenAnswer(call -> {
-			List<String> keys = new ArrayList<>();
-			for (String[] message : (List<String[]>) call.getArgument(2)) {
-				keys.add(message[0]);
-			}
-			if (!keys.isEmpty()) {
-				reviews.add(keys);
-			}
-			return null;
-		});
 		try (Statement statement = connection.createStatement()) {
 			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil)
 					.getDBSchema()) {
@@ -199,7 +182,6 @@ class BrainSyncDbUnitTests {
 	@AfterEach
 	void tearDown() throws Exception {
 		twinUpdates.close();
-		expenses.close();
 		insights.close();
 		registry.close();
 		connection.close();
@@ -218,18 +200,15 @@ class BrainSyncDbUnitTests {
 		assertEquals(2, count("BRAIN_MESSAGE"));
 		assertEquals(2, next.owed.size());
 		assertEquals(1, next.ownerSent.size());
-		assertEquals(1, next.inbound.size());
 		BrainSync.finishFollowUps(ownerId, ownerType, next);
 		assertEquals(0, pending());
-		assertEquals(List.of(List.of(next.inbound.get(0)[0])), reviews);
 
 		// and the one after it owes nothing
 		BrainMailImport.Run after = read(true);
 		assertTrue(after.owed.isEmpty());
 		assertTrue(after.ownerSent.isEmpty());
-		assertTrue(after.inbound.isEmpty());
 		BrainSync.finishFollowUps(ownerId, ownerType, after);
-		assertEquals(1, reviews.size());
+		assertEquals(0, pending());
 	}
 
 	@Test
@@ -379,7 +358,7 @@ class BrainSyncDbUnitTests {
 	}
 
 	@Test
-	void twoRunsOwingTheSameMessageStartOneReview() throws Exception {
+	void twoRunsOwingTheSameMessageCanBothFinishTheirFollowUps() throws Exception {
 		read(true);
 		BrainMailImport.Run sync = read(true);
 		BrainMailImport.Run webhook = read(true);
@@ -387,7 +366,7 @@ class BrainSyncDbUnitTests {
 
 		BrainSync.finishFollowUps(ownerId, ownerType, sync);
 		BrainSync.finishFollowUps(ownerId, ownerType, webhook);
-		assertEquals(1, reviews.size());
+		assertEquals(0, pending());
 	}
 
 	@Test
@@ -417,7 +396,6 @@ class BrainSyncDbUnitTests {
 		BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox));
 		assertEquals(2, count("BRAIN_MESSAGE"));
 		assertEquals(0, pending());
-		assertEquals(1, reviews.size());
 	}
 
 	@Test
@@ -604,9 +582,9 @@ class BrainSyncDbUnitTests {
 		namesake.put("from", Map.of("emailAddress", Map.of("name", "Owner", "address", "owner@other.com")));
 		mailbox.add(namesake);
 		BrainMailImport.Run run = read(true);
-		// their reply closes none of the owner's items, and their asks are theirs
+		// their reply closes none of the owner's items
 		assertTrue(run.ownerSent.isEmpty());
-		assertEquals(1, run.inbound.size());
+		assertEquals(1, run.owed.size());
 	}
 
 	@Test
@@ -871,7 +849,6 @@ class BrainSyncDbUnitTests {
 		assertEquals(1, run.unsaved);
 		assertEquals(1, run.owed.size());
 		assertEquals(1, run.threads.size());
-		assertEquals(1, run.inbound.size());
 		assertTrue(run.ownerSent.isEmpty());
 		assertFalse(run.holds(answer));
 	}

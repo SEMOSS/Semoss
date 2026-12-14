@@ -51,6 +51,7 @@ import prerna.collaboration.CollaborationPrompts;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.CollaborationWikiUtils;
+import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.collaboration.WorkRoutinePreferences;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
@@ -229,7 +230,8 @@ public class SemossAgentHarness implements IAgentHarness {
 		}
 		// A Collaboration root run with a working directory can start the PPTX workflow
 		// on its first PPTX tool call
-		boolean pptxOnDemand = PptxWorkflow.onDemand(ctx);
+		boolean emailReview = WorkExecutiveEmailRoutine.isReview(room);
+		boolean pptxOnDemand = !emailReview && PptxWorkflow.onDemand(ctx);
 		// A PPTX workflow agent goes without ExecuteNodeCode and InspectPptx; its
 		// prompt points it at BuildPptx
 		if (agentConfig.hasPptxWorkflow()) {
@@ -264,7 +266,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// and it starts no sub-agent, which would be handed them in its place.
 		// HarnessToolExecutor refuses the same tools by name.
 		boolean guest = agentConfig.isDigitalTwin();
-		boolean canSpawn = !guest && ctx.getSpawnDepth() < policy.getMaxSubagentDepth();
+		boolean canSpawn = !guest && !emailReview && ctx.getSpawnDepth() < policy.getMaxSubagentDepth();
 		// Tools the harness adds after the default ones: spawn, delegation,
 		// Collaboration and twin file tools
 		List<Map<String, Object>> subAgentTools = new ArrayList<>();
@@ -297,6 +299,11 @@ public class SemossAgentHarness implements IAgentHarness {
 						? CollaborationAgentTools.twinFileTools(agentConfig.getWorkspaceId())
 						: List.of();
 		subAgentTools.addAll(twinFileTools);
+		if (emailReview) {
+			// Even automatic shell, file and delegation tools are outside this mail-only task.
+			defaultAndExplicitTools.clear();
+			subAgentTools.removeIf(tool -> !WorkExecutiveEmailRoutine.allowsTool(room, (String) tool.get("name")));
+		}
 		// The params carry the run's full tool list into the first model call
 		injectHarnessTools(paramMap, defaultAndExplicitTools, subAgentTools);
 
@@ -338,8 +345,9 @@ public class SemossAgentHarness implements IAgentHarness {
 						? CollaborationPrompts.routinePrompt(CollaborationUtils.routineDelivery(room))
 						: CollaborationUtils.brainEnabled() ? CollaborationPrompts.BASE_PROMPT
 								: CollaborationPrompts.livePrompt());
-		// Every run learns how to find and load deferred tools
-		composed.append("\n\n").append(DeferredAgentTools.PROMPT);
+		if (!emailReview) {
+			composed.append("\n\n").append(DeferredAgentTools.PROMPT);
+		}
 		// Prompt block matches the tools exposed to this run.
 		if (canSpawn && !agentConfig.hasPptxWorkflow()) {
 			composed.append("\n\n").append(buildSubAgentPromptBlock(subAgentSpecs));
@@ -349,7 +357,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// pull in via LoadSkill. Empty when no skills are present, or when
 		// a toolbox replaces the built-in tools: LoadSkill is a built-in
 		// tool, and that toolbox brings its own way to find skills.
-		String availableSkillsBlock = PlatformAgentTools.defaultToolsReplaced() ? ""
+		String availableSkillsBlock = emailReview || PlatformAgentTools.defaultToolsReplaced() ? ""
 				: buildAvailableSkillsPromptBlock(agentConfig.getWorkingDir());
 		if (!availableSkillsBlock.isEmpty()) {
 			composed.append("\n\n").append(availableSkillsBlock);

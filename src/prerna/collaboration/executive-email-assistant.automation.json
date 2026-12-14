@@ -1,0 +1,59 @@
+{
+  "formatVersion": 2,
+  "description": "Review the last 24 hours of Outlook mail and save threaded reply drafts. The final report stays in Routines.",
+  "triggerBindings": [
+    {
+      "id": "manual",
+      "type": "manual"
+    }
+  ],
+  "graph": {
+    "nodes": [
+      {
+        "id": "start",
+        "type": "trigger.start",
+        "label": "Start",
+        "codeMode": "generated",
+        "config": {
+          "globals": [
+            {
+              "name": "owner_email",
+              "defaultValue": "",
+              "description": "Owner mailbox address, set by Collaboration"
+            },
+            {
+              "name": "timezone",
+              "defaultValue": "UTC",
+              "description": "Owner time zone, set by Collaboration"
+            }
+          ]
+        }
+      },
+      {
+        "id": "answer",
+        "type": "agent.run",
+        "label": "Review inbox and save reply drafts",
+        "outputVar": "answer",
+        "codeMode": "generated",
+        "config": {
+          "engineId": "",
+          "command": "",
+          "collaborationRoutine": true,
+          "wait": true,
+          "waitTimeoutMs": ""
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "start-answer",
+        "kind": "control",
+        "source": "start",
+        "sourcePort": "out",
+        "target": "answer",
+        "targetPort": "in"
+      }
+    ]
+  },
+  "nodeSources": {}
+}

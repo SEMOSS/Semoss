@@ -28,6 +28,7 @@
 package prerna.collaboration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -68,7 +69,7 @@ class CollaborationAgentToolsUnitTests {
 	@Test
 	void everyDedicatedToolHasAViewAndItsOwnApprovalSchema() throws Exception {
 		List<Map<String, Object>> tools = allDefinitions();
-		assertEquals(59, tools.size());
+		assertEquals(60, tools.size());
 		for (Map<String, Object> value : tools) {
 			JSONObject tool = new JSONObject(value);
 			JSONObject meta = tool.getJSONObject("_meta");
@@ -120,6 +121,39 @@ class CollaborationAgentToolsUnitTests {
 	}
 
 	@Test
+	void executiveAssistantOnlyReadsMailAndStyleAndSavesNativeReplies() {
+		Room room = new Room();
+		room.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true,
+				CollaborationUtils.ROOM_OPTION_ROUTINE_DELIVERY, WorkExecutiveEmailRoutine.DELIVERY));
+		List<Map<String, Object>> tools = CollaborationAgentTools.definitions(room, mock(User.class), true);
+		assertEquals(List.of("ListM365Mail", "GetWritingStyle", "SaveReplyDraft"),
+				tools.stream().map(tool -> tool.get("name")).toList());
+		for (Map<String, Object> tool : tools) {
+			assertTrue(WorkExecutiveEmailRoutine.allowsTool(room, (String) tool.get("name")));
+			assertFalse(((Map<?, ?>) tool.get("_meta")).containsKey(MCPUtility.SMSS_MCP_DEFERRED));
+		}
+		for (String name : List.of("SaveDraft", "SendEmail", "ComposeEmail", "ExecutePythonCode", "SpawnAgent")) {
+			assertFalse(WorkExecutiveEmailRoutine.allowsTool(room, name));
+		}
+		String prompt = CollaborationPrompts.routinePrompt(WorkExecutiveEmailRoutine.DELIVERY);
+		assertTrue(prompt.contains("SaveReplyDraft"));
+		assertTrue(prompt.contains("Nothing is sent"));
+		assertFalse(prompt.contains("SaveDraft"));
+
+		room.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true,
+				CollaborationUtils.ROOM_OPTION_ROUTINE_DELIVERY, WorkExecutiveEmailRoutine.DELIVERY,
+				CollaborationUtils.ROOM_OPTION_ROUTINE_HANDED_OVER, true));
+		assertFalse(WorkExecutiveEmailRoutine.allowsTool(room, "SaveReplyDraft"));
+		assertTrue(WorkExecutiveEmailRoutine.allowsTool(room, "SearchMail"));
+
+		room.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true));
+		assertFalse(WorkExecutiveEmailRoutine.allowsTool(room, "SaveReplyDraft"));
+		assertTrue(WorkExecutiveEmailRoutine.allowsTool(room, "SaveDraft"));
+		assertTrue(CollaborationAgentTools.definitions(room, null, true).stream()
+				.noneMatch(tool -> "SaveReplyDraft".equals(tool.get("name"))));
+	}
+
+	@Test
 	void changingRoutinePreferencesWaitsForTheOwnerSoAnUnattendedRoutineNeverGetsIt() throws Exception {
 		for (Map<String, Object> value : allDefinitions()) {
 			JSONObject tool = new JSONObject(value);
@@ -144,7 +178,7 @@ class CollaborationAgentToolsUnitTests {
 			scopes.when(() -> ConnectorScopeAccess.requestsAnyScope(AuthProvider.MICROSOFT,
 					List.of("OnlineMeetingTranscript.Read.All"))).thenReturn(true);
 			List<Map<String, Object>> tools = allDefinitions();
-			assertEquals(60, tools.size());
+			assertEquals(61, tools.size());
 			JSONObject tool = new JSONObject(tools.stream()
 					.filter(value -> "GetMeetingTranscript".equals(value.get("name"))).findFirst().orElseThrow());
 			// a read, so it runs without waiting for the owner and a routine keeps it

@@ -27,32 +27,24 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import prerna.collaboration.WorkExpenseRoutine;
+import java.util.Map;
+
+import prerna.collaboration.WorkRoutineRoom;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkRunExpenseRoutine(threadId=["..."], messageKey=["..."]); the mail import schedules this when a request arrives
+/** @deprecated An existing scheduler recipe removes itself on its next firing. */
+@Deprecated
 public class WorkRunExpenseRoutineReactor extends AbstractCollaborationReactor {
-	private static final String THREAD_ID = "threadId";
-	private static final String MESSAGE_KEY = "messageKey";
-
-	public WorkRunExpenseRoutineReactor() {
-		this.keysToGet = new String[] { THREAD_ID, MESSAGE_KEY };
-		this.keyRequired = new int[] { 1, 1 };
-	}
-
 	@Override
 	public NounMetadata execute() {
-		getUser();
-		return mapResult(
-				WorkExpenseRoutine.run(this.insight, getNounAsStringList(THREAD_ID), getNounAsStringList(MESSAGE_KEY)));
+		return mapResult(WorkRoutineRoom.retire(getUser(), "expense-review"));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Reviews the given approval requests for the signed-in user when their expense review routine is on")
-				.key(THREAD_ID, "Brain thread id of each request, in the same order as messageKey.")
-				.key(MESSAGE_KEY, "Brain message key of each request email.");
+		return super.getReactorDefinition().noKeys()
+				.description("Removes the signed-in user's retired expense-review schedule")
+				.output(Map.class, "Retirement status");
 	}
 }

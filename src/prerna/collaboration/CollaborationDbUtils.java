@@ -551,8 +551,7 @@ public class CollaborationDbUtils {
 			// A single routine of each kind per owner is required for atomic schedule saves
 			// and run claims.
 			var queryUtil = collaborationDb.getQueryUtil();
-			for (String routineTable : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
-					"WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE")) {
+			for (String routineTable : List.of("WORK_INBOX_ROUTINE", "WORK_EXECUTIVE_EMAIL_ROUTINE")) {
 				String routineIndex = routineTable + "_OWNER_UNIQUE";
 				if (queryUtil.allowIfExistsIndexSyntax() || !queryUtil.indexExists(collaborationDb, routineIndex,
 						routineTable, collaborationDb.getDatabase(), collaborationDb.getSchema())) {

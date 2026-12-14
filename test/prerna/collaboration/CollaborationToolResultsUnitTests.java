@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -59,6 +60,24 @@ class CollaborationToolResultsUnitTests {
 			assertEquals("x".repeat(share) + "...", messages.getJSONObject(i).getString("body"));
 		}
 		assertTrue(result.getString("note").contains(share + " characters"));
+	}
+
+	@Test
+	void anExplicitThreadReadKeepsMailAlreadySeenInAFolder() {
+		Map<String, Integer> seen = new HashMap<>();
+		JSONObject page = new JSONObject(mailPage(1, 100));
+		page.getJSONArray("messages").getJSONObject(0).put("isDraft", true).put("to", List.of("owner@example.com"));
+		CollaborationToolResults.forModel("ListM365Mail", page.toString(), null, seen);
+		JSONObject duplicate = new JSONObject(CollaborationToolResults.forModel("ListM365Mail", page.toString(), null, seen));
+		assertTrue(duplicate.getJSONArray("messages").getJSONObject(0).has("seenBefore"));
+
+		page.put("conversationId", "conversation");
+		JSONObject thread = new JSONObject(CollaborationToolResults.forModel("ListM365Mail", page.toString(), null, seen));
+		JSONObject message = thread.getJSONArray("messages").getJSONObject(0);
+		assertFalse(message.has("seenBefore"));
+		assertEquals("x".repeat(100), message.getString("body"));
+		assertTrue(message.getBoolean("isDraft"));
+		assertEquals("owner@example.com", message.getJSONArray("to").getString(0));
 	}
 
 	@Test

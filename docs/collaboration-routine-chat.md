@@ -1,11 +1,10 @@
 # Chat about routine output
 
-The latest completed inbox daily brief and weekly meeting agendas expose **Chat
-about this**. Opening it creates a private Collaboration room whose first visible
-assistant message is the exact saved output. No model or routine run is started
-until the user sends a follow-up. Reopening the same output resumes its discussion;
-a new routine run gets a separate room. **Open session** still opens the original
-automation execution.
+**Chat about this** opens a private discussion of the completed daily brief.
+The first assistant message contains the saved brief. For Executive Email
+Assistant, it opens the agent's original run room with the report and tool
+history. Reopening an output resumes its discussion. A new run gets its own
+room. Opening an output starts no model call or routine run.
 
 ```text
 WorkOpenRoutineRoom(
@@ -14,7 +13,8 @@ WorkOpenRoutineRoom(
 );
 ```
 
-`routineId` is `inbox-daily-brief` or `weekly-meeting-agendas`. The response is
+Use `inbox-daily-brief` or `executive-email-assistant` for a system routine.
+Owners can also open a custom routine by its ID. The response is
 `{ "roomId": "…" }`. The UI sends the displayed run's `startedAt`; a changed latest
 run is rejected with instructions to refresh. Missing, blank, running, and failed
 outputs cannot open a discussion. The server resolves the owner from the signed-in

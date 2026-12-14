@@ -113,9 +113,10 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 		// and its latest run (RUN_STATUS, STARTED_AT, FINISHED_AT, SUMMARY, ERROR, ERROR_CAUSE),
 		// with RUN_ID naming the Automation run in the scheduler database and ROOM_ID its room.
 		// LAST_DATE is the owner's local date of the latest run. Each row has its own scheduler
-		// job. The first four tables hold one row per owner (a unique index); WORK_CUSTOM_ROUTINE
-		// holds many per owner, told apart by ROUTINE_ID (null in the others)
-		for (String routine : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
+		// job. System routines hold one row per owner. Custom routines also use ROUTINE_ID.
+		// Retired tables stay in the schema so Reset My Data still clears earlier results.
+		for (String routine : List.of("WORK_INBOX_ROUTINE", "WORK_EXECUTIVE_EMAIL_ROUTINE",
+				"WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
 				"WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE", "WORK_CUSTOM_ROUTINE")) {
 			addTable(routine, Arrays.asList(
 					OWNER_ID, OWNER_TYPE,
@@ -546,8 +547,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("FLAGGED", BOOLEAN_DATATYPE_NAME),
 				Pair.with("IMPORTANCE", VARCHAR_20),
 				Pair.with("ATTACHMENTS", BOOLEAN_DATATYPE_NAME),
-				// imported by a sync, a chat's pull or the webhook, and still owed its after-import steps (reply
-				// cards, the expense review): a run cut off before them leaves it to the next sync; null when nothing is owed
+				// A sync interrupted before the after-import steps leaves them for the next sync.
 				Pair.with("SYNC_PENDING", BOOLEAN_DATATYPE_NAME)));
 
 		// --- Brain: control ---
