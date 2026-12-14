@@ -53,6 +53,7 @@ import com.hierynomus.sshj.transport.mac.Macs;
 
 import net.schmizz.sshj.DefaultConfig;
 import net.schmizz.sshj.SSHClient;
+import net.schmizz.sshj.SecurityProfile;
 import net.schmizz.sshj.sftp.FileAttributes;
 import net.schmizz.sshj.sftp.FileMode;
 import net.schmizz.sshj.sftp.FileMode.Type;
@@ -154,16 +155,17 @@ public class SFTPStorageEngine extends AbstractStorageEngine {
 	}
 
 	/**
-	 * Keep SSHJ defaults in standard mode. In FIPS deployments explicitly restrict
-	 * negotiation: excluding ordinary BC dependencies does not filter SSHJ
-	 * defaults. See docker/SSHJ-FIPS.md for the complete inventory and policy
-	 * exclusions.
+	 * Offer SSHJ's widest algorithm set ({@link SecurityProfile#LEGACY}) in
+	 * standard mode, so older SFTP servers still connect. In FIPS deployments
+	 * restrict negotiation to the algorithms docker/SSHJ-FIPS.md enables, since
+	 * every SSHJ profile also offers algorithms outside that policy. See
+	 * docker/SSHJ-FIPS.md for the complete inventory and policy exclusions.
 	 */
 	static DefaultConfig createSshConfig() {
 		boolean fipsRequested = Boolean.getBoolean("org.bouncycastle.fips.approved_only")
 				|| Boolean.parseBoolean(System.getenv("SEMOSS_FIPS"));
 		if (!fipsRequested) {
-			return new DefaultConfig();
+			return new DefaultConfig(SecurityProfile.LEGACY);
 		}
 
 		// Do not silently use another provider when the deployment requests FIPS.
