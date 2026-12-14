@@ -345,7 +345,7 @@ locals {
             )
             # The load balancer keeps sending new connections to a pod for several seconds after the pod starts to
             # terminate (target deregistration is asynchronous). Keep serving through that window, then let Tomcat stop.
-            lifecycle      = { preStop = { sleep = { seconds = 30 } } }
+            lifecycle = { preStop = { sleep = { seconds = 30 } } }
             # Probe every 2 s: the pod only joins the load balancer after this probe succeeds, so a 10 s period added
             # about 5 s on average to every start (measured). 300 x 2 s keeps the 10 minute budget a slow start had.
             startupProbe   = { httpGet = { path = "/Monolith/health/ready", port = 8443, scheme = "HTTPS" }, periodSeconds = 2, failureThreshold = 300 }
