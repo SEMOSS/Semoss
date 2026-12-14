@@ -42,7 +42,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  */
 public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor {
 
-	/** Optional scope, registered by providers that can page one folder's children. */
+	/** Optional folder whose immediate children are the only ones listed. */
 	protected static final String PARENT_ID = "parentId";
 
 	/** How many folders come back when a caller does not say. */
@@ -51,7 +51,7 @@ public abstract class AbstractListMailFoldersReactor extends AbstractMailReactor
 	/** The most a caller can ask for at once. */
 	private static final int MAX_LIMIT = 500;
 
-	private static final String[] KEYS = { LIMIT, OFFSET };
+	private static final String[] KEYS = { LIMIT, OFFSET, PARENT_ID };
 
 	protected AbstractListMailFoldersReactor(String... extraKeys) {
 		this.keysToGet = withExtraKeys(KEYS, extraKeys);

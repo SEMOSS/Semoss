@@ -40,8 +40,8 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
 /**
  * Lists the mail folders of the signed in user's own Microsoft 365 mailbox, the
  * ones nested inside others included, each followed by the folders inside it,
- * and after them the folders of their Online Archive when they have one. With
- * a parent id, pages only that folder's immediate children.
+ * and after them the folders of their Online Archive when they have one. With a
+ * parent id, pages only that folder's immediate children.
  *
  * <p>
  * Required delegated Microsoft Graph scope: {@code Mail.Read}, and
@@ -49,10 +49,6 @@ import prerna.io.connector.ms.MicrosoftLoginUtils;
  * </p>
  */
 public class MicrosoftOutlookListMailFoldersReactor extends AbstractListMailFoldersReactor {
-
-	public MicrosoftOutlookListMailFoldersReactor() {
-		super(PARENT_ID);
-	}
 
 	@Override
 	protected MailApp getMailApp() {

@@ -231,7 +231,7 @@ class ConnectorReactorParityTest {
 						|| packageName.equals("prerna.io.connector.calendar");
 				if (shared && info.isAbstract() && info.getAllSubclasses().filter(ClassInfo::isAbstract).isEmpty()) {
 					operations.put(load(info), info.getAllSubclasses().filter(subclass -> !subclass.isAbstract())
-							.stream().map(ConnectorReactorParityTest::load).toList());
+							.stream().<Class<?>>map(ConnectorReactorParityTest::load).toList());
 				}
 			}
 		}
