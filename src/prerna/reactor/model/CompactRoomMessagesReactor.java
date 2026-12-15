@@ -34,7 +34,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -59,7 +58,6 @@ import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
-import prerna.reactor.agent.run.AgentRunService;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -102,14 +100,6 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 
 	private static final Set<String> VALID_COMPACTION_TYPES = new HashSet<>(Arrays.asList("TOOL_PRUNE", "SUMMARY"));
 
-	// set by the agent harness, whose run already holds the room
-	private boolean roomHeld = false;
-
-	/** The caller's agent run already holds the room, so it is not claimed again. */
-	public void assumeRoomHeld() {
-		this.roomHeld = true;
-	}
-
 	public CompactRoomMessagesReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey(), ReactorKeysEnum.PARENT_MESSAGE_ID.getKey(),
 				COMPACTION_TYPES_KEY, };
@@ -146,20 +136,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Room not found for id: " + roomId);
 		}
 
-		// the harness's own run already holds the room
-		if (this.roomHeld) {
-			return compactWithWriteLock(user, room, userIdAndType, parentMessageId, requestedTypes);
-		}
-		// agent runs for the room wait in the queue until compaction ends
-		return AgentRunService.get()
-				.runExclusiveInRoom("compaction:" + UUID.randomUUID(), roomId,
-						() -> compactWithWriteLock(user, room, userIdAndType, parentMessageId, requestedTypes))
-				.orElseGet(() -> failure(ROOM_BUSY_ERROR));
-	}
-
-	// the write lock is held for the whole compaction, so playground asks and other writes wait as busy
-	private NounMetadata compactWithWriteLock(User user, Room room, Pair<String, String> userIdAndType,
-			String parentMessageId, Set<String> requestedTypes) {
+		// the room is locked for the whole compaction; a write sent meanwhile waits, then fails as busy
 		RoomMessageStore.RoomMutationLock lock;
 		try {
 			lock = RoomMessageStore.acquireMutationLock(room);
