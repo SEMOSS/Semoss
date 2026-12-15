@@ -36,9 +36,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
-import java.util.function.Supplier;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -1226,13 +1224,4 @@ public final class AgentRunService {
 				|| AgentRunStatus.INPUT_REQUIRED.name().equals(status);
 	}
 
-	/**
-	 * Runs work that needs the room to itself, such as compaction, on the calling
-	 * thread. Agent runs for the room wait until it ends.
-	 *
-	 * @return the work's result, or empty when an agent run or delivery holds the room
-	 */
-	public <T> Optional<T> runExclusiveInRoom(String workId, String roomId, Supplier<T> work) {
-		return queueLoop.runExclusive(workId, roomId, work);
-	}
 }

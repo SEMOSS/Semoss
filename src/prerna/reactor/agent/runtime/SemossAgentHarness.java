@@ -962,6 +962,12 @@ public class SemossAgentHarness implements IAgentHarness {
 			}
 		}
 
+		// another write raced the compaction; the run goes on and the next turn checks again
+		if (results.stream().anyMatch(CompactRoomMessagesReactor::isConcurrentWriteFailure)) {
+			return handleUnavailableCompaction(ctx, contextTokens, contextWindow,
+					"a newer message reached the room during compaction");
+		}
+
 		// Every strategy the reactor ran failed
 		throw new IllegalStateException(autoCompactionDiagnostic(ctx, contextTokens, contextWindow,
 				"existing compaction reactor returned failure: " + results));
@@ -992,8 +998,6 @@ public class SemossAgentHarness implements IAgentHarness {
 			reactor.setInsight(ctx.getInsight());
 			addReactorStringInput(reactor, ReactorKeysEnum.ROOM_ID.getKey(), room.getId());
 			addReactorStringInput(reactor, ReactorKeysEnum.PARENT_MESSAGE_ID.getKey(), parentMessageId);
-			// this run already holds the room
-			reactor.assumeRoomHeld();
 			return reactor.execute();
 		} finally {
 			// Put the modelId option back as it was, or remove it
