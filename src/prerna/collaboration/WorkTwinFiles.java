@@ -70,11 +70,16 @@ import prerna.util.git.GitRepoUtils;
 // it, and taking out the placeholder.txt the file explorer leaves in a folder it makes, once that folder holds a
 // file. Copy and the upload endpoint serve every project and know nothing of twins, so the placeholders go here:
 // when a file is added from a chat, and on each pass over the twin's files (WorkTwinIndex), which the twin's
-// pages ask for after every change.
+// pages ask for after every change. How much a twin's files may hold is decided here too (requireRoom), and
+// every way a file gets into one asks: the two adds below, Copy, the upload endpoint, and the file explorer's
+// copy and unzip. A twin's pages show how full it is from the same count (measure).
 public final class WorkTwinFiles {
 
 	private static final Logger classLogger = LogManager.getLogger(WorkTwinFiles.class);
 
+	/** The most the files of one twin may hold in all. */
+	// shortcut: one number for every twin on every server, read it from RDF_Map once a server needs its own
+	static final long MAX_BYTES = 100L * 1024 * 1024;
 	/** Where a file added from a chat lands: the folder the twin's pages put uploads and drive files in. */
 	static final String FOLDER = "files";
 	// FileSystemUtil.createNewAssetDirectory puts this name, with this text, into every folder it makes
@@ -120,6 +125,7 @@ public final class WorkTwinFiles {
 		ReentrantLock lock = ProjectSyncUtility.getProjectLock(twinId);
 		lock.lock();
 		try {
+			requireRoom(folder, source.toFile().length());
 			File written = FileSystemUtil.copyResolvedFile(source.toString(), folder.resolve(requested).toString(),
 					false);
 			saved = FileSystemUtil.siblingPath(requested, written.getName());
@@ -214,6 +220,10 @@ public final class WorkTwinFiles {
 		ReentrantLock lock = ProjectSyncUtility.getProjectLock(twinId);
 		lock.lock();
 		try {
+			// all of the pages or none, since the answer names no reason for a page left out; a page the twin
+			// already holds is counted as new
+			requireRoom(folder, toCopy.stream()
+					.mapToLong(page -> page.content().getBytes(StandardCharsets.UTF_8).length).sum());
 			stagingDir = Files.createTempDirectory("wiki-twin-");
 			for (LoadedPage page : toCopy) {
 				String requested = FOLDER + "/" + page.fileName();
@@ -270,6 +280,74 @@ public final class WorkTwinFiles {
 		out.put("skipped", skipped);
 		out.put("items", items);
 		return out;
+	}
+
+	/**
+	 * Refuses files that would take a Digital Twin's own files past
+	 * {@link #MAX_BYTES}. A project that is not a twin has no cap. Hold the
+	 * project's lock where two adds must not both take the last of the room.
+	 *
+	 * @param project the project the files are going into
+	 * @param adding  how many bytes they add to it
+	 * @throws IllegalArgumentException when the project is a twin without that
+	 *                                  much room
+	 */
+	public static void requireRoom(IProject project, long adding) {
+		if (SecurityProjectUtils.isDigitalTwin(project.getProjectId())) {
+			requireRoom(filesFolder(project), adding);
+		}
+	}
+
+	static void requireRoom(Path folder, long adding) {
+		// nothing that adds no bytes is refused, so a copy in a full twin can still be replaced by a smaller one
+		if (adding <= 0) {
+			return;
+		}
+		long held = total(counted(folder));
+		if (held + adding > MAX_BYTES) {
+			// the room left is rounded down, so what is refused is always larger than the room this names; and
+			// removing files makes no room for what is larger than the cap itself
+			throw new IllegalArgumentException("A persona can hold up to " + FileUtils.byteCountToDisplaySize(MAX_BYTES)
+					+ " of files, and " + (adding > MAX_BYTES ? "this is larger than that."
+							: "this one has " + FileUtils.byteCountToDisplaySize(Math.max(0, MAX_BYTES - held))
+									+ " left. Remove files from it to make room."));
+		}
+	}
+
+	/**
+	 * How much a Digital Twin's own files hold and the most they may, for a page
+	 * that shows how full it is and what takes the room: counted as
+	 * {@link #requireRoom} counts. The caller has checked that the project is a
+	 * twin this user may change.
+	 *
+	 * @return {@code used} and {@code max}, in bytes, and {@code files}, the bytes
+	 *         of each file by its path inside the twin's files folder
+	 */
+	public static Map<String, Object> measure(String twinId) {
+		IProject project = Utility.getProject(twinId);
+		if (project == null) {
+			throw new IllegalArgumentException("The persona could not be opened");
+		}
+		return measure(filesFolder(project));
+	}
+
+	static Map<String, Object> measure(Path folder) {
+		Map<String, Long> files = counted(folder);
+		return Map.of("used", total(files), "max", MAX_BYTES, "files", files);
+	}
+
+	private static long total(Map<String, Long> files) {
+		return files.values().stream().mapToLong(Long::longValue).sum();
+	}
+
+	// What counts is what a chat is told about (AgentFilesIndex.listFiles): the index and the explorer's
+	// placeholders are not files someone added.
+	private static Map<String, Long> counted(Path folder) {
+		try {
+			return Files.isDirectory(folder) ? AgentFilesIndex.listFiles(folder) : Map.of();
+		} catch (IOException e) {
+			throw new IllegalStateException("The persona's files could not be read", e);
+		}
 	}
 
 	/** Whether this person can change the shared copies belonging to this twin. */

@@ -364,6 +364,16 @@ uploaded project's metadata file or a metadata reactor sends.
   only someone who can change a twin learns that it is one. Each pass first
   takes out the `placeholder.txt` the file explorer left in any folder of the
   twin's files that now holds a file (`WorkTwinFiles.tidy`).
+- **How much it holds.** The files of one twin (`public/`) may hold at most
+  `WorkTwinFiles.MAX_BYTES` in all. `WorkTwinFiles.requireRoom` refuses a file
+  that would take them past it, and every way a file gets into a project asks
+  it: `Copy`, the upload endpoint, `CopyAppAsset`, `UnzipAppAssetFile` and the
+  adds from a chat and from notes. A new way to put a file into a project
+  asks it too. A project that is not a twin has no cap, and a twin already
+  past it keeps its files. `WorkMeasureTwinFiles(project)` says how full a twin
+  is and how much each file holds, from the same count, and is refused as the
+  index is: only someone who can change a twin learns that it is one and what
+  it holds.
 - **Its owner's own chat.** `AgentConfigLoader` also reads whether the person
   running a twin created it (`SecurityProjectUtils.isProjectCreator`,
   `AgentConfig.isDigitalTwinOwnChat`). The twin is then told it is talking to
@@ -427,7 +437,9 @@ uploaded project's metadata file or a metadata reactor sends.
 `AgentPromptCompositionUnitTests` for the chat-time rules,
 `TwinGuestUnitTests` for the tools a twin is refused,
 `WorkIndexTwinFilesReactorUnitTests` for who may run the index,
-`WorkTwinFilesUnitTests` for the placeholders and the owner's own chat, and
+`WorkMeasureTwinFilesReactorUnitTests` for who is told how full a twin is,
+`WorkTwinFilesUnitTests` for the placeholders, the cap and the owner's own
+chat, and
 `WorkMainTwinDbUnitTests`, `WorkSaveMainTwinReactorUnitTests`,
 `WorkTwinPersonaDbUnitTests` and `SemossAgentPromptUnitTests` for a person's
 own Digital Twin.
