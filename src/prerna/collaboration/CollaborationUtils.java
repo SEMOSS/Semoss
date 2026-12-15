@@ -82,12 +82,11 @@ public final class CollaborationUtils {
 
 	/**
 	 * Whether Brain pre-ingestion, Topics, and background auto-built Work are
-	 * enabled. Defaults to true unless COLLAB_BRAIN is explicitly "false" in
-	 * RDF_Map.prop.
+	 * enabled. Off unless COLLAB_BRAIN is "true" in RDF_Map.prop.
 	 */
 	public static boolean brainEnabled() {
 		String set = Utility.getDIHelperProperty(Constants.COLLAB_BRAIN);
-		return set == null || set.isBlank() || !"false".equalsIgnoreCase(set.trim());
+		return set != null && "true".equalsIgnoreCase(set.trim());
 	}
 
 	/**
