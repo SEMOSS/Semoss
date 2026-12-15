@@ -50,6 +50,8 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.reactor.agent.skill.SkillProjects;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
 /**
  * The owner's own routines: an instruction of theirs, done on a schedule by their agent with its auto tools plus the
@@ -265,6 +267,10 @@ public final class WorkCustomRoutine {
 	/** Whether the owner can use a tool they added: a project or an engine, by its type, that they can view. */
 	static boolean canUseTool(User user, Map<?, ?> tool) {
 		String toolId = text(tool.get("id"));
+		// A saved routine can outlive the deployment's Web Search setting.
+		if (Constants.MCP_WEB_SEARCH.equals(toolId) && !Utility.isWebSearchEnabled()) {
+			return false;
+		}
 		return !toolId.isEmpty() && ("PROJECT".equals(tool.get("type"))
 				? SecurityProjectUtils.userCanViewProject(user, toolId)
 				: SecurityEngineUtils.userCanViewEngine(user, toolId));
