@@ -370,16 +370,20 @@ final class AgentRunExecutor {
 		// The child's alias and agent come from its spawn record when this server
 		// spawned it; otherwise the agent is the one its request names
 		String alias = null;
+		String label = record.request() != null ? record.request().getLabel() : null;
 		String workspaceId = record.request() != null ? record.request().getWorkspaceId() : null;
 		SubAgentMeta meta = AgentSubAgentRegistry.getManager().lookup(runId);
 		if (meta != null) {
 			alias = meta.getAlias();
+			if (meta.getLabel() != null) {
+				label = meta.getLabel();
+			}
 			if (meta.getWorkspaceId() != null) {
 				workspaceId = meta.getWorkspaceId();
 			}
 		}
 		// The item the parent's stream shows for the child
-		Map<String, Object> item = AgentStreamItems.subagentItem(runId, alias, record.roomId(), workspaceId,
+		Map<String, Object> item = AgentStreamItems.subagentItem(runId, alias, label, record.roomId(), workspaceId,
 				status.name());
 		// The answer and the error are cut to the preview length
 		if (resultPreview != null && !resultPreview.isBlank()) {

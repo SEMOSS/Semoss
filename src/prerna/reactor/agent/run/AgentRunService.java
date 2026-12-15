@@ -1020,8 +1020,8 @@ public final class AgentRunService {
 		SubAgentMeta meta = AgentSubAgentRegistry.getManager().lookup(runId);
 		// A subagent's parent sees it cancelled, with the reason
 		if (meta != null && meta.getParentJobId() != null && !meta.getParentJobId().isBlank()) {
-			Map<String, Object> item = AgentStreamItems.subagentItem(runId, meta.getAlias(), meta.getChildRoomId(),
-					meta.getWorkspaceId(), AgentRunStatus.CANCELLED.name());
+			Map<String, Object> item = AgentStreamItems.subagentItem(runId, meta.getAlias(), meta.getLabel(),
+					meta.getChildRoomId(), meta.getWorkspaceId(), AgentRunStatus.CANCELLED.name());
 			item.put("error", AgentStreamItems.truncate(message, AgentStreamItems.MAX_RESULT_PREVIEW_CHARS));
 			streams.publishSubagentCompleted(meta.getParentJobId(), item);
 		}
