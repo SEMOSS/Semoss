@@ -34,7 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
+import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -59,6 +59,7 @@ import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.run.AgentRunService;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -89,17 +90,25 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 	// a thinking model spends max_tokens on reasoning before it writes the summary
 	static final int SUMMARY_THINKING_HEADROOM = 8_000;
 
-	// returned when another write beat the compaction
+	// returned when the room is in use or changed, so the caller may retry
 	public static final String NEWER_MESSAGE_ERROR = "A newer message is in this room. Compact again from the latest reply.";
 	public static final String ROOM_BUSY_ERROR = "The room is busy. Compact again when the reply finishes.";
 
-	/** Whether a compaction result failed only because another write raced it. */
+	/** Whether a compaction result failed only because the room was in use. */
 	public static boolean isConcurrentWriteFailure(Map<String, Object> result) {
 		Object error = result == null ? null : result.get("error");
 		return NEWER_MESSAGE_ERROR.equals(error) || ROOM_BUSY_ERROR.equals(error);
 	}
 
 	private static final Set<String> VALID_COMPACTION_TYPES = new HashSet<>(Arrays.asList("TOOL_PRUNE", "SUMMARY"));
+
+	// set by the agent harness, whose run already holds the room
+	private boolean roomHeld = false;
+
+	/** The caller's agent run already holds the room, so it is not claimed again. */
+	public void assumeRoomHeld() {
+		this.roomHeld = true;
+	}
 
 	public CompactRoomMessagesReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey(), ReactorKeysEnum.PARENT_MESSAGE_ID.getKey(),
@@ -132,13 +141,46 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			}
 		}
 
-		boolean autoDetect = requestedTypes.isEmpty();
-
 		Room room = RoomUtils.getOrLoadRoom(roomId, this.insight);
 		if (room == null) {
 			throw new IllegalArgumentException("Room not found for id: " + roomId);
 		}
 
+		// the harness's own run already holds the room
+		if (this.roomHeld) {
+			return compactWithWriteLock(user, room, userIdAndType, parentMessageId, requestedTypes);
+		}
+		// agent runs for the room wait in the queue until compaction ends
+		return AgentRunService.get()
+				.runExclusiveInRoom("compaction:" + UUID.randomUUID(), roomId,
+						() -> compactWithWriteLock(user, room, userIdAndType, parentMessageId, requestedTypes))
+				.orElseGet(() -> failure(ROOM_BUSY_ERROR));
+	}
+
+	// the write lock is held for the whole compaction, so playground asks and other writes wait as busy
+	private NounMetadata compactWithWriteLock(User user, Room room, Pair<String, String> userIdAndType,
+			String parentMessageId, Set<String> requestedTypes) {
+		RoomMessageStore.RoomMutationLock lock;
+		try {
+			lock = RoomMessageStore.acquireMutationLock(room);
+		} catch (RuntimeException e) {
+			return failure(ROOM_BUSY_ERROR);
+		}
+		try (lock) {
+			RoomMessageStore.refreshFromLatestProjection(room, userIdAndType);
+			return compactLocked(user, room, parentMessageId, requestedTypes);
+		}
+	}
+
+	private static NounMetadata failure(String error) {
+		Map<String, Object> result = new HashMap<>();
+		result.put("success", false);
+		result.put("error", error);
+		return new NounMetadata(new ArrayList<>(List.of(result)), PixelDataType.VECTOR);
+	}
+
+	private NounMetadata compactLocked(User user, Room room, String parentMessageId, Set<String> requestedTypes) {
+		boolean autoDetect = requestedTypes.isEmpty();
 		List<AbstractMessage> messages = room.getMessages();
 		if (messages == null || messages.isEmpty()) {
 			Map<String, Object> emptyResult = new HashMap<>();
@@ -149,10 +191,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 
 		// only the last message can be compacted
 		if (!parentMessageId.equals(messages.getLast().getMessageId())) {
-			Map<String, Object> stale = new HashMap<>();
-			stale.put("success", false);
-			stale.put("error", NEWER_MESSAGE_ERROR);
-			return new NounMetadata(new ArrayList<>(List.of(stale)), PixelDataType.VECTOR);
+			return failure(NEWER_MESSAGE_ERROR);
 		}
 
 		String modelId = null;
@@ -278,6 +317,20 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		toolPruneMessage.setPruneToolsAbove(true);
 		// Set the prune flag on the message itself for the FE to render the UI
 
+		List<AbstractMessage> messages = room.getMessages();
+		String branchLeafMessageId = branch.getLast().getMessageId();
+		AbstractMessage leafToFlag = null;
+		for (AbstractMessage m : messages) {
+			if (m.getMessageId().equals(branchLeafMessageId)) {
+				leafToFlag = m;
+				break;
+			}
+		}
+		boolean priorLeafFlag = leafToFlag != null && leafToFlag.getPruneToolsAbove();
+		if (leafToFlag != null) {
+			leafToFlag.setPruneToolsAbove(true);
+		}
+
 		// Pair the compacted input with a response message so the branch is complete
 		ResponseMessage toolPruneResponse = ResponseMessage.builder()
 				.withText("This conversation was compacted at the user's request - "
@@ -294,50 +347,33 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		// span (to avoid double counting)
 		toolPruneResponse.setTokensInMessage(65);
 
-		// skip the save if a message arrived meanwhile
-		return saveUnderLock(room, branch.getLast().getMessageId(), result, () -> {
-			List<AbstractMessage> messages = room.getMessages();
-			String branchLeafMessageId = branch.getLast().getMessageId();
-			AbstractMessage leafToFlag = null;
-			for (AbstractMessage m : messages) {
-				if (m.getMessageId().equals(branchLeafMessageId)) {
-					leafToFlag = m;
-					break;
-				}
-			}
-			boolean priorLeafFlag = leafToFlag != null && leafToFlag.getPruneToolsAbove();
+		messages.add(toolPruneMessage);
+		messages.add(toolPruneResponse);
+
+		try {
+			RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
+		} catch (Exception e) {
+			// Roll back the in-memory mutations so the cached Room stays in sync with the
+			// DB.
+			// Room objects are process-cached (RoomUtils), so leaking dirty state here
+			// would
+			// corrupt future requests for this room until the cache is evicted.
+			messages.remove(toolPruneResponse);
+			messages.remove(toolPruneMessage);
 			if (leafToFlag != null) {
-				leafToFlag.setPruneToolsAbove(true);
+				leafToFlag.setPruneToolsAbove(priorLeafFlag);
 			}
-
-			messages.add(toolPruneMessage);
-			messages.add(toolPruneResponse);
-
-			try {
-				RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
-			} catch (Exception e) {
-				// Roll back the in-memory mutations so the cached Room stays in sync with the
-				// DB.
-				// Room objects are process-cached (RoomUtils), so leaking dirty state here
-				// would
-				// corrupt future requests for this room until the cache is evicted.
-				messages.remove(toolPruneResponse);
-				messages.remove(toolPruneMessage);
-				if (leafToFlag != null) {
-					leafToFlag.setPruneToolsAbove(priorLeafFlag);
-				}
-				classLogger.error("Failed to persist TOOL_PRUNE compaction for room {}; rolled back in-memory changes",
-						room.getId(), e);
-				result.put("success", false);
-				result.put("error", "Failed to persist compaction: " + e.getMessage());
-				return result;
-			}
-
-			result.put("success", true);
-			result.put("inputMessage", toolPruneMessage);
-			result.put("responseMessage", toolPruneResponse);
+			classLogger.error("Failed to persist TOOL_PRUNE compaction for room {}; rolled back in-memory changes",
+					room.getId(), e);
+			result.put("success", false);
+			result.put("error", "Failed to persist compaction: " + e.getMessage());
 			return result;
-		});
+		}
+
+		result.put("success", true);
+		result.put("inputMessage", toolPruneMessage);
+		result.put("responseMessage", toolPruneResponse);
+		return result;
 	}
 
 	private Map<String, Object> summarizeMessages(Room room, String messageId, List<AbstractMessage> branch,
@@ -490,58 +526,31 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		compactedResponse.setTokensInMessage(
 				summaryResponse.getTokensInMessage() + lastMessagesTokenCount - beforeSummaryTokenCount);
 
-		// skip the save if a message arrived during the summary call
-		return saveUnderLock(room, messageId, result, () -> {
-			List<AbstractMessage> messages = room.getMessages();
-			messages.add(compactedMessage);
-			messages.add(compactedResponse);
+		List<AbstractMessage> messages = room.getMessages();
+		messages.add(compactedMessage);
+		messages.add(compactedResponse);
 
-			try {
-				RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
-			} catch (Exception e) {
-				// Roll back the in-memory mutations so the cached Room stays in sync with the
-				// DB.
-				// Room objects are process-cached (RoomUtils), so leaking dirty state here
-				// would
-				// corrupt future requests for this room until the cache is evicted.
-				messages.remove(compactedResponse);
-				messages.remove(compactedMessage);
-				classLogger.error("Failed to persist SUMMARY compaction for room {}; rolled back in-memory changes",
-						room.getId(), e);
-				result.put("success", false);
-				result.put("error", "Failed to persist compaction: " + e.getMessage());
-				return result;
-			}
-
-			result.put("success", true);
-			result.put("inputMessage", compactedMessage);
-			result.put("responseMessage", compactedResponse);
-			return result;
-		});
-	}
-
-	// lock the room, reload it, and save only if leafMessageId is still the last message
-	private Map<String, Object> saveUnderLock(Room room, String leafMessageId, Map<String, Object> result,
-			Supplier<Map<String, Object>> save) {
-		RoomMessageStore.RoomMutationLock lock;
 		try {
-			lock = RoomMessageStore.acquireMutationLock(room);
-		} catch (RuntimeException e) {
+			RoomMessageStore.persist(room, User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
+		} catch (Exception e) {
+			// Roll back the in-memory mutations so the cached Room stays in sync with the
+			// DB.
+			// Room objects are process-cached (RoomUtils), so leaking dirty state here
+			// would
+			// corrupt future requests for this room until the cache is evicted.
+			messages.remove(compactedResponse);
+			messages.remove(compactedMessage);
+			classLogger.error("Failed to persist SUMMARY compaction for room {}; rolled back in-memory changes",
+					room.getId(), e);
 			result.put("success", false);
-			result.put("error", ROOM_BUSY_ERROR);
+			result.put("error", "Failed to persist compaction: " + e.getMessage());
 			return result;
 		}
-		try (lock) {
-			RoomMessageStore.refreshFromLatestProjection(room,
-					User.getPrimaryUserIdAndTypePair(this.insight.getUser()));
-			List<AbstractMessage> messages = room.getMessages();
-			if (messages == null || messages.isEmpty() || !leafMessageId.equals(messages.getLast().getMessageId())) {
-				result.put("success", false);
-				result.put("error", NEWER_MESSAGE_ERROR);
-				return result;
-			}
-			return save.get();
-		}
+
+		result.put("success", true);
+		result.put("inputMessage", compactedMessage);
+		result.put("responseMessage", compactedResponse);
+		return result;
 	}
 
 	// a summary needs little reasoning: thinking off when the model allows it, else its lowest effort plus room

@@ -998,6 +998,8 @@ public class SemossAgentHarness implements IAgentHarness {
 			reactor.setInsight(ctx.getInsight());
 			addReactorStringInput(reactor, ReactorKeysEnum.ROOM_ID.getKey(), room.getId());
 			addReactorStringInput(reactor, ReactorKeysEnum.PARENT_MESSAGE_ID.getKey(), parentMessageId);
+			// this run already holds the room
+			reactor.assumeRoomHeld();
 			return reactor.execute();
 		} finally {
 			// Put the modelId option back as it was, or remove it
