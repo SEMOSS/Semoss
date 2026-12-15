@@ -47,6 +47,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.apache.hc.core5.http.ContentType;
@@ -380,6 +382,130 @@ public class MicrosoftOutlookMailHelper {
 		}
 	}
 
+	// OUTLOOK_DRAFT_LABEL, in RDF_Map or the environment: blank puts no sensitivity label on drafts, "sent" puts the one
+	// the owner most often used on their recent sent mail, and a label id puts that label
+	private static final String LABEL_SETTING = "OUTLOOK_DRAFT_LABEL";
+	private static final String LABEL_FROM_SENT = "sent";
+	private static final int LABEL_SAMPLE = 20;
+	private static final long LABEL_CACHE_MS = 60L * 60L * 1000L;
+	private static final Pattern MSIP_LABEL = Pattern.compile("MSIP_Label_([0-9a-f-]{36})_Enabled=true",
+			Pattern.CASE_INSENSITIVE);
+	// the label learned for each signed in user: label id, tenant id, time learned
+	private static final Map<String, Object[]> LEARNED = new ConcurrentHashMap<>();
+
+	// a label that fails to apply never costs the draft; the owner just picks it in Outlook
+	private void applyConfiguredLabel(String accessToken, String mailbox, Map<String, Object> draft) {
+		String setting = setting(LABEL_SETTING);
+		if (setting == null || draft == null || !(draft.get("id") instanceof String id) || id.isBlank()) {
+			return;
+		}
+		try {
+			String[] label = LABEL_FROM_SENT.equalsIgnoreCase(setting) ? learnedLabel(accessToken, mailbox)
+					: new String[] { setting, claim(accessToken, "tid") };
+			if (label == null || label[0] == null || label[1] == null) {
+				classLogger.info("No sensitivity label to put on draft {}", id);
+				return;
+			}
+			setSensitivityLabel(accessToken, mailbox, id, label[0], label[1]);
+			classLogger.info("Labeled draft {}", id);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not label draft {}: {}", id, e.getMessage());
+		}
+	}
+
+	// the label most often on the owner's recent sent mail, with the tenant it came from; null when there is none
+	private String[] learnedLabel(String accessToken, String mailbox) {
+		String user = claim(accessToken, "oid");
+		if (user == null) {
+			return null;
+		}
+		Object[] known = LEARNED.get(user);
+		if (known == null || System.currentTimeMillis() - (Long) known[2] >= LABEL_CACHE_MS) {
+			String url = userPath(mailbox) + "/mailFolders/sentitems/messages?$top=" + LABEL_SAMPLE
+					+ "&$select=internetMessageHeaders";
+			String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+			throwOnError(response, "read the sent mail labels");
+			Map<String, Integer> counts = new LinkedHashMap<>();
+			Map<String, String> tenants = new HashMap<>();
+			if (readMap(response).get("value") instanceof List<?> messages) {
+				for (Object message : messages) {
+					if (message instanceof Map<?, ?> m && m.get("internetMessageHeaders") instanceof List<?> list) {
+						for (Object h : list) {
+							if (h instanceof Map<?, ?> header && "msip_labels".equalsIgnoreCase(String.valueOf(header.get("name")))) {
+								String value = String.valueOf(header.get("value"));
+								Matcher label = MSIP_LABEL.matcher(value);
+								if (label.find()) {
+									counts.merge(label.group(1), 1, Integer::sum);
+									Matcher tenant = Pattern.compile("MSIP_Label_" + Pattern.quote(label.group(1))
+											+ "_SiteId=([^;]+)", Pattern.CASE_INSENSITIVE).matcher(value);
+									if (tenant.find()) {
+										tenants.putIfAbsent(label.group(1), tenant.group(1).trim());
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			String best = null;
+			for (Map.Entry<String, Integer> e : counts.entrySet()) {
+				if (best == null || e.getValue() > counts.get(best)) {
+					best = e.getKey();
+				}
+			}
+			known = new Object[] { best, best == null ? null : tenants.get(best), System.currentTimeMillis() };
+			LEARNED.put(user, known);
+		}
+		return known[0] == null ? null : new String[] { (String) known[0], (String) known[1] };
+	}
+
+	// one claim of the access token, such as tid (tenant) or oid (user); null when it is not readable
+	private static String claim(String accessToken, String name) {
+		try {
+			String[] parts = accessToken.split("\\.");
+			if (parts.length < 2) {
+				return null;
+			}
+			Map<String, Object> payload = GSON.fromJson(
+					new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8),
+					new TypeToken<Map<String, Object>>() {
+					}.getType());
+			return payload != null && payload.get(name) instanceof String s && !s.isBlank() ? s : null;
+		} catch (RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static String setting(String name) {
+		String value = Utility.getDIHelperProperty(name);
+		if (value == null || value.isBlank()) {
+			value = System.getenv(name);
+		}
+		return value == null || value.isBlank() ? null : value.trim();
+	}
+
+	// Outlook keeps a message's sensitivity label in this internet-header property
+	private static final String MSIP_PROPERTY = "String {00020386-0000-0000-C000-000000000046} Name msip_labels";
+
+	/**
+	 * Put a sensitivity label on a draft, in the form Outlook writes for a label picked by hand.
+	 *
+	 * @param labelId  the label's id in the tenant's label policy
+	 * @param tenantId the tenant the label belongs to
+	 */
+	public void setSensitivityLabel(String accessToken, String mailbox, String messageId, String labelId,
+			String tenantId) {
+		String prefix = "MSIP_Label_" + labelId + "_";
+		String value = prefix + "Enabled=True;" + prefix + "SiteId=" + tenantId + ";" + prefix + "SetDate="
+				+ Instant.now() + ";" + prefix + "Name=" + labelId + ";" + prefix + "ContentBits=0;" + prefix
+				+ "Method=Standard";
+		Map<String, Object> request = Map.of("singleValueExtendedProperties",
+				List.of(Map.of("id", MSIP_PROPERTY, "value", value)));
+		String response = HttpHelperUtility.patchRequestStringBody(userPath(mailbox) + "/messages/" + encode(messageId),
+				headers(accessToken), GSON.toJson(request), ContentType.APPLICATION_JSON, null, null, null);
+		throwOnError(response, "label the draft");
+	}
+
 	/**
 	 * Uploads one file to a draft through an upload session, in chunks under the
 	 * 4MB a request may carry. The upload url is pre-authenticated, so no bearer
@@ -443,6 +569,7 @@ public class MicrosoftOutlookMailHelper {
 				ContentType.APPLICATION_JSON, null, null, null);
 		throwOnError(response, "save a draft email");
 		Map<String, Object> draft = readMap(response);
+		applyConfiguredLabel(accessToken, mailbox, draft);
 		if (files != null) {
 			String draftId = draftId(draft);
 			boolean attached = false;
@@ -690,6 +817,7 @@ public class MicrosoftOutlookMailHelper {
 				updated.put("webLink", link);
 			}
 			filled = true;
+			applyConfiguredLabel(accessToken, null, updated);
 			return updated;
 		} finally {
 			if (!filled) {
