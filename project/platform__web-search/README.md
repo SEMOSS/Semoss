@@ -3,8 +3,9 @@
 Project ID: `web-search`. It is off by default, because it needs a SearXNG service
 that not every instance runs. With `WEB_SEARCH_ENABLED true` in `RDF_Map.prop`,
 SEMOSS registers this project at startup as a global MCP with the `MCP` and `SYSTEM`
-tags. It is not attached to any agent or to Collaboration; add it to an agent
-workspace or room through the MCP catalog.
+tags. In Collaboration, turn on **Enable Websearch** in a custom routine to give
+that routine both tools. The switch starts off and is hidden when the setting is
+disabled. Agents and rooms can also add the project through the MCP catalog.
 
 It gives any model web access, including models without a built-in search tool
 (Laguna, Nova, Claude on Bedrock):
