@@ -63,7 +63,9 @@ import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.auth.utils.SecurityModelMetadataUtils;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 
 public class CompactRoomMessagesReactor extends AbstractReactor {
 
@@ -84,6 +86,8 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 	private static final int SUMMARY_MIN_TOKENS = 2_000;
 	private static final int SUMMARY_MAX_TOKENS = 12_000;
 	private static final double SUMMARY_MAX_WINDOW_RATIO = 0.05;
+	// a thinking model spends max_tokens on reasoning before it writes the summary
+	static final int SUMMARY_THINKING_HEADROOM = 8_000;
 
 	// returned when another write beat the compaction
 	public static final String NEWER_MESSAGE_ERROR = "A newer message is in this room. Compact again from the latest reply.";
@@ -410,7 +414,9 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		Room throwawayRoom = RoomUtils.createRoomIfNotExists(null, this.insight, modelEngine, null);
 		InputMessage summarizationMsg = InputMessage.builder(throwawayRoom).withText(summarizationPrompt)
 				.withModelType(modelEngine.getModelType())
-				.withParamMap(new HashMap<>(Map.of(AbstractModelEngine.MAX_TOKENS, summaryTokens))).build();
+				.withParamMap(summaryParams(SecurityModelMetadataUtils.getModelMetadata(modelEngine.getEngineId()),
+						summaryTokens))
+				.build();
 		ResponseMessage summaryResponse = throwawayRoom.ask(summarizationMsg, modelEngine);
 		String summaryText = summaryResponse != null ? summaryResponse.getContent() : null;
 		if (summaryText == null || summaryText.isBlank()) {
@@ -536,6 +542,36 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			}
 			return save.get();
 		}
+	}
+
+	// a summary needs little reasoning: thinking off when the model allows it, else its lowest effort plus room
+	static Map<String, Object> summaryParams(Map<String, Object> metadata, int summaryTokens) {
+		Map<String, Object> params = new HashMap<>();
+		params.put(AbstractModelEngine.MAX_TOKENS, summaryTokens);
+		Map<String, Object> config = metadata == null ? null
+				: ValueUtils.toStringKeyMap(metadata.get("reasoningConfig"));
+		if (config == null || Boolean.FALSE.equals(metadata.get("reasoning"))) {
+			return params;
+		}
+		if (!Boolean.TRUE.equals(config.get("mandatory"))) {
+			params.put(AbstractModelEngine.THINKING, Boolean.FALSE);
+			return params;
+		}
+		if (config.get("supported_efforts") instanceof List<?> efforts) {
+			for (String effort : List.of("minimal", "low")) {
+				if (efforts.contains(effort)) {
+					params.put(AbstractModelEngine.EFFORT, effort);
+					break;
+				}
+			}
+		}
+		int budget = summaryTokens + SUMMARY_THINKING_HEADROOM;
+		// never above what the model can write
+		if (metadata.get("maxOutputTokens") instanceof Number max && max.intValue() > 0) {
+			budget = Math.min(budget, max.intValue());
+		}
+		params.put(AbstractModelEngine.MAX_TOKENS, budget);
+		return params;
 	}
 
 	// transcript chars / 4 approximates its tokens
