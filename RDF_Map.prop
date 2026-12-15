@@ -354,8 +354,7 @@ COLLAB_DELEGATION_MAX_TOTAL_MB
 #Digital Twin avatars: true shows the options [false], made by this image model's engine id
 COLLAB_AVATAR_GENERATION_ENABLED
 COLLAB_AVATAR_ENGINE_ID
-#sensitivity label put on every Outlook draft [none]: sent uses the label the owner most often put on their recent
-#sent mail, or give a label id to use that one
+#id of the sensitivity label put on every Outlook draft [none]; the tenant comes from the sign-in token
 OUTLOOK_DRAFT_LABEL
 
 # ------------------------------------------------------------
