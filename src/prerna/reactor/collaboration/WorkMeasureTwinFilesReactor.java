@@ -29,27 +29,47 @@ package prerna.reactor.collaboration;
 
 import java.util.Map;
 
-import prerna.collaboration.WorkWikiRoutine;
+import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
+import prerna.collaboration.WorkTwinFiles;
 import prerna.reactor.ReactorDefinition;
+import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkGetWikiRoutine();
-public class WorkGetWikiRoutineReactor extends AbstractCollaborationReactor {
-	public WorkGetWikiRoutineReactor() {
-		this.keysToGet = new String[] {};
+// WorkMeasureTwinFiles(project=["<the twin's id>"]);
+public class WorkMeasureTwinFilesReactor extends AbstractCollaborationReactor {
+
+	public WorkMeasureTwinFilesReactor() {
+		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey() };
+		this.keyRequired = new int[] { 1 };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		getUser();
-		return mapResult(WorkWikiRoutine.get(this.insight));
+		User user = getUser();
+		String projectId = getString(ReactorKeysEnum.PROJECT.getKey());
+		if (projectId == null || projectId.isBlank()) {
+			throw new IllegalArgumentException("Pass the persona's id as project");
+		}
+		projectId = projectId.trim();
+		// one answer whether it is missing, not the caller's to change, or not a twin, as WorkIndexTwinFiles
+		// gives: only someone who can change a twin is told that it is one, and how much it holds
+		if (!SecurityProjectUtils.userCanEditProject(user, projectId)
+				|| !SecurityProjectUtils.isDigitalTwin(projectId)) {
+			throw new IllegalArgumentException(
+					"Persona " + projectId + " does not exist or is not yours to change");
+		}
+		return mapResult(WorkTwinFiles.measure(projectId));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Returns the signed-in user's weekly notes maintenance routine settings, availability, and latest run")
-				.noKeys()
-				.output(Map.class, "Settings and status: id, configured, enabled, time, days, timezone, preferences, availability, nextRunAt, lastRun, flow");
+				"Says how full a Digital Twin is: how many bytes the files in its files folder hold, the most "
+						+ "they may hold before the twin takes no more, and how many bytes each file holds. It "
+						+ "changes nothing. Only someone who can edit the twin can run it")
+				.key(ReactorKeysEnum.PROJECT, "The Digital Twin's id")
+				.output(Map.class, "used, the bytes the twin's files hold; max, the most they may hold; and files, "
+						+ "the bytes of each file by its path inside the files folder");
 	}
 }

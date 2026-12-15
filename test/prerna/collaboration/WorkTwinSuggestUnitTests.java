@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -50,6 +51,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -68,6 +70,8 @@ import prerna.collaboration.WorkTwinSuggest.RecentChat;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.responses.AskStringModelEngineResponse;
+import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
+import prerna.io.connector.ms.teams.MicrosoftTeamsHelper;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -243,6 +247,59 @@ class WorkTwinSuggestUnitTests {
 	}
 
 	@Test
+	void oneDriveAndTeamsFilesCanBeSelectedIndependently() throws Exception {
+		try (MockedStatic<MicrosoftOneDriveHelper> drives = mockStatic(MicrosoftOneDriveHelper.class)) {
+			assertNull(WorkTwinSuggest.oneDriveFiles("token", Set.of("teams-files"), 12));
+			WorkTwinSuggest.oneDriveFiles("token", Set.of("file"), 12).of("apollo");
+			drives.verify(() -> MicrosoftOneDriveHelper.searchDrive("token", null, null, null, "apollo", 12));
+			drives.verifyNoMoreInteractions();
+			WorkTwinSuggest.oneDriveFiles("token", Set.of("file", "teams-files"), 12).of("plan");
+			drives.verify(() -> MicrosoftOneDriveHelper.searchEverywhere("token", "plan", 12));
+		}
+	}
+
+	@Test
+	void teamsFileQueriesAreScopedToJoinedTeamsAndReuseMembership() throws Exception {
+		String team = UUID.randomUUID().toString();
+		try (MockedStatic<MicrosoftTeamsHelper> teams = mockStatic(MicrosoftTeamsHelper.class);
+				MockedStatic<MicrosoftOneDriveHelper> drives = mockStatic(MicrosoftOneDriveHelper.class)) {
+			teams.when(() -> MicrosoftTeamsHelper.listTeams("token", 0))
+					.thenReturn(List.of(Map.of("id", team), Map.of("id", "malformed")));
+			WorkTwinSuggest.TeamsFiles search = new WorkTwinSuggest.TeamsFiles("token", 12);
+			for (String term : List.of("apollo", "apollo plan")) {
+				String scoped = "(" + term + ") AND (GroupId:\"" + team + "\")";
+				drives.when(() -> MicrosoftOneDriveHelper.searchEverywhere("token", scoped, 12))
+						.thenReturn(List.of(Map.of("id", "match")));
+				assertEquals(List.of(Map.of("id", "match")), search.of(term));
+			}
+			teams.verify(() -> MicrosoftTeamsHelper.listTeams("token", 0), times(1));
+			assertTrue(new WorkTwinSuggest.TeamsFiles("no-teams", 12).of("apollo").isEmpty());
+			drives.verify(() -> MicrosoftOneDriveHelper.searchEverywhere(anyString(), anyString(), anyInt()), times(2));
+		}
+	}
+
+	@Test
+	void teamsFilesKeepTheirSourceAndDriveAndShareFileExclusionAndDateRules() {
+		when(model.ask(anyString(), anyString(), any(), anyMap())).thenReturn(new AskStringModelEngineResponse(PLAN, 0, 0))
+				.thenReturn(new AskStringModelEngineResponse("{\"picks\": [{\"id\": \"i1\"}, {\"id\": \"i2\"}]}", 0, 0));
+		Map<String, Object> match = Map.of("id", "item", "name", "Apollo.docx", "driveId", "team-drive");
+		Read<List<Map<String, Object>>> teamsFiles = words -> List.of(match,
+				Map.of("id", "held", "driveId", "drive"),
+				Map.of("id", "old", "driveId", "drive", "lastModifiedDateTime", "2026-08-01T00:00:00Z"),
+				Map.of("id", "folder", "driveId", "drive", "isFolder", true),
+				Map.of("id", "missing-drive"));
+		Map<String, Object> out = WorkTwinSuggest.suggest(user, "Apollo", Instant.parse("2026-09-01T00:00:00Z"), model,
+				null, null, null, words -> List.of(match), teamsFiles, null, Set.of("file:held"));
+		List<?> suggestions = (List<?>) out.get("suggestions");
+		assertEquals(1, suggestions.size());
+		Map<?, ?> file = (Map<?, ?>) suggestions.get(0);
+		assertEquals("file", file.get("kind"));
+		assertEquals("teams-files", file.get("source"));
+		assertEquals("item", file.get("id"));
+		assertEquals("team-drive", file.get("driveId"));
+	}
+
+	@Test
 	void aPlaceThatCannotBeSearchedIsSaidAndTheOthersStillAnswer() {
 		when(model.ask(anyString(), anyString(), any(), anyMap())).thenReturn(new AskStringModelEngineResponse(PLAN, 0, 0))
 				.thenReturn(new AskStringModelEngineResponse("{\"picks\": [{\"id\": \"i1\", \"reason\": \"Fits\"}]}", 0,
@@ -254,11 +311,12 @@ class WorkTwinSuggestUnitTests {
 				.of(Map.of("id", "item-1", "name", "Apollo plan.docx", "isFolder", false));
 
 		Map<String, Object> out = WorkTwinSuggest.suggest(user, "Apollo", null, model, folders, fails, fails, files,
-				chatId -> null);
+				fails, chatId -> null, Set.of());
 
 		assertEquals(1, ((List<?>) out.get("suggestions")).size());
 		assertEquals(List.of("Outlook could not be searched: Graph returned HTTP 403",
-				"Teams chats could not be searched: Graph returned HTTP 403"), out.get("notes"));
+				"Teams chats could not be searched: Graph returned HTTP 403",
+				"Teams files could not be searched: Graph returned HTTP 403"), out.get("notes"));
 
 		// nothing searched is a failure, not an empty list
 		when(model.ask(anyString(), anyString(), any(), anyMap())).thenReturn(new AskStringModelEngineResponse(PLAN, 0, 0));

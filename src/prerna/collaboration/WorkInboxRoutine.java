@@ -125,8 +125,8 @@ public final class WorkInboxRoutine {
 		inputs.put("sections", config.get("sections"));
 		inputs.put("priority_count", ((Number) config.get("priorityCount")).intValue());
 		inputs.put("write_drafts", config.get("writeDrafts"));
-		// approval requests get a review for the owner, never a drafted answer to the requester
-		inputs.put("skip_reply_subjects", WorkExpenseRoutine.SUBJECTS);
+		// Keep the daily brief's existing exclusion for approval requests.
+		inputs.put("skip_reply_subjects", List.of("Meeting Approval", "Business Approval"));
 		// the routines the owner added as sections run under their own time limit; the brief waits that and a minute
 		inputs.put("section_wait_seconds", WorkRoutine.timeoutMinutes() * 60 + 60);
 		inputs.put("brain_enabled", CollaborationUtils.brainEnabled());
