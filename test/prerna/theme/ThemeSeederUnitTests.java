@@ -107,6 +107,14 @@ class ThemeSeederUnitTests {
 	}
 
 	@Test
+	void adminThemeIdsAreUnique() throws Exception {
+		var creator = new ThemeOwlCreator(prerna.util.sql.SqlQueryUtilFactory.initialize(prerna.util.sql.RdbmsTypeEnum.H2_DB));
+		creator.createColumnsAndTypes(prerna.util.sql.SqlQueryUtilFactory.initialize(prerna.util.sql.RdbmsTypeEnum.H2_DB));
+		assertTrue(creator.getIndexes().stream().anyMatch(index -> index.unique()
+				&& index.tableName().equals("ADMIN_THEME") && index.columns().equals(java.util.List.of("ID"))));
+	}
+
+	@Test
 	void invalidJsonWritesNothingAndKeepsTheOldSeedId() throws Exception {
 		try (var db = database();
 				var playground = org.mockito.Mockito.mockStatic(PlaygroundThemeUtils.class);

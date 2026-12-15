@@ -107,12 +107,21 @@ public final class ThemeSeeder {
 	 * @throws Exception when the JSON is invalid or the write fails; nothing is written then
 	 */
 	static boolean seedIfChanged(IRDBMSEngine themeDb, Reader reader) throws Exception {
+		return seed(themeDb, reader) > 0;
+	}
+
+	/**
+	 * Writes the themes read from {@code reader} unless the seed id is the one stored.
+	 *
+	 * @return the number of themes written; 0 when the seed id was already applied
+	 */
+	private static int seed(IRDBMSEngine themeDb, Reader reader) throws Exception {
 		JsonObject seed = parse(reader);
 		String seedId = seed.get("id").getAsString();
 		String applied = QueryExecutionUtility.queryOne(themeDb, "SELECT SEED_ID FROM THEME_SEED",
 				QueryExecutionUtility.NO_PARAMETERS, result -> result.getString(1));
 		if (seedId.equals(applied)) {
-			return false;
+			return 0;
 		}
 
 		QueryExecutionUtility.write(themeDb, connection -> {
@@ -147,7 +156,7 @@ public final class ThemeSeeder {
 		// a seeded theme may be the active one
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
 		CollaborationBrand.refresh();
-		return true;
+		return seed.getAsJsonArray("themes").size();
 	}
 
 	/**
