@@ -85,7 +85,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 	private static final int SUMMARY_MAX_TOKENS = 12_000;
 	private static final double SUMMARY_MAX_WINDOW_RATIO = 0.05;
 
-	// a write landed in the room after the message being compacted; the caller may retry
+	// returned when another write beat the compaction
 	public static final String NEWER_MESSAGE_ERROR = "A newer message is in this room. Compact again from the latest reply.";
 	public static final String ROOM_BUSY_ERROR = "The room is busy. Compact again when the reply finishes.";
 
@@ -143,7 +143,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			return new NounMetadata(emptyResult, PixelDataType.MAP);
 		}
 
-		// compaction starts from the room's newest message, or the summary would miss what came after
+		// only the last message can be compacted
 		if (!parentMessageId.equals(messages.getLast().getMessageId())) {
 			Map<String, Object> stale = new HashMap<>();
 			stale.put("success", false);
@@ -290,7 +290,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		// span (to avoid double counting)
 		toolPruneResponse.setTokensInMessage(65);
 
-		// saved under the room's write lock from the latest saved copy, so a write that landed meanwhile is kept
+		// skip the save if a message arrived meanwhile
 		return saveUnderLock(room, branch.getLast().getMessageId(), result, () -> {
 			List<AbstractMessage> messages = room.getMessages();
 			String branchLeafMessageId = branch.getLast().getMessageId();
@@ -484,8 +484,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		compactedResponse.setTokensInMessage(
 				summaryResponse.getTokensInMessage() + lastMessagesTokenCount - beforeSummaryTokenCount);
 
-		// the summary call is slow; save under the room's write lock from the latest saved copy, and refuse
-		// when a message arrived meanwhile
+		// skip the save if a message arrived during the summary call
 		return saveUnderLock(room, messageId, result, () -> {
 			List<AbstractMessage> messages = room.getMessages();
 			messages.add(compactedMessage);
@@ -515,7 +514,7 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		});
 	}
 
-	// lock, reload, check the leaf is still newest, then run save; the lock waits a few seconds at most
+	// lock the room, reload it, and save only if leafMessageId is still the last message
 	private Map<String, Object> saveUnderLock(Room room, String leafMessageId, Map<String, Object> result,
 			Supplier<Map<String, Object>> save) {
 		RoomMessageStore.RoomMutationLock lock;
