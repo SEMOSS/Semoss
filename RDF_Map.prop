@@ -310,30 +310,53 @@ USER_TRACKING_METHOD	GEOIP2
 # ------------------------------------------------------------
 # Collaboration (Brain/Work)
 # ------------------------------------------------------------
-#COLLABORATION (Brain/Work) classifier engine id and optional per-engine cutoffs JSON
+# every key below is set from the env var of the same name by setCollaborationProperties.sh; blank uses the
+# default in brackets
+#true turns on Brain pre-ingestion, Topics and auto-built Work; false is live mode
+COLLAB_BRAIN	false
+#classifier engine id and optional per-engine cutoffs JSON
 COLLAB_CLASSIFIER_ENGINE_ID
 COLLAB_CLASSIFIER_CUTOFFS
-#COLLABORATION (Brain/Work) text model: an engine id users can view; blank turns Brain's text features off
+#classifier context window per engine as JSON, {"<engine id>": <tokens>} [built-in]
+COLLAB_CLASSIFIER_WINDOW
+#text model: an engine id users can view; blank turns Brain's text features off
 COLLAB_LLM_ENGINE_ID
-# Brain pre-ingestion, Topics, and background auto-built Work (true default; false = live mode)
-COLLAB_BRAIN	true
-#COLLABORATION tuning; blank uses the default in brackets
+#reasoning effort sent with Work's model calls (low, medium, high) [none]; grouping candidates into work items
+#may use its own [the first one]
+COLLAB_WORK_REASONING_EFFORT
+COLLAB_WORK_GROUP_EFFORT
+#false keeps a done claim to steps of its own thread [true]
+COLLAB_WORK_CLOSE_ACROSS
+#how many run at once: thread classifier [8, max 32], work items [3, max 16], work extraction [5, max 16]
+COLLAB_CLASSIFY_PARALLEL
+COLLAB_WORK_ITEMS_PARALLEL
+COLLAB_WORK_EXTRACT_PARALLEL
 #minutes a routine's agent step may run [10]
 COLLAB_ROUTINE_TIMEOUT_MINUTES
 #characters of recalled memory added to a prompt [4000]
 COLLAB_MEMORY_PROMPT_CHARS
+#active compiled pages in an owner's llm-wiki notes bundle [40]
+COLLAB_WIKI_MAX_PAGES
+#hours between looks for new topics in incoming mail [24, 0 turns it off]
+COLLAB_TOPIC_WATCH_HOURS
+#topic search: words, judged or classified [words]; messages read per question [200], from each conversation [25],
+#and threads reading at once [6]
+COLLAB_TOPIC_SEARCH_MODE
+COLLAB_TOPIC_SEARCH_MAX_MESSAGES
+COLLAB_TOPIC_SEARCH_PER_CONVERSATION
+COLLAB_TOPIC_SEARCH_THREADS
 #size limit for one email attachment Brain handles, in MB [10]
 COLLAB_ATTACHMENT_MAX_MB
 #files sent with a delegation to a person: how many [10], MB each [25], MB in total [100]
 COLLAB_DELEGATION_MAX_FILES
 COLLAB_DELEGATION_MAX_FILE_MB
 COLLAB_DELEGATION_MAX_TOTAL_MB
-#classifier context window per engine as JSON, {"<engine id>": <tokens>} [built-in]
-COLLAB_CLASSIFIER_WINDOW
-#how many run at once: thread classifier [8, max 32], work items [3, max 16], work extraction [5, max 16]
-COLLAB_CLASSIFY_PARALLEL
-COLLAB_WORK_ITEMS_PARALLEL
-COLLAB_WORK_EXTRACT_PARALLEL
+#Digital Twin avatars: true shows the options [false], made by this image model's engine id
+COLLAB_AVATAR_GENERATION_ENABLED
+COLLAB_AVATAR_ENGINE_ID
+#sensitivity label put on every Outlook draft [none]: sent uses the label the owner most often put on their recent
+#sent mail, or give a label id to use that one
+OUTLOOK_DRAFT_LABEL
 
 # ------------------------------------------------------------
 # Agents
