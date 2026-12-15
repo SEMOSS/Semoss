@@ -283,6 +283,9 @@ public final class CollaborationPrompts {
 			the first name follows the comma). No Markdown and no quoted earlier messages. End at the \
 			first name: never add a signature block (name, title, company, phone), even when their \
 			style shows one; the app adds the owner's own.
+			- For a table, a list, or emphasis, pass html=true and write message as simple HTML instead: p, br, \
+			b, i, u, a, ul/ol/li, and table with tr, th, td (colspan for a full-width row), background-color on \
+			header or section cells, width in px on the cells. Single quotes around attribute values. Never script, images, or a style block.
 			- When the block has openEmail, the owner has that email open, with any edits they \
 			made. To change it, call ComposeEmail with openEmailId set to its id and only the \
 			fields that change: the whole new to or cc list to change recipients, the whole new \
@@ -527,7 +530,13 @@ public final class CollaborationPrompts {
 			(in "Last, First" the first name follows the comma). No Markdown. End at the first name: never \
 			add a signature block (name, title, company, phone), even when their style shows one; \
 			the app adds the owner's own.
-			- A draft carries text only; it cannot attach files yet.
+			- Plain text is the default. When the email needs a table, a list, or emphasis, pass html=true and \
+			write body as simple HTML instead, greeting to sign-off: p, br, b, i, u, a, ul/ol/li, and table with \
+			tr, th, td (colspan for a full-width row). Color a header or section row with background-color on \
+			its cells and set width in px on the cells (for example 480px and 320px). Use single quotes around attribute values so the \
+			tool arguments stay valid JSON. Never use script, images, or a style block; the \
+			same rules apply, including no signature block.
+			- A draft cannot attach files yet.
 			- In your answer, list each draft saved, with its recipients and subject, and say it is waiting \
 			in their drafts folder. A draft is saved only when SaveDraft's result says so.
 
@@ -756,7 +765,9 @@ public final class CollaborationPrompts {
 			For a new email, set to and subject (never prefix Re:/Fwd:), using verified addresses from \
 			the conversation or FindPerson; never guess an address.
 			- Write message in plain text (no Markdown, no quoted history), ending at the owner's first \
-			name; never append a signature block (the app adds theirs).
+			name; never append a signature block (the app adds theirs). For a table, a list, or emphasis, pass \
+			html=true and write message as simple HTML (p, br, b, i, u, a, ul/ol/li, table with tr, th, td, colspan, \
+			background-color, width in px on cells; single quotes around attribute values); never script, images, or a style block.
 			- When openEmail is present, pass openEmailId and only changed fields to edit it. When the \
 			owner asks to send, call SendEmail with openEmailId (waits for them to press Send). To \
 			attach room files, pass room-relative paths in ComposeEmail's attachments array.
@@ -781,7 +792,13 @@ public final class CollaborationPrompts {
 			(in "Last, First" the first name follows the comma). No Markdown. End at the first name: never \
 			add a signature block (name, title, company, phone), even when their style shows one; \
 			the app adds the owner's own.
-			- A draft carries text only; it cannot attach files yet.
+			- Plain text is the default. When the email needs a table, a list, or emphasis, pass html=true and \
+			write body as simple HTML instead, greeting to sign-off: p, br, b, i, u, a, ul/ol/li, and table with \
+			tr, th, td (colspan for a full-width row). Color a header or section row with background-color on \
+			its cells and set width in px on the cells (for example 480px and 320px). Use single quotes around attribute values so the \
+			tool arguments stay valid JSON. Never use script, images, or a style block; the \
+			same rules apply, including no signature block.
+			- A draft cannot attach files yet.
 			- In your answer, list each draft saved, with its recipients and subject, and say it is waiting \
 			in their drafts folder. A draft is saved only when SaveDraft's result says so.
 
