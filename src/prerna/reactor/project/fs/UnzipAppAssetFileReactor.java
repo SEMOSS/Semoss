@@ -30,6 +30,8 @@ package prerna.reactor.project.fs;
 import java.io.File;
 import java.io.IOException;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 import org.json.JSONObject;
 
@@ -37,6 +39,7 @@ import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
@@ -89,6 +92,10 @@ public class UnzipAppAssetFileReactor extends AbstractReactor {
 
 		Map<String, String> extractedNames;
 		try {
+			// a Digital Twin's files are capped, and what a zip holds is counted whole, whatever it replaces
+			try (ZipFile zip = new ZipFile(zipFile)) {
+				WorkTwinFiles.requireRoom(project, zip.stream().mapToLong(ZipEntry::getSize).sum());
+			}
 			extractedNames = ZipUtils.unzip(zipFileLocation, zipFile.getParent(),
 					getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false));
 		} catch (IOException e) {
