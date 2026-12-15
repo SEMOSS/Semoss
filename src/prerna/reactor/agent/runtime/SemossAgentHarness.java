@@ -962,6 +962,12 @@ public class SemossAgentHarness implements IAgentHarness {
 			}
 		}
 
+		// the room was busy or changed; the run goes on and the next turn checks again
+		if (results.stream().anyMatch(CompactRoomMessagesReactor::isConcurrentWriteFailure)) {
+			return handleUnavailableCompaction(ctx, contextTokens, contextWindow,
+					"the room was busy or changed during compaction");
+		}
+
 		// Every strategy the reactor ran failed
 		throw new IllegalStateException(autoCompactionDiagnostic(ctx, contextTokens, contextWindow,
 				"existing compaction reactor returned failure: " + results));
