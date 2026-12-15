@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -58,6 +59,7 @@ import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.reactor.AbstractReactor;
 import prerna.reactor.ReactorDefinition;
+import prerna.reactor.agent.run.AgentRunService;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -86,6 +88,14 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 
 	private static final Set<String> VALID_COMPACTION_TYPES = new HashSet<>(Arrays.asList("TOOL_PRUNE", "SUMMARY"));
 
+	// set by the agent harness, whose run already holds the room
+	private boolean roomHeld = false;
+
+	/** The caller already holds the room, so this reactor must not claim it again. */
+	public void assumeRoomHeld() {
+		this.roomHeld = true;
+	}
+
 	public CompactRoomMessagesReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.ROOM_ID.getKey(), ReactorKeysEnum.PARENT_MESSAGE_ID.getKey(),
 				COMPACTION_TYPES_KEY, };
@@ -104,12 +114,22 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 		ModelInferenceLogsUtils.validUserRoom(roomId, userIdAndType);
 
+		// the agent harness holds the room for its run; any other caller takes it alone
+		if (this.roomHeld) {
+			return compactInRoom(user, roomId);
+		}
+		// agent runs for the room wait until compaction ends
+		return AgentRunService.get()
+				.runExclusiveInRoom("compaction:" + UUID.randomUUID(), roomId, () -> compactInRoom(user, roomId))
+				.orElseThrow(() -> new IllegalStateException(
+						"Cannot compact: a reply is being written in this room. Try again when it finishes."));
+	}
+
+	private NounMetadata compactInRoom(User user, String roomId) {
 		String parentMessageId = this.keyValue.get(ReactorKeysEnum.PARENT_MESSAGE_ID.getKey());
 		if (parentMessageId == null || parentMessageId.isEmpty()) {
 			throw new IllegalArgumentException("Parent Message ID is required");
 		}
-
-		// consider validating the parentMessageId is a leaf node - FE blocks for now
 
 		Set<String> requestedTypes = getCompactionTypes();
 		for (String type : requestedTypes) {
@@ -132,6 +152,12 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 			emptyResult.put("success", false);
 			emptyResult.put("types", new ArrayList<>());
 			return new NounMetadata(emptyResult, PixelDataType.MAP);
+		}
+
+		// a message that arrived after parentMessageId would be left out of the summary
+		if (!parentMessageId.equals(messages.getLast().getMessageId())) {
+			throw new IllegalArgumentException("Cannot compact: message " + parentMessageId
+					+ " is not the latest in this room. Compact from the latest reply.");
 		}
 
 		String modelId = null;
@@ -465,6 +491,12 @@ public class CompactRoomMessagesReactor extends AbstractReactor {
 				summaryResponse.getTokensInMessage() + lastMessagesTokenCount - beforeSummaryTokenCount);
 
 		List<AbstractMessage> messages = room.getMessages();
+		// the summary call is slow; a message that arrived meanwhile is not in it
+		if (!messages.getLast().getMessageId().equals(messageId)) {
+			result.put("success", false);
+			result.put("error", "A newer message arrived while summarizing. Compact again from the latest reply.");
+			return result;
+		}
 		messages.add(compactedMessage);
 		messages.add(compactedResponse);
 

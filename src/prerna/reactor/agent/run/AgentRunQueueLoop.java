@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import org.apache.logging.log4j.CloseableThreadContext;
 import org.apache.logging.log4j.LogManager;
@@ -418,6 +419,33 @@ final class AgentRunQueueLoop {
 	 * start, in milliseconds since the epoch.
 	 */
 	private record DeliveryRetry(int attempts, long nextAttemptAtMs) {
+	}
+
+	/**
+	 * Runs {@code work} on the calling thread while holding the room alone, on this
+	 * server and across servers. A submitted run for the room waits until it ends.
+	 *
+	 * @return the work's result, or empty when a run or delivery holds the room
+	 */
+	<T> Optional<T> runExclusive(String workId, String roomId, Supplier<T> work) {
+		Optional<AgentRunRegistry.ActiveRun> claim = activeRuns.claimRoom(workId, roomId);
+		if (claim.isEmpty()) {
+			return Optional.empty();
+		}
+		AgentRunRegistry.ActiveRun activeRun = claim.get();
+		try {
+			ClusterRoomTurnLock.RoomTurnLease lease = ClusterRoomTurnLock.tryClaim(workId, roomId);
+			if (lease == null) {
+				// Another server holds the room's turn
+				return Optional.empty();
+			}
+			activeRun.attachLease(lease);
+			return Optional.of(work.get());
+		} finally {
+			// Frees the room, then wakes the loop so a waiting run starts at once
+			activeRun.close();
+			signal();
+		}
 	}
 
 	/**
