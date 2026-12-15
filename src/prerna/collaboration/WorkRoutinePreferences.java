@@ -56,12 +56,7 @@ public final class WorkRoutinePreferences {
 					+ "of its sections, and what comes first in a list. They also shape how its reply drafts and "
 					+ "meeting notes are written (tone, length, language). They cannot make it gather anything new "
 					+ "or change its layout: for something the brief does not have, add a section, a routine created "
-					+ "with CreateRoutine and delivery brief, which the brief runs and prints under its name."),
-			new Routine(WorkAgendaRoutine.KIND, "the agendas' topics, columns, length and language."),
-			new Routine(WorkEventPlanningRoutine.KIND, "how each sitting's lineup is planned (topics, presenters, "
-					+ "minutes) and what its digest says."),
-			new Routine(WorkWikiRoutine.KIND, "which notes, mail, or topics to focus on or skip during "
-					+ "weekly notes maintenance, and how its report is formatted."));
+					+ "with CreateRoutine and delivery brief, which the brief runs and prints under its name."));
 
 	/** The ids of the routines that take preferences. */
 	public static final List<String> ROUTINE_IDS = ROUTINES.stream().map(routine -> routine.kind().id()).toList();
@@ -71,9 +66,9 @@ public final class WorkRoutinePreferences {
 			The owner's routines below each keep preferences: free text of theirs, which they can also edit in the \
 			Preferences box in Routines. A routine reads its own preferences on every run and never reads memories.
 			- A lasting wish about what one of these routines shows or how it writes ("in the future, do not show \
-			me ...", "from now on keep the drafts shorter", "skip the vendor newsletters", "write the agendas in \
-			Spanish") is a change to that routine's preferences, never a memory. Call SetRoutinePreferences in the \
-			same turn, and do not call Remember for it: a memory changes nothing in a routine's results. The owner \
+			me ...", "from now on keep the drafts shorter", "skip the vendor newsletters") is a change to that routine's \
+			preferences, never a memory. Call SetRoutinePreferences in the same turn, and do not call Remember \
+			for it: a memory changes nothing in a routine's results. The owner \
 			approves the new text on a card before it is saved. Use the tool only when the owner is talking about \
 			that routine or its results, not for how you answer in this chat.
 			- preferences replaces the routine's whole text. Start from its current preferences below, keep what \

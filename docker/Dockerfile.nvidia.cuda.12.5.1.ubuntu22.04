@@ -11,12 +11,14 @@ ARG TOMCAT_VERSION=11.0.30
 #   --build-arg TOMCAT_TAG_SUFFIX=-fips
 # for the FIPS 140-3 variant. Only the SUFFIX crosses the workflow boundary, so
 # TOMCAT_VERSION above stays the single source of truth for the version.
-# A -fips base MUST be paired with SEMOSS_FIPS=true, or the war brings its own
-# BouncyCastle into WEB-INF/lib beside the validated bc-fips and the result
-# boots cleanly while being non-compliant.
+# A -fips base MUST be paired with SEMOSS_FIPS=true, or update_latest_dev.sh
+# unpacks the standard libraries tarball, whose BouncyCastle -fips jars land in
+# WEB-INF/lib beside the bc-fips the base puts on the system classloader, and
+# the result boots cleanly while being non-compliant.
 ARG TOMCAT_TAG_SUFFIX=
 ARG JAVA_HOME=/usr/lib/jvm/zulu25
-ARG MAVEN_HOME=/opt/apache-maven-3.10.0
+# The Maven folder tomcat_builder installs (MAVEN_VERSION in Dockerfile.tomcat)
+ARG MAVEN_HOME=/opt/apache-maven-3.10.3
 
 #setting up the tomcat builder for later below. this is for env var expansion.
 FROM quay.io/semoss/tomcat-builder:${TOMCAT_VERSION}${TOMCAT_TAG_SUFFIX} AS tomcat_builder
@@ -55,8 +57,9 @@ ARG TOMCAT_VERSION
 ARG JAVA_HOME
 ARG MAVEN_HOME
 ARG SEMOSS_VERSION
-# Selects the fips / libraries-fips Maven classifiers in
-# update_latest_dev.sh. Must be true whenever TOMCAT_TAG is a -fips tag.
+# Makes update_latest_dev.sh unpack Monolith's libraries-fips tarball
+# (-Dmonolith.lib.classifier=libraries-fips). Must be true whenever
+# TOMCAT_TAG_SUFFIX is -fips.
 ARG SEMOSS_FIPS=false
 ENV JAVA_HOME=${JAVA_HOME}
 ENV TOMCAT_HOME=/opt/apache-tomcat-${TOMCAT_VERSION}

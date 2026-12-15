@@ -27,26 +27,37 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import prerna.collaboration.WorkExpenseRoutine;
+import java.util.Map;
+
+import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-public class WorkGetExpenseRoutineReactor extends AbstractCollaborationReactor {
-	public WorkGetExpenseRoutineReactor() {
-		this.keysToGet = new String[] {};
+public class WorkRunExecutiveEmailRoutineReactor extends AbstractCollaborationReactor {
+	private static final String NOW = "now";
+	private static final String MANUAL = "manual";
+
+	public WorkRunExecutiveEmailRoutineReactor() {
+		this.keysToGet = new String[] { NOW, MANUAL };
+		this.keyRequired = new int[] { 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
 		getUser();
-		return mapResult(WorkExpenseRoutine.get(this.insight));
+		if (Boolean.TRUE.equals(getBoolean(NOW))) {
+			WorkExecutiveEmailRoutine.runNow(this.insight.getUser());
+			return mapResult(Map.of("status", "started"));
+		}
+		return mapResult(WorkExecutiveEmailRoutine.run(this.insight, Boolean.TRUE.equals(getBoolean(MANUAL))));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Returns the signed-in user's expense review routine: its settings, guideline documents folder id, "
-						+ "the mail subjects that start a review, and the latest review")
-				.noKeys();
+		return super.getReactorDefinition()
+				.description("Runs the opted-in Executive Email Assistant for the signed-in user without sending mail")
+				.key(NOW, key -> key.type(Boolean.class).description("Start a run now on the scheduler"))
+				.key(MANUAL, key -> key.type(Boolean.class).description("Set by the scheduler for an off-schedule run"))
+				.output(Map.class, "Run status");
 	}
 }

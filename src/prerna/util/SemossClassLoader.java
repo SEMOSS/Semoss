@@ -85,7 +85,8 @@ public class SemossClassLoader extends ClassLoader {
 	 * work on the system databases for the platform's own start up.
 	 * EngineCloneUtility copies any engine, with its stored secrets,
 	 * InsightsRDBMSUtils opens any app's insights database, ProjectRemoteMCP points
-	 * any project's MCP at an external server, and EngineSyncUtility and
+	 * any project's MCP at an external server, PrivateKeyJwtProfile reads signing
+	 * approvals for the server, and EngineSyncUtility and
 	 * ProjectSyncUtility close any open engine, hold the lock that loads an engine
 	 * or a project, and keep every engine's cached metamodel, all for the reactors
 	 * that check the user first. AbstractFileWatcher and the smss watchers that
@@ -101,7 +102,7 @@ public class SemossClassLoader extends ClassLoader {
 			"prerna.util.SystemDatabaseSchemaUtils", "prerna.util.EngineCloneUtility", "prerna.util.InsightsRDBMSUtils",
 			"prerna.util.EngineSyncUtility", "prerna.util.ProjectSyncUtility", "prerna.util.AbstractFileWatcher",
 			"prerna.util.ProjectWatcher", "prerna.util.SMSSWebWatcher", "prerna.util.SMSSNoInitEngineWatcher",
-			"prerna.project.impl.ProjectRemoteMCP");
+			"prerna.project.impl.ProjectRemoteMCP", "prerna.project.impl.PrivateKeyJwtProfile");
 
 	/**
 	 * Platform packages project reactor code can never use, as name prefixes: the
