@@ -45,6 +45,7 @@ import prerna.util.Constants;
  * keys masked. A value is masked in a URL query ({@code ?key=value}), a JSON
  * string property ({@code "key":"value"}) or an assignment ({@code key=value})
  * when {@link SensitiveKeys#isSensitiveKey(String)} says its key is secret.
+ * Digital Twin picture arguments are masked only inside their avatar calls.
  */
 @Plugin(name = "MaskMsg", category = PatternConverter.CATEGORY)
 @ConverterKeys({ "maskMsg" })
@@ -54,6 +55,10 @@ public class MaskingPatternConverter extends LogEventPatternConverter {
 	private static final Pattern JSON_PROPERTY = Pattern.compile("(\"\\s*([A-Za-z0-9_.-]+)\\s*\"\\s*:\\s*\")[^\"]*\"");
 	private static final Pattern ASSIGNMENT = Pattern
 			.compile("(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\\s*=\\s*([^,&\\s]+)");
+	private static final Pattern TWIN_CALL = Pattern
+			.compile("\\bWork(?:GenerateTwinAvatar|SaveTwinStudio|SaveMainTwin)\\s*\\(");
+	private static final Pattern TWIN_PICTURE = Pattern.compile(
+			"[(,]\\s*(?:reference|headshot|body|image)\\s*=\\s*(?:\\[\\s*)?[\"']?([A-Za-z0-9+/]++={0,2})[\"']?");
 
 	protected MaskingPatternConverter() {
 		super("maskMsg", "maskMsg");
@@ -75,7 +80,7 @@ public class MaskingPatternConverter extends LogEventPatternConverter {
 		if (message == null || message.isEmpty()) {
 			return message;
 		}
-		String masked = QUERY_PARAMETER.matcher(message)
+		String masked = QUERY_PARAMETER.matcher(maskTwinPictures(message))
 				.replaceAll(m -> Matcher.quoteReplacement(SensitiveKeys.isSensitiveKey(m.group(2))
 						? m.group(1) + m.group(2) + "=" + Constants.SENSITIVE_INFO_MASK
 						: m.group()));
@@ -84,6 +89,45 @@ public class MaskingPatternConverter extends LogEventPatternConverter {
 						SensitiveKeys.isSensitiveKey(m.group(2)) ? m.group(1) + Constants.SENSITIVE_INFO_MASK + "\""
 								: m.group()));
 		return maskAssignments(masked);
+	}
+
+	// META omits the statement from an insight's recipe, but the log still gets the complete Pixel. Strip
+	// pictures before running the general patterns over megabytes of base64. Quoted names and descriptions can
+	// contain commas, parentheses and escaped quotes. Stop at the end of each call, even in a batch.
+	static String maskTwinPictures(String message) {
+		if (message == null || !message.contains("Work")) {
+			return message;
+		}
+		Matcher call = TWIN_CALL.matcher(message);
+		Matcher picture = TWIN_PICTURE.matcher(message);
+		StringBuilder masked = null;
+		int copied = 0;
+		int i = 0;
+		while (i < message.length() && call.find(i)) {
+			char quote = 0;
+			for (i = call.end() - 1; i < message.length(); i++) {
+				char c = message.charAt(i);
+				if (quote != 0) {
+					if (c == '\\') {
+						i++;
+					} else if (c == quote) {
+						quote = 0;
+					}
+				} else if (c == '"' || c == '\'') {
+					quote = c;
+				} else if (c == ')') {
+					break;
+				} else if ((c == '(' || c == ',') && picture.region(i, message.length()).lookingAt()) {
+					if (masked == null) {
+						masked = new StringBuilder();
+					}
+					masked.append(message, copied, picture.start(1)).append(Constants.SENSITIVE_INFO_MASK);
+					copied = picture.end(1);
+					i = picture.end() - 1;
+				}
+			}
+		}
+		return masked == null ? message : masked.append(message, copied, message.length()).toString();
 	}
 
 	/**

@@ -2,6 +2,7 @@ import base64, io, uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
+from openai import Timeout
 from smss_thread_local import get_smss_stream
 
 from .openai_image_models import (
@@ -45,7 +46,10 @@ class OpenAiImageClient:
 
             model_settings = self.client.model_settings
             if getattr(model_settings, "global_param_override", None):
-                param_map.update(model_settings.global_param_override)
+                # Only an explicit call can opt into shorter SDK transport limits.
+                for key, value in model_settings.global_param_override.items():
+                    if key not in ("timeout", "max_retries"):
+                        param_map[key] = value
 
             prompt = self._build_prompt(semoss_messages)
             if not prompt:
@@ -86,12 +90,26 @@ class OpenAiImageClient:
 
     # --------------------------- task dispatch ---------------------------
 
+    def _images(self, config: Union[ImageGenerationConfig, ImageEditConfig]):
+        client = self.client.client
+        options = {}
+        if config.timeout is not None:
+            # A scalar timeout would also lengthen the SDK's short connect timeout.
+            limits = Timeout(client.timeout).as_dict()
+            for phase, value in limits.items():
+                if value is None or value > config.timeout:
+                    limits[phase] = config.timeout
+            options["timeout"] = Timeout(**limits)
+        if config.max_retries is not None:
+            options["max_retries"] = min(client.max_retries, config.max_retries)
+        if options:
+            client = client.with_options(**options)
+        return client.images
+
     def _generate_image(self, param_map: Dict[str, Any]):
         _, config_cls = TASK_PARAMS[OpenAIImageTaskType.GENERATE]
         config: ImageGenerationConfig = config_cls.model_validate(param_map)
-        return self.client.client.images.generate(
-            **config.model_dump(exclude_none=True)
-        )
+        return self._images(config).generate(**config.model_dump(exclude_none=True))
 
     def _edit_image(self, param_map: Dict[str, Any], input_images: List[bytes]):
         if not input_images:
@@ -108,7 +126,7 @@ class OpenAiImageClient:
         request["image"] = self._to_file_objects(input_images)
         if request.get("mask") is not None:
             request["mask"] = self._to_file_objects(request["mask"])
-        return self.client.client.images.edit(**request)
+        return self._images(config).edit(**request)
 
     @staticmethod
     def _resolve_task_type(
