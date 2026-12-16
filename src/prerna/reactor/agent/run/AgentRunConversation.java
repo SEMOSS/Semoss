@@ -221,6 +221,10 @@ public final class AgentRunConversation {
 				|| run.request() == null || !AgentRunService.isSemossHarness(run.request().getHarnessType())) {
 			return false;
 		}
+		// A message its sender removed while it waited never ran, so it has no turn
+		if (AgentRunStore.getQueueState(runId) != null) {
+			return false;
+		}
 		// Read before waiting for the lock: a cancelled run's text is kept on its
 		// row here, so a later save has it even when this one gives up
 		String text = replyText(run);
