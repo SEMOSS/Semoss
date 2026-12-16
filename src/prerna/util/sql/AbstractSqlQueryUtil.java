@@ -526,6 +526,35 @@ public abstract class AbstractSqlQueryUtil {
 		return null;
 	}
 
+	/**
+	 * A query for the primary keys of every table in a schema, for databases where
+	 * that is faster than JDBC's call per table. The query takes one parameter, the
+	 * schema name, and returns two columns: the table and the key column. Rows are
+	 * ordered by table and by the column's position in the key.
+	 *
+	 * @param catalog the catalog the schema is in
+	 * @return the query, or null when the database has none, so the keys are read
+	 *         a table at a time
+	 */
+	public String getBulkPrimaryKeysQuery(String catalog) {
+		return null;
+	}
+
+	/**
+	 * A query for the foreign keys of every table in a schema, for databases where
+	 * that is faster than JDBC's call per table. The query takes one parameter, the
+	 * schema name of the table the keys point to, and returns four columns: the
+	 * table pointed to, its column, the table that holds the foreign key, and its
+	 * column. Rows are ordered by table and by the column's position in the key.
+	 *
+	 * @param catalog the catalog the schema is in
+	 * @return the query, or null when the database has none, so the keys are read
+	 *         a table at a time
+	 */
+	public String getBulkExportedKeysQuery(String catalog) {
+		return null;
+	}
+
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
 	/////////////////////////////////////////////////////////////////////////////////////
@@ -2334,9 +2363,7 @@ public abstract class AbstractSqlQueryUtil {
 				if (deleteTable) {
 					owlEngine.removeConcept(tableName);
 				} else {
-					for (String column : updates.get(tableName)) {
-						owlEngine.removeProp(tableName, column);
-					}
+					owlEngine.removeProps(Map.of(tableName, updates.get(tableName)));
 				}
 				// store the metadata
 				meta.addSuccessfulUpdate(tableName);

@@ -35,15 +35,19 @@ import java.nio.charset.StandardCharsets;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.Hashtable;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Vector;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.openrdf.model.Literal;
+import org.openrdf.model.Statement;
 import org.openrdf.model.URI;
 import org.openrdf.model.Value;
 import org.openrdf.model.ValueFactory;
@@ -61,6 +65,7 @@ import org.openrdf.query.UpdateExecutionException;
 import org.openrdf.repository.Repository;
 import org.openrdf.repository.RepositoryConnection;
 import org.openrdf.repository.RepositoryException;
+import org.openrdf.repository.RepositoryResult;
 import org.openrdf.repository.sail.SailRepository;
 import org.openrdf.rio.RDFFormat;
 import org.openrdf.rio.RDFHandlerException;
@@ -504,6 +509,80 @@ public class RDFFileSesameEngine extends AbstractDatabaseEngine implements ISesa
 		if (f.exists() && f.isFile()) {
 			f.delete();
 		}
+	}
+
+	/**
+	 * Removes every statement that has one of the URIs as its subject or its
+	 * object, and commits once. The statements are found by the store's own subject
+	 * and object indexes, so this takes a lookup for each URI and not a scan of the
+	 * whole store. They are removed together in one transaction, since each commit
+	 * makes the RDFS inferencer work through the whole store again, which costs the
+	 * same for a removal of one statement as for a thousand.
+	 *
+	 * @param uris the URIs of the nodes, such as concepts or properties
+	 * @return how many statements were removed, 0 when there were none or the
+	 *         removal failed
+	 */
+	public int removeStatementsAround(Collection<String> uris) {
+		if (uris.isEmpty()) {
+			return 0;
+		}
+		try {
+			if (!rc.isActive()) {
+				rc.begin();
+			}
+
+			// a statement that has a node as both subject and object, or that joins two
+			// of the nodes, is held once
+			Set<Statement> statements = new LinkedHashSet<>();
+			for (String uri : uris) {
+				URI node = vf.createURI(uri);
+				RepositoryResult<Statement> downstream = rc.getStatements(node, null, null, false);
+				try {
+					while (downstream.hasNext()) {
+						statements.add(downstream.next());
+					}
+				} finally {
+					downstream.close();
+				}
+				RepositoryResult<Statement> upstream = rc.getStatements(null, null, node, false);
+				try {
+					while (upstream.hasNext()) {
+						statements.add(upstream.next());
+					}
+				} finally {
+					upstream.close();
+				}
+			}
+
+			rc.remove(statements);
+			rc.commit();
+			return statements.size();
+		} catch (RepositoryException e) {
+			classLogger.error("Failed to remove the statements around {} nodes", uris.size(), e);
+			try {
+				if (rc.isActive()) {
+					rc.rollback();
+				}
+			} catch (RepositoryException rollbackError) {
+				classLogger.error("Failed to roll back the removal of the statements around {} nodes", uris.size(),
+						rollbackError);
+			}
+			return 0;
+		}
+	}
+
+	/**
+	 * Removes every statement that has the URI as its subject or its object, and
+	 * commits.
+	 *
+	 * @param uri the URI of the node, such as a concept or a property
+	 * @return how many statements were removed, 0 when there were none or the
+	 *         removal failed
+	 * @see #removeStatementsAround(Collection)
+	 */
+	public int removeStatementsAround(String uri) {
+		return removeStatementsAround(List.of(uri));
 	}
 
 	@Override

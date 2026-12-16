@@ -40,6 +40,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.locks.ReentrantLock;
@@ -378,6 +380,48 @@ public class WriteOWLEngineUnitTests extends SemossUnitTest {
 		assertEquals("Successfully removed property", nm.getAdditionalReturn().get(0).getValue().toString());
 
 		assertEquals(0, engine.getPropHash().size());
+	}
+
+	@Test
+	void testRemovePropLeavesTheOtherProperties() throws IOException {
+		engine.addConcept("WIDE");
+		engine.addProp("WIDE", "COL_A", "STRING");
+		engine.addProp("WIDE", "COL_B", "STRING");
+		engine.addProp("WIDE", "COL_C", "STRING");
+
+		engine.removeProp("WIDE", "COL_B");
+		engine.export(false);
+
+		String fileContents = new String(Files.readAllBytes(rdf), StandardCharsets.UTF_8);
+		assertTrue(fileContents.contains("Contains/COL_A/WIDE"));
+		assertFalse(fileContents.contains("Contains/COL_B/WIDE"));
+		assertTrue(fileContents.contains("Contains/COL_C/WIDE"));
+		// the concept itself stays
+		assertTrue(fileContents.contains("Concept/WIDE"));
+	}
+
+	@Test
+	void testRemovePropsOfALargeTable() throws IOException {
+		int columns = 1000;
+		engine.addConcept("BIG");
+		for (int i = 0; i < columns; i++) {
+			engine.addProp("BIG", "COL_" + i, "STRING");
+		}
+
+		// remove half together, as an update of a large schema does
+		List<String> removed = new ArrayList<>();
+		for (int i = 0; i < columns; i += 2) {
+			removed.add("COL_" + i);
+		}
+		engine.removeProps(Map.of("BIG", removed));
+		engine.export(false);
+
+		String fileContents = new String(Files.readAllBytes(rdf), StandardCharsets.UTF_8);
+		for (int i = 0; i < columns; i++) {
+			// the quote ends the URI, so COL_1 is not found in COL_11
+			boolean present = fileContents.contains("Contains/COL_" + i + "/BIG\"");
+			assertEquals(i % 2 != 0, present, "column " + i);
+		}
 	}
 
 	@Test

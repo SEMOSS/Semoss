@@ -467,12 +467,9 @@ public class RdbmsExternalUploadReactor extends AbstractReactor {
 			for (String tableName : removedTables) {
 				owlEngine.removeConcept(tableName);
 			}
-			removedColumns.forEach((tableName, columns) -> {
-				for (String columnName : columns) {
-					owlEngine.removeProp(tableName, columnName);
-				}
-			});
+			// together, since each removal costs a commit of the whole owl
 			if (!removedColumns.isEmpty()) {
+				owlEngine.removeProps(removedColumns);
 				removeRelationships(removedColumns, owlEngine);
 			}
 
