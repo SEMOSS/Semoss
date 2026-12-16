@@ -59,8 +59,8 @@ import com.google.gson.Gson;
 import prerna.security.HttpHelperUtility;
 
 /**
- * Channel files are listed across Graph's pages, and checked against the size
- * cap before one is fetched. An upload Graph refuses leaves no session open.
+ * Channels and their files are listed across Graph's pages. Downloads respect
+ * the size cap, and an upload Graph refuses leaves no session open.
  */
 class MicrosoftTeamsHelperUnitTests {
 
@@ -111,6 +111,23 @@ class MicrosoftTeamsHelperUnitTests {
 		assertEquals("hello", Files.readString(folder.resolve("Minutes.docx")));
 		assertEquals(List.of("Minutes.docx"), files());
 		http.verify(() -> HttpHelperUtility.getRequestBytes(any(), any(), any(), any(), any()), never());
+	}
+
+	@Test
+	void listsEveryPageOfChannelsUntilTheRequestedLimitIsMet() throws Exception {
+		String first = "https://graph.microsoft.com/v1.0/teams/t1/channels";
+		String next = first + "?page=2";
+		http.when(() -> HttpHelperUtility.getRequest(eq(first), anyMap(), isNull(), isNull(), isNull()))
+				.thenReturn(new Gson().toJson(Map.of("value", List.of(Map.of("id", "c1")), "@odata.nextLink", next)));
+		http.when(() -> HttpHelperUtility.getRequest(eq(next), anyMap(), isNull(), isNull(), isNull()))
+				.thenReturn(new Gson().toJson(Map.of("value", List.of(Map.of("id", "c2", "displayName", "Reports")))));
+
+		assertEquals(List.of("c1"), ids(MicrosoftTeamsHelper.listChannels("token", "t1", 1)));
+		http.verify(() -> HttpHelperUtility.getRequest(eq(next), anyMap(), isNull(), isNull(), isNull()), never());
+
+		List<Map<String, Object>> channels = MicrosoftTeamsHelper.listChannels("token", "t1", 0);
+		assertEquals(List.of("c1", "c2"), ids(channels));
+		assertEquals("Reports", channels.get(1).get("displayName"));
 	}
 
 	@Test
