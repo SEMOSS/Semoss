@@ -31,7 +31,6 @@ import java.io.IOException;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -61,6 +60,7 @@ import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.SqlTransactionException;
 import prerna.engine.api.SqlTransactionResult;
 import prerna.engine.impl.AbstractDatabaseEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.parsers.SqlScriptSplitter;
@@ -136,8 +136,8 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		// grab the values from the prop file
 		String dbTypeString = this.smssProp.getProperty(Constants.RDBMS_TYPE);
 		if (dbTypeString == null) {
@@ -183,8 +183,9 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			if (this.connectionURL == null || (this.connectionURL = this.connectionURL.trim()).isEmpty()) {
 				this.connectionURL = queryUtilConnectionURL;
 			}
-		} catch (Exception ignore) {
-
+		} catch (Exception e) {
+			classLogger.debug("Could not build the connection url of engine {} from its settings",
+					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
 		}
 		if (this.dbType == RdbmsTypeEnum.H2_DB) {
 			// smss files written before 6.0 can carry H2 1.x settings
@@ -213,7 +214,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.fetchSize = Integer.parseInt(fetchSizeStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the fetch size");
 					classLogger.error("Failed to parse fetch size value '{}': {}", fetchSizeStr, e.getMessage(), e);
 				}
 			}
@@ -225,7 +225,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.queryTimeout = Integer.parseInt(queryTimeoutStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the query timeout");
 					classLogger.error("Failed to parse query timeout value '{}': {}", queryTimeoutStr, e.getMessage(),
 							e);
 				}
@@ -258,7 +257,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.leakDetectionThresholdMilliseconds = Long.parseLong(leakDetectionStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the leak detection threshold");
 					classLogger.error("Failed to parse leak detection threshold value '{}': {}", leakDetectionStr,
 							e.getMessage(), e);
 				}
@@ -271,7 +269,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.idelTimeout = Long.parseLong(idleTimeoutStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the idle timeout");
 					classLogger.error("Failed to parse idle timeout value '{}': {}", idleTimeoutStr, e.getMessage(), e);
 				}
 			}
@@ -283,7 +280,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.poolMinSize = Integer.parseInt(minPoolSizeStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the min pool size");
 					classLogger.error("Failed to parse min pool size value '{}': {}", minPoolSizeStr, e.getMessage(),
 							e);
 				}
@@ -296,7 +292,6 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 				try {
 					this.poolMaxSize = Integer.parseInt(maxPoolSizeStr);
 				} catch (Exception e) {
-					classLogger.warn("Error occurred trying to parse and get the max pool size");
 					classLogger.error("Failed to parse max pool size value '{}': {}", maxPoolSizeStr, e.getMessage(),
 							e);
 				}
@@ -446,11 +441,11 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			String createString) {
 		Statement stmt = null;
 		try {
-			Class.forName(driver);
 			this.connectionURL = connectionUrl;
 			this.userName = userName;
 			this.password = password;
-			this.engineConn = DriverManager.getConnection(connectionUrl, userName, password);
+			RdbmsTypeEnum type = RdbmsTypeEnum.getEnumFromDriver(driver);
+			this.engineConn = AbstractSqlQueryUtil.makeConnection(type, connectionUrl, userName, password);
 			if (createString != null) {
 				stmt = this.engineConn.createStatement();
 				stmt.execute(createString);
@@ -462,15 +457,12 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			if (this.transactionIsolationType > -1) {
 				this.engineConn.setTransactionIsolation(this.transactionIsolationType);
 			}
-			this.queryUtil = SqlQueryUtilFactory.initialize(RdbmsTypeEnum.getEnumFromDriver(driver), this.connectionURL,
-					this.userName, this.password);
+			this.queryUtil = SqlQueryUtilFactory.initialize(type, this.connectionURL, this.userName, this.password);
 			this.queryUtil.setConnectionUrl(this.connectionURL);
 			this.queryUtil.setUsername(this.userName);
 			this.queryUtil.setPassword(this.password);
 			this.queryUtil.setDatabase(this.database);
 			this.queryUtil.setSchema(this.schema);
-		} catch (ClassNotFoundException e) {
-			classLogger.error("Failed to load JDBC driver class '{}': {}", driver, e.getMessage(), e);
 		} catch (SQLException e) {
 			classLogger.error("Failed to establish connection from file or execute create statement: {}",
 					e.getMessage(), e);
@@ -1064,7 +1056,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 					statementTimeout = stmt.getQueryTimeout();
 				}
 			} catch (Exception e2) {
-				// ignore
+				classLogger.debug("Could not read the query timeout of the statement that timed out", e2);
 			}
 			if (statementTimeout > 0) {
 				throw new SQLTimeoutException(
@@ -1073,8 +1065,7 @@ public class RDBMSNativeEngine extends AbstractDatabaseEngine implements IRDBMSE
 			}
 			throw e;
 		} catch (SQLException e) {
-			classLogger.warn("Error with query {}", query);
-			classLogger.error("Failed to execute query: {}", e.getMessage(), e);
+			classLogger.error("Failed to execute query {}: {}", query, e.getMessage(), e);
 			hasError = true;
 			throw e;
 		} finally {

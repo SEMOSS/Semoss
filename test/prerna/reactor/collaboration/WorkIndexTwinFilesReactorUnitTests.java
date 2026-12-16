@@ -83,7 +83,7 @@ class WorkIndexTwinFilesReactorUnitTests {
 		reactor.setInsight(mock(Insight.class));
 		NounStore store = new NounStore("index-twin");
 		if (project != null) {
-			store.makeNoun("project").addLiteral(project);
+			store.makeGenRowStruct("project").addLiteral(project);
 		}
 		reactor.setNounStore(store);
 		return reactor;

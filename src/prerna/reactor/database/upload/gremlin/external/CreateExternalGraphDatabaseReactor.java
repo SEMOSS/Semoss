@@ -68,27 +68,18 @@ public class CreateExternalGraphDatabaseReactor extends AbstractCreateExternalGr
 			throw exception;
 		}
 
-		this.tinkerDriver = TINKER_DRIVER.NEO4J;
-		if (new File(this.filePath).isFile() && this.filePath.contains(".")) {
-			String fileExtension = FilenameUtils.getExtension(this.filePath);
-			this.tinkerDriver = TINKER_DRIVER.valueOf(fileExtension.toUpperCase());
-		}
+		this.tinkerDriver = TINKER_DRIVER.fromFileExtension(this.filePath);
 
-		// neo4j is an entire directory and not a file
-		// so ignore this case for now
-		// FE does not even allow a passing of the file
-		if (this.tinkerDriver != TINKER_DRIVER.NEO4J) {
-			// move the file over to the correct location
-			// and then update the host value
-			String newLocation = this.databaseFolder.getAbsolutePath() + DIR_SEPARATOR
-					+ FilenameUtils.getName(this.file.getAbsolutePath());
-			File updatedFileLoc = new File(newLocation);
-			try {
-				FileUtils.copyFile(this.file, updatedFileLoc);
-				this.file = updatedFileLoc;
-			} catch (IOException e) {
-				throw new IOException("Unable to relocate uploaded file to correct database folder");
-			}
+		// move the file over to the correct location
+		// and then update the host value
+		String newLocation = this.databaseFolder.getAbsolutePath() + DIR_SEPARATOR
+				+ FilenameUtils.getName(this.file.getAbsolutePath());
+		File updatedFileLoc = new File(newLocation);
+		try {
+			FileUtils.copyFile(this.file, updatedFileLoc);
+			this.file = updatedFileLoc;
+		} catch (IOException e) {
+			throw new IOException("Unable to relocate uploaded file to correct database folder");
 		}
 	}
 

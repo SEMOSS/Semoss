@@ -116,7 +116,7 @@ public class MakePythonMCPReactor extends AbstractReactor {
 //				}
 //				modelEngine = Utility.getModel(modelId);
 //			}
-//			INotebookHelper helper = ((IProject) engine).getNotebookHelper();
+//			INotebookHelper helper = ((IProject) engine).getBlocksNotebookHelper();
 //			functionNameToCellId = helper.transformNotebookToMcpDriver(
 //					engineAssetsFolder + "/py/" + MCPUtility.MCP_PY_FILE_NAME, modelEngine, this.insight);
 //			// add file to git

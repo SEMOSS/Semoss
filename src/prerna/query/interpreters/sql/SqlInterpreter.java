@@ -82,7 +82,6 @@ import prerna.reactor.qs.SubQueryExpression;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.ITask;
-import prerna.util.Constants;
 import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
@@ -446,13 +445,13 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					}
 				}
 			} catch (Exception e) {
-				classLogger.error(Constants.STACKTRACE, e);
+				classLogger.error("Failed to get the value of a subquery used as a constant", e);
 			} finally {
 				if (innerTask != null) {
 					try {
 						innerTask.close();
 					} catch (IOException e) {
-						classLogger.error(Constants.STACKTRACE, e);
+						classLogger.error("Failed to close the task of a subquery used as a constant", e);
 					}
 				}
 			}
@@ -690,7 +689,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		try {
 			innerInterpreter = this.getClass().getDeclaredConstructor().newInstance();
 		} catch (Exception e) {
-			logger.error(Constants.STACKTRACE, e);
+			logger.error("Failed to create a {} for a subquery join", this.getClass().getSimpleName(), e);
 		}
 		if (innerInterpreter == null) {
 			throw new NullPointerException("innerInterpreter cannot be null here.");
@@ -991,7 +990,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		try {
 			innerInterpreter = this.getClass().getDeclaredConstructor().newInstance();
 		} catch (Exception e) {
-			logger.error(Constants.STACKTRACE, e);
+			logger.error("Failed to create a {} for a subquery filter", this.getClass().getSimpleName(), e);
 		}
 		if (innerInterpreter == null) {
 			throw new NullPointerException("innerInterpreter cannot be null here.");
@@ -1129,9 +1128,9 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				// always process as string
 				String myFilterFormatted = getFormatedObject("STRING", newObjects, thisComparator);
 				String searchedText = leftSelectorExpression;
-				if (SemossDataType.convertStringToDataType(leftDataType) != SemossDataType.STRING) {
-					searchedText = "CAST(" + leftSelectorExpression + " as "
-							+ this.queryUtil.getTextSearchDataTypeName() + ")";
+				SemossDataType leftType = SemossDataType.convertStringToDataType(leftDataType);
+				if (leftType != SemossDataType.STRING) {
+					searchedText = buildTextCast(leftSelectorExpression, leftType);
 				}
 				filterBuilder.append("( ")
 						.append(buildTextSearch(searchedText, thisFilterSearch, myFilterFormatted.toLowerCase()));
@@ -1146,7 +1145,8 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 				}
 				filterBuilder.append(")");
 			} else {
-				filterBuilder.append("(").append(leftSelectorExpression).append(")");
+				filterBuilder.append("(").append(buildComparedColumn(leftSelectorExpression, leftDataType, objects))
+						.append(")");
 				String myFilterFormatted = getFormatedObject(leftDataType, objects, thisComparator);
 
 				if (thisComparator.trim().equals("==")) {
@@ -1164,6 +1164,29 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 		}
 
 		return filterBuilder;
+	}
+
+	/**
+	 * Build the column that a filter compares with its values
+	 * 
+	 * @param column   the SQL of the column
+	 * @param dataType the type of the column, or null when it is not known
+	 * @param values   the values it is compared with, without nulls
+	 * @return the SQL to compare
+	 */
+	protected String buildComparedColumn(String column, String dataType, List<Object> values) {
+		return column;
+	}
+
+	/**
+	 * Build the text of a column that is not text, so it can be searched
+	 * 
+	 * @param column the SQL of the column
+	 * @param type   the type of the column, or null when it is not known
+	 * @return the SQL of the text
+	 */
+	protected String buildTextCast(String column, SemossDataType type) {
+		return "CAST(" + column + " as " + this.queryUtil.getTextSearchDataTypeName() + ")";
 	}
 
 	/**
@@ -2021,7 +2044,7 @@ public class SqlInterpreter extends AbstractQueryInterpreter {
 					retArr.add(new String[] { fromTable, fromCol, toTable, toCol });
 				}
 			} catch (QueryEvaluationException e) {
-				logger.error("ERROR in query for metadata ::: predURI = " + predURI);
+				logger.error("Failed to query the metadata of relationship {}", predURI, e);
 			}
 		}
 		// if everything is provided

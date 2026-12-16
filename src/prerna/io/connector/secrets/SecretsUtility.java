@@ -49,10 +49,16 @@ import javax.crypto.spec.SecretKeySpec;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.ToNumberPolicy;
+
+import prerna.engine.api.IEngine;
+import prerna.engine.impl.SmssUtilities;
 import prerna.om.Insight;
 import prerna.sablecc2.om.execptions.InsightEncryptionException;
 
-public class SecretsUtility {
+public final class SecretsUtility {
 
 	private static final Logger classLogger = LogManager.getLogger(SecretsUtility.class);
 
@@ -60,9 +66,48 @@ public class SecretsUtility {
 	private static final int IV_BYTE_LENGTH = 16;
 
 	private static final SecureRandom RANDOM = new SecureRandom();
+	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
+			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
 
 	private SecretsUtility() {
 
+	}
+
+	/**
+	 * Reads the settings an engine keeps in the secret store, ready to add to the
+	 * ones in its smss file. They come back the way an smss file holds them: keys
+	 * in upper case and values as text, with a list or map as JSON. A setting with
+	 * no value is left out.
+	 *
+	 * @param catalogType the kind of engine
+	 * @param engineId    the engine's id
+	 * @param engineName  the engine's name
+	 * @return the settings by key; empty when there is no secret store or it has
+	 *         none for the engine
+	 */
+	public static Map<String, String> getEngineSettings(IEngine.CATALOG_TYPE catalogType, String engineId,
+			String engineName) {
+		ISecrets secretStore = SecretsFactory.getSecretConnector();
+		if (secretStore == null) {
+			return Map.of();
+		}
+
+		String engineIdAndName = SmssUtilities.getUniqueName(engineName, engineId);
+		Map<String, Object> secrets = secretStore.getEngineSecrets(catalogType, engineId, engineName);
+		if (secrets == null || secrets.isEmpty()) {
+			classLogger.info("No secrets found for {}", engineIdAndName);
+			return Map.of();
+		}
+
+		classLogger.info("Successfully pulled secrets for {}", engineIdAndName);
+		Map<String, String> settings = new HashMap<>();
+		for (Map.Entry<String, Object> secret : secrets.entrySet()) {
+			Object value = secret.getValue();
+			if (value != null) {
+				settings.put(secret.getKey().toUpperCase(), value instanceof String text ? text : GSON.toJson(value));
+			}
+		}
+		return settings;
 	}
 
 	public static Cipher generateCipherForInsight(String projectId, String projectName, String insightId) {

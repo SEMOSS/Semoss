@@ -63,11 +63,13 @@ public final class CollaborationUtils {
 	public static final String ROOM_OPTION_ROUTINE_HANDED_OVER = "collaboration_routine_handed_over";
 	// Set on the chat opened from a routine's result; the id of that routine.
 	public static final String ROOM_OPTION_ROUTINE_CHAT = "collaboration_routine_chat";
+	// Set on the room of the one-time run that writes the owner's starter notes.
+	public static final String ROOM_OPTION_NOTES_SETUP = "collaboration_notes_setup";
 	// Only the server sets these; client option writes cannot add, change, or drop
 	// them.
 	public static final List<String> SERVER_OWNED_ROOM_OPTIONS = List.of(ROOM_OPTION_DELEGATION_ACTION_ID,
 			ROOM_OPTION_ROUTINE, ROOM_OPTION_ROUTINE_DELIVERY, ROOM_OPTION_ROUTINE_HANDED_OVER,
-			ROOM_OPTION_ROUTINE_CHAT);
+			ROOM_OPTION_ROUTINE_CHAT, ROOM_OPTION_NOTES_SETUP);
 	// Set by Work on a thread's assistant room (threadId, contextRevision,
 	// modelId) until rooms opened from a thread switched to ROOM_OPTION_SOURCE.
 	public static final String ROOM_OPTION_WORK_THREAD = "workThread";
@@ -80,12 +82,11 @@ public final class CollaborationUtils {
 
 	/**
 	 * Whether Brain pre-ingestion, Topics, and background auto-built Work are
-	 * enabled. Defaults to true unless COLLAB_BRAIN is explicitly "false" in
-	 * RDF_Map.prop.
+	 * enabled. Off unless COLLAB_BRAIN is "true" in RDF_Map.prop.
 	 */
 	public static boolean brainEnabled() {
 		String set = Utility.getDIHelperProperty(Constants.COLLAB_BRAIN);
-		return set == null || set.isBlank() || !"false".equalsIgnoreCase(set.trim());
+		return set != null && "true".equalsIgnoreCase(set.trim());
 	}
 
 	/**
