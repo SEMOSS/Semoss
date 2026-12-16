@@ -32,20 +32,32 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Properties;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+
+import com.sun.net.httpserver.HttpServer;
 
 import prerna.auth.User;
 import prerna.engine.api.IFunctionEngine;
 import prerna.om.Insight;
 import prerna.util.Constants;
+import prerna.util.InternalUtility;
 import prerna.util.Utility;
 
 public class RESTFunctionEngineUnitTests {
@@ -59,6 +71,64 @@ public class RESTFunctionEngineUnitTests {
 		// using inner class to access abstract methods
 		engine = new RESTFunctionEngine();
 		insight = mock(Insight.class);
+	}
+
+	/**
+	 * Runs the engine against a local server and returns the query string the
+	 * server received.
+	 *
+	 * @param httpMethod the engine's HTTP method
+	 * @param path       the path of the engine's URL, with its query if it has one
+	 * @param parameters the parameters of the call
+	 * @return the query string as it was sent, or null when there was none
+	 */
+	private String sentQuery(String httpMethod, String path, Map<String, Object> parameters) throws Exception {
+		AtomicReference<String> method = new AtomicReference<>();
+		AtomicReference<String> query = new AtomicReference<>();
+		Properties savedCoreProp = InternalUtility.getCoreProp();
+		InternalUtility.setCoreProp(new Properties());
+		HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+		try {
+			server.createContext("/api", exchange -> {
+				method.set(exchange.getRequestMethod());
+				query.set(exchange.getRequestURI().getRawQuery());
+				exchange.sendResponseHeaders(200, -1);
+				exchange.close();
+			});
+			server.start();
+
+			Properties testProps = new Properties();
+			testProps.setProperty(Constants.ENGINE, "asdf-1234");
+			testProps.setProperty(Constants.ENGINE_ALIAS, "engine_name");
+			testProps.setProperty(IFunctionEngine.NAME_KEY, "function_name");
+			testProps.setProperty(IFunctionEngine.DESCRIPTION_KEY, "function_description");
+			testProps.setProperty("HTTP_METHOD", httpMethod);
+			testProps.setProperty("URL", "http://127.0.0.1:" + server.getAddress().getPort() + path);
+			engine.setBasic(true);
+			engine.open(testProps);
+			engine.execute(parameters);
+			assertEquals(httpMethod, method.get());
+			return query.get();
+		} finally {
+			server.stop(0);
+			InternalUtility.setCoreProp(savedCoreProp);
+		}
+	}
+
+	/**
+	 * Reads a query string the way a server does.
+	 *
+	 * @param query the query string as it was sent
+	 * @return the parameters by name
+	 */
+	private static Map<String, String> decode(String query) {
+		Map<String, String> parameters = new HashMap<>();
+		for (String parameter : query.split("&")) {
+			String[] parts = parameter.split("=", 2);
+			parameters.put(URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
+					URLDecoder.decode(parts[1], StandardCharsets.UTF_8));
+		}
+		return parameters;
 	}
 
 	@Test
@@ -135,6 +205,34 @@ public class RESTFunctionEngineUnitTests {
 			IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> engine.open(testProps));
 			assertEquals("Must provide a URL", e.getMessage());
 		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "GET", "HEAD" })
+	void everyParameterArrivesAsItWasGiven(String httpMethod) throws Exception {
+		Map<String, Object> parameters = new HashMap<>();
+		parameters.put("q", "a b&c#d%+e=f");
+		parameters.put("filter name", "{\"id\":1}");
+		parameters.put("limit", 5);
+
+		assertEquals(Map.of("q", "a b&c#d%+e=f", "filter name", "{\"id\":1}", "limit", "5"),
+				decode(sentQuery(httpMethod, "/api", parameters)));
+	}
+
+	@Test
+	void aPlainValueIsSentUnchanged() throws Exception {
+		Map<String, Object> parameters = new HashMap<>();
+		parameters.put("q", "chicago");
+
+		assertEquals("q=chicago", sentQuery("GET", "/api", parameters));
+	}
+
+	@Test
+	void theParametersFollowTheQueryOfTheUrl() throws Exception {
+		Map<String, Object> parameters = new HashMap<>();
+		parameters.put("q", "new york");
+
+		assertEquals("version=2&q=new+york", sentQuery("GET", "/api?version=2", parameters));
 	}
 
 	@Test

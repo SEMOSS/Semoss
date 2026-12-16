@@ -37,6 +37,7 @@ import prerna.engine.impl.function.AzureDocumentIntelligenceCustomEmbeddingsFunt
 import prerna.engine.impl.function.ImageDescriptionFunctionEngine;
 import prerna.engine.impl.function.LocalPythonCustomEmbeddingsFunctionEngine;
 import prerna.engine.impl.function.LocalPythonFunctionEngine;
+import prerna.engine.impl.function.OauthRestFunctionEngine;
 import prerna.engine.impl.function.RESTFunctionEngine;
 
 public class FunctionTypeEnumUnitTests {
@@ -67,6 +68,13 @@ public class FunctionTypeEnumUnitTests {
 		FunctionTypeEnum testEnum = FunctionTypeEnum.REST;
 		assertEquals("REST", testEnum.getFunctionName());
 		assertEquals(RESTFunctionEngine.class.getName(), testEnum.getFunctionClass());
+	}
+
+	@Test
+	void testOauthRest() {
+		FunctionTypeEnum testEnum = FunctionTypeEnum.OAUTH_REST;
+		assertEquals("OAUTH_REST", testEnum.getFunctionName());
+		assertEquals(OauthRestFunctionEngine.class.getName(), testEnum.getFunctionClass());
 	}
 
 	@Test
