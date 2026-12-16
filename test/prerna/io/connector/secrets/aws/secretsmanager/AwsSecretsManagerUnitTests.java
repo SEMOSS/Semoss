@@ -44,8 +44,6 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
 
-import javax.crypto.Cipher;
-
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -57,6 +55,7 @@ import prerna.engine.impl.storage.S3StorageEngine;
 import prerna.io.connector.secrets.ISecrets;
 import prerna.io.connector.secrets.SecretsFactory;
 import prerna.io.connector.secrets.SecretsUtility;
+import prerna.security.InsightCipher;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 import prerna.util.MotoServer;
@@ -232,11 +231,11 @@ class AwsSecretsManagerUnitTests {
 		String insightId = newId();
 		byte[] cache = "the cached insight".getBytes(StandardCharsets.UTF_8);
 
-		Cipher encrypt = SecretsUtility.generateCipherForInsight(projectId, "App", insightId);
-		byte[] encrypted = encrypt.doFinal(cache);
-		Cipher decrypt = SecretsUtility.retrieveCipherForInsight(projectId, "App", insightId);
+		InsightCipher encrypt = SecretsUtility.generateCipherForInsight(projectId, "App", insightId);
+		byte[] encrypted = encrypt.encryptToBytes(cache);
+		InsightCipher decrypt = SecretsUtility.retrieveCipherForInsight(projectId, "App", insightId);
 
-		assertArrayEquals(cache, decrypt.doFinal(encrypted));
+		assertArrayEquals(cache, decrypt.decryptFromBytes(encrypted));
 	}
 
 	/**
