@@ -1,12 +1,40 @@
-# Collaboration inbox routine
+# Collaboration inbox routines
 
-The Routines page offers one routine: a private daily brief of the owner's
-Collaboration topics and most recent Brain threads, also emailed to the owner.
-New users are opted out. They choose a 24-hour time, one or more weekdays, an
-IANA time zone, and how far back to review email for replies, in hours or days.
+The two system routines are **Inbox Daily Brief Agent** and **Executive Email Assistant**.
+Both start paused. Each owner can set a separate schedule for each routine. The
+default is 08:00 Monday through Friday in the browser's time zone. Custom and
+shared routines remain available. Retired system routines no longer run. An
+old scheduler recipe disables its owner's schedule when it next fires, leaving
+historical records available for the owner's data reset.
+
+## Executive Email Assistant
+
+Each run reviews the last 24 hours of Outlook Inbox mail, checks conversations
+and Sent Items for replies, and uses recent sent mail as writing samples.
+The owner can edit the schedule. The server keeps the prompt and 24-hour window
+fixed in `WorkExecutiveEmailRoutine`.
+
+The unattended agent has three tools. It reads Outlook with `ListM365Mail`, checks
+the owner's style with `GetWritingStyle`, and saves a native Outlook Reply or
+Reply All with `SaveReplyDraft`. The save checks for a newer message or an
+existing draft in the conversation. It puts new text above Outlook's own quote,
+verifies the quoted message and its history, and checks the saved draft again.
+If verification fails, the connector attempts to discard only the newly created
+draft. It has no standalone fallback.
+
+Replies stay in Outlook Drafts. The run reports what it reviewed, what required
+a reply, what it drafted, what it skipped and where it could not preserve history.
+The report and any timeout notice stay in Routines. The assistant sends no email.
+Settings and the latest run are stored in `WORK_EXECUTIVE_EMAIL_ROUTINE` by
+owner ID and authentication type.
+
+## Inbox Daily Brief Agent
+
+The daily brief summarizes the owner's Collaboration topics and most recent
+Brain threads and emails the brief to the owner. The owner chooses how far
+back to review email for replies in hours or days.
 The window is stored as `lookbackHours`, an integer from 1 to 720 (up to 30 days).
-The default is 08:00 on Monday through Friday, reviewing the past 24 hours. The frontend starts
-with the browser's time zone before the first configuration is saved.
+The default window is 24 hours.
 
 Each run reviews pending reply candidates received within that rolling window,
 measured in elapsed hours from the run, regardless of when the previous brief
@@ -33,7 +61,7 @@ count is omitted from API responses and removed from storage on the next save.
   in the current session, the security database's `MS_GRAPH_CREDENTIAL` table, or
   an existing Microsoft mail/calendar subscription. It needs both an access token
   and a refresh token, with delegated `Mail.ReadWrite` permission to save drafts,
-  and `Mail.Send` to email the brief.
+  and `Mail.Send` only for delivery of the daily brief.
 - Python must be enabled (`USE_PYTHON`): the brief runs as an Automation
   definition whose steps execute in the owner's Python process.
 
@@ -54,6 +82,14 @@ paused when its connection is unavailable.
 ## Pixel API
 
 ```text
+WorkGetExecutiveEmailRoutine();
+WorkSaveExecutiveEmailRoutine(settings=[{
+  "enabled": true,
+  "time": "08:00",
+  "days": ["MON", "TUE", "WED", "THU", "FRI"],
+  "timezone": "America/New_York"
+}]);
+
 WorkGetInboxRoutine();
 WorkSaveInboxRoutine(settings=[{
   "enabled": true,
@@ -64,32 +100,30 @@ WorkSaveInboxRoutine(settings=[{
 }]);
 ```
 
-Save the same settings with `enabled: false` to pause. Both calls return the
+Save the same settings with `enabled: false` to pause. Get and save return the
 routine settings, `configured`, prerequisite availability, `nextRunAt`, and
 `lastRun`. The latter contains `status` (`running`, `completed`, or `failed`), UTC
-ISO timestamps, `roomId`, `summary`, optional `html`, and `error`. `html` is the exact
-email body saved by the latest successful delivery node; older runs without it
-keep their Markdown `summary` as the display fallback. Both routines use this
-contract, and the Markdown remains the assistant conversation's initial message.
+ISO timestamps, `roomId`, `summary`, optional `html`, and `error`. Only the daily
+brief includes `html`, the exact email body saved by its delivery node. The UI
+uses the Markdown `summary` when HTML is unavailable.
 The UI must render HTML in its isolated, sanitized email viewer. Null-valued
 fields are omitted by the existing Pixel JSON serializer; consumers normalize
 them to null.
 
-Daily brief and weekly agenda get/save responses also include `flow`, a read-only
+Both system routines also return `flow`, a read-only
 projection of the same server-held definition used for execution. It contains
 only `nodes` (`id`, `type`, `label`, and optional numeric `position.x`/`position.y`)
 and `edges` (`source`, `target`, `sourcePort`, `targetPort`). Definitions without
 positions use the preview's automatic layout. Source, configuration, and run
 details are excluded from the projection, which is available before opt-in.
 
-`WorkRunInboxRoutine()` is the scheduler's fixed recipe. It uses the authenticated
-owner and accepts no arbitrary mailbox, user, prompt, or agent parameters. It
-checks opt-in, selected weekday, current account status, and a database claim
-that permits one execution per local calendar day. It uses the owner's existing
-delegated Microsoft token against `/me`; credentials never enter the routine
-settings, scheduler recipe, or API result.
+The scheduler calls `WorkRunInboxRoutine()` or `WorkRunExecutiveEmailRoutine()`.
+Each recipe checks opt-in, weekday and account status, then claims the run for
+the authenticated owner. The assistant skips overlapping runs. Both use the
+owner's delegated Microsoft token against `/me`. Credentials stay out of the
+routine settings, scheduler recipe and API result.
 
-## Execution and storage
+## Daily brief execution and storage
 
 Each owner has one deterministic Quartz job and one `WORK_INBOX_ROUTINE` row.
 Timezone-aware Quartz cron handles the selected weekdays; missed executions are

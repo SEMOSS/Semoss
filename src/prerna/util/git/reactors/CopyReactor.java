@@ -48,6 +48,7 @@ import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityInsightUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomUtils;
@@ -157,6 +158,11 @@ public class CopyReactor extends AbstractReactor {
 			lock.lock();
 		}
 		try {
+			if (targetType == SpaceType.PROJECT) {
+				// a Digital Twin's files are capped; a copy that replaces a file adds only what it grows by
+				WorkTwinFiles.requireRoom(target.project,
+						new File(sourceAbsolute).length() - (override ? new File(targetAbsolute).length() : 0));
+			}
 			File written = FileSystemUtil.copyResolvedFile(sourceAbsolute, targetAbsolute, override);
 			String writtenRelative = FileSystemUtil.siblingPath(targetRelative, written.getName());
 

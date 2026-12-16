@@ -4,7 +4,6 @@
   "private": true,
   "description": "Curated package environment for the SEMOSS agent Node.js worker. Installed at deploy time with 'npm ci --omit=dev'; agent code resolves require() against this folder only. Prefer pure-JS packages; sharp is the deliberate exception (ships prebuilt binaries per platform, no node-gyp compile) because the pptx skill's icon pipeline needs it.",
   "dependencies": {
-    "cheerio": "^1.0.0",
     "dayjs": "^1.11.13",
     "fast-xml-parser": "^5.12.0",
     "jszip": "^3.10.1",

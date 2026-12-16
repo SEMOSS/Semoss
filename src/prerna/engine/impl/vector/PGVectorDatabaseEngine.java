@@ -70,6 +70,7 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.api.ModelTypeEnum;
 import prerna.engine.api.IVectorDatabaseEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.SmssUtilities;
 import prerna.engine.impl.model.responses.EmbeddingsModelEngineResponse;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
@@ -146,8 +147,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	protected boolean inferenceLogsEnbaled = Utility.isModelInferenceLogsEnabled();
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.distanceMethod = smssProp.getProperty(Constants.DISTANCE_METHOD);
 		this.vectorTableName = smssProp.getProperty(PGVECTOR_TABLE_NAME);
@@ -262,7 +263,6 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), createQuery);
 			stmt.execute(createQuery);
 		} catch (SQLException e) {
-			classLogger.warn("Unable to create the table {}", createQuery);
 			classLogger.error("Failed to execute create-table statement: {}", createQuery, e);
 		} finally {
 			if (this.dataSource != null) {
@@ -603,7 +603,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			for (String document : sourceNames) {
 				String documentName = Paths.get(document).getFileName().toString();
 				// remove the physical documents
-				File documentFile = AbstractVectorDatabaseEngine.storedDocumentToRemove(new File(DOCUMENT_FOLDER), documentName);
+				File documentFile = AbstractVectorDatabaseEngine.storedDocumentToRemove(new File(DOCUMENT_FOLDER),
+						documentName);
 				if (documentFile != null) {
 					FileUtils.forceDelete(documentFile);
 					filesToRemoveFromCloud.add(documentFile.getAbsolutePath());
@@ -1008,10 +1009,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// set the model props to false
 			// incase those values were incorrect
 			modelPropsLoaded = false;
-			classLogger.error("Failed to initialize python start commands for PGVector database: {}",
+			classLogger.error("Started the python process for PGVector database {} but the start script failed",
 					SmssUtilities.getUniqueName(this.engineName, this.engineId), e);
-			classLogger.warn("Able to start the python process for the vector database {} but the start script failed.",
-					SmssUtilities.getUniqueName(this.engineName, this.engineId));
 			this.cpw.shutdown(false);
 			throw e;
 		}

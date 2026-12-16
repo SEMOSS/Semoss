@@ -49,7 +49,6 @@ import prerna.reactor.agent.runtime.AgentCodeExecutionContext;
 
 // Work items (WORK_TASK): an outcome the owner is driving.
 // Steps live in WORK_THREAD_STEP with TASK_ID set; a step with no task is a loose step under its topic.
-// Plan: AGENTS_TASKS/teamwork/wiki/work-items-plan-2026-11-02.md
 public final class WorkTaskUtils {
 
 	public static final String WORK = "work";

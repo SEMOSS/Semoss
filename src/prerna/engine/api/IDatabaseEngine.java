@@ -47,7 +47,7 @@ public interface IDatabaseEngine extends IExplorable, IEngine {
 
 	enum DATABASE_TYPE {
 		JENA, JENA_TDB, SESAME, RDF4J, // rdf
-		TINKER, NEO4J, DATASTAX_GRAPH, JANUS_GRAPH, // graph
+		TINKER, // graph
 		RDBMS, // rdbms
 		R, // csv as r
 		JMES_API, JSON, JSON2, WEB, // json + html

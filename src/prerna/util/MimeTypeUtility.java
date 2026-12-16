@@ -36,12 +36,13 @@ import java.nio.file.Paths;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.apache.tika.config.TikaConfig;
+import org.apache.tika.detect.DefaultDetector;
 import org.apache.tika.detect.Detector;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.mime.MediaType;
+import org.apache.tika.parser.ParseContext;
 
 /**
  * Single entry point for mime type detection.
@@ -144,9 +145,8 @@ public class MimeTypeUtility {
 	 * @throws IOException
 	 */
 	private static String detect(TikaInputStream stream, Metadata metadata) throws IOException {
-		TikaConfig config = TikaConfig.getDefaultConfig();
-		Detector detector = config.getDetector();
-		MediaType mediaType = detector.detect(stream, metadata);
+		Detector detector = new DefaultDetector();
+		MediaType mediaType = detector.detect(stream, metadata, new ParseContext());
 		if (mediaType == null) {
 			return null;
 		}

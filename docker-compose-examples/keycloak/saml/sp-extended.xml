@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<EntityConfig entityID="semoss" hosted="1" xmlns="urn:sun:fm:SAML:2.0:entityconfig">
+    <SPSSOConfig metaAlias="/sp">
+        <Attribute name="cotlist">
+            <Value>semoss-cot</Value>
+        </Attribute>
+        <Attribute name="transientUser">
+            <Value>anonymous</Value>
+        </Attribute>
+        <!-- ends the SEMOSS session when someone signs out at Keycloak -->
+        <Attribute name="fedletAdapter">
+            <Value>prerna.semoss.web.services.saml.SamlLogoutAdapter</Value>
+        </Attribute>
+        <!-- take sign out messages only with Keycloak's signature -->
+        <Attribute name="wantLogoutRequestSigned">
+            <Value>true</Value>
+        </Attribute>
+        <Attribute name="wantLogoutResponseSigned">
+            <Value>true</Value>
+        </Attribute>
+        <Attribute name="spAccountMapper">
+            <Value>com.sun.identity.saml2.plugins.DefaultLibrarySPAccountMapper</Value>
+        </Attribute>
+        <Attribute name="spAttributeMapper">
+            <Value>com.sun.identity.saml2.plugins.DefaultSPAttributeMapper</Value>
+        </Attribute>
+        <Attribute name="spAuthncontextMapper">
+            <Value>com.sun.identity.saml2.plugins.DefaultSPAuthnContextMapper</Value>
+        </Attribute>
+        <!-- leave how the person signs in up to Keycloak -->
+        <Attribute name="includeRequestedAuthnContext">
+            <Value>false</Value>
+        </Attribute>
+        <Attribute name="attributeMap">
+            <Value>*=*</Value>
+        </Attribute>
+        <Attribute name="assertionTimeSkew">
+            <Value>300</Value>
+        </Attribute>
+    </SPSSOConfig>
+</EntityConfig>

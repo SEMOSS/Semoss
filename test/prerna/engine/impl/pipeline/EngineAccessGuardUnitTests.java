@@ -393,7 +393,7 @@ class EngineAccessGuardUnitTests {
 
 		assertDoesNotThrow(project::getProjectId);
 		assertDoesNotThrow(project::getInsightDatabase);
-		assertThrows(SemossPixelException.class, project::writeNotebooks);
+		assertThrows(SemossPixelException.class, project::getClientProcessWrapper);
 	}
 
 	@Test
