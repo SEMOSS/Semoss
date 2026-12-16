@@ -39,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
@@ -71,9 +72,10 @@ import prerna.util.ValueUtils;
  *
  * <p>
  * A mention is what actually notifies somebody, so an urgent message names them
- * in {@code mentions}. A file has to be in a drive before it can be attached,
- * so upload it with {@code MicrosoftOneDriveUploadFile} first and pass the
- * {@code webUrl} that comes back.
+ * in {@code mentions}. A file in the insight folder goes in {@code filePaths}:
+ * it is uploaded to the user's OneDrive and attached as a link. A picture goes
+ * in {@code imagePaths} and shows inside the message. A file already in a
+ * drive goes in {@code attachmentUrls}.
  * </p>
  */
 public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeamsMessageReactor {
@@ -87,8 +89,8 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 
 	public MicrosoftTeamsSendChatMessageReactor() {
 		this.keysToGet = new String[] { CHAT_ID, RECIPIENTS, MESSAGE, HTML, MENTIONS, ATTACHMENT_URLS,
-				ATTACHMENT_NAMES, IMAGE_PATHS };
-		this.keyRequired = new int[] { 0, 0, 1, 0, 0, 0, 0, 0 };
+				ATTACHMENT_NAMES, IMAGE_PATHS, FILE_PATHS };
+		this.keyRequired = new int[] { 0, 0, 1, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -101,7 +103,8 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 		String[] mentions = values(MENTIONS);
 		String[] attachmentUrls = values(ATTACHMENT_URLS);
 		String[] attachmentNames = values(ATTACHMENT_NAMES);
-		List<File> images = resolveInsightImages(values(IMAGE_PATHS));
+		List<File> images = resolveInsightFiles(values(IMAGE_PATHS), "image");
+		List<File> files = resolveInsightFiles(values(FILE_PATHS), "file");
 
 		if (chatId == null && recipients == null) {
 			throw new SemossPixelException(
@@ -134,12 +137,38 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 				chat = created.toString();
 			}
 
+			if (!files.isEmpty()) {
+				// a file goes as a link, so it has to be in the drive first
+				List<String> urls = new ArrayList<>();
+				List<String> names = new ArrayList<>();
+				int given = attachmentUrls == null ? 0 : attachmentUrls.length;
+				for (int i = 0; i < given; i++) {
+					urls.add(attachmentUrls[i]);
+					names.add(attachmentNames != null && attachmentNames.length > i ? attachmentNames[i] : "");
+				}
+				for (File file : files) {
+					Map<String, Object> uploaded = MicrosoftOneDriveHelper.uploadFile(accessToken, null, null, null,
+							file.getName(), file.getAbsolutePath(), null);
+					Object webUrl = uploaded.get("webUrl");
+					if (webUrl == null) {
+						throw new SemossPixelException("OneDrive returned no link for the file " + file.getName() + ".");
+					}
+					urls.add(webUrl.toString());
+					names.add(file.getName());
+				}
+				attachmentUrls = urls.toArray(new String[0]);
+				attachmentNames = names.toArray(new String[0]);
+			}
+
 			Map<String, Object> sent = MicrosoftTeamsMessageHelper.sendChatMessage(accessToken, chat, content, html,
 					mentions, attachmentUrls, attachmentNames, images, DEFAULT_MAX_BODY_CHARS);
 
 			Map<String, Object> output = new LinkedHashMap<>();
 			output.put(CHAT_ID, chat);
 			output.putAll(sent);
+			// the owner reviews the message first, so what was posted can differ from what was proposed
+			output.put("note",
+					"Posted as the owner approved it. The owner may have edited the text or added pictures or files while reviewing, so this can differ from what was proposed. Treat it as the message that was sent.");
 			return new NounMetadata(output, PixelDataType.CUSTOM_DATA_STRUCTURE);
 		} catch (SemossPixelException e) {
 			classLogger.error("Error while sending a Microsoft Teams chat message", e);
@@ -153,8 +182,8 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 		}
 	}
 
-	/** The image files in the insight folder the paths name. */
-	private List<File> resolveInsightImages(String[] paths) {
+	/** The files in the insight folder the paths name. */
+	private List<File> resolveInsightFiles(String[] paths, String what) {
 		List<File> images = new ArrayList<>();
 		if (paths == null) {
 			return images;
@@ -167,8 +196,8 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 			try {
 				relativePath = Utility.normalizePath(requested);
 			} catch (IllegalArgumentException e) {
-				classLogger.error("Rejected an invalid image path '{}'", requested, e);
-				throw new SemossPixelException("The image path is not valid: " + requested);
+				classLogger.error("Rejected an invalid {} path '{}'", what, requested, e);
+				throw new SemossPixelException("The " + what + " path is not valid: " + requested);
 			}
 			while (relativePath.startsWith("/")) {
 				relativePath = relativePath.substring(1);
@@ -176,7 +205,7 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 			try {
 				images.add(Utility.resolveContainedFile(this.insight.getInsightFolder(), relativePath).toFile());
 			} catch (IOException | IllegalArgumentException e) {
-				throw new SemossPixelException("No image exists in the insight folder at: " + relativePath);
+				throw new SemossPixelException("No " + what + " exists in the insight folder at: " + relativePath);
 			}
 		}
 		return images;
@@ -207,7 +236,7 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 						"Send a message in a Microsoft Teams chat, either to an existing chat or to the people named.")
 				.key(MESSAGE, MESSAGE_DESCRIPTION).key(HTML, HTML_DESCRIPTION).key(MENTIONS, MENTIONS_DESCRIPTION)
 				.key(ATTACHMENT_URLS, ATTACHMENT_URLS_DESCRIPTION).key(ATTACHMENT_NAMES, ATTACHMENT_NAMES_DESCRIPTION)
-				.key(IMAGE_PATHS, IMAGE_PATHS_DESCRIPTION)
+				.key(IMAGE_PATHS, IMAGE_PATHS_DESCRIPTION).key(FILE_PATHS, FILE_PATHS_DESCRIPTION)
 				.key(CHAT_ID,
 						"Id of the chat to send to, as returned by MicrosoftTeamsListChats. Not needed when recipients are named.")
 				.key(RECIPIENTS,
