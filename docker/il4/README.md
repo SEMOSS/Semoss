@@ -56,13 +56,16 @@ Review them against your approved artifact inventory before promotion.
 ### Important scope and baseline changes
 
 - Three standard BC 1.78.1 JARs are replaced by the system-classloader FIPS suite.
-- Approved JDBC overlay: MariaDB 1.1.9 -> 3.5.11 and SQL Server
-  11.2.4.jre11 -> 13.6.0.jre11. PostgreSQL 42.7.11 remains unchanged.
-  Original/replacement hashes are recorded; duplicate or unexpected originals
-  fail assembly. See [database integration requirements](./integrations/jdbc/README.md).
-- **Snowflake is unavailable**: its 3.22.0 driver contains another BC implementation
-  and is excluded with the owner's approval. Other discovered BC copies fail the
-  build rather than being silently removed.
+- JDBC drivers: the Monolith build now ships MariaDB 4.0.0, SQL Server 13.6.3.jre11 and PostgreSQL 42.7.11, so
+  `assemble.py`'s overlay (formerly MariaDB 1.1.9 -> 3.5.11 and SQL Server 11.2.4.jre11 -> 13.6.0.jre11) has nothing
+  to replace and skips itself. It remains as a floor: an older bundled driver is still replaced, with the
+  original/replacement hashes recorded, and a missing, duplicate or unexpectedly named original fails assembly.
+  See [database integration requirements](./integrations/jdbc/README.md).
+- **Snowflake**: the old fat `snowflake-jdbc` driver contained another BC implementation and was excluded with the
+  owner's approval; `assemble.py` still removes `snowflake-jdbc-4.3.4.jar` if it ever returns. The Monolith build now
+  ships `snowflake-jdbc-thin` 4.4.2, which has no `org/bouncycastle` classes (checked 2026-12-16) and is kept. No
+  live Snowflake connection has been exercised. Other discovered BC copies fail the build rather than being
+  silently removed.
 - **Java/web and Python CPU execution are enabled**, with all three SEMOSS
   application bundles. Python uses the native socket worker and a root-owned
   virtual environment at `/opt/semoss-python`; it does not require JEP.
@@ -105,35 +108,16 @@ absent from the graph. Reassess if a new dependency, or a JanusGraph/ESAPI
 upgrade, starts referencing the 1.x namespace - the symptom would be a
 `NoClassDefFoundError` for `org.apache.commons.configuration.*` at runtime.
 
-**`gremlin-shaded` 3.7.7** (pulled in transitively via `org.janusgraph:janusgraph-core`
-and SEMOSS's own `gremlin-core`/`tinkergraph-gremlin`/`neo4j-gremlin` dependencies,
-backing the real `TinkerEngine`/`GremlinInterpreter` graph engine) bundles
-`jackson-databind`/`jackson-core` **2.18.9**, contributing the same 7 open
-jackson findings as `databricks-jdbc` below (CVE-2026-83557/89425/91776/89407/
-19032/91777/68497) - a shaded copy embedded inside the jar's own bytecode,
-invisible to and unpatchable via the `jackson2.version`/`jackson3.version`
-`dependencyManagement` pins above. Checked every stable TinkerPop release from
-the current 3.7.7 through the latest 3.8.2 by downloading and inspecting each
-jar's bundled `pom.properties` directly: all of them ship the identical
-`2.18.9` (3.8.0 actually regresses to `2.15.2`) - no stable release closes
-this. The only release bundling something different is the pre-release
-`4.0.0-beta.3`, which relocates Jackson entirely to
-`org.apache.tinkerpop.shaded.jackson.*`; adopting a beta dependency for an
-IL4-hardened build isn't warranted for an unreleased, architecturally
-different fix. Reachability is low: SEMOSS's only custom TinkerPop IO wiring
-([MyGraphIoRegistry.java](../../src/prerna/util/MyGraphIoRegistry.java),
-[MyGraphIoMappingBuilder.java](../../src/prerna/util/MyGraphIoMappingBuilder.java))
-registers types against `GryoIo` (Kryo-based binary serialization), not
-GraphSON - no `GraphSONMapper`/`GraphSONReader`/`GraphSONWriter` usage exists
-anywhere in this repo or Monolith, so the polymorphic-deserialization
-preconditions these CVEs need (`@JsonTypeInfo` misuse with a fallback,
-`Path`/`XMLGregorianCalendar` binding, `@JsonIdentityInfo` forward references)
-have no confirmed path through this embedded copy. See
-[the JDBC README](./integrations/jdbc/README.md) for the matching
-`databricks-jdbc`/`x-pack-sql-jdbc` writeup - same CVEs, same unpatchable
-shaded-copy reasoning. Reassess if TinkerPop ships a stable release bundling
-`jackson>=2.22.3`, or if SEMOSS's Gremlin integration is ever extended to use
-GraphSON.
+**Vendored Jackson and lz4 (`gremlin-shaded`, `databricks-jdbc`)** - retired accepted risk. Earlier builds carried
+`gremlin-shaded` 3.7.7 (Jackson 2.18.9, pulled in through `janusgraph-core`) and `databricks-jdbc` 2.8.4 with old
+Jackson/lz4 copies embedded in the jars' own bytecode, which no `dependencyManagement` pin reaches. They were
+first accepted as unpatchable and then rewritten in place by `patch_vendor_jars.py`. The merge of `dev` on 2026-12-15
+removed JanusGraph upstream, moved to `gremlin-shaded` 3.8.3 (bundled Jackson 2.18.12) and `databricks-jdbc` 3.4.6
+(bundled Jackson 2.18.11 and lz4 1.11.4 under `com/databricks/internal/`), and an Amazon Inspector scan of the resulting
+image reported **no finding against any Java library** other than Tomcat (since fixed by the 11.0.30 pin). The patch step
+and `patch_vendor_jars.py` were therefore deleted: the script's targets no longer matched (it would have downgraded
+`gremlin-shaded`'s Jackson and looked for the old `com/databricks/client/jdbc42/internal/` package). Re-scan after each
+`dev` merge, and recreate a patch step only for a finding that a newer release does not close.
 
 ## Functional validation and integration status
 
@@ -168,8 +152,8 @@ every connector or external service is operational.
 - **SQL Server and MariaDB:** drivers are present, but live connections remain
   unverified. Production connections to the owner's existing PostgreSQL servers
   also remain unverified.
-  Selected versions are PostgreSQL 42.7.11, SQL Server 13.6.0.jre11, and MariaDB
-  3.5.11 following the owner's approval. Strict profiles and a credential-safe
+  The shipped versions are PostgreSQL 42.7.11, SQL Server 13.6.3.jre11, and MariaDB
+  4.0.0 (the strict profiles in `JdbcTls.java` pin the driver major and minor, so a different driver fails the build). Strict profiles and a credential-safe
   standalone validation command are documented in the
   [JDBC integration guide](./integrations/jdbc/README.md).
   Require server-certificate and hostname validation, least-privilege accounts,

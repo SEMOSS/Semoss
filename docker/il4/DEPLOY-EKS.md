@@ -68,9 +68,8 @@ gateway (a /24 is plenty), separate from the no-NAT VPC the cluster uses.
 ## Step 2. Scan the image
 
 Read the Amazon Inspector findings for the digest until the count is stable
-(see step 2 of [DEPLOY-ECS.md](./DEPLOY-ECS.md)). Only the accepted vendor-bundled findings (Jackson, lz4) and any
-finding you have recorded a decision on should remain. On the test deployment that was one critical (Tomcat 11.0.29,
-fixed only in the unreleased 11.0.30; decision: wait), three medium (`css-what`) and four untriaged (`orjson`).
+(see step 2 of [DEPLOY-ECS.md](./DEPLOY-ECS.md)). Only findings you have recorded a decision on should remain. On the test deployment that was one critical (Tomcat 11.0.29;
+fixed in 11.0.30, which the image now pins, so rescan to confirm it has cleared), three medium (`css-what`) and four untriaged (`orjson`).
 
 ## Step 3. Create the network, the data layer and the cluster
 
@@ -623,7 +622,7 @@ On the test deployment, from a commit pinned to Monolith `623a1320`:
 | Bedrock models made public and called through the app | passed (Claude Sonnet 5-5 chat, Titan Embed Text V2 embeddings) |
 | An administrator-created app and the administrator role surviving a rotation | passed |
 | Session shared between pods, or surviving a pod replacement | **failed** (403, new session); cause not found; stickiness with cross-zone on is the mitigation |
-| Image scan | one critical (Tomcat 11.0.29, fixed only in the unreleased 11.0.30), three medium (`css-what`), four untriaged (`orjson`); unchanged between the runs |
+| Image scan | one critical (Tomcat 11.0.29; the pin is now 11.0.30 and the rescan is not yet done), three medium (`css-what`), four untriaged (`orjson`); unchanged between the runs |
 
 ## Evidence to keep with the change
 

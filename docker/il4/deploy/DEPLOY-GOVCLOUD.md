@@ -63,7 +63,7 @@ Everything below is a variable or a secret; nothing in the repository is edited.
 ## What is proven and what is not
 
 **Proven by tests in this repository:** the image's renderers, seed steps, entrypoint order, server configuration
-(a card is requested), the vendored-jar patcher, the build recipe staying in step with the GitHub workflow, and that
+(a card is requested), the build recipe staying in step with the GitHub workflow, and that
 the deployment code carries no account, network or customer details. Both Terraform modules pass `fmt` and `validate`.
 
 **Proven in a clean-room run** (an empty GovCloud VPC with a NAT gateway, both modules applied from this repository):

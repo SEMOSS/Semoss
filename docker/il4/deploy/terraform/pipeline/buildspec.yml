@@ -183,18 +183,13 @@ phases:
           . "$BUILD_ENV"
           docker buildx build --builder default \
             --build-arg "MAVEN_IMAGE=$MAVEN_IMAGE" \
+            --build-arg "SEMOSS_COMMIT=$SOURCE_SHA" \
+            --build-arg "MONOLITH_COMMIT=$MONOLITH_COMMIT" \
             --build-context "monolith-src=$MONOLITH_SRC" \
             --target artifacts \
             --output "type=local,dest=docker/il4/dev-build-artifacts" \
             -f docker/il4/build-dev-artifacts.Dockerfile .
           ls -la docker/il4/dev-build-artifacts/
-        )
-      # "Patch the vendored Jackson and lz4 copies" (downloads pinned, checksum-verified jars from Maven Central)
-      - |
-        (
-          set -euo pipefail
-          cd docker/il4
-          python3 patch_vendor_jars.py patch dev-build-artifacts/monolith-0.0.1-SNAPSHOT-libraries.tar.gz
         )
       # "Build and load candidate" (stage 2; context = docker/il4)
       - |
