@@ -136,8 +136,10 @@ class ThemeSeederUnitTests {
 				var in = ThemeSeeder.class.getResourceAsStream("default-themes.json")) {
 			String json = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
 			assertTrue(run(db, json));
-			assertEquals("3", db.value("SELECT COUNT(*) FROM ADMIN_THEME").toString());
-			assertEquals("{\"version\":1}", db.value("SELECT THEME_MAP FROM ADMIN_THEME WHERE ID='default'"));
+			assertEquals("2", db.value("SELECT COUNT(*) FROM ADMIN_THEME").toString());
+			// the UI hides a theme saved with any other version, so every shipped theme is the current one
+			assertEquals("0",
+					db.value("SELECT COUNT(*) FROM ADMIN_THEME WHERE THEME_MAP NOT LIKE '{\"version\":3,%'").toString());
 		}
 	}
 }
