@@ -32,13 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,12 +56,13 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.security.HttpHelperUtility;
+import prerna.util.SocialPropertiesUtil;
 
 /**
  * Checks the Graph request {@link MicrosoftGraphUserSearchClient#findUser}
- * sends, with the HTTP call replaced by a static mock that records the uri and
- * headers. The delegated token is current, so no refresh or system credentials
- * are used.
+ * sends, with the HTTP calls replaced by a static mock that records the uri and
+ * headers, and numbers the tokens it hands out for the application credentials.
+ * The delegated token is current, so it is never refreshed.
  */
 class MicrosoftGraphUserSearchClientUnitTests {
 
@@ -68,6 +73,12 @@ class MicrosoftGraphUserSearchClientUnitTests {
 	private static final List<String> SELECT = List.of("id", "displayName", "mail");
 
 	private MockedStatic<HttpHelperUtility> http;
+	private MockedStatic<SocialPropertiesUtil> social;
+	private SocialPropertiesUtil properties;
+	/** The form of each token request for the application credentials, in order. */
+	private final List<Map<String, String>> tokenForms = new ArrayList<>();
+	/** Why the token request fails, or null when it gets a token. */
+	private String refusal = null;
 	private final AtomicReference<String> sentUri = new AtomicReference<>();
 	private final AtomicReference<Map<String, String>> sentHeaders = new AtomicReference<>();
 	private AccessToken token;
@@ -87,11 +98,40 @@ class MicrosoftGraphUserSearchClientUnitTests {
 					sentHeaders.set(call.getArgument(1));
 					return RESPONSE;
 				});
+		http.when(() -> HttpHelperUtility.postRequestBytesBody(any(), anyString(), anyMap(), any(), any()))
+				.thenAnswer(call -> {
+					if (refusal != null) {
+						throw new IllegalArgumentException(refusal);
+					}
+					byte[] form = call.getArgument(3);
+					tokenForms.add(decode(new String(form, StandardCharsets.UTF_8)));
+					return "{\"access_token\":\"app-token-" + tokenForms.size() + "\",\"expires_in\":3600}";
+				});
+
+		properties = mock(SocialPropertiesUtil.class);
+		social = mockStatic(SocialPropertiesUtil.class);
+		social.when(SocialPropertiesUtil::getInstance).thenReturn(properties);
 	}
 
 	@AfterEach
 	void cleanup() {
+		social.close();
 		http.close();
+	}
+
+	/**
+	 * Configures the application credentials. The client keeps its token for as
+	 * long as the credentials stay the same, so each test uses its own secret.
+	 */
+	private void configureApplication(String clientSecret) {
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, "tenant")).thenReturn("tenant-id");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, "client_id")).thenReturn("client-id");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, "secret_key")).thenReturn(clientSecret);
+	}
+
+	private String findWithApplicationCredentials() throws Exception {
+		new MicrosoftGraphUserSearchClient().findUser(null, null, "id", "abc-123", SELECT);
+		return sentHeaders.get().get("Authorization");
 	}
 
 	@Test
@@ -166,6 +206,73 @@ class MicrosoftGraphUserSearchClientUnitTests {
 		assertEquals("Request_BadRequest", e.getMessage());
 	}
 
+	@Test
+	void findUser_sharesOneTokenForTheApplicationCredentials() throws Exception {
+		configureApplication("shared");
+
+		assertEquals("Bearer app-token-1", findWithApplicationCredentials());
+		assertEquals("Bearer app-token-1", findWithApplicationCredentials());
+
+		assertEquals(List.of(Map.of("grant_type", "client_credentials", "client_id", "client-id", "client_secret",
+				"shared", "scope", "https://graph.microsoft.com/.default")), tokenForms);
+	}
+
+	@Test
+	void findUser_prefersTheCredentialsOfTheDirectory() throws Exception {
+		configureApplication("login secret");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_client_id")).thenReturn("directory-id");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_secret_key"))
+				.thenReturn("directory secret");
+
+		findWithApplicationCredentials();
+
+		assertEquals("directory-id", tokenForms.get(0).get("client_id"));
+		assertEquals("directory secret", tokenForms.get(0).get("client_secret"));
+	}
+
+	@Test
+	void findUser_signsInAgainWhenTheApplicationCredentialsChange() throws Exception {
+		configureApplication("before");
+		findWithApplicationCredentials();
+
+		configureApplication("after");
+
+		assertEquals("Bearer app-token-2", findWithApplicationCredentials());
+		assertEquals("after", tokenForms.get(1).get("client_secret"));
+	}
+
+	@Test
+	void findUser_replacesAnApplicationTokenThatGraphSaysExpired() throws Exception {
+		configureApplication("expired");
+		http.when(() -> HttpHelperUtility.getRequest(anyString(), anyMap(), isNull(), isNull(), isNull()))
+				.thenThrow(new IllegalArgumentException("InvalidAuthenticationToken: Access token is expired"))
+				.thenAnswer(call -> {
+					sentHeaders.set(call.getArgument(1));
+					return RESPONSE;
+				});
+
+		assertEquals("Bearer app-token-2", findWithApplicationCredentials());
+	}
+
+	@Test
+	void findUser_saysWhyMicrosoftRefusedTheApplicationCredentials() {
+		configureApplication("refused");
+		refusal = "AADSTS7000215: Invalid client secret provided";
+
+		IllegalStateException e = assertThrows(IllegalStateException.class, this::findWithApplicationCredentials);
+
+		assertTrue(e.getMessage().contains("AADSTS7000215: Invalid client secret provided"), e.getMessage());
+	}
+
+	@Test
+	void findUser_needsTheApplicationCredentialsWithoutALogin() {
+		IllegalArgumentException e = assertThrows(IllegalArgumentException.class, this::findWithApplicationCredentials);
+
+		assertTrue(e.getMessage().startsWith("MS Graph access token is not available from system credentials"),
+				e.getMessage());
+		assertTrue(tokenForms.isEmpty());
+	}
+
 	private String path() {
 		String uri = sentUri.get();
 		return uri.substring(0, uri.indexOf('?'));
@@ -176,8 +283,12 @@ class MicrosoftGraphUserSearchClientUnitTests {
 	 */
 	private Map<String, String> queryParams() {
 		String uri = sentUri.get();
+		return decode(uri.substring(uri.indexOf('?') + 1));
+	}
+
+	private static Map<String, String> decode(String encoded) {
 		Map<String, String> params = new LinkedHashMap<>();
-		for (String pair : uri.substring(uri.indexOf('?') + 1).split("&")) {
+		for (String pair : encoded.split("&")) {
 			int equals = pair.indexOf('=');
 			params.put(pair.substring(0, equals),
 					URLDecoder.decode(pair.substring(equals + 1), StandardCharsets.UTF_8));
