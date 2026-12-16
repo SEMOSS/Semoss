@@ -27,7 +27,11 @@
  *******************************************************************************/
 package prerna.io.connector.ms.teams;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.logging.log4j.LogManager;
@@ -40,6 +44,7 @@ import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Utility;
 import prerna.util.ValueUtils;
 
 /**
@@ -82,8 +87,8 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 
 	public MicrosoftTeamsSendChatMessageReactor() {
 		this.keysToGet = new String[] { CHAT_ID, RECIPIENTS, MESSAGE, HTML, MENTIONS, ATTACHMENT_URLS,
-				ATTACHMENT_NAMES };
-		this.keyRequired = new int[] { 0, 0, 1, 0, 0, 0, 0 };
+				ATTACHMENT_NAMES, IMAGE_PATHS };
+		this.keyRequired = new int[] { 0, 0, 1, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -96,6 +101,7 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 		String[] mentions = values(MENTIONS);
 		String[] attachmentUrls = values(ATTACHMENT_URLS);
 		String[] attachmentNames = values(ATTACHMENT_NAMES);
+		List<File> images = resolveInsightImages(values(IMAGE_PATHS));
 
 		if (chatId == null && recipients == null) {
 			throw new SemossPixelException(
@@ -129,7 +135,7 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 			}
 
 			Map<String, Object> sent = MicrosoftTeamsMessageHelper.sendChatMessage(accessToken, chat, content, html,
-					mentions, attachmentUrls, attachmentNames, DEFAULT_MAX_BODY_CHARS);
+					mentions, attachmentUrls, attachmentNames, images, DEFAULT_MAX_BODY_CHARS);
 
 			Map<String, Object> output = new LinkedHashMap<>();
 			output.put(CHAT_ID, chat);
@@ -145,6 +151,35 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 			classLogger.error("Failed to send a Microsoft Teams chat message", e);
 			throw new SemossPixelException("An error occurred sending the message. Error message: " + e.getMessage());
 		}
+	}
+
+	/** The image files in the insight folder the paths name. */
+	private List<File> resolveInsightImages(String[] paths) {
+		List<File> images = new ArrayList<>();
+		if (paths == null) {
+			return images;
+		}
+		for (String requested : paths) {
+			if (ValueUtils.isBlank(requested)) {
+				continue;
+			}
+			String relativePath;
+			try {
+				relativePath = Utility.normalizePath(requested);
+			} catch (IllegalArgumentException e) {
+				classLogger.error("Rejected an invalid image path '{}'", requested, e);
+				throw new SemossPixelException("The image path is not valid: " + requested);
+			}
+			while (relativePath.startsWith("/")) {
+				relativePath = relativePath.substring(1);
+			}
+			try {
+				images.add(Utility.resolveContainedFile(this.insight.getInsightFolder(), relativePath).toFile());
+			} catch (IOException | IllegalArgumentException e) {
+				throw new SemossPixelException("No image exists in the insight folder at: " + relativePath);
+			}
+		}
+		return images;
 	}
 
 	/** Whether every recipient is the signed in user, by email or by id. */
@@ -172,6 +207,7 @@ public class MicrosoftTeamsSendChatMessageReactor extends AbstractMicrosoftTeams
 						"Send a message in a Microsoft Teams chat, either to an existing chat or to the people named.")
 				.key(MESSAGE, MESSAGE_DESCRIPTION).key(HTML, HTML_DESCRIPTION).key(MENTIONS, MENTIONS_DESCRIPTION)
 				.key(ATTACHMENT_URLS, ATTACHMENT_URLS_DESCRIPTION).key(ATTACHMENT_NAMES, ATTACHMENT_NAMES_DESCRIPTION)
+				.key(IMAGE_PATHS, IMAGE_PATHS_DESCRIPTION)
 				.key(CHAT_ID,
 						"Id of the chat to send to, as returned by MicrosoftTeamsListChats. Not needed when recipients are named.")
 				.key(RECIPIENTS,
