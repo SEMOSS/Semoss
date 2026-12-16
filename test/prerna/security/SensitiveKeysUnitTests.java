@@ -60,7 +60,7 @@ class SensitiveKeysUnitTests {
 	@ValueSource(strings = { "PASSWORD", "API_KEY", "OPEN_AI_KEY", "AZ_PRIMARY_KEY", "AZ_KEY", "HEADERS",
 			"Authorization", "secretKey", "MCP_AUTH_TOKEN", "AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AZ_CONN_STRING",
 			"SAS_URL", "GCS_SERVICE_ACCOUNT_JSON", "GCP_SERVICE_ACCOUNT_KEY", "SERVICE_ACCOUNT_CREDENTIALS",
-			"S3_ACCESS_KEY", "MINIO_SECRET_KEY" })
+			"S3_ACCESS_KEY", "MINIO_SECRET_KEY", "tempauth" })
 	void theKeysEveryEngineAlreadyHidIsSecret(String key) {
 		assertTrue(SensitiveKeys.isSensitiveKey(key), key);
 	}
@@ -69,7 +69,8 @@ class SensitiveKeysUnitTests {
 	@ValueSource(strings = { "SECRET_KEY", "ACCESS_KEY", "accessKey", "PWD", "oauthAccessToken", "oauthRefreshToken",
 			"oauthClientSecret", "SP_CLIENT_SECRET", "MS_TEAMS_CLIENT_SECRET", "SMTP_PASSWORD",
 			"EXCHANGE_CLIENT_SECRET", "IMAP_PASSWORD", "POP3_PASSWORD", "BASIC_PASSWORD", "OAUTH_SECRET", "1_PASSWORD",
-			"COUCH_CREDS", "VAULT_TOKEN", "AWS_SECRETS_MANAGER_SESSION_TOKEN", "VIRUSTOTAL_API_KEY", "X-Vault-Token" })
+			"COUCH_CREDS", "VAULT_TOKEN", "AWS_SECRETS_MANAGER_SESSION_TOKEN", "VIRUSTOTAL_API_KEY", "X-Vault-Token",
+			"authtoken" })
 	void keysEndingInASecretWordAreSecret(String key) {
 		assertTrue(SensitiveKeys.isSensitiveKey(key), key);
 	}
