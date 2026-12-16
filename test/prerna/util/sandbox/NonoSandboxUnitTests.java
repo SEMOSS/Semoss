@@ -44,6 +44,8 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class NonoSandboxUnitTests {
@@ -182,7 +184,7 @@ class NonoSandboxUnitTests {
 
 	@Test
 	void liveNonoEnforcesLandlockReadWriteReadOnlyAndBlockNet(@TempDir Path temp) throws Exception {
-		Assumptions.assumeTrue(isNonoAvailable(), "nono CLI or Landlock not available in this environment");
+		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 
 		// Use a workspace under user home cache (not /tmp) to avoid host /tmp implicit grants
 		Path base = Files.createTempDirectory(
@@ -248,7 +250,10 @@ class NonoSandboxUnitTests {
 		NonoWorkspace ws = new NonoWorkspace(temp.resolve("nono"), temp.resolve("io"));
 		NonoTransporter transporter = new NonoTransporter(ws);
 		Path proj = Files.createDirectories(temp.resolve("project/App3"));
-		Files.writeString(proj.resolve("note.txt"), "initial");
+		Path hostNote = Files.writeString(proj.resolve("note.txt"), "initial");
+		// "initial" and "updated" have the same length, so only the modified time tells the edit apart.
+		// A fixed past time keeps the two writes from landing in the same millisecond.
+		Files.setLastModifiedTime(hostNote, java.nio.file.attribute.FileTime.fromMillis(1_700_000_000_000L));
 
 		// Before deposit, resolves to host path unchanged
 		assertEquals(proj.toString(), transporter.resolveSandboxPath(proj.toString()));
@@ -270,7 +275,7 @@ class NonoSandboxUnitTests {
 
 	@Test
 	void liveNonoStatefulPythonWorkerMidSessionDepositAndRevoke() throws Exception {
-		Assumptions.assumeTrue(isNonoAvailable(), "nono CLI or Landlock not available in this environment");
+		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 		Assumptions.assumeTrue(Files.exists(Path.of("/usr/bin/python3")), "/usr/bin/python3 required");
 
 		Path base = Files.createTempDirectory(
@@ -482,10 +487,9 @@ class NonoSandboxUnitTests {
 	}
 
 	@Test
+	@EnabledOnOs(value = OS.LINUX, disabledReason = "the /tmp hardening profile is for Linux")
 	void liveNonoBaseHardeningProfileBlocksHostTmpWrite() throws Exception {
-		Assumptions.assumeTrue(isNonoAvailable(), "nono CLI or Landlock not available in this environment");
-		Assumptions.assumeTrue(System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux"),
-				"Linux-only /tmp hardening check");
+		Assumptions.assumeTrue(isNonoAvailable(), "nono is not installed or cannot run a sandboxed command here");
 
 		Path base = Files.createTempDirectory(
 				Files.createDirectories(Path.of(System.getProperty("user.home"), ".cache")), "nono-tmp-");
@@ -569,15 +573,20 @@ class NonoSandboxUnitTests {
 		return "'" + s.replace("'", "'\"'\"'") + "'";
 	}
 
+	/** The {@code true} program on this machine: macOS has it only in /usr/bin, some Linux images only in /bin. */
+	private static String trueProgram() {
+		return Files.isExecutable(Path.of("/usr/bin/true")) ? "/usr/bin/true" : "/bin/true";
+	}
+
 	private static boolean isNonoAvailable() {
 		try {
 			Process p = new ProcessBuilder("nono", "--version").redirectErrorStream(true).start();
 			if (!p.waitFor(5, TimeUnit.SECONDS) || p.exitValue() != 0) {
 				return false;
 			}
-			// Verify Landlock is actually usable in this test environment
+			// Run a command that does nothing, to verify the sandbox (Landlock on Linux, Seatbelt on macOS) works here
 			Process probe = new ProcessBuilder("nono", "run", "--no-diagnostics", "--no-rollback", "--block-net", "--",
-					"/bin/true").redirectErrorStream(true).start();
+					trueProgram()).redirectErrorStream(true).start();
 			return probe.waitFor(10, TimeUnit.SECONDS) && probe.exitValue() == 0;
 		} catch (Exception e) {
 			return false;

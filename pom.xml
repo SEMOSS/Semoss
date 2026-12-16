@@ -239,7 +239,6 @@
 					<includes>
 						<include>src/**/*.java</include>
 						<include>test/**/*.java</include>
-						<include>test_legacy/**/*.java</include>
 					</includes>
 					<headerDefinitions>
 						<headerDefinition>src/license/header-style.xml</headerDefinition>
@@ -333,10 +332,6 @@
 			<id>dev</id>
 			<activation>
 				<activeByDefault>true</activeByDefault>
-				<!-- stay on when -Dfullenv turns on the fullenv profile -->
-				<property>
-					<name>fullenv</name>
-				</property>
 			</activation>
 			<build>
 				<plugins>
@@ -367,12 +362,7 @@
 								<include>**/*UnitTests.java</include>
 								<include>**/*Test.java</include>
 								<include>**/*Tests.java</include>
-								<!-- <include>prerna.testing.AllTests.java</include> -->
 							</includes>
-							<excludes>
-								<!-- API tests that need a running environment -->
-								<exclude>prerna/testing/**</exclude>
-							</excludes>
 							<parallel>all</parallel>
 							<useUnlimitedThreads>true</useUnlimitedThreads>
 							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
@@ -441,10 +431,6 @@
 								<include>**/*Test.java</include>
 								<include>**/*Tests.java</include>
 							</includes>
-							<excludes>
-								<!-- API tests that need a running environment -->
-								<exclude>prerna/testing/**</exclude>
-							</excludes>
 							<parallel>all</parallel>
 							<useUnlimitedThreads>true</useUnlimitedThreads>
 							<argLine>${argLine} --add-opens java.base/java.util.concurrent.atomic=ALL-UNNAMED</argLine>
@@ -561,63 +547,6 @@
 				</plugins>
 			</build>
 		</profile>
-		<profile>
-			<!-- mvn clean install -Dfullenv: also compiles and runs test_legacy and the
-			prerna/testing API suite, which need a running environment -->
-			<id>fullenv</id>
-			<activation>
-				<property>
-					<name>fullenv</name>
-				</property>
-			</activation>
-			<dependencies>
-				<dependency>
-					<groupId>junit</groupId>
-					<artifactId>junit</artifactId>
-					<version>4.13.2</version>
-					<scope>test</scope>
-				</dependency>
-				<dependency>
-					<groupId>org.junit.vintage</groupId>
-					<artifactId>junit-vintage-engine</artifactId>
-					<version>${junit.version}</version>
-					<scope>test</scope>
-				</dependency>
-			</dependencies>
-			<build>
-				<plugins>
-					<plugin>
-						<groupId>org.codehaus.mojo</groupId>
-						<artifactId>build-helper-maven-plugin</artifactId>
-						<version>3.9.0</version>
-						<executions>
-							<execution>
-								<id>add-legacy-tests</id>
-								<phase>generate-test-sources</phase>
-								<goals>
-									<goal>add-test-source</goal>
-								</goals>
-								<configuration>
-									<sources>
-										<source>test_legacy</source>
-									</sources>
-								</configuration>
-							</execution>
-						</executions>
-					</plugin>
-					<plugin>
-						<groupId>org.apache.maven.plugins</groupId>
-						<artifactId>maven-surefire-plugin</artifactId>
-						<configuration>
-							<excludes combine.self="override">
-								<!-- suites that rerun tests already selected one by one -->
-								<exclude>**/AllTests.java</exclude>
-							</excludes>
-						</configuration>
-					</plugin>
-				</plugins>
-			</build>
-		</profile>
 	</profiles>
 	<repositories>
 		<repository>
@@ -710,7 +639,7 @@
 				<artifactId>jspecify</artifactId>
 				<version>1.0.1</version>
 			</dependency>
-			<!-- guava: clickhouse-jdbc still declares 33.7.2-jre and jimfs 33.7.1-jre -->
+			<!-- guava: clickhouse-jdbc still declares 33.7.2-jre -->
 			<dependency>
 				<groupId>com.google.guava</groupId>
 				<artifactId>guava</artifactId>
@@ -3604,13 +3533,6 @@
 			<version>${junit.version}</version>
 			<scope>test</scope>
 		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/org.junit.platform/junit-platform-suite -->
-		<dependency>
-			<groupId>org.junit.platform</groupId>
-			<artifactId>junit-platform-suite</artifactId>
-			<version>${junit.version}</version>
-			<scope>test</scope>
-		</dependency>
 		<!-- Source: https://mvnrepository.com/artifact/org.testcontainers/testcontainers -->
 		<dependency>
 			<groupId>org.testcontainers</groupId>
@@ -3662,13 +3584,6 @@
 			<groupId>net.bytebuddy</groupId>
 			<artifactId>byte-buddy</artifactId>
 			<version>1.18.17</version>
-			<scope>test</scope>
-		</dependency>
-		<!-- Source: https://mvnrepository.com/artifact/com.google.jimfs/jimfs -->
-		<dependency>
-			<groupId>com.google.jimfs</groupId>
-			<artifactId>jimfs</artifactId>
-			<version>1.3.2</version>
 			<scope>test</scope>
 		</dependency>
 		<!--  please add jars above and not within the testing block -->
