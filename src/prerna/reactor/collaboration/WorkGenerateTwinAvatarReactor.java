@@ -39,30 +39,37 @@ public class WorkGenerateTwinAvatarReactor extends AbstractCollaborationReactor 
 
 	private static final String DESCRIPTION = "description";
 	private static final String VARIANT = "variant";
+	private static final String STAGE = "stage";
+	private static final String REFERENCE = "reference";
+	private static final String MOOD = "mood";
 
 	public WorkGenerateTwinAvatarReactor() {
-		this.keysToGet = new String[] { DESCRIPTION, VARIANT };
-		this.keyRequired = new int[] { 0, 0 };
+		this.keysToGet = new String[] { DESCRIPTION, VARIANT, STAGE, REFERENCE, MOOD };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0 };
 	}
 
 	@Override
 	public NounMetadata execute() {
-		return mapResult(
-				WorkTwinAvatar.generate(getUser(), getString(DESCRIPTION), getIntFromKeyOrCurRow(VARIANT)));
+		return mapResult(WorkTwinAvatar.generate(getUser(), getString(DESCRIPTION), getIntFromKeyOrCurRow(VARIANT),
+				getString(STAGE), getString(REFERENCE), getString(MOOD)));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Makes one cartoon avatar option for the signed-in user's Digital Twin with the image model set in "
-						+ "RDF_Map: from their own Microsoft profile photo, or from the description when one is "
-						+ "passed. Nothing is saved; the caller uploads the option it keeps as the image of a twin "
-						+ "they share, or saves it as the picture of their own Digital Twin (WorkSaveMainTwin)")
-				.key(DESCRIPTION, "How the avatar should look, up to 500 characters. Leave out to use the profile photo")
+		return super.getReactorDefinition().description("Makes one cartoon headshot or full-body option for the "
+				+ "signed-in user's Digital Twin using the configured avatar model. Nothing is saved.")
+				.key(DESCRIPTION, "Up to 500 characters describing a headshot without a reference. "
+						+ "Leave both out to use your Microsoft profile photo.")
 				.key(VARIANT, key -> key.type(Integer.class).description(
-						"Which look to draw. Any whole number: it is counted round the looks there are, so "
-								+ "three numbers in a row give three different looks. Leave out for any look"))
-				.output(Map.class, "image, a base64 PNG; or needsDescription true when the user has no profile "
-						+ "photo and passed no description");
+						"A whole number cycling through twelve headshot looks (0 Studio 3D, 1 Vector, 2 Anime, "
+								+ "3 Cinema 3D, 4 Ink, 5 Painted, 6 Clay, 7 Pixel Art, 8 Watercolor, 9 Cut Paper, "
+								+ "10 Neon, 11 Colored Pencil). For a body, each of six groups has Casual, Tailored "
+								+ "and Creative in order. Add 3 to change clothes within a category or reuse the "
+								+ "same number to retry. Leave out for a random choice."))
+				.key(STAGE, "headshot (default) or body")
+				.key(REFERENCE, "A picture as raw base64, up to 1,400,000 characters. Optional photo for a headshot, "
+						+ "required selected headshot for a body.")
+				.key(MOOD, "Choice of expression and posture. One of warm, calm, bold or playful.")
+				.output(Map.class, "image as a base64 PNG, or needsDescription true if no headshot source is available.");
 	}
 }

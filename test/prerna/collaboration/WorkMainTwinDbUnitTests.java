@@ -51,6 +51,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BiFunction;
 
 import javax.imageio.ImageIO;
 
@@ -270,6 +272,7 @@ class WorkMainTwinDbUnitTests {
 	void theirSettingsCarryTheTwinAndAFailedReadLeavesItOut() throws Exception {
 		try (MockedStatic<CollaborationUtils> collaboration = mockStatic(CollaborationUtils.class);
 				MockedStatic<WorkTwinAvatar> avatar = mockStatic(WorkTwinAvatar.class)) {
+			assertEquals(true, BrainProfileUtils.getSettings(user).get("twinStudio"));
 			assertEquals(Map.of("name", "Owner's Digital Twin"), BrainProfileUtils.getSettings(user).get("mainTwin"));
 
 			sql("INSERT INTO BRAIN_PERSONA (OWNER_ID, OWNER_TYPE, TWIN_NAME, TWIN_IMAGE) VALUES (?, ?, ?, ?)", ownerId,
@@ -283,6 +286,167 @@ class WorkMainTwinDbUnitTests {
 			assertFalse(settings.containsKey("mainTwin"), settings.toString());
 			assertTrue(settings.containsKey("version") && settings.containsKey("avatarGeneration"), settings.toString());
 		}
+	}
+
+	@Test
+	void aStudioSaveKeepsTheLargePicturesOutOfSettingsAndOtherLogins() throws Exception {
+		List<Runnable> jobs = new ArrayList<>();
+		ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+		ImageIO.write(new BufferedImage(600, 900, BufferedImage.TYPE_INT_RGB), "jpg", jpeg);
+		String body = Base64.getEncoder().encodeToString(jpeg.toByteArray());
+		try (var avatar = studioModel((reference, index) -> reference)) {
+			Map<String, Object> saved = WorkTwinStudio.save(user, picture(800, 800), body, "warm", jobs::add);
+			assertEquals(3, jobs.size());
+			assertEquals(3, saved.size());
+			assertEquals(true, saved.get("hasStudio"));
+			assertEquals(192, read(saved.get("image")).getWidth());
+			assertEquals(saved, WorkMainTwin.get(user));
+			assertEquals(1, count("BRAIN_PERSONA"));
+			Map<String, Object> studio = WorkTwinStudio.get(user, null, null);
+			assertEquals(512, read(studio.get("headshot")).getWidth());
+			assertEquals(768, read(studio.get("body")).getHeight());
+			assertEquals(512, read(studio.get("body")).getWidth());
+			assertEquals("warm", studio.get("mood"));
+			String revision = (String) studio.get("revision");
+			assertEquals(Map.of("unchanged", true),
+					WorkTwinStudio.get(user, revision, "pending,pending,pending"));
+			assertEquals(studio, WorkTwinStudio.get(user, "older", "pending,pending,pending"));
+			assertEquals(saved.get("image"), WorkMainTwin.save(user, "New name", null).get("image"));
+			WorkTwinPersona.delete(user);
+			try (var rooms = mockStatic(WorkRoutineRoom.class); var webhook = mockStatic(BrainMailWebhook.class)) {
+				BrainResetUtils.resetMyData(user);
+			}
+			assertEquals(studio, WorkTwinStudio.get(user, null, null));
+			assertEquals(Map.of(), WorkTwinStudio.get(user("another", "Owner"), null, null));
+
+			AccessToken token = new AccessToken();
+			token.setId(ownerId);
+			token.setProvider(AuthProvider.MICROSOFT);
+			User otherLogin = new User();
+			otherLogin.setAccessToken(token);
+			assertEquals(Map.of(), WorkTwinStudio.get(otherLogin, revision, "pending,pending,pending"));
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.retry(otherLogin, revision, jobs::add));
+		}
+	}
+
+	@Test
+	void scenesFinishInAnyOrderAndRetryOnlyReplacesFailures() throws Exception {
+		List<Runnable> jobs = new ArrayList<>();
+		String png = picture(40, 40);
+		String second = picture(60, 60);
+		List<Integer> calls = new ArrayList<>();
+		try (var avatar = studioModel((reference, index) -> {
+			calls.add(index);
+			if (index == 1 && calls.size() == 1) {
+				throw new IllegalArgumentException("unavailable");
+			}
+			return index == 1 ? second : png;
+		})) {
+			WorkTwinStudio.save(user, png, png, "calm", jobs::add);
+			String revision = (String) WorkTwinStudio.get(user, null, null).get("revision");
+			jobs.get(1).run();
+			jobs.get(2).run();
+			assertEquals(Map.of("unchanged", true), WorkTwinStudio.get(user, revision, "pending,failed,ready"));
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.retry(user, "stale", jobs::add));
+			WorkTwinStudio.retry(user, revision, jobs::add);
+			WorkTwinStudio.retry(user, revision, jobs::add);
+			assertEquals(4, jobs.size());
+			assertEquals(Map.of("unchanged", true), WorkTwinStudio.get(user, revision, "pending,pending,ready"));
+			jobs.get(3).run();
+			jobs.get(0).run();
+			assertEquals(List.of(1, 2, 1, 0), calls);
+			assertEquals(List.of(Map.of("status", "ready", "image", png), Map.of("status", "ready", "image", second),
+					Map.of("status", "ready", "image", png)),
+					WorkTwinStudio.get(user, revision, "pending,pending,ready").get("scenes"));
+		}
+	}
+
+	@Test
+	void aResetOrReplacementDuringGenerationDiscardsEvenAnInFlightScene() throws Exception {
+		List<Runnable> jobs = new ArrayList<>();
+		String png = picture(20, 20);
+		List<Integer> calls = new ArrayList<>();
+		try (var avatar = studioModel((reference, index) -> {
+			calls.add(index);
+			if (index == 0) {
+				WorkTwinStudio.save(user, png, png, "playful", jobs::add);
+			} else {
+				WorkMainTwin.save(user, null, "");
+			}
+			return png;
+		})) {
+			WorkTwinStudio.save(user, png, png, "bold", jobs::add);
+			jobs.get(0).run();
+			jobs.get(1).run();
+			assertEquals(List.of(0), calls);
+			Map<String, Object> replacement = WorkTwinStudio.get(user, null, null);
+			assertEquals("playful", replacement.get("mood"));
+			assertEquals(List.of(Map.of("status", "pending"), Map.of("status", "pending"),
+					Map.of("status", "pending")), replacement.get("scenes"));
+			jobs.get(4).run();
+			assertEquals(Map.of(), WorkTwinStudio.get(user, null, null));
+			assertFalse(WorkMainTwin.get(user).containsKey("hasStudio"));
+			WorkTwinStudio.save(user, png, png, "calm", jobs::add);
+			WorkMainTwin.save(user, null, png);
+			assertEquals(Map.of(), WorkTwinStudio.get(user, null, null));
+		}
+	}
+
+	@Test
+	void droppedAndOverdueJobsCanBeRetriedAndDisablingGenerationKeepsTheGallery() throws Exception {
+		String png = picture(40, 40);
+		List<Runnable> jobs = new ArrayList<>();
+		String revision;
+		try (var avatar = studioModel((reference, index) -> png)) {
+			WorkTwinStudio.save(user, png, png, "warm", job -> {
+				throw new RejectedExecutionException();
+			});
+			revision = (String) WorkTwinStudio.get(user, null, null).get("revision");
+			assertEquals(Map.of("unchanged", true), WorkTwinStudio.get(user, revision, "failed,failed,failed"));
+			WorkTwinStudio.retry(user, revision, jobs::add);
+			jobs.get(2).run();
+			// Simulate the server stopping while the first two tasks were still pending.
+			sql("UPDATE BRAIN_PERSONA SET TWIN_STUDIO_STATE = REGEXP_REPLACE(TWIN_STUDIO_STATE, '[0-9]{13}', '1')");
+			assertEquals(Map.of("unchanged", true), WorkTwinStudio.get(user, revision, "failed,failed,ready"));
+			WorkTwinStudio.retry(user, revision, jobs::add);
+			assertEquals(5, jobs.size());
+			assertEquals(Map.of("unchanged", true), WorkTwinStudio.get(user, revision, "pending,pending,ready"));
+		}
+		try (var avatar = mockStatic(WorkTwinAvatar.class)) {
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.save(user, png, png, "warm", jobs::add));
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.retry(user, revision, jobs::add));
+			assertEquals(revision, WorkTwinStudio.get(user, null, null).get("revision"));
+		}
+	}
+
+	@Test
+	void badStudioInputsLeaveTheCurrentPortraitAlone() throws Exception {
+		String png = picture(40, 40);
+		Map<String, Object> saved = WorkMainTwin.save(user, "Existing", png);
+		try (var avatar = studioModel((reference, index) -> png)) {
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.save(user, png, png, "unknown"));
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.save(user, png, null, "warm"));
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.save(user, "garbage", png, "bold"));
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinStudio.save(user, png,
+					"A".repeat(WorkTwinAvatar.MAX_BODY_CHARS + 1), "calm"));
+			assertEquals(saved, WorkMainTwin.get(user));
+			assertEquals(Map.of(), WorkTwinStudio.get(user, null, null));
+		}
+	}
+
+	private static BufferedImage read(Object picture) throws Exception {
+		byte[] png = Base64.getDecoder().decode((String) picture);
+		assertEquals((byte) 0x89, png[0]);
+		return ImageIO.read(new ByteArrayInputStream(png));
+	}
+
+	// Exercise the real validation, resizing and storage while keeping image model calls local and deterministic.
+	private static MockedStatic<WorkTwinAvatar> studioModel(BiFunction<String, Integer, String> draw) {
+		return mockStatic(WorkTwinAvatar.class, invocation -> switch (invocation.getMethod().getName()) {
+			case "available" -> true;
+			case "scene" -> draw.apply(invocation.getArgument(1), invocation.getArgument(3));
+			default -> invocation.callRealMethod();
+		});
 	}
 
 	private void assertRefused(String why, String name, String image) {
