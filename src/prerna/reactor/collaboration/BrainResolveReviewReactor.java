@@ -62,7 +62,7 @@ public class BrainResolveReviewReactor extends AbstractCollaborationReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description("Records the answer to a Brain review question")
 				.key(REVIEW_ID, "Review id")
-				.key(ACTION, "One of the entry's actions, or accept, dismiss, both, choose, merge")
-				.key(PARAM_VALUES, "Map with what the answer needs, e.g. topicId");
+				.key(ACTION, "One of the entry's actions, or accept, dismiss, both, choose, merge, confirm")
+				.key(PARAM_VALUES, "Map with what the answer needs, e.g. topicId for choose, pickedTopicIds for confirm");
 	}
 }

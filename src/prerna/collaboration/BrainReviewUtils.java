@@ -58,7 +58,7 @@ public final class BrainReviewUtils {
 
 	// a client may answer with a decision instead of a button label
 	public static final String DISMISS = "dismiss";
-	public static final Set<String> DECISIONS = Set.of("accept", DISMISS, "both", "choose", "merge");
+	public static final Set<String> DECISIONS = Set.of("accept", DISMISS, "both", "choose", "merge", "confirm");
 
 	private static final String LOCK = "review";
 	// DETAIL_JSON keys shown as the entry's own fields; the rest is returned as
@@ -161,14 +161,20 @@ public final class BrainReviewUtils {
 			if (paramValues != null && !paramValues.isEmpty()) {
 				resolution.put("paramValues", paramValues);
 			}
-			CollaborationDbUtils.update(
-					"UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ?, "
-							+ "RESOLUTION_JSON = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REVIEW_ID = ?",
-					status, CollaborationDbUtils.now(), actor, CollaborationDbUtils.toJson(resolution), ownerId,
-					ownerType, reviewId);
+			CollaborationDbUtils.batch(conn -> {
+				CollaborationDbUtils.update(
+						"UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = ?, RESOLVED_BY = ?, "
+								+ "RESOLUTION_JSON = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REVIEW_ID = ?",
+						status, CollaborationDbUtils.now(), actor, CollaborationDbUtils.toJson(resolution), ownerId,
+						ownerType, reviewId);
+				if (TOPIC_CHOICE.equals(review.get("kind"))) {
+					applyTopicChoice(ownerId, ownerType, review, action, status, paramValues);
+				}
+			});
 			resolved = findReview(ownerId, ownerType, reviewId);
 		}
-		// a new topic found in incoming mail: the answer keeps the topic with its conversations, or removes it
+		// a new topic found in incoming mail: the answer keeps the topic with its
+		// conversations, or removes it
 		if (NEW_TOPIC.equals(resolved.get("kind")) && resolved.get("data") instanceof Map<?, ?> data
 				&& data.get("threadIds") instanceof List<?> threads && data.get("candidate") != null) {
 			BrainTopicSuggest.settle(ownerId, ownerType, String.valueOf(data.get("candidate")),
@@ -189,10 +195,25 @@ public final class BrainReviewUtils {
 			if (OPEN.equals(review.get("status"))) {
 				throw new IllegalArgumentException("Review is already open");
 			}
-			CollaborationDbUtils.update(
-					"UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = NULL, RESOLVED_BY = NULL, "
-							+ "RESOLUTION_JSON = NULL WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REVIEW_ID = ?",
-					OPEN, ownerId, ownerType, reviewId);
+			CollaborationDbUtils.batch(conn -> {
+				CollaborationDbUtils.update(
+						"UPDATE BRAIN_REVIEW SET STATUS = ?, RESOLVED_AT = NULL, RESOLVED_BY = NULL, "
+								+ "RESOLUTION_JSON = NULL WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND REVIEW_ID = ?",
+						OPEN, ownerId, ownerType, reviewId);
+				
+				// When reopening a topic_choice review that was ignored, clear the rejections
+				// so the topics can be suggested again
+				if (TOPIC_CHOICE.equals(review.get("kind"))) {
+					Map<?, ?> data = (Map<?, ?>) review.get("data");
+					List<String> candidates = data != null && data.get("candidates") instanceof List<?> list
+							? list.stream().map(String::valueOf).toList()
+							: List.of();
+					if (!candidates.isEmpty()) {
+						String threadId = (String) review.get("refId");
+						BrainThreadTopicDecisions.unignoreThreadForTopics(ownerId, ownerType, threadId, candidates);
+					}
+				}
+			});
 			Map<String, Object> reopened = findReview(ownerId, ownerType, reviewId);
 			reopened.put("undone", review.get("resolution"));
 			return reopened;
@@ -240,6 +261,51 @@ public final class BrainReviewUtils {
 		}
 	}
 
+	// runs in the review's transaction: ignores every candidate, or files the
+	// chosen one(s)
+	private static void applyTopicChoice(String ownerId, String ownerType, Map<String, Object> review, String action,
+			String status, Map<String, Object> paramValues) {
+		String threadId = (String) review.get("refId");
+		Map<?, ?> data = (Map<?, ?>) review.get("data");
+		List<String> candidates = data != null && data.get("candidates") instanceof List<?> list
+				? list.stream().map(String::valueOf).toList()
+				: List.of();
+		
+		// Extract picked topic IDs from paramValues if confirm action
+		List<String> topicsToProcess = candidates;
+		if (("Confirm".equals(action) || "confirm".equals(action)) && paramValues != null) {
+			Object pickedIds = paramValues.get("pickedTopicIds");
+			if (pickedIds instanceof List<?> list) {
+				topicsToProcess = list.stream().map(String::valueOf).toList();
+			}
+		}
+		
+		if (DISMISSED.equals(status)) {
+			BrainThreadTopicDecisions.ignoreThreadForTopics(ownerId, ownerType, threadId, candidates);
+		} else if (ACCEPTED.equals(status)) {
+			if ("Confirm".equals(action) || "confirm".equals(action)) {
+				// File only the picked topics (or all candidates if none were picked)
+				BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, threadId, topicsToProcess, null);
+			} else {
+				String topicId = candidateFor(ownerId, ownerType, candidates, action);
+				if (topicId != null) {
+					BrainThreadTopicDecisions.fileToMultipleTopics(ownerId, ownerType, threadId, List.of(topicId),
+							topicId);
+				}
+			}
+		}
+	}
+
+	// the action names a candidate by its topic name, or by its id
+	private static String candidateFor(String ownerId, String ownerType, List<String> candidates, String action) {
+		for (String candidate : candidates) {
+			if (candidate.equals(action) || action.equals(topicName(ownerId, ownerType, candidate))) {
+				return candidate;
+			}
+		}
+		return null;
+	}
+
 	private static Map<String, Object> mapReview(ResultSet rs, String ownerId, String ownerType) throws SQLException {
 		String kind = CollaborationDbUtils.getString(rs, "KIND");
 		String refType = CollaborationDbUtils.getString(rs, "REF_TYPE");
@@ -280,9 +346,7 @@ public final class BrainReviewUtils {
 		return switch (kind) {
 		case NEW_TOPIC -> "New topic suggested: " + topicName(ownerId, ownerType, data.get("candidate"));
 		case TOPIC_CHOICE ->
-			threadSubject(ownerId, ownerType, refId) + (data.get("candidates") instanceof List<?> l && l.size() == 1
-					? " may belong to " + topicName(ownerId, ownerType, l.get(0))
-					: " fits more than one topic");
+		threadSubject(ownerId, ownerType, refId) + " may belong to one of the suggested topics";
 		case ADD_PERSON -> "Add " + personName(ownerId, ownerType, refId) + " to "
 				+ topicName(ownerId, ownerType, data.get("suggestedTopic")) + "?";
 		default -> threadSubject(ownerId, ownerType, refId) + " has no topic";
@@ -296,7 +360,7 @@ public final class BrainReviewUtils {
 		switch (kind) {
 		case NEW_TOPIC -> actions.add("Accept");
 		case TOPIC_CHOICE -> {
-			actions.add("Both");
+			actions.add("Confirm");
 			if (data.get("candidates") instanceof List<?> candidates) {
 				for (Object candidate : candidates) {
 					actions.add(topicName(ownerId, ownerType, candidate));
