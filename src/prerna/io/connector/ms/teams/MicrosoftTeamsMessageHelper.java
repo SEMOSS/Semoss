@@ -28,9 +28,13 @@
 package prerna.io.connector.ms.teams;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
@@ -62,6 +66,7 @@ import prerna.io.connector.ms.MicrosoftMessageDisplay;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveHelper;
 import prerna.security.HttpHelperUtility;
+import prerna.security.HttpStatusException;
 import prerna.util.ValueUtils;
 
 /**
@@ -110,6 +115,9 @@ import prerna.util.ValueUtils;
 public class MicrosoftTeamsMessageHelper {
 
 	private static final Logger classLogger = LogManager.getLogger(MicrosoftTeamsMessageHelper.class);
+
+	// how many numbered names, such as "photo (2).png", are tried before giving up
+	private static final int MAX_NAME_ATTEMPTS = 1000;
 
 	private static final Gson GSON = new GsonBuilder().disableHtmlEscaping()
 			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
@@ -1211,21 +1219,142 @@ public class MicrosoftTeamsMessageHelper {
 		// asked for and under the id it has otherwise
 		String name = ValueUtils.isBlank(fileName) ? "hostedContent-" + Math.abs(hostedContentId.trim().hashCode())
 				: fileName;
-		// Graph lists no size for hosted content, so only the bytes downloaded are
-		// checked
-		File file = target(destination, name);
-		long size = MicrosoftOneDriveHelper.download(url, headers(accessToken), file, name);
-		if (size == 0) {
-			throw new IllegalStateException("Downloaded content is empty for hosted content id = " + hostedContentId);
+		// the bytes come first under a temporary name, because what the file is
+		// called, and whether it gets an extension, depends on what they turn out to be
+		File wanted = target(destination, name);
+		File temp = new File(wanted.getParentFile(), ".hosted-" + UUID.randomUUID());
+		File file;
+		long size;
+		try {
+			// Graph lists no size for hosted content, so only the bytes downloaded are
+			// checked
+			size = MicrosoftOneDriveHelper.download(url, headers(accessToken), temp, name);
+			if (size == 0) {
+				throw new IllegalStateException("The pasted content is empty, so there is nothing to save.");
+			}
+			file = placeHostedContent(temp, wanted);
+		} catch (HttpStatusException e) {
+			throw new HttpStatusException(withoutAddress(e.getMessage(), url, hostedContentId), e.getStatusCode());
+		} catch (IllegalArgumentException e) {
+			throw new IllegalArgumentException(withoutAddress(e.getMessage(), url, hostedContentId));
+		} finally {
+			Files.deleteIfExists(temp.toPath());
 		}
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("attachmentId", hostedContentId);
-		result.put(NAME, name);
+		result.put(NAME, file.getName());
 		result.put("filePath", Path.of(destination).relativize(file.toPath()).toString());
 		result.put("size", (int) size);
 		result.put("success", true);
 		return result;
+	}
+
+	/**
+	 * Moves downloaded hosted content to its final name, which never replaces a
+	 * file that is already there.
+	 *
+	 * <p>
+	 * A pasted image arrives with no name and so no extension, and a file that has
+	 * none is not taken for an image. The extension is therefore added from the
+	 * bytes. When the name is taken, {@code name (2)} is tried, then {@code name (3)}.
+	 * </p>
+	 *
+	 * @param temp   the downloaded bytes
+	 * @param wanted the name the caller asked for, in the destination
+	 * @return the file the bytes now are
+	 * @throws IOException if the file cannot be moved
+	 */
+	private static File placeHostedContent(File temp, File wanted) throws IOException {
+		String name = wanted.getName();
+		if (!hasImageExtension(name)) {
+			String extension = imageExtension(temp);
+			if (extension != null) {
+				name = name + "." + extension;
+			}
+		}
+		for (int attempt = 1; attempt <= MAX_NAME_ATTEMPTS; attempt++) {
+			File candidate = new File(wanted.getParentFile(), attempt == 1 ? name : numbered(name, attempt));
+			try {
+				// no options: a name that is taken is refused, never replaced
+				Files.move(temp.toPath(), candidate.toPath());
+				return candidate;
+			} catch (FileAlreadyExistsException e) {
+				// try the next number
+			}
+		}
+		throw new IllegalStateException("There is no free file name for the pasted content.");
+	}
+
+	/**
+	 * @param name a file name
+	 * @return whether it ends in the extension of an image a browser shows
+	 */
+	private static boolean hasImageExtension(String name) {
+		String lower = name.toLowerCase(Locale.ROOT);
+		return lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif")
+				|| lower.endsWith(".webp");
+	}
+
+	/**
+	 * @param name  a file name
+	 * @param count which try this is, 2 or more
+	 * @return the name with the number put before its extension, such as
+	 *         {@code photo (2).png}
+	 */
+	private static String numbered(String name, int count) {
+		int dot = name.lastIndexOf('.');
+		return dot > 0 ? name.substring(0, dot) + " (" + count + ")" + name.substring(dot)
+				: name + " (" + count + ")";
+	}
+
+	/**
+	 * What kind of image some bytes are, from how they start.
+	 *
+	 * @param file the downloaded bytes
+	 * @return {@code png}, {@code jpg}, {@code gif} or {@code webp}; null when it is
+	 *         none of them
+	 * @throws IOException if the file cannot be read
+	 */
+	private static String imageExtension(File file) throws IOException {
+		byte[] head;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			head = in.readNBytes(12);
+		}
+		if (head.length >= 8 && (head[0] & 0xff) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
+			return "png";
+		}
+		if (head.length >= 3 && (head[0] & 0xff) == 0xFF && (head[1] & 0xff) == 0xD8 && (head[2] & 0xff) == 0xFF) {
+			return "jpg";
+		}
+		if (head.length >= 4 && head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8') {
+			return "gif";
+		}
+		if (head.length >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W'
+				&& head[9] == 'E' && head[10] == 'B' && head[11] == 'P') {
+			return "webp";
+		}
+		return null;
+	}
+
+	/**
+	 * A failure's text without the address of the hosted content, which holds its
+	 * id, so what a person reads says what went wrong and nothing more. The status
+	 * stays in it, which is how a viewer knows what kind of failure it was.
+	 *
+	 * @param text    the failure's text
+	 * @param url     the address that was called
+	 * @param content the id of the hosted content
+	 * @return the text with the address and the id replaced
+	 */
+	private static String withoutAddress(String text, String url, String content) {
+		String clean = text == null ? "" : text;
+		for (String secret : new String[] { url, ConnectorGuards.segment(content), content }) {
+			if (!ValueUtils.isBlank(secret)) {
+				clean = clean.replace(secret, "the pasted image");
+			}
+		}
+		return clean;
 	}
 
 	/**

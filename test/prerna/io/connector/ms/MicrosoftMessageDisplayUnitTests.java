@@ -75,4 +75,81 @@ class MicrosoftMessageDisplayUnitTests {
 		assertTrue(text.contains("  first\n    second"));
 		assertTrue(text.endsWith("Thanks,\nPat"));
 	}
+
+	private static Map<String, Object> teamsMessage(String id, String replyToId, String html) {
+		Map<String, Object> message = new java.util.LinkedHashMap<>();
+		message.put("id", id);
+		if (replyToId != null) {
+			message.put("replyToId", replyToId);
+		}
+		message.put("body", Map.of("contentType", "html", "content", html));
+		return message;
+	}
+
+	private static String chatImage(String messageId, String contentId) {
+		return "<img src=\"https://graph.microsoft.com/v1.0/chats/19:a@thread.v2/messages/" + messageId
+				+ "/hostedContents/" + contentId + "/$value\">";
+	}
+
+	@Test
+	void pastedImagesOfAMessageAreListedInOrderWithoutRepeats() {
+		String html = "<p>" + chatImage("m1", "aaa") + chatImage("m1", "bbb") + chatImage("m1", "aaa") + "</p>";
+		assertEquals(List.of("aaa", "bbb"), MicrosoftMessageDisplay.hostedImageIds(teamsMessage("m1", null, html)));
+	}
+
+	@Test
+	void aPercentEncodedIdIsDecodedAndAPlusStaysAPlus() {
+		String html = chatImage("m1", "aWQ9YWJj%3D") + chatImage("m1", "a+b%2Fc") + chatImage("m1", "x%24y");
+		assertEquals(List.of("aWQ9YWJj=", "a+b/c", "x$y"),
+				MicrosoftMessageDisplay.hostedImageIds(teamsMessage("m1", null, html)));
+	}
+
+	@Test
+	void anImageThatBelongsToAnotherMessageIsLeftOut() {
+		// a quoted or forwarded image points at the message it came from
+		String html = chatImage("m0", "quoted") + chatImage("m1", "own");
+		assertEquals(List.of("own"), MicrosoftMessageDisplay.hostedImageIds(teamsMessage("m1", null, html)));
+	}
+
+	@Test
+	void aChannelReplyIsAddressedThroughTheMessageItAnswers() {
+		String reply = "<img src=\"https://graph.microsoft.com/v1.0/teams/t/channels/c/messages/p1/replies/r1"
+				+ "/hostedContents/own/$value\">";
+		String other = "<img src=\"https://graph.microsoft.com/v1.0/teams/t/channels/c/messages/p1/replies/r2"
+				+ "/hostedContents/other/$value\">";
+		assertEquals(List.of("own"),
+				MicrosoftMessageDisplay.hostedImageIds(teamsMessage("r1", "p1", reply + other)));
+		// the root of a thread is addressed on its own
+		assertEquals(List.of("root"), MicrosoftMessageDisplay.hostedImageIds(teamsMessage("p1", null,
+				"<img src=\"https://graph.microsoft.com/v1.0/teams/t/channels/c/messages/p1/hostedContents/root/$value\">")));
+		// a reply of another thread is not this one's
+		assertEquals(List.of(), MicrosoftMessageDisplay.hostedImageIds(teamsMessage("r1", "p9", reply)));
+	}
+
+	@Test
+	void picturesThatAreNotPastedImagesAreIgnored() {
+		String html = "<img src=\"https://example.com/logo.png\"><img alt=\"emoji\" src=\"https://statics.teams.cdn.office.net/e.png\">"
+				+ "<img><p>text</p>";
+		assertEquals(List.of(), MicrosoftMessageDisplay.hostedImageIds(teamsMessage("m1", null, html)));
+	}
+
+	@Test
+	void aBodyThatIsNotHtmlOrCannotBeReadHasNoImages() {
+		assertEquals(List.of(), MicrosoftMessageDisplay.hostedImageIds(Map.of("id", "m1", "body",
+				Map.of("contentType", "text", "content", chatImage("m1", "aaa")))));
+		assertEquals(List.of(), MicrosoftMessageDisplay.hostedImageIds(Map.of("id", "m1")));
+		assertEquals(List.of(),
+				MicrosoftMessageDisplay.hostedImageIds(teamsMessage("m1", null, "<img src=\"/hostedContents/\"><<>")));
+	}
+
+	@Test
+	void atMostFiftyImagesAreListed() {
+		StringBuilder html = new StringBuilder();
+		for (int i = 0; i < 60; i++) {
+			html.append(chatImage("m1", "id" + i));
+		}
+		List<String> ids = MicrosoftMessageDisplay.hostedImageIds(teamsMessage("m1", null, html.toString()));
+		assertEquals(MicrosoftMessageDisplay.MAX_HOSTED_IMAGES, ids.size());
+		assertEquals("id0", ids.get(0));
+	}
 }
