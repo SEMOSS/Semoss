@@ -69,7 +69,7 @@ class CollaborationAgentToolsUnitTests {
 	@Test
 	void everyDedicatedToolHasAViewAndItsOwnApprovalSchema() throws Exception {
 		List<Map<String, Object>> tools = allDefinitions();
-		assertEquals(60, tools.size());
+		assertEquals(59, tools.size());
 		for (Map<String, Object> value : tools) {
 			JSONObject tool = new JSONObject(value);
 			JSONObject meta = tool.getJSONObject("_meta");
@@ -90,7 +90,6 @@ class CollaborationAgentToolsUnitTests {
 					ui.getString(MCPUtility.UI_RESOURCE_URI));
 			case "ListM365Mail" ->
 				assertEquals("component://mail/list?provider=microsoft", ui.getString(MCPUtility.UI_RESOURCE_URI));
-			case "SendEmail" -> assertEquals("email-send", ui.getString("component"));
 			case "EditTopic" ->
 				assertEquals("component://collaboration/tool?tool=EditTopic", ui.getString(MCPUtility.UI_RESOURCE_URI));
 			default -> {
@@ -132,7 +131,7 @@ class CollaborationAgentToolsUnitTests {
 			assertTrue(WorkExecutiveEmailRoutine.allowsTool(room, (String) tool.get("name")));
 			assertFalse(((Map<?, ?>) tool.get("_meta")).containsKey(MCPUtility.SMSS_MCP_DEFERRED));
 		}
-		for (String name : List.of("SaveDraft", "SendEmail", "ComposeEmail", "ExecutePythonCode", "SpawnAgent")) {
+		for (String name : List.of("SaveDraft", "ComposeEmail", "ExecutePythonCode", "SpawnAgent")) {
 			assertFalse(WorkExecutiveEmailRoutine.allowsTool(room, name));
 		}
 		String prompt = CollaborationPrompts.routinePrompt(WorkExecutiveEmailRoutine.DELIVERY);
@@ -178,7 +177,7 @@ class CollaborationAgentToolsUnitTests {
 			scopes.when(() -> ConnectorScopeAccess.requestsAnyScope(AuthProvider.MICROSOFT,
 					List.of("OnlineMeetingTranscript.Read.All"))).thenReturn(true);
 			List<Map<String, Object>> tools = allDefinitions();
-			assertEquals(61, tools.size());
+			assertEquals(60, tools.size());
 			JSONObject tool = new JSONObject(tools.stream()
 					.filter(value -> "GetMeetingTranscript".equals(value.get("name"))).findFirst().orElseThrow());
 			// a read, so it runs without waiting for the owner and a routine keeps it
