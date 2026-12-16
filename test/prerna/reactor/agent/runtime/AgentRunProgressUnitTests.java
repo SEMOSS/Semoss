@@ -28,6 +28,7 @@
 package prerna.reactor.agent.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -38,6 +39,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.AfterEach;
@@ -90,6 +92,48 @@ class AgentRunProgressUnitTests {
 		// The start, the model call's start and end, and the close each saved, none
 		// with the flag set
 		assertEquals(List.of(false, false, false, false), interruptedDuringSave);
+	}
+
+	@Test
+	void aRunSaysWhatWaitsInItsRoomOnlyWhenSomethingDoes() {
+		List<Map<String, Object>> published = new ArrayList<>();
+		Map<String, Object> read = Map.of("runId", "steer-1", "messageId", "results-1", "readAt",
+				"2026-10-01 10:02:00");
+		try (var store = mockStatic(AgentRunStore.class)) {
+			store.when(() -> AgentRunStore.updateProgress(eq(runId), any()))
+					.thenAnswer(call -> published.add(call.getArgument(1)));
+			AgentRunProgress progress = AgentRunProgress.start(ctx);
+			// nothing waits: nothing more is published, and no key is added to what a
+			// run always published
+			progress.queue(true, 0);
+			assertEquals(1, published.size());
+			Map<String, Object> usual = progress.snapshot();
+			assertFalse(usual.containsKey("steerable") || usual.containsKey("waiting") || usual.containsKey("steers"));
+
+			// two messages wait; looking again with the same two publishes nothing
+			progress.queue(true, 2);
+			progress.queue(true, 2);
+			assertEquals(2, published.size());
+			assertEquals(2, published.getLast().get("waiting"));
+
+			// the run read one of them
+			progress.steersRead(List.of(read), 1);
+			assertEquals(1, published.getLast().get("waiting"));
+			assertEquals(List.of(read), published.getLast().get("steers"));
+			assertFalse(published.getLast().containsKey("steerable"));
+
+			// a run that reads nothing as it works says so
+			progress.queue(false, 1);
+			assertEquals(false, published.getLast().get("steerable"));
+
+			// a run that goes on after a pause keeps the messages it read listed
+			Map<String, Object> saved = published.getLast();
+			AgentRunProgress resumed = AgentRunProgress.start(ctx);
+			resumed.restore(saved);
+			assertEquals(List.of(read), resumed.snapshot().get("steers"));
+			assertFalse(resumed.snapshot().containsKey("waiting"));
+			resumed.close("completed");
+		}
 	}
 
 	@Test

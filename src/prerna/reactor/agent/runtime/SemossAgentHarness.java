@@ -81,6 +81,7 @@ import prerna.reactor.agent.exceptions.AgentMaxTurnsException;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.AgentRunConversation;
+import prerna.reactor.agent.run.AgentRunSteering;
 import prerna.reactor.agent.run.ChildRunCompletionService;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
@@ -468,6 +469,11 @@ public class SemossAgentHarness implements IAgentHarness {
 		// Start the progress record (restored on a resume), read the system prompt once
 		// for the run, and start or restore the run's PPTX workflow
 		state.initializeProgress(ctx);
+		// A routine's unattended run reads no messages as it works, and its progress
+		// says so from the start
+		if (CollaborationRunMode.isRoutine(room)) {
+			state.progress().queue(false, 0);
+		}
 		try {
 			// Every model call of the run sends this system prompt
 			String systemPrompt = state.systemPrompt();
@@ -506,6 +512,8 @@ public class SemossAgentHarness implements IAgentHarness {
 					if (agentConfig.getFinishingTurns() > 0 && state.getIterations() >= ctx.getMaxTurns()) {
 						resumeParams.put("tool_choice", "none");
 					}
+					// What the person sent while the run was paused, when this call can read it
+					AgentRunSteering waiting = waitingMessages(ctx, state);
 					// Close the stream's open text and reasoning items, so this call's output gets
 					// its own
 					AgentRunStreamService.get().beginModelCall(ctx.getRunId());
@@ -514,9 +522,13 @@ public class SemossAgentHarness implements IAgentHarness {
 					// run's progress
 					state.progress().beginModel();
 					try {
-						resumeModelResponse = room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
-								last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
-								state.runtimeContext());
+						resumeModelResponse = waiting == null
+								? room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
+										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
+										state.runtimeContext())
+								: room.continueAfterToolExecutionResultsWithUserMessages(resumeParams,
+										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
+										waiting);
 					} finally {
 						state.progress().endModel();
 					}
@@ -1163,6 +1175,32 @@ public class SemossAgentHarness implements IAgentHarness {
 			total += tokens > 0 ? tokens : MessageUtils.toJson(message).length() / 4;
 		}
 		return (int) Math.min(Integer.MAX_VALUE, total);
+	}
+
+	/**
+	 * Looks, before a model call that follows tool results, for what the person
+	 * sent to the run's room while the run worked: the one point where the run can
+	 * read it, after its tools and before the model is asked again. The run's
+	 * progress then says how many messages wait and whether the run reads them as
+	 * it works.
+	 *
+	 * @param ctx   the run
+	 * @param state the run's loop state
+	 * @return the waiting messages when this call can read one of them; null when
+	 *         none waits, or they wait for the run to end
+	 */
+	static AgentRunSteering waitingMessages(AgentRunContext ctx, AgentLoopState state) {
+		// A routine's unattended run takes no messages, and neither does a PPTX
+		// workflow, whose steps the harness drives
+		boolean steerable = !CollaborationRunMode.isRoutine(ctx.getRoom()) && state.pptxWorkflow() == null;
+		AgentRunSteering waiting = AgentRunSteering.look(ctx.getRunId(), ctx.getRoom().getId(), ctx.getInsight(),
+				state.progress()::steersRead);
+		state.progress().queue(steerable, waiting == null ? 0 : waiting.count());
+		// With no tool round left the model can only answer, so what waits runs next,
+		// with rounds of its own
+		return waiting != null && waiting.hasSteer() && steerable && state.getIterations() < ctx.getMaxTurns()
+				? waiting
+				: null;
 	}
 
 	/**
