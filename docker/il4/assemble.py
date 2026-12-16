@@ -18,13 +18,29 @@ JDBC_OVERLAYS = (
 )
 
 
+def _version_key(text):
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:4])
+
+
+def _superseded(library, artifact, coordinate):
+    """True when the library already ships only jars at or above the overlay's target version, so the overlay has
+    nothing left to fix (dev's Monolith now ships mariadb 4.x and mssql 13.6.3 itself)."""
+    present = sorted(path.name for path in library.glob(artifact + "-*.jar"))
+    target = _version_key(coordinate.split(":")[2])
+    return bool(present) and all(_version_key(name[len(artifact) + 1:]) >= target for name in present)
+
+
 def overlay_jdbc(library, files):
+    todo = []
     for old, coordinate in JDBC_OVERLAYS:
         artifact = coordinate.split(":")[1]
         if sorted(path.name for path in library.glob(artifact + "-*.jar")) != [old]:
+            if _superseded(library, artifact, coordinate):
+                continue
             raise ValueError("Unexpected JDBC baseline for " + artifact)
+        todo.append((old, coordinate))
     report = []
-    for old, coordinate in JDBC_OVERLAYS:
+    for old, coordinate in todo:
         source = files[coordinate]
         original = library / old
         report.append({
@@ -249,7 +265,10 @@ def main(output=Path("/out")):
     for jar in sorted(tomcat.rglob("*.jar")):
         if has_bc_classes(jar):
             raise ValueError("Bundled Bouncy Castle classes require review: " + str(jar))
-    sqlite_jar = monolith / "WEB-INF/lib/sqlite-jdbc-3.43.2.1.jar"
+    sqlite_jars = sorted(monolith.glob("WEB-INF/lib/sqlite-jdbc-*.jar"))
+    if len(sqlite_jars) != 1:
+        raise ValueError("Expected exactly one sqlite-jdbc jar, found: %s" % [jar.name for jar in sqlite_jars])
+    sqlite_jar = sqlite_jars[0]
     sqlite_entry = "org/sqlite/native/Linux/x86_64/libsqlitejdbc.so"
     sqlite_dir = output / "sqlite"
     sqlite_dir.mkdir()
