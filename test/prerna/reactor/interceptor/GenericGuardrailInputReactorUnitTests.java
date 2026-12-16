@@ -150,6 +150,38 @@ class GenericGuardrailInputReactorUnitTests {
 	}
 
 	@Test
+	void maskingWhatAPersonSentWhileToolsRanKeepsTheToolOutputs() {
+		Room room = new Room();
+		room.setId("room-id");
+		// a batch's results, with what the person sent while the tools ran after them
+		InputMessage steered = InputMessage.builder(room)
+				.withToolResult("call-1", "search", "tool output", null, "success", false)
+				.withText("my key is api_key=secret").build();
+		// the person's words are what a guardrail is handed
+		assertEquals("my key is api_key=secret", steered.getFullInputPrompt());
+
+		Map<String, Object> arguments = new HashMap<>();
+		arguments.put("arg0", steered);
+		assertTrue(GenericGuardrailInputReactor.replaceGuardedInput(helperFor(arguments), Map.of("prompt", "arg0"),
+				"my key is api_key=[masked]"));
+		assertEquals("my key is api_key=[masked]", steered.getFullInputPrompt());
+		// the outputs were not screened, so the mask does not replace them
+		assertEquals(List.of("tool output"), toolOutputs(steered));
+
+		// results alone are what was screened, and the mask replaces them as before
+		InputMessage resultsOnly = toolResultCarrier("search", "api_key=secret");
+		arguments.put("arg0", resultsOnly);
+		assertTrue(GenericGuardrailInputReactor.replaceGuardedInput(helperFor(arguments), Map.of("prompt", "arg0"),
+				"api_key=[masked]"));
+		assertEquals(List.of("api_key=[masked]"), toolOutputs(resultsOnly));
+	}
+
+	private static List<String> toolOutputs(InputMessage message) {
+		return message.getParts().stream().filter(ToolResultMessagePart.class::isInstance)
+				.map(part -> ((ToolResultMessagePart) part).getToolResult().getOutput()).toList();
+	}
+
+	@Test
 	void maskingIsRefusedWhenNoMappedArgumentHoldsText() {
 		Map<String, Object> arguments = new HashMap<>();
 		arguments.put("arg0", List.of("chunk one", "chunk two"));
