@@ -58,8 +58,8 @@ jobs:
           else
             DATE=$(date +'%Y-%m-%d')
             echo "IMAGE_REPO=semoss/semoss-dev" >> $GITHUB_ENV
-            echo "IMAGE_TAG=${{ vars.VERSION }}-SNAPSHOT--ubuntu22-cuda${SUFFIX}-$DATE" >> $GITHUB_ENV
-            echo "IMAGE_TAG_LATEST=${{ vars.VERSION }}-SNAPSHOT--ubuntu22-cuda${SUFFIX}-latest" >> $GITHUB_ENV
+            echo "IMAGE_TAG=${{ vars.VERSION }}-SNAPSHOT-ubuntu22-cuda${SUFFIX}-$DATE" >> $GITHUB_ENV
+            echo "IMAGE_TAG_LATEST=${{ vars.VERSION }}-SNAPSHOT-ubuntu22-cuda${SUFFIX}-latest" >> $GITHUB_ENV
           fi
           
       - name: Build and push Ubuntu Docker image - Release Build

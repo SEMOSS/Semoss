@@ -48,6 +48,8 @@ import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.reactor.agent.skill.SkillProjects;
+import prerna.util.Constants;
+import prerna.util.Utility;
 
 /**
  * The owner's own routines: an instruction of theirs, done on a schedule by their agent with its auto tools plus the
@@ -136,9 +138,7 @@ public final class WorkCustomRoutine {
 			}
 		}
 		String agentId = text(merged.get("agentId"));
-		if (!agentId.isEmpty() && !agentId.equals(text(before.get("agentId")))
-				&& (!SecurityProjectUtils.userCanViewProject(user, agentId)
-						|| ModelInferenceLogsUtils.getWorkspaceEntry(agentId) == null)) {
+		if (!agentId.isEmpty() && !agentId.equals(text(before.get("agentId"))) && !canUseAgent(user, agentId)) {
 			throw new IllegalArgumentException("Pick an agent you can use");
 		}
 		return WorkRoutine.save(KIND, user, routineId, merged);
@@ -150,6 +150,8 @@ public final class WorkCustomRoutine {
 
 	public static void delete(User user, String routineId) {
 		WorkRoutine.delete(KIND, user, routineId);
+		// its offers to other people go with it; the copies they already made are their own
+		WorkRoutineShare.deleteAll(CollaborationDbUtils.ownerOf(user), routineId);
 		WorkRoutineDocuments.deleteAll(user, routineId);
 	}
 
@@ -225,11 +227,21 @@ public final class WorkCustomRoutine {
 	}
 
 	/** Whether the owner can use a tool they added: a project or an engine, by its type, that they can view. */
-	private static boolean canUseTool(User user, Map<?, ?> tool) {
+	static boolean canUseTool(User user, Map<?, ?> tool) {
 		String toolId = text(tool.get("id"));
+		// A saved routine can outlive the deployment's Web Search setting.
+		if (Constants.MCP_WEB_SEARCH.equals(toolId) && !Utility.isWebSearchEnabled()) {
+			return false;
+		}
 		return !toolId.isEmpty() && ("PROJECT".equals(tool.get("type"))
 				? SecurityProjectUtils.userCanViewProject(user, toolId)
 				: SecurityEngineUtils.userCanViewEngine(user, toolId));
+	}
+
+	/** Whether the owner can run a routine with this agent: an agent's workspace they can view. */
+	static boolean canUseAgent(User user, String agentId) {
+		return SecurityProjectUtils.userCanViewProject(user, agentId)
+				&& ModelInferenceLogsUtils.getWorkspaceEntry(agentId) != null;
 	}
 
 	private static Map<String, Object> inputs(Map<String, Object> row, Map<String, Object> config) {

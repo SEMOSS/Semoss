@@ -28,9 +28,9 @@
 package prerna.engine.impl.storage;
 
 import java.io.IOException;
-import java.util.Properties;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class RCloneGoogleCloudStorageEngine extends AbstractRCloneStorageEngine {
@@ -48,8 +48,8 @@ public class RCloneGoogleCloudStorageEngine extends AbstractRCloneStorageEngine 
 	private transient String GCP_SERVICE_ACCOUNT_FILE = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		// set this to be the db engine folder
 		this.REGION = smssProp.getProperty(GCS_REGION);

@@ -58,6 +58,11 @@ import prerna.reactor.automation.utils.AutomationRuntimeUtils;
  */
 public final class WorkRoutineRoom {
 	private static final int MAX_RUNS = 30;
+	private static final List<WorkRoutine.Kind> SYSTEM = List.of(WorkInboxRoutine.KIND, WorkExecutiveEmailRoutine.KIND);
+	// Old scheduler recipes and Reset My Data still need the original ids and tables, never an executable definition.
+	private static final Map<String, String> RETIRED = Map.of("weekly-meeting-agendas", "WORK_AGENDA_ROUTINE",
+			"event-planning", "WORK_EVENT_PLANNING_ROUTINE", "expense-review", "WORK_EXPENSE_ROUTINE",
+			"wiki-maintenance", "WORK_WIKI_ROUTINE");
 	// the sidebar shows the routines that ran last, each with its latest runs
 	private static final int RECENT_ROUTINES = 5;
 	private static final int RECENT_RUNS = 2;
@@ -90,25 +95,13 @@ public final class WorkRoutineRoom {
 	}
 
 	private static Target target(Insight insight, String routineId) {
-		WorkRoutine.Kind kind;
-		// any other id names one of the owner's own routines
-		String customId = null;
-		if (WorkInboxRoutine.ID.equals(routineId)) {
-			kind = WorkInboxRoutine.KIND;
-		} else if (WorkAgendaRoutine.ID.equals(routineId)) {
-			kind = WorkAgendaRoutine.KIND;
-		} else if (WorkEventPlanningRoutine.ID.equals(routineId)) {
-			kind = WorkEventPlanningRoutine.KIND;
-		} else if (WorkExpenseRoutine.ID.equals(routineId)) {
-			kind = WorkExpenseRoutine.KIND;
-		} else if (WorkWikiRoutine.ID.equals(routineId)) {
-			kind = WorkWikiRoutine.KIND;
-		} else if (routineId != null && !routineId.isBlank()) {
-			kind = WorkCustomRoutine.KIND;
-			customId = routineId.trim();
-		} else {
+		if (routineId == null || routineId.isBlank()) {
 			throw new IllegalArgumentException("Unknown routine");
 		}
+		String id = routineId.trim();
+		WorkRoutine.Kind kind = SYSTEM.stream().filter(system -> system.id().equals(id)).findFirst()
+				.orElse(WorkCustomRoutine.KIND);
+		String customId = kind == WorkCustomRoutine.KIND ? id : null;
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(insight.getUser());
 		Map<String, Object> row = WorkRoutine.stored(new WorkRoutine.Slot(kind, owner, customId));
 		if (row == null && customId != null) {
@@ -148,8 +141,8 @@ public final class WorkRoutineRoom {
 	/**
 	 * The owner's routines that ran last, newest first, each with its latest runs:
 	 * the routine id, a custom routine's name (null for the system routines, which
-	 * the client names), and each run's id, status and times. A running run of the
-	 * owner's own routine also names its room, where it can be watched.
+	 * the client names), and each run's id, status and times. A running agent also
+	 * names its room, where it can be watched.
 	 */
 	public static List<Map<String, Object>> recentRuns(Insight insight) {
 		User user = insight.getUser();
@@ -188,8 +181,8 @@ public final class WorkRoutineRoom {
 				item.put("startedAt", CollaborationDbUtils.toIso(started));
 				item.put("finishedAt",
 						CollaborationDbUtils.toIso((Timestamp) run.get(AutomationConstants.COMPLETED_AT)));
-				// only the owner's own routines run in a room Collaboration opens
-				item.put("roomId", "running".equals(status) && slot.routineId() != null ? roomOf(runId) : null);
+				// The assistant and custom routines can be watched in the room that writes their answer.
+				item.put("roomId", "running".equals(status) && slot.kind().agent() != null ? roomOf(runId) : null);
 				runs.add(item);
 			}
 			if (runs.isEmpty()) {
@@ -286,6 +279,8 @@ public final class WorkRoutineRoom {
 				throw new IllegalStateException("A routine is running; wait for it to finish or stop it, then reset");
 			}
 		}
+		// Retired schedules cannot start work, but historical runs may still contain the owner's mail.
+		RETIRED.keySet().forEach(id -> slots.add(retiredSlot(owner, id)));
 		String scope = AutomationProjectService.inlineRunScope(user);
 		// runs of the owner's own routines that were
 		// deleted without them, which no row names any more
@@ -319,11 +314,28 @@ public final class WorkRoutineRoom {
 		return AutomationRunStore.deleteRuns(scope, slot.automationId());
 	}
 
-	// the five system routines and each of the owner's own
+	/** An old scheduler recipe must no longer run an automation or read the owner's mailbox. */
+	public static Map<String, Object> retire(User user, String id) {
+		WorkRoutine.Slot slot = retiredSlot(CollaborationDbUtils.ownerOf(user), id);
+		CollaborationDbUtils.update("UPDATE " + slot.kind().table() + " SET ENABLED = ?" + slot.where(),
+				slot.args(new Object[] { false }));
+		WorkRoutine.unschedule(slot);
+		return Map.of("status", "retired");
+	}
+
+	private static WorkRoutine.Slot retiredSlot(Pair<String, String> owner, String id) {
+		String table = RETIRED.get(id);
+		if (table == null) {
+			throw new IllegalArgumentException("Not a retired routine");
+		}
+		WorkRoutine.Kind retired = new WorkRoutine.Kind(id, table, null, id, null, null, id, null, Map.of(), null,
+				null, null);
+		return new WorkRoutine.Slot(retired, owner, null);
+	}
+
 	private static List<WorkRoutine.Slot> slots(Pair<String, String> owner) {
 		List<WorkRoutine.Slot> slots = new ArrayList<>();
-		for (WorkRoutine.Kind kind : List.of(WorkInboxRoutine.KIND, WorkAgendaRoutine.KIND,
-				WorkEventPlanningRoutine.KIND, WorkExpenseRoutine.KIND, WorkWikiRoutine.KIND)) {
+		for (WorkRoutine.Kind kind : SYSTEM) {
 			slots.add(new WorkRoutine.Slot(kind, owner, null));
 		}
 		for (String routineId : WorkRoutine.routineIds(WorkCustomRoutine.KIND, owner)) {

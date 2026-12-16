@@ -571,9 +571,6 @@ public final class BrainMailImport {
 		// [threadId, sent time] of each owed message (new, or pending from a run cut off) the owner sent, so a sync can
 		// close answered work
 		final List<String[]> ownerSent = new ArrayList<>();
-		// [messageKey, threadId, subject] of each owed message to the owner, from someone else or a note they sent
-		// themselves, for the routines mail sets off
-		final List<String[]> inbound = new ArrayList<>();
 		// a sync, a chat's pull or the webhook, whose messages are owed the after-import steps (not the onboarding
 		// import): each is marked SYNC_PENDING with its import, until BrainSync takes it
 		final boolean followUps;
@@ -672,7 +669,7 @@ public final class BrainMailImport {
 		 */
 		void importIsolated(Connection conn, Map<String, Object> header) throws SQLException {
 			Savepoint savepoint = conn.setSavepoint();
-			int[] sizes = { ownerSent.size(), inbound.size(), owed.size(), threads.size(), refiled.size() };
+			int[] sizes = { ownerSent.size(), owed.size(), threads.size(), refiled.size() };
 			int[] counts = { imported, skipped, keptOut, meetings, newPeople };
 			try {
 				importOne(header);
@@ -685,10 +682,9 @@ public final class BrainMailImport {
 				classLogger.warn("Skipped message {}: it could not be saved, and the rest of its batch was kept",
 						messageId(header), e);
 				ownerSent.subList(sizes[0], ownerSent.size()).clear();
-				inbound.subList(sizes[1], inbound.size()).clear();
-				owed.subList(sizes[2], owed.size()).clear();
-				keepFirst(threads, sizes[3]);
-				keepFirst(refiled, sizes[4]);
+				owed.subList(sizes[1], owed.size()).clear();
+				keepFirst(threads, sizes[2]);
+				keepFirst(refiled, sizes[3]);
 				imported = counts[0];
 				skipped = counts[1];
 				keptOut = counts[2];
@@ -799,9 +795,7 @@ public final class BrainMailImport {
 				skipped++;
 				// imported by a run cut off before its after-import steps: this run owes them instead
 				if (followUps && pending.remove(messageKey)) {
-					Map<String, String> names = new HashMap<>();
-					Map<String, Set<String>> roles = roles(header, names);
-					owe(messageKey, (String) prior.get("threadId"), header, isSelf(from), toMe(roles));
+					owe(messageKey, (String) prior.get("threadId"), header, isSelf(from));
 				}
 				return;
 			}
@@ -890,7 +884,7 @@ public final class BrainMailImport {
 					(String) header.get("id") });
 			messages.put(messageKey, BrainRulesGate.result((String) decision.get("decision"),
 					(String) decision.get("ruleId"), threadId, senderId));
-			owe(messageKey, threadId, header, fromMe, toMe);
+			owe(messageKey, threadId, header, fromMe);
 			imported++;
 			if (meeting(header)) {
 				meetings++;
@@ -938,18 +932,14 @@ public final class BrainMailImport {
 			return false;
 		}
 
-		// what a message brings to the after-import steps: its thread, the owner's reply, mail to the owner
-		private void owe(String messageKey, String threadId, Map<String, Object> header, boolean fromMe,
-				boolean toMe) {
+		// what a message brings to the after-import steps: its thread, the owner's reply
+		private void owe(String messageKey, String threadId, Map<String, Object> header, boolean fromMe) {
 			threads.add(threadId);
 			if (followUps) {
 				owed.add(messageKey);
 			}
 			if (fromMe) {
 				ownerSent.add(new String[] { threadId, (String) header.get("receivedDateTime") });
-			}
-			if (!fromMe || toMe) {
-				inbound.add(new String[] { messageKey, threadId, (String) header.get("subject") });
 			}
 		}
 

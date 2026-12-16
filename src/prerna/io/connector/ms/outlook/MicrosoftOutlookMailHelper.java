@@ -33,6 +33,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -53,6 +54,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
+import org.jsoup.parser.Parser;
 import org.jsoup.safety.Safelist;
 
 import com.google.gson.Gson;
@@ -378,6 +380,73 @@ public class MicrosoftOutlookMailHelper {
 		}
 	}
 
+	// OUTLOOK_DRAFT_LABEL, in RDF_Map or the environment: the id of the sensitivity label to put on every draft;
+	// blank puts none
+	private static final String LABEL_SETTING = "OUTLOOK_DRAFT_LABEL";
+
+	// a label that fails to apply never costs the draft; the owner just picks it in Outlook
+	private void applyConfiguredLabel(String accessToken, String mailbox, Map<String, Object> draft) {
+		String labelId = setting(LABEL_SETTING);
+		if (labelId == null || draft == null || !(draft.get("id") instanceof String id) || id.isBlank()) {
+			return;
+		}
+		try {
+			String tenantId = tenantOf(accessToken);
+			if (tenantId == null) {
+				classLogger.info("No tenant in the access token, so draft {} is not labeled", id);
+				return;
+			}
+			setSensitivityLabel(accessToken, mailbox, id, labelId, tenantId);
+			classLogger.info("Labeled draft {}", id);
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not label draft {}: {}", id, e.getMessage());
+		}
+	}
+
+	// the tenant id (tid claim) of the access token; null when it cannot be read
+	private static String tenantOf(String accessToken) {
+		try {
+			String[] parts = accessToken.split("\\.");
+			Map<String, Object> payload = GSON.fromJson(
+					new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8),
+					new TypeToken<Map<String, Object>>() {
+					}.getType());
+			return payload != null && payload.get("tid") instanceof String tid && !tid.isBlank() ? tid : null;
+		} catch (RuntimeException e) {
+			return null;
+		}
+	}
+
+	private static String setting(String name) {
+		String value = Utility.getDIHelperProperty(name);
+		if (value == null || value.isBlank()) {
+			value = System.getenv(name);
+		}
+		return value == null || value.isBlank() ? null : value.trim();
+	}
+
+	// Outlook keeps a message's sensitivity label in this internet-header property
+	private static final String MSIP_PROPERTY = "String {00020386-0000-0000-C000-000000000046} Name msip_labels";
+
+	/**
+	 * Put a sensitivity label on a draft, in the form Outlook writes for a label picked by hand.
+	 *
+	 * @param labelId  the label's id in the tenant's label policy
+	 * @param tenantId the tenant the label belongs to
+	 */
+	public void setSensitivityLabel(String accessToken, String mailbox, String messageId, String labelId,
+			String tenantId) {
+		String prefix = "MSIP_Label_" + labelId + "_";
+		String value = prefix + "Enabled=True;" + prefix + "SiteId=" + tenantId + ";" + prefix + "SetDate="
+				+ Instant.now() + ";" + prefix + "Name=" + labelId + ";" + prefix + "ContentBits=0;" + prefix
+				+ "Method=Standard";
+		Map<String, Object> request = Map.of("singleValueExtendedProperties",
+				List.of(Map.of("id", MSIP_PROPERTY, "value", value)));
+		String response = HttpHelperUtility.patchRequestStringBody(userPath(mailbox) + "/messages/" + encode(messageId),
+				headers(accessToken), GSON.toJson(request), ContentType.APPLICATION_JSON, null, null, null);
+		throwOnError(response, "label the draft");
+	}
+
 	/**
 	 * Uploads one file to a draft through an upload session, in chunks under the
 	 * 4MB a request may carry. The upload url is pre-authenticated, so no bearer
@@ -441,6 +510,7 @@ public class MicrosoftOutlookMailHelper {
 				ContentType.APPLICATION_JSON, null, null, null);
 		throwOnError(response, "save a draft email");
 		Map<String, Object> draft = readMap(response);
+		applyConfiguredLabel(accessToken, mailbox, draft);
 		if (files != null) {
 			String draftId = draftId(draft);
 			boolean attached = false;
@@ -584,6 +654,27 @@ public class MicrosoftOutlookMailHelper {
 		return fillHtmlDraft(accessToken, reply(accessToken, null, uid, null, replyAll, true), html);
 	}
 
+	/** For unattended replies, only fill an identifiable new draft quoting the verified Inbox message. */
+	Map<String, Object> verifiedReplyDraft(String accessToken, Map<String, Object> source, String html,
+			boolean replyAll) {
+		String uid = (String) source.get("id");
+		if (visibleText(source).isEmpty()) {
+			throw new IllegalStateException("The original email history could not be read.");
+		}
+		Map<String, Object> draft = reply(accessToken, null, uid, null, replyAll, true);
+		// Never PATCH or clean up the source, or an item Outlook did not identify as a draft.
+		if (draft == null || !(draft.get("id") instanceof String id) || id.isBlank() || uid.equals(id)) {
+			throw new IllegalStateException("Outlook did not confirm a new reply draft. Check Drafts before retrying.");
+		}
+		if (!draft.containsKey("isDraft")) {
+			draft = nativeMessage(accessToken, id);
+		}
+		if (draft == null || !id.equals(draft.get("id")) || !Boolean.TRUE.equals(draft.get("isDraft"))) {
+			throw new IllegalStateException("Outlook did not confirm a new reply draft. Check Drafts before retrying.");
+		}
+		return fillHtmlDraft(accessToken, draft, html, null, null, source);
+	}
+
 	/** Save an HTML note above the native forwarded message and its attachments. */
 	public Map<String, Object> forwardHtmlDraft(String accessToken, String uid, String[] to, String html) {
 		return fillHtmlDraft(accessToken, forward(accessToken, null, uid, to, null, true), html);
@@ -599,28 +690,32 @@ public class MicrosoftOutlookMailHelper {
 		String[] validatedTo = to == null ? null : MicrosoftOutlookReplyRecipients.validate(to);
 		String[] validatedCc = cc == null ? null : MicrosoftOutlookReplyRecipients.validate(cc);
 		return fillHtmlDraft(accessToken, reply(accessToken, null, uid, null, replyAll, true), html, validatedTo,
-				validatedCc);
+				validatedCc, null);
 	}
 
 	private Map<String, Object> fillHtmlDraft(String accessToken, Map<String, Object> draft, String html) {
-		return fillHtmlDraft(accessToken, draft, html, null, null);
+		return fillHtmlDraft(accessToken, draft, html, null, null, null);
 	}
 
 	private Map<String, Object> fillHtmlDraft(String accessToken, Map<String, Object> draft, String html, String[] to,
-			String[] cc) {
+			String[] cc, Map<String, Object> source) {
 		if (draft == null || !(draft.get("id") instanceof String id) || id.isBlank()) {
 			throw new IllegalStateException("The reply draft could not be confirmed. Check Outlook before retrying.");
 		}
 		boolean filled = false;
 		try {
-			Map<String, Object> original = draft.get("body") instanceof Map<?, ?> ? draft
-					: getMessage(accessToken, null, id);
+			Map<String, Object> original = draft;
+			if (!(draft.get("body") instanceof Map<?, ?>)) {
+				original = source == null ? getMessage(accessToken, null, id) : nativeMessage(accessToken, id);
+			}
 			if (original == null || !(original.get("body") instanceof Map<?, ?> body)) {
 				throw new IllegalStateException(
 						"The created draft body could not be read. Check Outlook before retrying.");
 			}
+			String content = source == null ? prependHtml(html, body) : prependNativeReply(html, body);
+			String expected = source == null ? null : requireHistory(source, original, id, content);
 			Map<String, Object> request = new LinkedHashMap<>();
-			request.put("body", Map.of("contentType", "HTML", "content", prependHtml(html, body)));
+			request.put("body", Map.of("contentType", "HTML", "content", content));
 			boolean envelope = to != null || cc != null;
 			if (envelope) {
 				// Empty lists are intentional removals, not omitted properties; an omitted one
@@ -643,6 +738,16 @@ public class MicrosoftOutlookMailHelper {
 				throw new IllegalStateException(
 						"The formatted draft could not be confirmed. Check Outlook before retrying.");
 			}
+			if (source != null) {
+				if (!(updated.get("body") instanceof Map<?, ?>)) {
+					updated = nativeMessage(accessToken, id);
+				}
+				if (updated == null || !id.equals(updated.get("id")) || !Boolean.TRUE.equals(updated.get("isDraft"))
+						|| !source.get("conversationId").equals(updated.get("conversationId"))
+						|| !visibleText(updated).equals(expected)) {
+					throw new IllegalStateException("Outlook did not preserve the reply and quoted history.");
+				}
+			}
 			if (envelope && ((to != null && !MicrosoftOutlookReplyRecipients.matches(updated.get("toRecipients"), to))
 					|| (cc != null && !MicrosoftOutlookReplyRecipients.matches(updated.get("ccRecipients"), cc))
 					|| !MicrosoftOutlookReplyRecipients.matches(updated.get("bccRecipients"), new String[0]))) {
@@ -653,6 +758,7 @@ public class MicrosoftOutlookMailHelper {
 				updated.put("webLink", link);
 			}
 			filled = true;
+			applyConfiguredLabel(accessToken, null, updated);
 			return updated;
 		} finally {
 			if (!filled) {
@@ -660,6 +766,73 @@ public class MicrosoftOutlookMailHelper {
 				deleteQuietly(accessToken, null, id);
 			}
 		}
+	}
+
+	// Match the entire source, including any nested history. Only whitespace differences in Outlook's rendering
+	// are ignored. The original HTML, including its headers and formatting, is what is actually sent back.
+	private static String requireHistory(Map<String, Object> source, Map<String, Object> draft, String id, String content) {
+		String message = visibleText(source);
+		String quoted = visibleText(draft);
+		String combined = visibleHtml(content);
+		int original = quoted.lastIndexOf(message);
+		String header = original > 0 ? quoted.substring(0, original) : "";
+		String subject = source.get("subject") instanceof String text ? text.replaceAll("(?U)\\s+", "") : "";
+		if (!id.equals(draft.get("id")) || !Boolean.TRUE.equals(draft.get("isDraft"))
+				|| !source.get("conversationId").equals(draft.get("conversationId"))
+				|| header.isEmpty() || !header.contains(subject) || !hasReplyHeaders(header, source)
+				|| combined.length() <= quoted.length() || !combined.endsWith(quoted)) {
+			throw new IllegalStateException("Outlook could not preserve the complete quoted email history.");
+		}
+		return combined;
+	}
+
+	// Outlook localizes the field labels and the date. Check the participants and year without relying
+	// on English header names, accounting for a change of year in the mailbox's time zone.
+	private static boolean hasReplyHeaders(String header, Map<String, Object> source) {
+		String lower = header.toLowerCase(Locale.ROOT);
+		if (!quotesParticipant(lower, source.get("from")) || !(source.get("sentDateTime") instanceof String sent)) {
+			return false;
+		}
+		for (String key : List.of("toRecipients", "ccRecipients")) {
+			if (source.get(key) instanceof List<?> recipients
+					&& recipients.stream().anyMatch(person -> !quotesParticipant(lower, person))) {
+				return false;
+			}
+		}
+		Instant when = Instant.parse(sent);
+		return header.contains(String.valueOf(when.atOffset(ZoneOffset.MIN).getYear()))
+				|| header.contains(String.valueOf(when.atOffset(ZoneOffset.MAX).getYear()));
+	}
+
+	private static boolean quotesParticipant(String header, Object recipient) {
+		String address = MicrosoftOutlookMessageMapper.addressOf(recipient);
+		String name = MicrosoftOutlookMessageMapper.nameOf(recipient);
+		return (address != null && !address.isBlank() && header.contains(address.toLowerCase(Locale.ROOT)))
+				|| (name != null && !name.isBlank()
+						&& header.contains(name.replaceAll("(?U)\\s+", "").toLowerCase(Locale.ROOT)));
+	}
+
+	private static String visibleText(Map<String, Object> message) {
+		if (!(message.get("body") instanceof Map<?, ?> body) || !(body.get("content") instanceof String content)) {
+			return "";
+		}
+		return "html".equalsIgnoreCase(String.valueOf(body.get("contentType"))) ? visibleHtml(content)
+				: content.replaceAll("(?U)\\s+", "");
+	}
+
+	private static String visibleHtml(String html) {
+		return Jsoup.parse(html).body().text().replaceAll("(?U)\\s+", "");
+	}
+
+	// Splice at the native HTML body start, keeping the quoted markup and Outlook-specific comments verbatim.
+	private static String prependNativeReply(String html, Map<?, ?> body) {
+		if (!"html".equalsIgnoreCase(String.valueOf(body.get("contentType")))) {
+			return prependHtml(html, body);
+		}
+		String content = body.get("content") instanceof String text ? text : "";
+		Document doc = Parser.htmlParser().setTrackPosition(true).parseInput(content, "");
+		int start = Math.max(0, doc.body().sourceRange().endPos());
+		return content.substring(0, start) + cleanFragment(html) + "<br>" + content.substring(start);
 	}
 
 	/**
@@ -674,13 +847,15 @@ public class MicrosoftOutlookMailHelper {
 			original = Jsoup.parse("");
 			original.body().appendElement("pre").text(content);
 		}
+		original.outputSettings().prettyPrint(false);
+		original.body().prepend(cleanFragment(html) + "<br>");
+		return original.outerHtml();
+	}
+
+	private static String cleanFragment(String html) {
 		Safelist allowed = Safelist.relaxed().addTags("span", "h1", "h2", "h3", "s").addAttributes(":all", "style")
 				.addAttributes("td", "colspan", "rowspan").addAttributes("th", "colspan", "rowspan", "scope");
-		original.outputSettings().prettyPrint(false);
-		String clean = Jsoup.clean(html == null ? "" : html, "", allowed,
-				new Document.OutputSettings().prettyPrint(false));
-		original.body().prepend(clean + "<br>");
-		return original.outerHtml();
+		return Jsoup.clean(html == null ? "" : html, "", allowed, new Document.OutputSettings().prettyPrint(false));
 	}
 
 	/**
@@ -918,7 +1093,7 @@ public class MicrosoftOutlookMailHelper {
 	public ConnectorPage<Map<String, Object>> listMessagePage(String accessToken, String mailbox,
 			MessageQuery query) {
 		if (query.conversationId != null) {
-			return new ConnectorPage<>(listConversation(accessToken, mailbox, query), false);
+			return new ConnectorPage<>(listConversation(accessToken, mailbox, query, false), false);
 		}
 
 		StringBuilder url = new StringBuilder(userPath(mailbox));
@@ -1103,9 +1278,11 @@ public class MicrosoftOutlookMailHelper {
 	 * @param mailbox     the mailbox to read, or null for the signed in user
 	 * @param query       the conversation, how many messages, and whether bodies
 	 *                    come back
+	 * @param requireComplete reject partial pages when checking for a duplicate draft
 	 * @return the messages, newest first, as Graph returned them
 	 */
-	private List<Map<String, Object>> listConversation(String accessToken, String mailbox, MessageQuery query) {
+	private List<Map<String, Object>> listConversation(String accessToken, String mailbox, MessageQuery query,
+			boolean requireComplete) {
 		StringBuilder url = new StringBuilder(userPath(mailbox));
 		// isDraft, since a thread is read from every folder: an unsent reply is listed with it, and whoever saves the
 		// thread somewhere others can read has to be able to leave it out
@@ -1118,9 +1295,32 @@ public class MicrosoftOutlookMailHelper {
 
 		String response = HttpHelperUtility.getRequest(url.toString(), textBodyHeaders(accessToken), null, null, null);
 		throwOnError(response, "read the conversation");
-		List<Map<String, Object>> messages = new ArrayList<>(readList(response));
+		Map<String, Object> page = readMap(response);
+		if (requireComplete && (page == null || page.get("@odata.nextLink") != null)) {
+			throw new IllegalStateException("Could not check the entire conversation for existing replies and drafts.");
+		}
+		List<Map<String, Object>> messages = new ArrayList<>(values(page));
 		messages.sort(NEWEST_FIRST);
 		return messages;
+	}
+
+	/** Read across all folders, including Sent Items and Drafts. A partial thread cannot rule out a duplicate. */
+	List<Map<String, Object>> replyThread(String accessToken, String conversationId) {
+		MessageQuery query = new MessageQuery();
+		query.conversationId = conversationId;
+		query.includeBody = false;
+		query.top = 1000;
+		return listConversation(accessToken, null, query, true);
+	}
+
+	/** The full native body with the metadata needed to verify the reply, without text conversion. */
+	Map<String, Object> nativeMessage(String accessToken, String id) {
+		String url = userPath(null) + "/messages/" + encode(id)
+				+ "?$select=id,conversationId,isDraft,parentFolderId,receivedDateTime,sentDateTime,from,"
+				+ "toRecipients,ccRecipients,subject,body";
+		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+		throwOnError(response, "read a message");
+		return readMap(response);
 	}
 
 	/**
@@ -1314,9 +1514,7 @@ public class MicrosoftOutlookMailHelper {
 	 */
 	private void appendFolderLevel(String accessToken, String mailbox, String parentId, String parentPath, int depth,
 			int max, List<FolderNode> tree) {
-		String base = userPath(mailbox) + "/mailFolders";
-		String url = (parentId == null ? base : base + "/" + encode(parentId) + "/childFolders") + "?$top="
-				+ FOLDER_PAGE_SIZE + "&$select=" + TREE_FOLDER_FIELDS;
+		String url = folderChildrenUrl(mailbox, parentId) + "?$top=" + FOLDER_PAGE_SIZE + "&$select=" + TREE_FOLDER_FIELDS;
 		// a full tree asks Graph for nothing more, at this level or inside the folder it stopped on
 		while (url != null && tree.size() < max) {
 			Map<String, Object> page;
@@ -1360,12 +1558,30 @@ public class MicrosoftOutlookMailHelper {
 	 * @return the folders, each with its id, displayName and childFolderCount
 	 */
 	public List<Map<String, Object>> listFolderChildren(String accessToken, String mailbox, String parentId) {
-		String base = userPath(mailbox) + "/mailFolders";
-		String url = (parentId == null ? base : base + "/" + encode(parentId) + "/childFolders")
-				+ "?$top=100&$select=id,displayName,childFolderCount";
+		String url = folderChildrenUrl(mailbox, parentId) + "?$top=100&$select=id,displayName,childFolderCount";
 		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
 		throwOnError(response, "list the folders of the mailbox");
 		return readList(response);
+	}
+
+	/** Read a page directly from one folder, including whether a smaller Graph page has a continuation. */
+	ConnectorPage<Map<String, Object>> listFolderChildren(String accessToken, String mailbox, String parentId,
+			int offset, int limit) {
+		String url = folderChildrenUrl(mailbox, parentId) + "?$select=" + TREE_FOLDER_FIELDS
+				+ "&$top=" + Math.min(limit + 1, FOLDER_PAGE_SIZE) + "&$skip=" + offset;
+		String response = HttpHelperUtility.getRequest(url, headers(accessToken), null, null, null);
+		throwOnError(response, "list the folders of the mailbox");
+		Map<String, Object> page = readMap(response);
+		if (page == null || !(page.get("value") instanceof List)) {
+			throw new IllegalArgumentException("Microsoft Graph did not return a list of mail folders.");
+		}
+		ConnectorPage<Map<String, Object>> window = ConnectorPage.ofWindow(values(page), limit);
+		return new ConnectorPage<>(window.items(), window.hasMore() || page.get("@odata.nextLink") instanceof String);
+	}
+
+	private String folderChildrenUrl(String mailbox, String parentId) {
+		String base = userPath(mailbox) + "/mailFolders";
+		return parentId == null ? base : base + "/" + encode(parentId) + "/childFolders";
 	}
 
 	/**

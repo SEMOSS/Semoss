@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.engine.impl.model.usage;
 
+import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -92,6 +93,12 @@ public class ModelUsageRequest {
 	private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9+/=_\\-\\r\\n]+");
 	private static final Set<String> MEDIA_KEYS = Set.of("base64Data", "base64", "data", "file_data", "bytes");
 	private static final List<String> MIME_KEYS = List.of("mimeType", "mime_type", "media_type", "mediaType", "format");
+	/**
+	 * The keys of a file the model's Python reads by its path, as MessageUtils
+	 * writes them: the file's absolute path and its size in bytes
+	 */
+	private static final String FILE_PATH_KEY = "filePath";
+	private static final String FILE_SIZE_KEY = "fileSize";
 
 	private final LongSupplier promptEstimate;
 	private final long maxOutputTokens;
@@ -226,7 +233,9 @@ public class ModelUsageRequest {
 	 * files, the larger of {@link #FILE_TOKENS} and a token for every four bytes.
 	 * Media is found as base64 data in data URLs and in fields such as
 	 * {@code base64Data}, with its type from a field such as {@code mimeType} or
-	 * from its first bytes.
+	 * from its first bytes. A file sent by its path ({@code filePath}) counts from
+	 * the size written beside it ({@code fileSize}), with its type from a field
+	 * such as {@code mimeType} or from its name; the file itself is never read.
 	 *
 	 * @param payloads what is sent, such as the message history and the tools;
 	 *                 nulls are skipped, and anything that is not text is counted
@@ -280,8 +289,20 @@ public class ModelUsageRequest {
 		}
 		JsonObject object = element.getAsJsonObject();
 		String mimeType = mimeTypeOf(object);
+		// a file sent by its path counts as the media it holds, from its size
+		Long fileSize = fileSizeOf(object);
+		if (fileSize != null) {
+			String type = mimeType == null
+					? URLConnection.guessContentTypeFromName(object.get(FILE_PATH_KEY).getAsString())
+					: mimeType;
+			tokens += mediaTokens(type, fileSize.longValue());
+		}
 		for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
 			JsonElement value = entry.getValue();
+			if (fileSize != null && (FILE_PATH_KEY.equals(entry.getKey()) || FILE_SIZE_KEY.equals(entry.getKey()))) {
+				// counted above as the file they name
+				continue;
+			}
 			if (MEDIA_KEYS.contains(entry.getKey()) && value != null && value.isJsonPrimitive()
 					&& value.getAsJsonPrimitive().isString() && isBase64(value.getAsString())) {
 				tokens += mediaTokens(mimeType, value.getAsString());
@@ -316,10 +337,15 @@ public class ModelUsageRequest {
 	private static long mediaTokens(String mimeType, String base64) {
 		// base64 holds three bytes in every four characters
 		long bytes = (long) base64.length() * 3 / 4;
-		String type = mimeType == null ? sniffMimeType(base64) : mimeType.trim().toLowerCase(Locale.ROOT);
-		if (type == null) {
-			type = "";
-		}
+		return mediaTokens(mimeType == null ? sniffMimeType(base64) : mimeType, bytes);
+	}
+
+	/**
+	 * Media of a type, or of no known type when it is null, holding this many
+	 * bytes.
+	 */
+	private static long mediaTokens(String mimeType, long bytes) {
+		String type = mimeType == null ? "" : mimeType.trim().toLowerCase(Locale.ROOT);
 		if (type.startsWith("image/")) {
 			return IMAGE_TOKENS;
 		}
@@ -343,6 +369,21 @@ public class ModelUsageRequest {
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * The size of the file an object sends by its path, or null when it sends none:
+	 * the object needs both the path and a size that is not negative.
+	 */
+	private static Long fileSizeOf(JsonObject object) {
+		JsonElement path = object.get(FILE_PATH_KEY);
+		JsonElement size = object.get(FILE_SIZE_KEY);
+		if (path == null || !path.isJsonPrimitive() || !path.getAsJsonPrimitive().isString() || size == null
+				|| !size.isJsonPrimitive() || !size.getAsJsonPrimitive().isNumber()) {
+			return null;
+		}
+		long bytes = size.getAsLong();
+		return bytes < 0 ? null : bytes;
 	}
 
 	/**

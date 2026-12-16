@@ -50,6 +50,7 @@ import org.json.JSONObject;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.AbstractFunctionEngine;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.om.Insight;
@@ -149,8 +150,8 @@ public class ServiceNowFunctionEngine extends AbstractFunctionEngine {
 	private long accessTokenExpirationTime = -1;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.endpoint = smssProp.getProperty(ENDPOINT_KEY);
 		if (this.endpoint == null || this.endpoint.isEmpty()) {

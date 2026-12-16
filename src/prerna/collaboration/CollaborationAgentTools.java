@@ -64,6 +64,7 @@ import prerna.io.connector.ms.onedrive.MicrosoftOneDriveSearchFilesReactor;
 import prerna.io.connector.ms.onedrive.MicrosoftOneDriveUploadFileReactor;
 import prerna.io.connector.ms.outlook.MicrosoftOutlookListMailReactor;
 import prerna.io.connector.ms.outlook.MicrosoftOutlookSaveDraftReactor;
+import prerna.io.connector.ms.outlook.MicrosoftOutlookSaveReplyDraftReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsDownloadFileReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsDownloadMessageAttachmentReactor;
 import prerna.io.connector.ms.teams.MicrosoftTeamsGetChatMessageReactor;
@@ -178,6 +179,7 @@ public final class CollaborationAgentTools {
 		// a routine has no editor: it saves drafts straight into the owner's Outlook,
 		// never sent
 		REACTORS.put("SaveDraft", MicrosoftOutlookSaveDraftReactor.class);
+		REACTORS.put("SaveReplyDraft", MicrosoftOutlookSaveReplyDraftReactor.class);
 		// one email attachment of this thread, on request, into the room's working
 		// directory
 		REACTORS.put("DownloadAttachment", WorkDownloadAttachmentReactor.class);
@@ -216,7 +218,7 @@ public final class CollaborationAgentTools {
 		REACTORS.put("CreateRoutine", WorkSaveCustomRoutineReactor.class);
 		REACTORS.put("ListRoutines", WorkListCustomRoutinesReactor.class);
 		REACTORS.put("ManageRoutine", WorkManageCustomRoutineReactor.class);
-		// the Preferences text of the inbox brief, agendas and event planning, which
+		// the Preferences text of the inbox brief, which
 		// read it and no memories
 		REACTORS.put("SetRoutinePreferences", WorkSaveRoutinePreferencesReactor.class);
 		REACTORS.put("ListMySkills", WorkListMySkillsReactor.class);
@@ -247,7 +249,7 @@ public final class CollaborationAgentTools {
 
 	// only a routine: the chat writes email in the editor and the owner saves it
 	// there
-	private static final Set<String> ROUTINE_TOOLS = Set.of("SaveDraft");
+	private static final Set<String> ROUTINE_TOOLS = Set.of("SaveDraft", "SaveReplyDraft");
 
 	// the owner's routines and skills: at the root of the owner's chat or routine;
 	// a routine keeps only the auto ones
@@ -320,7 +322,8 @@ public final class CollaborationAgentTools {
 			"ListMyWork", "[Work: the owner's tracked to-do list and work items]",
 			"SaveDraft", "[Outlook: saves a draft in the owner's drafts folder for them to review; it never sends]",
 			"SearchMail",
-			"[Microsoft 365, live: searches the owner's mail across subject, body, and participants, or filters by "
+			"[Microsoft 365, live: searches the owner's mail across subject, body, and participants (sender: mail from one "
+					+ "person), or filters by "
 					+ "folder, dates, unreadOnly, or focusedOnly, with keep-out rules applied]",
 			"ReadThread",
 			"[Microsoft 365, live: reads an email conversation's messages as clean text with keep-out rules applied]",
@@ -357,6 +360,25 @@ public final class CollaborationAgentTools {
 	 * only with memory on; chat tools to the chat alone.
 	 */
 	public static List<Map<String, Object>> definitions(Room room, User user, boolean rootRun) {
+		if (WorkExecutiveEmailRoutine.isReview(room)) {
+			// Outlook is the primary source for this routine, so its listing tool is available immediately.
+			List<Map<String, Object>> review = new ArrayList<>();
+			for (String name : WorkExecutiveEmailRoutine.TOOLS) {
+				JSONObject definition = tools().get(name);
+				if (definition != null) {
+					Map<String, Object> tool = definition.toMap();
+					if ("ListM365Mail".equals(name)) {
+						tool.put("description", "Read live Outlook mail by folder or conversationId. "
+								+ "A conversation includes Sent Items and Drafts. Page with limit and offset.");
+					}
+					if (tool.get("_meta") instanceof Map<?, ?> meta) {
+						meta.remove(MCPUtility.SMSS_MCP_DEFERRED);
+					}
+					review.add(tool);
+				}
+			}
+			return review;
+		}
 		CollaborationRunMode mode = CollaborationRunMode.of(room);
 		boolean owner = rootRun && mode != null && user != null;
 		boolean memory = false;
@@ -373,7 +395,8 @@ public final class CollaborationAgentTools {
 		} else {
 			// unattended: nothing that would wait for an approval or work on the editor,
 			// and memory is read only
-			tools.removeIf(tool -> isAsk(tool) || EDITOR_TOOLS.contains(String.valueOf(tool.get("name")))
+			tools.removeIf(tool -> "SaveReplyDraft".equals(tool.get("name")) || isAsk(tool)
+					|| EDITOR_TOOLS.contains(String.valueOf(tool.get("name")))
 					|| MEMORY_WRITE_TOOLS.contains(String.valueOf(tool.get("name"))));
 		}
 		return tools;
@@ -467,7 +490,7 @@ public final class CollaborationAgentTools {
 			String input) {
 		JSONObject tool = tools().get(toolName);
 		if (tool == null) {
-			return ToolExecutionResult.error(null, "Unknown Teamwork tool: " + toolName);
+			return ToolExecutionResult.error(null, "Unknown " + CollaborationBrand.name() + " tool: " + toolName);
 		}
 		// models fill optional arguments with "" (ListTopics status "" failed,
 		// accountId "" matched no topic),

@@ -46,14 +46,22 @@ import prerna.util.AssetUtility;
 import prerna.util.Utility;
 import prerna.util.gson.GsonUtility;
 
+/**
+ * Returns the blocks json of a blocks app project.
+ *
+ * @deprecated the blocks app is being phased out
+ */
+@Deprecated
 public class GetAppBlocksJsonReactor extends AbstractReactor {
 
 	private static final Logger classLogger = LogManager.getLogger(GetAppBlocksJsonReactor.class);
 
+	@Deprecated
 	public GetAppBlocksJsonReactor() {
 		this.keysToGet = new String[] { ReactorKeysEnum.PROJECT.getKey() };
 	}
 
+	@Deprecated
 	@Override
 	public NounMetadata execute() {
 		organizeKeys();

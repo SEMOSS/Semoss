@@ -71,6 +71,7 @@ import prerna.util.SemossJarClassLoader;
 import prerna.util.SemossProjectJarClassLoader;
 import prerna.util.Settings;
 import prerna.util.Utility;
+import prerna.util.ValueUtils;
 import prerna.util.git.GitAssetUtils;
 
 /**
@@ -161,14 +162,15 @@ public class ProjectReactorHelper {
 					packages[dirIndex] = dirList.get(dirIndex);
 				}
 
-				ScanResult sr = new ClassGraph().overrideClasspath((new File(classesFolder).toURI().toURL()))
-						.enableClassInfo().acceptPackages(packages).scan();
+				ScanResult sr = new ClassGraph().enableClasspathEntries((new File(classesFolder).toURI().toURL()))
+						.enableClassInfo().enableExternalClasses().acceptPackages(packages).scan();
 
 				// find everything implementing IReactor
-				// get implementing classes doesn't seem to work when overriding the classpath
+				// get implementing classes doesn't seem to work when scanning only the folder
 				// likely because the base semoss classes are not in the scope of the ClassGraph
-				// object
-				ClassInfoList classes = sr.getAllClasses();
+				// object. External classes stand in for those base classes so isValidReactor
+				// can walk up to them, and are left out of the classes to load
+				ClassInfoList classes = sr.getAllClasses().filter(classInfo -> !classInfo.isExternalClass());
 				for (int classIndex = 0; classIndex < classes.size(); classIndex++) {
 					ClassInfo classObject = classes.get(classIndex);
 					String className = classObject.getName();
@@ -247,14 +249,14 @@ public class ProjectReactorHelper {
 					packages[dirIndex] = dirList.get(dirIndex);
 				}
 
-				ScanResult sr = new ClassGraph().overrideClasspath((new File(classesFolder).toURI().toURL()))
-						.acceptPackages(packages).scan();
+				ScanResult sr = new ClassGraph().enableClasspathEntries((new File(classesFolder).toURI().toURL()))
+						.enableClassInfo().acceptPackages(packages).scan();
 
 				String[] subclassSearch = new String[] { AbstractReactor.class.getName(),
 						prerna.sablecc2.reactor.AbstractReactor.class.getName(), };
 
 				for (String sublcass : subclassSearch) {
-					ClassInfoList classes = sr.getSubclasses(sublcass);
+					ClassInfoList classes = sr.getAllSubclasses(sublcass);
 					// add the path to the insight classes so only this guy can load it
 					pool.insertClassPath(classesFolder);
 
@@ -315,13 +317,15 @@ public class ProjectReactorHelper {
 		urlClassLoader = new SemossProjectJarClassLoader(urls, this.projectClassLoader);
 		try {
 			// scan all abstract reactors
-			ScanResult sr = new ClassGraph().overrideClasspath((Object[]) urls).enableClassInfo().scan();
+			ScanResult sr = new ClassGraph().enableClasspathEntries((Object[]) urls).enableClassInfo()
+					.enableExternalClasses().scan();
 
 			// find everything implementing IReactor
-			// get implementing classes doesn't seem to work when overriding the classpath
+			// get implementing classes doesn't seem to work when scanning only the jars
 			// likely because the base semoss classes are not in the scope of the ClassGraph
-			// object
-			ClassInfoList classes = sr.getAllClasses();
+			// object. External classes stand in for those base classes so isValidReactor
+			// can walk up to them, and are left out of the classes to load
+			ClassInfoList classes = sr.getAllClasses().filter(classInfo -> !classInfo.isExternalClass());
 			for (int classIndex = 0; classIndex < classes.size(); classIndex++) {
 				ClassInfo classObject = classes.get(classIndex);
 				String className = classObject.getName();
@@ -360,9 +364,10 @@ public class ProjectReactorHelper {
 		if (mvnClassLoader == null) {
 			// get all the new jars first
 			// to add to the classloader
-			String mvnHome = System.getProperty(Settings.MVN_HOME);
+			// a blank MVN_HOME line in RDF_Map.prop reads as not set
+			String mvnHome = ValueUtils.trimToNull(System.getProperty(Settings.MVN_HOME));
 			if (mvnHome == null) {
-				mvnHome = Utility.getDIHelperProperty(Settings.MVN_HOME);
+				mvnHome = ValueUtils.trimToNull(Utility.getDIHelperProperty(Settings.MVN_HOME));
 			}
 			if (mvnHome == null) {
 				mvnDefined = true;
@@ -438,9 +443,10 @@ public class ProjectReactorHelper {
 			// now process the dependency list
 			// and then delete it
 			// otherwise we have the list
-			String repoHome = System.getProperty(Settings.REPO_HOME);
+			// a blank REPO_HOME line in RDF_Map.prop reads as not set
+			String repoHome = ValueUtils.trimToNull(System.getProperty(Settings.REPO_HOME));
 			if (repoHome == null) {
-				repoHome = Utility.getDIHelperProperty(Settings.REPO_HOME);
+				repoHome = ValueUtils.trimToNull(Utility.getDIHelperProperty(Settings.REPO_HOME));
 			}
 			if (repoHome == null) {
 				mvnDefined = true;

@@ -1349,7 +1349,7 @@ public final class ParameterizedSqlInterpreter {
 		 */
 		private String searchCastType() {
 			return switch (queryUtil.getDbType()) {
-			case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS -> "STRING";
+			case BIG_QUERY, HIVE, IMPALA, SPARK, DATABRICKS, OPEN_SEARCH, ELASTIC_SEARCH -> "STRING";
 			case MYSQL, MARIADB -> "CHAR";
 			case SQL_SERVER, SYNAPSE -> "NVARCHAR(4000)";
 			default -> queryUtil.getVarcharDataTypeName();

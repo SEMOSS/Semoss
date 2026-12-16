@@ -130,7 +130,7 @@ public final class Geoip2UserTrackingUtils extends AbstractUserTrackingUtils {
 	}
 
 	private UserTrackingDetails cityResponseToUserTrackingDetails(CityResponse cr, String ip) {
-		Location location = cr.getLocation();
+		Location location = cr.location();
 
 		String lat;
 		String lon;
@@ -138,13 +138,13 @@ public final class Geoip2UserTrackingUtils extends AbstractUserTrackingUtils {
 			lat = null;
 			lon = null;
 		} else {
-			lat = location.getLatitude() != null ? location.getLatitude().toString() : null;
-			lon = location.getLongitude() != null ? location.getLongitude().toString() : null;
+			lat = location.latitude() != null ? location.latitude().toString() : null;
+			lon = location.longitude() != null ? location.longitude().toString() : null;
 		}
 
-		String country = cr.getCountry() != null ? cr.getCountry().getName() : null;
-		String state = cr.getLeastSpecificSubdivision() != null ? cr.getLeastSpecificSubdivision().getName() : null;
-		String city = cr.getCity() != null ? cr.getCity().getName() : null;
+		String country = cr.country() != null ? cr.country().name() : null;
+		String state = cr.leastSpecificSubdivision() != null ? cr.leastSpecificSubdivision().name() : null;
+		String city = cr.city() != null ? cr.city().name() : null;
 
 		UserTrackingDetails utd = new UserTrackingDetails(ip, lat, lon, country, state, city);
 

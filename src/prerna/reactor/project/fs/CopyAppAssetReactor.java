@@ -27,15 +27,18 @@
  *******************************************************************************/
 package prerna.reactor.project.fs;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.apache.commons.io.FileUtils;
 import org.json.JSONObject;
 
 import prerna.auth.AccessToken;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
+import prerna.collaboration.WorkTwinFiles;
 import prerna.engine.api.IEngine;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
@@ -90,6 +93,9 @@ public class CopyAppAssetReactor extends AbstractReactor {
 				project.getEngineId(), project.getEngineName());
 
 		boolean override = getBoolean(ReactorKeysEnum.OVERRIDE.getKey(), false);
+		// a Digital Twin's files are capped, and a copy is counted whole, whatever it replaces
+		File source = new File(assetFolder, sourceFileName);
+		WorkTwinFiles.requireRoom(project, source.exists() ? FileUtils.sizeOf(source) : 0);
 		SavedAsset savedAsset = FileSystemUtil.copyAsset(assetFolder, sourceFileName, destFileName, override);
 
 		String comment = this.keyValue.get(this.keysToGet[3]);

@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.google.gson.Gson;
+import com.zaxxer.hikari.HikariDataSource;
 
 import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
@@ -68,6 +69,11 @@ public abstract class AnsiSqlQueryUtil extends AbstractSqlQueryUtil {
 
 	@Override
 	public void enhanceConnection(Connection con) {
+		// default do nothing
+	}
+
+	@Override
+	public void enhanceDataSource(HikariDataSource dataSource) {
 		// default do nothing
 	}
 

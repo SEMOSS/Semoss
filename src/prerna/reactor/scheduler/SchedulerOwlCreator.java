@@ -41,10 +41,15 @@ import static prerna.reactor.scheduler.SchedulerConstants.DEC_PROP_2;
 import static prerna.reactor.scheduler.SchedulerConstants.DESCRIPTION;
 import static prerna.reactor.scheduler.SchedulerConstants.END_TIME;
 import static prerna.reactor.scheduler.SchedulerConstants.ENTRY_ID;
+import static prerna.reactor.scheduler.SchedulerConstants.ERROR_MESSAGE;
 import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_DELTA;
+import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_DUE;
 import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_END;
+import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_RESULT;
 import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_START;
+import static prerna.reactor.scheduler.SchedulerConstants.EXECUTION_TRIGGER;
 import static prerna.reactor.scheduler.SchedulerConstants.EXEC_ID;
+import static prerna.reactor.scheduler.SchedulerConstants.FAILED_STEP_COUNT;
 import static prerna.reactor.scheduler.SchedulerConstants.FIRED_TIME;
 import static prerna.reactor.scheduler.SchedulerConstants.INSTANCE_NAME;
 import static prerna.reactor.scheduler.SchedulerConstants.INT_PROP_1;
@@ -64,6 +69,7 @@ import static prerna.reactor.scheduler.SchedulerConstants.LAST_CHECKIN_TIME;
 import static prerna.reactor.scheduler.SchedulerConstants.LOCK_NAME;
 import static prerna.reactor.scheduler.SchedulerConstants.LONG_PROP_1;
 import static prerna.reactor.scheduler.SchedulerConstants.LONG_PROP_2;
+import static prerna.reactor.scheduler.SchedulerConstants.MAX_WAIT_MINUTES;
 import static prerna.reactor.scheduler.SchedulerConstants.MISFIRE_INSTR;
 import static prerna.reactor.scheduler.SchedulerConstants.NEXT_FIRE_TIME;
 import static prerna.reactor.scheduler.SchedulerConstants.NUMERIC_13_4;
@@ -84,10 +90,14 @@ import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_SIMPROP_TRIGGERS;
 import static prerna.reactor.scheduler.SchedulerConstants.QRTZ_TRIGGERS;
 import static prerna.reactor.scheduler.SchedulerConstants.REPEAT_COUNT;
 import static prerna.reactor.scheduler.SchedulerConstants.REPEAT_INTERVAL;
+import static prerna.reactor.scheduler.SchedulerConstants.REQUESTED_BY;
+import static prerna.reactor.scheduler.SchedulerConstants.REQUESTED_BY_TYPE;
 import static prerna.reactor.scheduler.SchedulerConstants.REQUESTS_RECOVERY;
 import static prerna.reactor.scheduler.SchedulerConstants.SCHEDULER_OUTPUT;
 import static prerna.reactor.scheduler.SchedulerConstants.SCHED_NAME;
 import static prerna.reactor.scheduler.SchedulerConstants.SCHED_TIME;
+import static prerna.reactor.scheduler.SchedulerConstants.SKIPPED_COUNT;
+import static prerna.reactor.scheduler.SchedulerConstants.SKIP_REASON;
 import static prerna.reactor.scheduler.SchedulerConstants.SMALLINT;
 import static prerna.reactor.scheduler.SchedulerConstants.SMSS_AUDIT_TRAIL;
 import static prerna.reactor.scheduler.SchedulerConstants.SMSS_EXECUTION;
@@ -95,6 +105,7 @@ import static prerna.reactor.scheduler.SchedulerConstants.SMSS_JOB_RECIPES;
 import static prerna.reactor.scheduler.SchedulerConstants.SMSS_JOB_TAGS;
 import static prerna.reactor.scheduler.SchedulerConstants.START_TIME;
 import static prerna.reactor.scheduler.SchedulerConstants.STATE;
+import static prerna.reactor.scheduler.SchedulerConstants.STEP_COUNT;
 import static prerna.reactor.scheduler.SchedulerConstants.STR_PROP_1;
 import static prerna.reactor.scheduler.SchedulerConstants.STR_PROP_2;
 import static prerna.reactor.scheduler.SchedulerConstants.STR_PROP_3;
@@ -106,12 +117,12 @@ import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_NAME;
 import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_ON_LOAD;
 import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_STATE;
 import static prerna.reactor.scheduler.SchedulerConstants.TRIGGER_TYPE;
-import static prerna.reactor.scheduler.SchedulerConstants.UI_STATE;
 import static prerna.reactor.scheduler.SchedulerConstants.USER_ID;
 import static prerna.reactor.scheduler.SchedulerConstants.USER_TYPE;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_120;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_16;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_200;
+import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_2000;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_250;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_255;
 import static prerna.reactor.scheduler.SchedulerConstants.VARCHAR_40;
@@ -233,10 +244,12 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 				Pair.with(LOCK_NAME, VARCHAR_40)));
 
 		// one row per Quartz job: its JOB_NAME and JOB_GROUP, the JOB_CLASS_NAME that runs it
-		// (RunPixelJobFromDB for the platform's jobs), whether it stays stored with no trigger
-		// (IS_DURABLE), and JOB_DATA, its serialized JobDataMap holding the pixel to run, the job's
-		// schedule settings and USER_ACCESS, the login the job runs as. The platform names a job by
-		// its job id, so JOB_NAME and JOB_GROUP match SMSS_JOB_RECIPES.JOB_ID and JOB_GROUP
+		// (RunPixelJobFromDB for the platform's jobs, or NonConcurrentRunPixelJobFromDB for a job
+		// that runs one at a time, which IS_NONCONCURRENT marks), whether it stays stored with no
+		// trigger (IS_DURABLE), and JOB_DATA, its serialized JobDataMap holding the pixel to run,
+		// the job's schedule settings and USER_ACCESS, the login the job runs as. The platform
+		// names a job by its job id, so JOB_NAME and JOB_GROUP match SMSS_JOB_RECIPES.JOB_ID and
+		// JOB_GROUP
 		addTable(QRTZ_JOB_DETAILS, Arrays.asList(
 				Pair.with(SCHED_NAME, VARCHAR_120),
 				Pair.with(JOB_NAME, VARCHAR_200),
@@ -293,10 +306,12 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 		// QRTZ_JOB_DETAILS), when it fires next and fired last (NEXT_FIRE_TIME, PREV_FIRE_TIME, in
 		// epoch milliseconds), its TRIGGER_STATE (such as WAITING, PAUSED or COMPLETE), its
 		// TRIGGER_TYPE (CRON, SIMPLE, CAL_INT, DAILY_I or BLOB), which names the table holding its
-		// schedule, its start and end, MISFIRE_INSTR for a missed firing, and JOB_DATA, data the
-		// trigger passes to its job, such as the pixel of a one-time run. ScheduleJobReactor names
-		// a job's trigger <jobId>Trigger in the group <jobGroup>TriggerGroup, and the job listings
-		// and AdminSchedulerStatsReactor read NEXT_FIRE_TIME and TRIGGER_STATE from here
+		// schedule, its start and end, MISFIRE_INSTR for a missed firing (2, do nothing, for a job
+		// whose overlap setting is SKIP), and JOB_DATA, data the trigger passes to its job, such as
+		// the pixel of a one-time run. ScheduleJobReactor names a job's trigger <jobId>Trigger in
+		// the group <jobGroup>TriggerGroup, the job listings read NEXT_FIRE_TIME, TRIGGER_STATE and
+		// MISFIRE_INSTR of a job's cron trigger, and AdminSchedulerStatsReactor reads
+		// NEXT_FIRE_TIME and TRIGGER_STATE from here
 		addTable(QRTZ_TRIGGERS, Arrays.asList(
 				Pair.with(SCHED_NAME, VARCHAR_120),
 				Pair.with(TRIGGER_NAME, VARCHAR_200),
@@ -324,9 +339,11 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 		// its display JOB_NAME, its JOB_GROUP (the project it runs for, or the Collaboration
 		// routines' group), its cron expression and time zone, the PIXEL_RECIPE and
 		// PIXEL_RECIPE_PARAMETERS it runs, JOB_CATEGORY, whether it also runs once at every server
-		// start (TRIGGER_ON_LOAD) and the UI_STATE saved with it. ScheduleJobReactor writes it with
-		// the Quartz job, EditScheduledJobReactor updates it, and the job listings join it to
-		// QRTZ_TRIGGERS and SMSS_AUDIT_TRAIL
+		// start (TRIGGER_ON_LOAD), and for a job that waits for its last run, the most minutes a
+		// scheduled run waits past its time before it is skipped (MAX_WAIT_MINUTES, empty for no
+		// limit; see JobRunWaitLimit). ScheduleJobReactor writes it with the Quartz job,
+		// EditScheduledJobReactor updates it, and the job listings join it to QRTZ_TRIGGERS and
+		// SMSS_AUDIT_TRAIL
 		addTable(SMSS_JOB_RECIPES, Arrays.asList(
 				Pair.with(USER_ID, VARCHAR_120),
 				Pair.with(USER_TYPE, VARCHAR_120),
@@ -339,23 +356,45 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 				Pair.with(PIXEL_RECIPE_PARAMETERS, BLOB_DATATYPE),
 				Pair.with(JOB_CATEGORY, VARCHAR_200),
 				Pair.with(TRIGGER_ON_LOAD, BOOLEAN_DATATYPE),
-				Pair.with(UI_STATE, BLOB_DATATYPE)));
+				Pair.with(MAX_WAIT_MINUTES, INTEGER_DATATYPE)));
 
-		// one row per finished run of a scheduled job, written by RunPixelJobFromDB: when it
-		// started and ended, how long it took (EXECUTION_DELTA, in milliseconds), whether the
-		// scheduler endpoint answered with success, and SCHEDULER_OUTPUT, the endpoint's response.
-		// IS_LATEST marks the job's newest run, which the job listings show as its last run.
-		// SchedulerHistoryReactor and AdminSchedulerStatsReactor read the history, which stays when
-		// a project's jobs are removed
+		// one row per finished run of a scheduled job, written by RunPixelJobFromDB: its job's
+		// JOB_ID and JOB_GROUP, JOB_NAME, the job's name when the row was written, so the run of a
+		// job deleted later stays named, when it started and ended, how long it took
+		// (EXECUTION_DELTA, in milliseconds), and SCHEDULER_OUTPUT, the scheduler endpoint's
+		// response. EXECUTION_RESULT is how the run ended: SUCCESS, FAILED when a step of its pixel
+		// failed, or ENDPOINT_ERROR when the endpoint did not run the pixel; SUCCESS is true for
+		// the first. EXECUTION_DUE is when the run was due, EXECUTION_TRIGGER what started it
+		// (SCHEDULE, REQUEST or STARTUP), REQUESTED_BY and REQUESTED_BY_TYPE the login that asked
+		// for a requested run, STEP_COUNT and FAILED_STEP_COUNT the steps its pixel ran and the
+		// ones that failed, and ERROR_MESSAGE why it did not succeed. IS_LATEST marks the job's
+		// newest run, which the job listings show as its last run. A row whose EXECUTION_RESULT is
+		// SKIPPED, written by SkippedJobRunListener, holds run times a schedule dropped:
+		// EXECUTION_DUE is the first of them, EXECUTION_START when they were dropped, SKIPPED_COUNT
+		// how many there were, and SKIP_REASON why (LAST_RUN_GOING, SCHEDULE_PAUSED or
+		// SCHEDULER_UNAVAILABLE). SchedulerHistoryReactor, AdminSchedulerHistoryReactor and
+		// AdminSchedulerStatsReactor read the history, which stays when a job or a project's jobs
+		// are removed
 		addTable(SMSS_AUDIT_TRAIL, Arrays.asList(
 				Pair.with(JOB_ID, VARCHAR_200),
 				Pair.with(JOB_GROUP, VARCHAR_200),
+				Pair.with(JOB_NAME, VARCHAR_200),
 				Pair.with(EXECUTION_START, TIMESTAMP_DATATYPE),
 				Pair.with(EXECUTION_END, TIMESTAMP_DATATYPE),
 				Pair.with(EXECUTION_DELTA, VARCHAR_255),
 				Pair.with(SUCCESS, BOOLEAN_DATATYPE),
 				Pair.with(IS_LATEST, BOOLEAN_DATATYPE),
-				Pair.with(SCHEDULER_OUTPUT, CLOB_DATATYPE)));
+				Pair.with(SCHEDULER_OUTPUT, CLOB_DATATYPE),
+				Pair.with(EXECUTION_DUE, TIMESTAMP_DATATYPE),
+				Pair.with(EXECUTION_TRIGGER, VARCHAR_40),
+				Pair.with(STEP_COUNT, INTEGER_DATATYPE),
+				Pair.with(FAILED_STEP_COUNT, INTEGER_DATATYPE),
+				Pair.with(ERROR_MESSAGE, VARCHAR_2000),
+				Pair.with(EXECUTION_RESULT, VARCHAR_40),
+				Pair.with(REQUESTED_BY, VARCHAR_255),
+				Pair.with(REQUESTED_BY_TYPE, VARCHAR_255),
+				Pair.with(SKIPPED_COUNT, INTEGER_DATATYPE),
+				Pair.with(SKIP_REASON, VARCHAR_40)));
 
 		// the tags of a scheduled job, one row per JOB_ID and JOB_TAG. Saving a job replaces its
 		// tags, and the job listings and SchedulerHistoryReactor filter jobs by them
@@ -558,15 +597,16 @@ public class SchedulerOwlCreator extends AbstractOwlCreator {
 
 	/**
 	 * Remakes an OWL that does not join a trigger to its job by JOB_NAME and
-	 * JOB_GROUP.
+	 * JOB_GROUP, or that describes a column SMSS_JOB_RECIPES does not have.
 	 *
 	 * @param engine the scheduler database whose persisted OWL is being inspected
-	 * @return true if either join is missing
+	 * @return true if either join is missing or the column is described
 	 */
 	@Override
 	protected boolean additionalRemakeChecks(IDatabaseEngine engine) {
 		return relationMissing(engine, QRTZ_TRIGGERS, QRTZ_JOB_DETAILS, TRIGGER_JOB_NAME_RELATION)
-				|| relationMissing(engine, QRTZ_TRIGGERS, QRTZ_JOB_DETAILS, TRIGGER_JOB_GROUP_RELATION);
+				|| relationMissing(engine, QRTZ_TRIGGERS, QRTZ_JOB_DETAILS, TRIGGER_JOB_GROUP_RELATION)
+				|| !columnMissing(engine, SMSS_JOB_RECIPES, SchedulerRunColumnsAndUiStateMigration.UI_STATE);
 	}
 
 }
