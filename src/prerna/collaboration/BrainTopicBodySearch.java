@@ -314,7 +314,8 @@ final class BrainTopicBodySearch {
 				return false;
 			}
 			String where = row != null && row.folder() != null ? row.folder() : folder;
-			return !BrainRulesGate.standing(rules, norm == null ? "" : norm, person, where, "email",
+			return !BrainRulesGate.standing(BrainThreadRuleOverrides.rules(ownerId, ownerType, threadId, rules),
+					norm == null ? "" : norm, person, where, "email",
 					topicsOf.getOrDefault(threadId, List.of()), Set.of(), false).keptOut();
 		}
 

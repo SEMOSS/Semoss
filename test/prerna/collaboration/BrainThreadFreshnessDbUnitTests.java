@@ -30,10 +30,14 @@ package prerna.collaboration;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -58,13 +62,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.mockito.ArgumentCaptor;
 
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityEngineUtils;
+import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.model.Room;
+import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
+import prerna.util.Utility;
 import prerna.util.sql.AbstractSqlQueryUtil;
 import prerna.util.sql.RdbmsTypeEnum;
 import prerna.util.sql.SqlQueryUtilFactory;
@@ -80,6 +89,11 @@ class BrainThreadFreshnessDbUnitTests {
 	private Connection connection;
 	private MockedStatic<SystemEngineRegistry> registry;
 	private MockedStatic<WorkThreadInsights> insights;
+	private MockedStatic<Utility> utility;
+	private MockedStatic<SecurityEngineUtils> security;
+	private MockedStatic<BrainClassifier> classifiers;
+	private BrainClassifier classifier;
+	private BrainClassifier.Scores topicScores;
 	private User user;
 	private String ownerId;
 	private String ownerType;
@@ -127,6 +141,19 @@ class BrainThreadFreshnessDbUnitTests {
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		// summaries need a model; queued work is not under test here
 		insights = mockStatic(WorkThreadInsights.class);
+		utility = mockStatic(Utility.class, CALLS_REAL_METHODS);
+		utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_CLASSIFIER_ENGINE_ID)).thenReturn("test-model");
+		IModelEngine model = mock(IModelEngine.class);
+		utility.when(() -> Utility.getModel("test-model")).thenReturn(model);
+		security = mockStatic(SecurityEngineUtils.class);
+		security.when(() -> SecurityEngineUtils.userCanViewEngine(any(User.class), anyString())).thenReturn(true);
+		classifier = mock(BrainClassifier.class, CALLS_REAL_METHODS);
+		when(classifier.version()).thenReturn("test-relevance");
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.95, BrainThreadClassifier.OTHER_TOPIC, 0.05),
+				0, 0, 0, Map.of());
+		when(classifier.score(any(), any(), any())).thenAnswer(call -> topicScores);
+		classifiers = mockStatic(BrainClassifier.class);
+		classifiers.when(() -> BrainClassifier.forEngine("test-model", model)).thenReturn(classifier);
 		try (Statement statement = connection.createStatement()) {
 			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil)
 					.getDBSchema()) {
@@ -159,6 +186,9 @@ class BrainThreadFreshnessDbUnitTests {
 
 	@AfterEach
 	void tearDown() throws Exception {
+		classifiers.close();
+		security.close();
+		utility.close();
 		insights.close();
 		registry.close();
 		connection.close();
@@ -173,6 +203,380 @@ class BrainThreadFreshnessDbUnitTests {
 
 		assertTrue(BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox)).isEmpty());
 		assertEquals(2, count("BRAIN_MESSAGE"));
+	}
+
+	@Test
+	void explicitChatImportFilesTheFullThreadAndLeavesSyncOff() throws Exception {
+		sql("UPDATE SOURCE_CONNECTION SET ENABLED = FALSE WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND SOURCE = 'email'",
+				ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		Map<String, Object> result = BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertNotNull(result.get("threadId"));
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD"));
+		assertEquals("topic-1", value("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC"));
+		assertEquals(false, value("SELECT ENABLED FROM SOURCE_CONNECTION WHERE SOURCE = 'email'"));
+		assertEquals(result, BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitChatImportCannotBypassNeverSender() throws Exception {
+		BrainRuleUtils.addRule(ownerId, ownerType, "never_sender", "kyle@aldercrest.com", null, null, null, null);
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(0, count("BRAIN_THREAD"));
+	}
+
+	@Test
+	void explicitChatImportDoesNotTreatAThreadOverrideOrFolderAsTopicRelevance() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Unrelated event', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1", seedKyle(), null, null);
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.02, BrainThreadClassifier.OTHER_TOPIC, 0.98),
+				0, 0, 0, Map.of());
+
+		Map<String, Object> result = BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertNotNull(result.get("threadId"));
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		assertEquals(0, count("BRAIN_THREAD_TOPIC"));
+		ArgumentCaptor<BrainClassifier.ThreadInput> input = ArgumentCaptor.forClass(BrainClassifier.ThreadInput.class);
+		verify(classifier).score(input.capture(), any(), any());
+		assertEquals("Aldercrest proposal", input.getValue().subject());
+		assertTrue(input.getValue().messages().stream().anyMatch(message -> message.text().contains("Looks fine to me.")));
+	}
+
+	@Test
+	void explicitChatImportUsesContentToChooseAnotherTopicInsteadOfTheFoldersTopic() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Unrelated event', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-2', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		topicScores = new BrainClassifier.Scores(
+				Map.of("topic-1", 0.01, "topic-2", 0.98, BrainThreadClassifier.OTHER_TOPIC, 0.01), 0, 0, 0, Map.of());
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+		assertEquals("topic-2", value("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC"));
+		assertEquals("test-relevance", value("SELECT CLASSIFIER_VERSION FROM BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitlyAddingAnUncertainThreadDoesNotForceAFiling() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.51, BrainThreadClassifier.OTHER_TOPIC, 0.49),
+				0, 0, 0, Map.of());
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(0, count("BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitChatImportRechecksAutomaticFolderLinksButLeavesManualLinksAlone() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Unrelated event', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		String thread = onlyThread(BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox)));
+		BrainThreadClassifier.fileByFolder(ownerId, ownerType, List.of(thread));
+		assertEquals(BrainMailFolders.FILED, value("SELECT CLASSIFIER_VERSION FROM BRAIN_THREAD_TOPIC"));
+		topicScores = new BrainClassifier.Scores(Map.of("topic-1", 0.02, BrainThreadClassifier.OTHER_TOPIC, 0.98),
+				0, 0, 0, Map.of());
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(0, count("BRAIN_THREAD_TOPIC"));
+		BrainThreadUtils.linkThreadTopic(user, thread, "topic-1", false, false);
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals("you", value("SELECT SOURCE FROM BRAIN_THREAD_TOPIC"));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void failedReclassificationDoesNotDeleteExistingAutomaticLinks() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		String thread = onlyThread(BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox)));
+		BrainThreadClassifier.fileByFolder(ownerId, ownerType, List.of(thread));
+		when(classifier.score(any(), any(), any())).thenThrow(new IllegalStateException("Classifier unavailable"));
+		assertThrows(IllegalStateException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC"));
+		assertEquals(BrainMailFolders.FILED, value("SELECT CLASSIFIER_VERSION FROM BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitChatImportCannotBypassNeverKeyword() throws Exception {
+		BrainRuleUtils.addRule(ownerId, ownerType, "never_keyword", "proposal", null, null, null, null);
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(0, count("BRAIN_MESSAGE"));
+		assertEquals(0, count("BRAIN_THREAD_RULE_OVERRIDE"));
+	}
+
+	@Test
+	void explicitChatImportOverridesOnlyThisThreadsTopicRulesAndFutureReplies() throws Exception {
+		String thread = topicThread();
+		String other = onlyThread(BrainSync.importHeaders(user, ownerId, ownerType, headers,
+				List.of(email("other", "other-conv", "2026-10-01T11:30:00Z", "Another conversation.", null))));
+		BrainThreadUtils.linkThreadTopic(user, other, "topic-1", false, false);
+		String person = (String) value("SELECT SENDER_PERSON_ID FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G1x'");
+		Map<String, Object> rule = BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1",
+				person, null, null);
+		Map<String, Object> reply = email("G3x", "conv-1", "2026-10-01T12:00:00Z", "A new reply.", null);
+		BrainSync.importHeaders(user, ownerId, ownerType, headers, List.of(reply));
+		assertEquals("excluded", value("SELECT DECISION FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G3x'"));
+		Map<String, Object> result = BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(thread, result.get("threadId"));
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		assertEquals("ingested", value("SELECT DECISION FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G3x'"));
+		assertEquals(0, ((Number) value("SELECT HIDDEN_COUNT FROM BRAIN_THREAD_PARTICIPANT "
+				+ "WHERE PERSON_ID = '" + person + "' AND THREAD_ID = '" + thread + "'")).intValue());
+		assertEquals(0, ((Number) value("SELECT COUNT(*) FROM BRAIN_THREAD_PARTICIPANT WHERE THREAD_ID = '"
+				+ thread + "' AND INCLUDED = FALSE")).intValue());
+		assertFalse(((List<?>) BrainThreadMessages.read(user, ownerId, ownerType, thread, 10, messages)
+				.get("messages")).stream().anyMatch(row -> Boolean.TRUE.equals(((Map<?, ?>) row).get("excluded"))));
+		assertTrue(BrainThreadMessages.shown(ownerId, ownerType, other).isEmpty());
+		assertEquals(3, BrainThreadMessages.shown(ownerId, ownerType, thread).size());
+		assertTrue(BrainMemoryRecall.scope(ownerId, ownerType, thread, null).people().contains(person));
+		assertFalse(BrainMemoryRecall.scope(ownerId, ownerType, other, null).people().contains(person));
+		assertEquals(rule.get("id"), value("SELECT RULE_ID FROM BRAIN_RULE WHERE DISABLED_AT IS NULL"));
+		assertEquals(1, count("BRAIN_RULE"));
+
+		Map<String, Object> future = email("G4x", "conv-1", "2026-10-01T12:30:00Z", "Future reply.", null);
+		BrainSync.importHeaders(user, ownerId, ownerType, headers, List.of(future));
+		assertEquals("ingested", value("SELECT DECISION FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G4x'"));
+		assertEquals(4, BrainThreadMessages.shown(ownerId, ownerType, thread).size());
+		assertEquals(result, BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+	}
+
+	@Test
+	void explicitChatImportLetsNormalMatchingRestoreRejectedTopicLinks() throws Exception {
+		String thread = topicThread();
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		BrainThreadUtils.linkThreadTopic(user, thread, "topic-1", false, true);
+		assertEquals(1, count("BRAIN_THREAD_TOPIC_REJECTION"));
+		assertEquals(0, count("BRAIN_THREAD_TOPIC"));
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(0, count("BRAIN_THREAD_TOPIC_REJECTION"));
+		assertEquals("topic-1", value("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC"));
+	}
+
+	@Test
+	void explicitChatImportGlobalRulesWinOverExistingTopicOverrides() throws Exception {
+		String thread = topicThread();
+		String person = (String) value("SELECT SENDER_PERSON_ID FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G1x'");
+		BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1", person, null, null);
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		BrainThreadUtils.linkThreadTopic(user, thread, "topic-1", false, true);
+		for (String kind : List.of("never_sender", "never_domain", "never_folder", "never_keyword", "exclude_everywhere")) {
+			String ruleValue = switch (kind) {
+			case "never_sender" -> "kyle@aldercrest.com";
+			case "never_domain" -> "aldercrest.com";
+			case "never_folder" -> "inbox-id";
+			case "never_keyword" -> "proposal";
+			default -> null;
+			};
+			Map<String, Object> global = BrainRuleUtils.addRule(ownerId, ownerType, kind, ruleValue, null,
+					kind.equals("exclude_everywhere") ? person : null, null, null);
+			assertThrows(IllegalArgumentException.class,
+					() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()), kind);
+			assertTrue(BrainThreadMessages.shown(ownerId, ownerType, thread).isEmpty()
+					|| kind.equals("never_keyword"));
+			assertTrue(((List<?>) BrainThreadMessages.read(user, ownerId, ownerType, thread, 10, messages)
+					.get("messages")).isEmpty());
+			assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+			assertEquals(1, count("BRAIN_THREAD_TOPIC_REJECTION"));
+			BrainRuleUtils.disable(ownerId, ownerType, (String) global.get("id"));
+		}
+	}
+
+	@Test
+	void explicitChatImportCannotOverrideChannelOrManualThreadExclusions() throws Exception {
+		String thread = topicThread();
+		String person = (String) value("SELECT SENDER_PERSON_ID FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G1x'");
+		BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1", person, null, null);
+		Map<String, Object> channel = BrainRuleUtils.addRule(ownerId, ownerType, "exclude_channel", null, null, person,
+				"email", null);
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(0, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		BrainRuleUtils.disable(ownerId, ownerType, (String) channel.get("id"));
+		sql("UPDATE BRAIN_THREAD_PARTICIPANT SET INCLUDED = FALSE, EXCLUDED_BY = 'you', EXCLUDED_RULE_ID = NULL "
+				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ? AND PERSON_ID = ?",
+				ownerId, ownerType, thread, person);
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(0, count("BRAIN_THREAD_RULE_OVERRIDE"));
+	}
+
+	@Test
+	void explicitChatImportFilesANewThreadDespiteItsSendersTopicRule() throws Exception {
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		String person = seedKyle();
+		BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1", person, null, null);
+
+		String thread = (String) BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()).get("threadId");
+		assertEquals("topic-1", value("SELECT TOPIC_ID FROM BRAIN_THREAD_TOPIC"));
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		assertEquals(List.of("G1x", "G2x"), ids(BrainThreadMessages.read(user, ownerId, ownerType, thread, 10, messages)));
+		assertEquals(0, ((Number) value("SELECT COUNT(*) FROM BRAIN_MESSAGE WHERE DECISION = 'excluded'")).intValue());
+	}
+
+	@Test
+	void explicitChatImportSkipsNeverBlockedMembersAndRejectsABlockedSelectionWithoutMutation() throws Exception {
+		String person = seedKyle();
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_TOPIC_FOLDER (OWNER_ID, OWNER_TYPE, TOPIC_ID, FOLDER_ID) "
+				+ "VALUES (?, ?, 'topic-1', 'inbox-id')", ownerId, ownerType);
+		BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1", person, null, null);
+		Map<String, Object> blocked = email("blocked", "conv-1", "2026-10-01T12:00:00Z", "Private.", null);
+		Object sender = Map.of("emailAddress", Map.of("address", "blocked@private.com"));
+		blocked.put("from", sender);
+		bodies.get("blocked").put("from", sender);
+		BrainRuleUtils.addRule(ownerId, ownerType, "never_sender", "blocked@private.com", null, null, null, null);
+		BrainThreadTopicDecisions.remember(ownerId, ownerType, "unrelated-thread", "topic-1", true);
+
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "blocked", chatHeaders(), chatMessages()));
+		assertEquals(0, count("BRAIN_MESSAGE"));
+		assertEquals(0, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC_REJECTION"));
+
+		String thread = (String) BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()).get("threadId");
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+		assertEquals(1, count("BRAIN_THREAD_TOPIC_REJECTION"));
+		assertEquals(List.of("G1x", "G2x"), ids(BrainThreadMessages.read(user, ownerId, ownerType, thread, 10, messages)));
+
+		BrainRuleUtils.addRule(ownerId, ownerType, "never_keyword", "proposal", null, null, null, null);
+		assertThrows(IllegalArgumentException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages()));
+		assertEquals(2, count("BRAIN_MESSAGE"));
+		assertEquals(1, count("BRAIN_THREAD_RULE_OVERRIDE"));
+	}
+
+	@Test
+	void threadOverridesAreOwnerAndRuleScopedAndCannotFilterNeverRules() throws Exception {
+		String thread = topicThread();
+		String person = (String) value("SELECT SENDER_PERSON_ID FROM BRAIN_MESSAGE WHERE GRAPH_ID = 'G1x'");
+		Map<String, Object> topicRule = BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1",
+				person, null, null);
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		List<BrainRulesGate.Rule> rules = BrainRulesGate.activeRules(ownerId, ownerType);
+		assertTrue(BrainThreadRuleOverrides.rules(ownerId, ownerType, thread, rules).isEmpty());
+		assertEquals(rules, BrainThreadRuleOverrides.rules(ownerId + "-other", ownerType, thread, rules));
+		assertEquals(rules, BrainThreadRuleOverrides.rules(ownerId, ownerType + "-other", thread, rules));
+		assertEquals(rules, BrainThreadRuleOverrides.rules(ownerId, ownerType, "other-thread", rules));
+
+		Map<String, Object> never = BrainRuleUtils.addRule(ownerId, ownerType, "never_sender", "blocked@private.com",
+				null, null, null, null);
+		sql("INSERT INTO BRAIN_THREAD_RULE_OVERRIDE (OWNER_ID, OWNER_TYPE, THREAD_ID, RULE_ID) VALUES (?, ?, ?, ?)",
+				ownerId, ownerType, thread, never.get("id"));
+		List<BrainRulesGate.Rule> filtered = BrainThreadRuleOverrides.rules(ownerId, ownerType, thread,
+				BrainRulesGate.activeRules(ownerId, ownerType));
+		assertEquals(1, filtered.size());
+		assertEquals(never.get("id"), filtered.get(0).id());
+
+		BrainRuleUtils.deleteRule(user, (String) topicRule.get("id"));
+		Map<String, Object> replacement = BrainRuleUtils.addRule(ownerId, ownerType, "exclude_topic", null, "topic-1",
+				person, null, null);
+		assertTrue(BrainThreadRuleOverrides.rules(ownerId, ownerType, thread,
+				BrainRulesGate.activeRules(ownerId, ownerType)).stream().anyMatch(rule -> replacement.get("id").equals(rule.id())));
+		assertTrue(BrainThreadMessages.shown(ownerId, ownerType, thread).isEmpty());
+		BrainChatMail.importThread(user, null, "G1x", chatHeaders(), chatMessages());
+		assertEquals(2, BrainThreadMessages.shown(ownerId, ownerType, thread).size());
+	}
+
+	private String seedKyle() throws Exception {
+		sql("INSERT INTO BRAIN_PERSON (OWNER_ID, OWNER_TYPE, PERSON_ID, EMAIL_NORM, DISPLAY_NAME) "
+				+ "VALUES (?, ?, 'p-kyle', 'kyle@aldercrest.com', 'Kyle')", ownerId, ownerType);
+		sql("INSERT INTO BRAIN_PERSON_ADDRESS (OWNER_ID, OWNER_TYPE, PERSON_ID, KIND, VALUE_NORM) "
+				+ "VALUES (?, ?, 'p-kyle', 'email', 'kyle@aldercrest.com')", ownerId, ownerType);
+		return "p-kyle";
+	}
+
+	private String topicThread() throws Exception {
+		String thread = onlyThread(BrainSync.importHeaders(user, ownerId, ownerType, headers, new ArrayList<>(mailbox)));
+		sql("INSERT INTO BRAIN_TOPIC (OWNER_ID, OWNER_TYPE, TOPIC_ID, NAME, STATUS) "
+				+ "VALUES (?, ?, 'topic-1', 'Aldercrest', 'active')", ownerId, ownerType);
+		BrainThreadUtils.linkThreadTopic(user, thread, "topic-1", false, false);
+		return thread;
+	}
+
+	@Test
+	void explicitChatImportRejectsIncompleteConversationListing() throws Exception {
+		BrainMessageSource incomplete = new BrainMessageSource() {
+			@Override
+			public Map<String, Object> fetch(User user, String source, String conversationId, String graphId) {
+				return bodies.get(graphId);
+			}
+
+			@Override
+			public List<Map<String, Object>> conversationMessages(User user, java.util.Collection<String> ids,
+					int max, java.util.concurrent.atomic.AtomicInteger unread) {
+				unread.incrementAndGet();
+				return List.of(mailbox.get(0));
+			}
+		};
+		assertThrows(IllegalStateException.class,
+				() -> BrainChatMail.importThread(user, null, "G1x", chatHeaders(), incomplete));
+		assertEquals(0, count("BRAIN_MESSAGE"));
+	}
+
+	private BrainMailHeaderSource chatHeaders() {
+		return new BrainMailHeaderSource() {
+			@Override
+			public Map<String, Object> me(User user) throws Exception {
+				return headers.me(user);
+			}
+
+			@Override
+			public Map<String, Object> manager(User user) {
+				return null;
+			}
+
+			@Override
+			public List<Map<String, Object>> list(User user, String folder, Instant since, int max) {
+				return List.of();
+			}
+
+			@Override
+			public Map<String, Object> message(User user, String id) {
+				return mailbox.stream().filter(row -> id.equals(row.get("id"))).findFirst().orElse(null);
+			}
+		};
+	}
+
+	private BrainMessageSource chatMessages() {
+		return new BrainMessageSource() {
+			@Override
+			public Map<String, Object> fetch(User user, String source, String conversationId, String graphId) {
+				return bodies.get(graphId);
+			}
+
+			@Override
+			public List<Map<String, Object>> conversationMessages(User user, java.util.Collection<String> ids,
+					int max, java.util.concurrent.atomic.AtomicInteger unread) {
+				return mailbox.stream().filter(row -> ids.contains(row.get("conversationId"))).limit(max).toList();
+			}
+		};
 	}
 
 	@Test
