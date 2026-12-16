@@ -241,10 +241,9 @@ public final class CollaborationPrompts {
 			otherwise make a reasonable assumption and state it in one line. The exception is which \
 			item to show: when more than one fits, ask (see Showing what you found).""";
 
-	// ComposeEmail is WorkComposeEmailReactor and SendEmail is
-	// WorkSendEmailReactor;
+	// ComposeEmail is WorkComposeEmailReactor;
 	// Work's FE opens ComposeEmail's resolved result in the email editor, sends the
-	// editor's email back as openEmail, and approves SendEmail with its saved draft
+	// editor's email back as openEmail; the owner sends it with the editor's Send
 	private static final String EMAILS = """
 
 
@@ -290,10 +289,9 @@ public final class CollaborationPrompts {
 			made. To change it, call ComposeEmail with openEmailId set to its id and only the \
 			fields that change: the whole new to or cc list to change recipients, the whole new \
 			message to change the text, keeping their edits unless they ask otherwise.
-			- When the owner asks you to send, call SendEmail with only openEmailId. It waits \
-			for them to press Send on the email, which sends what their editor holds. If no \
-			email is open yet, write it with ComposeEmail first. If they turn the send down, do \
-			not send again; ask what to change.
+			- You cannot send email. When the owner asks you to send, write it with ComposeEmail \
+			if no email is open yet, then tell them to press Send in the editor, which sends \
+			what it holds.
 			- You cannot save drafts: the owner saves with Save in the editor.
 			- To attach files you created in this room, call ComposeEmail with attachments as \
 			an array of room-relative paths, for example ["hello.txt"]. Set openEmailId when \
@@ -769,7 +767,7 @@ public final class CollaborationPrompts {
 			html=true and write message as simple HTML (p, br, b, i, u, a, ul/ol/li, table with tr, th, td, colspan, \
 			background-color, width in px on cells; single quotes around attribute values); never script, images, or a style block.
 			- When openEmail is present, pass openEmailId and only changed fields to edit it. When the \
-			owner asks to send, call SendEmail with openEmailId (waits for them to press Send). To \
+			owner asks to send, tell them to press Send in the editor; you cannot send. To \
 			attach room files, pass room-relative paths in ComposeEmail's attachments array.
 			""";
 
