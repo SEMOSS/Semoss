@@ -69,8 +69,8 @@ import prerna.util.Constants;
  * recorded value in the text is replaced. These are the exact strings the
  * engine loaded, from its smss or the secret store, so nothing is guessed.
  * Second, the shapes {@link AuditSanitizer#scrubText(String)} knows are
- * replaced: bearer tokens, {@code key=value} pairs with a secret key, JDBC
- * URLs, credentials in a URL, and private keys.
+ * replaced: bearer tokens, JSON web tokens, {@code key=value} pairs with a
+ * secret key, JDBC URLs, credentials in a URL, and private keys.
  */
 public final class SecretRedactor {
 
