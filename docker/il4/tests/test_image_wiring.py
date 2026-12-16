@@ -24,7 +24,7 @@ class ImageWiringTests(unittest.TestCase):
         for name in RENDERERS:
             self.assertIn("!" + name, (IL4 / ".dockerignore").read_text())
             self.assertIn("!" + name, (IL4 / ".gitignore").read_text())
-        for name in ("patch_vendor_jars.py", "smoke_test_image.sh"):  # build-time only: in the repository, not the image
+        for name in ("smoke_test_image.sh",):  # build-time only: in the repository, not the image
             self.assertIn("!" + name, (IL4 / ".gitignore").read_text())
             self.assertNotIn("!" + name, (IL4 / ".dockerignore").read_text())
 

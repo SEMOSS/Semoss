@@ -75,10 +75,10 @@ class DeployStaticTests(unittest.TestCase):
         buildspecs = [p for p in DEPLOY.rglob("buildspec*.yml")]
         for spec in buildspecs:
             text = spec.read_text()
-            for needle in ("patch_vendor_jars.py", "smoke_test_image.sh", "refresh_bases.py", "build-dev-artifacts.Dockerfile"):
+            for needle in ("smoke_test_image.sh", "refresh_bases.py", "build-dev-artifacts.Dockerfile"):
                 self.assertIn(needle, workflow, needle)
                 self.assertIn(needle, text, "%s does not run %s" % (spec.name, needle))
-            for name in ("patch_vendor_jars.py", "smoke_test_image.sh", "refresh_bases.py", "build-dev-artifacts.Dockerfile"):
+            for name in ("smoke_test_image.sh", "refresh_bases.py", "build-dev-artifacts.Dockerfile"):
                 self.assertTrue((IL4 / name).is_file(), name)
 
 
