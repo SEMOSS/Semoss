@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.reactor.agent.run;
 
+import java.sql.Timestamp;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,6 +59,8 @@ import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.om.Insight;
 import prerna.om.ThreadStore;
+import prerna.reactor.agent.AgentRunner;
+import prerna.reactor.agent.AgentUserContent;
 import prerna.reactor.agent.ClaudeCodeAgentHarness;
 import prerna.reactor.agent.runtime.SemossAgentHarness;
 import prerna.reactor.agent.stream.AgentRunStreamService;
@@ -119,6 +122,13 @@ public final class AgentRunService {
 	 * a provider call keeps the room longer; its own thread saves the turn later.
 	 */
 	private static final long STOP_SAVE_WAIT_MS = 2000L;
+	/**
+	 * How long a waiting message can stay where it should have moved on before it
+	 * reads as stalled: first in line with nothing working in the room, or claimed
+	 * by a run that never saved it. Its server restarted, or the run that claimed
+	 * it died.
+	 */
+	private static final long STALLED_AFTER_SECONDS = 60L;
 	/** The one instance, which {@link #get} returns. */
 	private static final AgentRunService INSTANCE = new AgentRunService();
 
@@ -914,6 +924,129 @@ public final class AgentRunService {
 	}
 
 	/**
+	 * Returns the caller's run working in a room, and the messages they sent while
+	 * a run worked there that still wait, oldest first. A room that is not the
+	 * caller's has neither.
+	 *
+	 * @param roomId  the room
+	 * @param insight the caller's insight
+	 * @return {@code activeRun}: the working run's runId, status and steerable, or
+	 *         null; and {@code waiting}: each message's runId, delivery, input,
+	 *         hasAttachments, dateCreated and state, WAITING or STALLED
+	 * @throws IllegalArgumentException when the room id is blank
+	 */
+	public Map<String, Object> getQueue(String roomId, Insight insight) {
+		// A room id is required
+		if (roomId == null || roomId.trim().isEmpty()) {
+			throw new IllegalArgumentException("roomId is required");
+		}
+		String room = roomId.trim();
+		// The caller's run that holds the room's turn: running, paused, or resumed
+		Map<String, Object> working = AgentRunStore.getWorkingRunMap(room, insight);
+		Map<String, Object> activeRun = null;
+		if (working != null) {
+			activeRun = new HashMap<>();
+			activeRun.put("runId", working.get("runId"));
+			activeRun.put("status", working.get("status"));
+			// Only the SEMOSS harness reads a message between its steps, and not in a run
+			// whose progress says it takes none
+			boolean takesNone = working.get("progress") instanceof Map<?, ?> progress
+					&& Boolean.FALSE.equals(progress.get("steerable"));
+			activeRun.put("steerable", isSemossHarness((String) working.get("harnessType")) && !takesNone);
+		}
+		// The caller's messages that never started, oldest first
+		List<AgentRunStore.WaitingRun> rows = AgentRunStore.getWaitingRuns(room, resolveUser(insight));
+		Timestamp stalledBefore = Timestamp
+				.valueOf(Utility.getCurrentSqlTimestampUTC().toLocalDateTime().minusSeconds(STALLED_AFTER_SECONDS));
+		// With nothing working, the first in line starts within a second or so. When it
+		// has not for a while, the server that took it in no longer holds it, and
+		// nothing behind it starts either
+		boolean lineStalled = false;
+		if (working == null && !rows.isEmpty()) {
+			Timestamp since = rows.getFirst().dateCreated();
+			Timestamp lastEnd = AgentRunStore.getLastCompletedAt(room, resolveUser(insight));
+			if (since == null || (lastEnd != null && lastEnd.after(since))) {
+				since = lastEnd;
+			}
+			lineStalled = since != null && since.before(stalledBefore);
+		}
+		List<Map<String, Object>> waiting = new ArrayList<>();
+		for (AgentRunStore.WaitingRun row : rows) {
+			AgentRunRequest request = row.request();
+			// Only what the person sent while a run worked: a run the platform queued,
+			// such as the follow-up to a child's result, is not theirs to remove
+			if (request == null || request.getDelivery() == null) {
+				continue;
+			}
+			Map<String, Object> message = new HashMap<>();
+			message.put("runId", row.runId());
+			message.put("delivery", request.getDelivery());
+			// The words the person typed, as a run's question shows them
+			message.put("input", AgentRunner.userText(request.getAgentParamMap(), request.getInput()));
+			if (AgentUserContent.isRich(request.getAgentParamMap())) {
+				message.put(AgentUserContent.FORMAT_KEY, request.getAgentParamMap().get(AgentUserContent.FORMAT_KEY));
+			}
+			message.put("hasAttachments", request.hasMedia());
+			message.put("dateCreated", ValueUtils.toStringOrNull(row.dateCreated()));
+			// A claim is a run reading the message now; one that stays was cut off
+			boolean stalled = row.claimedAt() == null ? lineStalled : row.claimedAt().before(stalledBefore);
+			message.put("state", stalled ? "STALLED" : "WAITING");
+			waiting.add(message);
+		}
+		Map<String, Object> queue = new HashMap<>();
+		queue.put("roomId", room);
+		queue.put("activeRun", activeRun);
+		queue.put("waiting", waiting);
+		return queue;
+	}
+
+	/**
+	 * Removes one of the caller's messages that still waits, so it never runs. The
+	 * removal is one conditional update: when the message started as a run, or the
+	 * working run read it, first, nothing is removed and the answer says so.
+	 *
+	 * @param runId   the waiting message's run
+	 * @param insight the caller's insight
+	 * @return runId, removed, and the row's status and queueState after the call
+	 * @throws IllegalArgumentException when the id is blank, or the caller has no
+	 *                                  run with it
+	 */
+	public Map<String, Object> removeQueued(String runId, Insight insight) {
+		// A run id is required
+		if (runId == null || runId.trim().isEmpty()) {
+			throw new IllegalArgumentException("runId is required");
+		}
+		String id = runId.trim();
+		// The caller's own message; another user's reads as missing
+		AgentRunRecord record = AgentRunStore.getRun(id, insight);
+		if (record == null) {
+			throw new IllegalArgumentException("No AGENT_RUN found for runId=" + id);
+		}
+		// Only a message sent while a run worked, which is what the queue lists. A
+		// claim older than the limit was cut off before the message was saved
+		boolean removed = record.request() != null && record.request().getDelivery() != null
+				&& AgentRunStore.removeWaitingRun(id, Timestamp.valueOf(
+						Utility.getCurrentSqlTimestampUTC().toLocalDateTime().minusSeconds(STALLED_AFTER_SECONDS)));
+		if (removed) {
+			// Its stream ends here when this server took the message in. The queue loop of
+			// the server that holds the sender's context lets it go on its next pass
+			AgentRunStreamService.get().markTerminal(id);
+		}
+		Map<String, Object> result = new HashMap<>();
+		result.put("runId", id);
+		result.put("removed", removed);
+		// What became of it, so a caller that lost the race can say why
+		Map<String, Object> run = AgentRunStore.getRunMap(id, insight);
+		if (run != null) {
+			result.put("status", run.get("status"));
+			if (run.containsKey("queueState")) {
+				result.put("queueState", run.get("queueState"));
+			}
+		}
+		return result;
+	}
+
+	/**
 	 * Cancels a run without the caller-facing checks {@link #stop} performs. Used
 	 * for cascades, where the run is being cancelled on the platform's behalf
 	 * rather than a user's.
@@ -969,6 +1102,11 @@ public final class AgentRunService {
 		// The run's progress, when the run map has it
 		if (run.containsKey("progress")) {
 			snapshot.put("progress", run.get("progress"));
+		}
+		// Only on a message that never ran as a run of its own: READ when the working
+		// run read it, REMOVED when its sender removed it
+		if (run.containsKey("queueState")) {
+			snapshot.put("queueState", run.get("queueState"));
 		}
 		// The other fields a poll carries, when the run map has them
 		for (String key : List.of("artifacts", "reviewOutcome", "warnings", "taskOutcome")) {

@@ -1039,8 +1039,8 @@ public class Constants {
 	// collaboration db (Brain and Work)
 	public static final String COLLABORATION_DATABASE_ENABLED = "COLLABORATION_DATABASE_ENABLED";
 	public static final String COLLABORATION_DB = "Collaboration";
-	// true (default) = legacy Brain ingestion,
-	// Topics, and auto-built Work; false = live mode
+	// true = legacy Brain ingestion,
+	// Topics, and auto-built Work; false (default) = live mode
 	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
 	// max active compiled pages in the owner's llm-wiki notes bundle (default 40)
 	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";

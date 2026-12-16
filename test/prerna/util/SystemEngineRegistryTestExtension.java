@@ -46,8 +46,7 @@ import prerna.engine.api.IRDBMSEngine;
  * reflection to null the private holder fields so that no test-related code
  * needs to exist in the production class.
  *
- * Also provides static helpers used by the integration test bootstrap
- * ({@code ApiSemossTestEngineUtils}) to load and reset engines:
+ * Also provides static helpers unit tests use to load and reset engines:
  * <ul>
  * <li>{@link #loadForTesting(String)} - delegates to
  * {@link SystemEngineRegistry#loadSystemEngine(String)} from within
