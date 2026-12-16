@@ -106,7 +106,6 @@ import prerna.reactor.collaboration.WorkSaveRoutinePreferencesReactor;
 import prerna.reactor.collaboration.WorkRemoveFromTwinReactor;
 import prerna.reactor.collaboration.WorkSaveToTwinReactor;
 import prerna.reactor.collaboration.WorkSaveWorkReactor;
-import prerna.reactor.collaboration.WorkSendEmailReactor;
 import prerna.reactor.collaboration.WorkShowItemReactor;
 import prerna.reactor.collaboration.WorkShowOrgChartReactor;
 import prerna.reactor.collaboration.WorkUpdateStepReactor;
@@ -114,8 +113,8 @@ import prerna.reactor.collaboration.WorkUseSkillInAssistantReactor;
 
 /**
  * Tools every agent gets in a collaboration room, next to FindPerson:
- * ComposeEmail and SendEmail, which work on the email in Work's editor and pick
- * the mailbox themselves, and the Microsoft 365 mail reading, calendar, Teams
+ * ComposeEmail, which works on the email in Work's editor and picks
+ * the mailbox itself, and the Microsoft 365 mail reading, calendar, Teams
  * and OneDrive reactors. Provider mail-writing reactors stay out, so the model
  * never chooses between providers' send tools. Each definition is built from
  * its reactor (description, arguments, ask or auto) under a short name; each
@@ -175,7 +174,6 @@ public final class CollaborationAgentTools {
 		// presses Send
 		REACTORS.put("GetWritingStyle", BrainGetWritingStyleReactor.class);
 		REACTORS.put("ComposeEmail", WorkComposeEmailReactor.class);
-		REACTORS.put("SendEmail", WorkSendEmailReactor.class);
 		// a routine has no editor: it saves drafts straight into the owner's Outlook,
 		// never sent
 		REACTORS.put("SaveDraft", MicrosoftOutlookSaveDraftReactor.class);

@@ -148,7 +148,6 @@ public final class MCPUtility {
 	/** Names for {@link #UI_COMPONENT}; one name per kind of content. */
 	public static final String COMPONENT_EMAIL_COMPOSE = "email-compose";
 	public static final String COMPONENT_EMAIL_DRAFT = "email-draft";
-	public static final String COMPONENT_EMAIL_SEND = "email-send";
 	public static final String COMPONENT_CALENDAR_EVENT = "calendar-event";
 	public static final String COMPONENT_MEMORY = "memory";
 	public static final String COMPONENT_ORG_CHART = "org-chart";
