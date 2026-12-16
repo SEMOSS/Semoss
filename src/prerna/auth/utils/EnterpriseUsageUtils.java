@@ -397,7 +397,12 @@ public final class EnterpriseUsageUtils {
 			case APP -> "r.PROJECT_NAME";
 			case MODEL -> "a.AGENT_NAME";
 			};
-			sql = "SELECT " + id + " AS ENTITY_ID, MAX(" + name + ") AS ENTITY_NAME, " + metrics + " " + scope
+			// A ranked user is everyone with that id, so their login type is known only
+			// when the id's messages all used the same one
+			String type = group == Dimension.USER
+					? "CASE WHEN MIN(m.USER_TYPE) = MAX(m.USER_TYPE) THEN MAX(m.USER_TYPE) END AS ENTITY_TYPE, "
+					: "";
+			sql = "SELECT " + id + " AS ENTITY_ID, MAX(" + name + ") AS ENTITY_NAME, " + type + metrics + " " + scope
 					+ " GROUP BY " + id + " ORDER BY TOKENS DESC, REQUESTS DESC, " + id;
 			// The bound is the most rows the statement returns, so a ranking stops at the
 			// top 100 at most
@@ -406,7 +411,7 @@ public final class EnterpriseUsageUtils {
 		case LOGS -> {
 			String columns = source == Source.MODEL
 					? "m.DATE_CREATED AS TIME, m.MESSAGE_ID, m.TRANSACTION_ID, m.MESSAGE_TYPE, m.USER_ID, m.USER_NAME, m.AGENT_ID AS MODEL_ID, a.AGENT_NAME AS MODEL_NAME, r.PROJECT_ID AS APP_ID, r.PROJECT_NAME AS APP_NAME, m.ROOM_ID, m.MESSAGE_METHOD AS METHOD, m.MESSAGE_TOKENS AS TOKENS, m.CACHE_READ_TOKENS, m.CACHE_CREATION_TOKENS, m.THINKING_TOKENS, m.RESPONSE_TIME AS LATENCY_MS, m.COST_MICROS, m.USER_TYPE, m.BILLED_SOURCE_TYPE, m.BILLED_SUBJECT_ID, m.BILLED_SUBJECT_TYPE"
-					: "l.LOG_TIMESTAMP AS TIME, l.LOG_ID, l.REQUEST_ID, l.USER_ID, l.USER_NAME, l.PROJECT_ID AS APP_ID, l.PROJECT_NAME AS APP_NAME, l.ENGINE_ID, l.ENGINE_NAME, l.ENGINE_TYPE, l.ROOM_ID, l.METHOD_NAME AS METHOD, l.IS_SUCCESS, l.LOG_LEVEL";
+					: "l.LOG_TIMESTAMP AS TIME, l.LOG_ID, l.REQUEST_ID, l.USER_ID, l.USER_NAME, l.USER_TYPE, l.PROJECT_ID AS APP_ID, l.PROJECT_NAME AS APP_NAME, l.ENGINE_ID, l.ENGINE_NAME, l.ENGINE_TYPE, l.ROOM_ID, l.METHOD_NAME AS METHOD, l.IS_SUCCESS, l.LOG_LEVEL";
 			String order = source == Source.MODEL
 					? "m.DATE_CREATED DESC, m.MESSAGE_ID, m.MESSAGE_TYPE, m.AGENT_ID, m.USER_ID"
 					: "l.LOG_TIMESTAMP DESC, l.LOG_ID";
