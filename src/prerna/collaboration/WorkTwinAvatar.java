@@ -27,6 +27,7 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -87,7 +88,7 @@ public final class WorkTwinAvatar {
 	// coarse to copy a face from. Given the full photo, the model hands it back with a filter on it
 	static final int REFERENCE_SIDE = 128;
 
-	// The model's landscape canvas may be taller than a page header. Keep its width for the final 16:9 crop.
+	// Some image engines only offer a 3:2 landscape canvas, even with a 16:9 aspect request.
 	private enum Frame {
 		HEADSHOT("1024x1024", OPTION_SIDE), BODY("1024x1536", BODY_SIDE), SCENE("1536x1024", 1536);
 
@@ -142,10 +143,22 @@ public final class WorkTwinAvatar {
 					+ "highlight on the nose and a bright smile. Looking back over one shoulder against midnight blue.",
 			"A coloured pencil portrait on warm ivory paper, with visible grain, lively contour strokes and "
 					+ "delicate crosshatching. Clear eyes with dark pupils, feathery eyebrows, a softly shaded nose "
-					+ "and a sketched smile. Leaning slightly towards the viewer against a light sage scribble." };
-	static final String FRAMING = " Show the head and shoulders only, centred, with a little empty space around the "
-			+ "head so the picture can be cropped to a circle. Square picture, no text, no logo, no border. It must "
-			+ "read as a cartoon at a glance, never as a photograph or a photo with a filter.";
+					+ "and a sketched smile. Leaning slightly towards the viewer against a light sage scribble.",
+			"An original Pixar-inspired 3D character with softly glowing cheeks and a finely textured knit "
+					+ "collar. Expressive eyes with sparkling reflections, arched eyebrows, a button nose and "
+					+ "a lopsided smile. Looking up towards us, with golden sunlight tracing the silhouette "
+					+ "against a blur of peach and lavender lights.",
+			"A full-colour comic book cover portrait with sweeping black brush lines, bold blocks of shadow "
+					+ "and printed halftone shading. Bright eyes, sharply angled eyebrows, a nose defined by a "
+					+ "single wedge of shadow and a broad grin. Shoulders on a dramatic diagonal, face turned "
+					+ "towards us against a red and yellow starburst.",
+			"A royal portrait in rich oil colours, wearing a low gold crown set with rubies and a velvet "
+					+ "mantle with gold embroidery. Luminous eyes, elegant eyebrows, a softly modelled nose and "
+					+ "a composed smile. Seated upright against a deep emerald curtain. Keep the whole crown "
+					+ "inside the circular crop with 10% clear space above its highest point." };
+	static final String FRAMING = " Show the head and shoulders only, centred. Leave 10% clear space above the "
+			+ "hair so the whole head stays visible when cropped to a circle. Square picture, no text, no logo, "
+			+ "no border. It must read as a cartoon at a glance, never as a photograph or a photo with a filter.";
 	static final String FROM_PHOTO = " The attached picture is only a small, rough reference of the person this "
 			+ "avatar stands in for. Take from it just the hair colour and general hair style, the skin tone, "
 			+ "glasses if they wear them, and a beard or moustache if they have one. Everything else is new: a "
@@ -256,9 +269,9 @@ public final class WorkTwinAvatar {
 		if ("body".equals(stage)) {
 			byte[] headshot = reference(reference, OPTION_SIDE, WorkMainTwin.MAX_IMAGE_CHARS);
 			String prompt = CHARACTER + "Show the entire figure from head to shoes in a vertical portrait. "
-					+ "Leave space above the head and below both feet. Use a simple studio backdrop in the "
-					+ "reference background colour and a soft ground shadow. Replace any clothing visible in the "
-					+ "headshot with this outfit. " + choice(OUTFITS, variant) + expression;
+					+ "Leave 10% clear space above the hair and visible floor below both feet. Use a simple studio "
+					+ "backdrop in the reference background colour and a soft ground shadow. Replace any clothing "
+					+ "visible in the headshot with this outfit. " + choice(OUTFITS, variant) + expression;
 			return Map.of("image", draw(user, model, prompt, headshot, Frame.BODY));
 		}
 		if (stage != null && !"headshot".equals(stage)) {
@@ -273,11 +286,14 @@ public final class WorkTwinAvatar {
 			throw new IllegalArgumentException("Choose a scene from 0 to 2.");
 		}
 		String prompt = CHARACTER + "Keep the exact outfit, colours, shoes and accessories from the full-body "
-				+ "reference. Compose a wide, full-bleed 16:9 landscape illustration. Place the character on "
-				+ "the right third. Keep their face, hands and the main action clear of the top and bottom edges "
-				+ "for a wide crop. Continue the environment across the left side with quiet, low-contrast detail "
-				+ "and open space for a future heading. Draw no lettering or interface elements. "
-				+ SCENES[variant] + expression(mood);
+				+ "reference. Compose a wide, full-bleed 16:9 landscape illustration. " + SCENES[variant]
+				+ " Pull the camera back. Place the character on the right third, with the entire head, hair, "
+				+ "headwear and both hands fully visible. Leave the top 12% of the frame as uninterrupted "
+				+ "background above the hair and any raised hand. "
+				+ (variant == 1 ? "Show the desktop and the character's complete seated upper body. "
+						: "Fit the entire standing figure in the frame with floor visible below both shoes. ")
+				+ "Keep the left side quiet, with only soft background colour and light in the leftmost quarter. "
+				+ "Draw no lettering or interface elements." + expression(mood);
 		return draw(user, model(), prompt, reference(body, BODY_SIDE, MAX_BODY_CHARS), Frame.SCENE);
 	}
 
@@ -381,6 +397,10 @@ public final class WorkTwinAvatar {
 		params.put("size", frame.size);
 		if (frame == Frame.SCENE) {
 			params.put("aspect_ratio", "16:9");
+			// The image client's default read timeout outlasts the studio's eight-minute slot.
+			// Return the slot to the owner for an explicit retry if a provider stalls.
+			params.put("timeout", 180);
+			params.put("max_retries", 0);
 		}
 		params.put("quality", "medium");
 		params.put("output_format", "jpeg");
@@ -388,7 +408,8 @@ public final class WorkTwinAvatar {
 		AskModelEngineResponse<?> answer = model.askRoom(message.build(), room, params);
 		for (MessagePart part : answer.getParts()) {
 			if (part instanceof MediaMessagePart media && media.getMediaInfo() != null) {
-				byte[] option = png(decode(media.getMediaInfo().getBase64Data()), frame.maxSide, frame == Frame.SCENE);
+				byte[] option = encode(decode(media.getMediaInfo().getBase64Data()), frame.maxSide,
+						frame == Frame.SCENE ? Output.WIDE_PNG : Output.PNG);
 				if (option != null) {
 					return Base64.getEncoder().encodeToString(option);
 				}
@@ -421,10 +442,39 @@ public final class WorkTwinAvatar {
 	 * null when the bytes are not a picture or it is too large to decode.
 	 */
 	static byte[] png(byte[] image, int maxSide) {
-		return png(image, maxSide, false);
+		return encode(image, maxSide, Output.PNG);
 	}
 
-	private static byte[] png(byte[] image, int maxSide, boolean wide) {
+	/** A lighter copy for Home. Keep the framing of both current and older square scenes. */
+	static String scenePreview(String picture) {
+		byte[] preview = encode(decode(picture), 1024, Output.PREVIEW_JPEG);
+		return preview == null ? null : Base64.getEncoder().encodeToString(preview);
+	}
+
+	private enum Output {
+		PNG, WIDE_PNG, PREVIEW_JPEG
+	}
+
+	/** Fit the full height. A centre crop would lose 80 pixels of hair and shoes on a 1536 x 1024 model image. */
+	private static void drawScene(Graphics2D graphics, BufferedImage source, int width, int height) {
+		int sourceWidth = source.getWidth();
+		int sourceHeight = source.getHeight();
+		double scale = (double) height / sourceHeight;
+		int fitted = (int) Math.round(sourceWidth * scale);
+		if (fitted >= width) {
+			// Native 16:9, or an unusually wide result with surplus background at the left.
+			graphics.drawImage(source, width - fitted, 0, fitted, height, null);
+			return;
+		}
+		// The prompt reserves the left quarter for background. Extend only that area, keeping
+		// the character, gestures and props on the right at the same scale in both dimensions.
+		int background = sourceWidth / 4;
+		int join = width - (int) Math.round((sourceWidth - background) * scale);
+		graphics.drawImage(source, 0, 0, join, height, 0, 0, background, sourceHeight, null);
+		graphics.drawImage(source, join, 0, width, height, background, 0, sourceWidth, sourceHeight, null);
+	}
+
+	private static byte[] encode(byte[] image, int maxSide, Output format) {
 		if (image == null || image.length == 0) {
 			return null;
 		}
@@ -442,36 +492,39 @@ public final class WorkTwinAvatar {
 				if (width <= 0 || height <= 0 || (long) width * height > MAX_PIXELS) {
 					return null;
 				}
-				BufferedImage read = reader.read(0);
+				boolean wide = format == Output.WIDE_PNG;
 				if (wide) {
-					// Some models return a square even for a landscape request. Crop before scaling so the
-					// saved picture is always exactly 16:9 and the character's proportions stay intact.
-					int units = Math.min(width / 16, height / 9);
+					int units = Math.min(Math.min(maxSide, width) / 16, height / 9);
 					if (units == 0) {
 						return null;
 					}
-					int x = (width - units * 16) / 2;
-					int y = (height - units * 9) / 2;
 					width = units * 16;
 					height = units * 9;
-					read = read.getSubimage(x, y, width, height);
+				} else {
+					double scale = Math.min(1.0, (double) maxSide / Math.max(width, height));
+					width = Math.max(1, (int) Math.round(width * scale));
+					height = Math.max(1, (int) Math.round(height * scale));
 				}
-				double scale = Math.min(1.0, (double) maxSide / Math.max(width, height));
-				int type = wide && !read.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_RGB
-						: BufferedImage.TYPE_INT_ARGB;
-				BufferedImage scaled = new BufferedImage(Math.max(1, (int) Math.round(width * scale)),
-						Math.max(1, (int) Math.round(height * scale)), type);
+				BufferedImage read = reader.read(0);
+				boolean jpeg = format == Output.PREVIEW_JPEG;
+				boolean opaque = jpeg || (wide && !read.getColorModel().hasAlpha());
+				int type = opaque ? BufferedImage.TYPE_INT_RGB : BufferedImage.TYPE_INT_ARGB;
+				BufferedImage scaled = new BufferedImage(width, height, type);
 				Graphics2D graphics = scaled.createGraphics();
 				try {
 					graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-							RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-					graphics.drawImage(read, 0, 0, scaled.getWidth(), scaled.getHeight(), null);
+							jpeg ? RenderingHints.VALUE_INTERPOLATION_BILINEAR : RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+					if (wide) {
+						drawScene(graphics, read, width, height);
+					} else {
+						graphics.drawImage(read, 0, 0, width, height, jpeg ? Color.WHITE : null, null);
+					}
 				} finally {
 					graphics.dispose();
 				}
 				ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 				try (ImageOutputStream output = new MemoryCacheImageOutputStream(bytes)) {
-					if (!ImageIO.write(scaled, "png", output)) {
+					if (!ImageIO.write(scaled, jpeg ? "jpeg" : "png", output)) {
 						return null;
 					}
 				}

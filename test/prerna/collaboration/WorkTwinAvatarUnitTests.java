@@ -204,6 +204,7 @@ class WorkTwinAvatarUnitTests {
 		InputMessage message = sentMessage();
 		assertEquals(WorkTwinAvatar.OPENING + WorkTwinAvatar.LOOKS[0] + WorkTwinAvatar.FRAMING
 				+ WorkTwinAvatar.FROM_PHOTO, message.getFullInputPrompt());
+		assertTrue(message.getFullInputPrompt().contains("10% clear space above the hair"));
 		List<MessageInputMedia> pictures = pictures(message);
 		assertEquals(1, pictures.size());
 		assertEquals("image/png", pictures.get(0).getMimeType());
@@ -263,6 +264,8 @@ class WorkTwinAvatarUnitTests {
 		String prompt = sent.getFullInputPrompt();
 		assertTrue(prompt.contains(outfit) && prompt.contains("lifted chin"));
 		assertTrue(prompt.contains("head to shoes"));
+		assertTrue(prompt.contains("10% clear space above the hair"));
+		assertTrue(prompt.contains("floor below both feet"));
 		assertEquals(512, reference(sent).getHeight());
 		assertSize("1024x1536");
 		BufferedImage body = read(Base64.getDecoder().decode((String) result.get("image")));
@@ -303,6 +306,9 @@ class WorkTwinAvatarUnitTests {
 		String prompt = sent.getFullInputPrompt();
 		assertTrue(prompt.contains(action) && prompt.contains("exact outfit") && prompt.contains("quiet smile"));
 		assertTrue(prompt.contains("16:9") && prompt.contains("right third") && prompt.contains("left side"));
+		assertTrue(prompt.contains("entire head") && prompt.contains("top 12%") && prompt.contains("raised hand"));
+		assertTrue(prompt.contains("leftmost quarter"));
+		assertTrue(prompt.contains(variant == 1 ? "seated upper body" : "below both shoes"));
 		if (variant == 0) {
 			assertTrue(prompt.contains("office") && prompt.contains("desks"));
 		}
@@ -315,16 +321,24 @@ class WorkTwinAvatarUnitTests {
 	}
 
 	@ParameterizedTest
-	@CsvSource({ "1024,1024,1024,576", "1280,720,1280,720", "2000,800,1408,792", "1920,1080,1536,864" })
-	void sceneCropsTheCentreWithoutStretchingOrEnlarging(int width, int height, int outWidth, int outHeight)
-			throws IOException {
+	@CsvSource({ "1536,1024,1536,864", "1024,1024,1024,576", "1024,1536,1024,576",
+			"1280,720,1280,720", "2000,800,1408,792", "1920,1080,1536,864" })
+	void sceneKeepsHairAndShoesAtTheEdgesAndPreservesCharacterProportions(int width, int height, int outWidth,
+			int outHeight) throws IOException {
 		BufferedImage original = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-		// A white centre rectangle one half the crop's width and height, surrounded by black.
-		int units = Math.min(width / 16, height / 9);
+		// Bright markers at the very top and bottom and a square on the right where the character stands.
+		int x = width * 3 / 4;
+		int half = height / 12;
 		Graphics2D graphics = original.createGraphics();
 		try {
+			graphics.setColor(Color.CYAN);
+			graphics.fillRect(0, 0, width / 4, height);
+			graphics.setColor(Color.RED);
+			graphics.fillRect(x - half, 0, half * 2, 16);
+			graphics.setColor(Color.BLUE);
+			graphics.fillRect(x - half, height - 16, half * 2, 16);
 			graphics.setColor(Color.WHITE);
-			graphics.fillRect(width / 2 - units * 4, height / 2 - units * 9 / 4, units * 8, units * 9 / 2);
+			graphics.fillRect(x - half, height / 2 - half, 2 * half, 2 * half);
 		} finally {
 			graphics.dispose();
 		}
@@ -336,9 +350,18 @@ class WorkTwinAvatarUnitTests {
 		BufferedImage scene = read(Base64.getDecoder().decode(result));
 		assertEquals(outWidth, scene.getWidth());
 		assertEquals(outHeight, scene.getHeight());
-		assertEquals(Color.WHITE.getRGB(), scene.getRGB(outWidth / 4 + 2, outHeight / 4 + 2));
-		assertEquals(Color.BLACK.getRGB(), scene.getRGB(outWidth / 4 - 2, outHeight / 2));
-		assertEquals(Color.BLACK.getRGB(), scene.getRGB(outWidth / 2, outHeight * 3 / 4 + 2));
+		double scale = (double) outHeight / height;
+		int centre = outWidth - (int) Math.round((width - x) * scale);
+		int radius = (int) Math.round(half * scale);
+		assertEquals(Color.RED.getRGB(), scene.getRGB(centre, 0));
+		assertEquals(Color.BLUE.getRGB(), scene.getRGB(centre, outHeight - 1));
+		assertEquals(Color.WHITE.getRGB(), scene.getRGB(centre - radius + 2, outHeight / 2 - radius + 2));
+		assertEquals(Color.BLACK.getRGB(), scene.getRGB(centre - radius - 2, outHeight / 2));
+		assertEquals(Color.BLACK.getRGB(), scene.getRGB(centre, outHeight / 2 + radius + 2));
+		if (width * 9 <= height * 16) {
+			assertEquals(Color.CYAN.getRGB(), scene.getRGB(0, outHeight / 2));
+			assertEquals(Color.CYAN.getRGB(), scene.getRGB(outWidth / 4 - 2, outHeight / 2));
+		}
 	}
 
 	@Test
@@ -398,9 +421,9 @@ class WorkTwinAvatarUnitTests {
 	@Test
 	void threeNumbersInARowAreThreeDifferentLooksWhereverTheyStart() {
 		int looks = WorkTwinAvatar.LOOKS.length;
-		assertEquals(12, looks);
+		assertEquals(15, looks);
 		assertEquals(looks, Set.of(WorkTwinAvatar.LOOKS).size());
-		for (int start : new int[] { 0, 4, 6, 9, 11, 997, -2 }) {
+		for (int start : new int[] { 0, 4, 6, 9, 11, 12, 14, 997, -2 }) {
 			Set<String> run = new HashSet<>();
 			for (int option = 0; option < 3; option++) {
 				run.add(WorkTwinAvatar.prompt(start + option, ""));
@@ -427,12 +450,14 @@ class WorkTwinAvatarUnitTests {
 	@ParameterizedTest
 	@CsvSource({ "0, social virtual-world", "1, vector", "2, anime", "3, animated family film", "4, hand-inked",
 			"5, hand-painted", "6, clay", "7, pixel art", "8, watercolour", "9, cut-paper", "10, neon",
-			"11, coloured pencil", "12, social virtual-world", "-1, coloured pencil" })
+			"11, coloured pencil", "12, Pixar-inspired", "13, comic book", "14, gold crown",
+			"15, social virtual-world", "-1, gold crown" })
 	void theLookAskedForIsTheOneTheModelIsSent(int variant, String style) throws IOException {
 		answer(media(picture(64, 64, "png")));
 		WorkTwinAvatar.generate(user, "a friendly owl", variant, graph, model);
 		String sent = sentMessage().getFullInputPrompt();
-		assertTrue(sent.startsWith(WorkTwinAvatar.OPENING + WorkTwinAvatar.LOOKS[Math.floorMod(variant, 12)]), sent);
+		String look = WorkTwinAvatar.LOOKS[Math.floorMod(variant, WorkTwinAvatar.LOOKS.length)];
+		assertTrue(sent.startsWith(WorkTwinAvatar.OPENING + look), sent);
 		assertTrue(sent.contains(style), sent);
 		assertTrue(sent.endsWith(WorkTwinAvatar.FROM_DESCRIPTION + "a friendly owl"), sent);
 	}
@@ -496,7 +521,10 @@ class WorkTwinAvatarUnitTests {
 		ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
 		verify(model).askRoom(any(InputMessage.class), any(Room.class), params.capture());
 		assertEquals(expected, params.getValue().get("size"));
-		assertEquals("1536x1024".equals(expected) ? "16:9" : null, params.getValue().get("aspect_ratio"));
+		boolean scene = "1536x1024".equals(expected);
+		assertEquals(scene ? "16:9" : null, params.getValue().get("aspect_ratio"));
+		assertEquals(scene ? 180 : null, params.getValue().get("timeout"));
+		assertEquals(scene ? 0 : null, params.getValue().get("max_retries"));
 	}
 
 	private Map<String, Object> option(String description) {

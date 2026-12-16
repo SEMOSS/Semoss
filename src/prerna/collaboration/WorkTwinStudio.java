@@ -75,12 +75,30 @@ public final class WorkTwinStudio {
 	// A pending slot's deadline also identifies its attempt. A restart or a stalled model must not leave it
 	// pending indefinitely. Expiry is read from the database so a poll can land on any server.
 	private record Slot(String status, long deadline) {
-		static Slot pending() {
-			return new Slot("pending", System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(8));
+		static Slot pending(boolean redraw) {
+			return new Slot(redraw ? "redraw" : "pending", System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(8));
+		}
+
+		boolean hasPicture() {
+			return "ready".equals(status) || "redraw".equals(status);
 		}
 
 		String visibleStatus() {
+			if ("redraw".equals(status)) {
+				return deadline > System.currentTimeMillis() ? "pending" : "ready";
+			}
 			return "pending".equals(status) && deadline <= System.currentTimeMillis() ? "failed" : status;
+		}
+
+		Map<String, Object> response(String image) {
+			String visible = visibleStatus();
+			if (!hasPicture()) {
+				return Map.of("status", visible);
+			}
+			if ("redraw".equals(status) && "ready".equals(visible)) {
+				return Map.of("status", visible, "image", image, "redrawFailed", true);
+			}
+			return Map.of("status", visible, "image", image);
 		}
 	}
 
@@ -97,14 +115,12 @@ public final class WorkTwinStudio {
 
 	private record Studio(State state, Pictures pictures) {
 		Map<String, Object> response() {
-			List<Map<String, String>> scenes = new ArrayList<>();
+			List<Map<String, Object>> scenes = new ArrayList<>();
 			for (int i : SCENES) {
-				String status = state.slots[i].visibleStatus();
-				scenes.add("ready".equals(status) ? Map.of("status", status, "image", pictures.scenes[i])
-						: Map.of("status", status));
+				scenes.add(state.slots[i].response(pictures.scenes[i]));
 			}
 			return Map.of("revision", state.revision, "headshot", pictures.headshot, "body", pictures.body,
-					"mood", pictures.mood, "scenes", scenes);
+					"mood", pictures.mood, "scenes", scenes, "supportsRedraw", true);
 		}
 	}
 
@@ -121,6 +137,38 @@ public final class WorkTwinStudio {
 		return studio == null ? Map.of() : studio.response();
 	}
 
+	/** Read one saved scene for Home, wrapping around to skip unavailable pictures. */
+	public static Map<String, Object> scene(User user, int start) {
+		if (!SCENES.contains(start)) {
+			throw new IllegalArgumentException("Choose a starting scene from 0 to 2.");
+		}
+		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
+		// Poll just the small state column until a scene is ready.
+		State state = state(owner, false);
+		if (state == null) {
+			return Map.of();
+		}
+		if (Arrays.stream(state.slots).anyMatch(Slot::hasPicture)) {
+			// The character may have changed or been reset since the first query.
+			Studio studio = read(owner, false);
+			if (studio == null) {
+				return Map.of();
+			}
+			state = studio.state;
+			for (int offset : SCENES) {
+				int index = (start + offset) % SCENES.size();
+				if (state.slots[index].hasPicture()) {
+					String preview = WorkTwinAvatar.scenePreview(studio.pictures.scenes[index]);
+					if (preview != null) {
+						return Map.of("index", index, "image", preview);
+					}
+				}
+			}
+		}
+		boolean pending = Arrays.stream(state.slots).anyMatch(slot -> "pending".equals(slot.visibleStatus()));
+		return pending ? Map.of("pending", true) : Map.of();
+	}
+
 	/** Save the two chosen pictures and return the usual main twin identity without waiting for its scenes. */
 	public static Map<String, Object> save(User user, String headshot, String body, String mood) {
 		return save(user, headshot, body, mood, POOL);
@@ -135,7 +183,7 @@ public final class WorkTwinStudio {
 		String figure = Base64.getEncoder().encodeToString(
 				WorkTwinAvatar.reference(body, WorkTwinAvatar.BODY_SIDE, WorkTwinAvatar.MAX_BODY_CHARS));
 		Pictures pictures = new Pictures(portrait, figure, mood, new String[SCENES.size()]);
-		Slot attempt = Slot.pending();
+		Slot attempt = Slot.pending(false);
 		State state = new State(UUID.randomUUID().toString(), new Slot[] { attempt, attempt, attempt });
 		WorkMainTwin.writePicture(owner, WorkMainTwin.picture(portrait), CollaborationDbUtils.toJson(pictures),
 				CollaborationDbUtils.toJson(state));
@@ -149,30 +197,51 @@ public final class WorkTwinStudio {
 	}
 
 	static Map<String, Object> retry(User user, String revision, Executor executor) {
+		return requestScenes(user, revision, null, executor);
+	}
+
+	/** Redraw one ready scene while keeping its current image until a replacement succeeds. */
+	public static Map<String, Object> regenerate(User user, String revision, int index) {
+		return regenerate(user, revision, index, POOL);
+	}
+
+	static Map<String, Object> regenerate(User user, String revision, int index, Executor executor) {
+		if (!SCENES.contains(index)) {
+			throw new IllegalArgumentException("Choose a scene from 0 to 2.");
+		}
+		return requestScenes(user, revision, index, executor);
+	}
+
+	private static Map<String, Object> requestScenes(User user, String revision, Integer redraw, Executor executor) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		requireGeneration();
-		List<Integer> failed = new ArrayList<>();
-		Slot attempt = Slot.pending();
+		List<Integer> requested = new ArrayList<>();
+		Slot attempt = Slot.pending(redraw != null);
 		synchronized (CollaborationDbUtils.ownerLock(WorkTwinPersona.LOCK, owner.getValue0(), owner.getValue1())) {
 			CollaborationDbUtils.batch(conn -> {
 				State state = state(owner, true);
 				if (state == null || !state.revision.equals(revision)) {
 					throw new IllegalArgumentException("Your avatar changed. Open it again before retrying.");
 				}
-				for (int i : SCENES) {
-					if ("failed".equals(state.slots[i].visibleStatus())) {
-						state.slots[i] = attempt;
-						failed.add(i);
+				if (redraw != null) {
+					if (!"ready".equals(state.slots[redraw].visibleStatus())) {
+						throw new IllegalArgumentException("Choose a finished scene to redraw.");
+					}
+					requested.add(redraw);
+				} else {
+					for (int i : SCENES) {
+						if ("failed".equals(state.slots[i].visibleStatus())) {
+							requested.add(i);
+						}
 					}
 				}
-				if (!failed.isEmpty()) {
-					CollaborationDbUtils.update("UPDATE BRAIN_PERSONA SET TWIN_STUDIO_STATE = ? "
-							+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ?", CollaborationDbUtils.toJson(state),
-							owner.getValue0(), owner.getValue1());
+				if (!requested.isEmpty()) {
+					requested.forEach(i -> state.slots[i] = attempt);
+					writeState(owner, state);
 				}
 			});
 		}
-		queue(user, owner, revision, attempt, failed, executor);
+		queue(user, owner, revision, attempt, requested, executor);
 		return get(user, null, null);
 	}
 
@@ -224,6 +293,12 @@ public final class WorkTwinStudio {
 				if (studio == null || !studio.state.accepts(revision, index, attempt)) {
 					return;
 				}
+				if ("redraw".equals(attempt.status) && (image == null || image.isBlank())) {
+					// Expire the redraw immediately. A model failure, full queue or timeout keeps the same PNG.
+					studio.state.slots[index] = new Slot("redraw", 0);
+					writeState(owner, studio.state);
+					return;
+				}
 				studio.state.slots[index] = new Slot(image == null ? "failed" : "ready", 0);
 				studio.pictures.scenes[index] = image;
 				CollaborationDbUtils.update("UPDATE BRAIN_PERSONA SET TWIN_STUDIO = ?, TWIN_STUDIO_STATE = ? "
@@ -231,6 +306,12 @@ public final class WorkTwinStudio {
 						CollaborationDbUtils.toJson(studio.state), owner.getValue0(), owner.getValue1());
 			});
 		}
+	}
+
+	private static void writeState(Pair<String, String> owner, State state) {
+		CollaborationDbUtils.update("UPDATE BRAIN_PERSONA SET TWIN_STUDIO_STATE = ? "
+				+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ?", CollaborationDbUtils.toJson(state),
+				owner.getValue0(), owner.getValue1());
 	}
 
 	private static State state(Pair<String, String> owner, boolean lock) {

@@ -56,7 +56,8 @@ public class WorkGetTwinStudioReactor extends AbstractCollaborationReactor {
 				.key(REVISION, "The character revision last seen, when polling for scenes")
 				.key(STATUS, "The last three scene statuses in order, separated by commas, such as ready,pending,failed")
 				.output(Map.class, "Empty if none, unchanged true if both keys still match, otherwise revision, "
-						+ "headshot, body, mood and three scenes with status (pending, ready, failed) and image when "
-						+ "ready. All pictures are base64 PNGs");
+						+ "headshot, body, mood, supportsRedraw and three scenes with status (pending, ready, failed). "
+						+ "A redraw keeps the existing image while pending and marks redrawFailed on failure. "
+						+ "All pictures are base64 PNGs");
 	}
 }

@@ -61,11 +61,11 @@ public class WorkGenerateTwinAvatarReactor extends AbstractCollaborationReactor 
 				.key(DESCRIPTION, "Up to 500 characters describing a headshot without a reference. "
 						+ "Leave both out to use your Microsoft profile photo.")
 				.key(VARIANT, key -> key.type(Integer.class).description(
-						"A whole number cycling through twelve headshot looks (0 Studio 3D, 1 Vector, 2 Anime, "
+						"A whole number cycling through fifteen headshot looks (0 Studio 3D, 1 Vector, 2 Anime, "
 								+ "3 Cinema 3D, 4 Ink, 5 Painted, 6 Clay, 7 Pixel Art, 8 Watercolor, 9 Cut Paper, "
-								+ "10 Neon, 11 Colored Pencil). For a body, each of six groups has Casual, Tailored "
-								+ "and Creative in order. Add 3 to change clothes within a category or reuse the "
-								+ "same number to retry. Leave out for a random choice."))
+								+ "10 Neon, 11 Colored Pencil, 12 Pixar, 13 Comic, 14 Royalty). For a body, each "
+								+ "of six groups has Casual, Tailored and Creative in order. Add 3 to change clothes "
+								+ "within a category or reuse the same number to retry. Leave out for a random choice."))
 				.key(STAGE, "headshot (default) or body")
 				.key(REFERENCE, "A picture as raw base64, up to 1,400,000 characters. Optional photo for a headshot, "
 						+ "required selected headshot for a body.")

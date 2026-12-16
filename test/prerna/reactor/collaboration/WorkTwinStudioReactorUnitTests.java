@@ -28,6 +28,7 @@
 package prerna.reactor.collaboration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -68,6 +69,32 @@ class WorkTwinStudioReactorUnitTests {
 			assertEquals(Map.of("image", "png"), execute(new WorkSaveTwinStudioReactor(),
 					Map.of("headshot", "one", "body", "two", "mood", "calm")));
 			assertEquals(Map.of("revision", "r"), execute(new WorkRetryTwinStudioReactor(), Map.of("revision", "r")));
+		}
+	}
+
+	@Test
+	void aRedrawNeedsAnExplicitSceneAndForwardsTheOwnersRevision() {
+		try (var studio = mockStatic(WorkTwinStudio.class)) {
+			studio.when(() -> WorkTwinStudio.regenerate(user, "r", 1)).thenReturn(Map.of("supportsRedraw", true));
+			assertEquals(Map.of("supportsRedraw", true), execute(new WorkRegenerateTwinSceneReactor(),
+					Map.of("revision", "r", "index", "1")));
+			assertThrows(IllegalArgumentException.class,
+					() -> execute(new WorkRegenerateTwinSceneReactor(), Map.of("index", "1")));
+			assertThrows(IllegalArgumentException.class,
+					() -> execute(new WorkRegenerateTwinSceneReactor(), Map.of("revision", "r")));
+			assertThrows(IllegalArgumentException.class,
+					() -> execute(new WorkRegenerateTwinSceneReactor(), Map.of("revision", "r", "index", "1.5")));
+		}
+	}
+
+	@Test
+	void aSceneReadUsesTheOwnerAndDefaultsToTheFirstSlot() {
+		try (var studio = mockStatic(WorkTwinStudio.class)) {
+			studio.when(() -> WorkTwinStudio.scene(user, 0)).thenReturn(Map.of("pending", true));
+			studio.when(() -> WorkTwinStudio.scene(user, 2)).thenReturn(Map.of("index", 2, "image", "jpeg"));
+			assertEquals(Map.of("pending", true), execute(new WorkGetTwinSceneReactor(), Map.of()));
+			assertEquals(Map.of("index", 2, "image", "jpeg"),
+					execute(new WorkGetTwinSceneReactor(), Map.of("start", "2")));
 		}
 	}
 
