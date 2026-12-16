@@ -41,22 +41,23 @@ import prerna.io.connector.ConnectorOutput;
  * folder's {@code depth} draws the mailbox's tree.
  * </p>
  *
- * @param id            what the mail reactors take to read or move into it
- * @param name          its own name as a person knows it, without the folders
- *                      it sits in
- * @param kind          one of {@link #FOLDER}, {@link #LABEL} or
- *                      {@link #SYSTEM}
- * @param wellKnownName the name every mailbox takes for it whatever the user
- *                      calls it, {@link #INBOX} for the inbox, or null for any
- *                      other folder
- * @param parentId      the id of the folder it sits in, or null at the top of
- *                      the mailbox
- * @param path          its name after the names of the folders it sits in,
- *                      separated by {@code /}, when listed from the mailbox root
- * @param depth         its depth relative to the root of the listing
- * @param totalCount    how many messages it holds, when the provider says
- * @param unreadCount   how many of them nobody has opened, when the provider
- *                      says
+ * @param id               what the mail reactors take to read or move into it
+ * @param name             its own name as a person knows it, without the
+ *                         folders it sits in
+ * @param kind             one of {@link #FOLDER}, {@link #LABEL} or
+ *                         {@link #SYSTEM}
+ * @param wellKnownName    the name every mailbox takes for it whatever the user
+ *                         calls it, {@link #INBOX} for the inbox, or null for
+ *                         any other folder
+ * @param parentId         the id of the folder it sits in, or null at the top
+ *                         of the mailbox
+ * @param path             its name after the names of the folders it sits in,
+ *                         separated by {@code /}, or null when the listing
+ *                         cannot tell it
+ * @param depth            its depth relative to the root of the listing
+ * @param totalCount       how many messages it holds, when the provider says
+ * @param unreadCount      how many of them nobody has opened, when the provider
+ *                         says
  * @param childFolderCount how many folders it directly contains, when known
  */
 public record MailFolder(String id, String name, String kind, String wellKnownName, String parentId, String path,

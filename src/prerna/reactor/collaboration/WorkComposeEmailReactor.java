@@ -64,10 +64,12 @@ public class WorkComposeEmailReactor extends AbstractCollaborationReactor {
 	private static final String FORWARD = "forward";
 	private static final String OPEN_EMAIL_ID = "openEmailId";
 	private static final String ATTACHMENTS = "attachments";
+	private static final String HTML = "html";
 
 	public WorkComposeEmailReactor() {
-		this.keysToGet = new String[] { MESSAGE, TO, CC, BCC, SUBJECT, REPLY_TO, FORWARD, OPEN_EMAIL_ID, ATTACHMENTS };
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { MESSAGE, TO, CC, BCC, SUBJECT, REPLY_TO, FORWARD, OPEN_EMAIL_ID, ATTACHMENTS,
+				HTML };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -75,7 +77,8 @@ public class WorkComposeEmailReactor extends AbstractCollaborationReactor {
 		User user = getUser();
 		// the saved signature is added on save, so a copy the agent typed would show
 		// twice
-		String message = BrainDraftFormat.withoutTypedSignature(user, getString(MESSAGE));
+		boolean html = "true".equalsIgnoreCase(getString(HTML));
+		String message = html ? getString(MESSAGE) : BrainDraftFormat.withoutTypedSignature(user, getString(MESSAGE));
 		String openEmailId = getString(OPEN_EMAIL_ID);
 		String replyTo = getString(REPLY_TO);
 		String forward = getString(FORWARD);
@@ -202,9 +205,14 @@ public class WorkComposeEmailReactor extends AbstractCollaborationReactor {
 						+ "Before authoring or rewriting message, call GetWritingStyle and read its result, then write the email text. "
 						+ "Use it to write a new email, reply to or forward one, or change the email they have open, passing only the fields "
 						+ "that change. It saves and sends nothing.")
-				.key(MESSAGE, "The whole email in plain text, greeting to sign-off, written as the owner. No Markdown. "
+				.key(MESSAGE, "The whole email, greeting to sign-off, written as the owner: plain text by default, or simple HTML "
+						+ "when html is true. No Markdown. "
 						+ "For a forward, the short note above the forwarded email. Required, except for a forward or "
 						+ "when openEmailId is set and the text does not change.")
+				.key(HTML, "Optional. Pass true when message is HTML, for a table, a list, or emphasis: p, br, b, i, u, a, "
+						+ "ul/ol/li, and table with tr, th, td (colspan for a full-width row), background-color on header or "
+						+ "section cells, width in px on cells. Use single quotes around attribute values so the arguments stay valid JSON. "
+						+ "Never script, images, or a style block. Leave it out for plain text.")
 				.key(TO, "Optional recipients, as one comma separated value: the whole new list. Use only addresses from the "
 						+ "Work context, FindPerson, or the owner; never guess one, leave it empty instead. Leave it out for "
 						+ "a reply, which goes to whoever Outlook replies to, unless the owner asks to change who gets it. "

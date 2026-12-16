@@ -52,9 +52,9 @@ public class WorkOpenRoutineRoomReactor extends AbstractCollaborationReactor {
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
 				"Opens the signed-in user's latest routine output, or one past run's output: the room the routine's agent "
-						+ "worked in for an expense review or one of the owner's own routines, else a collaboration chat that starts with it")
+						+ "worked in for the Executive Email Assistant or one of the owner's own routines, else a collaboration chat that starts with it")
 				.key(ROUTINE_ID,
-						"Routine id: inbox-daily-brief, weekly-meeting-agendas, event-planning, expense-review, wiki-maintenance, or the id of one of the owner's own routines")
+						"Routine id: inbox-daily-brief, executive-email-assistant, or the id of one of the owner's own routines")
 				.key(STARTED_AT,
 						"The displayed latest run's startedAt timestamp; rejects an output that changed since it was displayed")
 				.key(RUN_ID,
