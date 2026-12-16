@@ -339,6 +339,37 @@ class WorkInboxRoutineUnitTests {
 	}
 
 	@Test
+	void customRoutineWebSearchNeedsBothTheServerSettingAndTheOwnersSelection() {
+		Map<String, Object> web = Map.of("id", Constants.MCP_WEB_SEARCH, "name", "Web Search MCP", "type", "PROJECT");
+		Map<String, Object> jira = Map.of("id", "jira-app", "name", "Jira", "type", "PROJECT");
+		try (MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class);
+				MockedStatic<CollaborationUtils> collaboration = mockStatic(CollaborationUtils.class);
+				MockedStatic<WorkTwinAvatar> avatar = mockStatic(WorkTwinAvatar.class)) {
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, "jira-app")).thenReturn(true);
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, Constants.MCP_WEB_SEARCH)).thenReturn(true);
+			utility.when(Utility::isWebSearchEnabled).thenCallRealMethod();
+			utility.when(() -> Utility.getDIHelperProperty(Constants.WEB_SEARCH_ENABLED)).thenReturn("true");
+			assertEquals(true, BrainProfileUtils.getSettings(user).get("webSearchEnabled"));
+			Map<String, Object> created = WorkCustomRoutine.save(user, null,
+					Map.of("enabled", false, "name", "News", "prompt", "Summarize today's news"));
+			assertFalse(WorkCustomRoutine.KIND.agent().config(user, created).containsKey("mcps"));
+
+			String id = (String) created.get("id");
+			WorkCustomRoutine.save(user, id, Map.of("tools", List.of(jira, web)));
+			Map<String, Object> saved = WorkRoutine.get(WorkCustomRoutine.KIND, user, id);
+			assertEquals(List.of(jira, web), WorkCustomRoutine.KIND.agent().config(user, saved).get("mcps"));
+
+			// Even an already saved selection stops working when the flag is turned off.
+			utility.when(() -> Utility.getDIHelperProperty(Constants.WEB_SEARCH_ENABLED)).thenReturn("false");
+			assertEquals(false, BrainProfileUtils.getSettings(user).get("webSearchEnabled"));
+			assertEquals(List.of(jira), WorkCustomRoutine.KIND.agent().config(user, saved).get("mcps"));
+			WorkCustomRoutine.save(user, id, Map.of("tools", List.of(jira)));
+			assertThrows(IllegalArgumentException.class,
+					() -> WorkCustomRoutine.save(user, id, Map.of("tools", List.of(jira, web))));
+		}
+	}
+
+	@Test
 	void aCustomRoutineWhoseSkillToolOrAgentWasTakenAwayCanStillBePausedAndEdited() {
 		Map<String, Object> salesDb = Map.of("id", "sales-db", "name", "Sales DB", "type", "DATABASE");
 		try (MockedStatic<SecurityEngineUtils> engines = mockStatic(SecurityEngineUtils.class);

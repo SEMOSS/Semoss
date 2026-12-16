@@ -56,6 +56,7 @@ public abstract class AbstractThemeUtils {
 		}
 		initialize(themeDb, owlCreator.getDBSchema());
 		initialized = true;
+		ThemeSeeder.seedIfChanged();
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
 	}
 
