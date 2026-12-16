@@ -28,15 +28,20 @@
 package prerna.sablecc2.comm;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.apache.logging.log4j.CloseableThreadContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 
+import prerna.auth.User;
+import prerna.logging.SemossLogUtils;
 import prerna.om.Insight;
+import prerna.security.SessionIds;
 import prerna.om.ThreadStore;
 import prerna.sablecc2.PixelRunner;
 
@@ -82,7 +87,30 @@ public class PixelJobRunner implements Runnable {
 	@Override
 	public void run() {
 		this.executingThread = Thread.currentThread();
-		try (var ctx = org.apache.logging.log4j.CloseableThreadContext.putAll(this.log4jContextMap)) {
+		// Enrich the captured MDC context with this insight's *context* projectId so
+		// every log line written during pixel execution carries [project=<id>] for
+		// log streaming. getProjectId() means something else entirely - "the project
+		// this insight is saved in" - and stays null for a transient REPL insight
+		// (Terminal, Console) that was only ever scoped via SetContext(...), which
+		// sets contextProjectId, not projectId.
+		Map<String, String> enrichedContextMap = new HashMap<>(this.log4jContextMap);
+		String projectId = insight.getContextProjectId();
+		if (projectId != null && !projectId.isBlank()) {
+			enrichedContextMap.put("projectId", projectId);
+		}
+		// Websocket-submitted pixels do not pass through the servlet filter that sets
+		// the user in the log context, so take it from the insight's signed-in user.
+		User logUser = insight.getUser();
+		if (logUser != null && logUser.getPrimaryLoginToken() != null) {
+			enrichedContextMap.put(SemossLogUtils.USER_ID, logUser.getPrimaryLoginToken().getId());
+		}
+		// lets the Console show only the events of the insight it is watching
+		enrichedContextMap.put("insightId", insight.getInsightId());
+		// the websocket path has no servlet filter either; the hash matches what request threads log
+		if (this.sessionId != null) {
+			enrichedContextMap.put(SemossLogUtils.SESSION_ID, SessionIds.hash(this.sessionId));
+		}
+		try (var ctx = CloseableThreadContext.putAll(enrichedContextMap)) {
 			// set ThreadStore
 			ThreadStore.setInsightId(insight.getInsightId());
 			ThreadStore.setSessionId(sessionId);
