@@ -228,4 +228,56 @@ class MasterDatabaseUtilityUnitTests {
 					"INSERT INTO ENGINERELATION VALUES ('e1','p1','p2')");
 		}
 	}
+
+	@Test
+	void duplicateConceptRowsCollapseToOneLowerCaseRow() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute(CREATE_CONCEPT,
+					// three syncs of an engine whose OWL has Movie_Title
+					"INSERT INTO CONCEPT VALUES ('c1','Movie','movie_title','NewDomain','')",
+					"INSERT INTO CONCEPT VALUES ('c1','Movie','movie_title','NewDomain','')",
+					"INSERT INTO CONCEPT VALUES ('c1','Movie','Movie_Title','NewDomain','')",
+					// written once, and kept as it is
+					"INSERT INTO CONCEPT VALUES ('c1','Movie','movie','NewDomain','')",
+					"INSERT INTO CONCEPT VALUES ('c2','Title','Title','NewDomain','')",
+					// another concept id with the same names is not a copy
+					"INSERT INTO CONCEPT VALUES ('c3','Movie','movie_title','NewDomain','')");
+
+			MasterDatabaseUtility.removeDuplicateConceptRows(db.connection);
+
+			assertEquals(List.of("c1|Movie|movie", "c1|Movie|movie_title", "c2|Title|Title", "c3|Movie|movie_title"),
+					conceptRows(db));
+		}
+	}
+
+	@Test
+	void duplicateConceptRowCleanupChangesNothingOnceClean() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			db.execute(CREATE_CONCEPT, "INSERT INTO CONCEPT VALUES ('c1','Movie','film','NewDomain','')",
+					"INSERT INTO CONCEPT VALUES ('c1','Movie','film','NewDomain','')",
+					"INSERT INTO CONCEPT VALUES ('c1','Movie','movie','NewDomain','')");
+
+			MasterDatabaseUtility.removeDuplicateConceptRows(db.connection);
+			List<String> afterFirst = conceptRows(db);
+			MasterDatabaseUtility.removeDuplicateConceptRows(db.connection);
+
+			assertEquals(List.of("c1|Movie|film", "c1|Movie|movie"), afterFirst);
+			assertEquals(afterFirst, conceptRows(db));
+		}
+	}
+
+	private static final String CREATE_CONCEPT = "CREATE TABLE CONCEPT (LOCALCONCEPTID VARCHAR, CONCEPTUALNAME VARCHAR, "
+			+ "LOGICALNAME VARCHAR, DOMAINNAME VARCHAR, GLOBALID VARCHAR)";
+
+	private static List<String> conceptRows(JdbcTestDatabase db) throws Exception {
+		List<String> rows = new java.util.ArrayList<>();
+		try (var statement = db.connection.createStatement();
+				var rs = statement.executeQuery("SELECT LOCALCONCEPTID, CONCEPTUALNAME, LOGICALNAME FROM CONCEPT "
+						+ "ORDER BY LOCALCONCEPTID, CONCEPTUALNAME, LOGICALNAME")) {
+			while (rs.next()) {
+				rows.add(rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3));
+			}
+		}
+		return rows;
+	}
 }
