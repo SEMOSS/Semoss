@@ -794,8 +794,8 @@ public final class HttpHelperUtility {
 			String[] pathSeparated = url.split("/");
 			fileName = pathSeparated[pathSeparated.length - 1];
 			if (fileName == null || fileName.trim().isEmpty()) {
-				throw new IllegalArgumentException(
-						"Cannot infer a file name from URL '" + forMessage(url) + "'. Provide saveFileName explicitly.");
+				throw new IllegalArgumentException("Cannot infer a file name from URL '" + forMessage(url)
+						+ "'. Provide saveFileName explicitly.");
 			}
 		}
 		final String resolvedFileName = fileName;
@@ -824,18 +824,16 @@ public final class HttpHelperUtility {
 						if (!success) {
 							classLogger.warn("Unable to make the directory to save the file at location: {}",
 									Utility.cleanLogString(savePath));
-							throw new IllegalArgumentException(
-									"Unable to create download directory '" + savePath + "' for URL '"
-											+ forMessage(url) + "'.");
+							throw new IllegalArgumentException("Unable to create download directory '" + savePath
+									+ "' for URL '" + forMessage(url) + "'.");
 						}
 					}
 
 					String fileLocation = Utility.getUniqueFilePath(savePath, resolvedFileName);
 					File savedFile = new File(fileLocation);
 					if (entity == null) {
-						throw new IllegalArgumentException(
-								"GET request to '" + forMessage(url) + "' succeeded but returned no file content"
-										+ " to save.");
+						throw new IllegalArgumentException("GET request to '" + forMessage(url)
+								+ "' succeeded but returned no file content to save.");
 					}
 
 					try (InputStream is = entity.getContent()) {
@@ -1644,8 +1642,8 @@ public final class HttpHelperUtility {
 				@Override
 				public AccessToken handleResponse(ClassicHttpResponse response) throws IOException {
 					int status = response.getCode();
-					classLogger.info("Request for access token at {} returned status code = {}",
-							forMessage(url), status);
+					classLogger.info("Request for access token at {} returned status code = {}", forMessage(url),
+							status);
 
 					HttpEntity entity = response.getEntity();
 					if (entity != null) {
@@ -1743,8 +1741,8 @@ public final class HttpHelperUtility {
 				@Override
 				public AccessToken handleResponse(ClassicHttpResponse response) throws IOException {
 					int status = response.getCode();
-					classLogger.info("Request for access token at {} returned status code = {}",
-							forMessage(url), status);
+					classLogger.info("Request for access token at {} returned status code = {}", forMessage(url),
+							status);
 
 					HttpEntity entity = response.getEntity();
 					if (entity != null) {
@@ -1774,8 +1772,8 @@ public final class HttpHelperUtility {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after ID token request to URL: {}",
-							forMessage(url), e);
+					classLogger.error("Failed to close HTTP client after ID token request to URL: {}", forMessage(url),
+							e);
 				}
 			}
 		}
@@ -2091,8 +2089,8 @@ public final class HttpHelperUtility {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after PUT file upload to URL: {}",
-							forMessage(url), e);
+					classLogger.error("Failed to close HTTP client after PUT file upload to URL: {}", forMessage(url),
+							e);
 				}
 			}
 		}
@@ -2162,8 +2160,8 @@ public final class HttpHelperUtility {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after POST file upload to URL: {}",
-							forMessage(url), e);
+					classLogger.error("Failed to close HTTP client after POST file upload to URL: {}", forMessage(url),
+							e);
 				}
 			}
 		}
@@ -2227,8 +2225,8 @@ public final class HttpHelperUtility {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after PATCH file upload to URL: {}",
-							forMessage(url), e);
+					classLogger.error("Failed to close HTTP client after PATCH file upload to URL: {}", forMessage(url),
+							e);
 				}
 			}
 		}
@@ -2271,8 +2269,8 @@ public final class HttpHelperUtility {
 	/**
 	 * The url as a log line or an error message may show it. A pre-authenticated
 	 * url, such as a SharePoint download url or an Outlook upload session, carries
-	 * its credential in the query string, and an error message reaches the user
-	 * and the model, so the credential is redacted and the rest of the url kept.
+	 * its credential in the query string, and an error message reaches the user and
+	 * the model, so the credential is redacted and the rest of the url kept.
 	 *
 	 * @param url the url of the request
 	 * @return the url without secrets
@@ -2285,8 +2283,8 @@ public final class HttpHelperUtility {
 	 * The url as the request takes it. A url that is not a valid URI is refused
 	 * here, with a message that leaves the query string out: the HTTP request
 	 * classes quote the whole url in theirs, and the query string of a
-	 * pre-authenticated url is its credential, which no pattern can find reliably in
-	 * a url that does not parse, such as one with a space in it.
+	 * pre-authenticated url is its credential, which no pattern can find reliably
+	 * in a url that does not parse, such as one with a space in it.
 	 *
 	 * @param url the url of the request
 	 * @return the url as a URI
@@ -2299,8 +2297,8 @@ public final class HttpHelperUtility {
 			int query = url.indexOf('?');
 			String address = query < 0 ? url : url.substring(0, query) + "?[query omitted]";
 			String reason = e.getCause() instanceof java.net.URISyntaxException syntax ? syntax.getReason() : null;
-			throw new IllegalArgumentException("Invalid request URL " + forMessage(address)
-					+ (reason == null ? "" : ": " + reason));
+			throw new IllegalArgumentException(
+					"Invalid request URL " + forMessage(address) + (reason == null ? "" : ": " + reason));
 		}
 	}
 
