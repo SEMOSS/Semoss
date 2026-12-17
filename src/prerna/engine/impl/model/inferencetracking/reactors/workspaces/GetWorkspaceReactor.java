@@ -124,16 +124,6 @@ public class GetWorkspaceReactor extends AbstractReactor {
 
 		current.put("display_name", SecurityProjectUtils.getProjectDisplayNameForId(workspaceId));
 
-		// a persona's archetype tag, null when it has none
-		try {
-			if (SecurityProjectUtils.isDigitalTwin(workspaceId)) {
-				current.put(SecurityProjectUtils.PERSONA_ARCHETYPE_METAKEY,
-						SecurityProjectUtils.getPersonaArchetype(workspaceId));
-			}
-		} catch (RuntimeException e) {
-			classLogger.warn("Unable to read the archetype of workspace '{}'", workspaceId, e);
-		}
-
 		try {
 			AccessPermissionEnum level = SecurityProjectUtils.getCurrentUserProjectLevel(user, workspaceId);
 			permission = level == null ? null : level.getPermission();
@@ -246,8 +236,7 @@ public class GetWorkspaceReactor extends AbstractReactor {
 				.key(INCLUDE_TWIN_FILE_ACCESS, key -> key.type(Boolean.class).description(
 						"Include digital_twin_file_access for the caller. A persona's creator with edit access can manage "
 								+ "its file copies in chat. Other callers receive read access."))
-				.output(Map.class, "The workspace, its agent configuration, and any requested capabilities. A persona "
-						+ "also has persona_archetype, its archetype id or null");
+				.output(Map.class, "The workspace, its agent configuration, and any requested capabilities");
 	}
 
 	/**

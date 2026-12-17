@@ -31,8 +31,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 import prerna.auth.User;
-import prerna.auth.utils.PersonaArchetype;
 import prerna.auth.utils.SecurityProjectUtils;
+import prerna.collaboration.PersonaArchetype;
+import prerna.collaboration.WorkTwinArchetype;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -59,10 +60,10 @@ public class WorkSetTwinArchetypeReactor extends AbstractCollaborationReactor {
 		if (!SecurityProjectUtils.isDigitalTwin(projectId) || !SecurityProjectUtils.userCanEditProject(user, projectId)) {
 			throw new IllegalArgumentException("Persona " + projectId + " does not exist or is not yours to change");
 		}
-		SecurityProjectUtils.setPersonaArchetype(user, projectId, getString(ARCHETYPE));
+		WorkTwinArchetype.set(user, projectId, getString(ARCHETYPE));
 		Map<String, Object> result = new HashMap<>();
 		result.put("project", projectId);
-		result.put("archetype", SecurityProjectUtils.getPersonaArchetype(projectId));
+		result.put("archetype", WorkTwinArchetype.get(projectId));
 		return mapResult(result);
 	}
 

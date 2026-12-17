@@ -140,9 +140,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 * or clears it.
 	 */
 	public static final String DIGITAL_TWIN_METAKEY = "digital_twin";
-
-	/** The metadata key of a persona's archetype. It is set only through {@link #setPersonaArchetype}. */
-	public static final String PERSONA_ARCHETYPE_METAKEY = "persona_archetype";
 	/** Why sharing a Digital Twin beyond named people is refused. */
 	public static final String DIGITAL_TWIN_PEOPLE_ONLY = "A persona can only be shared with named people";
 
@@ -2518,28 +2515,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 			classLogger.error("Failed to mark a project as a Digital Twin", e);
 			throw new IllegalStateException("Unable to mark the project as a persona", e);
 		}
-	}
-
-	/**
-	 * Sets, or clears, the archetype of a persona. The user needs to be able to edit it.
-	 *
-	 * @param user        the signed in user
-	 * @param projectId   the persona
-	 * @param archetypeId a {@link PersonaArchetype} id; null or blank clears it
-	 * @throws IllegalArgumentException when the id is unknown or the user cannot edit the project
-	 */
-	public static void setPersonaArchetype(User user, String projectId, String archetypeId) {
-		String id = archetypeId == null ? "" : archetypeId.trim();
-		List<String> value = id.isEmpty() ? List.of() : List.of(PersonaArchetype.fromId(id).id());
-		// an empty list deletes the row and inserts none
-		updateProjectMetadata(user, projectId, Map.<String, Object>of(PERSONA_ARCHETYPE_METAKEY, value));
-	}
-
-	/** The archetype id of a persona, or null when it has none. */
-	public static String getPersonaArchetype(String projectId) {
-		Object value = getAggregateProjectMetadata(projectId, List.of(PERSONA_ARCHETYPE_METAKEY), true)
-				.get(PERSONA_ARCHETYPE_METAKEY);
-		return value instanceof String ? (String) value : null;
 	}
 
 	/**

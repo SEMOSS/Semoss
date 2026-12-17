@@ -25,56 +25,39 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.auth.utils;
+package prerna.collaboration;
 
-import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
-// The archetypes a persona can be tagged with. The ids are stored, so never rename one; the labels may change.
-// Keep in step with TWIN_ARCHETYPES in the collaboration front end.
-public enum PersonaArchetype {
+import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
 
-	CHIEF_OF_STAFF("chief_of_staff", "Chief of Staff"),
-	OPERATIONS_LEADER("operations_leader", "Operations Leader"),
-	OFFERING_LEADER("offering_leader", "Offering Leader"),
-	PRODUCT_LEADER("product_leader", "Product Leader"),
-	INDUSTRY_LEADER("industry_leader", "Industry Leader"),
-	SECTOR_LEADER("sector_leader", "Sector Leader"),
-	TALENT_LEADER("talent_leader", "Talent Leader"),
-	SALES_EXCELLENCE("sales_excellence", "Sales Excellence"),
-	MARKETING_LEADER("marketing_leader", "Marketing Leader"),
-	GROWTH_LEADER("growth_leader", "Growth Leader");
+// A persona's archetype: one optional tag kept as project metadata. Nothing else writes the key, since it is
+// not one of the keys SetProjectMetadata accepts.
+public final class WorkTwinArchetype {
 
-	private final String id;
-	private final String label;
+	public static final String METAKEY = "persona_archetype";
 
-	PersonaArchetype(String id, String label) {
-		this.id = id;
-		this.label = label;
-	}
-
-	public String id() {
-		return this.id;
-	}
-
-	public String label() {
-		return this.label;
-	}
-
-	public static List<String> ids() {
-		return Arrays.stream(values()).map(PersonaArchetype::id).toList();
+	private WorkTwinArchetype() {
 	}
 
 	/**
-	 * @param id an archetype id
-	 * @throws IllegalArgumentException when the id is not one of the archetypes
+	 * Sets, or clears, the archetype of a persona. The user needs to be able to edit it.
+	 *
+	 * @param archetypeId a {@link PersonaArchetype} id; null or blank clears it
+	 * @throws IllegalArgumentException when the id is unknown or the user cannot edit the project
 	 */
-	public static PersonaArchetype fromId(String id) {
-		for (PersonaArchetype archetype : values()) {
-			if (archetype.id.equals(id)) {
-				return archetype;
-			}
-		}
-		throw new IllegalArgumentException("Archetype must be one of: " + String.join(", ", ids()));
+	public static void set(User user, String projectId, String archetypeId) {
+		String id = archetypeId == null ? "" : archetypeId.trim();
+		List<String> value = id.isEmpty() ? List.of() : List.of(PersonaArchetype.fromId(id).id());
+		// an empty list deletes the row and inserts none
+		SecurityProjectUtils.updateProjectMetadata(user, projectId, Map.<String, Object>of(METAKEY, value));
+	}
+
+	/** The archetype id of a persona, or null when it has none. */
+	public static String get(String projectId) {
+		Object value = SecurityProjectUtils.getAggregateProjectMetadata(projectId, List.of(METAKEY), true).get(METAKEY);
+		return value instanceof String ? (String) value : null;
 	}
 }
