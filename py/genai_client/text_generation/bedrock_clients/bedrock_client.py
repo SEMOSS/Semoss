@@ -14,11 +14,17 @@ from smss_thread_local import get_smss_stream
 from ..abstract_text_generation_client import AbstractTextGenerationClient
 from ...message_builders.semoss_base.semoss_streaming_util import StreamUtil
 from ...message_builders.bedrock.bedrock_message_builder import BedrockMessageBuilder
+from ...message_builders.bedrock.bedrock_reasoning import (
+    is_nova_high_effort,
+    with_nova_medium_effort,
+)
 from ...constants import AskModelEngineResponse2
 from ..model_engine_exception import ModelEngineException, ErrorDetails
 from ...usage_ceiling import (
+    LARGEST_OUTPUT_MAXIMUM,
     PromptCount,
     count_prompt_tokens,
+    current_usage_ceiling,
     fit_thinking_budget,
     note_output_stop,
 )
@@ -119,12 +125,18 @@ class BedrockClient(AbstractTextGenerationClient):
         if self.client is None:
             raise RuntimeError("Bedrock client is not initialized.")
         try:
+            # the engine's context window, which Java sends beside the call's
+            # parameters; it is used here and never sent to Bedrock
+            context_window = (
+                kwargs.pop("_semoss_context_window", None)
+                or self.model_settings.context_window
+            )
             semoss_messages = self.build_semoss_messages(
                 model_settings=self.model_settings, **kwargs
             )
 
             try:
-                bedrock_request = BedrockMessageBuilder().build_messages(
+                bedrock_request = BedrockMessageBuilder(self.model_id).build_messages(
                     semoss_messages
                 )
 
@@ -144,10 +156,13 @@ class BedrockClient(AbstractTextGenerationClient):
             except Exception as e:
                 raise ValueError(f"Error building Bedrock messages: {str(e)}") from e
 
-            # fitted after the global parameter override, so the maximum fitted is
-            # the one sent; a refusal becomes the USAGE_LIMIT_DOES_NOT_FIT error
-            # response
-            self._apply_usage_ceiling(bedrock_request)
+            # both run after the global parameter override, so the maximum they
+            # change is the one sent; a refusal becomes the
+            # USAGE_LIMIT_DOES_NOT_FIT error response
+            shared_window = self._drop_window_sized_maximum(
+                bedrock_request, context_window
+            )
+            self._apply_usage_ceiling(bedrock_request, shared_window)
 
             if stream:
                 return self._handle_streaming(bedrock_request, prefix=prefix)
@@ -157,21 +172,79 @@ class BedrockClient(AbstractTextGenerationClient):
                 error=e, client="bedrock", model=self.model_id
             ).parse_error()
 
-    def _apply_usage_ceiling(self, request: Dict[str, Any]) -> None:
+    @staticmethod
+    def _drop_window_sized_maximum(
+        request: Dict[str, Any], context_window: Optional[int]
+    ) -> Optional[int]:
+        """Leave out an output maximum that is as large as the context window.
+
+        The prompt and the output share the window, so a maximum that fills it
+        leaves nothing for the prompt. With no maxTokens, Converse uses the most
+        the model allows, which for these models is what the prompt leaves.
+
+        Returns the window when the maximum is left out, so the usage ceiling can
+        fit the output in it, or None when the request keeps its maximum.
+        """
+        inference = request.get("inferenceConfig") or {}
+        maximum = inference.get("maxTokens")
+        if not context_window or not maximum or int(maximum) < int(context_window):
+            return None
+        # a new dict, since this one may be the client's own
+        # global_param_override value, which later calls reuse
+        request["inferenceConfig"] = {
+            key: value for key, value in inference.items() if key != "maxTokens"
+        }
+        return int(context_window)
+
+    def _apply_usage_ceiling(
+        self, request: Dict[str, Any], shared_window: Optional[int] = None
+    ) -> None:
         """Fit the Converse request to the usage ceiling of the call in progress.
 
         inferenceConfig.maxTokens is lowered to what the prompt leaves, never
         raised. A reasoning budget is lowered below it, leaving part of it for
         the answer, and reasoning is turned off when even 1,024 tokens do not
         fit.
+
+        ``shared_window`` is the context window of a request whose maximum was
+        left out for filling it. That request gets a maximum only when the
+        ceiling leaves less output than the window holds, and the maximum then
+        stays inside what the prompt leaves of the window too.
+
+        Nova 2 takes no maximum beside high effort, so it keeps high effort only
+        when the ceiling leaves more than any model writes, and reasons at medium
+        effort under a maximum otherwise.
         """
         # copies are changed, since these dicts may be the client's own
         # global_param_override values, which later calls reuse
         inference = dict(request.get("inferenceConfig") or {})
+        requested = inference.get("maxTokens")
+        prompt = None
+        if shared_window and current_usage_ceiling() is not None:
+            # the prompt count can be a high estimate, so the ceiling's smallest
+            # answer is asked for even when the estimate fills the window
+            prompt = self._count_prompt_tokens(request)
+            requested = max(
+                shared_window - prompt.tokens,
+                self.usage_ceiling_min_output_tokens(),
+            )
         fit = self.fit_output_to_usage_ceiling(
-            inference.get("maxTokens"), lambda: self._count_prompt_tokens(request)
+            requested, lambda: prompt or self._count_prompt_tokens(request)
         )
-        if fit is None or not fit.lowered:
+        if fit is None:
+            return
+        if is_nova_high_effort(request.get("additionalModelRequestFields")):
+            if fit.output_left is None or fit.output_left >= LARGEST_OUTPUT_MAXIMUM:
+                return
+            request["additionalModelRequestFields"] = with_nova_medium_effort(
+                request["additionalModelRequestFields"]
+            )
+        elif shared_window:
+            # the ceiling leaves more than the model can write, so the window is
+            # the only limit and no maximum is sent
+            if fit.output_left is None or fit.output_left >= shared_window:
+                return
+        elif not fit.lowered:
             return
         inference["maxTokens"] = fit.max_tokens
         request["inferenceConfig"] = inference
@@ -202,7 +275,7 @@ class BedrockClient(AbstractTextGenerationClient):
     def count_request_tokens(self, semoss_messages) -> Optional[PromptCount]:
         """Count the request these messages build, with the same counter as the usage ceiling."""
         copies = [message.model_copy(deep=True) for message in semoss_messages]
-        request = BedrockMessageBuilder().build_messages(copies)
+        request = BedrockMessageBuilder(self.model_id).build_messages(copies)
         if getattr(self.model_settings, "global_param_override", None):
             request.update(self.model_settings.global_param_override)
         return self._count_prompt_tokens(request)
