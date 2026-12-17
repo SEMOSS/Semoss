@@ -134,6 +134,10 @@ public final class MicrosoftOnBehalfOfUtils {
 	}
 
 	/**
+	 * Package-private on purpose: it adds Semoss's app secret to whatever scope it is
+	 * given, so code outside this package, such as an app's reactor, has to come in
+	 * through {@link #getTokenForUser}.
+	 *
 	 * @param microsoftToken the user's Microsoft access token, issued for Semoss's
 	 *                       own app
 	 * @param scope          what the token is for, such as
@@ -142,7 +146,7 @@ public final class MicrosoftOnBehalfOfUtils {
 	 * @throws SemossPixelException when Microsoft's settings are incomplete or
 	 *                              Microsoft refuses the exchange, with its reason
 	 */
-	public static String getToken(String microsoftToken, String scope) {
+	static String getToken(String microsoftToken, String scope) {
 		if (ValueUtils.isBlank(microsoftToken)) {
 			throw new IllegalArgumentException("A Microsoft access token is required to get a token for another API.");
 		}
