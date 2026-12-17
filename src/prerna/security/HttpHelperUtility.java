@@ -1656,7 +1656,7 @@ public final class HttpHelperUtility {
 						resultHolder[0] = null;
 					}
 					classLogger.debug("Request response = {}",
-							Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
+							() -> Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
 
 					if (status == 200 && extract) {
 						if (json) {
@@ -1755,7 +1755,7 @@ public final class HttpHelperUtility {
 						resultHolder[0] = null;
 					}
 					classLogger.debug("Request response = {}",
-							Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
+							() -> Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
 
 					if (status == 200 && extract) {
 						if (json) {

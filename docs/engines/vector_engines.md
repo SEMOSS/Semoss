@@ -12,7 +12,7 @@ This interface outlines the standard functionalities for vector database engines
     1.  **File Handling**: Copies of the source documents are moved to a dedicated `documents/` folder within the engine's storage.
     2.  **Custom Pre-processing (Optional)**: If a custom document processor (`IFunctionEngine` implementing `ICustomEmbeddingsFunctionEngine`) is configured and applicable, it's invoked to process the document. This custom processor is responsible for returning data in a structured format (typically CSV-like, compatible with `VectorDatabaseCSVTable`).
     3.  **Standard Text Extraction**: If no custom processor is used or if it's not applicable, standard text extraction occurs (e.g., using Python scripts like `vector_database.extract_text` via `PyTranslator` for PDFs, DOCX, etc.). The extracted text and basic metadata are typically saved into an intermediate CSV file in an `indexed_files/` or `extraction_files/` directory.
-    4.  **Chunking**: The extracted text (or text from the custom processor's output) is then chunked into smaller segments based on configured strategies (e.g., token size, overlap, chunking method like 'recursive'). This is also often handled by Python scripts (`vector_database.split_text`). The output is an updated CSV (`VectorDatabaseCSVTable` format) where each row represents a chunk.
+    4.  **Chunking**: The extracted text (or text from the custom processor's output) is then chunked into smaller segments based on configured strategies (e.g., token size, overlap, chunking method like 'recursive', and the [chunking strategy](#chunking-strategy)). This is also often handled by Python scripts (`vector_database.split_text`). The output is an updated CSV (`VectorDatabaseCSVTable` format) where each row represents a chunk.
     5.  **Embedding Generation**: Each chunk's text content is then sent to a configured `IModelEngine` (embedder) to generate a vector embedding.
     6.  **Storage**: Finally, these embeddings, along with their corresponding text chunks and metadata (source, modality, divider, part, tokens), are stored in the target vector database by the concrete `IVectorDatabaseEngine` implementation (e.g., `FaissDatabaseEngine`, `ChromaVectorDatabaseEngine`).
 *   `addEmbeddings(String vectorCsvFile, Insight insight, Map<String, Object> parameters)`: Allows for bulk loading of pre-computed embeddings and their corresponding text/metadata, typically from a structured CSV file adhering to the `VectorDatabaseCSVTable` format. Implementations also exist for `List<String>` of CSV files and `File` objects.
@@ -39,6 +39,21 @@ This abstract class provides a significant amount of common logic for vector dat
 *   **Python Server Lifecycle**: May start and manage its own Python TCP server process (via `prerna.om.ClientProcessWrapper`) if Python-based text processing is used.
 *   **Configuration**: Loads and provides access to common SMSS properties related to chunking, embedding, and the specific vector database connection.
 *   **Abstract Methods**: Concrete subclasses must implement methods specific to the target vector database, such as the actual storage/retrieval of vectors and metadata, and the execution of similarity search queries against that database. The `nearestNeighborCall` is a key abstract method.
+
+### Chunking strategy
+
+The chunking strategy decides how a document is divided before its text is cut to `CONTENT_LENGTH`. It is the `CHUNKING_STRATEGY` setting of the vector database, and one upload can ask for another with the `chunkingStrategy` parameter. The default is `ALL`.
+
+| Strategy | Form name | How a document is divided | `Divider` of a chunk |
+| --- | --- | --- | --- |
+| `ALL` | Token | The text of all pages together, so a chunk can run from one page to the next | The pages it is from |
+| `PAGE_BY_PAGE` | Page by page | Each page or slide on its own | The page or slide |
+| `MARKDOWN` | Markdown | A Markdown file (`.md`, `.markdown`, `.mdtext`, `.mkd`) at its headings, with its line breaks kept; any other file as `ALL` | The number of the section, from 1 |
+
+*   A page or section longer than `CONTENT_LENGTH` is cut to size, with `CONTENT_OVERLAP` between its chunks.
+*   A heading with no text of its own, such as a title above the first chapter, stays with the section that follows it.
+*   Audio and video are split at their timestamps with every strategy.
+*   The strategy applies with the `recursive` and `token` chunking methods. The `semantic` method finds its own boundaries in the text.
 
 ### Extending for a New Vector Database
 
@@ -83,6 +98,21 @@ To integrate a new vector database:
     *   `DEFAULT_COLLECTION_NAME` (or `DEFAULT_INDEX_CLASS`): The default collection to use.
     *   `EMBEDDER_ENGINE_ID`.
     *   Authentication details if required by the ChromaDB instance.
+
+### `prerna.engine.impl.vector.AwsS3VectorDatabaseEngine`
+*   **Purpose**: Stores embeddings in an Amazon S3 Vectors index.
+*   **Implementation Highlights**:
+    *   Creates the index in the vector bucket when the engine opens, unless it is already there.
+    *   Each vector carries its source, modality, divider, part, token count and text as metadata, which S3 returns with every search result. The text (`Content`) is stored as non-filterable metadata, so a chunk can be as long as S3 allows for such a field. Metadata filters use the other fields.
+    *   `addEmbeddings` sends as many vectors in a request as S3 takes, by number (500) and by size (20 MiB), and reports what was stored for each file.
+*   **SMSS Configuration**:
+    *   `HOSTNAME`: The URL of the S3 Vectors endpoint, such as `https://s3vectors.us-east-1.api.aws` or the URL of a VPC endpoint.
+    *   `API_KEY`, `SECRET_KEY`: The AWS access key id and secret access key that sign the requests.
+    *   `REGION` (optional): The AWS region the vector bucket is in, which every request is signed for. Without it, the region comes from the host name in `HOSTNAME`, and is `us-east-1` for a host name that has none, such as a proxy's.
+    *   `VECTOR_BUCKET_NAME`, `INDEX_NAME`: Where the vectors are stored.
+    *   `DIMENSION`, `DISTANCE_METRIC` (`cosine` or `euclidean`), `DATA_TYPE`: What the index holds and how it compares vectors.
+    *   `NON_FILTERABLE_KEYS` (optional): A comma separated list of more metadata names that searches return but never filter on, such as `Divider,Part`. S3 takes up to 10 names for an index, including `Content`, and sets them when the index is created.
+    *   `EMBEDDER_ENGINE_ID`.
 
 Other implementations in SEMOSS exist for services like PineCone, Milvus, and databases with vector capabilities like PGVector (PostgreSQL) and OpenSearch/Elasticsearch.
 

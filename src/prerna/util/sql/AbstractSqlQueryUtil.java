@@ -48,6 +48,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -55,7 +56,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -74,6 +78,7 @@ import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.owl.WriteOWLEngine;
 import prerna.engine.impl.rdbms.RDBMSNativeEngine;
+import prerna.logging.MaskedThrowable;
 import prerna.query.interpreters.IQueryInterpreter;
 import prerna.query.interpreters.sql.SqlInterpreter;
 import prerna.query.querystruct.filters.IQueryFilter;
@@ -82,7 +87,6 @@ import prerna.query.querystruct.selectors.QueryFunctionHelper;
 import prerna.query.querystruct.selectors.QueryFunctionSelector;
 import prerna.rdf.engine.wrappers.WrapperManager;
 import prerna.sablecc2.om.Join;
-import prerna.security.SecretRedactor;
 import prerna.util.ConnectionUtils;
 import prerna.util.Constants;
 import prerna.util.Utility;
@@ -152,6 +156,16 @@ public abstract class AbstractSqlQueryUtil {
 	public static final String FORCE_FILE = "forceFile";
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractSqlQueryUtil.class);
+
+	/**
+	 * The password in what a url has before its last at sign, as in
+	 * {@code jdbc:postgresql://user:password@host}. A password can hold an at sign
+	 * or a slash itself, so everything after the user is the password. After a
+	 * host, the colon is followed by the port, and in a url inside the url by two
+	 * slashes.
+	 */
+	private static final Pattern URL_PASSWORD = Pattern.compile("://[^:/?#;\\[]*:(?!//|\\d+[/?;,])(.+)",
+			Pattern.DOTALL);
 
 	protected RdbmsTypeEnum dbType = null;
 	// there are 2 different ways of providing the inputs
@@ -280,13 +294,40 @@ public abstract class AbstractSqlQueryUtil {
 				classLogger.error(message, e);
 				throw new SQLException(message, e);
 			}
-			// the url can hold credentials, and some drivers repeat it in their errors
-			Throwable reason = SecretRedactor.redactException(e, connectionUrl, password);
+			Throwable reason = withoutUrlPassword(e, connectionUrl);
 			classLogger.error("Failed to establish a {} connection: {}", type, reason.getMessage(), reason);
 			throw new SQLException("Could not get connection.");
 		}
 
 		return conn;
+	}
+
+	/**
+	 * A failed connection as it is logged. A driver that does not take the sign in
+	 * from the url reads {@code password@host} as the host or the port, and repeats
+	 * it in its error, whole or up to a slash or the like. Nothing next to it tells
+	 * that it is a password, and the log only knows the passwords of engines.
+	 *
+	 * @param failure       the failure
+	 * @param connectionUrl the JDBC url
+	 * @return the failure, with the password in the url masked in its messages
+	 */
+	private static Throwable withoutUrlPassword(SQLException failure, String connectionUrl) {
+		if (connectionUrl == null || !connectionUrl.contains("@")) {
+			return failure;
+		}
+		Matcher signIn = URL_PASSWORD.matcher(StringUtils.substringBeforeLast(connectionUrl, "@"));
+		if (!signIn.find()) {
+			return failure;
+		}
+		String password = signIn.group(1);
+		// the whole password comes first, so its parts are only looked for without it
+		String anyPart = Stream.concat(Stream.of(password), Stream.of(password.split("[/?#:;@]")))
+				.filter(part -> !part.isEmpty()).distinct().sorted(Comparator.comparingInt(String::length).reversed())
+				.map(Pattern::quote).collect(Collectors.joining("|"));
+		Pattern printed = Pattern.compile("(?<![A-Za-z0-9])(?:" + anyPart + ")(?![A-Za-z0-9])");
+		return MaskedThrowable.of(failure,
+				text -> printed.matcher(text).replaceAll(Matcher.quoteReplacement(Constants.SENSITIVE_INFO_MASK)));
 	}
 
 	/**
