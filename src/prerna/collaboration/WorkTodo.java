@@ -110,6 +110,26 @@ public final class WorkTodo {
 		}
 	}
 
+	/**
+	 * The owner's Outlook categories as name and color. Empty when Microsoft will not
+	 * share them; a task still shows the names it carries.
+	 */
+	public static List<Map<String, Object>> listCategories(User user) {
+		Graph g = graph(user);
+		List<Map<String, Object>> out = new ArrayList<>();
+		try {
+			for (Map<String, Object> raw : MicrosoftTodoHelper.listCategories(g.token)) {
+				Map<String, Object> c = new LinkedHashMap<>();
+				c.put("name", str(raw.get("displayName")));
+				putIfNotNull(c, "color", str(raw.get("color")));
+				out.add(c);
+			}
+		} catch (RuntimeException e) {
+			return List.of();
+		}
+		return out;
+	}
+
 	/** One work item with every step. */
 	public static Map<String, Object> getWork(User user, String taskId) {
 		require(taskId, "taskId");
@@ -174,6 +194,10 @@ public final class WorkTodo {
 		}
 		if (args.containsKey("due")) {
 			body.put("dueDateTime", toGraphDate(blank(args.get("due"))));
+		}
+		if (args.containsKey("categories")) {
+			// the full list replaces the old one; blank clears it
+			body.put("categories", parseCategories(args.get("categories")));
 		}
 		if (id == null) {
 			// a new task made from a thread keeps a link to it, so a later scan sees it is tracked
@@ -326,6 +350,19 @@ public final class WorkTodo {
 		return result;
 	}
 
+	/** Category names from a list or a comma separated string, trimmed and without repeats. */
+	static List<String> parseCategories(Object value) {
+		List<String> out = new ArrayList<>();
+		List<?> raw = value instanceof List<?> l ? l : value == null ? List.of() : List.of(value.toString().split(","));
+		for (Object o : raw) {
+			String name = blank(o);
+			if (name != null && !out.contains(name)) {
+				out.add(name);
+			}
+		}
+		return out;
+	}
+
 	/** The link a tracked ask keeps: the mail conversation id, or the Teams chat id. */
 	static Map<String, Object> sourceLink(String source, String conversationId, String webLink, String subject) {
 		if (conversationId == null) {
@@ -392,6 +429,15 @@ public final class WorkTodo {
 			}
 		}
 		t.put("links", links);
+		List<String> categories = new ArrayList<>();
+		if (raw.get("categories") instanceof List<?> names) {
+			for (Object name : names) {
+				if (name != null) {
+					categories.add(name.toString());
+				}
+			}
+		}
+		t.put("categories", categories);
 		List<Map<String, Object>> open = steps.stream().filter(s -> "open".equals(s.get("status"))).toList();
 		t.put("steps", steps);
 		t.put("stepCount", steps.size());

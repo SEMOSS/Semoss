@@ -131,4 +131,15 @@ class WorkTodoUnitTests {
 		assertEquals("conv-1", ((Map<?, ?>) links.get(0)).get("externalId"));
 		assertEquals("https://outlook.office.com/x", ((Map<?, ?>) links.get(0)).get("url"));
 	}
+
+	@Test
+	void categoriesRoundTrip() {
+		assertEquals(List.of("DHA", "Anthem"), WorkTodo.parseCategories(" DHA, Anthem ,DHA,"));
+		assertTrue(WorkTodo.parseCategories("").isEmpty());
+		Map<String, Object> raw = new LinkedHashMap<>();
+		raw.put("id", "t1");
+		raw.put("title", "x");
+		raw.put("categories", List.of("DHA"));
+		assertEquals(List.of("DHA"), WorkTodo.mapTask(raw).get("categories"));
+	}
 }

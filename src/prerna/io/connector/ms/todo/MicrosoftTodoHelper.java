@@ -135,6 +135,11 @@ public final class MicrosoftTodoHelper {
 				headers(token), null, null, null);
 	}
 
+	/** The owner's Outlook color categories (name, preset color); shared with mail and calendar. */
+	public static List<Map<String, Object>> listCategories(String token) {
+		return readAll(MicrosoftTokenFiller.MS_GRAPH_BASE_API + "/v1.0/me/outlook/masterCategories", token, 2);
+	}
+
 	private static String tasksPath(String listId) {
 		return LISTS + "/" + encode(listId) + "/tasks";
 	}

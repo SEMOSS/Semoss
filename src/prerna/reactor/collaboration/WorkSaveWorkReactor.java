@@ -43,13 +43,14 @@ public class WorkSaveWorkReactor extends AbstractCollaborationReactor {
 	private static final String DUE = "due";
 	private static final String PRIORITY = "priority";
 	private static final String NOTE = "note";
+	private static final String CATEGORIES = "categories";
 	private static final String SOURCE = "source";
 	private static final String CONVERSATION_ID = "conversationId";
 	private static final String WEB_LINK = "webLink";
 
 	public WorkSaveWorkReactor() {
-		this.keysToGet = new String[] { TASK_ID, TITLE, DESCRIPTION, STATUS, DUE, PRIORITY, NOTE, SOURCE, CONVERSATION_ID, WEB_LINK };
-		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { TASK_ID, TITLE, DESCRIPTION, STATUS, DUE, PRIORITY, NOTE, SOURCE, CONVERSATION_ID, WEB_LINK, CATEGORIES };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -57,7 +58,7 @@ public class WorkSaveWorkReactor extends AbstractCollaborationReactor {
 		Map<String, Object> args = new LinkedHashMap<>();
 		args.put("id", getString(TASK_ID));
 		// only the keys passed, so a blank due clears it and a missing one leaves it
-		for (String key : new String[] { TITLE, DESCRIPTION, STATUS, DUE, PRIORITY, NOTE, SOURCE, CONVERSATION_ID, WEB_LINK }) {
+		for (String key : new String[] { TITLE, DESCRIPTION, STATUS, DUE, PRIORITY, NOTE, SOURCE, CONVERSATION_ID, WEB_LINK, CATEGORIES }) {
 			if (this.store.getNoun(key) != null) {
 				args.put(key, getString(key));
 			}
@@ -79,6 +80,7 @@ public class WorkSaveWorkReactor extends AbstractCollaborationReactor {
 				.key(STATUS, "active, waiting, done, or dropped (deletes the task)")
 				.key(DUE, "YYYY-MM-DD; blank clears it").key(PRIORITY, "high, medium, or low")
 				.key(NOTE, "A line to add to the notes, dated today")
+				.key(CATEGORIES, "Comma separated Outlook category names; replaces the task's categories, blank clears them")
 				.key(SOURCE, "On create: email (default) or teams, where the task came from")
 				.key(CONVERSATION_ID, "On create: the email conversationId or Teams chatId it came from")
 				.key(WEB_LINK, "On create: optional https link that opens that email or chat");
