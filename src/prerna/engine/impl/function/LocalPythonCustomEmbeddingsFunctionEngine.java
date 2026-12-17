@@ -37,8 +37,10 @@ import org.apache.logging.log4j.Logger;
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.FunctionTypeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 
-public class LocalPythonCustomEmbeddingsFunctionEngine extends LocalPythonFunctionEngine implements ICustomEmbeddingsFunctionEngine {
+public class LocalPythonCustomEmbeddingsFunctionEngine extends LocalPythonFunctionEngine
+		implements ICustomEmbeddingsFunctionEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(LocalPythonCustomEmbeddingsFunctionEngine.class);
 
@@ -46,24 +48,23 @@ public class LocalPythonCustomEmbeddingsFunctionEngine extends LocalPythonFuncti
 	private String canProcessFunctionName = null;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 		this.canProcessFunctionName = this.smssProp.getProperty(CAN_PROCESS_FUNCTION_NAME);
 	}
 
 	@Override
 	public boolean canProcessDocument(File fileToProcess) {
-		if(this.canProcessFunctionName == null || (this.canProcessFunctionName=this.canProcessFunctionName.trim()).isEmpty()) {
+		if (this.canProcessFunctionName == null
+				|| (this.canProcessFunctionName = this.canProcessFunctionName.trim()).isEmpty()) {
 			return true;
 		}
-		
+
 		checkSocketStatus();
 
 		StringBuilder callMaker = new StringBuilder(this.canProcessFunctionName);
-					callMaker.append("(fileToProcess=")
-						.append(PyUtils.determineStringType(fileToProcess))
-						.append(")");
-		
+		callMaker.append("(fileToProcess=").append(PyUtils.determineStringType(fileToProcess)).append(")");
+
 		return (boolean) pyTranslator.runDirectPy(callMaker.toString());
 	}
 
@@ -72,19 +73,19 @@ public class LocalPythonCustomEmbeddingsFunctionEngine extends LocalPythonFuncti
 		checkSocketStatus();
 
 		StringBuilder callMaker = new StringBuilder(this.functionName);
-					callMaker.append("(outputCsvFilePath=").append(PyUtils.determineStringType(outputCsvFilePath))
-							.append(",fileToProcess=").append(PyUtils.determineStringType(fileToProcess))
-							.append(",parameters=").append(PyUtils.determineStringType(parameters))
-							.append(")");
+		callMaker.append("(outputCsvFilePath=").append(PyUtils.determineStringType(outputCsvFilePath))
+				.append(",fileToProcess=").append(PyUtils.determineStringType(fileToProcess)).append(",parameters=")
+				.append(PyUtils.determineStringType(parameters)).append(")");
 
 		return ((Number) pyTranslator.runDirectPy(callMaker.toString())).intValue();
 	}
-	
+
 	@Override
 	public Object execute(Map<String, Object> parameterValues) {
-		throw new IllegalArgumentException("This function engine is only intended to be executed for custom vector db embeddings");
+		throw new IllegalArgumentException(
+				"This function engine is only intended to be executed for custom vector db embeddings");
 	}
-	
+
 	@Override
 	public String getCatalogSubType(Properties smssProp) {
 		return FunctionTypeEnum.LOCAL_PYTHON_CUSTOM_EMBEDDINGS.name();

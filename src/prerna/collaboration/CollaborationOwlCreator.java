@@ -113,9 +113,10 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 		// and its latest run (RUN_STATUS, STARTED_AT, FINISHED_AT, SUMMARY, ERROR, ERROR_CAUSE),
 		// with RUN_ID naming the Automation run in the scheduler database and ROOM_ID its room.
 		// LAST_DATE is the owner's local date of the latest run. Each row has its own scheduler
-		// job. The first four tables hold one row per owner (a unique index); WORK_CUSTOM_ROUTINE
-		// holds many per owner, told apart by ROUTINE_ID (null in the others)
-		for (String routine : List.of("WORK_INBOX_ROUTINE", "WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
+		// job. System routines hold one row per owner. Custom routines also use ROUTINE_ID.
+		// Retired tables stay in the schema so Reset My Data still clears earlier results.
+		for (String routine : List.of("WORK_INBOX_ROUTINE", "WORK_EXECUTIVE_EMAIL_ROUTINE",
+				"WORK_AGENDA_ROUTINE", "WORK_EXPENSE_ROUTINE",
 				"WORK_EVENT_PLANNING_ROUTINE", "WORK_WIKI_ROUTINE", "WORK_CUSTOM_ROUTINE")) {
 			addTable(routine, Arrays.asList(
 					OWNER_ID, OWNER_TYPE,
@@ -134,6 +135,21 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 					Pair.with("ERROR_CAUSE", VARCHAR_20),
 					Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		}
+		// a custom routine its owner offered to another person (WorkRoutineShare). OWNER_ID and
+		// OWNER_TYPE are the sharer, as on every table, so their data reset ends their offers;
+		// RECIPIENT_ID and RECIPIENT_TYPE are the person named. The row points at the sharer's
+		// routine and holds no copy of it: the recipient reads it through the row until they add it
+		// (ADDED_AT), which saves a routine of their own. DOCUMENTS says the routine's reference
+		// documents are copied with it. SHARE_ID is all the recipient's calls name
+		addTable("WORK_ROUTINE_SHARE", Arrays.asList(
+				OWNER_ID, OWNER_TYPE,
+				Pair.with("ROUTINE_ID", VARCHAR_50),
+				Pair.with("SHARE_ID", VARCHAR_50),
+				Pair.with("RECIPIENT_ID", VARCHAR_255),
+				Pair.with("RECIPIENT_TYPE", VARCHAR_50),
+				Pair.with("DOCUMENTS", BOOLEAN_DATATYPE_NAME),
+				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
+				Pair.with("ADDED_AT", TIMESTAMP_DATATYPE_NAME)));
 
 		// --- Brain: you ---
 		// What Brain knows about the owner and how they set it up, one row per owner in each table.
@@ -211,8 +227,10 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 		// persona off for; a twin not listed uses it. ASSISTANT_OFF is true once they switched it off
 		// for their own Digital Twin, which uses it until then. TWIN_NAME and TWIN_IMAGE are what
 		// they call their own Digital Twin and the picture they chose for it, a base64 PNG
-		// (WorkMainTwin); empty means the default name and their Microsoft photo. A data reset
-		// keeps the row and clears the interview
+		// (WorkMainTwin); empty means the default name and their Microsoft photo. The full pictures
+		// and scenes (WorkTwinStudio) are separate from their small thumbnail and from the progress
+		// of the scenes so neither startup nor a poll has to read them. A data reset keeps the row
+		// and clears the interview
 		addTable("BRAIN_PERSONA", Arrays.asList(
 				OWNER_ID, OWNER_TYPE,
 				Pair.with("BRIEF_JSON", CLOB_DATATYPE_NAME),
@@ -221,6 +239,8 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("ASSISTANT_OFF", BOOLEAN_DATATYPE_NAME),
 				Pair.with("TWIN_NAME", VARCHAR_255),
 				Pair.with("TWIN_IMAGE", CLOB_DATATYPE_NAME),
+				Pair.with("TWIN_STUDIO", CLOB_DATATYPE_NAME),
+				Pair.with("TWIN_STUDIO_STATE", VARCHAR_255),
 				Pair.with("CREATED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("UPDATED_AT", TIMESTAMP_DATATYPE_NAME)));
 		// the owner's topic setup at onboarding: one resumable draft per owner, which a topic_map
@@ -531,8 +551,7 @@ public class CollaborationOwlCreator extends AbstractOwlCreator {
 				Pair.with("FLAGGED", BOOLEAN_DATATYPE_NAME),
 				Pair.with("IMPORTANCE", VARCHAR_20),
 				Pair.with("ATTACHMENTS", BOOLEAN_DATATYPE_NAME),
-				// imported by a sync, a chat's pull or the webhook, and still owed its after-import steps (reply
-				// cards, the expense review): a run cut off before them leaves it to the next sync; null when nothing is owed
+				// A sync interrupted before the after-import steps leaves them for the next sync.
 				Pair.with("SYNC_PENDING", BOOLEAN_DATATYPE_NAME)));
 
 		// --- Brain: control ---

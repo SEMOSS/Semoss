@@ -46,18 +46,20 @@ import prerna.util.SemossClassLoader;
 /**
  * The reactors only an admin runs that have no counterpart for other users.
  * Each is named for an admin, so project code cannot load it and the engine
- * access check counts it as an admin operation, says so in its description,
- * and refuses anyone who is not an admin.
+ * access check counts it as an admin operation, says so in its description, and
+ * refuses anyone who is not an admin.
  */
 class AdminOnlyReactorsUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
 	static Stream<Arguments> adminOnlyReactors() throws Exception {
-		return Stream.of(new AdminAddBlockReactor(), new AdminDeleteBlockReactor(),
-				new AdminSetDatabaseMetakeyOptionsReactor(), new AdminSetProjectMetakeyOptionsReactor(),
-				new AdminSetInsightMetakeyOptionsReactor(), new AdminUnlockEngineReactor(),
-				new AdminUnlockProjectsReactor(), new AdminLiveKitListRoomsReactor(),
-				new AdminSyncModelMetadataReactor(), new AdminMigrateImagesToCouchReactor(),
-				new AdminSchedulerStatsReactor())
+		return Stream
+				.of(new AdminAddBlockReactor(), new AdminDeleteBlockReactor(),
+						new AdminSetDatabaseMetakeyOptionsReactor(), new AdminSetProjectMetakeyOptionsReactor(),
+						new AdminSetInsightMetakeyOptionsReactor(), new AdminUnlockEngineReactor(),
+						new AdminUnlockProjectsReactor(), new AdminLiveKitListRoomsReactor(),
+						new AdminSyncModelMetadataReactor(), new AdminMigrateImagesToCouchReactor(),
+						new AdminSchedulerStatsReactor(), new AdminListScheduledJobsReactor(),
+						new AdminScheduledJobSummaryReactor(), new AdminSchedulerHistoryReactor())
 				.map(reactor -> Arguments.of(Named.of(reactor.getClass().getSimpleName(), reactor)));
 	}
 
@@ -83,8 +85,7 @@ class AdminOnlyReactorsUnitTests extends AbstractReactorPermissionUnitTestsSetup
 	}
 
 	/**
-	 * Owning the engine and the project gives nothing in a reactor only admins
-	 * run.
+	 * Owning the engine and the project gives nothing in a reactor only admins run.
 	 */
 	@ParameterizedTest
 	@MethodSource("adminOnlyReactors")

@@ -51,6 +51,7 @@ import prerna.collaboration.CollaborationPrompts;
 import prerna.collaboration.CollaborationRunMode;
 import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.CollaborationWikiUtils;
+import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.collaboration.WorkRoutinePreferences;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
@@ -80,6 +81,7 @@ import prerna.reactor.agent.exceptions.AgentMaxTurnsException;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.AgentRunConversation;
+import prerna.reactor.agent.run.AgentRunSteering;
 import prerna.reactor.agent.run.ChildRunCompletionService;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
@@ -95,6 +97,7 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.execptions.SemossModelEngineException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.theme.PlaygroundThemeUtils;
 import prerna.util.ValueUtils;
 
 /**
@@ -228,7 +231,8 @@ public class SemossAgentHarness implements IAgentHarness {
 		}
 		// A Collaboration root run with a working directory can start the PPTX workflow
 		// on its first PPTX tool call
-		boolean pptxOnDemand = PptxWorkflow.onDemand(ctx);
+		boolean emailReview = WorkExecutiveEmailRoutine.isReview(room);
+		boolean pptxOnDemand = !emailReview && PptxWorkflow.onDemand(ctx);
 		// A PPTX workflow agent goes without ExecuteNodeCode and InspectPptx; its
 		// prompt points it at BuildPptx
 		if (agentConfig.hasPptxWorkflow()) {
@@ -263,7 +267,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// and it starts no sub-agent, which would be handed them in its place.
 		// HarnessToolExecutor refuses the same tools by name.
 		boolean guest = agentConfig.isDigitalTwin();
-		boolean canSpawn = !guest && ctx.getSpawnDepth() < policy.getMaxSubagentDepth();
+		boolean canSpawn = !guest && !emailReview && ctx.getSpawnDepth() < policy.getMaxSubagentDepth();
 		// Tools the harness adds after the default ones: spawn, delegation,
 		// Collaboration and twin file tools
 		List<Map<String, Object>> subAgentTools = new ArrayList<>();
@@ -296,6 +300,11 @@ public class SemossAgentHarness implements IAgentHarness {
 						? CollaborationAgentTools.twinFileTools(agentConfig.getWorkspaceId())
 						: List.of();
 		subAgentTools.addAll(twinFileTools);
+		if (emailReview) {
+			// Even automatic shell, file and delegation tools are outside this mail-only task.
+			defaultAndExplicitTools.clear();
+			subAgentTools.removeIf(tool -> !WorkExecutiveEmailRoutine.allowsTool(room, (String) tool.get("name")));
+		}
 		// The params carry the run's full tool list into the first model call
 		injectHarnessTools(paramMap, defaultAndExplicitTools, subAgentTools);
 
@@ -337,8 +346,9 @@ public class SemossAgentHarness implements IAgentHarness {
 						? CollaborationPrompts.routinePrompt(CollaborationUtils.routineDelivery(room))
 						: CollaborationUtils.brainEnabled() ? CollaborationPrompts.BASE_PROMPT
 								: CollaborationPrompts.livePrompt());
-		// Every run learns how to find and load deferred tools
-		composed.append("\n\n").append(DeferredAgentTools.PROMPT);
+		if (!emailReview) {
+			composed.append("\n\n").append(DeferredAgentTools.PROMPT);
+		}
 		// Prompt block matches the tools exposed to this run.
 		if (canSpawn && !agentConfig.hasPptxWorkflow()) {
 			composed.append("\n\n").append(buildSubAgentPromptBlock(subAgentSpecs));
@@ -348,7 +358,7 @@ public class SemossAgentHarness implements IAgentHarness {
 		// pull in via LoadSkill. Empty when no skills are present, or when
 		// a toolbox replaces the built-in tools: LoadSkill is a built-in
 		// tool, and that toolbox brings its own way to find skills.
-		String availableSkillsBlock = PlatformAgentTools.defaultToolsReplaced() ? ""
+		String availableSkillsBlock = emailReview || PlatformAgentTools.defaultToolsReplaced() ? ""
 				: buildAvailableSkillsPromptBlock(agentConfig.getWorkingDir());
 		if (!availableSkillsBlock.isEmpty()) {
 			composed.append("\n\n").append(availableSkillsBlock);
@@ -459,6 +469,11 @@ public class SemossAgentHarness implements IAgentHarness {
 		// Start the progress record (restored on a resume), read the system prompt once
 		// for the run, and start or restore the run's PPTX workflow
 		state.initializeProgress(ctx);
+		// A routine's unattended run reads no messages as it works, and its progress
+		// says so from the start
+		if (CollaborationRunMode.isRoutine(room)) {
+			state.progress().queue(false, 0);
+		}
 		try {
 			// Every model call of the run sends this system prompt
 			String systemPrompt = state.systemPrompt();
@@ -497,6 +512,8 @@ public class SemossAgentHarness implements IAgentHarness {
 					if (agentConfig.getFinishingTurns() > 0 && state.getIterations() >= ctx.getMaxTurns()) {
 						resumeParams.put("tool_choice", "none");
 					}
+					// What the person sent while the run was paused, when this call can read it
+					AgentRunSteering waiting = waitingMessages(ctx, state);
 					// Close the stream's open text and reasoning items, so this call's output gets
 					// its own
 					AgentRunStreamService.get().beginModelCall(ctx.getRunId());
@@ -505,9 +522,13 @@ public class SemossAgentHarness implements IAgentHarness {
 					// run's progress
 					state.progress().beginModel();
 					try {
-						resumeModelResponse = room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
-								last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
-								state.runtimeContext());
+						resumeModelResponse = waiting == null
+								? room.continueAfterToolExecutionResultsWithRuntimeContext(resumeParams,
+										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
+										state.runtimeContext())
+								: room.continueAfterToolExecutionResultsWithUserMessages(resumeParams,
+										last.getParentMessageId(), ctx.getModelEngine(), ctx.getInsight(), systemPrompt,
+										waiting);
 					} finally {
 						state.progress().endModel();
 					}
@@ -550,6 +571,12 @@ public class SemossAgentHarness implements IAgentHarness {
 				if (compactionOutcome == AutoCompactionOutcome.CONTEXT_WINDOW_UNAVAILABLE) {
 					autoCompactionContextWarningLogged = true;
 				}
+				// playground only (checked inside): the theme's pre-chat tool result goes in front
+				// of the first message; the UI keeps showing what the user typed
+				String preChatNote = (room.usesPlaygroundSystemPromptWrapper() && !focusedEdit && !agentConfig.hasPptxWorkflow())
+						? PreChatContext.noteForFirstMessage(room, ctx.getInsight(),
+								PlaygroundThemeUtils.getPlaygroundPreChatTool())
+						: null;
 				// Compaction messages are implementation history, not messages produced by this
 				// run. Start run tagging after any automatic compaction messages.
 				runMessageStartIndex = room.getMessages().size();
@@ -557,10 +584,12 @@ public class SemossAgentHarness implements IAgentHarness {
 				// A focused edit's question carries excerpts of earlier requests in place of
 				// the history
 				String priorRequests = focusedEdit ? PptxEditContext.priorRequests(room.getMessages()) : "";
-				// The question: the model reads the input, earlier requests and runtime status;
-				// the room shows what the user typed. Media and params go with it
+				// The question: the model reads the pre-chat note (if any), the input, earlier
+				// requests and runtime status; the room shows what the user typed. Media and
+				// params go with it
+				String modelText = ctx.getInput() + priorRequests + "\n\n" + state.runtimeContext();
 				InputMessage firstMsg = InputMessage.builder(room).withSystemPrompt(systemPrompt)
-						.withText(ctx.getInput() + priorRequests + "\n\n" + state.runtimeContext(), ctx.getUserText())
+						.withText(preChatNote == null ? modelText : preChatNote + "\n\n" + modelText, ctx.getUserText())
 						.withMediaInputs(ctx.getMediaInputPaths(), room).withMediaUrls(ctx.getMediaUrls())
 						.withModelType(ctx.getModelEngine().getModelType()).withParamMap(paramMap).build();
 				// Rich rendering only when the agent params ask for it
@@ -1146,6 +1175,32 @@ public class SemossAgentHarness implements IAgentHarness {
 			total += tokens > 0 ? tokens : MessageUtils.toJson(message).length() / 4;
 		}
 		return (int) Math.min(Integer.MAX_VALUE, total);
+	}
+
+	/**
+	 * Looks, before a model call that follows tool results, for what the person
+	 * sent to the run's room while the run worked: the one point where the run can
+	 * read it, after its tools and before the model is asked again. The run's
+	 * progress then says how many messages wait and whether the run reads them as
+	 * it works.
+	 *
+	 * @param ctx   the run
+	 * @param state the run's loop state
+	 * @return the waiting messages when this call can read one of them; null when
+	 *         none waits, or they wait for the run to end
+	 */
+	static AgentRunSteering waitingMessages(AgentRunContext ctx, AgentLoopState state) {
+		// A routine's unattended run takes no messages, and neither does a PPTX
+		// workflow, whose steps the harness drives
+		boolean steerable = !CollaborationRunMode.isRoutine(ctx.getRoom()) && state.pptxWorkflow() == null;
+		AgentRunSteering waiting = AgentRunSteering.look(ctx.getRunId(), ctx.getRoom().getId(), ctx.getInsight(),
+				state.progress()::steersRead);
+		state.progress().queue(steerable, waiting == null ? 0 : waiting.count());
+		// With no tool round left the model can only answer, so what waits runs next,
+		// with rounds of its own
+		return waiting != null && waiting.hasSteer() && steerable && state.getIterations() < ctx.getMaxTurns()
+				? waiting
+				: null;
 	}
 
 	/**

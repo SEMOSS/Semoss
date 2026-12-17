@@ -39,6 +39,7 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.SecurityAdminUtils;
+import prerna.collaboration.CollaborationBrand;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.SimpleQueryFilter;
@@ -163,6 +164,7 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 			return false;
 		}
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+		CollaborationBrand.refresh();
 		return true;
 	}
 
@@ -190,6 +192,8 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		}
 
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 
@@ -231,6 +235,7 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 
 		if (isActive) {
 			PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+			CollaborationBrand.refresh();
 		}
 		return themeId;
 	}
@@ -273,6 +278,8 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		}
 
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 
@@ -298,6 +305,8 @@ public class AdminThemeUtils extends AbstractThemeUtils {
 		}
 
 		PlaygroundThemeUtils.refreshCacheFromActiveTheme();
+
+		CollaborationBrand.refresh();
 		return true;
 	}
 

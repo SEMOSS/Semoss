@@ -5,18 +5,20 @@ MariaDB servers. Live connections still need approved endpoints, certificates an
 authentication. No production server endpoint or credential has been supplied.
 A local synthetic PostgreSQL fixture has now been tested as described below.
 
-## Reviewed dependency overlay
+## Shipped drivers and the overlay floor
 
-| SEMOSS `RDBMS_TYPE` | Driver | Release-bundle version | Selected version |
+| SEMOSS `RDBMS_TYPE` | Driver | Release-bundle version | Shipped version |
 | --- | --- | --- | --- |
 | `POSTGRES` | `org.postgresql.Driver` | 42.7.11 | 42.7.11 (unchanged) |
-| `SQL_SERVER` | `com.microsoft.sqlserver.jdbc.SQLServerDriver` | 11.2.4.jre11 | 13.6.0.jre11 |
-| `MARIA_DB` | `org.mariadb.jdbc.Driver` | 1.1.9 | 3.5.10 |
+| `SQL_SERVER` | `com.microsoft.sqlserver.jdbc.SQLServerDriver` | 11.2.4.jre11 | 13.6.3.jre11 |
+| `MARIA_DB` | `org.mariadb.jdbc.Driver` | 1.1.9 | 4.0.0 |
 
-The owner explicitly approved the two JDBC upgrades as a documented deviation
-from the assessed SEMOSS 5.4 bundle. The original Java/web application binaries
-are retained. MariaDB 1.1.9 is unsupported; Microsoft documents Java 25 support
-for the selected 13.6 release.
+The owner approved replacing the old SQL Server and MariaDB drivers as a documented deviation from the assessed
+SEMOSS 5.4 bundle. Since the 2026-12-15 `dev` merge the Monolith build ships the newer drivers itself, so
+`assemble.py`'s overlay (target MariaDB 3.5.11, SQL Server 13.6.0.jre11) skips itself and only acts as a floor if an older
+driver ever returns. MariaDB 1.1.9 is unsupported; Microsoft documents Java 25 support for the 13.6 release. MariaDB 4.0
+is a major driver release: its strict-TLS profile (`sslMode=verify-full`, BCFKS trust store) passes the image's
+`--check`, but no live MariaDB connection has been exercised.
 
 [artifacts.lock.json](../../artifacts.lock.json) pins both replacement JAR hashes
 from Maven Central. Assembly rejects missing or duplicate original drivers,

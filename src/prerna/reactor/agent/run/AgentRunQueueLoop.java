@@ -61,7 +61,7 @@ import prerna.usertracking.UserAuditTrailUtils;
  * later scan:
  * <ol>
  * <li>it is the oldest submitted run for its room, which is the per-room FIFO
- * order;</li>
+ * order, and no older run in the room is paused for its person;</li>
  * <li>the room is free on this node, held by {@link AgentRunRegistry};</li>
  * <li>the cluster grants this node the room's turn, held by
  * {@link ClusterRoomTurnLock};</li>
@@ -221,16 +221,16 @@ final class AgentRunQueueLoop {
 				// Ready child results take their parent room's turn before the runs
 				didWork = tryExecuteChildCompletions();
 				// Snapshot before the scan so a handle remembered mid-scan is never swept.
-				Set<String> rebuiltBeforeScan = rebuiltHandleRunIds();
+				Set<String> heldBeforeScan = new HashSet<>(insightsByRun.keySet());
 				// Every user's SUBMITTED runs, oldest first; their requests carry no insight
 				List<AgentRunRecord> records = AgentRunStore.getSubmittedRuns(SCAN_LIMIT, null);
-				// The ids still SUBMITTED. A rebuilt context whose run is neither waiting nor
-				// executing here is released
+				// The ids still SUBMITTED. A context whose run is neither waiting nor executing
+				// here, and is over or was rebuilt, is released
 				Set<String> submittedRunIds = new HashSet<>();
 				for (AgentRunRecord record : records) {
 					submittedRunIds.add(record.runId());
 				}
-				releaseStaleRebuiltHandles(rebuiltBeforeScan, submittedRunIds);
+				releaseStaleHandles(heldBeforeScan, submittedRunIds);
 				// Each waiting run, oldest first
 				for (AgentRunRecord record : records) {
 					// The context remembered on this server when the run was submitted or resumed
@@ -309,35 +309,36 @@ final class AgentRunQueueLoop {
 		});
 	}
 
+	// A context whose run never starts here would otherwise stay in memory forever:
+	// a rebuilt one whose run started on another node, and a submitter's whose
+	// message the working run read, its sender removed, or someone stopped.
 	/**
-	 * The ids of the runs whose context owns its user: the continuation runs, whose
-	 * user the server built.
+	 * Releases the context of each run in {@code heldBeforeScan} that is neither
+	 * SUBMITTED nor executing on this server: a rebuilt context at once, and a
+	 * submitter's once its run's row says the run is over.
 	 */
-	private Set<String> rebuiltHandleRunIds() {
-		// Only the contexts that own their user
-		Set<String> runIds = new HashSet<>();
-		for (Map.Entry<String, InsightHandle> entry : insightsByRun.entrySet()) {
-			if (entry.getValue().ownsUser()) {
-				runIds.add(entry.getKey());
+	void releaseStaleHandles(Set<String> heldBeforeScan, Set<String> submittedRunIds) {
+		for (String runId : heldBeforeScan) {
+			// Waiting, or held here
+			if (submittedRunIds.contains(runId) || activeRuns.isRegistered(runId)) {
+				continue;
 			}
-		}
-		return runIds;
-	}
-
-	// A rebuilt context whose run started on another node would otherwise stay in
-	// memory forever.
-	/**
-	 * Releases the context of each run in {@code rebuiltBeforeScan} that is neither
-	 * SUBMITTED nor executing on this server.
-	 */
-	private void releaseStaleRebuiltHandles(Set<String> rebuiltBeforeScan, Set<String> submittedRunIds) {
-		for (String runId : rebuiltBeforeScan) {
-			// Neither waiting nor held here: the run started on another server, or ended
-			if (!submittedRunIds.contains(runId) && !activeRuns.isRegistered(runId)) {
-				// Released only when this call removed it from the map
-				InsightHandle removed = insightsByRun.remove(runId);
-				if (removed != null) {
-					removed.release();
+			InsightHandle handle = insightsByRun.get(runId);
+			if (handle == null) {
+				continue;
+			}
+			// A submitter's context is kept until the row is over: a resume is remembered
+			// while its run is on the way back to SUBMITTED
+			if (!handle.ownsUser() && !AgentRunStore.hasEnded(runId)) {
+				continue;
+			}
+			// Released only when this call removed it from the map
+			if (insightsByRun.remove(runId, handle)) {
+				automationResumeRoomsByRun.remove(runId);
+				handle.release();
+				// The stream opened here when the run was sent has nothing more to carry
+				if (!handle.ownsUser()) {
+					AgentRunStreamService.get().markTerminal(runId);
 				}
 			}
 		}
@@ -495,6 +496,12 @@ final class AgentRunQueueLoop {
 		// Gate 1: only the room's oldest SUBMITTED run may start, so a room's runs
 		// start in the order they were submitted
 		if (!AgentRunStore.isOldestSubmittedRunForRoom(runId, roomId)) {
+			return false;
+		}
+		// A run paused for its person keeps the room's turn: one started now would cut
+		// the paused run's pending step out of the room. What was sent since waits
+		// until the paused run is answered or stopped
+		if (AgentRunStore.hasOlderPausedRun(runId, roomId)) {
 			return false;
 		}
 		// Gate 2: the room on this server; empty when a run or a delivery holds it, or

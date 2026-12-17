@@ -66,6 +66,7 @@ import prerna.io.connector.ConnectorGuards;
 import prerna.io.connector.ms.MicrosoftLoginUtils;
 import prerna.io.connector.ms.MicrosoftTokenFiller;
 import prerna.security.HttpHelperUtility;
+import prerna.security.SecretRedactor;
 import prerna.util.ValueUtils;
 
 /**
@@ -1432,15 +1433,19 @@ public class MicrosoftOneDriveHelper {
 	 * @return the failure itself when it does not quote the url, or one that says
 	 *         the same without it
 	 */
-	// shortcut: HttpHelperUtility logs the url itself when the connection drops, before it throws;
-	// have it leave query strings out of its own lines once that has to be closed too
 	private static Exception withoutUrl(Exception e, String url, String what) {
 		String why = e.getMessage();
-		if (why == null || !why.contains(url)) {
+		if (why == null) {
+			return e;
+		}
+		// HttpHelperUtility quotes the url with its secrets already redacted, so that
+		// form is what its message holds; the url as it is covers a message from elsewhere
+		String redacted = SecretRedactor.redactError(url);
+		if (!why.contains(url) && !why.contains(redacted)) {
 			return e;
 		}
 		// without the failure as its cause, which says the same and is printed with it
-		return new IllegalArgumentException(why.replace(url, what));
+		return new IllegalArgumentException(why.replace(url, what).replace(redacted, what));
 	}
 
 	/**

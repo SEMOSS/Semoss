@@ -27,14 +27,17 @@
  *******************************************************************************/
 package prerna.security;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -256,6 +259,72 @@ class SecretRedactorUnitTests {
 		assertEquals(REDACTED, redactedJson.get("token").getAsString());
 		assertEquals(401, redactedJson.get("code").getAsInt());
 		assertEquals("rejected " + OPENAI_KEY, json.get("message").getAsString());
+	}
+
+	@Test
+	void aSharePointDownloadUrlLosesItsSignatureAndKeepsItsAddress() {
+		String error = "GET request to https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=abc"
+				+ "&tempauth=v1.c2hhcmVwb2ludC1zaWduYXR1cmU&ApiVersion=2.0 returned HTTP 403";
+
+		assertEquals("GET request to https://contoso.sharepoint.com/_layouts/15/download.aspx?UniqueId=abc"
+				+ "&tempauth=" + REDACTED + "&ApiVersion=2.0 returned HTTP 403", SecretRedactor.redactError(error));
+	}
+
+	@Test
+	void aSecretThatIsTheFirstParameterOfAUrlIsRedacted() {
+		assertEquals("GET request to https://example.com/download?tempauth=" + REDACTED + "&chunk=1 failed",
+				SecretRedactor.redactError(
+						"GET request to https://example.com/download?tempauth=v1.abcdefgh&chunk=1 failed"));
+		assertEquals("Failed to execute GET request to http://localhost:8080/x?access_token=" + REDACTED,
+				SecretRedactor.redactError(
+						"Failed to execute GET request to http://localhost:8080/x?access_token=opaque123"));
+	}
+
+	@Test
+	void aJsonWebTokenOnItsOwnIsRedacted() {
+		String token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.c2lnbmF0dXJlLXZhbHVl";
+
+		assertEquals("the session " + REDACTED + " expired",
+				SecretRedactor.redactError("the session " + token + " expired"));
+		assertEquals("https://outlook.office.com/api/v2.0/AttachmentSessions('1')?authtoken=" + REDACTED,
+				SecretRedactor.redactError(
+						"https://outlook.office.com/api/v2.0/AttachmentSessions('1')?authtoken=" + token));
+	}
+
+	@Test
+	void aPagingTokenThatIsTheFirstParameterIsRedactedToo() {
+		assertEquals("GET request to https://graph.microsoft.com/v1.0/me/messages?$skiptoken=" + REDACTED
+				+ "&$top=5 failed", SecretRedactor.redactError(
+						"GET request to https://graph.microsoft.com/v1.0/me/messages?$skiptoken=abc123&$top=5 failed"));
+	}
+
+	@Test
+	void aSecretInUrlInsideEscapedJsonKeepsTheEscapedQuote() {
+		assertEquals("{\"url\":\"https://x/f?tempauth=" + REDACTED + "\\\"}", SecretRedactor
+				.redactError("{\"url\":\"https://x/f?tempauth=abc\\\"}"));
+	}
+
+	@Test
+	void aGraphErrorWithoutTokensIsLeftAlone() {
+		String error = "GET request to https://graph.microsoft.com/v1.0/me/messages?$select=id,subject returned "
+				+ "HTTP 404. Response body: {\"error\":{\"code\":\"ErrorItemNotFound\"}}";
+
+		assertSame(error, SecretRedactor.redactError(error));
+	}
+
+	@Test
+	void anExceptionIsCopiedWithoutTheSecretsInItOrItsCauses() {
+		record("database-two", "PASSWORD", "wJalrXUtnFEMI");
+		IOException cause = new IOException("no host in odd'url;secret");
+		SQLException error = new SQLException("login failed for wJalrXUtnFEMI", cause);
+
+		Exception copy = SecretRedactor.redactException(error, "odd'url;secret", null, "in");
+
+		assertEquals("java.sql.SQLException: login failed for " + REDACTED, copy.getMessage());
+		assertEquals("java.io.IOException: no host in " + REDACTED, copy.getCause().getMessage());
+		assertArrayEquals(error.getStackTrace(), copy.getStackTrace());
+		assertArrayEquals(cause.getStackTrace(), copy.getCause().getStackTrace());
+		assertNull(copy.getCause().getCause());
 	}
 
 	private void record(String owner, String key, String value) {

@@ -330,7 +330,13 @@ class PptxInspectionUnitTests {
         byte[] converted = pdf(1);
         try (var permissions = mockStatic(prerna.auth.utils.SecurityEngineUtils.class);
                 var metadata = mockStatic(prerna.auth.utils.SecurityModelMetadataUtils.class);
-                var utility = mockStatic(prerna.util.Utility.class);
+                // only the model and the settings are stand-ins, so paths are checked for real
+                var utility = mockStatic(prerna.util.Utility.class, call -> switch (call.getMethod().getName()) {
+                    case "getModel" -> engineId.equals(call.getArgument(0)) ? model : null;
+                    case "getDIHelperProperty" -> SemossPptxInspector.DEFAULT_MODEL_PROPERTY.equals(call.getArgument(0))
+                            ? "deployment-default" : null;
+                    default -> call.callRealMethod();
+                });
                 var rooms = mockStatic(prerna.engine.impl.model.RoomUtils.class);
                 var cluster = mockStatic(prerna.cluster.util.ClusterUtil.class);
                 var uno = mockConstruction(prerna.util.unoserver.Unoserver.class, (mock, context) -> {
@@ -341,9 +347,6 @@ class PptxInspectionUnitTests {
             permissions.when(() -> prerna.auth.utils.SecurityEngineUtils.getEngineType(engineId)).thenReturn(prerna.engine.api.IEngine.CATALOG_TYPE.MODEL);
             metadata.when(() -> prerna.auth.utils.SecurityModelMetadataUtils.getModelMetadata(engineId))
                     .thenReturn(Map.of("inputModalities", List.of("TEXT", "IMAGE")));
-            utility.when(() -> prerna.util.Utility.getModel(engineId)).thenReturn(model);
-            utility.when(() -> prerna.util.Utility.getDIHelperProperty(SemossPptxInspector.DEFAULT_MODEL_PROPERTY)).thenReturn("deployment-default");
-            utility.when(() -> prerna.util.Utility.resolveContainedFile(anyString(), anyString())).thenCallRealMethod();
             rooms.when(() -> prerna.engine.impl.model.RoomUtils.createRoomForStatelessAsk(anyString(), eq(insight), eq(model),
                     anyString(), isNull(), isNull(), isNull(), isNull(), eq("parent-room"))).thenReturn(room);
             JSONObject result = SemossPptxInspector.inspect(root,

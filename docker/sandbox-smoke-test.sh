@@ -12,7 +12,8 @@ PY_DIR="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/py}"
 # same exclusions as Dockerfile.sandbox.dockerignore
 py_sha() {
   find . -type f -name '*.py' -not -path '*/__pycache__/*' -not -path './.pytest_cache/*' \
-    -not -path './.continue/*' -not -path '*.egg-info/*' -print0 \
+    -not -path './.continue/*' -not -path '*.egg-info/*' -not -path './testing/*' \
+    -not -path './install_config/.venv/*' -print0 \
     | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
 }
 

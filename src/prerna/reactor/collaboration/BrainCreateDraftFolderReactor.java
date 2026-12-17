@@ -37,7 +37,7 @@ import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.execptions.SemossPixelException;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// BrainCreateDraftFolder(name=["Teamwork Drafts"], inInbox=[true]);
+// BrainCreateDraftFolder(name=["Reply drafts"], inInbox=[true]);
 // Makes the Outlook folder, or finds the one of that name; the caller saves it as the draft folder setting
 public class BrainCreateDraftFolderReactor extends AbstractCollaborationReactor {
 

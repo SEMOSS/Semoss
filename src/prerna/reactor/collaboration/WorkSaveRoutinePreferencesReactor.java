@@ -72,8 +72,8 @@ public class WorkSaveRoutinePreferencesReactor extends AbstractCollaborationReac
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Changes the preferences of one of the owner's routines: the daily inbox brief, the weekly meeting "
-						+ "agendas, or event planning. This is the free text of the Preferences box in Routines. The "
+				"Changes the preferences of the owner's daily inbox brief. "
+						+ "This is the free text of the Preferences box in Routines. The "
 						+ "routine reads it on every run and never reads memories, so use this, not a memory, when the "
 						+ "owner says how that routine's results should be from now on. The Routine preferences section "
 						+ "of your instructions gives each routine's current text and what it can shape. The owner "

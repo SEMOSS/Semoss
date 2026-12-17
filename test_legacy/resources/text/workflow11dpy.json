@@ -1,8 +1,0 @@
-{
-    "isMeta": false,
-    "operationType": [
-        "ERROR"
-    ],
-    "output": "\nMake sure you have all the following R libraries installed:\nranger\nmissRanger\n",
-    "pixelExpression": "FRAMEUNITTEST | RunRandomForest ( classify = [ MovieBudget ] , attributes = [ \"Genre\" , \"Revenue_Domestic\" , \"Revenue_International\" ] , options = [ \"na.action=na.omit\" , \"importance=TRUE\" , \"ntree=1000\" ] ) | GetRFResults ( requestItem = [ VarImp ] , panel = [ 777 ] ) ;"
-}

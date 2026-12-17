@@ -55,6 +55,7 @@ import com.google.gson.reflect.TypeToken;
 import prerna.auth.User;
 import prerna.collaboration.CollaborationAgentTools;
 import prerna.collaboration.CollaborationRunMode;
+import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.engine.api.ToolExecutionResult;
 import prerna.engine.impl.model.IRoomWriteGuard;
 import prerna.engine.impl.model.Room;
@@ -75,6 +76,7 @@ import prerna.reactor.agent.exceptions.AgentCancelledException;
 import prerna.reactor.agent.exceptions.AgentInputRequiredException;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.RunMCPToolReactor;
+import prerna.reactor.agent.run.AgentRunSteering;
 import prerna.reactor.agent.run.DeferredAgentTools;
 import prerna.reactor.agent.run.HumanDelegationService;
 import prerna.reactor.agent.stream.AgentRunStreamService;
@@ -271,6 +273,8 @@ final class HarnessToolExecutor {
 		if (ctx.getAgentConfig().getFinishingTurns() > 0 && state.getIterations() >= ctx.getMaxTurns()) {
 			nextParams.put("tool_choice", "none");
 		}
+		// What the person sent while the run worked, when this call can read it
+		AgentRunSteering waiting = SemossAgentHarness.waitingMessages(ctx, state);
 		// The live stream closes the previous call's text, and the progress shows
 		// a model call running
 		AgentRunStreamService.get().beginModelCall(ctx.getRunId());
@@ -278,9 +282,13 @@ final class HarnessToolExecutor {
 		try {
 			try {
 				// The follow-up call: the model reads the saved results with the run's
-				// status after them. The room stays locked for the call
-				nextModelResp = room.continueAfterToolExecutionResultsWithRuntimeContext(nextParams, parentMsgId,
-						ctx.getModelEngine(), ctx.getInsight(), state.systemPrompt(), state.runtimeContext());
+				// status after them, or with what the person sent in its place. The room
+				// stays locked for the call
+				nextModelResp = waiting == null
+						? room.continueAfterToolExecutionResultsWithRuntimeContext(nextParams, parentMsgId,
+								ctx.getModelEngine(), ctx.getInsight(), state.systemPrompt(), state.runtimeContext())
+						: room.continueAfterToolExecutionResultsWithUserMessages(nextParams, parentMsgId,
+								ctx.getModelEngine(), ctx.getInsight(), state.systemPrompt(), waiting);
 			} catch (RuntimeException e) {
 				// too big for the context: fork with the largest results stubbed and retry once
 				AskErrorModelEngineResponse overflow = SemossModelEngineException.contextOverflowError(e);
@@ -294,9 +302,12 @@ final class HarnessToolExecutor {
 				if (SemossAgentHarness.forkOversizedToolResults(ctx, parentMsgId) == 0) {
 					throw e;
 				}
-				// The retry reads the fork, where the largest results are a short note
+				// The retry reads the fork, where the largest results are a short note. The
+				// fork holds what the person sent, when the first try saved it, so the retry
+				// reads no more messages and adds no status
 				nextModelResp = room.continueAfterToolExecutionResultsWithRuntimeContext(nextParams, parentMsgId,
-						ctx.getModelEngine(), ctx.getInsight(), state.systemPrompt(), state.runtimeContext());
+						ctx.getModelEngine(), ctx.getInsight(), state.systemPrompt(),
+						waiting == null ? state.runtimeContext() : null);
 			}
 		} finally {
 			// The progress shows the model call ended, however it ended
@@ -733,6 +744,9 @@ final class HarnessToolExecutor {
 		String twinRefusal = twinRefusal(ctx, tc.rawToolName);
 		if (twinRefusal != null) {
 			return new ToolExecOutcome(twinRefusal, false);
+		}
+		if (!WorkExecutiveEmailRoutine.allowsTool(ctx.getRoom(), tc.rawToolName)) {
+			return new ToolExecOutcome("This tool is unavailable in this room. Nothing was run.", false);
 		}
 		// A scheduled routine has nobody to approve an ask tool, so it is refused
 		if (CollaborationRunMode.isRoutine(ctx.getRoom()) && isAskTool(tc.toolCall)) {

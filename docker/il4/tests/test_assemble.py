@@ -71,6 +71,25 @@ class AssemblyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "JDBC baseline"):
                     overlay_jdbc(library, files)
 
+    def test_jdbc_overlay_skips_a_library_already_at_or_above_the_target(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            library, files = self.jdbc_fixtures(Path(temporary))
+            for old, coordinate in JDBC_OVERLAYS:
+                (library / old).unlink()
+                _, artifact, version, _ = coordinate.split(":")
+                (library / (artifact + "-" + version + ".1.jar")).write_bytes(b"newer than the overlay")
+            before = sorted(path.name for path in library.iterdir())
+            self.assertEqual(overlay_jdbc(library, files), [])
+            self.assertEqual(sorted(path.name for path in library.iterdir()), before)
+
+    def test_jdbc_overlay_still_rejects_a_library_older_than_the_target_with_an_unexpected_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            library, files = self.jdbc_fixtures(Path(temporary))
+            old, coordinate = JDBC_OVERLAYS[0]
+            (library / old).rename(library / (coordinate.split(":")[1] + "-1.0.0.jar"))
+            with self.assertRaisesRegex(ValueError, "JDBC baseline"):
+                overlay_jdbc(library, files)
+
     def test_archive_paths(self):
         self.assertEqual(archive_path("bundle/WEB-INF/lib/a.jar", "bundle"),
                          "WEB-INF/lib/a.jar")
@@ -246,9 +265,9 @@ class AssemblyTests(unittest.TestCase):
             base = Path(temporary)
             files = {}
             tomcat = base / "tomcat.tar.gz"
-            make_tar(tomcat, {"apache-tomcat-11.0.29/webapps/ROOT/index.html": b"remove",
-                             "apache-tomcat-11.0.29/bin/catalina.sh": b"test"})
-            files["org.apache.tomcat:tomcat:11.0.29:tar.gz"] = tomcat
+            make_tar(tomcat, {"apache-tomcat-11.0.30/webapps/ROOT/index.html": b"remove",
+                             "apache-tomcat-11.0.30/bin/catalina.sh": b"test"})
+            files["org.apache.tomcat:tomcat:11.0.30:tar.gz"] = tomcat
             home = base / "home.tar.gz"
             make_tar(home, {"semoss-0.0.1-SNAPSHOT/RDF_Map.prop":
                            b"USE_PYTHON false\nPYTHONHOME /missing\n"
@@ -274,7 +293,7 @@ class AssemblyTests(unittest.TestCase):
             standard = zip_bytes({"org/bouncycastle/Test.class": b"test"})
             entries = {"monolith-0.0.1-SNAPSHOT/WEB-INF/lib/bcprov-jdk18on-1.78.1.jar": standard,
                        "monolith-0.0.1-SNAPSHOT/WEB-INF/lib/snowflake-jdbc-4.3.4.jar": standard,
-                       "monolith-0.0.1-SNAPSHOT/WEB-INF/lib/sqlite-jdbc-3.43.2.1.jar":
+                       "monolith-0.0.1-SNAPSHOT/WEB-INF/lib/sqlite-jdbc-3.55.0.0.jar":
                        zip_bytes({"org/sqlite/native/Linux/x86_64/libsqlitejdbc.so": b"native fixture"}),
                        "monolith-0.0.1-SNAPSHOT/WEB-INF/lib/app.jar": zip_bytes({"App.class": b"test"})}
             jdbc_library, jdbc_files = self.jdbc_fixtures(base)

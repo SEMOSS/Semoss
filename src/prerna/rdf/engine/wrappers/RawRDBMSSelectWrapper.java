@@ -546,12 +546,22 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 				if (queryT != null) {
 					queryT.setQuery(query);
 				}
-				resultSet = statement.executeQuery();
+				try {
+					resultSet = statement.executeQuery();
+					if (resultSet.next()) {
+						this.numRows = resultSet.getLong(1);
+					}
+				} catch (SQLException e) {
+					// Elasticsearch cannot count over a query
+					// that groups, aggregates or has a limit
+					if (this.engine == null
+							|| ((IRDBMSEngine) this.engine).getDbType() != RdbmsTypeEnum.ELASTIC_SEARCH) {
+						throw e;
+					}
+					this.numRows = readAndCountRows(connection);
+				}
 				if (queryT != null) {
 					queryT.setEndTimeNow();
-				}
-				if (resultSet.next()) {
-					this.numRows = resultSet.getLong(1);
 				}
 			} catch (SQLException e) {
 				if (queryT != null) {
@@ -570,6 +580,24 @@ public class RawRDBMSSelectWrapper extends AbstractWrapper implements IRawSelect
 			}
 		}
 		return this.numRows;
+	}
+
+	/**
+	 * Count the rows of the query by reading each one
+	 * 
+	 * @param connection the connection to run the query on
+	 * @return the number of rows
+	 * @throws SQLException if the query fails
+	 */
+	private long readAndCountRows(Connection connection) throws SQLException {
+		long rows = 0;
+		try (PreparedStatement statement = connection.prepareStatement(this.query);
+				ResultSet resultSet = statement.executeQuery()) {
+			while (resultSet.next()) {
+				rows++;
+			}
+		}
+		return rows;
 	}
 
 	@Override

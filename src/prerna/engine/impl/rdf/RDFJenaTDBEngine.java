@@ -37,7 +37,6 @@ import java.util.Hashtable;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Vector;
 
 import org.apache.jena.datatypes.xsd.XSDDatatype;
@@ -67,12 +66,14 @@ import org.apache.logging.log4j.Logger;
 import prerna.engine.api.IDatabaseEngine;
 import prerna.engine.api.IRDFDatabase;
 import prerna.engine.impl.AbstractDatabaseEngine;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
 /**
- * References the RDF source and uses the Jena API to query a database stored in an RDF file
+ * References the RDF source and uses the Jena API to query a database stored in
+ * an RDF file
  */
 public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFDatabase {
 
@@ -89,44 +90,50 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	private String baseURI = null;
 
 	/**
-	 * Opens a database as defined by its properties file.  What is included in the properties file is dependent on the type of 
-	 * engine that is being initiated.  This is the function that first initializes an engine with the property file at the very 
-	 * least defining the data store.
-	 * @param smssProp contains all information regarding the data store and how the engine should be instantiated.  Dependent on 
-	 * what type of engine is being instantiated.
-	 * @throws Exception 
+	 * Opens a database as defined by its properties file. What is included in the
+	 * properties file is dependent on the type of engine that is being initiated.
+	 * This is the function that first initializes an engine with the property file
+	 * at the very least defining the data store.
+	 * 
+	 * @param smssProp contains all information regarding the data store and how the
+	 *                 engine should be instantiated. Dependent on what type of
+	 *                 engine is being instantiated.
+	 * @throws Exception
 	 */
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
-		this.fileLocation = EngineUtility.getSpecificEngineBaseFolder(this.getCatalogType(), this.getEngineId(), this.getEngineName());
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
+		this.fileLocation = EngineUtility.getSpecificEngineBaseFolder(this.getCatalogType(), this.getEngineId(),
+				this.getEngineName());
 		this.fileLocation += "/data";
 		this.baseURI = smssProp.getProperty(Constants.RDF_FILE_BASE_URI);
 		this.dataset = TDB2Factory.connectDataset(this.fileLocation);
 		this.connected = true;
 	}
-	
+
 	private Model getInferredModel() {
-		if(this.inferredModel == null) {
+		if (this.inferredModel == null) {
 			// Get the default model from the dataset
-	        Model tdbModel = dataset.getDefaultModel();
-			 // Create an RDFS reasoner
-	        Reasoner reasoner = ReasonerRegistry.getRDFSReasoner();
-	        // Create an inferred model by binding the reasoner to the TDB2 model
-	        this.inferredModel = ModelFactory.createInfModel(reasoner, tdbModel);
+			Model tdbModel = dataset.getDefaultModel();
+			// Create an RDFS reasoner
+			Reasoner reasoner = ReasonerRegistry.getRDFSReasoner();
+			// Create an inferred model by binding the reasoner to the TDB2 model
+			this.inferredModel = ModelFactory.createInfModel(reasoner, tdbModel);
 		}
 		return this.inferredModel;
 	}
-	
+
 	/**
-	 * Closes the data base associated with the engine.  This will prevent further changes from being made in the data store and 
-	 * safely ends the active transactions and closes the engine.
-	 * @throws IOException 
+	 * Closes the data base associated with the engine. This will prevent further
+	 * changes from being made in the data store and safely ends the active
+	 * transactions and closes the engine.
+	 * 
+	 * @throws IOException
 	 */
 	@Override
 	public void close() throws IOException {
 		super.close();
-		if(this.inferredModel != null) {
+		if (this.inferredModel != null) {
 			this.inferredModel.close();
 		}
 		this.dataset.close();
@@ -134,11 +141,15 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Runs the passed string query against the engine as a SELECT query.  The query passed must be in the structure of a SELECT 
-	 * SPARQL query and the result format will depend on the engine type.
-	 * @param query the string version of the SELECT query to be run against the engine
-
-	 * @return triple query results that can be displayed as a grid */
+	 * Runs the passed string query against the engine as a SELECT query. The query
+	 * passed must be in the structure of a SELECT SPARQL query and the result
+	 * format will depend on the engine type.
+	 * 
+	 * @param query the string version of the SELECT query to be run against the
+	 *              engine
+	 * 
+	 * @return triple query results that can be displayed as a grid
+	 */
 	@Override
 	public Object execQuery(String query) {
 		Map<String, Object> map = new HashMap<>();
@@ -148,37 +159,37 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 			Model inferredModel = getInferredModel();
 			Query q2 = QueryFactory.create(query);
 			QueryExecution qexec = QueryExecutionFactory.create(q2, inferredModel);
-			if(q2.isSelectType()){
+			if (q2.isSelectType()) {
 				ResultSet rs = qexec.execSelect();
 				map.put(QUERY_RETURN, rs);
-			}
-			else if(q2.isConstructType()){
+			} else if (q2.isConstructType()) {
 				Model resultModel = qexec.execConstruct();
 				map.put(QUERY_RETURN, resultModel);
-			}
-			else if(q2.isAskType()){
-				Boolean bool = qexec.execAsk() ;
+			} else if (q2.isAskType()) {
+				Boolean bool = qexec.execAsk();
 				map.put(QUERY_RETURN, bool);
-			}
-			else {
+			} else {
 				this.dataset.end();
 				return null;
 			}
-		} catch(Exception e) {
-			classLogger.error(Constants.STACKTRACE, e);
+		} catch (Exception e) {
+			classLogger.error("Failed to run SPARQL query {} on engine {}", Utility.cleanLogString(query),
+					this.engineId, e);
 			this.dataset.end();
 			throw e;
 		}
-		
+
 		return map;
 	}
 
 	/**
-	 * Runs the passed string query against the engine as an INSERT query.  The query passed must be in the structure of an INSERT 
-	 * SPARQL query or an INSERT DATA SPARQL query 
-	 * and there are no returned results.  The query will result in the specified triples getting added to the 
-	 * data store.
-	 * @param query the INSERT or INSERT DATA SPARQL query to be run against the engine
+	 * Runs the passed string query against the engine as an INSERT query. The query
+	 * passed must be in the structure of an INSERT SPARQL query or an INSERT DATA
+	 * SPARQL query and there are no returned results. The query will result in the
+	 * specified triples getting added to the data store.
+	 * 
+	 * @param query the INSERT or INSERT DATA SPARQL query to be run against the
+	 *              engine
 	 */
 	@Override
 	public void insertData(String query) {
@@ -215,38 +226,48 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Processes a SELECT query just like {@link #execSelectQuery(String)} but gets the results in the exact format that the database stores them.
-	 * This is important for things like param values so that we can take the returned value and fill the main query without needing modification
+	 * Processes a SELECT query just like {@link #execSelectQuery(String)} but gets
+	 * the results in the exact format that the database stores them. This is
+	 * important for things like param values so that we can take the returned value
+	 * and fill the main query without needing modification
+	 * 
 	 * @param sparqlQuery the SELECT SPARQL query to be run against the engine
-	 * @return the Vector of Strings representing the full uris of all of the query results */
+	 * @return the Vector of Strings representing the full uris of all of the query
+	 *         results
+	 */
 	public Vector<Object> getCleanSelect(String sparqlQuery) {
-		// run the query 
+		// run the query
 		// convert to string
-		Vector <Object> retString = new Vector<>();
+		Vector<Object> retString = new Vector<>();
 		Map<String, Object> map = (Map<String, Object>) execQuery(sparqlQuery);
 		ResultSet rs = (ResultSet) map.get(QUERY_RETURN);
 
 		// gets only the first variable
 		Iterator<String> varIterator = rs.getResultVars().iterator();
 		String varName = varIterator.next();
-		while(rs.hasNext()) {
+		while (rs.hasNext()) {
 			QuerySolution row = rs.next();
-			retString.addElement(row.get(varName)+"");
+			retString.addElement(row.get(varName) + "");
 		}
 		return retString;
 	}
 
 	/**
-	 * Uses a type URI to get the URIs of all instances of that type. These instance URIs are returned as the Vector of Strings.
-	 * @param type The full URI of the node type that we want to get the instances of
-	 * @return the Vector of Strings representing the full uris of all of the instances of the passed in type */
+	 * Uses a type URI to get the URIs of all instances of that type. These instance
+	 * URIs are returned as the Vector of Strings.
+	 * 
+	 * @param type The full URI of the node type that we want to get the instances
+	 *             of
+	 * @return the Vector of Strings representing the full uris of all of the
+	 *         instances of the passed in type
+	 */
 	public Vector<Object> getEntityOfType(String type) {
 		// Get query from smss
 		// If the query is not there, get from RDFMap
 		// Fill query with type
 		// run through getCleanSelect()
 		String query = this.getProperty(Constants.TYPE_QUERY);
-		if(query == null){
+		if (query == null) {
 			query = Utility.getDIHelperProperty(Constants.TYPE_QUERY);
 		}
 		Map<String, List<Object>> paramHash = new Hashtable<String, List<Object>>();
@@ -259,10 +280,13 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Returns whether or not an engine is currently connected to the data store.  The connection becomes true when {@link #open(String)} 
-	 * is called and the connection becomes false when {@link #close()} is called.
-
-	 * @return true if the engine is connected to its data store and false if it is not */
+	 * Returns whether or not an engine is currently connected to the data store.
+	 * The connection becomes true when {@link #open(String)} is called and the
+	 * connection becomes false when {@link #close()} is called.
+	 * 
+	 * @return true if the engine is connected to its data store and false if it is
+	 *         not
+	 */
 	@Override
 	public boolean isConnected() {
 		return connected;
@@ -284,13 +308,14 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	}
 
 	/**
-	 * Handles the transaction for a single triple to be added/removed from the dataset
-	 * @param args array contains the following
-	 * 				subject String - RDF Subject
-	 * 				predicate String - RDF Predicate
-	 * 				object Object - RDF Object
-	 * 				concept boolean - True if the statement is a concept (URI), False if it is a property (Literal)
-	 * @param add	if we are adding or removing the triple
+	 * Handles the transaction for a single triple to be added/removed from the
+	 * dataset
+	 * 
+	 * @param args array contains the following subject String - RDF Subject
+	 *             predicate String - RDF Predicate object Object - RDF Object
+	 *             concept boolean - True if the statement is a concept (URI), False
+	 *             if it is a property (Literal)
+	 * @param add  if we are adding or removing the triple
 	 */
 	private void processStatement(Object[] args, boolean add) {
 		this.dataset.begin(ReadWrite.WRITE);
@@ -301,12 +326,12 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 			this.dataset.end();
 		}
 	}
-	
+
 	@Override
 	public void bulkInsert(List<Object[]> args) {
 		this.dataset.begin(ReadWrite.WRITE);
 		try {
-			for(Object[] obj : args) {
+			for (Object[] obj : args) {
 				processTriple(obj, true);
 			}
 			this.dataset.commit();
@@ -320,30 +345,30 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	public void bulkRemoval(List<Object[]> args) {
 		this.dataset.begin(ReadWrite.WRITE);
 		try {
-			for(Object[] obj : args) {
+			for (Object[] obj : args) {
 				processTriple(obj, false);
 			}
 			this.dataset.commit();
 			this.inferredModel = null;
 		} finally {
 			this.dataset.end();
-		}	
+		}
 	}
-	
+
 	/**
 	 * Adds or removes a single triple - no transaction management
-	 * @param args array contains the following
-	 * 				subject String - RDF Subject
-	 * 				predicate String - RDF Predicate
-	 * 				object Object - RDF Object
-	 * 				concept boolean - True if the statement is a concept (URI), False if it is a property (Literal)
-	 * @param add	if we are adding or removing the triple
+	 * 
+	 * @param args array contains the following subject String - RDF Subject
+	 *             predicate String - RDF Predicate object Object - RDF Object
+	 *             concept boolean - True if the statement is a concept (URI), False
+	 *             if it is a property (Literal)
+	 * @param add  if we are adding or removing the triple
 	 */
 	private void processTriple(Object[] args, boolean add) {
 		Model jenaModel = this.dataset.getDefaultModel();
 
-		String subject = args[0]+"";
-		String predicate = args[1]+"";
+		String subject = args[0] + "";
+		String predicate = args[1] + "";
 		Object object = args[2];
 		Boolean concept = (Boolean) args[3];
 
@@ -362,28 +387,28 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 
 		RDFNode newObject = null;
 
-		if(concept) {
+		if (concept) {
 			String objString = Utility.cleanString((object + "").trim(), false);
 			newObject = jenaModel.createResource(objString);
 		} else {
-			if(object instanceof Number) {
+			if (object instanceof Number) {
 				classLogger.debug("Found Double " + object);
-				newObject = ResourceFactory.createTypedLiteral( ((Number) object).doubleValue() );
-			} else if(object instanceof Date) {
+				newObject = ResourceFactory.createTypedLiteral(((Number) object).doubleValue());
+			} else if (object instanceof Date) {
 				classLogger.debug("Found Date " + object);
 				DateFormat df = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss");
 				String date = df.format(object);
 				newObject = ResourceFactory.createTypedLiteral(date, XSDDatatype.XSDdateTime);
-			} else if(object instanceof Boolean) {
+			} else if (object instanceof Boolean) {
 				classLogger.debug("Found Boolean " + object);
 				newObject = ResourceFactory.createTypedLiteral((Boolean) object);
 			} else {
 				classLogger.debug("Found String " + object);
-				newObject = ResourceFactory.createTypedLiteral(object+"");
+				newObject = ResourceFactory.createTypedLiteral(object + "");
 			}
 		}
 
-		if(add) {
+		if (add) {
 			jenaModel.add(newSub, newPred, newObject);
 		} else {
 			jenaModel.remove(newSub, newPred, newObject);
@@ -393,7 +418,7 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 	public Dataset getDataset() {
 		return this.dataset;
 	}
-	
+
 	@Override
 	public void infer() {
 //		// Get the default model from the dataset
@@ -412,11 +437,11 @@ public class RDFJenaTDBEngine extends AbstractDatabaseEngine implements IRDFData
 //        	this.dataset.end();
 //        }
 	}
-	
+
 	@Override
 	public void exportDB() throws Exception {
 		// do nothing
-		
+
 	}
-	
+
 }

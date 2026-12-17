@@ -3,7 +3,6 @@
 
 # Compilation folder
 target/
-dependency-reduced-pom.xml
 
 # Log file
 *.log
@@ -83,14 +82,6 @@ InsightCache/*
 # Don't track anything but the .gitkeep folder in CSV_Insights. This is redundant but having .gitkeep is helpful reminder not to delete this folder
 InsightCache/CSV_Insights/*
 !InsightCache/CSV_Insights/.gitkeep
-
-# test resources
-test/resources/RDF_MAP.prop
-
-# Mailpit binary lives next to the README (user-installed, see fixture readme)
-test/resources/mailpit/mailpit
-test/resources/mailpit/mailpit.exe
-test/resources/mailpit/mailpit.log
 
 # Python Virtual Environments 
 venv/*
