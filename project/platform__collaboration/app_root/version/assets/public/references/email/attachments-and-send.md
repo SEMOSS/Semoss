@@ -32,30 +32,20 @@ After a successful result, state that the files were added to the email editor.
 If the editor reports an attachment loading failure, address it before requesting
 send. Do not claim that the mailbox draft was saved or delivered.
 
-## Request sending through the owner flow
+## Sending is the owner's
 
-Use `SendEmail` only when the owner asks to send. For an open email, pass only
-`openEmailId`. If no email is open, compose it first, then use the current editor ID
-when available. Never guess an ID or manufacture a mailbox `draftId`.
-
-```json
-{"openEmailId":"<openEmail.id from context>"}
-```
-
-`SendEmail` waits for the owner. Pressing Send in the editor saves the current draft
-and approves its actual content. Until a result proves success, report the pending
-state. A request to send, an approval card, or `ComposeEmail.shown` is not proof of
-delivery. Only report sent after a successful send result.
+You cannot send email. When the owner asks to send, write the email with `ComposeEmail`
+if none is open yet, then tell them to press Send in the editor. Pressing Send saves the
+current draft and sends its actual content. Never guess an ID, manufacture a mailbox
+`draftId`, or use a provider's send tool or Python/Pixel to bypass the editor. A
+`ComposeEmail.shown` result is not proof of delivery; the owner sends from the editor.
 
 ## Rejection, cancellation, and failure
 
-If the owner rejects or cancels Send, stop. Do not issue another SendEmail, call a
-provider's send tool, or use Python/Pixel to bypass the decision. Continue with a
-requested revision, or ask briefly what they want changed when that is missing.
-A new send attempt needs a new explicit request from the owner.
+If the owner turns the email down, stop. Do not call a provider's send tool or use
+Python/Pixel to bypass the decision. Continue with a requested revision, or ask briefly
+what they want changed when that is missing.
 
-On a timeout or ambiguous provider response, report that delivery is unconfirmed.
-Use an available read/status tool if it can resolve the outcome; do not blindly
-resend and risk duplicate mail. On a clear failure, report the cause and preserve
-the editable draft for correction. Keep saving, attaching, approval, and sending
-as distinct states in the final answer.
+On a clear failure of `ComposeEmail` or an attachment, report the cause and preserve
+the editable draft for correction. Keep composing, attaching, and sending as distinct
+states in the final answer: only the owner sends.

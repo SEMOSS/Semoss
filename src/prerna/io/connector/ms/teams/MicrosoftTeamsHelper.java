@@ -148,7 +148,7 @@ public class MicrosoftTeamsHelper {
 	}
 
 	/**
-	 * Lists the channels within a Microsoft Team.
+	 * Lists the channels within a Microsoft Team across all Graph pages.
 	 *
 	 * @param accessToken Microsoft Graph access token for the user
 	 * @param teamId      id of the team whose channels are listed
@@ -164,11 +164,9 @@ public class MicrosoftTeamsHelper {
 
 		try {
 			requireValue(teamId, "Team ID is required to list Microsoft Teams channels.");
-			Map<String, String> headers = MicrosoftLoginUtils.getBearerHeader(accessToken);
 			String url = String.format(CHANNELS, ConnectorGuards.segment(teamId));
-			String response = HttpHelperUtility.getRequest(url, headers, null, null, null);
 			List<Map<String, Object>> channels = new ArrayList<>();
-			for (Map<String, Object> channel : getValueList(response)) {
+			for (Map<String, Object> channel : MicrosoftTeamsMessageHelper.getPagedValues(accessToken, url, limit)) {
 				Map<String, Object> map = new HashMap<>();
 				map.put(ID, channel.get(ID));
 				map.put(DISPLAY_NAME, channel.get(DISPLAY_NAME));
@@ -176,9 +174,6 @@ public class MicrosoftTeamsHelper {
 				map.put(MEMBERSHIP_TYPE, channel.get(MEMBERSHIP_TYPE));
 				map.put(WEB_URL, channel.get(WEB_URL));
 				channels.add(map);
-				if (limit > 0 && channels.size() >= limit) {
-					break;
-				}
 			}
 			return channels;
 		} catch (Exception e) {

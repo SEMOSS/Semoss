@@ -59,6 +59,7 @@ import javax.net.ssl.SSLContext;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.config.Configurable;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.util.Timeout;
 import org.junit.jupiter.api.AfterEach;
@@ -72,12 +73,15 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 
 import prerna.auth.AccessToken;
+import prerna.usertracking.AuditSanitizer;
 import prerna.util.Constants;
 import prerna.util.InternalUtility;
 
 class HttpHelperUtilityUnitTests {
 
 	private static final Duration LIMIT = Duration.ofSeconds(10);
+	/** An unsigned JSON web token, shaped like the Microsoft access token of a user. */
+	private static final String USER_TOKEN = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.";
 
 	private final AtomicInteger requests = new AtomicInteger();
 	private HttpServer server;
@@ -194,6 +198,74 @@ class HttpHelperUtilityUnitTests {
 		assertEquals(429, post.getStatusCode());
 		assertTrue(get.getMessage().contains("returned HTTP 429"));
 		assertTrue(get.getMessage().contains("slow down"));
+	}
+
+	@Test
+	void aFailedUploadToASignedSharePointUrlDoesNotQuoteItsSignature() {
+		String signature = "v1.c2hhcmVwb2ludC1zaWduYXR1cmU";
+		HttpStatusException failed = assertThrows(HttpStatusException.class,
+				() -> HttpHelperUtility.putRequestBytesBody(baseUrl + "/busy?tempauth=" + signature + "&chunk=1",
+						null, new byte[] { 1 }, ContentType.APPLICATION_OCTET_STREAM, null, null, null));
+
+		assertFalse(failed.getMessage().contains(signature), failed.getMessage());
+		assertTrue(failed.getMessage().contains("/busy?tempauth=" + AuditSanitizer.REDACTED + "&chunk=1"),
+				failed.getMessage());
+		assertTrue(failed.getMessage().contains("returned HTTP 429"), failed.getMessage());
+	}
+
+	@Test
+	void aFailedUploadToAnOutlookSessionDoesNotQuoteTheUsersToken() {
+		HttpStatusException failed = assertThrows(HttpStatusException.class,
+				() -> HttpHelperUtility.putRequestBytesBody(baseUrl + "/busy?authtoken=" + USER_TOKEN, null,
+						new byte[] { 1 }, ContentType.APPLICATION_OCTET_STREAM, null, null, null));
+
+		assertFalse(failed.getMessage().contains(USER_TOKEN), failed.getMessage());
+	}
+
+	@Test
+	void aResponseBodyThatEchoesTheTokenIsRedacted() {
+		server.createContext("/denied",
+				exchange -> reply(exchange, 401, "{\"error\":\"invalid token " + USER_TOKEN + "\"}"));
+
+		HttpStatusException failed = assertThrows(HttpStatusException.class,
+				() -> HttpHelperUtility.getRequest(baseUrl + "/denied", null, LIMIT));
+
+		assertFalse(failed.getMessage().contains(USER_TOKEN), failed.getMessage());
+		assertTrue(failed.getMessage().contains("invalid token " + AuditSanitizer.REDACTED), failed.getMessage());
+	}
+
+	@Test
+	void aSignedUrlThatIsNotAValidUriDoesNotQuoteItsQueryString() {
+		// the space keeps the url from parsing, and the signature has one in it
+		IllegalArgumentException failed = assertThrows(IllegalArgumentException.class,
+				() -> HttpHelperUtility.getRequest(baseUrl + "/download?tempauth=SECRET SIGNATURE&chunk=1", null, LIMIT));
+
+		assertFalse(failed.getMessage().contains("SECRET"), failed.getMessage());
+		assertFalse(failed.getMessage().contains("SIGNATURE"), failed.getMessage());
+		assertFalse(failed.getCause() != null && String.valueOf(failed.getCause().getMessage()).contains("SECRET"));
+		assertTrue(failed.getMessage().contains("/download?[query omitted]"), failed.getMessage());
+	}
+
+	@Test
+	void aConnectionFailureToASignedUrlDoesNotQuoteItsSignature() throws IOException {
+		int closedPort;
+		try (java.net.ServerSocket socket = new java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+			closedPort = socket.getLocalPort();
+		}
+		String signedUrl = "http://127.0.0.1:" + closedPort + "/download?tempauth=v1.c2lnbmF0dXJlLXZhbHVl";
+
+		IllegalArgumentException failed = assertThrows(IllegalArgumentException.class,
+				() -> HttpHelperUtility.getRequest(signedUrl, null, LIMIT));
+
+		assertFalse(failed.getMessage().contains("c2lnbmF0dXJlLXZhbHVl"), failed.getMessage());
+		assertTrue(failed.getMessage().contains("/download?tempauth=" + AuditSanitizer.REDACTED), failed.getMessage());
+	}
+
+	@Test
+	void aUrlWithoutSecretsIsQuotedAsIs() {
+		String url = "https://graph.microsoft.com/v1.0/me/messages?$select=id,subject&$top=10";
+
+		assertEquals(url, HttpHelperUtility.forMessage(url));
 	}
 
 	@Test
