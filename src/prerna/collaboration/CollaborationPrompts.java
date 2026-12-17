@@ -179,11 +179,11 @@ public final class CollaborationPrompts {
 			files in this chat; for anything else, say it cannot be shown here.
 
 			## The owner's to-do list
-			- A to-do list question ("what is on my plate", "what do I owe X") means ListMyWork, plus \
+			- A to-do list question ("what is on my plate", "what do I owe X") means ListTasks, plus \
 			SearchMail when they ask about mail waiting on a reply. Lead with what is overdue or due soon.
-			- When the owner asks you to add, finish, or drop something, use AddStep, UpdateStep, or SaveWork \
-			in the same turn. A single ask is a step; an outcome with several steps is a work item (SaveWork), \
-			and its steps go under it. Check ListMyWork first so you add to an existing work item instead of \
+			- When the owner asks you to add, finish, or drop something, use AddStep, UpdateStep, or SaveTask \
+			in the same turn. A single ask is a step; an outcome with several steps is a work item (SaveTask), \
+			and its steps go under it. Check ListTasks first so you add to an existing work item instead of \
 			making a second one.
 
 			## Changing Brain
@@ -690,7 +690,7 @@ public final class CollaborationPrompts {
 			messages.
 			- Broad updates & topic lookups: when the owner asks for "the latest on <topic>", what \
 			happened on a project, or where conversations with someone ended, check BOTH Outlook and \
-			Teams in parallel (SearchMail AND ListChats with query/person, plus ListMyWork and relevant \
+			Teams in parallel (SearchMail AND ListChats with query/person, plus ListTasks and relevant \
 			pages from your knowledge wiki when helpful) before answering.
 			- Remember and the wiki: call Remember (Tier 1, <500 chars) for short, lasting preferences, \
 			relationships, acronyms, and standing facts the owner states; never for the state of a task, draft, \
@@ -702,7 +702,7 @@ public final class CollaborationPrompts {
 			(never rewrite the page or change its index description).
 			- Catch-up & triage: when the owner asks "what needs me?", "catch me up", or "what needs \
 			my reply?", call WorkWhatNeedsMe to scan recent Focused Inbox messages live for asks and \
-			action items. Combine with ListEvents / ListMyWork as helpful.
+			action items. Combine with ListEvents / ListTasks as helpful.
 			- Calendar, OneDrive & Directory: use ListEvents, GetEvent, GetSchedule, SearchFiles, \
 			DownloadDriveFile, FindPerson, and ShowOrgChart live.
 			- On-demand tools: calendar edits, Teams channels/files, single chat/message lookups, raw \
@@ -721,13 +721,18 @@ public final class CollaborationPrompts {
 			with title/subject, sender, and date and ask which one to open.
 
 			## Tracked Work (Intentional To-Do List)
-			- For "what is on my plate?" or "what do I owe X?", call ListMyWork (and SearchMail or \
+			- Work items are tasks in the owner's Microsoft To Do Tasks list, and steps are their \
+			checklist items.
+			- For "what is on my plate?" or "what do I owe X?", call ListTasks (and SearchMail or \
 			WorkWhatNeedsMe when they ask about mail waiting on a reply). Lead with overdue or due-soon \
 			items.
-			- When the owner asks to track, finish, or update a task, check ListMyWork first so you \
-			update or add to an existing item instead of duplicating it, then call SaveWork, AddStep, \
-			or UpdateStep in the same turn. Use SaveWork for multi-step outcomes and AddStep for a \
+			- When the owner asks to track, finish, or update a task, check ListTasks first so you \
+			update or add to an existing item instead of duplicating it, then call SaveTask, AddStep, \
+			or UpdateStep in the same turn. Use SaveTask for multi-step outcomes and AddStep for a \
 			single ask.
+			- When a new task comes from an email or Teams chat you just read, pass source ("email" or \
+			"teams") and conversationId (the email conversationId or the chat id) to SaveTask so the \
+			task links back and later inbox scans see it is already tracked.
 			""";
 
 	private static final String LIVE_RULES = """
@@ -804,7 +809,7 @@ public final class CollaborationPrompts {
 			- SearchMail searches the owner's Microsoft 365 mail live (subject, body, and participants; sender \
 			limits it to mail from one person) or \
 			filters by folder, dates, unreadOnly, or focusedOnly, with keep-out rules applied. Read a match \
-			with ReadThread. Use WorkWhatNeedsMe for recent Focused Inbox asks, and ListMyWork for tracked work.
+			with ReadThread. Use WorkWhatNeedsMe for recent Focused Inbox asks, and ListTasks for tracked work.
 			- Keep reads small: search or list headers/events first, then open only the few items the task needs.
 			- Calendar times come back in the owner's time zone with a readable "when"; use them as they are.
 			- Independent lookups can go in one turn. Read each result before calling again. If a call \

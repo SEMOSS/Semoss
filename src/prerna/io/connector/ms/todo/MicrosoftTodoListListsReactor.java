@@ -25,32 +25,47 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.collaboration;
+package prerna.io.connector.ms.todo;
 
-import prerna.collaboration.WorkTaskUtils;
-import prerna.reactor.ReactorDefinition;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import prerna.io.connector.ms.AbstractMicrosoftReactor;
+import prerna.io.connector.ms.MicrosoftLoginUtils;
+import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkMergeItems(taskId=["from"], intoTaskId=["into"]);
-public class WorkMergeItemsReactor extends AbstractWorkTaskReactor {
-	private static final String TASK_ID = "taskId";
-	private static final String INTO_TASK_ID = "intoTaskId";
-
-	public WorkMergeItemsReactor() {
-		this.keysToGet = new String[] { TASK_ID, INTO_TASK_ID };
-		this.keyRequired = new int[] { 1, 1 };
-	}
-
-	@Override
-	public NounMetadata execute() {
-		return mapResult(WorkTaskUtils.mergeWork(getUser(), getString(TASK_ID), getString(INTO_TASK_ID)));
-	}
+/**
+ * Lists the signed in user's Microsoft To Do task lists.
+ *
+ * <p>
+ * Required delegated Microsoft Graph scope: {@code Tasks.Read} or {@code Tasks.ReadWrite}.
+ * </p>
+ */
+public class MicrosoftTodoListListsReactor extends AbstractMicrosoftReactor {
 
 	@Override
-	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description(
-				"Merges a duplicate work item into another: its steps, threads, topics and updates move over and the "
-						+ "duplicate closes")
-				.key(TASK_ID, "The duplicate work item's id").key(INTO_TASK_ID, "The work item to keep");
+	protected NounMetadata executeAuthenticated() {
+		String token;
+		try {
+			token = MicrosoftLoginUtils.getValidAccessToken(this.insight.getUser());
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			throw new IllegalStateException(e.getMessage(), e);
+		}
+		List<Map<String, Object>> lists = new ArrayList<>();
+		for (Map<String, Object> list : MicrosoftTodoHelper.listLists(token)) {
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", list.get("id"));
+			row.put("name", list.get("displayName"));
+			row.put("wellknownListName", list.get("wellknownListName"));
+			row.put("isOwner", list.get("isOwner"));
+			row.put("isShared", list.get("isShared"));
+			lists.add(row);
+		}
+		return new NounMetadata(lists, PixelDataType.VECTOR);
 	}
 }

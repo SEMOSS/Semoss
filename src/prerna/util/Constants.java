@@ -1064,20 +1064,9 @@ public class Constants {
 	// model; both are also read from an environment variable of the same name
 	public static final String COLLAB_AVATAR_GENERATION_ENABLED = "COLLAB_AVATAR_GENERATION_ENABLED";
 	public static final String COLLAB_AVATAR_ENGINE_ID = "COLLAB_AVATAR_ENGINE_ID";
-	// work items runs at once across owners; each owner's own runs still go one at
-	// a time (default 3)
-	public static final String COLLAB_WORK_ITEMS_PARALLEL = "COLLAB_WORK_ITEMS_PARALLEL";
-	// threads one work items run reads at once (default 5)
-	public static final String COLLAB_WORK_EXTRACT_PARALLEL = "COLLAB_WORK_EXTRACT_PARALLEL";
 	// reasoning effort sent with Work's model
 	// calls (low, medium, high); unset sends none
 	public static final String COLLAB_WORK_REASONING_EFFORT = "COLLAB_WORK_REASONING_EFFORT";
-	// reasoning effort for grouping candidates into work
-	// items; unset uses COLLAB_WORK_REASONING_EFFORT
-	public static final String COLLAB_WORK_GROUP_EFFORT = "COLLAB_WORK_GROUP_EFFORT";
-	// "false" keeps a done claim to steps of its own thread; otherwise it may
-	// finish a step on another thread of the topic when it names the same thing
-	public static final String COLLAB_WORK_CLOSE_ACROSS = "COLLAB_WORK_CLOSE_ACROSS";
 	// hours between looks for new topics in incoming
 	// mail (default 24; 0 turns the look off)
 	public static final String COLLAB_TOPIC_WATCH_HOURS = "COLLAB_TOPIC_WATCH_HOURS";
