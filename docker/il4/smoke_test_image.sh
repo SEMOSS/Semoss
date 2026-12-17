@@ -1,5 +1,5 @@
 # Runs INSIDE the freshly built image (mounted read-only, no network) before it is pushed.
-# Proves the CAC, PostgreSQL, Bedrock and vendored-jar changes are really in the image, not just in the source tree.
+# Proves the CAC, PostgreSQL, Bedrock and bundled-jar changes are really in the image, not just in the source tree.
 # Invoked by the image build (CodeBuild buildspec and GitHub workflow); see README "Image smoke test".
 set -eu
 fail() { echo "SMOKE TEST FAILED: $1" >&2; exit 1; }
@@ -27,25 +27,26 @@ grep -q "prerna.web.conf.CACFilter" "$WEBXML" || fail "CACFilter not in the depl
   || fail "compiled CACFilter lacks the UPN fix"
 echo "ok: CACFilter active, UPN fix compiled"
 
-# 2b. The Jackson inside gremlin-shaded and the lz4 inside databricks-jdbc are the patched releases and still work
+# 2b. The Jackson inside gremlin-shaded and databricks-jdbc and the lz4 inside databricks-jdbc are not older than the
+# fixed releases (dev's own versions now; nothing patches them) and still work
 /opt/semoss-python/bin/python -I -c "
-import glob, zipfile
+import glob, re, zipfile
 L = '/opt/tomcat/webapps/Monolith/WEB-INF/lib/'
-for jar, pom, want in (('gremlin-shaded-*.jar', 'META-INF/maven/com.fasterxml.jackson.core/jackson-databind/pom.properties', '2.18.11'),
-                       ('databricks-jdbc-*.jar', 'META-INF/maven/com.fasterxml.jackson.core/jackson-databind/pom.properties', '2.21.7'),
-                       ('databricks-jdbc-*.jar', 'META-INF/maven/at.yawk.lz4/lz4-java/pom.properties', '1.11.4')):
-    assert 'version=' + want in zipfile.ZipFile(glob.glob(L + jar)[0]).read(pom).decode(), jar" \
-  || fail "gremlin-shaded / databricks-jdbc still carry the unpatched Jackson / lz4"
+key = lambda v: tuple(int(x) for x in re.findall(r'\\d+', v)[:3])
+for jar, pom, floor in (('gremlin-shaded-*.jar', 'META-INF/maven/com.fasterxml.jackson.core/jackson-databind/pom.properties', '2.18.11'),
+                        ('databricks-jdbc-*.jar', 'META-INF/maven/com.fasterxml.jackson.core/jackson-databind/pom.properties', '2.18.11'),
+                        ('databricks-jdbc-*.jar', 'META-INF/maven/at.yawk.lz4/lz4-java/pom.properties', '1.11.4')):
+    have = [l[8:] for l in zipfile.ZipFile(glob.glob(L + jar)[0]).read(pom).decode().splitlines() if l.startswith('version=')]
+    assert have and key(have[0]) >= key(floor), (jar, pom, have, floor)" \
+  || fail "gremlin-shaded / databricks-jdbc carry a Jackson / lz4 older than the fixed releases"
 cat > /tmp/V.java <<'JEOF'
 import java.util.*;
 import org.apache.tinkerpop.gremlin.structure.io.IoCore;
 import org.apache.tinkerpop.gremlin.tinkergraph.structure.*;
-import org.apache.tinkerpop.shaded.jackson.databind.ObjectMapper;
-import com.databricks.client.jdbc42.internal.jpountz.lz4.*;
+import com.databricks.internal.jpountz.lz4.*;
 public class V { public static void main(String[] a) throws Exception {
-  if (!new ObjectMapper().version().toString().startsWith("2.18.11")) throw new Error("shaded jackson version");
-  com.databricks.client.jdbc42.internal.fasterxml.jackson.databind.ObjectMapper dm = new com.databricks.client.jdbc42.internal.fasterxml.jackson.databind.ObjectMapper();
-  if (!dm.version().toString().startsWith("2.21.7") || !dm.readTree("{\"a\":[1,2]}").get("a").get(1).asText().equals("2")) throw new Error("databricks jackson");
+  com.databricks.internal.fasterxml.jackson.databind.ObjectMapper dm = new com.databricks.internal.fasterxml.jackson.databind.ObjectMapper();
+  if (!dm.readTree("{\"a\":[1,2]}").get("a").get(1).asText().equals("2")) throw new Error("databricks jackson");
   TinkerGraph g = TinkerFactory.createModern(), h = TinkerGraph.open();
   g.io(IoCore.graphson()).writeGraph("/tmp/g.json"); h.io(IoCore.graphson()).readGraph("/tmp/g.json");
   if (h.traversal().V().count().next() != 6) throw new Error("graphson round trip");
@@ -54,8 +55,8 @@ public class V { public static void main(String[] a) throws Exception {
   if (!Arrays.equals(d, o)) throw new Error("lz4 round trip");
 }}
 JEOF
-OUT=$(/opt/java/bin/java -cp '/opt/tomcat/webapps/Monolith/WEB-INF/lib/*' /tmp/V.java 2>&1) || { echo "$OUT" | tail -5 >&2; fail "patched Jackson / lz4 do not work"; }
-echo "ok: gremlin-shaded carries Jackson 2.18.11; databricks-jdbc carries Jackson 2.21.7 and lz4 1.11.4; all round-trip data"
+OUT=$(/opt/java/bin/java -cp '/opt/tomcat/webapps/Monolith/WEB-INF/lib/*' /tmp/V.java 2>&1) || { echo "$OUT" | tail -5 >&2; fail "bundled Jackson / lz4 do not work"; }
+echo "ok: gremlin-shaded and databricks-jdbc carry Jackson >= 2.18.11 and lz4 >= 1.11.4; GraphSON and lz4 round-trip data"
 
 # 3. The config files are well-formed
 /opt/semoss-python/bin/python -I -c "
