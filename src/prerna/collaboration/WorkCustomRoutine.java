@@ -40,6 +40,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.javatuples.Pair;
 
 import prerna.auth.User;
@@ -55,6 +57,7 @@ import prerna.reactor.agent.skill.SkillProjects;
  * their daily brief, or kept in Routines). Many per owner, run by {@link WorkRoutine}.
  */
 public final class WorkCustomRoutine {
+	private static final Logger classLogger = LogManager.getLogger(WorkCustomRoutine.class);
 	public static final String ID = "custom";
 	static final int MAX_ROUTINES = 10;
 	static final int MAX_NAME = 80;
@@ -151,6 +154,41 @@ public final class WorkCustomRoutine {
 		// its offers to other people go with it; the copies they already made are their own
 		WorkRoutineShare.deleteAll(CollaborationDbUtils.ownerOf(user), routineId);
 		WorkRoutineDocuments.deleteAll(user, routineId);
+	}
+
+	/**
+	 * Creates a clone of an existing routine with the same settings but turned off. The reference documents
+	 * are also copied from the original routine.
+	 */
+	public static Map<String, Object> clone(User user, String routineId) {
+		requireStored(user, routineId);
+		Map<String, Object> row = WorkRoutine.stored(
+				new WorkRoutine.Slot(KIND, CollaborationDbUtils.ownerOf(user), routineId.trim()));
+		if (row == null) {
+			throw new IllegalArgumentException("Routine not found");
+		}
+		@SuppressWarnings("unchecked")
+		Map<String, Object> settings = (Map<String, Object>) row.get("settings");
+		Map<String, Object> clonedSettings = new LinkedHashMap<>(settings);
+		// append " (copy)" to the name to distinguish it from the original
+		String originalName = text(clonedSettings.get("name"));
+		clonedSettings.put("name", originalName + " (copy)");
+		// turned off when cloned, the user enables it after reviewing
+		clonedSettings.put("enabled", false);
+		Map<String, Object> cloned = save(user, null, clonedSettings);
+		// copy reference documents from the original routine
+		String clonedRoutineId = text(cloned.get("id"));
+		if (!clonedRoutineId.isEmpty()) {
+			try {
+				WorkRoutineDocuments.copyShared(CollaborationDbUtils.ownerOf(user), routineId, user,
+						clonedRoutineId);
+			} catch (Exception e) {
+				// documents copy failure does not prevent the routine clone; just log and continue
+				classLogger.warn("Could not copy documents from routine {} to cloned routine {}", routineId,
+						clonedRoutineId, e);
+			}
+		}
+		return cloned;
 	}
 
 	/** The scheduler's recipe, on the routine's chosen days. */
