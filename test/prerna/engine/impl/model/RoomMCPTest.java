@@ -272,6 +272,63 @@ class RoomMCPTest {
 	}
 
 	@Test
+	void modelAliasesStayDistinctWhenReplacingPunctuationOrTruncatingNames() {
+		Room room = new Room();
+		String id = "12345678-1234-1234-1234-123456789abc";
+		room.getOptionsMap().put("mcp", List.of(Map.of("id", id)));
+		IProject project = mock(IProject.class);
+		List<String> names = List.of("graph.context", "graph_context", "graph:context", "find-by-id",
+				"graph.search.with_a_very_long_common_prefix_to_exceed_the_limit.one",
+				"graph.search.with_a_very_long_common_prefix_to_exceed_the_limit.two");
+		when(project.getMCPTools()).thenAnswer(call -> new JSONObject()
+				.put("tools", names.stream().map(name -> Map.of("name", name)).toList()));
+		try (var utility = mockStatic(Utility.class)) {
+			utility.when(() -> Utility.getEngine(id)).thenReturn(project);
+			for (int limit : List.of(64, Integer.MAX_VALUE)) {
+				List<Map<String, Object>> tools = room.getAllToolsJsonForRoom(limit);
+				assertEquals(names.size(), room.getToolLookupByLLMName().size());
+				assertEquals("a" + id + "_graph_context", tools.get(1).get("name"));
+				assertEquals("a" + id + "_find-by-id", tools.get(3).get("name"));
+				for (int i = 0; i < names.size(); i++) {
+					String alias = (String) tools.get(i).get("name");
+					assertTrue(alias.matches("[a-zA-Z0-9_-]+") && alias.length() <= limit, alias);
+					assertEquals(names.get(i), room.resolveOriginalToolName(alias));
+				}
+			}
+			for (var tool : room.getAllToolsJsonForRoom(Integer.MAX_VALUE, true)) {
+				assertTrue(((String) tool.get("name")).matches("[a-zA-Z0-9_]+"));
+			}
+		}
+	}
+
+	@Test
+	void shortenedAliasesCannotOverwriteAnotherProjectsTool() {
+		Room room = new Room();
+		String first = "12345678-aaaa-1234-1234-123456789abc";
+		String second = "12345678-bbbb-1234-1234-123456789abc";
+		room.getOptionsMap().put("mcp", List.of(Map.of("id", first), Map.of("id", second)));
+		try (var utility = mockStatic(Utility.class)) {
+			for (String id : List.of(first, second)) {
+				IProject project = mock(IProject.class);
+				when(project.getMCPTools()).thenAnswer(call -> new JSONObject()
+						.put("_meta", Map.of(MCPUtility.SMSS_ENGINE_ID, id))
+						.put("tools", List.of(Map.of("name", "graph.context"))));
+				utility.when(() -> Utility.getEngine(id)).thenReturn(project);
+			}
+			var tools = room.getAllToolsJsonForRoom(24);
+			assertEquals(2, tools.size());
+			assertNotEquals(tools.getFirst().get("name"), tools.getLast().get("name"));
+			for (int i = 0; i < tools.size(); i++) {
+				String name = (String) tools.get(i).get("name");
+				assertTrue(name.length() <= 24);
+				var meta = (Map<?, ?>) room.getToolLookupByLLMName().get(name).get("_meta");
+				assertEquals(i == 0 ? first : second, meta.get(MCPUtility.SMSS_ENGINE_ID));
+				assertEquals("graph.context", room.resolveOriginalToolName(name));
+			}
+		}
+	}
+
+	@Test
 	void resolveOriginalToolNamePassesThroughWhatItDoesNotKnow() throws Exception {
 		String roomId = "room-alias-passthrough";
 		Path mcpDir = tempDir.resolve("room").resolve(roomId).resolve("mcp");

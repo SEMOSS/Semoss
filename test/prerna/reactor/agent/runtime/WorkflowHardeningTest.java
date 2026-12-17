@@ -53,6 +53,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -61,8 +62,12 @@ import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.ResponseMessage;
 import prerna.engine.impl.model.responses.AskModelEngineResponse;
+import prerna.project.api.IProject;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.config.AgentConfig;
+import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.reactor.agent.run.DeferredAgentTools;
+import prerna.util.Utility;
 
 class WorkflowHardeningTest {
 
@@ -167,6 +172,46 @@ class WorkflowHardeningTest {
 		assertEquals(1, ((List<?>) progress.snapshot().get("repeatedFailures")).size());
 		progress.completedTurn(40);
 		assertTrue(progress.guidance().contains("Give the final response now"));
+	}
+
+	@Test
+	void graphToolsUseValidModelNamesAndKeepTheirOriginalNamesAlongsideHarnessCalls() {
+		String projectId = "12345678-1234-1234-1234-123456789abc";
+		List<String> names = List.of("graph.context", "graph.query", "graph.schema", "graph.search",
+				"graph.search.examples", "graph.search.hybrid", "graph.search.semantic", "graph.traverse");
+		Room room = new Room();
+		room.getOptionsMap().put("mcp", List.of(Map.of("id", projectId)));
+		IProject project = mock(IProject.class);
+		when(project.getMCPTools()).thenAnswer(call -> new JSONObject()
+				.put("_meta", Map.of(MCPUtility.SMSS_ENGINE_ID, projectId))
+				.put("tools", names.stream().map(name -> Map.of("name", name)).toList()));
+		try (var utility = mockStatic(Utility.class)) {
+			utility.when(() -> Utility.getEngine(projectId)).thenReturn(project);
+			var tools = DeferredAgentTools.filterForModel(room,
+					room.getAllToolsJsonForRoom(MCPUtility.OPENAI_RESPONSES_MAX_TOOL_NAME_LENGTH));
+			assertEquals(names.size(), tools.size());
+			for (int i = 0; i < names.size(); i++) {
+				String alias = (String) tools.get(i).get("name");
+				assertEquals("a" + projectId + "_" + names.get(i).replace('.', '_'), alias);
+				assertEquals(names.get(i), room.resolveOriginalToolName(alias));
+			}
+
+			String alias = (String) tools.getFirst().get("name");
+			var response = ResponseMessage.toolResponses(List.of(new HashMap<>(Map.of("name", alias)),
+					new HashMap<>(Map.of("name", "ConfirmAction"))));
+			room.updateToolResponseMeta(response);
+			SemossAgentHarness.restoreAskMetadataForParameterTools(response,
+					List.of(Map.of("name", "ConfirmAction", "_meta", Map.of(MCPUtility.SMSS_MCP_EXECUTION, "ask"))),
+					List.of());
+
+			var calls = response.getToolResponses();
+			assertEquals(alias, calls.getFirst().get("name"));
+			var meta = (Map<?, ?>) calls.getFirst().get("_meta");
+			assertEquals(projectId, meta.get(MCPUtility.SMSS_ENGINE_ID));
+			assertEquals("graph.context", meta.get(MCPUtility.SMSS_ORIGINAL_TOOL_NAME));
+			assertEquals("ask", ((Map<?, ?>) calls.getLast().get("_meta")).get(MCPUtility.SMSS_MCP_EXECUTION));
+			verify(project, times(1)).getMCPTools();
+		}
 	}
 
 	@Test
