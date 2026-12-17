@@ -54,6 +54,7 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -147,7 +148,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 			metadataJson.addProperty(VectorDatabaseCSVTable.TOKENS, row.getTokens());
 			metadataJson.addProperty(VectorDatabaseCSVTable.CONTENT, row.getContent());
 
-			List<Double> vector = getEmbeddingsDouble(row.getContent(), insight);
+			List<Double> vector = getEmbeddingsDouble(row.getContent(), insight, EmbeddingPurposeEnum.DOCUMENT);
 			if (row.getSource().equals(previousFileName)) {
 				fileCounter = 0;
 			}
@@ -332,7 +333,7 @@ public class PineConeVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 		String url = this.hostname + API_QUERY;
 
 		JsonObject queryJson = new JsonObject();
-		List<Double> vector = getEmbeddingsDouble(searchStatement, insight);
+		List<Double> vector = getEmbeddingsDouble(searchStatement, insight, EmbeddingPurposeEnum.QUERY);
 		JsonArray embeddingsJsonArr = new JsonArray();
 		for (int i = 0; i < vector.size(); i++) {
 			embeddingsJsonArr.add(vector.get(i));

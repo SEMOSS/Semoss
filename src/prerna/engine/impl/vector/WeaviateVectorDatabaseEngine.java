@@ -62,6 +62,7 @@ import io.weaviate.client6.v1.api.collections.query.QueryMetadata;
 import io.weaviate.client6.v1.api.collections.query.QueryResponse;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -416,7 +417,7 @@ public class WeaviateVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		List<Map<String, Object>> retOut = new ArrayList<>();
 
-		float[] vector = toFloatArray(getEmbeddingsFloat(searchStatement, insight));
+		float[] vector = toFloatArray(getEmbeddingsFloat(searchStatement, insight, EmbeddingPurposeEnum.QUERY));
 		int resultLimit = limit.intValue();
 
 		// optional content + metadata filters translated into a single weaviate filter

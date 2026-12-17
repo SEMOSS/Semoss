@@ -50,6 +50,7 @@ import com.google.gson.reflect.TypeToken;
 
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
 import prerna.engine.impl.CaseInsensitiveProperties;
@@ -333,7 +334,7 @@ public class ChromaVectorDatabaseEngine extends AbstractVectorDatabaseEngine {
 
 		Gson gson = new Gson();
 
-		List<Double> vector = getEmbeddingsDouble(searchStatement, insight);
+		List<Double> vector = getEmbeddingsDouble(searchStatement, insight, EmbeddingPurposeEnum.QUERY);
 		Map<String, Object> query = new HashMap<>();
 		List<List<Double>> queryEmbeddings = new ArrayList<>();
 		// this is done to put a list of embeddings inside another list otherwise the

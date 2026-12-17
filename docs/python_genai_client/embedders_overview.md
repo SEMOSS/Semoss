@@ -17,6 +17,7 @@ This file defines the `AbstractEmbedder` class, an abstract base class (ABC) tha
     *   `embeddings_call(self, strings_to_embed: List[str], **kwargs: Any) -> EmbeddingsModelEngineResponse`: The core method that takes a list of strings and returns an `EmbeddingsModelEngineResponse` containing the list of numerical embeddings and token counts.
 *   **Public Methods**:
     *   `embeddings(self, strings_to_embed: List[str], **kwargs: Any) -> Dict`: A public wrapper around `embeddings_call` that returns the response as a dictionary.
+        *   `embedding_purpose` says what the embeddings are for: `"document"` for text that is stored to be searched, or `"query"` for the question that searches it. The vector databases send it with every call. An embedder whose model has such a setting declares `USES_EMBEDDING_PURPOSE = True` and receives it in `embeddings_call`; for any other model it is left out of the request.
     *   `multi_modal_embeddings(self, text: List[str] = None, image: List[str] = None, video: List[str] = None, **kwargs: Any) -> Dict`: Optional capability for embedding text/image/video together, broken out by modality. Embedders that don't override it report "not implemented".
     *   `ask(...)`: By default, raises a "model does not support text generation" message, as embedders are specialized for embedding generation, not chat/text generation.
 *   **KeyBERT Integration**:
@@ -49,12 +50,26 @@ Common responsibilities include:
     *   Supports batching of input texts if the total token count exceeds the model's limit, splitting the input into multiple API calls.
 
 ### `bedrock_embedder.py` - `BedrockEmbedder`
-*   **Purpose**: Generates embeddings using models hosted on AWS Bedrock (e.g., Amazon Titan embedding models, Cohere embedding models via Bedrock).
-*   **Initialization**: Requires `model_name` (or `modelId` - the Bedrock model identifier), AWS `access_key`, `secret_key`, and `region`. For Cohere models, `cohere_input_type` (e.g., "search_document", "search_query") can be specified.
+*   **Purpose**: Generates embeddings using models hosted on AWS Bedrock: Amazon Titan Text, Amazon Titan Multimodal, Amazon Nova Multimodal, and Cohere.
+*   **Initialization**: Requires `model_name` (or `modelId` - the Bedrock model identifier), AWS `access_key`, `secret_key`, and `region`. For Cohere models, `cohere_input_type` (e.g., "classification", "clustering") sets the `input_type` of every call.
 *   **Functionality**:
     *   Uses the `boto3` AWS SDK to interact with the "bedrock-runtime" service.
-    *   `embeddings_call` iterates through input texts one by one, constructs a model-specific JSON request body (different for Titan vs. Cohere via `createJsonObjForModel`), and calls `client.invoke_model()`.
-    *   `_get_tokenizer()` returns `None`; token counting often relies on information from the Bedrock API response itself or is managed differently.
+    *   Each model family is a class in `bedrock_embedding_models.py`, which writes the request body and reads the reply. `find_embedding_model` picks the family from the model ID. To support another family, add a class there.
+    *   `embeddings_call` makes one `client.invoke_model()` call for each input text.
+    *   `multi_modal_embeddings` embeds text and images with Titan Multimodal, and text, images, and video with Nova. An item that cannot be embedded has its own `error`, and the others are still embedded.
+    *   `_get_tokenizer()` returns `None`. The token count comes from the reply or from the response header Bedrock sends with it, and is estimated when neither has it.
+
+| Model family | `embedding_purpose="document"` | `embedding_purpose="query"` |
+|---|---|---|
+| Nova Multimodal | `GENERIC_INDEX` | `TEXT_RETRIEVAL`, or `GENERIC_RETRIEVAL` in `multi_modal_embeddings` |
+| Cohere | `search_document` | `search_query` |
+| Titan | no setting | no setting |
+
+### `nvidia_embedder.py` - `NvidiaEmbedder`
+*   **Purpose**: Generates embeddings with a model NVIDIA hosts, or one served by a self-hosted NIM container.
+*   **Inheritance**: Extends `OpenAiEmbedder`, since the API is OpenAI's with two more fields.
+*   **Initialization**: Requires `model_name` and, for the hosted API, `api_key`. `base_url` is the base URL of a NIM container, including `/v1`, and defaults to the hosted API. `truncate` is "END" (the default) to embed the start of an input that is too long, or "NONE" to refuse it.
+*   **Functionality**: Sends `input_type` as "passage" for documents and "query" for queries, in batches of inputs.
 
 ### `azure_openai_embedder.py` - `AzureOpenAiEmbedder`
 *   **Purpose**: Generates embeddings using OpenAI models deployed via the Azure OpenAI service.
