@@ -23,7 +23,7 @@ ARG JDK_VERSION=25.0.5.1
 #
 # IMPORTANT: a -fips base must be paired with a Monolith WEB-INF/lib that holds no
 # BouncyCastle: the libraries-fips tarball, which update_latest_dev.sh resolves
-# when SEMOSS_FIPS=true, or a war built locally with -P dev,fips. The standard
+# when SEMOSS_FIPS=true, or a war built locally with -P fips. The standard
 # libraries tarball carries BouncyCastle, which would sit alongside the
 # validated bc-fips on the system classloader - two copies of the
 # org.bouncycastle.* namespace across two classloaders. That combination boots

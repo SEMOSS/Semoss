@@ -70,7 +70,7 @@ class SensitiveKeysUnitTests {
 			"oauthClientSecret", "SP_CLIENT_SECRET", "MS_TEAMS_CLIENT_SECRET", "SMTP_PASSWORD",
 			"EXCHANGE_CLIENT_SECRET", "IMAP_PASSWORD", "POP3_PASSWORD", "BASIC_PASSWORD", "OAUTH_SECRET", "1_PASSWORD",
 			"COUCH_CREDS", "VAULT_TOKEN", "AWS_SECRETS_MANAGER_SESSION_TOKEN", "VIRUSTOTAL_API_KEY", "X-Vault-Token",
-			"authtoken" })
+			"authtoken", "SPEECH_KEY", "AZURE_SPEECH_KEY", "LOG_HASH_SALT", "SALT" })
 	void keysEndingInASecretWordAreSecret(String key) {
 		assertTrue(SensitiveKeys.isSensitiveKey(key), key);
 	}

@@ -90,6 +90,12 @@ public final class StaticModelMetadataCatalog {
 	private static final Set<String> CONNECTABLE_SERVING_PROVIDERS = Set.of("openai", "azure", "google", "bedrock",
 			"anthropic");
 
+	/**
+	 * The catalog's name for the Gemini API. Google engines are created on Vertex
+	 * AI, which the catalog names {@code google-vertex}
+	 */
+	private static final String GEMINI_API_HOST = "google";
+
 	private static final Pattern QUALIFIER_PREFIX_PATTERN = Pattern.compile("^[a-z][a-z-]*\\.(?=.)");
 	private static final Pattern VERSION_SUFFIX_PATTERN = Pattern.compile("-v\\d+(?::\\d+)?$");
 	private static final Pattern DATE_SUFFIX_PATTERN = Pattern.compile("-\\d{4}-?\\d{2}-?\\d{2}$");
@@ -416,7 +422,9 @@ public final class StaticModelMetadataCatalog {
 	 * {@link StaticBuiltinToolsCatalog#normalizeProviderKey(String)}). A model is
 	 * listed under a provider when the catalog's pricing object names that provider
 	 * as a serving host - the pricing entry's inner key is the exact model id that
-	 * host serves, which is what an import form needs to submit.
+	 * host serves, which is what an import form needs to submit. Google engines are
+	 * created on Vertex AI, so Google's models are the ones Vertex AI serves, and a
+	 * model that only the Gemini API serves is left out.
 	 * <p>
 	 * Only text-output models are returned; image/video/embedding entries are
 	 * curated by hand where they are supported at all. Token limits are dropped
@@ -437,8 +445,8 @@ public final class StaticModelMetadataCatalog {
 			return modelsByHost;
 		}
 
-		// several catalog hosts can normalize to one provider (google and
-		// google-vertex both serve gemini), so drop repeat model ids per host
+		// several catalog hosts can normalize to one provider, so drop repeat model
+		// ids per host
 		Map<String, Set<String>> seenByHost = new LinkedHashMap<>();
 		for (String host : normalizedHosts) {
 			seenByHost.put(host, new LinkedHashSet<>());
@@ -460,6 +468,24 @@ public final class StaticModelMetadataCatalog {
 				continue;
 			}
 			for (String servingKey : pricing.keySet()) {
+				// Google serves models through two services, and the catalog prices a
+				// model under the key of each service that has it:
+				// - "google" is the Gemini API, called with an API key
+				// - "google-vertex" is Vertex AI, called with a Google Cloud project,
+				// region and service account
+				//
+				// A Google engine always calls Vertex AI (ModelTypeEnum.VERTEX), and each
+				// service has models the other does not. An engine made from a model that
+				// is only under "google" would fail on its first call, so that key never
+				// puts a model in the list. A model that both services have is listed
+				// through its "google-vertex" key.
+				//
+				// This runs before normalizeProviderKey, which turns both keys into
+				// "google". That is right for costs and built-in tools, where both are the
+				// same provider, but after it the two services look the same
+				if (GEMINI_API_HOST.equals(servingKey)) {
+					continue;
+				}
 				String normalized = StaticBuiltinToolsCatalog.normalizeProviderKey(servingKey);
 				List<Map<String, Object>> hostModels = normalized == null ? null : modelsByHost.get(normalized);
 				if (hostModels == null) {
