@@ -69,6 +69,7 @@ import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 import prerna.util.ValueUtils;
+import prerna.util.sandbox.ISandbox;
 
 /**
  * High-level entry point for resolving context and executing an agent harness.
@@ -380,6 +381,10 @@ public final class AgentRunner {
 			} catch (Exception e) {
 				classLogger.warn("AgentRunner: skill staging failed for room='{}': {}", roomId, e.getMessage(), e);
 			}
+
+			// Grant the already-authorized working target (project, user, or room folder)
+			// to the user's sandbox so sandboxed tools like BashCommand can execute inside it.
+			grantTargetToSandbox(insight, target);
 
 			// The run's context, which the harness reads: room, model, insight,
 			// question, media, folder, sandbox and agent config
@@ -833,6 +838,31 @@ public final class AgentRunner {
 		}
 		// The subdir is joined under the root and must stay inside it
 		return target.withWorkingDirectory(joinSubdir(rootDirectory, subdir, targetLabel));
+	}
+
+	/**
+	 * Grants the authorized working target to the user's sandbox so sandboxed tool
+	 * execution (such as {@code BashCommand} under nono/OpenShell) can resolve and
+	 * execute inside newly created or unvisited project, user, and room folders.
+	 */
+	static void grantTargetToSandbox(Insight insight, AgentRunTarget target) {
+		if (insight == null || insight.getUser() == null || target == null) {
+			return;
+		}
+		ISandbox sandbox = insight.getUser().getSandbox();
+		if (sandbox == null) {
+			return;
+		}
+		try {
+			if (target.isProject() && target.getProjectId() != null && !target.getProjectId().isBlank()) {
+				sandbox.grantProject(insight.getUser(), target.getProjectId());
+			} else if (target.getRootDirectory() != null && !target.getRootDirectory().isBlank()) {
+				sandbox.grantFolder(target.getRootDirectory());
+			}
+		} catch (Exception e) {
+			classLogger.warn("AgentRunner: failed to grant working target '{}' to user sandbox: {}", target,
+					e.getMessage(), e);
+		}
 	}
 
 	// A shared room path is valid only when it belongs to this room or to the

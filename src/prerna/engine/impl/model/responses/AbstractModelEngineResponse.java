@@ -51,6 +51,11 @@ public abstract class AbstractModelEngineResponse<T> implements Serializable {
 	 * ceiling lowered
 	 */
 	public static final String USAGE_CAPPED_KEY = "usageCapped";
+	/**
+	 * Set by a provider client when the answer stopped at the model's maximum
+	 * output token limit ({@code finish_reason="length"} / {@code max_tokens}).
+	 */
+	public static final String OUTPUT_TRUNCATED_KEY = "outputTruncated";
 
 	protected T response;
 	protected Integer numberOfTokensInPrompt;
@@ -61,6 +66,7 @@ public abstract class AbstractModelEngineResponse<T> implements Serializable {
 	protected Map<String, Object> usageRestriction = null;
 	protected Map<String, Object> usageLimits = null;
 	protected boolean usageCapped = false;
+	protected boolean outputTruncated = false;
 
 	public AbstractModelEngineResponse(T response, Integer numberOfTokensInPrompt, Integer numberOfTokensInResponse) {
 		this.response = response;
@@ -155,6 +161,18 @@ public abstract class AbstractModelEngineResponse<T> implements Serializable {
 		this.usageCapped = usageCapped;
 	}
 
+	/**
+	 * Whether the provider stopped generating because the response reached the
+	 * maximum output token limit (regardless of whether a usage ceiling lowered it).
+	 */
+	public boolean isOutputTruncated() {
+		return outputTruncated;
+	}
+
+	public void setOutputTruncated(boolean outputTruncated) {
+		this.outputTruncated = outputTruncated;
+	}
+
 	public Map<String, Object> toMap() {
 		Map<String, Object> responseMap = new HashMap<>();
 		responseMap.put(RESPONSE, this.response);
@@ -174,6 +192,9 @@ public abstract class AbstractModelEngineResponse<T> implements Serializable {
 		}
 		if (this.usageLimits != null) {
 			responseMap.put(USAGE_LIMITS_KEY, this.usageLimits);
+		}
+		if (this.outputTruncated) {
+			responseMap.put(OUTPUT_TRUNCATED_KEY, true);
 		}
 		return responseMap;
 	}

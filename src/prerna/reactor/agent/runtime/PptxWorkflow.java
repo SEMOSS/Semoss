@@ -75,6 +75,18 @@ final class PptxWorkflow {
 			the latest validated deck with any outstanding warnings. Protected skill files remain readable.
 			""";
 
+	/**
+	 * Signals an environment/configuration failure during {@code BuildPptx} (such
+	 * as {@code ExecuteNodeCode} being disabled) that generator edits cannot fix.
+	 */
+	static final class NonRecoverableBuildException extends IllegalStateException {
+		private static final long serialVersionUID = 1L;
+
+		NonRecoverableBuildException(String message) {
+			super(message);
+		}
+	}
+
 	interface Operations {
 		JSONObject build(Map<String, Object> arguments) throws Exception;
 
@@ -501,14 +513,30 @@ final class PptxWorkflow {
 				e.addSuppressed(recovery);
 			}
 			throw e;
+		} catch (NonRecoverableBuildException e) {
+			lastBuildError = e.getMessage();
+			finish(e.getMessage());
+			return toolResult().put("buildError", String.valueOf(e.getMessage()));
 		} catch (Exception e) {
 			if ("visual_review".equals(phase)) {
 				finishReview("Visual review could not complete: " + e.getMessage());
+			} else if (isNonRecoverableBuildError(e.getMessage())) {
+				lastBuildError = e.getMessage();
+				finish(e.getMessage());
+				return toolResult().put("buildError", String.valueOf(e.getMessage()));
 			} else {
 				return structuralFailure(e.getMessage(), round);
 			}
 		}
 		return toolResult();
+	}
+
+	static boolean isNonRecoverableBuildError(String message) {
+		if (message == null || message.isBlank()) {
+			return false;
+		}
+		return message.contains("Unknown platform agent tool: ExecuteNodeCode")
+				|| message.contains("ExecuteNodeCode is disabled");
 	}
 
 	private void establishTarget(Map<String, Object> args) throws Exception {

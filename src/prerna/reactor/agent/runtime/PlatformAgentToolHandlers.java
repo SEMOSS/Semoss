@@ -118,6 +118,11 @@ final class PlatformAgentToolHandlers {
 	private static final String PROP_ENABLE_BASH = "AGENT_DEFAULT_TOOLS_ENABLE_BASH";
 	private static final int MAX_PYTHON_CODE_LENGTH = 200_000;
 	private static final int MAX_PYTHON_OUTPUT_LENGTH = 40_000;
+	private static final Pattern INLINE_IMG_TAG_BASE64 = Pattern.compile(
+			"<img\\b[^>]*\\bsrc\\s*=\\s*(['\"])data:image/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\\s]{128,})\\1[^>]*>",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern INLINE_DATA_URI_BASE64 = Pattern.compile(
+			"data:image/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]{128,})", Pattern.CASE_INSENSITIVE);
 	private static final int MAX_NODE_CODE_LENGTH = 200_000;
 	private static final int MAX_NODE_OUTPUT_LENGTH = 40_000;
 	private static final int DEFAULT_NODE_TIMEOUT_SECONDS = 60;
@@ -270,9 +275,12 @@ final class PlatformAgentToolHandlers {
 						Executes one command in the working directory. Allowed commands: %s. \
 						One command per call: no pipes, chaining, redirects (including 2>&1), $(), or backticks. \
 						Use working-directory-relative paths; no absolute paths, ~ paths, or .. . \
-						node, npm, npx are not available here; use ExecuteNodeCode for JavaScript. \
+						%s\
 						Capture output via the tool result, not shell redirects.\
-						""".formatted(describeAllowedCommands()), objectSchema(props(prop("command", stringProp(
+						""".formatted(describeAllowedCommands(),
+						NodeUtils.isNodeToolEnabled()
+								? "node, npm, npx are not available here; use ExecuteNodeCode for JavaScript. "
+								: "node, npm, and npx are not available here. "), objectSchema(props(prop("command", stringProp(
 						"Single command to execute. Shell chains, pipes, redirects, and command substitution are blocked.")),
 						prop("description", stringProp("Short reason for running the command."))), List.of("command")),
 						PlatformAgentToolHandlers::bashCommand));
@@ -998,7 +1006,7 @@ final class PlatformAgentToolHandlers {
 		}
 	}
 
-	private static String formatPythonOutput(Object output) {
+	static String formatPythonOutput(Object output) {
 		String formatted;
 		if (output == null || "\"\"".equals(output)) {
 			formatted = "(no output)";
@@ -1011,11 +1019,43 @@ final class PlatformAgentToolHandlers {
 				formatted = output.toString();
 			}
 		}
+		formatted = stripInlineBase64Images(formatted);
 		if (formatted.length() > MAX_PYTHON_OUTPUT_LENGTH) {
 			String marker = "\n[output truncated at " + MAX_PYTHON_OUTPUT_LENGTH + " characters]";
 			return formatted.substring(0, MAX_PYTHON_OUTPUT_LENGTH - marker.length()) + marker;
 		}
 		return formatted;
+	}
+
+	/**
+	 * Replaces oversized inline base64 image blobs (such as matplotlib HTML
+	 * {@code <img src='data:image/png;base64,...'>} outputs) with compact
+	 * placeholders so chart-rendering Python calls do not flood conversation
+	 * context or crowd out stdout/stderr diagnostics.
+	 */
+	static String stripInlineBase64Images(String text) {
+		if (text == null || !text.contains("data:image/")) {
+			return text;
+		}
+		String stripped = replaceBase64Pattern(text, INLINE_IMG_TAG_BASE64, 2, 3);
+		if (stripped.contains("data:image/")) {
+			stripped = replaceBase64Pattern(stripped, INLINE_DATA_URI_BASE64, 1, 2);
+		}
+		return stripped;
+	}
+
+	private static String replaceBase64Pattern(String text, Pattern pattern, int subtypeGroup, int payloadGroup) {
+		Matcher m = pattern.matcher(text);
+		StringBuffer sb = new StringBuffer();
+		while (m.find()) {
+			String subtype = m.group(subtypeGroup);
+			int payloadChars = m.group(payloadGroup).length();
+			long approxKb = Math.max(1L, Math.round((payloadChars * 3.0 / 4.0) / 1024.0));
+			String placeholder = "[inline image/" + subtype + " omitted: ~" + approxKb + " KB base64]";
+			m.appendReplacement(sb, Matcher.quoteReplacement(placeholder));
+		}
+		m.appendTail(sb);
+		return sb.toString();
 	}
 
 	private static String executeNodeCode(Map<String, Object> params, ToolContext tc) {
@@ -1488,7 +1528,9 @@ final class PlatformAgentToolHandlers {
 			String cmd = stripQuotes(parts[0]);
 			if (!cmd.isEmpty() && !ALLOWED_COMMANDS.contains(cmd)) {
 				return "Command not allowed: " + cmd + ". Allowed commands: " + describeAllowedCommands() + "."
-						+ (Set.of("node", "npm", "npx").contains(cmd) ? " Use ExecuteNodeCode for JavaScript." : "");
+						+ (Set.of("node", "npm", "npx").contains(cmd) && NodeUtils.isNodeToolEnabled()
+								? " Use ExecuteNodeCode for JavaScript."
+								: "");
 			}
 		}
 		return null;
