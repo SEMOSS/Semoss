@@ -27,10 +27,17 @@
  *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking.reactors.workspaces;
 
+import java.util.Arrays;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import prerna.auth.utils.PersonaArchetype;
 import prerna.auth.utils.PersonaWorkspaces;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.sablecc2.om.PixelDataType;
 
 /**
  * Creates a shareable persona for the calling user, made the way
@@ -45,10 +52,37 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  */
 public class AddDigitalTwinReactor extends AddWorkspaceReactor {
 
+	private static final Logger classLogger = LogManager.getLogger(AddDigitalTwinReactor.class);
+	private static final String ARCHETYPE = "archetype";
+
+	public AddDigitalTwinReactor() {
+		super();
+		int n = this.keysToGet.length;
+		this.keysToGet = Arrays.copyOf(this.keysToGet, n + 1);
+		this.keysToGet[n] = ARCHETYPE;
+		this.keyRequired = Arrays.copyOf(this.keyRequired, n + 1);
+	}
+
 	@Override
 	public NounMetadata execute() {
 		PersonaWorkspaces.requireCapacity(requireUser());
-		return createWorkspace(true);
+		organizeKeys();
+		// checked before anything is made, so a bad archetype creates nothing
+		String archetype = this.keyValue.get(ARCHETYPE);
+		boolean hasArchetype = archetype != null && !archetype.isBlank();
+		if (hasArchetype) {
+			PersonaArchetype.fromId(archetype.trim());
+		}
+		NounMetadata created = createWorkspace(true);
+		if (hasArchetype && created.getNounType() != PixelDataType.ERROR) {
+			try {
+				SecurityProjectUtils.setPersonaArchetype(requireUser(), (String) created.getValue(), archetype);
+			} catch (RuntimeException e) {
+				// the persona stays; its owner can set the archetype again
+				classLogger.warn("Persona {} was created without its archetype", created.getValue(), e);
+			}
+		}
+		return created;
 	}
 
 	@Override
@@ -60,6 +94,7 @@ public class AddDigitalTwinReactor extends AddWorkspaceReactor {
 				.key(NAME,
 						"The persona's name. It starts with a letter and holds letters, numbers, spaces, hyphens "
 								+ "and underscores.")
+				.key(ARCHETYPE, "Optional archetype tag: one of " + String.join(", ", PersonaArchetype.ids()))
 				.output(String.class, "The new persona's id");
 	}
 
