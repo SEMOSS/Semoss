@@ -3,15 +3,17 @@ from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional, TYPE_CHECKING
 import numpy as np
 from ..constants import (
+    EMBEDDING_PURPOSE,
     MODEL_NAME,
     AskModelEngineResponse,
+    EmbeddingPurpose,
     EmbeddingsModelEngineResponse,
     EmbeddingsModelEngineResponse2,
 )
 from ..tokenizers.abstract_tokenizer import AbstractTokenizer
 from ..text_generation.model_engine_exception import (
     ErrorDetails,
-    ModelEngineException,
+    usage_limit_error_response,
 )
 from ..usage_ceiling import (
     IMAGE_TOKENS_ESTIMATE,
@@ -27,6 +29,10 @@ if TYPE_CHECKING:
 
 
 class AbstractEmbedder(ABC):
+
+    # True in an embedder whose provider takes what the embeddings are for; only
+    # those receive an ``embedding_purpose`` in ``embeddings_call``
+    USES_EMBEDDING_PURPOSE = False
 
     def __init__(self, **kwargs):
         self.model_name = kwargs[MODEL_NAME]
@@ -48,6 +54,11 @@ class AbstractEmbedder(ABC):
                 )
             except UsageLimitDoesNotFitError as e:
                 return self._usage_limit_error(e)
+        # every caller may say what the embeddings are for, whichever model it
+        # calls, so it is taken out for a model that does not use it
+        purpose = EmbeddingPurpose.from_value(kwargs.pop(EMBEDDING_PURPOSE, None))
+        if purpose is not None and self.USES_EMBEDDING_PURPOSE:
+            kwargs[EMBEDDING_PURPOSE] = purpose
         response = self.embeddings_call(strings_to_embed, **kwargs)
         if isinstance(response, EmbeddingsModelEngineResponse2) or isinstance(
             response, ErrorDetails
@@ -113,12 +124,8 @@ class AbstractEmbedder(ABC):
         return None
 
     def _usage_limit_error(self, error: UsageLimitDoesNotFitError) -> Dict:
-        """The USAGE_LIMIT_DOES_NOT_FIT error response. ``response`` repeats the
-        message, so a caller that reads only ``response`` still shows it."""
-        details = ModelEngineException(
-            error=error, client=type(self).__name__, model=str(self.model_name)
-        ).parse_error()
-        return {**details.model_dump(), "response": details.message}
+        """The USAGE_LIMIT_DOES_NOT_FIT error response of this embedder."""
+        return usage_limit_error_response(error, type(self).__name__, self.model_name)
 
     def multi_modal_embeddings(
         self,

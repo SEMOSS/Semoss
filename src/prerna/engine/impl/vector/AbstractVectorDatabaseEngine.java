@@ -57,6 +57,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
@@ -918,18 +919,21 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * 
-	 * @param content
-	 * @param insight
-	 * @return
+	 * Embeds one text with the database's embeddings model, as floats.
+	 *
+	 * @param content the text to embed
+	 * @param insight the insight the call is made from
+	 * @param purpose whether the text is stored in the database or searches it
+	 * @return the vector of the text
 	 */
-	protected Float[] getEmbeddingsFloat(String content, Insight insight) {
+	protected Float[] getEmbeddingsFloat(String content, Insight insight, EmbeddingPurposeEnum purpose) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
+				.getResponse().get(0);
 		Float[] retFloat = new Float[embeddingsResponse.size()];
 		for (int vecIndex = 0; vecIndex < retFloat.length; vecIndex++) {
 			retFloat[vecIndex] = embeddingsResponse.get(vecIndex).floatValue();
@@ -939,18 +943,21 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * 
-	 * @param content
-	 * @param insight
-	 * @return
+	 * Embeds one text with the database's embeddings model, as doubles.
+	 *
+	 * @param content the text to embed
+	 * @param insight the insight the call is made from
+	 * @param purpose whether the text is stored in the database or searches it
+	 * @return the vector of the text
 	 */
-	protected List<Double> getEmbeddingsDouble(String content, Insight insight) {
+	protected List<Double> getEmbeddingsDouble(String content, Insight insight, EmbeddingPurposeEnum purpose) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
+				.getResponse().get(0);
 		return embeddingsResponse;
 	}
 
