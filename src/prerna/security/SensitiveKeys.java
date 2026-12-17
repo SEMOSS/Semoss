@@ -52,7 +52,8 @@ public final class SensitiveKeys {
 			"hash", "otp", "pin", "credential", "credentials", "authorization", "cookie", "cookies", "sessionid",
 			"jsessionid", "apikey", "accesskey", "secretkey", "privatekey", "openaikey", "azkey", "azprimarykey",
 			"headers", "connectionstring", "connectionstr", "awssecretaccesskey", "creds",
-			// SharePoint and OneDrive sign a pre-authenticated download or upload url with it
+			// SharePoint and OneDrive sign a pre-authenticated
+			// download or upload url with it
 			"tempauth");
 
 	private static final List<String> SENSITIVE_ENDINGS = List.of("password", "passwd", "pwd", "secret", "token",
