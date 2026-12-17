@@ -57,6 +57,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
 import prerna.auth.User;
+import prerna.auth.utils.PersonaWorkspaces;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.impl.owl.AbstractOwlCreator;
@@ -506,6 +507,16 @@ public class CollaborationDbUtils {
 		}
 		initialize(owlCreator.getDBSchema());
 		initialized = true;
+		if (SystemEngineRegistry.isSecurityDbLoaded() && SystemEngineRegistry.isModelInferenceLogsDbLoaded()) {
+			try {
+				int changed = PersonaWorkspaces.enforceExistingLimit();
+				if (changed > 0) {
+					classLogger.info("Deactivated {} personas above the active limit", changed);
+				}
+			} catch (Exception e) {
+				classLogger.error("Could not apply the active persona limit to existing accounts. Retrying next boot", e);
+			}
+		}
 		// topic notes and thread facts live in BRAIN_MEMORY now; rows left behind move
 		// on the next boot
 		try {

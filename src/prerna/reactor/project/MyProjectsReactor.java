@@ -233,6 +233,9 @@ public class MyProjectsReactor extends AbstractReactor {
 				new JSONObject().put("type", new JSONArray().put("string").put("null")).put("description",
 						"Display name of the person represented when filtering by digital_twin, if known."));
 
+		itemProperties.put("digital_twin_active", new JSONObject().put("type", "boolean").put("description",
+				"Whether a persona can answer. Filtering digital_twin by createdByMe and owner permission includes inactive personas."));
+
 		itemProperties.put("permission",
 				new JSONObject().put("type", "integer").put("enum", new JSONArray().put(1).put(2).put(3))
 						.put("description", "User's permission level: 1=Owner, 2=Editor, 3=ReadOnly"));

@@ -408,12 +408,14 @@ public final class BrainProfileUtils {
 		settings.put("assistantAgent", CollaborationUtils.threadAgent(user));
 		// read-only: whether an admin turned Digital Twin avatars on and set their image model
 		settings.put("avatarGeneration", WorkTwinAvatar.available());
+		settings.put("personaMaxActive", PersonaLimits.maxActive());
 		// Existing characters remain available even when new generation is turned off.
 		settings.put("twinStudio", true);
 		// read-only: whether this deployment's Microsoft sign in asks for the scope a
 		// meeting transcript is read with, so a page offers one only where it can be read
 		settings.put("meetingTranscripts", CollaborationAgentTools.transcriptsRequested());
 		settings.put("webSearchEnabled", Utility.isWebSearchEnabled());
+		settings.put("digitalTwinMcpApps", CollaborationUtils.mainTwinMcpApps(user));
 		// read-only here (WorkSaveMainTwin changes it): the user's own Digital Twin, which is that agent under
 		// the name and picture they chose. The web reads these settings in its first load, where one failed
 		// statement fails all of it, so a twin that cannot be read is left out
