@@ -61,6 +61,7 @@ import prerna.reactor.utils.ExportEngineReactor;
 import prerna.reactor.utils.ExportProjectAppReactor;
 import prerna.reactor.utils.ExportProjectReactor;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.Constants;
 import prerna.util.SystemDefaultEngines;
 
 /**
@@ -264,6 +265,31 @@ class AdminCounterpartReactorsUnitTests extends AbstractReactorPermissionUnitTes
 		assertTrue(SecurityProjectUtils.projectExists(PROJECT));
 	}
 
+	@Test
+	void neitherAnOwnerNorAnAdminCanDeleteAPersonaThroughItsWorkspaceOrProject() {
+		String persona = "persona";
+		SecurityProjectUtils.addProject(persona, persona, "WORKSPACE", null, false, owner);
+		SecurityProjectUtils.addProjectOwner(owner, persona);
+		SecurityProjectUtils.markDigitalTwin(owner, persona);
+		String message = "Personas cannot be deleted or replaced. Deactivate the persona instead.";
+		Map<String, Object> workspace = Map.of("workspaceId", persona);
+		// Check the entire batch before deleting even an ordinary project.
+		Map<String, Object> projects = Map.of("project", List.of(PROJECT, persona));
+		assertEquals(message, assertThrows(IllegalArgumentException.class,
+				() -> SecurityProjectUtils.deleteProject(owner, persona)).getMessage());
+		assertEquals(message, assertThrows(IllegalArgumentException.class,
+				() -> run(new DeleteWorkspaceReactor(), owner, workspace)).getMessage());
+		assertEquals(message, assertThrows(IllegalArgumentException.class,
+				() -> run(new DeleteProjectReactor(), owner, projects)).getMessage());
+		assertEquals(message, assertThrows(IllegalArgumentException.class,
+				() -> run(new AdminDeleteWorkspaceReactor(), admin, workspace)).getMessage());
+		assertEquals(message, assertThrows(IllegalArgumentException.class,
+				() -> run(new AdminDeleteProjectReactor(), admin, projects)).getMessage());
+		assertTrue(SecurityProjectUtils.projectExists(PROJECT));
+		assertTrue(SecurityProjectUtils.projectExists(persona));
+		assertTrue(SecurityProjectUtils.isDigitalTwin(persona));
+	}
+
 	/**
 	 * An engine or project is checked to exist before it is loaded to be deleted,
 	 * reloaded or exported.
@@ -323,9 +349,11 @@ class AdminCounterpartReactorsUnitTests extends AbstractReactorPermissionUnitTes
 	 */
 	@Test
 	void adminDeleteWorkspaceAndSkillRefuseTheOnesBuiltIntoThePlatform() {
-		String agent = SystemDefaultEngines.getSystemAgents().getFirst();
+		String agent = Constants.AGENT_COLLABORATION;
 		String skill = SystemDefaultEngines.getSystemSkills().getFirst();
 
+		IllegalArgumentException personalTwin = assertThrows(IllegalArgumentException.class,
+				() -> run(new DeleteWorkspaceReactor(), owner, Map.of("workspaceId", agent)));
 		IllegalArgumentException builtInAgent = assertThrows(IllegalArgumentException.class,
 				() -> run(new AdminDeleteWorkspaceReactor(), anAdminWhoHoldsNothing(), Map.of("workspaceId", agent)));
 		IllegalArgumentException builtInSkill = assertThrows(IllegalArgumentException.class,
@@ -333,6 +361,7 @@ class AdminCounterpartReactorsUnitTests extends AbstractReactorPermissionUnitTes
 
 		assertEquals("Workspace " + agent + " is a built-in system agent and cannot be deleted",
 				builtInAgent.getMessage());
+		assertEquals(builtInAgent.getMessage(), personalTwin.getMessage());
 		assertEquals("Skill " + skill + " is a built-in platform skill and cannot be deleted",
 				builtInSkill.getMessage());
 	}
