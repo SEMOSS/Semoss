@@ -89,9 +89,11 @@ import prerna.masterdatabase.DeleteFromMasterDB;
 import prerna.masterdatabase.utility.MasterDatabaseUtility;
 import prerna.project.api.IProject;
 import prerna.project.impl.Project;
+import prerna.security.SecretRedactor;
 import prerna.tcp.PayloadStruct;
 import prerna.tcp.SocketServerHandler;
 import prerna.tcp.workers.EngineSocketWrapper;
+import prerna.usertracking.AuditSanitizer;
 
 /**
  * What InternalUtility does to this server's registrations, settings and files.
@@ -172,6 +174,19 @@ class InternalUtilityUnitTests {
 		assertEquals(rdfMap.toString(), InternalUtility.getRDFMapFileLocation());
 		assertEquals("/semoss", Utility.getDIHelperProperty(Constants.BASE_FOLDER));
 		assertEquals("on", Utility.getDIHelperProperty("SOME_SETTING"));
+	}
+
+	@Test
+	void loadCorePropRecordsTheSecretsOfTheFile() throws IOException {
+		Path rdfMap = writeFile("RDF_Map.prop", "REDIS_PASSWORD\tzq9xwv7kplm2", "REDIS_HOST\tredis-host-1");
+		try {
+			InternalUtility.loadCoreProp(rdfMap.toString());
+
+			assertEquals("redis-host-1 refused " + AuditSanitizer.REDACTED,
+					SecretRedactor.redactError("redis-host-1 refused zq9xwv7kplm2"));
+		} finally {
+			SecretRedactor.forgetSecrets(rdfMap.toString());
+		}
 	}
 
 	@Test

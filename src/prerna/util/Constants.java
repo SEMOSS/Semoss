@@ -570,6 +570,11 @@ public class Constants {
 	// userid by adding: %{log_semoss_user_id}
 	@Deprecated
 	public static final String SESSION_USER_ID_LOG = "log_semoss_user_id";
+	/**
+	 * The session attribute that holds the hash of the session id. The access log
+	 * in Tomcat's server.xml writes it as {@code %{log_semoss_session_hash}s}.
+	 */
+	public static final String SESSION_HASH_LOG = "log_semoss_session_hash";
 	public static final String IS_ASSET_APP = "IS_ASSET_APP";
 	public static final String IS_TEMPLATE = "IS_TEMPLATE";
 	public static final String USER_ASSET_IDS = "USER_ASSET_IDS";
@@ -926,6 +931,7 @@ public class Constants {
 	public static final String DISTANCE_METHOD = "DISTANCE_METHOD";
 	public static final String DEFAULT_CHUNK_UNIT = "DEFAULT_CHUNK_UNIT";
 	public static final String DEFAULT_CHUNKING_METHOD = "DEFAULT_CHUNKING_METHOD";
+	public static final String CHUNKING_STRATEGY = "CHUNKING_STRATEGY";
 	public static final String EMBEDDER_ENGINE_ID = "EMBEDDER_ENGINE_ID";
 	public static final String KEYWORD_ENGINE_ID = "KEYWORD_ENGINE_ID";
 	public static final String EMBEDDER_ENGINE_NAME = "EMBEDDER_ENGINE_NAME";
