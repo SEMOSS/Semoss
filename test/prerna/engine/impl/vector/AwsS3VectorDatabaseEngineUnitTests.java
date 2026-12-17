@@ -38,14 +38,18 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -54,6 +58,8 @@ import org.apache.hc.core5.http.ContentType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -85,25 +91,50 @@ class AwsS3VectorDatabaseEngineUnitTests extends SemossUnitTest {
 	@TempDir
 	Path folder;
 
+	private final Properties smss = new Properties();
 	private final AwsS3VectorDatabaseEngine engine = new AwsS3VectorDatabaseEngine();
 
 	@BeforeEach
 	void openTheEngine() throws Exception {
-		Properties smss = new Properties();
-		smss.setProperty(Constants.ENGINE, "id");
-		smss.setProperty(Constants.ENGINE_ALIAS, "name");
-		smss.setProperty(Constants.CONTENT_LENGTH, "10");
-		smss.setProperty(Constants.CONTENT_OVERLAP, "0");
-		smss.setProperty(Constants.HOSTNAME, URL);
-		smss.setProperty("API_KEY", "a-key");
-		smss.setProperty("SECRET_KEY", "a-secret");
-		smss.setProperty("INDEX_NAME", "documents");
-		smss.setProperty("DIMENSION", "2");
-		smss.setProperty("DISTANCE_METRIC", "cosine");
-		smss.setProperty("VECTOR_BUCKET_NAME", "bucket");
+		this.smss.setProperty(Constants.ENGINE, "id");
+		this.smss.setProperty(Constants.ENGINE_ALIAS, "name");
+		this.smss.setProperty(Constants.CONTENT_LENGTH, "10");
+		this.smss.setProperty(Constants.CONTENT_OVERLAP, "0");
+		this.smss.setProperty(Constants.HOSTNAME, URL);
+		this.smss.setProperty("API_KEY", "a-key");
+		this.smss.setProperty("SECRET_KEY", "a-secret");
+		this.smss.setProperty("INDEX_NAME", "documents");
+		this.smss.setProperty("DIMENSION", "2");
+		this.smss.setProperty("DISTANCE_METRIC", "cosine");
+		this.smss.setProperty("VECTOR_BUCKET_NAME", "bucket");
 		try (var folders = mockStatic(EngineUtility.class, call -> this.folder.toString());
 				var http = mockStatic(HttpHelperUtility.class)) {
-			this.engine.open(smss);
+			this.engine.open(this.smss);
+		}
+	}
+
+	@Test
+	void aNewIndexDoesNotFilterOnTheTextOfAChunk() throws Exception {
+		assertEquals(List.of("Content"), nonFilterableKeysOfANewIndex());
+	}
+
+	@Test
+	void aNewIndexDoesNotFilterOnTheConfiguredKeys() throws Exception {
+		this.smss.setProperty("NON_FILTERABLE_KEYS", " Divider, Content ,,Part");
+
+		assertEquals(List.of("Content", "Divider", "Part"), nonFilterableKeysOfANewIndex());
+	}
+
+	@Test
+	void anExistingIndexIsUsedAsItIs() throws Exception {
+		for (String index : List.of("{}", "{\"index\": {\"indexName\": \"documents\"}}", """
+				{"index": {"metadataConfiguration": {"nonFilterableMetadataKeys": ["string"]}}}""", """
+				{"index": {"metadataConfiguration": {"nonFilterableMetadataKeys": ["Content"]}}}""")) {
+			List<String> requests = new ArrayList<>();
+
+			openAnotherEngine(requests, index);
+
+			assertEquals(1, requests.size(), index);
 		}
 	}
 
@@ -194,6 +225,27 @@ class AwsS3VectorDatabaseEngineUnitTests extends SemossUnitTest {
 	}
 
 	@Test
+	void aRequestStaysUnderTheSizeS3Takes() throws Exception {
+		String text = "a".repeat(8 * 1024 * 1024);
+		List<String> requests = new ArrayList<>();
+		List<FileEmbeddingStatus> statuses = addChunks(requests, Map.of("one.pdf", 5), text, "{}", "{}", "{}");
+
+		assertEquals(List.of(2, 2, 1),
+				requests.stream().map(request -> json(request).getAsJsonArray("vectors").size()).toList());
+		assertEquals(List.of(new FileEmbeddingStatus("one.pdf", "SUCCESS", 5, 0, 5)), statuses);
+	}
+
+	@Test
+	void aVectorOverTheSizeIsSentOnItsOwn() throws Exception {
+		String text = "\u00e9".repeat(10 * 1024 * 1024);
+		List<String> requests = new ArrayList<>();
+		addChunks(requests, Map.of("one.pdf", 2), text, "{}", "{}");
+
+		assertEquals(List.of(1, 1),
+				requests.stream().map(request -> json(request).getAsJsonArray("vectors").size()).toList());
+	}
+
+	@Test
 	void aFailurePartWayReportsWhatWasAdded() throws Exception {
 		List<String> requests = new ArrayList<>();
 		List<FileEmbeddingStatus> statuses = addEmbeddings(requests, Map.of("one.pdf", 700), "{}",
@@ -216,6 +268,49 @@ class AwsS3VectorDatabaseEngineUnitTests extends SemossUnitTest {
 				() -> addEmbeddings(new ArrayList<>(), Map.of("one.pdf", 700), failure)));
 	}
 
+	@Test
+	void aRequestIsSignedForS3Vectors() throws Exception {
+		List<String> requests = new ArrayList<>();
+		Map<String, String> headers = headersOfOpening(requests);
+
+		String authorization = headers.get("Authorization");
+		assertTrue(authorization.startsWith("AWS4-HMAC-SHA256 Credential=a-key/"), authorization);
+		assertTrue(authorization.contains("/us-east-1/s3vectors/aws4_request"), authorization);
+		assertTrue(authorization.contains("SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date"),
+				authorization);
+		assertEquals("s3vectors.example.com", headers.get("Host"));
+		assertEquals(sha256(requests.get(0)), headers.get("x-amz-content-sha256"));
+	}
+
+	@Test
+	void theSignedHostHasThePortOfTheUrl() throws Exception {
+		this.smss.setProperty(Constants.HOSTNAME, "https://s3vectors.example.com:8443");
+
+		assertEquals("s3vectors.example.com:8443", headersOfOpening(new ArrayList<>()).get("Host"));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "https://s3vectors.us-west-2.api.aws, us-west-2",
+			"https://s3vectors-fips.us-gov-west-1.api.aws, us-gov-west-1",
+			"https://s3vectors.ap-southeast-2.api.aws:443, ap-southeast-2",
+			"https://vpce-1a2b-us-east-1a.s3vectors.eu-central-1.vpce.amazonaws.com, eu-central-1",
+			"https://s3vectors.example.com, us-east-1", "http://localhost:4566, us-east-1" })
+	void aRequestIsSignedForTheRegionOfTheUrl(String url, String region) throws Exception {
+		this.smss.setProperty(Constants.HOSTNAME, url);
+
+		assertEquals(region, signedRegion());
+	}
+
+	@Test
+	void theRegionSettingComesBeforeTheUrl() throws Exception {
+		this.smss.setProperty(Constants.HOSTNAME, "https://s3vectors.us-west-2.api.aws");
+		this.smss.setProperty("REGION", " eu-west-1 ");
+		assertEquals("eu-west-1", signedRegion());
+
+		this.smss.setProperty("REGION", " ");
+		assertEquals("us-west-2", signedRegion());
+	}
+
 	/**
 	 * Adds the chunks of files to the engine, with S3 giving one answer per
 	 * request.
@@ -228,10 +323,15 @@ class AwsS3VectorDatabaseEngineUnitTests extends SemossUnitTest {
 	 */
 	private List<FileEmbeddingStatus> addEmbeddings(List<String> requests, Map<String, Integer> chunks,
 			Object... answers) throws Exception {
+		return addChunks(requests, chunks, "some text", answers);
+	}
+
+	private List<FileEmbeddingStatus> addChunks(List<String> requests, Map<String, Integer> chunks, String text,
+			Object... answers) throws Exception {
 		VectorDatabaseCSVTable table = new VectorDatabaseCSVTable();
 		chunks.forEach((file, count) -> {
 			for (int part = 0; part < count; part++) {
-				table.addRow(file, "text", "page", String.valueOf(part), 5, "some text");
+				table.addRow(file, "text", "page", String.valueOf(part), 5, text);
 			}
 		});
 		var embeddings = mock(EmbeddingsModelEngineResponse.class);
@@ -244,6 +344,57 @@ class AwsS3VectorDatabaseEngineUnitTests extends SemossUnitTest {
 			models.when(() -> Utility.getModel(any())).thenReturn(embedder);
 			return answering(requests, () -> this.engine.addEmbeddings(table, mock(Insight.class), Map.of()), answers);
 		}
+	}
+
+	/**
+	 * Opens an engine whose index S3 does not have, so it creates one.
+	 *
+	 * @return the keys the new index does not filter on
+	 */
+	private List<String> nonFilterableKeysOfANewIndex() throws Exception {
+		List<String> requests = new ArrayList<>();
+		openAnotherEngine(requests, new HttpStatusException("no such index", 404), "{}");
+
+		return json(requests.get(1)).getAsJsonObject("metadataConfiguration")
+				.getAsJsonArray("nonFilterableMetadataKeys").asList().stream().map(JsonElement::getAsString).toList();
+	}
+
+	private void openAnotherEngine(List<String> requests, Object... answers) throws Exception {
+		try (var folders = mockStatic(EngineUtility.class, call -> this.folder.toString())) {
+			answering(requests, () -> {
+				new AwsS3VectorDatabaseEngine().open(this.smss);
+				return null;
+			}, answers);
+		}
+	}
+
+	/**
+	 * Opens an engine and reads the region its request is signed for, the third
+	 * part of {@code Credential=key/date/region/s3vectors/aws4_request}.
+	 */
+	private String signedRegion() throws Exception {
+		return headersOfOpening(new ArrayList<>()).get("Authorization").split("/")[2];
+	}
+
+	/**
+	 * Opens an engine whose index S3 already has, which takes one request.
+	 *
+	 * @param requests filled with the body of that request
+	 * @return the headers of that request, found by name in any case
+	 */
+	private Map<String, String> headersOfOpening(List<String> requests) throws Exception {
+		Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+		try (var folders = mockStatic(EngineUtility.class, call -> this.folder.toString());
+				var http = mockStatic(HttpHelperUtility.class)) {
+			http.when(() -> HttpHelperUtility.postRequestStringBody(any(), any(), any(), any(ContentType.class), any(),
+					any(), any())).thenAnswer(call -> {
+						headers.putAll(call.getArgument(1));
+						requests.add(call.getArgument(2));
+						return "{}";
+					});
+			new AwsS3VectorDatabaseEngine().open(this.smss);
+		}
+		return headers;
 	}
 
 	private List<Map<String, Object>> listAllRecords(List<String> requests, Object... answers) throws Exception {
@@ -276,6 +427,11 @@ class AwsS3VectorDatabaseEngineUnitTests extends SemossUnitTest {
 					});
 			return action.call();
 		}
+	}
+
+	private static String sha256(String text) throws Exception {
+		return HexFormat.of()
+				.formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
 	}
 
 	private static JsonObject json(String request) {

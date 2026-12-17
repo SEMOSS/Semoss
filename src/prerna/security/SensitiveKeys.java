@@ -49,15 +49,16 @@ import prerna.util.Utility;
 public final class SensitiveKeys {
 
 	private static final Set<String> SENSITIVE_NAMES = Set.of("password", "passwd", "pwd", "pass", "secret", "token",
-			"salt", "hash", "otp", "pin", "credential", "credentials", "authorization", "cookie", "cookies",
-			"sessionid", "jsessionid", "apikey", "accesskey", "secretkey", "privatekey", "openaikey", "azkey",
-			"azprimarykey", "headers", "connectionstring", "connectionstr", "awssecretaccesskey", "creds",
-			// SharePoint and OneDrive sign a pre-authenticated download or upload url with it
+			"hash", "otp", "pin", "credential", "credentials", "authorization", "cookie", "cookies", "sessionid",
+			"jsessionid", "apikey", "accesskey", "secretkey", "privatekey", "openaikey", "azkey", "azprimarykey",
+			"headers", "connectionstring", "connectionstr", "awssecretaccesskey", "creds",
+			// SharePoint and OneDrive sign a pre-authenticated
+			// download or upload url with it
 			"tempauth");
 
 	private static final List<String> SENSITIVE_ENDINGS = List.of("password", "passwd", "pwd", "secret", "token",
 			"apikey", "accesskey", "secretkey", "privatekey", "accountkey", "serviceaccountkey", "serviceaccountjson",
-			"credentials", "creds", "connstring", "connectionstring", "sasurl", "sessionid");
+			"speechkey", "credentials", "creds", "connstring", "connectionstring", "sasurl", "sessionid", "salt");
 
 	private static volatile AdditionalNames additionalNames = new AdditionalNames(null, Set.of());
 

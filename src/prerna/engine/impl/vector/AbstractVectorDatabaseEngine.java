@@ -120,6 +120,7 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	protected String defaultChunkUnit;
 	protected String defaultExtractionMethod;
 	protected String defaultChunkingMethod;
+	protected String defaultChunkingStrategy;
 
 	protected boolean customDocumentProcessor = false;
 	protected String customDocumentProcessorFunctionID = null;
@@ -168,6 +169,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, getDefaultDistanceMethod());
 		this.defaultChunkingMethod = this.smssProp.getProperty(Constants.DEFAULT_CHUNKING_METHOD, "recursive");
+		this.defaultChunkingStrategy = VectorDatabaseUtils
+				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 		this.defaultIndexClass = "default";
 		if (this.smssProp.containsKey(Constants.INDEX_CLASSES)) {
@@ -293,7 +296,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
+					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
 
 			// move the documents from insight into documents folder and extract text
 			for (String fileName : filePaths) {

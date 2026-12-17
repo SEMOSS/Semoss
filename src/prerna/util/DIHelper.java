@@ -50,6 +50,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.engine.api.IDatabaseEngine;
+import prerna.security.SecretRedactor;
 import prerna.security.SensitiveKeys;
 
 /**
@@ -510,9 +511,10 @@ final class DIHelper {
 //	}
 
 	/**
-	 * Creates a new list and loads properties given a certain file name.
-	 * 
-	 * @param String File name.
+	 * Loads the settings of an RDF_Map file in place of the current ones, and
+	 * records its secrets, so error text and the logs never show them.
+	 *
+	 * @param fileName the path of the file
 	 */
 	public void loadCoreProp(String fileName) {
 		this.rdfMapFileLocation = fileName;
@@ -525,6 +527,7 @@ final class DIHelper {
 		} catch (IOException e) {
 			classLogger.error("Failed to read DIHelper core properties file '{}'.", fileName, e);
 		}
+		SecretRedactor.recordSecrets(fileName, coreProp);
 	}
 
 	public void reload() {

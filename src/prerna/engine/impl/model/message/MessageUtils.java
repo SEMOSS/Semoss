@@ -51,6 +51,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonSerializer;
+import com.google.gson.ToNumberPolicy;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.IModelEngine;
@@ -98,7 +99,8 @@ public class MessageUtils {
 	/*
 	 * Messages are written by two Gson instances because they go to two readers.
 	 * Both skip "room", "insight" and "socket", and write parts through
-	 * MessagePartAdapter.
+	 * MessagePartAdapter. Both preserve integers in tool argument maps so a
+	 * model replaying a call sees the original 8000 instead of 8000.0.
 	 *
 	 * GSON_FOR_DB writes the record a room saves and reloads. - A file is saved as
 	 * its fileLocation, relative to the room folder, so the record stays right when
@@ -123,6 +125,7 @@ public class MessageUtils {
 	 * folder.
 	 */
 	private static final Gson GSON_FOR_DB = new GsonBuilder().disableHtmlEscaping()
+			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.registerTypeAdapter(MessagePart.class, new MessagePartAdapter())
 			.addSerializationExclusionStrategy(NO_ROOM_INSIGHT_SOCKET_EXCLUSION)
 			.addSerializationExclusionStrategy(new ExclusionStrategy() {
@@ -167,6 +170,7 @@ public class MessageUtils {
 
 	// For one model call's history; see the comment above GSON_FOR_DB
 	private static final Gson GSON_FOR_PY = new GsonBuilder().disableHtmlEscaping()
+			.setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE)
 			.registerTypeAdapter(MessagePart.class, new MessagePartAdapter())
 			.registerTypeAdapter(MessageInputMedia.class, MEDIA_FOR_PY)
 			.addSerializationExclusionStrategy(NO_ROOM_INSIGHT_SOCKET_EXCLUSION)

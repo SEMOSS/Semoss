@@ -64,6 +64,7 @@ import prerna.engine.impl.model.Room;
 import prerna.project.api.IProject;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.runtime.AgentFilesIndex;
+import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.Utility;
 
@@ -74,6 +75,8 @@ import prerna.util.Utility;
  * its owner has with it.
  */
 class WorkTwinFilesUnitTests {
+
+	private static final long DEFAULT_MAX_BYTES = 100L * 1024 * 1024;
 
 	@TempDir
 	Path folder;
@@ -133,17 +136,17 @@ class WorkTwinFilesUnitTests {
 	void aTwinsFilesStopAtTheCap() throws Exception {
 		long megabyte = 1024 * 1024;
 		// an empty twin, and one whose files folder is not there yet, take anything up to the cap
-		WorkTwinFiles.requireRoom(folder, WorkTwinFiles.MAX_BYTES);
-		WorkTwinFiles.requireRoom(folder.resolve("missing"), WorkTwinFiles.MAX_BYTES);
+		WorkTwinFiles.requireRoom(folder, DEFAULT_MAX_BYTES);
+		WorkTwinFiles.requireRoom(folder.resolve("missing"), DEFAULT_MAX_BYTES);
 		// what is larger than the cap fits no twin, so nobody is told to remove files for it
 		assertEquals("A persona can hold up to 100 MB of files, and this is larger than that.",
 				assertThrows(IllegalArgumentException.class,
-						() -> WorkTwinFiles.requireRoom(folder, WorkTwinFiles.MAX_BYTES + 1)).getMessage());
+						() -> WorkTwinFiles.requireRoom(folder, DEFAULT_MAX_BYTES + 1)).getMessage());
 
 		// a megabyte short of the cap: a file with that length and nothing written into it
 		Files.createDirectories(folder.resolve("files"));
 		try (RandomAccessFile deck = new RandomAccessFile(folder.resolve("files/deck.pptx").toFile(), "rw")) {
-			deck.setLength(WorkTwinFiles.MAX_BYTES - megabyte);
+			deck.setLength(DEFAULT_MAX_BYTES - megabyte);
 		}
 		// what a chat is not told about does not count: the index, a placeholder, a dot file
 		Files.writeString(folder.resolve(AgentFilesIndex.FILE_NAME), "{}");
@@ -152,9 +155,9 @@ class WorkTwinFilesUnitTests {
 		WorkTwinFiles.requireRoom(folder, megabyte);
 		// the twin's pages are shown the same count with what each file takes of it, and nothing for a files
 		// folder that is not there yet
-		assertEquals(Map.of("used", WorkTwinFiles.MAX_BYTES - megabyte, "max", WorkTwinFiles.MAX_BYTES, "files",
-				Map.of("files/deck.pptx", WorkTwinFiles.MAX_BYTES - megabyte)), WorkTwinFiles.measure(folder));
-		assertEquals(Map.of("used", 0L, "max", WorkTwinFiles.MAX_BYTES, "files", Map.of()),
+		assertEquals(Map.of("used", DEFAULT_MAX_BYTES - megabyte, "max", DEFAULT_MAX_BYTES, "files",
+				Map.of("files/deck.pptx", DEFAULT_MAX_BYTES - megabyte)), WorkTwinFiles.measure(folder));
+		assertEquals(Map.of("used", 0L, "max", DEFAULT_MAX_BYTES, "files", Map.of()),
 				WorkTwinFiles.measure(folder.resolve("missing")));
 		assertEquals("A persona can hold up to 100 MB of files, and this one has 1 MB left. "
 				+ "Remove files from it to make room.", assertThrows(IllegalArgumentException.class,
@@ -170,6 +173,40 @@ class WorkTwinFilesUnitTests {
 	}
 
 	@Test
+	void configuredStorageIsEnforcedAndMeasuredInBytesEvenWhenUnlimited() throws Exception {
+		Files.writeString(folder.resolve("notes.txt"), "one");
+		try (var utility = mockStatic(Utility.class)) {
+			utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_PERSONA_MAX_STORAGE_MB)).thenReturn(" 1536 ");
+			long limit = 1536L * 1024 * 1024;
+			WorkTwinFiles.requireRoom(folder, limit - 3);
+			assertTrue(assertThrows(IllegalArgumentException.class, () -> WorkTwinFiles.requireRoom(folder, limit - 2))
+					.getMessage().contains("1536 MB"));
+			assertThrows(IllegalArgumentException.class, () -> WorkTwinFiles.requireRoom(folder, Long.MAX_VALUE));
+			assertEquals(limit, WorkTwinFiles.measure(folder).get("max"));
+
+			utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_PERSONA_MAX_STORAGE_MB)).thenReturn("-1");
+			WorkTwinFiles.requireRoom(folder, Long.MAX_VALUE);
+			assertEquals(Map.of("used", 3L, "max", -1L, "files", Map.of("notes.txt", 3L)), WorkTwinFiles.measure(folder));
+		}
+	}
+
+	@Test
+	void invalidLimitsUseTheDefaultsAndOnlyMinusOneDisablesEachLimit() {
+		try (var utility = mockStatic(Utility.class)) {
+			for (String invalid : List.of("0", "-2", "0.5", "oops", "2147483648")) {
+				utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_PERSONA_MAX_ACTIVE)).thenReturn(invalid);
+				utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_PERSONA_MAX_STORAGE_MB)).thenReturn(invalid);
+				assertEquals(5, PersonaLimits.maxActive());
+				assertEquals(DEFAULT_MAX_BYTES, PersonaLimits.maxStorageBytes());
+			}
+			utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_PERSONA_MAX_ACTIVE)).thenReturn("-1");
+			utility.when(() -> Utility.getDIHelperProperty(Constants.COLLAB_PERSONA_MAX_STORAGE_MB)).thenReturn("4096");
+			assertEquals(-1, PersonaLimits.maxActive());
+			assertEquals(4096L * 1024 * 1024, PersonaLimits.maxStorageBytes());
+		}
+	}
+
+	@Test
 	void onlyATwinIsCapped() {
 		IProject project = mock(IProject.class);
 		when(project.getProjectId()).thenReturn("p1");
@@ -180,13 +217,13 @@ class WorkTwinFilesUnitTests {
 			engines.when(() -> EngineUtility.getSpecificEngineAssetsFolder(IEngine.CATALOG_TYPE.PROJECT, "p1",
 					"Project")).thenReturn(folder.toString());
 			// any other project takes whatever it is given, and its files are not even looked at
-			WorkTwinFiles.requireRoom(project, WorkTwinFiles.MAX_BYTES + 1);
+			WorkTwinFiles.requireRoom(project, DEFAULT_MAX_BYTES + 1);
 			engines.verifyNoInteractions();
 
 			security.when(() -> SecurityProjectUtils.isDigitalTwin("p1")).thenReturn(true);
-			WorkTwinFiles.requireRoom(project, WorkTwinFiles.MAX_BYTES);
+			WorkTwinFiles.requireRoom(project, DEFAULT_MAX_BYTES);
 			assertThrows(IllegalArgumentException.class,
-					() -> WorkTwinFiles.requireRoom(project, WorkTwinFiles.MAX_BYTES + 1));
+					() -> WorkTwinFiles.requireRoom(project, DEFAULT_MAX_BYTES + 1));
 		}
 	}
 
