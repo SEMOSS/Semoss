@@ -202,7 +202,9 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 		// its input and final output, and its owner's id and login type. STATUS is SUBMITTED,
 		// RUNNING or INPUT_REQUIRED, then COMPLETED, FAILED or CANCELLED; a worker claims a
 		// SUBMITTED run, taking one room's runs in the order they came. The tool calls it pauses on
-		// are in AGENT_RUN_ACTION
+		// are in AGENT_RUN_ACTION. QUEUE_STATE is empty for a run; for a message sent while another
+		// run worked that never ran as its own run it is CLAIMED while that run takes it over, READ
+		// once that run read it, or REMOVED when its sender took it back (AgentRunSteering)
 		addTable("AGENT_RUN", Arrays.asList(
 				Pair.with("RUN_ID", VARCHAR_50),
 				Pair.with("PARENT_RUN_ID", VARCHAR_50),
@@ -223,7 +225,8 @@ public class ModelInferenceLogsOwlCreator extends AbstractOwlCreator {
 				Pair.with("STARTED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("COMPLETED_AT", TIMESTAMP_DATATYPE_NAME),
 				Pair.with("USER_ID", VARCHAR_255),
-				Pair.with("USER_TYPE", VARCHAR_255)));
+				Pair.with("USER_TYPE", VARCHAR_255),
+				Pair.with("QUEUE_STATE", VARCHAR_50)));
 
 		// a tool call an agent run paused on for its user (AgentRunActionStore): one row per call
 		// to a tool whose MCP execution setting is ask, made as the run moves to INPUT_REQUIRED. It

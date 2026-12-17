@@ -27,7 +27,9 @@
  *******************************************************************************/
 package prerna.reactor.agent.runtime;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
@@ -130,6 +132,18 @@ public final class AgentRunProgress {
 	private boolean closed;
 	/** A workflow's own state, set by {@link #workflow(Map)}; null until then. */
 	private Map<String, Object> workflow;
+	/**
+	 * Whether the run reads what its person sends while it works; false for a
+	 * routine's unattended run and while a workflow drives the run's steps.
+	 */
+	private boolean steerable = true;
+	/** How many messages waited in the run's room when it last looked. */
+	private int waiting;
+	/**
+	 * The messages the run read while it worked, oldest first: each with its run
+	 * id, the id of the room message that holds it, and when it was read.
+	 */
+	private final List<Map<String, Object>> steers = new ArrayList<>();
 
 	/**
 	 * A record with no run id, which measures but publishes nothing: the loop
@@ -220,6 +234,16 @@ public final class AgentRunProgress {
 						(int) numeric(f, "count"), "error", String.valueOf(f.get("error"))));
 			}
 		}
+		// The messages read before the pause stay listed
+		if (saved.get("steers") instanceof Iterable<?> entries) {
+			for (Object entry : entries) {
+				if (entry instanceof Map<?, ?> steer) {
+					Map<String, Object> copy = new LinkedHashMap<>();
+					steer.forEach((key, value) -> copy.put(String.valueOf(key), value));
+					steers.add(copy);
+				}
+			}
+		}
 	}
 
 	/**
@@ -267,6 +291,38 @@ public final class AgentRunProgress {
 		workflow = new LinkedHashMap<>(value);
 		// The workflow's phase replaces the one the last tool set
 		phase = String.valueOf(value.get("phase"));
+		publish();
+	}
+
+	/**
+	 * Records, before a model call that follows tool results, whether the run reads
+	 * what its person sends while it works, and how many messages wait in its
+	 * room. It publishes only when one of the two changed, so a run with nothing
+	 * waiting publishes what it always did.
+	 *
+	 * @param canSteer whether the run reads messages as it works
+	 * @param count    how many messages wait in the room
+	 */
+	synchronized void queue(boolean canSteer, int count) {
+		if (steerable == canSteer && waiting == count) {
+			return;
+		}
+		steerable = canSteer;
+		waiting = count;
+		publish();
+	}
+
+	/**
+	 * Records the messages the run just read, and how many still wait, and
+	 * publishes, so the screens can show each message where the run read it.
+	 *
+	 * @param read  each message read: its run id, the id of the room message that
+	 *              holds it, and when it was read
+	 * @param count how many messages still wait in the room
+	 */
+	synchronized void steersRead(List<Map<String, Object>> read, int count) {
+		steers.addAll(read);
+		waiting = count;
 		publish();
 	}
 
@@ -424,6 +480,9 @@ public final class AgentRunProgress {
 	 * turnsRemaining, modelCalls, modelTimeMs, toolTimeMs, toolWallTimeMs,
 	 * elapsedMs, toolCalls, toolFailures and repeatedFailures. Times include the
 	 * running model call or tool batch so far; once closed, they stop at the close.
+	 * Three more keys are there only when they say something: steerable, false
+	 * when the run reads no messages as it works; waiting, how many messages wait
+	 * in its room; and steers, the messages it read.
 	 *
 	 * @return a new map the caller can keep
 	 */
@@ -455,6 +514,16 @@ public final class AgentRunProgress {
 		// Only the failures that repeated, each copied
 		result.put("repeatedFailures", failures.values().stream().filter(f -> ((Number) f.get("count")).intValue() >= 2)
 				.map(LinkedHashMap::new).toList());
+		// Only when they say something, so a run nobody wrote to reads as it always did
+		if (!steerable) {
+			result.put("steerable", false);
+		}
+		if (waiting > 0) {
+			result.put("waiting", waiting);
+		}
+		if (!steers.isEmpty()) {
+			result.put("steers", steers.stream().map(LinkedHashMap::new).toList());
+		}
 		return result;
 	}
 

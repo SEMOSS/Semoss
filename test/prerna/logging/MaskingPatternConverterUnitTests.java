@@ -29,7 +29,15 @@ package prerna.logging;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
+import java.util.Arrays;
+
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.impl.Log4jLogEvent;
+import org.apache.logging.log4j.message.SimpleMessage;
 import org.junit.jupiter.api.Test;
 
 import prerna.util.Constants;
@@ -72,6 +80,45 @@ class MaskingPatternConverterUnitTests {
 		String message = "Opened engine ENGINE=abc with MAX_TOKENS=1000 and \"model\":\"gpt\"";
 
 		assertEquals(message, MaskingPatternConverter.mask(message));
+	}
+
+	@Test
+	void masksOnlyDigitalTwinPicturesInBothOriginalAndParsedPixels() {
+		String original = "Pixel >>> META | WorkGenerateTwinAvatar(variant=[2], stage=[\"body\"], "
+				+ "reference=[\"a++B//==\"], mood=[\"warm\"]);";
+		assertEquals(original.replace("a++B//==", MASK), MaskingPatternConverter.mask(original));
+		String parsed = "Error executing pixel step 'WorkSaveTwinStudio ( headshot = [ \"aA==\" ] , "
+				+ "body = [ \"/AA+7A=\" ] , mood = [ \"calm\" ] ) ; '";
+		assertEquals(parsed.replace("aA==", MASK).replace("/AA+7A=", MASK), MaskingPatternConverter.mask(parsed));
+	}
+
+	@Test
+	void aBatchLeavesOtherBodiesAloneEvenWithQuotedParenthesesAndCommas() {
+		String batch = "SendMail(body=[\"hello\"]); WorkSaveMainTwin(name=[\"Robin (\\\"A\\\"), body=kept\"], "
+				+ "image=[\"foo++/\"]); WorkGenerateTwinAvatar(reference='bar+/'); "
+				+ "WorkSaveMainTwin(image=[\"\"]); Other(image='ok', body='fine'); password=remove";
+		assertEquals(batch.replace("foo++/", MASK).replace("bar+/", MASK).replace("remove", MASK),
+				MaskingPatternConverter.mask(batch));
+		String unrelated = "OtherWorkSaveTwinStudio(body='kept'); WorkGetTwinStudio(); image=header";
+		assertEquals(unrelated, MaskingPatternConverter.mask(unrelated));
+	}
+
+	@Test
+	void masksBothPicturesAtTheirMaximumSizesWithoutBacktracking() {
+		String message = "WorkSaveTwinStudio(headshot=[\"" + "A".repeat(1_400_000) + "\"], body=[\""
+				+ "AA+/".repeat(800_000) + "\"]);";
+		String masked = assertTimeout(Duration.ofSeconds(5), () -> MaskingPatternConverter.mask(message));
+		assertEquals("WorkSaveTwinStudio(headshot=[\"" + MASK + "\"], body=[\"" + MASK + "\"]);", masked);
+	}
+
+	@Test
+	void serverLogRowsMaskTheSamePicturesWithoutAPatternLayout() {
+		ServerLogsJDBCAppender appender = ServerLogsJDBCAppender.createAppender("server-log-test", null, null, true,
+				10, 1_000, 100, 1);
+		String message = "Pixel >>> META | WorkGenerateTwinAvatar(reference=[\"Zg==\"]); SendMail(body='kept');";
+		var event = Log4jLogEvent.newBuilder().setLoggerName("prerna.om.Insight").setLevel(Level.INFO)
+				.setMessage(new SimpleMessage(message)).build();
+		assertTrue(Arrays.asList(appender.columnValues(event)).contains(message.replace("Zg==", MASK)));
 	}
 
 	@Test

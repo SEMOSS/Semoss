@@ -514,7 +514,7 @@ public final class HttpHelperUtility {
 	 */
 	public static String getRequest(CloseableHttpClient httpClient, String url, Map<String, String> headerMap) {
 		try (httpClient) {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(requireSafeHeaderValue(key), requireSafeHeaderValue(headerMap.get(key)));
@@ -534,7 +534,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute GET request to URL: {}", url, e);
+			classLogger.error("Failed to execute GET request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("GET", url, e);
 		}
 	}
@@ -580,7 +580,7 @@ public final class HttpHelperUtility {
 			Map<String, String> headerMap) {
 		ClassicHttpResponse response = null;
 		try {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null) {
 				for (Map.Entry<String, String> header : headerMap.entrySet()) {
 					httpGet.addHeader(requireSafeHeaderValue(header.getKey()),
@@ -594,7 +594,7 @@ public final class HttpHelperUtility {
 				throw buildHttpStatusException("GET", url, statusCode, readEntityAsStringOrEmpty(entity));
 			}
 			if (entity == null) {
-				throw new IllegalArgumentException("GET request to '" + url + "' returned no body.");
+				throw new IllegalArgumentException("GET request to '" + forMessage(url) + "' returned no body.");
 			}
 			ClassicHttpResponse openResponse = response;
 			return new BufferedReader(new InputStreamReader(entity.getContent(), StandardCharsets.UTF_8)) {
@@ -607,7 +607,7 @@ public final class HttpHelperUtility {
 			};
 		} catch (IOException e) {
 			closeAfterFailure(url, response, httpClient);
-			classLogger.error("Failed to execute GET request to URL: {}", url, e);
+			classLogger.error("Failed to execute GET request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("GET", url, e);
 		} catch (RuntimeException e) {
 			closeAfterFailure(url, response, httpClient);
@@ -630,7 +630,7 @@ public final class HttpHelperUtility {
 			try {
 				resource.close();
 			} catch (Exception e) {
-				classLogger.warn("Failed to close the GET request to URL: {}", url, e);
+				classLogger.warn("Failed to close the GET request to URL: {}", forMessage(url), e);
 			}
 		}
 	}
@@ -705,7 +705,7 @@ public final class HttpHelperUtility {
 			String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(key, headerMap.get(key));
@@ -725,7 +725,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute GET request to URL: {}", url, e);
+			classLogger.error("Failed to execute GET request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("GET", url, e);
 		}
 	}
@@ -783,14 +783,14 @@ public final class HttpHelperUtility {
 			fileName = pathSeparated[pathSeparated.length - 1];
 			if (fileName == null || fileName.trim().isEmpty()) {
 				throw new IllegalArgumentException(
-						"Cannot infer a file name from URL '" + url + "'. Provide saveFileName explicitly.");
+						"Cannot infer a file name from URL '" + forMessage(url) + "'. Provide saveFileName explicitly.");
 			}
 		}
 		final String resolvedFileName = fileName;
 
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpGet httpGet = new HttpGet(url);
+			HttpGet httpGet = new HttpGet(toUri(url));
 			if (headerMap != null && !headerMap.isEmpty()) {
 				for (String key : headerMap.keySet()) {
 					httpGet.addHeader(key, headerMap.get(key));
@@ -813,7 +813,8 @@ public final class HttpHelperUtility {
 							classLogger.warn("Unable to make the directory to save the file at location: {}",
 									Utility.cleanLogString(savePath));
 							throw new IllegalArgumentException(
-									"Unable to create download directory '" + savePath + "' for URL '" + url + "'.");
+									"Unable to create download directory '" + savePath + "' for URL '"
+											+ forMessage(url) + "'.");
 						}
 					}
 
@@ -821,7 +822,8 @@ public final class HttpHelperUtility {
 					File savedFile = new File(fileLocation);
 					if (entity == null) {
 						throw new IllegalArgumentException(
-								"GET request to '" + url + "' succeeded but returned no file content to save.");
+								"GET request to '" + forMessage(url) + "' succeeded but returned no file content"
+										+ " to save.");
 					}
 
 					try (InputStream is = entity.getContent()) {
@@ -833,7 +835,8 @@ public final class HttpHelperUtility {
 											.getViruses(resolvedFileName, bais);
 									if (!viruses.isEmpty()) {
 										String error = "Virus scan blocked downloaded file '" + resolvedFileName
-												+ "' from URL '" + url + "': detected " + viruses.size() + " threat";
+												+ "' from URL '" + forMessage(url) + "': detected " + viruses.size()
+												+ " threat";
 										if (viruses.size() > 1) {
 											error = error + "s";
 										}
@@ -849,17 +852,17 @@ public final class HttpHelperUtility {
 							FileUtils.copyInputStreamToFile(is, savedFile);
 						}
 					} catch (IOException e) {
-						classLogger.error("Failed while reading or scanning downloaded file content from URL: {}", url,
-								e);
-						throw new IllegalArgumentException("Failed to read or save downloaded content from URL '" + url
-								+ "' to '" + savedFile.getAbsolutePath() + "'.", e);
+						classLogger.error("Failed while reading or scanning downloaded file content from URL: {}",
+								forMessage(url), e);
+						throw new IllegalArgumentException("Failed to read or save downloaded content from URL '"
+								+ forMessage(url) + "' to '" + savedFile.getAbsolutePath() + "'.", e);
 					}
 
 					return savedFile;
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to download file from URL: {}", url, e);
+			classLogger.error("Failed to download file from URL: {}", forMessage(url), e);
 			throw buildConnectionException("GET (file download)", url, e);
 		}
 	}
@@ -902,7 +905,7 @@ public final class HttpHelperUtility {
 			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPost httpPost = new HttpPost(url);
+			HttpPost httpPost = new HttpPost(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(key, headersMap.get(key));
@@ -928,7 +931,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute POST request to URL: {}", url, e);
+			classLogger.error("Failed to execute POST request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("POST", url, e);
 		}
 	}
@@ -997,7 +1000,7 @@ public final class HttpHelperUtility {
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPost httpPost = new HttpPost(url);
+			HttpPost httpPost = new HttpPost(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(requireSafeHeaderValue(key), requireSafeHeaderValue(headersMap.get(key)));
@@ -1019,7 +1022,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute POST request to URL: {}", url, e);
+			classLogger.error("Failed to execute POST request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("POST", url, e);
 		}
 	}
@@ -1084,7 +1087,7 @@ public final class HttpHelperUtility {
 	public static String postRequestBytesBody(CloseableHttpClient httpClient, String url,
 			Map<String, String> headersMap, byte[] bodyBytes, ContentType contentType) {
 		try (httpClient) {
-			HttpPost httpPost = new HttpPost(url);
+			HttpPost httpPost = new HttpPost(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (Map.Entry<String, String> entry : headersMap.entrySet()) {
 					httpPost.addHeader(entry.getKey(), entry.getValue());
@@ -1107,7 +1110,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute POST request with byte[] payload to URL: {}", url, e);
+			classLogger.error("Failed to execute POST request with byte[] payload to URL: {}", forMessage(url), e);
 			throw buildConnectionException("POST", url, e);
 		}
 	}
@@ -1151,7 +1154,7 @@ public final class HttpHelperUtility {
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPut httpPut = new HttpPut(url);
+			HttpPut httpPut = new HttpPut(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPut.addHeader(key, headersMap.get(key));
@@ -1173,7 +1176,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PUT request to URL: {}", url, e);
+			classLogger.error("Failed to execute PUT request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("PUT", url, e);
 		}
 	}
@@ -1218,7 +1221,7 @@ public final class HttpHelperUtility {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
 
-			HttpPut httpPut = new HttpPut(url);
+			HttpPut httpPut = new HttpPut(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (Map.Entry<String, String> entry : headersMap.entrySet()) {
 					httpPut.addHeader(entry.getKey(), entry.getValue());
@@ -1241,7 +1244,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PUT request with byte[] payload to URL: {}", url, e);
+			classLogger.error("Failed to execute PUT request with byte[] payload to URL: {}", forMessage(url), e);
 			throw buildConnectionException("PUT", url, e);
 		}
 	}
@@ -1284,7 +1287,7 @@ public final class HttpHelperUtility {
 			Map<String, String> bodyMap, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPut httpPost = new HttpPut(url);
+			HttpPut httpPost = new HttpPut(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPost.addHeader(key, headersMap.get(key));
@@ -1310,7 +1313,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PUT request to URL: {}", url, e);
+			classLogger.error("Failed to execute PUT request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("PUT", url, e);
 		}
 	}
@@ -1354,7 +1357,7 @@ public final class HttpHelperUtility {
 			ContentType contentType, String keyStore, String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpPatch httpPatch = new HttpPatch(url);
+			HttpPatch httpPatch = new HttpPatch(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpPatch.addHeader(key, headersMap.get(key));
@@ -1376,7 +1379,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute PATCH request to URL: {}", url, e);
+			classLogger.error("Failed to execute PATCH request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("PATCH", url, e);
 		}
 	}
@@ -1414,7 +1417,7 @@ public final class HttpHelperUtility {
 			String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpHead httpHead = new HttpHead(url);
+			HttpHead httpHead = new HttpHead(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1440,7 +1443,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute HEAD request to URL: {}", url, e);
+			classLogger.error("Failed to execute HEAD request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("HEAD", url, e);
 		}
 	}
@@ -1476,7 +1479,7 @@ public final class HttpHelperUtility {
 			String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpHead httpHead = new HttpHead(url);
+			HttpHead httpHead = new HttpHead(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1489,7 +1492,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute HEAD request while fetching status for URL: {}", url, e);
+			classLogger.error("Failed to execute HEAD request while fetching status for URL: {}", forMessage(url), e);
 			throw buildConnectionException("HEAD", url, e);
 		}
 	}
@@ -1530,7 +1533,7 @@ public final class HttpHelperUtility {
 			String keyStorePass, String keyPass, Timeout timeout) {
 		try (CloseableHttpClient httpClient = HttpHelperUtility.getCustomClient(null, keyStore, keyStorePass, keyPass,
 				timeout)) {
-			HttpDelete httpHead = new HttpDelete(url);
+			HttpDelete httpHead = new HttpDelete(toUri(url));
 			if (headersMap != null && !headersMap.isEmpty()) {
 				for (String key : headersMap.keySet()) {
 					httpHead.addHeader(key, headersMap.get(key));
@@ -1549,7 +1552,7 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (IOException e) {
-			classLogger.error("Failed to execute DELETE request to URL: {}", url, e);
+			classLogger.error("Failed to execute DELETE request to URL: {}", forMessage(url), e);
 			throw buildConnectionException("DELETE", url, e);
 		}
 	}
@@ -1614,7 +1617,7 @@ public final class HttpHelperUtility {
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
 			// this is a post
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			if (headers != null) {
 				headers.forEach(httppost::addHeader);
 			}
@@ -1629,7 +1632,8 @@ public final class HttpHelperUtility {
 				@Override
 				public AccessToken handleResponse(ClassicHttpResponse response) throws IOException {
 					int status = response.getCode();
-					classLogger.info("Request for access token at {} returned status code = {}", url, status);
+					classLogger.info("Request for access token at {} returned status code = {}",
+							forMessage(url), status);
 
 					HttpEntity entity = response.getEntity();
 					if (entity != null) {
@@ -1639,7 +1643,8 @@ public final class HttpHelperUtility {
 					} else {
 						resultHolder[0] = null;
 					}
-					classLogger.debug("Request response = {}", Utility.cleanLogString(resultHolder[0]));
+					classLogger.debug("Request response = {}",
+							Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
 
 					if (status == 200 && extract) {
 						if (json) {
@@ -1652,25 +1657,26 @@ public final class HttpHelperUtility {
 			});
 			result = resultHolder[0];
 		} catch (UnsupportedEncodingException e) {
-			classLogger.error("Unsupported encoding while processing token response from URL: {}", url, e);
+			classLogger.error("Unsupported encoding while processing token response from URL: {}", forMessage(url), e);
 		} catch (ClientProtocolException e) {
-			classLogger.error("HTTP protocol error while requesting token from URL: {}", url, e);
+			classLogger.error("HTTP protocol error while requesting token from URL: {}", forMessage(url), e);
 		} catch (UnsupportedOperationException e) {
-			classLogger.error("Unsupported operation while requesting token from URL: {}", url, e);
+			classLogger.error("Unsupported operation while requesting token from URL: {}", forMessage(url), e);
 		} catch (IOException e) {
-			classLogger.error("I/O error while requesting token from URL: {}", url, e);
+			classLogger.error("I/O error while requesting token from URL: {}", forMessage(url), e);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after token request to URL: {}", url, e);
+					classLogger.error("Failed to close HTTP client after token request to URL: {}", forMessage(url), e);
 				}
 			}
 		}
 
 		if (tok != null && tok.getAccess_token() == null) {
-			classLogger.warn("Error occurred grabbing the access token: {}", Utility.cleanLogString(result));
+			classLogger.warn("Error occurred grabbing the access token: {}",
+					Utility.cleanLogString(SecretRedactor.redactError(result)));
 		}
 
 		// send back the token
@@ -1713,7 +1719,7 @@ public final class HttpHelperUtility {
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
 			// this is a post
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			// loop through all keys and add as basic name value pair
 			List<NameValuePair> paramList = new ArrayList<NameValuePair>();
 			params.keySet().stream().forEach(param -> paramList.add(new BasicNameValuePair(param, params.get(param))));
@@ -1725,7 +1731,8 @@ public final class HttpHelperUtility {
 				@Override
 				public AccessToken handleResponse(ClassicHttpResponse response) throws IOException {
 					int status = response.getCode();
-					classLogger.info("Request for access token at {} returned status code = {}", url, status);
+					classLogger.info("Request for access token at {} returned status code = {}",
+							forMessage(url), status);
 
 					HttpEntity entity = response.getEntity();
 					if (entity != null) {
@@ -1735,7 +1742,8 @@ public final class HttpHelperUtility {
 					} else {
 						resultHolder[0] = null;
 					}
-					classLogger.debug("Request response = {}", Utility.cleanLogString(resultHolder[0]));
+					classLogger.debug("Request response = {}",
+							Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
 
 					if (status == 200 && extract) {
 						if (json) {
@@ -1748,19 +1756,21 @@ public final class HttpHelperUtility {
 			});
 			result = resultHolder[0];
 		} catch (Exception e) {
-			classLogger.error("Failed to request or parse ID token from URL: {}", url, e);
+			classLogger.error("Failed to request or parse ID token from URL: {}", forMessage(url), e);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after ID token request to URL: {}", url, e);
+					classLogger.error("Failed to close HTTP client after ID token request to URL: {}",
+							forMessage(url), e);
 				}
 			}
 		}
 
 		if (tok != null && tok.getAccess_token() == null) {
-			classLogger.warn("Error occurred grabbing the id token: {}", Utility.cleanLogString(result));
+			classLogger.warn("Error occurred grabbing the id token: {}",
+					Utility.cleanLogString(SecretRedactor.redactError(result)));
 		}
 
 		// send back the token
@@ -1957,7 +1967,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			httppost.addHeader("Authorization", "Bearer " + accessToken);
 			httppost.addHeader("Content-Type", "application/json; charset=utf-8");
 			List<NameValuePair> paramList = new ArrayList<NameValuePair>();
@@ -1995,13 +2005,13 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to execute POST request to URL: {}", url, ex);
+			classLogger.error("Failed to execute POST request to URL: {}", forMessage(url), ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after POST request to URL: {}", url, e);
+					classLogger.error("Failed to close HTTP client after POST request to URL: {}", forMessage(url), e);
 				}
 			}
 		}
@@ -2038,7 +2048,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPut httpput = new HttpPut(url);
+			HttpPut httpput = new HttpPut(toUri(url));
 			httpput.addHeader("Authorization", "Bearer " + accessToken);
 			httpput.addHeader("Content-Type", "application/json; charset=utf-8");
 			File fileupload = new File(callerPath(localPath));
@@ -2063,13 +2073,14 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to upload file via PUT request to URL: {}", url, ex);
+			classLogger.error("Failed to upload file via PUT request to URL: {}", forMessage(url), ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after PUT file upload to URL: {}", url, e);
+					classLogger.error("Failed to close HTTP client after PUT file upload to URL: {}",
+							forMessage(url), e);
 				}
 			}
 		}
@@ -2106,7 +2117,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPost httppost = new HttpPost(url);
+			HttpPost httppost = new HttpPost(toUri(url));
 			httppost.addHeader("Authorization", "Bearer " + accessToken);
 			httppost.addHeader("Content-Type", "application/octet-stream");
 			httppost.addHeader("Dropbox-API-Arg",
@@ -2133,13 +2144,14 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to upload file via POST request to URL: {}", url, ex);
+			classLogger.error("Failed to upload file via POST request to URL: {}", forMessage(url), ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after POST file upload to URL: {}", url, e);
+					classLogger.error("Failed to close HTTP client after POST file upload to URL: {}",
+							forMessage(url), e);
 				}
 			}
 		}
@@ -2172,7 +2184,7 @@ public final class HttpHelperUtility {
 		CloseableHttpClient httpclient = null;
 		try {
 			httpclient = getSystemClient(null, null, null, null, timeout);
-			HttpPatch httppatch = new HttpPatch(url);
+			HttpPatch httppatch = new HttpPatch(toUri(url));
 			httppatch.addHeader("Authorization", "Bearer " + accessToken);
 
 			File fileupload = new File(callerPath(filepath));
@@ -2197,13 +2209,14 @@ public final class HttpHelperUtility {
 				}
 			});
 		} catch (Exception ex) {
-			classLogger.error("Failed to upload file via PATCH request to URL: {}", url, ex);
+			classLogger.error("Failed to upload file via PATCH request to URL: {}", forMessage(url), ex);
 		} finally {
 			if (httpclient != null) {
 				try {
 					httpclient.close();
 				} catch (IOException e) {
-					classLogger.error("Failed to close HTTP client after PATCH file upload to URL: {}", url, e);
+					classLogger.error("Failed to close HTTP client after PATCH file upload to URL: {}",
+							forMessage(url), e);
 				}
 			}
 		}
@@ -2244,6 +2257,42 @@ public final class HttpHelperUtility {
 	}
 
 	/**
+	 * The url as a log line or an error message may show it. A pre-authenticated
+	 * url, such as a SharePoint download url or an Outlook upload session, carries
+	 * its credential in the query string, and an error message reaches the user
+	 * and the model, so the credential is redacted and the rest of the url kept.
+	 *
+	 * @param url the url of the request
+	 * @return the url without secrets
+	 */
+	static String forMessage(String url) {
+		return SecretRedactor.redactError(url);
+	}
+
+	/**
+	 * The url as the request takes it. A url that is not a valid URI is refused
+	 * here, with a message that leaves the query string out: the HTTP request
+	 * classes quote the whole url in theirs, and the query string of a
+	 * pre-authenticated url is its credential, which no pattern can find reliably in
+	 * a url that does not parse, such as one with a space in it.
+	 *
+	 * @param url the url of the request
+	 * @return the url as a URI
+	 * @throws IllegalArgumentException if the url is not a valid URI
+	 */
+	static URI toUri(String url) {
+		try {
+			return URI.create(url);
+		} catch (IllegalArgumentException e) {
+			int query = url.indexOf('?');
+			String address = query < 0 ? url : url.substring(0, query) + "?[query omitted]";
+			String reason = e.getCause() instanceof java.net.URISyntaxException syntax ? syntax.getReason() : null;
+			throw new IllegalArgumentException("Invalid request URL " + forMessage(address)
+					+ (reason == null ? "" : ": " + reason));
+		}
+	}
+
+	/**
 	 * Builds a consistent exception for non-2xx HTTP responses.
 	 *
 	 * @param method       HTTP method (GET, POST, etc.)
@@ -2255,9 +2304,10 @@ public final class HttpHelperUtility {
 	private static HttpStatusException buildHttpStatusException(String method, String url, int statusCode,
 			String responseBody) {
 		StringBuilder message = new StringBuilder();
-		message.append(method).append(" request to ").append(url).append(" returned HTTP ").append(statusCode);
+		message.append(method).append(" request to ").append(forMessage(url)).append(" returned HTTP ")
+				.append(statusCode);
 
-		String normalizedBody = normalizeErrorBody(responseBody);
+		String normalizedBody = normalizeErrorBody(SecretRedactor.redactError(responseBody));
 		if (!normalizedBody.isEmpty()) {
 			message.append(". Response body: ").append(normalizedBody);
 		}
@@ -2301,8 +2351,8 @@ public final class HttpHelperUtility {
 	 */
 	private static IllegalArgumentException buildConnectionException(String method, String url, Exception cause) {
 		StringBuilder message = new StringBuilder();
-		message.append("Failed to execute ").append(method).append(" request to ").append(url);
-		String causeMessage = cause.getMessage();
+		message.append("Failed to execute ").append(method).append(" request to ").append(forMessage(url));
+		String causeMessage = SecretRedactor.redactError(cause.getMessage());
 		if (causeMessage != null && !causeMessage.trim().isEmpty()) {
 			message.append(". Cause: ").append(causeMessage.trim());
 		}

@@ -94,6 +94,7 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.sablecc2.om.task.AbstractTask;
 import prerna.sablecc2.om.task.ConstantDataTask;
 import prerna.sablecc2.om.task.ITask;
+import prerna.security.SecretRedactor;
 import prerna.util.Constants;
 import prerna.util.EngineUtility;
 import prerna.util.MimeTypeUtility;
@@ -148,7 +149,6 @@ public final class MCPUtility {
 	/** Names for {@link #UI_COMPONENT}; one name per kind of content. */
 	public static final String COMPONENT_EMAIL_COMPOSE = "email-compose";
 	public static final String COMPONENT_EMAIL_DRAFT = "email-draft";
-	public static final String COMPONENT_EMAIL_SEND = "email-send";
 	public static final String COMPONENT_CALENDAR_EVENT = "calendar-event";
 	public static final String COMPONENT_MEMORY = "memory";
 	public static final String COMPONENT_ORG_CHART = "org-chart";
@@ -1562,7 +1562,10 @@ public final class MCPUtility {
 		try {
 			return ToolExecutionResult.success(executeTool(engineId, toolName, paramMap, insight));
 		} catch (RuntimeException e) {
-			String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+			// the error is the model's tool result and is kept in the room's history, so
+			// a token a failed connector call quoted is taken out first
+			String message = e.getMessage() != null ? SecretRedactor.redactError(e.getMessage())
+					: e.getClass().getSimpleName();
 			return ToolExecutionResult.error(message, message);
 		}
 	}
