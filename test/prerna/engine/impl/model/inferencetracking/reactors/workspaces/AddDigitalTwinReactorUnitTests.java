@@ -38,10 +38,10 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,6 +52,7 @@ import org.mockito.MockedStatic;
 import prerna.auth.AccessToken;
 import prerna.auth.AuthProvider;
 import prerna.auth.User;
+import prerna.auth.utils.PersonaWorkspaces;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
@@ -73,6 +74,7 @@ import prerna.usertracking.UserAuditTrailUtils;
 class AddDigitalTwinReactorUnitTests {
 
 	private User user;
+	private MockedStatic<PersonaWorkspaces> personas;
 	private MockedStatic<SecurityProjectUtils> security;
 	private MockedStatic<SecurityCatalogDependencyUtils> dependencies;
 	private MockedStatic<CatalogDependencySync> sync;
@@ -89,6 +91,7 @@ class AddDigitalTwinReactorUnitTests {
 		token.setProvider(AuthProvider.NATIVE);
 		user.setAccessToken(token);
 
+		personas = mockStatic(PersonaWorkspaces.class);
 		security = mockStatic(SecurityProjectUtils.class);
 		dependencies = mockStatic(SecurityCatalogDependencyUtils.class);
 		dependencies.when(() -> SecurityCatalogDependencyUtils.recordAfterSave(any(), any())).thenCallRealMethod();
@@ -106,6 +109,7 @@ class AddDigitalTwinReactorUnitTests {
 		sync.close();
 		dependencies.close();
 		security.close();
+		personas.close();
 	}
 
 	@Test
@@ -126,18 +130,11 @@ class AddDigitalTwinReactorUnitTests {
 
 	@Test
 	void aUserCanCreateMultipleIndependentTwins() {
-		// a twin the user made and owns, the same list the web client reads
-		security.when(() -> SecurityProjectUtils.getUserProjectList(eq(user), eq(List.of("WORKSPACE")), isNull(),
-				eq(false), eq(Map.of(SecurityProjectUtils.DIGITAL_TWIN_METAKEY, List.of("true"))), isNull(), isNull(),
-				isNull(), isNull(), isNull(), eq(false), eq(List.of(1)), eq(User.getUserIdAndType(user))))
-				.thenReturn(List.of(Map.of("project_id", "first-twin")));
-
 		NounMetadata second = twinNamed("Another Twin").execute();
 		NounMetadata third = twinNamed("Research Twin").execute();
 
 		assertEquals(PixelDataType.CONST_STRING, second.getNounType());
 		assertEquals(PixelDataType.CONST_STRING, third.getNounType());
-		assertNotEquals("first-twin", second.getValue());
 		assertNotEquals(second.getValue(), third.getValue());
 		for (NounMetadata created : List.of(second, third)) {
 			String twinId = (String) created.getValue();
@@ -145,6 +142,29 @@ class AddDigitalTwinReactorUnitTests {
 					eq(IProject.PROJECT_TYPE.WORKSPACE), eq(false), isNull(), isNull(), eq(user), any()));
 			security.verify(() -> SecurityProjectUtils.markDigitalTwin(any(), eq(twinId)));
 		}
+	}
+
+	@Test
+	void atCapacityNothingIsCreated() {
+		personas.when(() -> PersonaWorkspaces.requireCapacity(user)).thenThrow(new IllegalArgumentException("Full"));
+		assertThrows(IllegalArgumentException.class, () -> twinNamed("Sixth Twin").execute());
+		projects.verifyNoInteractions();
+		workspaces.verifyNoInteractions();
+		security.verifyNoInteractions();
+	}
+
+	@Test
+	void losingTheLastSlotDuringCreationRollsBackTheUnmarkedProject() throws Exception {
+		IProject project = mock(IProject.class);
+		projects.when(() -> ProjectHelper.createWorkspaceProject(any(), any(), any(), anyBoolean(), any(), any(), any(),
+				any())).thenReturn(project);
+		security.when(() -> SecurityProjectUtils.markDigitalTwin(eq(user), any()))
+				.thenThrow(new IllegalArgumentException("Full"));
+		assertEquals(PixelDataType.ERROR, twinNamed("Another Twin").execute().getNounType());
+		security.verify(() -> SecurityProjectUtils.deleteProject(eq(user), any()));
+		workspaces.verify(() -> ModelInferenceLogsUtils.deleteWorkspaceEntry(any()));
+		verify(project).delete();
+		sync.verifyNoInteractions();
 	}
 
 	@Test

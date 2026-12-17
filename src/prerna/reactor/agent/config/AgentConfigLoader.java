@@ -233,7 +233,7 @@ public final class AgentConfigLoader {
 		b.budgets(resolveBudgets(cfgJson, paramMap, maxTurns, maxReflections));
 		b.spawnPolicy(resolveSpawnPolicy(cfgJson));
 
-		b.mcps(resolveMcps(workspaceId, room, cfgJson, mainTwin));
+		b.mcps(resolveMcps(workspaceId, room, cfgJson, mainTwin ? runUser : null));
 
 		// Skills follow the same layered merge and are staged later by AgentRunner.
 		b.skills(resolveSkills(workspaceId, room, cfgJson, runUser, digitalTwin));
@@ -385,7 +385,7 @@ public final class AgentConfigLoader {
 	 * room options and private Digital Twin defaults, deduped by UUID portion.
 	 */
 	private static List<Map<String, String>> resolveMcps(String workspaceId, Room room, JSONObject cfgJson,
-			boolean mainTwin) {
+			User mainTwinOwner) {
 		List<Map<String, String>> out = new ArrayList<>();
 		Set<String> seenUuids = new LinkedHashSet<>(SystemDefaultEngines.getDisabledMCPs());
 
@@ -459,10 +459,16 @@ public final class AgentConfigLoader {
 			out.add(entry);
 		}
 
-		if (mainTwin) {
+		if (mainTwinOwner != null) {
 			for (String id : SystemDefaultEngines.getMainTwinMCPs()) {
 				if (seenUuids.add(id)) {
 					out.add(Map.of("id", id, "name", id));
+				}
+			}
+			for (Map<String, String> app : CollaborationUtils.mainTwinMcpApps(mainTwinOwner)) {
+				String id = app.get("id");
+				if (seenUuids.add(extractUuidPortion(id))) {
+					out.add(Map.of("id", id, "name", app.get("name")));
 				}
 			}
 		}

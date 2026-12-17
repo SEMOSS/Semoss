@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
@@ -410,6 +411,42 @@ class AgentPromptCompositionUnitTests {
 	}
 
 	@Test
+	void mainTwinAppDefaultsRespectExplicitWorkspaceAndRoomSelections() {
+		Room room = room(null, null);
+		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
+		User owner = room.getInsight().getUser();
+		String agent = Constants.AGENT_COLLABORATION;
+		Map<String, String> workspaceTool = Map.of("id", "Invoices__billing-app", "name", "Workspace invoices");
+		Map<String, String> roomTool = Map.of("id", "reports-app", "name", "My reports");
+		room.setOptionsMap(new HashMap<>(Map.of("mcp", List.of(roomTool))));
+		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var security = mockStatic(SecurityProjectUtils.class);
+				var collaboration = mockStatic(CollaborationUtils.class, CALLS_REAL_METHODS);
+				var profile = mockStatic(BrainProfileUtils.class);
+				var skills = mockStatic(CollaborationSkills.class);
+				var twin = mockStatic(WorkMainTwin.class);
+				var utility = mockStatic(Utility.class)) {
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceConfigJson(agent))
+					.thenReturn(new JSONObject().put("mcps", List.of(workspaceTool)));
+			security.when(() -> SecurityProjectUtils.userCanViewProject(any(), anyString())).thenReturn(true);
+			collaboration.when(() -> CollaborationUtils.mainTwinMcpApps(owner)).thenReturn(List.of(
+					Map.of("id", "billing-app", "name", "Billing", "type", "PROJECT"),
+					Map.of("id", "reports-app", "name", "Reports", "type", "PROJECT"),
+					Map.of("id", "travel-app", "name", "Travel desk", "type", "PROJECT")));
+
+			Map<String, String> inherited = Map.of("id", "travel-app", "name", "Travel desk");
+			assertEquals(List.of(workspaceTool, roomTool, inherited), load(room, agent).getMcps());
+			assertEquals(Map.of("mcp", List.of(roomTool)), room.getOptionsMap());
+			assertEquals(List.of(roomTool), load(room, AGENT_ID).getMcps());
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID, "action");
+			assertEquals(List.of(workspaceTool, roomTool), load(room, agent).getMcps());
+			room.getOptionsMap().remove(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID);
+			room.setProjectId("another-project");
+			assertEquals(List.of(workspaceTool, roomTool), load(room, agent).getMcps());
+		}
+	}
+
+	@Test
 	void onlyTheCollaborationAgentInItsOwnersChatIsToldItIsTheirOwnTwin() {
 		Room room = room(null, null);
 		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
@@ -531,6 +568,23 @@ class AgentPromptCompositionUnitTests {
 		routine.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true));
 		assertNull(AgentConfigLoader.load(routine, folder.toString(), "model-1", Map.of(), Map.of(), 30, 0, null)
 				.getWorkdirAgentsMd());
+	}
+
+	@Test
+	void anExistingChatCannotRunAnInactivePersonaEvenWhenItsShareIsPreserved() {
+		Room room = room(CONTEXT, false);
+		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var security = mockStatic(SecurityProjectUtils.class)) {
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(AGENT_ID))
+					.thenReturn(Map.of("system_prompt", AGENT_PROMPT, "is_active", false));
+			security.when(() -> SecurityProjectUtils.isDigitalTwin(AGENT_ID)).thenReturn(true);
+			security.when(() -> SecurityProjectUtils.userCanViewProject(room.getInsight().getUser(), AGENT_ID))
+					.thenReturn(true);
+			assertEquals("Workspace is disabled by the owner",
+					assertThrows(IllegalArgumentException.class, () -> load(room, AGENT_ID)).getMessage());
+			assertEquals("Workspace is disabled by the owner",
+					assertThrows(IllegalArgumentException.class, room::getSystemPromptForModel).getMessage());
+		}
 	}
 
 	@Test

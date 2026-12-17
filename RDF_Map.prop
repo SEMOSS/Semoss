@@ -323,6 +323,10 @@ COLLAB_MEMORY_PROMPT_CHARS
 COLLAB_ATTACHMENT_MAX_MB
 #active compiled pages in an owner's llm-wiki notes bundle [40]
 COLLAB_WIKI_MAX_PAGES
+#Active personas per creator [5] and total file storage per persona in MB [100].
+#Set either to -1 for unlimited. Leave blank to use the same environment variable or the default.
+COLLAB_PERSONA_MAX_ACTIVE
+COLLAB_PERSONA_MAX_STORAGE_MB
 #files sent with a delegation to a person: how many [10], MB each [25], MB in total [100]
 COLLAB_DELEGATION_MAX_FILES
 COLLAB_DELEGATION_MAX_FILE_MB

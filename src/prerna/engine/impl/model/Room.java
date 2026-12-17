@@ -1877,6 +1877,9 @@ public class Room implements Serializable {
 			List<String> defaults = new ArrayList<>(SystemDefaultEngines.getCollaborationMCPs());
 			if (CollaborationUtils.isMainTwinChat(this, workspaceId)) {
 				defaults.addAll(SystemDefaultEngines.getMainTwinMCPs());
+				for (Map<String, String> app : CollaborationUtils.mainTwinMcpApps(insight == null ? null : insight.getUser())) {
+					defaults.add(app.get("id"));
+				}
 			}
 			for (String toolId : defaults) {
 				if (ensureUnique.add(toolId)) {

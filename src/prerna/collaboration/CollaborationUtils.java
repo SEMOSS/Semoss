@@ -27,10 +27,15 @@
  *******************************************************************************/
 package prerna.collaboration;
 
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
+import org.apache.commons.lang3.StringUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.json.JSONObject;
 
 import prerna.auth.User;
@@ -49,6 +54,8 @@ import prerna.util.Utility;
  * id.
  */
 public final class CollaborationUtils {
+
+	private static final Logger classLogger = LogManager.getLogger(CollaborationUtils.class);
 
 	public static final String COLLABORATION_PROJECT_ID = "SYSTEM__COLLABORATION";
 	public static final String MODE_COLLABORATION = "collaboration";
@@ -189,6 +196,36 @@ public final class CollaborationUtils {
 		return (workspaceId == null || workspaceId.isBlank() || Constants.AGENT_COLLABORATION.equals(workspaceId))
 				&& CollaborationRunMode.isChat(room)
 				&& room.getOptionsMap().get(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID) == null;
+	}
+
+	/**
+	 * App MCPs inherited by this user's private twin. Resolve access and names from
+	 * the catalog on each read, so the shared theme cache never holds a user's grants.
+	 */
+	public static List<Map<String, String>> mainTwinMcpApps(User user) {
+		if (user == null) {
+			return List.of();
+		}
+		List<String> ids = CollaborationBrand.digitalTwinMcpAppIds();
+		// An empty project filter would return the whole catalog.
+		if (ids.isEmpty()) {
+			return List.of();
+		}
+		try {
+			Map<String, Map<String, String>> apps = new HashMap<>();
+			for (Map<String, Object> row : SecurityProjectUtils.getUserProjectList(user, List.of("CODE", "BLOCKS"),
+					ids, false, Map.of("tag", List.of("MCP")), null, null, null, null)) {
+				if (row.get("project_id") instanceof String id) {
+					String name = StringUtils.firstNonBlank(CollaborationDbUtils.asString(row.get("project_display_name")),
+							CollaborationDbUtils.asString(row.get("project_name")), id);
+					apps.put(id, Map.of("id", id, "name", name, "type", "PROJECT"));
+				}
+			}
+			return ids.stream().map(apps::get).filter(Objects::nonNull).toList();
+		} catch (RuntimeException e) {
+			classLogger.warn("Could not load the Digital Twin's default MCP apps", e);
+			return List.of();
+		}
 	}
 
 	/**

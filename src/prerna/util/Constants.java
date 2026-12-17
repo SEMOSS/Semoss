@@ -1044,6 +1044,8 @@ public class Constants {
 	public static final String COLLAB_BRAIN = "COLLAB_BRAIN";
 	// max active compiled pages in the owner's llm-wiki notes bundle (default 40)
 	public static final String COLLAB_WIKI_MAX_PAGES = "COLLAB_WIKI_MAX_PAGES";
+	public static final String COLLAB_PERSONA_MAX_ACTIVE = "COLLAB_PERSONA_MAX_ACTIVE";
+	public static final String COLLAB_PERSONA_MAX_STORAGE_MB = "COLLAB_PERSONA_MAX_STORAGE_MB";
 	// one brain classifier model for the whole platform, and its cutoffs per engine
 	// id
 	public static final String COLLAB_CLASSIFIER_ENGINE_ID = "COLLAB_CLASSIFIER_ENGINE_ID";
