@@ -45,6 +45,7 @@ import prerna.cluster.util.DeleteProjectRunner;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.ReactorDefinition;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.sablecc2.om.GenRowStruct;
@@ -73,10 +74,9 @@ public class DeleteProjectReactor extends AbstractReactor {
 
 	@Override
 	public NounMetadata execute() {
+		User user = this.insight.getUser();
 		List<String> projectIds = getProjectIds();
 		for (String projectId : projectIds) {
-			User user = this.insight.getUser();
-
 			// When deletes of this project type are kept for admins, this reactor
 			// refuses every caller, admins included; admins delete through
 			// AdminDeleteProjectReactor
@@ -100,7 +100,10 @@ public class DeleteProjectReactor extends AbstractReactor {
 				throw new IllegalArgumentException(
 						"Project " + projectId + " is a built-in platform app/MCP/skill/agent and cannot be deleted");
 			}
+			SecurityProjectUtils.requireNotTwinForDeletion(projectId);
+		}
 
+		for (String projectId : projectIds) {
 			IProject project = Utility.getProject(projectId);
 			IProject.PROJECT_TYPE projectType = project.getProjectType();
 			String projectName = project.getProjectName();
@@ -183,6 +186,14 @@ public class DeleteProjectReactor extends AbstractReactor {
 			projectIds.add(this.curRow.get(i).toString());
 		}
 		return projectIds;
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition()
+				.description("Deletes projects the caller owns. Built-in projects and personas cannot be deleted.")
+				.key(ReactorKeysEnum.PROJECT, key -> key.list(String.class).description("The ids of the projects to delete"))
+				.output(Boolean.class, "True once the projects are deleted");
 	}
 
 	@Override

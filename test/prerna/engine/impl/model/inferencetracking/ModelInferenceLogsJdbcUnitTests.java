@@ -126,6 +126,21 @@ class ModelInferenceLogsJdbcUnitTests {
 	}
 
 	@Test
+	void aProfileEditPreservesTheLatestActivationState() throws Exception {
+		try (var db = new JdbcTestDatabase()) {
+			schema(db);
+			ModelInferenceLogsUtils.createNewWorkspaceEntry("w", U, "original", null, null, List.of(), null);
+			ModelInferenceLogsUtils.updateWorkspaceEntry("w", "first", null, null, null, List.of(), null);
+			assertEquals(true, db.value("SELECT IS_ACTIVE FROM WORKSPACE"));
+
+			db.execute("UPDATE WORKSPACE SET IS_ACTIVE = FALSE WHERE WORKSPACE_ID = 'w'");
+			ModelInferenceLogsUtils.updateWorkspaceEntry("w", "second", null, null, null, List.of(), null);
+			assertEquals("second", db.value("SELECT NAME FROM WORKSPACE"));
+			assertEquals(false, db.value("SELECT IS_ACTIVE FROM WORKSPACE"));
+		}
+	}
+
+	@Test
 	void importRejectsExistingWithoutReplacementAndPreservesOriginal() throws Exception {
 		try (var db = new JdbcTestDatabase()) {
 			schema(db);
