@@ -24,6 +24,7 @@ from ..usage_ceiling import (
     current_usage_ceiling,
     fit_to_usage_ceiling,
     usage_ceiling_scope,
+    was_output_truncated,
 )
 from .model_engine_exception import ErrorDetails, ModelEngineException
 
@@ -210,6 +211,8 @@ class AbstractTextGenerationClient(ABC):
                 response = ModelEngineException(
                     error=e, client=type(self).__name__, model=str(self.model_name)
                 ).parse_error()
+            if was_output_truncated() and isinstance(response, AskModelEngineResponse2):
+                response.output_truncated = True
         # usageCapped tells the caller the answer was cut by what is left on a
         # usage limit, not by its own maximum
         if (

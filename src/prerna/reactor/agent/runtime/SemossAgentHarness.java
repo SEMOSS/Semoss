@@ -53,6 +53,7 @@ import prerna.collaboration.CollaborationUtils;
 import prerna.collaboration.CollaborationWikiUtils;
 import prerna.collaboration.WorkExecutiveEmailRoutine;
 import prerna.collaboration.WorkRoutinePreferences;
+import prerna.ds.node.NodeUtils;
 import prerna.engine.impl.model.Room;
 import prerna.engine.impl.model.RoomMessageStore;
 import prerna.engine.impl.model.message.AbstractMessage;
@@ -171,6 +172,10 @@ public class SemossAgentHarness implements IAgentHarness {
 	public static final String RUN_ROLE_INPUT = "input";
 	/** Run role of the reflection prompt sent after a reply without tool calls. */
 	private static final String RUN_ROLE_REFLECTION_INPUT = "reflection_input";
+	/** Run role of the continuation prompt sent after an output-truncated reply without tool calls. */
+	private static final String RUN_ROLE_CONTINUATION_INPUT = "continuation_input";
+	/** Maximum automatic continuations when replies hit the output token limit without tool calls. */
+	static final int MAX_OUTPUT_TRUNCATION_CONTINUATIONS = 3;
 	/** Run role of a reply that calls no tools and is not the final output. */
 	private static final String RUN_ROLE_ASSISTANT = "assistant";
 	/** Run role of a reply that calls tools. */
@@ -713,9 +718,47 @@ public class SemossAgentHarness implements IAgentHarness {
 					completeActiveItems(ctx.getRunId(), response);
 
 				} else {
-					// The reply calls no tools: deliver a PPTX workflow's result, run a reflection
-					// round, or end with this reply
-					if (state.pptxWorkflow() != null) {
+					// The reply calls no tools: continue when it was cut off at the model's output
+					// token limit, deliver a PPTX workflow's result, run a reflection round, or end
+					if (shouldContinueTruncatedResponse(response, state, ctx)) {
+						AutoCompactionOutcome compactionOutcome = autoCompactIfNeeded(ctx,
+								!autoCompactionContextWarningLogged);
+						if (compactionOutcome == AutoCompactionOutcome.CONTEXT_WINDOW_UNAVAILABLE) {
+							autoCompactionContextWarningLogged = true;
+						}
+						if (compactionOutcome == AutoCompactionOutcome.COMPACTED) {
+							runMessageStartIndex = room.getMessages().size();
+						}
+
+						state.incrementTruncationContinuations();
+						state.incrementIterations();
+						logger.warn(
+								"SemossAgentHarness: response truncated at max output tokens without tool calls; continuing ({}/{}) room={} run={}",
+								state.getTruncationContinuationsUsed(), MAX_OUTPUT_TRUNCATION_CONTINUATIONS,
+								room.getId(), ctx.getRunId());
+
+						Map<String, Object> continuationParams = new HashMap<>(paramMap);
+						injectHarnessTools(continuationParams, defaultAndExplicitTools, subAgentTools);
+						InputMessage continuationMsg = InputMessage.builder(room).withSystemPrompt(systemPrompt)
+								.withText(SemossHarnessPrompts.OUTPUT_TRUNCATION_CONTINUATION_PROMPT + "\n\n"
+										+ state.runtimeContext(),
+										SemossHarnessPrompts.OUTPUT_TRUNCATION_CONTINUATION_PROMPT)
+								.withModelType(ctx.getModelEngine().getModelType()).withParamMap(continuationParams)
+								.build();
+						continuationMsg.setPlatformGenerated(true);
+						continuationMsg.setVisible(false);
+						tagAgentRun(continuationMsg, ctx.getRunId(), RUN_ROLE_CONTINUATION_INPUT);
+						AgentRunStreamService.get().beginModelCall(ctx.getRunId());
+						state.progress().beginModel();
+						try {
+							response = requireModelResponse(askWithOverflowRecovery(ctx, continuationMsg),
+									"during output-truncation continuation " + state.getTruncationContinuationsUsed());
+						} finally {
+							state.progress().endModel();
+						}
+						tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
+						completeActiveItems(ctx.getRunId(), response);
+					} else if (state.pptxWorkflow() != null) {
 						// The workflow finishes its delivery when it has not already
 						state.pptxWorkflow().modelStopped(response.getContent());
 						// The workflow's final text is saved as a platform reply under the model's
@@ -1775,7 +1818,7 @@ public class SemossAgentHarness implements IAgentHarness {
 					- ROOT is the working directory inside BuildPptx. \
 					Put all declarations inside the IIFE and await all asynchronous work.\
 					""";
-		} else if (!builtInToolsReplaced) {
+		} else if (!builtInToolsReplaced && NodeUtils.isNodeToolEnabled()) {
 			nodeNotes = """
 					- node, npm, and npx are unavailable through BashCommand. Use ExecuteNodeCode for JavaScript.
 					- Each ExecuteNodeCode call must be one (async () => { ... })() with every require and declaration inside it. \
@@ -1807,6 +1850,23 @@ public class SemossAgentHarness implements IAgentHarness {
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * Whether a reply with no tool calls should trigger an automatic continuation
+	 * because the provider stopped at its output token limit ({@code finish_reason="length"}).
+	 * Skipped when a platform usage ceiling intentionally capped the response, or
+	 * when the continuation or turn budget is exhausted.
+	 */
+	static boolean shouldContinueTruncatedResponse(ResponseMessage response, AgentLoopState state,
+			AgentRunContext ctx) {
+		if (response == null || !response.isOutputTruncated() || response.isUsageCapped()) {
+			return false;
+		}
+		if (state.getTruncationContinuationsUsed() >= MAX_OUTPUT_TRUNCATION_CONTINUATIONS) {
+			return false;
+		}
+		return state.getIterations() < ctx.getMaxTurns();
 	}
 
 	/** The length of a string, or 0 for null. */

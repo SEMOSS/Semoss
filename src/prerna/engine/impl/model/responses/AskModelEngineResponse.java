@@ -349,6 +349,7 @@ public abstract class AskModelEngineResponse<T> extends AbstractModelEngineRespo
 			askResponse.setNumberOfThinkingTokens(thinkingTokens);
 		}
 		askResponse.setUsageCapped(isTrue(modelResponse.get(USAGE_CAPPED_KEY)));
+		askResponse.setOutputTruncated(isTrue(modelResponse.get(OUTPUT_TRUNCATED_KEY)));
 
 		return askResponse;
 	}

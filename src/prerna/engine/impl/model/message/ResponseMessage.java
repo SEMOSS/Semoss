@@ -178,6 +178,25 @@ public class ResponseMessage extends AbstractMessage {
 		return modelEngineResponse;
 	}
 
+	/**
+	 * Whether the provider stopped generating this message because it hit its
+	 * maximum output token limit ({@code finish_reason="length"} / {@code max_tokens}).
+	 */
+	public boolean isOutputTruncated() {
+		if (modelEngineResponse != null && modelEngineResponse.isOutputTruncated()) {
+			return true;
+		}
+		Object flag = getOrnament("outputTruncated");
+		return Boolean.TRUE.equals(flag) || (flag instanceof String s && "true".equalsIgnoreCase(s));
+	}
+
+	/**
+	 * Whether this response was cut short by a platform usage-limit ceiling.
+	 */
+	public boolean isUsageCapped() {
+		return modelEngineResponse != null && modelEngineResponse.isUsageCapped();
+	}
+
 	public void setModelEngineResponse(AskModelEngineResponse<?> resp) {
 		this.modelEngineResponse = resp;
 	}
@@ -362,6 +381,9 @@ public class ResponseMessage extends AbstractMessage {
 
 			builder.message.setCacheCreationTokens(llmResponse.getNumberOfCacheCreationTokens());
 			builder.message.setThinkingTokens(llmResponse.getNumberOfThinkingTokens());
+			if (llmResponse.isOutputTruncated()) {
+				builder.message.setOrnament("outputTruncated", true);
+			}
 
 			// Prefer parts-based responses, fall back to legacy messageType.
 			if (llmResponse.getParts() != null && !llmResponse.getParts().isEmpty()) {
