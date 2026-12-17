@@ -95,8 +95,8 @@ public class GetEngineGuardrailConfigReactor extends AbstractEngineGuardrailConf
 	 * user content. Everything else follows alphabetically.
 	 */
 	private static final List<String> METHOD_DISPLAY_ORDER = Arrays.asList("askRoom", "embeddings",
-			"multiModalEmbeddings", "execQuery", "insertData", "executeInTransaction", "nearestNeighbor", "addDocument",
-			"execute");
+			"multiModalEmbeddings", "rerank", "execQuery", "insertData", "executeInTransaction", "nearestNeighbor",
+			"addDocument", "execute");
 
 	/**
 	 * The interceptable methods of each set of interfaces an engine proxy

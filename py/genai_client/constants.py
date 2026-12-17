@@ -1,4 +1,5 @@
 from typing import List, Any, Optional, Dict
+from enum import Enum
 import dataclasses
 from pydantic import BaseModel, Field
 
@@ -14,6 +15,35 @@ FULL_PROMPT = "full_prompt"
 IMAGE_ENCODED = "image_encoded"
 IMAGE_URL = "image_url"
 IMAGE_EXTENSION = "jpeg"
+
+# the keyword argument that says what embeddings are for
+EMBEDDING_PURPOSE = "embedding_purpose"
+
+
+class EmbeddingPurpose(str, Enum):
+    """What embeddings are for.
+
+    Some models embed a text to be searched and the question that searches for
+    it differently, and match best when told which one they are given. The
+    vector databases send it with each embeddings call, as
+    ``embedding_purpose="document"`` or ``embedding_purpose="query"``.
+    """
+
+    DOCUMENT = "document"
+    QUERY = "query"
+
+    @classmethod
+    def from_value(cls, value: Any) -> Optional["EmbeddingPurpose"]:
+        """Read the keyword argument, or return None when the call has none."""
+        if value is None or isinstance(value, cls):
+            return value
+        try:
+            return cls(str(value).strip().lower())
+        except ValueError as e:
+            allowed = ", ".join(purpose.value for purpose in cls)
+            raise ValueError(
+                f"{EMBEDDING_PURPOSE} must be one of: {allowed}. Received: {value}"
+            ) from e
 
 
 @dataclasses.dataclass
@@ -141,6 +171,30 @@ class EmbeddingsModelEngineResponse2(BaseModel):
     )
     prompt_tokens: int = Field(default=0, serialization_alias="numberOfTokensInPrompt")
     metadata: Optional[Dict[str, Any]] = None
+
+    model_config = {"populate_by_name": True, "serialize_by_alias": True}
+
+
+class RerankResult(BaseModel):
+    """How well one document answers the query.
+
+    ``index`` is the document's 0-based position in the list the caller sent. A
+    higher ``score`` is a better match. Each provider scores on its own scale, so
+    scores compare within one call and not between models.
+    """
+
+    index: int
+    score: float
+
+
+class RerankModelEngineResponse(BaseModel):
+    """The documents that match a query best, best first."""
+
+    response: List[RerankResult] = Field(default_factory=list)
+    prompt_tokens: int = Field(default=0, serialization_alias="numberOfTokensInPrompt")
+    response_tokens: int = Field(
+        default=0, serialization_alias="numberOfTokensInResponse"
+    )
 
     model_config = {"populate_by_name": True, "serialize_by_alias": True}
 
