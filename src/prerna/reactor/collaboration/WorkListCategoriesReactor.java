@@ -27,27 +27,26 @@
  *******************************************************************************/
 package prerna.reactor.collaboration;
 
-import prerna.collaboration.WorkTaskUtils;
+import prerna.collaboration.WorkTodo;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkReorderItems(taskIds=["a","b"]);
-public class WorkReorderItemsReactor extends AbstractWorkTaskReactor {
-	private static final String TASK_IDS = "taskIds";
+// WorkListCategories();
+public class WorkListCategoriesReactor extends AbstractCollaborationReactor {
 
-	public WorkReorderItemsReactor() {
-		this.keysToGet = new String[] { TASK_IDS };
-		this.keyRequired = new int[] { 1 };
+	public WorkListCategoriesReactor() {
+		this.keysToGet = new String[] {};
+		this.keyRequired = new int[] {};
 	}
 
 	@Override
 	public NounMetadata execute() {
-		return mapResult(WorkTaskUtils.reorder(getUser(), strings(TASK_IDS)));
+		return mapResult(WorkTodo.listCategories(getUser()));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
-		return super.getReactorDefinition().description("Sets the owner's order of their work items, first to last")
-				.key(TASK_IDS, "Work item ids in the order the owner wants them");
+		return super.getReactorDefinition().description(
+				"The owner's Outlook categories (name and color), which tasks can carry in categories");
 	}
 }

@@ -98,13 +98,13 @@ public final class BrainMailImport {
 	}
 
 	/**
-	 * Dismisses the open Work Brain raised from routine results before imports kept them out: the generated steps,
-	 * the asks, and the work items left with nothing to do, on a thread under a routine's subject that no one but its
-	 * owner is on. Returns how many steps, asks and work items. Re-runnable; once done, nothing matches.
+	 * Dismisses the open Work Brain raised from routine results before imports kept them out: the generated steps
+	 * and the asks, on a thread under a routine's subject that no one but its owner is on. Returns how many steps and
+	 * asks. Re-runnable; once done, nothing matches.
 	 */
 	static int[] dismissRoutineResultWork() {
 		if (!CollaborationUtils.brainEnabled()) {
-			return new int[] { 0, 0, 0 };
+			return new int[] { 0, 0 };
 		}
 		Map<String, String[]> threads = new LinkedHashMap<>();
 		String thread = "SELECT t.OWNER_ID, t.OWNER_TYPE, t.THREAD_ID, t.SUBJECT FROM BRAIN_THREAD t JOIN ";
@@ -118,15 +118,9 @@ public final class BrainMailImport {
 				WorkItemUtils.BRAIN, WorkItemUtils.OPEN, WorkItemUtils.WAITING);
 		CollaborationDbUtils.query(thread + "WORK_ITEM w" + on + "w.ORIGIN = ? AND w.STATUS IN (?, ?, ?)", row,
 				WorkItemUtils.BRAIN, WorkItemUtils.OPEN, WorkItemUtils.WAITING, WorkItemUtils.SNOOZED);
-		// work items Brain made from such steps, also those a cleanup before this one left open
-		CollaborationDbUtils.query(thread + "WORK_THREAD_STEP w" + on + "w.ORIGIN = ? AND w.TASK_ID IN (SELECT "
-				+ "k.TASK_ID FROM WORK_TASK k WHERE k.OWNER_ID = w.OWNER_ID AND k.OWNER_TYPE = w.OWNER_TYPE AND "
-				+ "k.ORIGIN = ? AND k.STATUS IN (?, ?, ?))", row, WorkItemUtils.BRAIN, WorkItemUtils.BRAIN,
-				WorkTaskUtils.ACTIVE, WorkTaskUtils.WAITING, WorkTaskUtils.BLOCKED);
 		Map<String, Set<String>> names = new HashMap<>();
 		int steps = 0;
 		int items = 0;
-		int tasks = 0;
 		for (String[] t : threads.values()) {
 			String subject = t[3] == null ? "" : t[3].trim();
 			if (!ROUTINE_SUBJECT.matcher(subject).matches()
@@ -146,21 +140,11 @@ public final class BrainMailImport {
 					WorkWorkspaceUtils.DISMISSED, CollaborationDbUtils.now(), t[0], t[1], t[2], WorkItemUtils.BRAIN,
 					WorkItemUtils.OPEN, WorkItemUtils.WAITING);
 			items += WorkItemUtils.dismissForRoutineResult(t[0], t[1], t[2]).size();
-			// and a work item Brain grouped them under, once nothing on it is left to do
-			Timestamp now = CollaborationDbUtils.now();
-			tasks += CollaborationDbUtils.update("UPDATE WORK_TASK SET STATUS = ?, CLOSED_AT = ?, UPDATED_AT = ? WHERE "
-					+ "OWNER_ID = ? AND OWNER_TYPE = ? AND ORIGIN = ? AND STATUS IN (?, ?, ?) AND TASK_ID IN (SELECT "
-					+ "TASK_ID FROM WORK_THREAD_STEP WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND THREAD_ID = ?) AND TASK_ID "
-					+ "NOT IN (SELECT TASK_ID FROM WORK_THREAD_STEP WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TASK_ID IS "
-					+ "NOT NULL AND STATUS IN (?, ?, ?, ?))", WorkTaskUtils.DROPPED, now, now, t[0], t[1],
-					WorkItemUtils.BRAIN, WorkTaskUtils.ACTIVE, WorkTaskUtils.WAITING, WorkTaskUtils.BLOCKED, t[0], t[1],
-					t[2], t[0], t[1], WorkItemUtils.OPEN, WorkItemUtils.WAITING, "suggested", "draft_ready");
 		}
-		if (steps + items + tasks > 0) {
-			classLogger.info("Dismissed {} steps, {} asks and {} work items raised from routine results", steps, items,
-					tasks);
+		if (steps + items > 0) {
+			classLogger.info("Dismissed {} steps and {} asks raised from routine results", steps, items);
 		}
-		return new int[] { steps, items, tasks };
+		return new int[] { steps, items };
 	}
 	// BRAIN_PERSON.DISPLAY_NAME is VARCHAR(255)
 	private static final int DISPLAY_NAME_CHARS = 255;
@@ -726,23 +710,6 @@ public final class BrainMailImport {
 		}
 
 		// mail read before: its folder (and Graph id, which a move changes), categories and flag as Outlook has them now
-		// mail older than what Work already read on its thread (a late webhook, mail moved out of Junk) moves the
-		// thread's WORK_REF back to just before it; WorkPipeline.extract reads what is after WORK_REF
-		private void lowerWorkRef(String threadId, String receivedAt) {
-			Instant at;
-			try {
-				at = receivedAt == null ? null : Instant.parse(receivedAt);
-			} catch (java.time.format.DateTimeParseException e) {
-				return;
-			}
-			if (at != null) {
-				// WORK_REF is a message's RECEIVED_AT as CollaborationDbUtils.toIso writes it, compared as text
-				CollaborationDbUtils.update("UPDATE BRAIN_THREAD SET WORK_REF = ? WHERE OWNER_ID = ? AND OWNER_TYPE = ? "
-						+ "AND THREAD_ID = ? AND WORK_REF >= ?", at.minusSeconds(1).toString(), ownerId, ownerType,
-						threadId, at.toString());
-			}
-		}
-
 		private void refresh(String messageKey, String threadId, Map<String, Object> header) {
 			String[] stored = mailbox.get(messageKey);
 			String folder = header.get("parentFolderId") instanceof String f ? f : null;
@@ -878,7 +845,6 @@ public final class BrainMailImport {
 					BrainMailFolders.categories(header), BrainMailFolders.flagged(header),
 					BrainMailFolders.importance(header), BrainMailFolders.attachments(header),
 					followUps ? Boolean.TRUE : null, ownerId, ownerType, messageKey);
-			lowerWorkRef(threadId, (String) header.get("receivedDateTime"));
 			mailbox.put(messageKey, new String[] { (String) header.get("parentFolderId"),
 					BrainMailFolders.categories(header), String.valueOf(BrainMailFolders.flagged(header)),
 					(String) header.get("id") });

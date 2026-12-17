@@ -524,13 +524,6 @@ public class CollaborationDbUtils {
 		} catch (RuntimeException e) {
 			classLogger.error("Moving topic notes and thread facts into Brain memory failed; retrying next boot", e);
 		}
-		// a work item's one chat lived in WORK_TASK.ROOM_ID; any left there move on the
-		// next boot
-		try {
-			WorkTaskRoomMigration.run();
-		} catch (RuntimeException e) {
-			classLogger.error("Moving work item chats into WORK_TASK_ROOM failed; retrying next boot", e);
-		}
 		if (CollaborationUtils.brainEnabled()) {
 			// Work Brain raised from routine results before imports kept them out; nothing
 			// matches once it is done
@@ -702,29 +695,6 @@ public class CollaborationDbUtils {
 							"THREAD_ID"),
 					OwlIndex.of("WORK_OPEN_ROOM_THREAD_ID_INDEX", "WORK_OPEN_ROOM", "OWNER_ID", "OWNER_TYPE",
 							"THREAD_ID"),
-					OwlIndex.of("WORK_THREAD_STEP_TASK_ID_INDEX", "WORK_THREAD_STEP", "OWNER_ID", "OWNER_TYPE",
-							"TASK_ID"),
-
-					// work items
-					OwlIndex.of("WORK_TASK_TASK_ID_INDEX", "WORK_TASK", "OWNER_ID", "OWNER_TYPE", "TASK_ID"),
-					OwlIndex.of("WORK_TASK_TOPIC_TASK_ID_INDEX", "WORK_TASK_TOPIC", "OWNER_ID", "OWNER_TYPE",
-							"TASK_ID"),
-					OwlIndex.of("WORK_TASK_TOPIC_TOPIC_ID_INDEX", "WORK_TASK_TOPIC", "OWNER_ID", "OWNER_TYPE",
-							"TOPIC_ID"),
-					OwlIndex.of("WORK_TASK_THREAD_TASK_ID_INDEX", "WORK_TASK_THREAD", "OWNER_ID", "OWNER_TYPE",
-							"TASK_ID"),
-					OwlIndex.of("WORK_TASK_THREAD_THREAD_ID_INDEX", "WORK_TASK_THREAD", "OWNER_ID", "OWNER_TYPE",
-							"THREAD_ID"),
-					OwlIndex.of("WORK_TASK_ROOM_TASK_ID_INDEX", "WORK_TASK_ROOM", "OWNER_ID", "OWNER_TYPE",
-							"TASK_ID"),
-					OwlIndex.of("WORK_TASK_ROOM_ROOM_ID_INDEX", "WORK_TASK_ROOM", "OWNER_ID", "OWNER_TYPE",
-							"ROOM_ID"),
-					OwlIndex.of("WORK_TASK_UPDATE_TASK_ID_INDEX", "WORK_TASK_UPDATE", "OWNER_ID", "OWNER_TYPE",
-							"TASK_ID"),
-					OwlIndex.of("WORK_CANDIDATE_THREAD_ID_INDEX", "WORK_CANDIDATE", "OWNER_ID", "OWNER_TYPE",
-							"THREAD_ID"),
-					OwlIndex.of("WORK_STEP_EVIDENCE_STEP_ID_INDEX", "WORK_STEP_EVIDENCE", "OWNER_ID", "OWNER_TYPE",
-							"STEP_ID"),
 					OwlIndex.of("WORK_TWIN_COPY_COPY_ID_INDEX", "WORK_TWIN_COPY", "OWNER_ID", "OWNER_TYPE",
 							"COPY_ID")));
 
