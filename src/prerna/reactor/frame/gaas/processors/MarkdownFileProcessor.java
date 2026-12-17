@@ -25,49 +25,23 @@
  * 	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * 	GNU General Public License for more details.
  *******************************************************************************/
-package prerna.reactor.collaboration;
+package prerna.reactor.frame.gaas.processors;
 
-import java.util.ArrayList;
-import java.util.List;
+import prerna.engine.impl.vector.VectorDatabaseCSVWriter;
 
-import prerna.collaboration.CollaborationUtils;
-import prerna.collaboration.WorkTaskUtils;
-import prerna.engine.impl.model.Room;
-import prerna.sablecc2.om.GenRowStruct;
+/**
+ * Extracts the text of a Markdown file with its line breaks, which mark its
+ * headings, lists and code.
+ */
+public class MarkdownFileProcessor extends TextFileProcessor {
 
-// shared by the work item reactors, which are also the assistant's chat tools
-public abstract class AbstractWorkTaskReactor extends AbstractCollaborationReactor {
-
-	// a call from a chat is the assistant's, one from a page the owner's
-	protected String origin() {
-		return this.insight != null && this.insight.getRoomId() != null ? WorkTaskUtils.ASSISTANT : WorkTaskUtils.OWNER;
+	public MarkdownFileProcessor(String filePath, VectorDatabaseCSVWriter writer) {
+		super(filePath, writer);
 	}
 
-	// the thread of the chat this runs in, when it is a thread's chat
-	protected String chatThreadId() {
-		String roomId = this.insight == null ? null : this.insight.getRoomId();
-		if (roomId == null || this.insight.getUser() == null) {
-			return null;
-		}
-		Room room = this.insight.getUser().getRoomHash().get(roomId);
-		return room == null ? null : CollaborationUtils.threadIdOf(room);
+	@Override
+	protected void writeText(String source, String text) {
+		this.writer.writeRowWithLineBreaks(source, ONLY_PAGE, text);
 	}
 
-	// each value of a list argument
-	protected List<String> strings(String key) {
-		List<String> out = new ArrayList<>();
-		GenRowStruct grs = this.store.getNoun(key);
-		if (grs != null) {
-			for (int i = 0; i < grs.size(); i++) {
-				Object v = grs.get(i);
-				if (v instanceof List<?> list) {
-					list.forEach(x -> out.add(String.valueOf(x)));
-				} else if (v != null) {
-					out.add(String.valueOf(v));
-				}
-			}
-		}
-		out.removeIf(s -> s.isBlank());
-		return out;
-	}
 }

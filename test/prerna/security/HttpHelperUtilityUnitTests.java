@@ -80,8 +80,12 @@ import prerna.util.InternalUtility;
 class HttpHelperUtilityUnitTests {
 
 	private static final Duration LIMIT = Duration.ofSeconds(10);
-	/** An unsigned JSON web token, shaped like the Microsoft access token of a user. */
+	/**
+	 * An unsigned JSON web token, shaped like the Microsoft access token of a user.
+	 */
 	private static final String USER_TOKEN = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.";
+
+	private static final String LONG_TOKEN = "A".repeat(100_000);
 
 	private final AtomicInteger requests = new AtomicInteger();
 	private HttpServer server;
@@ -117,6 +121,8 @@ class HttpHelperUtilityUnitTests {
 			requests.incrementAndGet();
 			reply(exchange, 200, "counted");
 		});
+		server.createContext("/token",
+				exchange -> reply(exchange, 200, "{\"access_token\":\"" + LONG_TOKEN + "\",\"expires_in\":3600}"));
 		server.createContext("/redirect", exchange -> {
 			exchange.getResponseHeaders().add("Location", "http://blocked.invalid/next");
 			exchange.sendResponseHeaders(302, -1);
@@ -204,8 +210,8 @@ class HttpHelperUtilityUnitTests {
 	void aFailedUploadToASignedSharePointUrlDoesNotQuoteItsSignature() {
 		String signature = "v1.c2hhcmVwb2ludC1zaWduYXR1cmU";
 		HttpStatusException failed = assertThrows(HttpStatusException.class,
-				() -> HttpHelperUtility.putRequestBytesBody(baseUrl + "/busy?tempauth=" + signature + "&chunk=1",
-						null, new byte[] { 1 }, ContentType.APPLICATION_OCTET_STREAM, null, null, null));
+				() -> HttpHelperUtility.putRequestBytesBody(baseUrl + "/busy?tempauth=" + signature + "&chunk=1", null,
+						new byte[] { 1 }, ContentType.APPLICATION_OCTET_STREAM, null, null, null));
 
 		assertFalse(failed.getMessage().contains(signature), failed.getMessage());
 		assertTrue(failed.getMessage().contains("/busy?tempauth=" + AuditSanitizer.REDACTED + "&chunk=1"),
@@ -237,8 +243,8 @@ class HttpHelperUtilityUnitTests {
 	@Test
 	void aSignedUrlThatIsNotAValidUriDoesNotQuoteItsQueryString() {
 		// the space keeps the url from parsing, and the signature has one in it
-		IllegalArgumentException failed = assertThrows(IllegalArgumentException.class,
-				() -> HttpHelperUtility.getRequest(baseUrl + "/download?tempauth=SECRET SIGNATURE&chunk=1", null, LIMIT));
+		IllegalArgumentException failed = assertThrows(IllegalArgumentException.class, () -> HttpHelperUtility
+				.getRequest(baseUrl + "/download?tempauth=SECRET SIGNATURE&chunk=1", null, LIMIT));
 
 		assertFalse(failed.getMessage().contains("SECRET"), failed.getMessage());
 		assertFalse(failed.getMessage().contains("SIGNATURE"), failed.getMessage());
@@ -491,6 +497,13 @@ class HttpHelperUtilityUnitTests {
 		assertEquals("access", form.getAccess_token());
 		assertEquals("a/b", form.getRefresh_token());
 		assertNull(form.getMeta());
+	}
+
+	@Test
+	void anAccessTokenOfAnySizeIsReturnedWhole() {
+		AccessToken token = HttpHelperUtility.getAccessToken(namedUrl + "/token", Map.of("code", "abc"), true, true);
+
+		assertEquals(LONG_TOKEN, token.getAccess_token());
 	}
 
 	private static void reply(HttpExchange exchange, int status, String body) throws IOException {

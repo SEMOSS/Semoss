@@ -111,6 +111,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private int contentOverlap = 0;
 
 	private String defaultChunkUnit;
+	private String defaultChunkingStrategy;
 //	protected String defaultExtractionMethod;
 
 	protected boolean customDocumentProcessor = false;
@@ -190,6 +191,9 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				throw new IllegalArgumentException("DEFAULT_CHUNK_UNIT should be either 'tokens' or 'characters'");
 			}
 		}
+
+		this.defaultChunkingStrategy = VectorDatabaseUtils
+				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 //		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, "Cosine Similarity");
@@ -1096,7 +1100,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
+					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
 
 			// move the documents from insight into documents folder
 			for (String fileName : filePaths) {

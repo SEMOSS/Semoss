@@ -84,6 +84,7 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 
 	private static final Logger classLogger = LogManager.getLogger(AbstractPythonModelEngine.class);
 	private static final String INPUT_MODALITIES_PARAM = "_semoss_input_modalities";
+	private static final String CONTEXT_WINDOW_PARAM = "_semoss_context_window";
 
 	// python server
 	protected String prefix = null;
@@ -284,6 +285,33 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	}
 
 	/**
+	 * Carries the engine's context window to a Python client that keeps the output
+	 * maximum inside it. Like the input modalities, it is an internal parameter the
+	 * client takes out before it builds the provider's request, and only the
+	 * engine's own value is sent.
+	 *
+	 * @param parameters the call's own copy of its parameters, which is changed
+	 */
+	private void putContextWindow(Map<String, Object> parameters) {
+		// A caller's own value is dropped; only the engine's limits set it
+		parameters.remove(CONTEXT_WINDOW_PARAM);
+		// 0 is an engine whose window is not known
+		if (sendsContextWindow() && this.contextWindow > 0) {
+			parameters.put(CONTEXT_WINDOW_PARAM, this.contextWindow);
+		}
+	}
+
+	/**
+	 * Whether the engine's Python client takes the context window with each ask.
+	 * Engines whose client does override this.
+	 *
+	 * @return whether an ask carries the engine's context window, false by default
+	 */
+	protected boolean sendsContextWindow() {
+		return false;
+	}
+
+	/**
 	 * This method checks whether the socket client is instantiated and connected.
 	 */
 	protected void checkSocketStatus() {
@@ -367,8 +395,10 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 		checkSocketStatus();
 
 		// A copy of the parameters from here on, so the caller's map is not
-		// changed; it carries the engine's input modalities to the client
+		// changed; it carries the engine's input modalities to the client, and the
+		// context window to a client that takes it
 		parameters = withInputModalities(parameters);
+		putContextWindow(parameters);
 
 		// ride the engine's saved built-in tool selection and max output
 		// tokens along on the request unless the caller supplied their own
@@ -584,8 +614,8 @@ public abstract class AbstractPythonModelEngine extends AbstractModelEngine {
 	// plus VERTEX (Anthropic-on-Vertex and Gemini-on-Vertex, both staged
 	// through a GCS storage engine -- see BatchLLMReactor's STORAGE key);
 	// other Python engines inherit these overrides but reject via
-	// supportsBatch(). A future non-batch-capable VERTEX provider would pass
-	// this gate but fail cleanly Python-side via NotImplementedError.
+	// supportsBatch(). A VERTEX engine whose model has no batches, such as Grok,
+	// passes this gate and is refused Python-side with a NotImplementedError.
 	// ------------------------------------------------------------------
 
 	private static final Gson BATCH_GSON = new Gson();
