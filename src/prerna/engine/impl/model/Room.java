@@ -1760,8 +1760,8 @@ public class Room implements Serializable {
 		List<Map<String, Object>> aggregated = new ArrayList<>();
 		Map<String, Object> o = getOptionsMap();
 
-		// make sure the same toolbox is not accidentally added more than once
-		Set<String> ensureUnique = new HashSet<>();
+		// Treat disabled toolboxes as already seen across all sources.
+		Set<String> ensureUnique = new HashSet<>(SystemDefaultEngines.getDisabledMCPs());
 
 		// The room's own toolbox comes from disk, with no options.mcp entry needed.
 		// Done first so ensureUnique skips a room whose options also list the room id.
@@ -1798,11 +1798,13 @@ public class Room implements Serializable {
 			}
 		}
 
+		// Older rooms can name the workspace with a bare id.
+		String workspaceId = o.get("workspace") instanceof String id ? id.trim() : null;
 		if (o.containsKey("workspace")) {
 			try {
 				Map<String, Object> workspace = ValueUtils.toStringKeyMap(o.get("workspace"));
 				if (workspace != null && workspace.containsKey("workspace_id")) {
-					String workspaceId = (String) workspace.get("workspace_id");
+					workspaceId = ValueUtils.trimToNull(workspace.get("workspace_id"));
 
 					// legacy: workspace_resource rows
 					try {
@@ -1869,9 +1871,14 @@ public class Room implements Serializable {
 			}
 		}
 
-		// collaboration rooms get the platform defaults whatever their agent
+		// Resolve defaults here so existing rooms pick up deployment changes
+		// without saving the private twin's tools on the room or its agent.
 		if (CollaborationUtils.isCollaborationRoom(this)) {
-			for (String toolId : SystemDefaultEngines.getCollaborationMCPs()) {
+			List<String> defaults = new ArrayList<>(SystemDefaultEngines.getCollaborationMCPs());
+			if (CollaborationUtils.isMainTwinChat(this, workspaceId)) {
+				defaults.addAll(SystemDefaultEngines.getMainTwinMCPs());
+			}
+			for (String toolId : defaults) {
 				if (ensureUnique.add(toolId)) {
 					try {
 						aggregated.addAll(getToolJson(toolId, maxLength, sanitizeToolNamesForLLM, lookup));

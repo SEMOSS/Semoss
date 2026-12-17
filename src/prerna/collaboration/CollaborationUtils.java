@@ -40,6 +40,7 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.playground.PlaygroundUtils;
+import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.util.Constants;
 import prerna.util.Utility;
 
@@ -177,6 +178,17 @@ public final class CollaborationUtils {
 		Map<String, Object> options = room.getOptionsMap();
 		Object delegation = options == null ? null : options.get(ROOM_OPTION_DELEGATION_ACTION_ID);
 		return delegation == null || String.valueOf(delegation).isBlank();
+	}
+
+	/**
+	 * A chat without an explicit workspace runs the Collaboration Agent. A
+	 * subagent can inherit both the agent and the room options, even when
+	 * resumed after a restart, so check its parent marker as well.
+	 */
+	public static boolean isMainTwinChat(Room room, String workspaceId) {
+		return (workspaceId == null || workspaceId.isBlank() || Constants.AGENT_COLLABORATION.equals(workspaceId))
+				&& CollaborationRunMode.isChat(room)
+				&& room.getOptionsMap().get(AgentSubAgentRegistry.ROOM_OPTION_PARENT_ROOM_ID) == null;
 	}
 
 	/**

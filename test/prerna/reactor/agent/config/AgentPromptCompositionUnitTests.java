@@ -65,6 +65,7 @@ import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.om.Insight;
 import prerna.reactor.agent.subagent.AgentSubAgentRegistry;
 import prerna.util.Constants;
+import prerna.util.Utility;
 
 class AgentPromptCompositionUnitTests {
 
@@ -376,6 +377,36 @@ class AgentPromptCompositionUnitTests {
 		assertTrue(text.contains("answer the owner plainly"), text);
 		assertNull(CollaborationPrompts.mainTwinThinking(Map.of("decide", " ")));
 		assertNull(CollaborationPrompts.mainTwinThinking(null));
+	}
+
+	@Test
+	void onlyTheMainTwinGetsTheWebSearchMcpByDefaultWhenEnabled() {
+		Room room = room(null, null);
+		room.setProjectId(CollaborationUtils.COLLABORATION_PROJECT_ID);
+		try (var workspaces = mockStatic(ModelInferenceLogsUtils.class);
+				var security = mockStatic(SecurityProjectUtils.class);
+				var profile = mockStatic(BrainProfileUtils.class);
+				var skills = mockStatic(CollaborationSkills.class);
+				var twin = mockStatic(WorkMainTwin.class);
+				var utility = mockStatic(Utility.class)) {
+			String agent = Constants.AGENT_COLLABORATION;
+			security.when(() -> SecurityProjectUtils.userCanViewProject(any(), anyString())).thenReturn(true);
+			assertTrue(load(room, agent).getMcps().isEmpty());
+			utility.when(Utility::isWebSearchEnabled).thenReturn(true);
+			assertEquals(List.of(Constants.MCP_WEB_SEARCH),
+					load(room, agent).getMcps().stream().map(mcp -> mcp.get("id")).toList());
+			assertTrue(load(room, AGENT_ID).getMcps().isEmpty());
+			room.getOptionsMap().put(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID, "action-1");
+			assertTrue(load(room, agent).getMcps().isEmpty());
+			room.getOptionsMap().remove(CollaborationUtils.ROOM_OPTION_DELEGATION_ACTION_ID);
+
+			// A pre-existing selection takes precedence over the default.
+			Map<String, String> saved = Map.of("id", Constants.MCP_WEB_SEARCH, "name", "Web Search MCP");
+			room.setOptionsMap(Map.of("mcp", List.of(saved)));
+			assertEquals(List.of(saved), load(room, agent).getMcps());
+			utility.when(Utility::isWebSearchEnabled).thenReturn(false);
+			assertTrue(load(room, agent).getMcps().isEmpty());
+		}
 	}
 
 	@Test
