@@ -364,8 +364,12 @@ uploaded project's metadata file or a metadata reactor sends.
   only someone who can change a twin learns that it is one. Each pass first
   takes out the `placeholder.txt` the file explorer left in any folder of the
   twin's files that now holds a file (`WorkTwinFiles.tidy`).
-- **How much it holds.** The files of one twin (`public/`) may hold at most
-  `WorkTwinFiles.MAX_BYTES` in all. `WorkTwinFiles.requireRoom` refuses a file
+- **Active personas.** `PersonaWorkspaces` checks `COLLAB_PERSONA_MAX_ACTIVE`
+  on creation, reactivation and startup. The default is five per creator.
+  Set it to `-1` for unlimited active personas.
+- **How much it holds.** `COLLAB_PERSONA_MAX_STORAGE_MB` limits the combined size of
+  one twin's files (`public/`) to 100 MB by default. Set it to `-1` for unlimited
+  storage. `WorkTwinFiles.requireRoom` refuses a file
   that would take them past it, and every way a file gets into a project asks
   it: `Copy`, the upload endpoint, `CopyAppAsset`, `UnzipAppAssetFile` and the
   adds from a chat and from notes. A new way to put a file into a project

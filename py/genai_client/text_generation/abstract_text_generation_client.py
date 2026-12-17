@@ -116,6 +116,7 @@ class AbstractTextGenerationClient(ABC):
 
         # Internal engine metadata is consumed here, never sent to the provider.
         input_modalities = kwargs.pop("_semoss_input_modalities", None)
+        kwargs.pop("_semoss_context_window", None)
         param_map = {**kwargs}
 
         try:

@@ -62,6 +62,58 @@ operation. The Azure controller does not expose it.
 See the [OpenAI Decisions guide](https://developers.openai.com/api/docs/guides/decisions)
 for question schemas and supported inputs.
 
+## Partner models on Google Cloud
+
+Google Cloud serves partner models such as Grok in the OpenAI format. Set
+`provider="google"` on `genai_client.OpenAiClient` to reach them with a service
+account in place of an API key:
+
+```python
+from genai_client import OpenAiClient
+
+client = OpenAiClient(
+    provider="google",
+    model_name="xai/grok-4.7",
+    project="my-project",
+    region="global",
+    service_account_credentials=service_account,  # the parsed JSON key
+    chat_type="responses",
+)
+```
+
+* `region` is `global`, a multi-region (`us` or `eu`) or a single region. Google
+  lists the regions each model is served from.
+* `service_account_key_file` takes the path of the key file in place of
+  `service_account_credentials`.
+* The client signs each request with an access token of the service account and
+  renews the token when it expires.
+* Use `chat_type="responses"` for a reasoning model. The Responses API takes the
+  reasoning effort and counts reasoning tokens in the output tokens.
+
+Mistral models on Google Cloud have an address and a request format of their own.
+Add `publisher="mistralai"` to reach them:
+
+```python
+client = OpenAiClient(
+    provider="google",
+    publisher="mistralai",
+    model_name="mistral-medium-3",
+    project="my-project",
+    region="us-central1",
+    service_account_credentials=service_account,
+    chat_type="chat-completion",
+    chat_reasoning_mode="none",
+)
+```
+
+* Google lists `us-central1` and `europe-west4` as the regions for Mistral.
+* `MistralVertex` in `clients/mistral_vertex.py` puts each request in Mistral's
+  form. It renames the fields Mistral names differently, such as `max_tokens`, and
+  gives every tool call an id in Mistral's format, so a conversation can move to
+  Mistral from another model.
+* `chat_reasoning_mode="none"` is for a model without a reasoning setting, such as
+  Mistral Medium 3.
+
 ## `OpenAITextGenerationClient` (from `openai_chat_completion_client.py`)
 
 This class provides a client for OpenAI's chat completion models (e.g., GPT-3.5 Turbo, GPT-4).
