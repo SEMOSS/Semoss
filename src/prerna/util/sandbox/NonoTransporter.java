@@ -307,6 +307,9 @@ public final class NonoTransporter implements SandboxTransporter {
 		Path hostPath = rec.hostPath();
 		Path sandboxPath = rec.sandboxPath();
 		if (!Files.exists(hostPath, LinkOption.NOFOLLOW_LINKS)) {
+			if (Files.isRegularFile(sandboxPath, LinkOption.NOFOLLOW_LINKS)) {
+				Files.deleteIfExists(sandboxPath);
+			}
 			return;
 		}
 		if (Files.isRegularFile(hostPath, LinkOption.NOFOLLOW_LINKS)) {
@@ -318,6 +321,49 @@ public final class NonoTransporter implements SandboxTransporter {
 		}
 		if (!Files.isDirectory(hostPath, LinkOption.NOFOLLOW_LINKS)) {
 			return;
+		}
+		// Prune files/directories removed on the host (e.g. DeleteFile/MoveFile) so
+		// stale sandbox copies are neither visible to commands nor resurrected on syncBack.
+		if (Files.isDirectory(sandboxPath, LinkOption.NOFOLLOW_LINKS)) {
+			Files.walkFileTree(sandboxPath, new SimpleFileVisitor<Path>() {
+				@Override
+				public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+					if (attrs.isSymbolicLink() || "__pycache__".equals(dir.getFileName().toString())) {
+						return FileVisitResult.SKIP_SUBTREE;
+					}
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+					if (attrs.isSymbolicLink() || !attrs.isRegularFile()) {
+						return FileVisitResult.CONTINUE;
+					}
+					Path rel = sandboxPath.relativize(file);
+					Path hostTarget = hostPath.resolve(rel).normalize();
+					if (hostTarget.startsWith(hostPath) && !Files.exists(hostTarget, LinkOption.NOFOLLOW_LINKS)) {
+						Files.deleteIfExists(file);
+					}
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+					if (exc != null || dir.equals(sandboxPath)) {
+						return FileVisitResult.CONTINUE;
+					}
+					Path rel = sandboxPath.relativize(dir);
+					Path hostTarget = hostPath.resolve(rel).normalize();
+					if (hostTarget.startsWith(hostPath) && !Files.exists(hostTarget, LinkOption.NOFOLLOW_LINKS)) {
+						try {
+							Files.deleteIfExists(dir);
+						} catch (java.nio.file.DirectoryNotEmptyException ignored) {
+							// Keep directory if it still holds skipped entries (e.g. __pycache__).
+						}
+					}
+					return FileVisitResult.CONTINUE;
+				}
+			});
 		}
 		Files.walkFileTree(hostPath, new SimpleFileVisitor<Path>() {
 			@Override

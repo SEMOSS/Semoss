@@ -569,6 +569,47 @@ class NonoSandboxUnitTests {
 		assertEquals("x = 42\n", Files.readString(sandboxTempPy));
 	}
 
+	@Test
+	void refreshFromHostPrunesHostDeletedFilesSoSyncBackNeverResurrectsThem(@TempDir Path temp) throws Exception {
+		NonoWorkspace ws = new NonoWorkspace(temp.resolve("ws"), temp.resolve("io"));
+		NonoTransporter transporter = new NonoTransporter(ws);
+
+		Path hostDir = temp.resolve("room");
+		Files.createDirectories(hostDir.resolve("legacy/sub"));
+		Path hostA = hostDir.resolve("legacy/a.txt");
+		Path hostB = hostDir.resolve("legacy/sub/b.txt");
+		Path hostKeep = hostDir.resolve("keep.txt");
+		Files.writeString(hostA, "alpha");
+		Files.writeString(hostB, "beta");
+		Files.writeString(hostKeep, "stay");
+
+		assertTrue(transporter.transport(hostDir.toString(), false));
+		Path sandboxA = Path.of(transporter.resolveSandboxPath(hostA.toString()));
+		Path sandboxB = Path.of(transporter.resolveSandboxPath(hostB.toString()));
+		assertTrue(Files.exists(sandboxA));
+		assertTrue(Files.exists(sandboxB));
+
+		// Simulate DeleteFile / MoveFile removing files on host and moving one to archive/
+		Files.delete(hostA);
+		Files.createDirectories(hostDir.resolve("archive"));
+		Files.move(hostB, hostDir.resolve("archive/b_v2.txt"));
+		Files.delete(hostDir.resolve("legacy/sub"));
+		Files.delete(hostDir.resolve("legacy"));
+
+		// Pre-BashCommand refresh must mirror host deletions into the sandbox
+		transporter.refreshFromHost();
+		assertFalse(Files.exists(sandboxA), "Deleted host file should be pruned from sandbox");
+		assertFalse(Files.exists(sandboxB), "Moved host file should be pruned from sandbox");
+		assertTrue(Files.exists(Path.of(transporter.resolveSandboxPath(hostDir.resolve("archive/b_v2.txt").toString()))));
+
+		// Post-BashCommand syncBack must NOT resurrect the deleted/moved files on host
+		assertEquals(0, transporter.syncBack(hostDir.toString()));
+		assertFalse(Files.exists(hostA), "syncBack must not resurrect deleted file");
+		assertFalse(Files.exists(hostB), "syncBack must not resurrect moved file");
+		assertEquals("stay", Files.readString(hostKeep));
+		assertEquals("beta", Files.readString(hostDir.resolve("archive/b_v2.txt")));
+	}
+
 	private static String shellQuote(String s) {
 		return "'" + s.replace("'", "'\"'\"'") + "'";
 	}
