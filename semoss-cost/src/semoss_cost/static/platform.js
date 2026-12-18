@@ -1,0 +1,460 @@
+import { byId } from "./shared.js";
+import { amount, callPlatform, cards, option, renderAlerts, renderUsage, table, when, withFeedback } from "./platform-ui.js";
+import { mountWorkspace, usageQuery } from "./platform-workspace.js";
+
+let principal = null;
+let csrf = "";
+let settings = null;
+let busy = false;
+let applicationOffset = null;
+let userOffset = null;
+let memberOffset = 0;
+let memberTotal = 0;
+let eventOffset = 0;
+let nextEventOffset = null;
+let workspace = null;
+const currentScope = () => byId("scope").value;
+const windowValue = () => ({ start: byId("start").value, end: byId("end").value });
+const labelScope = scope => scope.kind === "deployment" ? "Deployment"
+  : `${scope.kind}: ${scope.id}${scope.login_type ? ` / ${scope.login_type}` : ""}`;
+
+async function api(path, method = "GET", body) {
+  try {
+    return await callPlatform(path, csrf, method, body);
+  } catch (error) {
+    if (error.status === 401 || error.status === 403 || error.code === "access_denied") {
+      clearPrivateWorkspace();
+      location.replace("/");
+    }
+    throw error;
+  }
+}
+
+function accessControls() {
+  byId("workspace").hidden = !principal;
+  byId("workspace").setAttribute("aria-busy", String(busy));
+  byId("sign-in").hidden = !!principal;
+  document.querySelectorAll("[data-admin]").forEach(node => {
+    if (!principal?.is_admin || !node.hasAttribute("data-page")) node.hidden = !principal?.is_admin;
+  });
+  document.querySelectorAll("button,input,select,textarea").forEach(node => {
+    node.disabled = busy || node.dataset.acknowledged === "true";
+  });
+  byId("scope").querySelector('[value="shared"]').disabled = !principal?.is_admin;
+  byId("applications-next").disabled = busy || applicationOffset === null;
+  byId("users-next").disabled = busy || userOffset === null;
+  byId("members-previous").disabled = busy || memberOffset === 0;
+  byId("members-next").disabled = busy || memberOffset + 25 >= memberTotal;
+  byId("items-previous").disabled = busy || eventOffset === 0;
+  byId("items-next").disabled = busy || nextEventOffset === null;
+}
+
+const act = action => withFeedback(action, value => { busy = value; accessControls(); });
+
+function invalidate() {
+  byId("totals").replaceChildren();
+  byId("groups").replaceChildren();
+  byId("events").replaceChildren();
+  byId("shares").replaceChildren();
+  byId("trace").hidden = true;
+  byId("allocation-summary").textContent = "";
+  byId("trace").textContent = "";
+  byId("pagination").textContent = "";
+  eventOffset = 0;
+  nextEventOffset = null;
+  byId("status").textContent = "Report settings changed. Run again to refresh the results.";
+}
+
+function clearPrivateWorkspace() {
+  workspace?.clear();
+  principal = null;
+  csrf = "";
+  settings = null;
+  invalidate();
+  for (const id of ["alerts", "rates-table", "pools-table", "budgets-table", "forecast-result",
+    "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
+    "grant-application"]) byId(id).replaceChildren();
+  byId("settings-json").value = "";
+  byId("trace").textContent = "";
+  byId("identity").textContent = "";
+  byId("connection").textContent = "";
+  byId("members-count").textContent = "";
+  byId("application-access-note").textContent = "";
+  accessControls();
+}
+
+async function loadStatus() {
+  const source = await api("status");
+  byId("connection").textContent = `SEMOSS connection: ${source.connection}. ${
+    Object.entries(source.syncs).map(([kind, info]) => `${kind}: last sync ${when(info.last_sync_at)}`).join(" / ")
+    .replace(/(.)$/, "$1.") || "No successful imports yet."
+  } Coverage remains unknown.`;
+}
+
+async function report() {
+  const result = await api(`usage?scope=${currentScope()}`, "POST", {
+    ...usageQuery(), offset: eventOffset,
+  });
+  const totals = result.totals;
+  renderUsage(result, event => act(async () => {
+    const trace = await api(`trace/${event.kind}/${encodeURIComponent(event.event_id)}`);
+    byId("trace").textContent = JSON.stringify(trace, null, 2);
+    byId("trace").hidden = false;
+    byId("trace").scrollIntoView({ block: "nearest" });
+  }), true);
+  nextEventOffset = result.next_offset;
+  byId("pagination").textContent = `${eventOffset + (result.events.length ? 1 : 0)}-${
+    eventOffset + result.events.length} of ${result.total_events} authorized items. Totals cover all items.`;
+  byId("resource-ids").replaceChildren(...[...new Set(result.events.map(row => row.event.resource_id))]
+    .map(id => option(id, id)));
+  byId("status").textContent = `Report updated: ${totals.events} operations; ${result.total_groups} groups.
+    ${totals.unassigned_applications} operations lack application attribution;
+    ${totals.missing_query_durations} queries lack elapsed time. At most 100 groups shown; line items are paginated.`;
+}
+
+function renderSettings() {
+  const definition = settings.definition;
+  byId("version").textContent = `(v${settings.version})`;
+  byId("settings-json").value = JSON.stringify(definition, null, 2);
+  table("rates-table", ["Resource", "Type", "Unit", "Input / unit USD", "Output USD", "Assumption"],
+    definition.rates.map(rate => [rate.resource_id, rate.kind, rate.unit, rate.price,
+      rate.output_price ?? "Not applicable", rate.note]));
+  table("pools-table", ["Pool", "Monthly USD", "Method", "Dimension", "Filter"],
+    definition.pools.map(pool => [pool.name, amount(pool.monthly_usd), pool.method, pool.group_by,
+      labelScope(pool.scope)]));
+  table("budgets-table", ["Budget", "Scope", "Limit USD", "Basis", "Period"],
+    definition.budgets.map(budget => [budget.name, labelScope(budget.scope), amount(budget.amount_usd),
+      budget.basis, `${budget.window.start} to ${budget.window.end} (exclusive)`]));
+  byId("forecast-rate").replaceChildren(...definition.rates.map((rate, index) =>
+    option(String(index), `${rate.kind}: ${rate.resource_id} (${rate.unit})`)));
+  byId("forecast-pools").replaceChildren(...definition.pools.map(pool => option(pool.id, pool.name)));
+}
+
+async function loadControls() {
+  settings = await api("controls");
+  renderSettings();
+  await workspace?.refresh();
+}
+
+async function saveControls(definition) {
+  settings = await api(`controls?expected_version=${settings.version}`, "PUT", definition);
+  renderSettings();
+  byId("forecast-result").replaceChildren();
+  byId("shares").replaceChildren();
+  byId("allocation-summary").textContent = "Controls changed. Recalculate allocations.";
+  byId("status").textContent = `Saved control settings v${settings.version}. Historical rate snapshots remain unchanged.`;
+  await workspace?.refresh();
+}
+
+async function updateList(key, value, matches) {
+  const definition = structuredClone(settings.definition);
+  const index = definition[key].findIndex(matches);
+  if (index === -1) definition[key].push(value);
+  else definition[key][index] = value;
+  definition.change_note = `Updated ${key} through the connected management page`;
+  await saveControls(definition);
+}
+
+async function removeItem(key, id) {
+  const definition = structuredClone(settings.definition);
+  definition[key] = definition[key].filter(item => item.id !== id);
+  definition.change_note = `Removed ${key} declaration through the connected workspace`;
+  await saveControls(definition);
+}
+
+async function loadAlerts() {
+  renderAlerts(await api(`alerts?scope=${currentScope()}`), id => act(async () => {
+    await api(`alerts/${encodeURIComponent(id)}/acknowledge`, "POST");
+    await loadAlerts();
+  }));
+}
+
+async function loadApplications(append = false) {
+  const params = new URLSearchParams({ scope: "shared", search: byId("application-search").value,
+    limit: "25", offset: String(append ? applicationOffset : 0) });
+  const result = await api(`applications?${params}`);
+  if (!append) byId("grant-application").replaceChildren();
+  const existing = new Set([...byId("grant-application").options].map(item => item.value));
+  for (const item of result.applications) {
+    if (!existing.has(item.id)) {
+      const entry = option(item.id, `${item.name} (${item.id})`);
+      entry.dataset.public = String(item.global_access);
+      byId("grant-application").append(entry);
+    }
+  }
+  applicationOffset = result.next_offset;
+  memberOffset = 0;
+  await loadMembers();
+}
+
+async function loadUsers(append = false) {
+  const params = new URLSearchParams({ search: byId("user-search").value,
+    limit: "25", offset: String(append ? userOffset : 0) });
+  const result = await api(`users?${params}`);
+  if (!append) byId("grant-user").replaceChildren();
+  const existing = new Set([...byId("grant-user").options].map(item => item.value));
+  for (const item of result.users) {
+    const value = JSON.stringify(item.identity);
+    if (!existing.has(value)) byId("grant-user").append(
+      option(value, `${item.name ?? item.identity.user_id} / ${item.identity.login_type} (${item.identity.user_id})`));
+  }
+  userOffset = result.next_offset;
+}
+
+async function loadMembers() {
+  byId("grant-confirm").checked = false;
+  const selected = byId("grant-application").selectedOptions[0];
+  if (!selected) {
+    byId("members").replaceChildren();
+    byId("members-count").textContent = "No matching applications.";
+    memberTotal = 0;
+    return;
+  }
+  byId("application-access-note").textContent = selected.dataset.public === "true"
+    ? "Public application: removing a direct grant does not remove public read access."
+    : "Private application: effective access may also come from native SEMOSS groups.";
+  const result = await api(`applications/${encodeURIComponent(selected.value)}/members?limit=25&offset=${memberOffset}`);
+  memberTotal = result.total_members;
+  table("members", ["User ID", "Login type", "Direct role", "Grant end", "Select"], result.members.map(item => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Select grant";
+    button.addEventListener("click", () => {
+      const identity = JSON.stringify(item.identity);
+      if (![...byId("grant-user").options].some(entry => entry.value === identity)) {
+        byId("grant-user").append(option(identity, `${item.identity.user_id} / ${item.identity.login_type}`));
+      }
+      byId("grant-user").value = identity;
+      byId("grant-action").value = "edit";
+      byId("grant-permission").value = item.permission;
+      byId("grant-confirm").checked = false;
+    });
+    return [item.identity.user_id, item.identity.login_type, item.permission, item.expires_at ?? "No expiry", button];
+  }));
+  byId("members-count").textContent = `${memberTotal} direct grants; group and public access are managed by SEMOSS.`;
+}
+
+async function enter(session) {
+  if (!session.is_admin) { location.replace("/my-costs"); return; }
+  principal = session;
+  csrf = session.csrf;
+  byId("identity").textContent = `${session.identity.user_id} / ${session.identity.login_type} - ${
+    session.is_admin ? "SEMOSS administrator" : "personal usage only"}`;
+  byId("budget-subject").value = session.identity.user_id;
+  byId("scope").value = "shared";
+  accessControls();
+  await loadStatus();
+  if (session.is_admin) await loadControls();
+  await loadApplications();
+  await loadUsers();
+  await loadAlerts();
+  workspace = mountWorkspace(session, {
+    api, act, saveItem: updateList, removeItem,
+    report: async () => { eventOffset = 0; await report(); },
+  });
+  const summary = await workspace.refresh();
+  if (summary?.usage) await report();
+  byId("status").textContent = "Connected. Explore authorized costs, review data gaps and manage your assumptions.";
+}
+
+byId("logout").addEventListener("click", () => act(async () => {
+  try {
+    await api("session", "DELETE");
+  } finally {
+    clearPrivateWorkspace();
+  }
+  location.replace("/");
+}));
+byId("application-search-form").addEventListener("submit", event => {
+  event.preventDefault(); act(() => loadApplications());
+});
+byId("user-search-form").addEventListener("submit", event => {
+  event.preventDefault(); act(() => loadUsers());
+});
+byId("applications-next").addEventListener("click", () => act(() => loadApplications(true)));
+byId("users-next").addEventListener("click", () => act(() => loadUsers(true)));
+byId("grant-application").addEventListener("change", () => {
+  memberOffset = 0; act(loadMembers);
+});
+byId("members-next").addEventListener("click", () => { memberOffset += 25; act(loadMembers); });
+byId("members-previous").addEventListener("click", () => { memberOffset = Math.max(0, memberOffset - 25); act(loadMembers); });
+byId("grant-form").addEventListener("change", event => {
+  if (event.target !== byId("grant-confirm")) byId("grant-confirm").checked = false;
+});
+byId("grant-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const application = byId("grant-application").value;
+  const identity = byId("grant-user").value;
+  const action = byId("grant-action").value;
+  act(async () => {
+    if (!application || !identity) throw new Error("Choose an application and exact SEMOSS account.");
+    const subject = JSON.parse(identity);
+    await api(`applications/${encodeURIComponent(application)}/members`,
+      { add: "POST", edit: "PUT", remove: "DELETE" }[action],
+      action === "remove" ? subject : { identity: subject, permission: byId("grant-permission").value });
+    byId("grant-confirm").checked = false;
+    memberOffset = 0;
+    await loadMembers();
+    byId("status").textContent = "SEMOSS confirmed the permission change. Native group/public access may still apply.";
+  });
+});
+byId("items-next").addEventListener("click", () => {
+  if (nextEventOffset !== null) { eventOffset = nextEventOffset; act(report); }
+});
+byId("items-previous").addEventListener("click", () => { eventOffset = Math.max(0, eventOffset - 100); act(report); });
+byId("usage-form").addEventListener("submit", event => {
+  event.preventDefault();
+  eventOffset = 0;
+  act(async () => { await report(); await workspace.refresh(); await loadAlerts(); });
+});
+byId("usage-form").addEventListener("change", invalidate);
+byId("scope").addEventListener("change", () => {
+  byId("alerts").replaceChildren();
+});
+byId("resource-filter").addEventListener("input", invalidate);
+for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener("click", () => act(async () => {
+  const result = await api(`sync/${kind}`, "POST", {
+    window: windowValue(), include_open_day: byId("open-day").checked,
+  });
+  await loadStatus();
+  await report();
+  await workspace.refresh();
+  byId("status").textContent = `${kind}: ${result.inserted} inserted, ${result.updated} corrected, ${
+    result.unchanged} unchanged. Current-day data and source completeness remain provisional.`;
+}));
+byId("rate-kind").addEventListener("change", () => {
+  const model = byId("rate-kind").value === "model";
+  byId("rate-unit").replaceChildren(option("request", "Per logged operation"),
+    option(model ? "tokens" : "query_second", model ? "Per million tokens" : "Per elapsed query second"));
+  byId("output-price-field").hidden = true;
+  byId("rate-output").required = false;
+});
+byId("rate-unit").addEventListener("change", () => {
+  const tokens = byId("rate-unit").value === "tokens";
+  byId("output-price-field").hidden = !tokens;
+  byId("rate-output").required = tokens;
+});
+byId("rate-form").addEventListener("submit", event => {
+  event.preventDefault();
+  act(async () => {
+    const value = {
+      resource_id: byId("rate-resource").value, kind: byId("rate-kind").value,
+      unit: byId("rate-unit").value, price: byId("rate-price").value,
+      output_price: byId("rate-unit").value === "tokens" ? byId("rate-output").value : null,
+      note: byId("rate-note").value,
+    };
+    await updateList("rates", value, row => row.resource_id === value.resource_id && row.kind === value.kind);
+  });
+});
+byId("pool-method").addEventListener("change", () => {
+  byId("weights-field").hidden = byId("pool-method").value !== "fixed";
+});
+byId("pool-form").addEventListener("submit", event => {
+  event.preventDefault();
+  act(async () => {
+    const filter = byId("pool-resource").value.trim();
+    const value = {
+      id: byId("pool-id").value, name: byId("pool-name").value,
+      monthly_usd: byId("pool-amount").value, method: byId("pool-method").value,
+      group_by: byId("pool-group").value,
+      scope: filter ? { kind: "resource", id: filter } : { kind: "deployment" },
+      weights: byId("pool-method").value === "fixed" ? JSON.parse(byId("pool-weights").value) : [],
+    };
+    await updateList("pools", value, row => row.id === value.id);
+  });
+});
+byId("allocate").addEventListener("click", () => act(async () => {
+  const result = await api(`allocations?scope=${currentScope()}`, "POST", windowValue());
+  table("shares", ["Pool", "Subject", "Allocated USD", "Method", "Controls version"],
+    result.shares.map(row => [row.pool_id, labelScope(row.scope), amount(row.amount_usd), row.method, row.controls_version]));
+  byId("allocation-summary").textContent = [
+    result.note,
+    result.pool_total_usd === undefined ? "" : `Pool total: ${amount(result.pool_total_usd)}; unallocated: ${amount(result.unallocated_usd)}.`,
+    ...(result.warnings ?? []), result.run_id ? `Audit run: ${result.run_id}` : "",
+  ].join(" ");
+  if (result.run_id) {
+    const link = document.createElement("a");
+    link.href = `/platform/allocation-runs/${encodeURIComponent(result.run_id)}`;
+    link.textContent = " Open immutable allocation audit";
+    link.target = "_blank";
+    link.rel = "noopener";
+    byId("allocation-summary").append(link);
+  }
+}));
+byId("budget-scope").addEventListener("change", () => {
+  byId("budget-subject").required = byId("budget-scope").value !== "deployment";
+});
+byId("budget-form").addEventListener("submit", event => {
+  event.preventDefault();
+  act(async () => {
+    const kind = byId("budget-scope").value;
+    const value = {
+      id: byId("budget-id").value, name: byId("budget-name").value,
+      scope: { kind, id: kind === "deployment" ? null : byId("budget-subject").value,
+        login_type: kind === "user" ? byId("budget-login").value : null },
+      window: { start: byId("budget-start").value, end: byId("budget-end").value },
+      amount_usd: byId("budget-amount").value, basis: byId("budget-basis").value,
+      threshold_percent: byId("budget-threshold").value,
+    };
+    await updateList("budgets", value, row => row.id === value.id);
+  });
+});
+byId("evaluate").addEventListener("click", () => act(async () => {
+  await api("budgets/evaluate", "POST");
+  await loadAlerts();
+  await workspace.refresh();
+  byId("status").textContent = "Budgets evaluated; alerts persisted without duplicate notifications.";
+}));
+byId("refresh-alerts").addEventListener("click", () => act(loadAlerts));
+byId("forecast-form").addEventListener("input", () => byId("forecast-result").replaceChildren());
+byId("forecast-form").addEventListener("submit", event => {
+  event.preventDefault();
+  act(async () => {
+    const rate = settings.definition.rates[Number(byId("forecast-rate").value)];
+    if (!rate) throw new Error("Configure an explicit resource rate before forecasting.");
+    const result = await api("forecast", "POST", {
+      start: byId("forecast-start").value, days: Number(byId("forecast-days").value),
+      users: Number(byId("forecast-users").value), future_users: Number(byId("forecast-future-users").value),
+      usage_growth_percent: byId("forecast-growth").value, token_growth_percent: byId("forecast-token-growth").value,
+      pool_ids: [...byId("forecast-pools").selectedOptions].map(row => row.value),
+      lines: [{
+        kind: rate.kind, resource_id: rate.resource_id,
+        requests_per_user_day: byId("forecast-requests").value,
+        input_tokens_per_request: Number(byId("forecast-input").value),
+        output_tokens_per_request: Number(byId("forecast-output").value),
+        query_seconds_per_request: byId("forecast-seconds").value,
+      }],
+    });
+    const projection = result.projection;
+    cards(byId("forecast-result"), [
+      ["Fixed infrastructure assumption", amount(projection.fixed_usd)],
+      ["Baseline variable costs", amount(projection.baseline_variable_usd)],
+      ["Scenario variable costs", amount(projection.scenario_variable_usd)],
+      ["Scenario total (non-overlapping inputs)", amount(projection.scenario_total_usd)],
+      ["Historical baseline backtest", result.backtest.status.replaceAll("_", " ")],
+      ["Measured baseline daily MAE", amount(result.backtest.mean_absolute_error_usd)],
+    ]);
+    const notes = document.createElement("p");
+    notes.className = "note";
+    notes.textContent = `${projection.assumptions.join(" ")} ${result.backtest.note}`;
+    byId("forecast-result").append(notes);
+    byId("status").textContent = "What-if scenario calculated. This is not a validated prediction interval.";
+  });
+});
+byId("reload-controls").addEventListener("click", () => act(loadControls));
+byId("save-settings").addEventListener("click", () => act(async () => {
+  await saveControls(JSON.parse(byId("settings-json").value));
+}));
+
+const today = new Date();
+const iso = date => date.toISOString().slice(0, 10);
+const monthStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+byId("start").value = iso(monthStart);
+byId("end").value = iso(new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1)));
+byId("budget-start").value = iso(monthStart);
+byId("budget-end").value = iso(new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1)));
+byId("forecast-start").value = iso(today);
+accessControls();
+act(async () => {
+  await enter(await api("session"));
+});

@@ -1,0 +1,357 @@
+import json
+from datetime import UTC, datetime
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+from semoss_cost.allocation import AllocationResult
+from semoss_cost.budgets import BudgetAlert
+from semoss_cost.costing import (
+    ControlSettings,
+    CostedEvent,
+    CostEvent,
+    Kind,
+    Scope,
+    StoredControls,
+    price_event,
+    stable_id,
+)
+from semoss_cost.ledger import ImportConflict, Ledger, MissingEntity
+from semoss_cost.semoss_usage import SyncWindow
+
+
+class OperationsLedger(Ledger):
+    def initialize(self) -> None:
+        super().initialize()
+        with self._db() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS cost_controls (
+                    version INTEGER PRIMARY KEY, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS cost_events (
+                    source_id TEXT NOT NULL REFERENCES semoss_sources(id),
+                    kind TEXT NOT NULL, event_id TEXT NOT NULL, usage_date TEXT NOT NULL,
+                    user_id TEXT, login_type TEXT, payload TEXT NOT NULL,
+                    PRIMARY KEY (source_id, kind, event_id)
+                );
+                CREATE INDEX IF NOT EXISTS cost_event_period
+                    ON cost_events(source_id, usage_date, user_id, login_type);
+                CREATE TABLE IF NOT EXISTS cost_event_revisions (
+                    sync_id TEXT NOT NULL, source_id TEXT NOT NULL, kind TEXT NOT NULL,
+                    event_id TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS operations_syncs (
+                    id TEXT PRIMARY KEY, source_id TEXT NOT NULL, kind TEXT NOT NULL,
+                    completed_at TEXT NOT NULL, window TEXT NOT NULL, result TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS budget_alerts (
+                    id TEXT PRIMARY KEY, scope TEXT NOT NULL, payload TEXT NOT NULL,
+                    acknowledged INTEGER NOT NULL DEFAULT 0,
+                    controls_version INTEGER NOT NULL,
+                    resolved INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS budget_alert_scope ON budget_alerts(scope);
+                CREATE TABLE IF NOT EXISTS allocation_runs (
+                    id TEXT PRIMARY KEY, controls_version INTEGER NOT NULL,
+                    window TEXT NOT NULL, input_digest TEXT NOT NULL, result TEXT NOT NULL
+                );
+            """)
+
+    def controls(self, version: int | None = None) -> StoredControls:
+        with self._db() as db:
+            row = (
+                db.execute(
+                    "SELECT payload FROM cost_controls ORDER BY version DESC LIMIT 1"
+                ).fetchone()
+                if version is None
+                else db.execute(
+                    "SELECT payload FROM cost_controls WHERE version=?", (version,)
+                ).fetchone()
+            )
+        if row is None:
+            if version not in (None, 0):
+                raise MissingEntity("Cost controls version not found")
+            return StoredControls(
+                version=0,
+                definition=ControlSettings(
+                    change_note="Unconfigured: no cost assumptions supplied"
+                ),
+            )
+        return StoredControls.model_validate_json(row["payload"])
+
+    def save_controls(
+        self, definition: ControlSettings, expected_version: int, saved_by: str
+    ) -> StoredControls:
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("SELECT COALESCE(MAX(version), 0) FROM cost_controls").fetchone()[
+                0
+            ]
+            if version != expected_version:
+                raise ImportConflict("Cost controls changed; reload before saving")
+            result = StoredControls(
+                version=version + 1,
+                definition=definition,
+                saved_at=datetime.now(UTC),
+                saved_by=saved_by,
+            )
+            db.execute(
+                "INSERT INTO cost_controls VALUES (?, ?)",
+                (result.version, result.model_dump_json()),
+            )
+            db.execute("UPDATE budget_alerts SET resolved=1")
+        return result
+
+    def operation_revision(self, source_id: str, kind: Kind) -> str:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT id FROM operations_syncs WHERE source_id=? AND kind=? "
+                "ORDER BY rowid DESC LIMIT 1",
+                (source_id, kind),
+            ).fetchone()
+        return str(row["id"]) if row else "0"
+
+    def sync_windows(self, source_id: str, kind: Kind) -> list[tuple[SyncWindow, datetime]]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT window, completed_at FROM operations_syncs WHERE source_id=? AND kind=?",
+                (source_id, kind),
+            ).fetchall()
+        return [
+            (
+                SyncWindow.model_validate_json(row["window"]),
+                datetime.fromisoformat(row["completed_at"]),
+            )
+            for row in rows
+        ]
+
+    def sync_status(self, source_id: str) -> dict[str, object]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT kind, MAX(completed_at) AS completed_at FROM operations_syncs "
+                "WHERE source_id=? GROUP BY kind",
+                (source_id,),
+            ).fetchall()
+        return {
+            str(row["kind"]): {"last_sync_at": row["completed_at"], "completeness": "unknown"}
+            for row in rows
+        }
+
+    def import_events(
+        self,
+        source_id: str,
+        pixel_url: str,
+        timezone: str,
+        kind: Kind,
+        window: SyncWindow,
+        events: list[CostEvent],
+        controls: StoredControls,
+        *,
+        expected_revision: str | None = None,
+    ) -> dict[str, int | str]:
+        zone = ZoneInfo(timezone if kind == "model" else "UTC")
+        if (
+            len(events) > 10_000
+            or len({event.event_id for event in events}) != len(events)
+            or any(
+                event.kind != kind
+                or not window.start <= event.occurred_at.astimezone(zone).date() < window.end
+                for event in events
+            )
+        ):
+            raise ImportConflict("Invalid, duplicate or out-of-window events; nothing imported")
+        sync_id = str(uuid4())
+        result: dict[str, int | str] = {
+            "inserted": 0,
+            "updated": 0,
+            "unchanged": 0,
+            "sync_id": sync_id,
+        }
+        counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._check_semoss_binding(db, source_id, pixel_url, timezone)
+            revision = db.execute(
+                "SELECT id FROM operations_syncs WHERE source_id=? AND kind=? "
+                "ORDER BY rowid DESC LIMIT 1",
+                (source_id, kind),
+            ).fetchone()
+            if expected_revision is not None and expected_revision != (
+                str(revision["id"]) if revision else "0"
+            ):
+                raise ImportConflict("Another sync changed these events; retry the window")
+            db.execute(
+                "INSERT OR IGNORE INTO semoss_sources VALUES (?, ?, ?)",
+                (source_id, pixel_url, timezone),
+            )
+            for event in events:
+                old = db.execute(
+                    "SELECT payload FROM cost_events WHERE source_id=? AND kind=? AND event_id=?",
+                    (source_id, kind, event.event_id),
+                ).fetchone()
+                previous = CostedEvent.model_validate_json(old["payload"]) if old else None
+                if previous and previous.event == event:
+                    counts["unchanged"] += 1
+                    continue
+                snapshot = controls
+                if previous is not None:
+                    counts["updated"] += 1
+                    db.execute(
+                        "INSERT INTO cost_event_revisions VALUES (?, ?, ?, ?, ?)",
+                        (sync_id, source_id, kind, event.event_id, previous.model_dump_json()),
+                    )
+                    snapshot = StoredControls(
+                        version=previous.valuation.controls_version,
+                        definition=ControlSettings(
+                            change_note="Preserved original import rate snapshot",
+                            rates=[previous.valuation.rate] if previous.valuation.rate else [],
+                        ),
+                    )
+                else:
+                    counts["inserted"] += 1
+                priced = price_event(event, snapshot)
+                db.execute(
+                    """INSERT INTO cost_events VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(source_id, kind, event_id) DO UPDATE SET
+                       usage_date=excluded.usage_date, user_id=excluded.user_id,
+                       login_type=excluded.login_type, payload=excluded.payload""",
+                    (
+                        source_id,
+                        kind,
+                        event.event_id,
+                        event.occurred_at.astimezone(UTC).date().isoformat(),
+                        event.user_id,
+                        event.login_type,
+                        priced.model_dump_json(),
+                    ),
+                )
+            result.update(counts)
+            db.execute(
+                "INSERT INTO operations_syncs VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    sync_id,
+                    source_id,
+                    kind,
+                    datetime.now(UTC).isoformat(),
+                    window.model_dump_json(),
+                    json.dumps(result),
+                ),
+            )
+        return result
+
+    def cost_events(
+        self, source_id: str, window: SyncWindow, scope: Scope | None = None
+    ) -> list[CostedEvent]:
+        query = (
+            "SELECT payload FROM cost_events WHERE source_id=? AND usage_date>=? AND usage_date<?"
+        )
+        params = [source_id, window.start.isoformat(), window.end.isoformat()]
+        if scope is not None and scope.kind == "user":
+            query += " AND user_id=? AND login_type=?"
+            params.extend([str(scope.id), str(scope.login_type)])
+        with self._db() as db:
+            rows = db.execute(query + " ORDER BY usage_date, event_id", params).fetchall()
+        events = [CostedEvent.model_validate_json(row["payload"]) for row in rows]
+        return events if scope is None else [row for row in events if scope.matches(row.event)]
+
+    def trace(self, source_id: str, kind: Kind, event_id: str) -> CostedEvent:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT payload FROM cost_events WHERE source_id=? AND kind=? AND event_id=?",
+                (source_id, kind, event_id),
+            ).fetchone()
+        if row is None:
+            raise MissingEntity("Cost event not found")
+        return CostedEvent.model_validate_json(row["payload"])
+
+    def save_allocation(
+        self,
+        controls: StoredControls,
+        window: SyncWindow,
+        events: list[CostEvent],
+        result: AllocationResult,
+    ) -> str:
+        digest = stable_id(
+            *(
+                row.model_dump_json()
+                for row in sorted(events, key=lambda event: (event.kind, event.event_id))
+            )
+        )
+        run_id = stable_id(str(controls.version), window.model_dump_json(), digest)
+        with self._db() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO allocation_runs VALUES (?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    controls.version,
+                    window.model_dump_json(),
+                    digest,
+                    result.model_dump_json(),
+                ),
+            )
+        return run_id
+
+    def allocation_run(self, run_id: str) -> dict[str, object]:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT controls_version, window, input_digest, result "
+                "FROM allocation_runs WHERE id=?",
+                (run_id,),
+            ).fetchone()
+        if row is None:
+            raise MissingEntity("Allocation run not found")
+        return {
+            "id": run_id,
+            "controls_version": row["controls_version"],
+            "window": SyncWindow.model_validate_json(row["window"]).model_dump(mode="json"),
+            "input_digest": row["input_digest"],
+            "result": AllocationResult.model_validate_json(row["result"]).model_dump(mode="json"),
+        }
+
+    def save_alerts(
+        self, alerts: list[BudgetAlert], *, evaluated_version: int | None = None
+    ) -> None:
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if evaluated_version is not None:
+                version = db.execute(
+                    "SELECT COALESCE(MAX(version), 0) FROM cost_controls"
+                ).fetchone()[0]
+                if version != evaluated_version:
+                    raise ImportConflict("Cost controls changed during budget evaluation; retry")
+                db.execute(
+                    "UPDATE budget_alerts SET resolved=1 WHERE controls_version=?",
+                    (evaluated_version,),
+                )
+            db.executemany(
+                "INSERT INTO budget_alerts(id, scope, payload, controls_version) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, resolved=0",
+                [
+                    (alert.id, alert.scope.key, alert.model_dump_json(), alert.controls_version)
+                    for alert in alerts
+                ],
+            )
+
+    def alerts(self, scope: Scope | None = None) -> list[BudgetAlert]:
+        with self._db() as db:
+            query = "SELECT payload, acknowledged, resolved FROM budget_alerts"
+            params: tuple[str, ...] = ()
+            if scope is not None:
+                query += " WHERE scope=?"
+                params = (scope.key,)
+            rows = db.execute(query + " ORDER BY rowid DESC LIMIT 1000", params).fetchall()
+        return [
+            BudgetAlert.model_validate_json(row["payload"]).model_copy(
+                update={
+                    "acknowledged": bool(row["acknowledged"]),
+                    "resolved": bool(row["resolved"]),
+                }
+            )
+            for row in rows
+        ]
+
+    def acknowledge_alert(self, alert_id: str) -> None:
+        with self._db() as db:
+            cursor = db.execute("UPDATE budget_alerts SET acknowledged=1 WHERE id=?", (alert_id,))
+            if not cursor.rowcount:
+                raise MissingEntity("Alert not found")
