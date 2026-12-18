@@ -98,6 +98,31 @@ class RemoteBrowserRecordingServiceTest {
 		assertEquals(null, step.text());
 	}
 
+	@Test
+	void openingLinkRecordsNavigationInTheNewTabInSessionOrder() {
+		RemoteBrowserSession session = session();
+		RemoteBrowserInputEvent original = new RemoteBrowserInputEvent();
+		original.setType("navigate");
+		original.setUrl("https://example.com");
+		RemoteBrowserRecordingService.record(session, original);
+
+		String childTabId = session.getPlaywrightSession().registerPage(noOpProxy(Page.class), null);
+		assertTrue(session.setActiveTabId(childTabId));
+		RemoteBrowserInputEvent openLink = new RemoteBrowserInputEvent();
+		openLink.setType("open-link-in-new-tab");
+		openLink.setUrl("https://example.com/reports");
+		RemoteBrowserRecordingService.record(session, openLink);
+		RemoteBrowserRecordingService.record(session, fill("input[name=report]", "Quarterly"));
+
+		PlaywrightStep first = session.getRecordingHistory().steps().get("tab-1").get(0).get(0);
+		List<PlaywrightStep> child = session.getRecordingHistory().steps().get("tab-2").stream()
+				.flatMap(List::stream).toList();
+		assertEquals(PlaywrightStepType.NAVIGATE, child.get(0).type());
+		assertEquals("https://example.com/reports", child.get(0).url());
+		assertTrue(first.id() < child.get(0).id());
+		assertTrue(child.get(0).id() < child.get(1).id());
+	}
+
 	private static RemoteBrowserSession session() {
 		BrowserContext context = noOpProxy(BrowserContext.class);
 		Page page = noOpProxy(Page.class);

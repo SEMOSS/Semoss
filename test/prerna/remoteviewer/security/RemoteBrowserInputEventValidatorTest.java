@@ -42,6 +42,22 @@ import prerna.remoteviewer.model.RemoteBrowserInputEvent;
 class RemoteBrowserInputEventValidatorTest {
 
 	@Test
+	void browserLinkActionsRequireTheSourceTabAndResolvedDestination() {
+		RemoteBrowserInputEvent event = new RemoteBrowserInputEvent();
+		event.setType("link-at-point");
+		event.setRequestId("link-1");
+		event.setX(20.0);
+		event.setY(30.0);
+		assertThrows(IllegalArgumentException.class, () -> RemoteBrowserInputEventValidator.validate(event, 100, 100));
+		event.setExpectedTabId("tab-1");
+		assertDoesNotThrow(() -> RemoteBrowserInputEventValidator.validate(event, 100, 100));
+		event.setType("open-link-in-new-tab");
+		assertThrows(IllegalArgumentException.class, () -> RemoteBrowserInputEventValidator.validate(event, 100, 100));
+		event.setUrl("https://example.com/reports");
+		assertDoesNotThrow(() -> RemoteBrowserInputEventValidator.validate(event, 100, 100));
+	}
+
+	@Test
 	void selectedTextRequiresRequestIdAndCompleteBounds() {
 		RemoteBrowserInputEvent event = selection(10, 20, 80, 90);
 		assertThrows(IllegalArgumentException.class, () -> RemoteBrowserInputEventValidator.validate(event, 100, 100));
