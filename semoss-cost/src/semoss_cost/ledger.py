@@ -654,7 +654,7 @@ class Ledger:
                 rows = db.execute(
                     """SELECT payload FROM usage_events
                        WHERE connection_id=? AND billing_date>=? AND billing_date<?
-                       ORDER BY billing_date, event_id""",
+                       ORDER BY billing_date, rowid""",
                     (connection_id, start.isoformat(), end.isoformat()),
                 )
                 events.extend(UsageEstimate.model_validate_json(row["payload"]) for row in rows)

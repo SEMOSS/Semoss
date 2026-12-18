@@ -41,6 +41,18 @@ def test_demo_scope_forecast_and_usage_are_persistent_and_separate(tmp_path: Pat
         )
 
 
+def test_demo_recent_events_list_the_newest_simulated_request_first(tmp_path: Path) -> None:
+    """Every simulated event shares one fixed timestamp, so ties must favour the latest."""
+    with TestClient(create_demo_app(database_path=tmp_path / "demo.db")) as client:
+        assert client.post("/demo/persona/alice", json={}).status_code == 200
+        created = [
+            client.post("/demo/simulate", json={}).json()["event"]["event_id"] for _ in range(8)
+        ]
+        recent = client.get("/demo/state").json()["usage"]["recent_events"]
+        assert [item["event"]["event_id"] for item in recent] == created[::-1]
+        assert recent[0]["event"]["occurred_at"] == recent[-1]["event"]["occurred_at"]
+
+
 def test_demo_refuses_existing_non_demo_database(tmp_path: Path) -> None:
     path = tmp_path / "production.db"
     with sqlite3.connect(path) as db:
