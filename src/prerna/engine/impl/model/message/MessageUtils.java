@@ -58,6 +58,8 @@ import prerna.engine.api.IModelEngine;
 import prerna.engine.impl.model.Room;
 import prerna.om.Insight;
 import prerna.reactor.agent.mcp.MCPUtility;
+import prerna.reactor.agent.screenshot.AppScreenshotSettings;
+import prerna.reactor.agent.screenshot.ScreenshotContextPolicy;
 import prerna.util.Utility;
 
 /**
@@ -578,6 +580,12 @@ public class MessageUtils {
 			}
 		}
 		JsonArray serializedMessages = GSON_FOR_PY.toJsonTree(msgs).getAsJsonArray();
+
+		// Pass 1: every tool output, in order, with the screenshots among them
+		List<ToolOutputRef> outputs = new ArrayList<>();
+		int boundary = lastOrdinaryRequestIndex(msgs);
+		String screenshotPrefix = AppScreenshotSettings.dirName() + "/";
+		List<ScreenshotContextPolicy.Shot> shots = new ArrayList<>();
 		for (int messageIndex = 0; messageIndex < msgs.size(); messageIndex++) {
 			AbstractMessage message = msgs.get(messageIndex);
 			// Every tool output is checked, with or without a room folder, so a filePath
@@ -608,13 +616,72 @@ public class MessageUtils {
 					continue;
 				}
 				String output = outputElement.getAsString();
-				String resolved = resolveToolOutputFileRefs(output, roomFolderPath);
-				if (!resolved.equals(output)) {
-					toolResult.addProperty("output", resolved);
+				int shotIndex = -1;
+				List<String> shotPaths = ScreenshotContextPolicy.screenshotPaths(output, screenshotPrefix);
+				if (!shotPaths.isEmpty()) {
+					shotIndex = shots.size();
+					shots.add(new ScreenshotContextPolicy.Shot(messageIndex < boundary,
+							filesSize(roomFolderPath, shotPaths)));
 				}
+				outputs.add(new ToolOutputRef(toolResult, output, roomFolderPath, shotIndex));
+			}
+		}
+
+		// Which screenshots stay images; with none stored this is skipped entirely
+		boolean[] visibleShots = shots.isEmpty() ? new boolean[0]
+				: ScreenshotContextPolicy.visible(shots, AppScreenshotSettings.contextKeep(),
+						AppScreenshotSettings.contextPruneBatch(), AppScreenshotSettings.contextKeepPrevious(),
+						AppScreenshotSettings.contextMaxBytes());
+
+		// Pass 2: rewrite each tool output for Python
+		for (ToolOutputRef ref : outputs) {
+			String output = ref.output();
+			if (ref.shotIndex() >= 0 && !visibleShots[ref.shotIndex()]) {
+				output = ScreenshotContextPolicy.withScreenshotsStubbed(output, screenshotPrefix);
+			}
+			String resolved = resolveToolOutputFileRefs(output, ref.roomFolderPath());
+			if (!resolved.equals(ref.output())) {
+				ref.toolResult().addProperty("output", resolved);
 			}
 		}
 		return GSON_FOR_PY.toJson(serializedMessages);
+	}
+
+	/** A tool output being rewritten; {@code shotIndex} is its place among the screenshots, or -1. */
+	private record ToolOutputRef(JsonObject toolResult, String output, String roomFolderPath, int shotIndex) {
+	}
+
+	/**
+	 * The index of the latest ordinary request: text the person sent, not a tool
+	 * result, not written by the platform and not a reflection prompt. Screenshots
+	 * before it belong to earlier requests. Returns 0 when there is none, which
+	 * makes every screenshot current.
+	 */
+	private static int lastOrdinaryRequestIndex(List<AbstractMessage> msgs) {
+		for (int i = msgs.size() - 1; i >= 0; i--) {
+			AbstractMessage message = msgs.get(i);
+			if (message instanceof InputMessage && message.hasTextPart() && !message.hasToolResultPart()
+					&& !message.isPlatformGenerated() && !"reflection_input".equals(message.getOrnament("agentRunRole"))) {
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	/** The bytes the room files hold, 0 for any that cannot be read. */
+	private static long filesSize(String roomFolderPath, List<String> relativePaths) {
+		if (roomFolderPath == null) {
+			return 0;
+		}
+		long total = 0;
+		for (String relativePath : relativePaths) {
+			try {
+				total += Files.size(Utility.resolveContainedFile(roomFolderPath, relativePath));
+			} catch (IOException | RuntimeException e) {
+				// A missing file is sent as text later; it has no bytes to count
+			}
+		}
+		return total;
 	}
 
 	/**

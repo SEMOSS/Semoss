@@ -42,6 +42,8 @@ import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.reactor.agent.mcp.RunMCPToolReactor;
+import prerna.reactor.agent.screenshot.AppScreenshotSettings;
+import prerna.reactor.agent.screenshot.AppScreenshotTool;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
@@ -103,6 +105,12 @@ public final class PlatformAgentTools {
 	static ToolExecutionResult policyDenialResult(String toolName, AgentRunContext ctx) {
 		if (toolName == null || toolName.trim().isEmpty() || ctx == null) {
 			return null;
+		}
+		// A call that arrives after the master switch was turned off, such as from a
+		// resumed run, is refused by name
+		if (AppScreenshotTool.NAME.equals(toolName) && !AppScreenshotSettings.isEnabled()) {
+			String message = "Tool '" + toolName + "' is turned off on this server";
+			return ToolExecutionResult.error(message, DEFAULT_TOOL_POLICY_DENIAL_CODE + ": " + message);
 		}
 		if (!ctx.getAgentConfig().getDisabledDefaultTools().contains(toolName)
 				&& (ctx.getAgentConfig().useDefaultAgentTools() || !isDefaultTool(toolName))) {
@@ -190,6 +198,10 @@ public final class PlatformAgentTools {
 	private static List<Map<String, Object>> getPlatformToolDefinitions() {
 		List<Map<String, Object>> tools = new ArrayList<>();
 		for (PlatformAgentToolHandlers.ToolHandler handler : PLATFORM_TOOLS.values()) {
+			// The screenshot tool is listed only while its master switch is on
+			if (AppScreenshotTool.NAME.equals(handler.getName()) && !AppScreenshotSettings.isEnabled()) {
+				continue;
+			}
 			JSONObject tool = handler.asToolDefinition();
 			if (DEFERRED_DEFAULT_TOOLS.contains(handler.getName())) {
 				tool.getJSONObject("_meta").put(MCPUtility.SMSS_MCP_DEFERRED, true);
