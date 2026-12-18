@@ -63,6 +63,7 @@ import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.cluster.util.DeleteFilesFromEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
@@ -111,6 +112,7 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 	private int contentOverlap = 0;
 
 	private String defaultChunkUnit;
+	private String defaultChunkingStrategy;
 //	protected String defaultExtractionMethod;
 
 	protected boolean customDocumentProcessor = false;
@@ -190,6 +192,9 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 				throw new IllegalArgumentException("DEFAULT_CHUNK_UNIT should be either 'tokens' or 'characters'");
 			}
 		}
+
+		this.defaultChunkingStrategy = VectorDatabaseUtils
+				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 //		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, "Cosine Similarity");
@@ -760,8 +765,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 		}
 
 		IModelEngine engine = Utility.getModel(this.embedderEngineId);
-		EmbeddingsModelEngineResponse embeddingsResponse = engine
-				.embeddings(Arrays.asList(new String[] { searchStatement }), insight, null);
+		EmbeddingsModelEngineResponse embeddingsResponse = engine.embeddings(
+				Arrays.asList(new String[] { searchStatement }), insight, EmbeddingPurposeEnum.QUERY.toParameters());
 
 		final String tablePrefix = this.vectorTableName + "__";
 //		final String metaTablePrefix = this.vectorTableMetadataName+"__";
@@ -1096,7 +1101,8 @@ public class PGVectorDatabaseEngine extends RDBMSNativeEngine implements IVector
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
+					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
 
 			// move the documents from insight into documents folder
 			for (String fileName : filePaths) {

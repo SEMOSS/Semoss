@@ -1,9 +1,13 @@
-from typing import List, Union, Optional
+from typing import Iterable, List, Optional, Tuple, Union
 
 import re
 import pandas as pd
 
-from ..constants import ENCODING_OPTIONS
+from ..constants import (
+    AUDIO_VIDEO_EXTENSIONS,
+    ENCODING_OPTIONS,
+    MARKDOWN_EXTENSIONS,
+)
 
 
 def clean_up_string(input_string: str):
@@ -140,7 +144,7 @@ def split_text(
         chunk_unit (`str`): Unit for chunk size ('characters' or 'tokens').
         chunk_size (`int`): Maximum size of each chunk (in tokens or characters).
         chunk_overlap (`int`): Number of characters/tokens to overlap between chunks.
-        chunking_strategy (`Optional[Union[str, List[int]]]`): Optional strategy for customizing chunking (defaults to splitting all text).
+        chunking_strategy (`Optional[Union[str, List[int]]]`): How the text is divided before it is cut to size, as described in `split_text_recursively` (defaults to splitting all text).
         chunking_method (`Optional[str]`): Method for splitting text (options are 'token' (default), 'semantic' (using Chonky), and 'recursive').
 
     Raises:
@@ -190,22 +194,15 @@ def split_text(
             document_name=document_name,
             cfg_tokenizer=cfg_tokenizer,
         )
-    elif chunking_method.lower() == "recursive":
+    else:
+        # the token method is the recursive one, always measured in tokens
+        is_recursive = chunking_method.lower() == "recursive"
         text_results_df = split_text_recursively(
             text_results_df=text_results_df,
             chunking_strategy=chunking_strategy,
             document_name=document_name,
             cfg_tokenizer=cfg_tokenizer,
-            chunk_unit=chunk_unit,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-    else:
-        text_results_df = split_by_tokens(
-            text_results_df=text_results_df,
-            chunking_strategy=chunking_strategy,
-            document_name=document_name,
-            cfg_tokenizer=cfg_tokenizer,
+            chunk_unit=chunk_unit if is_recursive else "tokens",
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
         )
@@ -216,157 +213,142 @@ def split_text(
     result.to_csv(csv_file_location, index=False)
 
 
-def split_by_tokens(
-    text_results_df: pd.DataFrame,
-    chunking_strategy: Union[str, List[int]],
-    document_name: str,
-    cfg_tokenizer,
-    # chunk_unit: str,
-    chunk_size: int,
-    chunk_overlap: int,
-) -> pd.DataFrame:
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
+def has_extension(document_name: str, extensions: Tuple[str, ...]) -> bool:
+    """
+    Whether a file name ends in one of the extensions, in upper or lower case.
 
-    # Measure chunk length in tokens via cfg_tokenizer.count_tokens so this works with
-    # any tokenizer type (tiktoken / HuggingFace / word-count), not only HF tokenizers
-    # that satisfy langchain's from_huggingface_tokenizer PreTrainedTokenizerBase check.
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
-        length_function=cfg_tokenizer.count_tokens,
-        is_separator_regex=False,
-    )
-    # Audio and Video extensions
-    audio_video_extensions = [
-        ".mp3",
-        ".wav",
-        ".flac",
-        ".ogg",
-        ".amr",
-        ".webm",
-        ".mp4",
-        ".mov",
-        ".avi",
+    Args:
+        document_name (`str`): The file name.
+        extensions (`Tuple[str, ...]`): Extensions in lower case, with their dot.
+
+    Returns:
+        True when the name ends in one of them.
+    """
+    return document_name.lower().endswith(extensions)
+
+
+def split_at_headings(markdown: str) -> List[str]:
+    """
+    Divides Markdown into sections, one for each heading and the text under it.
+    A heading with no text of its own, such as a title above the first chapter,
+    stays with the section that follows it. Headings inside a code block, a list
+    or a quote are part of the text around them.
+
+    Args:
+        markdown (`str`): The Markdown, with its line breaks.
+
+    Returns:
+        The sections in order, without the blank ones.
+    """
+    from markdown_it import MarkdownIt
+
+    section_starts = [0]
+    has_text = False
+    for token in MarkdownIt("commonmark").parse(markdown):
+        # only the opening tokens of the outermost blocks say where they start
+        if token.level != 0 or token.map is None:
+            continue
+        if token.type == "heading_open":
+            if has_text:
+                section_starts.append(token.map[0])
+            has_text = False
+        elif token.type != "hr":
+            has_text = True
+
+    # the line breaks the parser counts
+    lines = re.split(r"\r\n?|\n", markdown)
+    section_ends = section_starts[1:] + [len(lines)]
+    sections = [
+        "\n".join(lines[start:end]) for start, end in zip(section_starts, section_ends)
     ]
+    return [section for section in sections if section.strip()]
 
-    # Handle different chunking strategies
-    if (isinstance(chunking_strategy, List) and len(chunking_strategy) == 0) or (
-        chunking_strategy == "ALL"
-    ):
-        if document_name.endswith(tuple(audio_video_extensions)):
-            timestamp_pattern = r"(<CFG_IDENTIFIED_AS_TIMESTAMP_[\d.]+ - [\d.]+>)"
-            identified_timestamps = (
-                "<CFG_IDENTIFIED_AS_TIMESTAMP_"
-                + text_results_df["Divider"].astype(str)
-                + ">"
-            )
-            combined_text = " ".join(
-                identified_timestamps
-                + text_results_df["Content"].apply(clean_up_string)
-            )
 
-            chunks_strings = regex_split_text(combined_text, timestamp_pattern)
+def split_at_timestamps(text_results_df: pd.DataFrame) -> Tuple[List[str], List[str]]:
+    """
+    Makes a chunk of the text at each timestamp of a recording.
 
-            timestamp_ranges, chunks = find_timestamp_indices(
-                [chunk for chunk in chunks_strings],
-                identified_timestamps.to_list(),
-            )
+    Args:
+        text_results_df (`pd.DataFrame`): The text, with the timestamps in 'Divider'.
 
-            counter = {}  # initialize the counter
-            parts = []  # keep track of the parts list
-            for i in timestamp_ranges:
-                part = counter.get(i, 0)
-                counter[i] = part + 1
-                parts.append(part)
+    Returns:
+        The timestamps of each chunk, and the chunks.
+    """
+    timestamp_pattern = r"(<CFG_IDENTIFIED_AS_TIMESTAMP_[\d.]+ - [\d.]+>)"
+    identified_timestamps = (
+        "<CFG_IDENTIFIED_AS_TIMESTAMP_" + text_results_df["Divider"].astype(str) + ">"
+    )
+    combined_text = " ".join(
+        identified_timestamps + text_results_df["Content"].apply(clean_up_string)
+    )
+    return find_timestamp_indices(
+        regex_split_text(combined_text, timestamp_pattern),
+        identified_timestamps.to_list(),
+    )
 
-        else:
-            identified_pages = (
-                "<CFG_IDENTIFIED_AS_PAGE_"
-                + text_results_df["Divider"].astype(str)
-                + ">"
-            )
-            chunks = text_splitter.create_documents(
-                [
-                    " ".join(
-                        identified_pages
-                        + text_results_df["Content"].apply(clean_up_string)
-                    )
-                ]
-            )
 
-            page_numbers, chunks = find_keyword_indices(
-                [document.page_content for document in chunks],
-                identified_pages.to_list()[1:],
-            )
+def split_as_a_whole(
+    text_results_df: pd.DataFrame, text_splitter
+) -> Tuple[List[str], List[str]]:
+    """
+    Splits the text of all pages together, so a chunk can run from one page to
+    the next.
 
-            counter = {}  # initialize the counter
-            parts = []  # keep track of the parts list
-            for i in page_numbers:
-                part = counter.get(i, 0)
-                counter[i] = part + 1
-                parts.append(part)
+    Args:
+        text_results_df (`pd.DataFrame`): The text, with the page numbers in 'Divider'.
+        text_splitter: What cuts text to size.
 
-    elif (
-        isinstance(chunking_strategy, List)
-        and len(chunking_strategy) == text_results_df.shape[0]
-    ) or (chunking_strategy == "PAGE_BY_PAGE"):
-        # Create chunks from each page individually
-        chunks = []
-        page_numbers = []
-        parts = []
-        for page_number, page_text in zip(
-            text_results_df["Divider"],
-            text_results_df["Content"].apply(clean_up_string),
-        ):
+    Returns:
+        The pages each chunk is from, and the chunks.
+    """
+    identified_pages = (
+        "<CFG_IDENTIFIED_AS_PAGE_" + text_results_df["Divider"].astype(str) + ">"
+    )
+    chunks = text_splitter.split_text(
+        " ".join(identified_pages + text_results_df["Content"].apply(clean_up_string))
+    )
+    return find_keyword_indices(chunks, identified_pages.to_list()[1:])
 
-            page_chunks = text_splitter.create_documents([page_text])
 
-            for part in range(len(page_chunks)):
-                chunk = page_chunks[part].page_content
-                chunks.append(chunk)
-                page_numbers.append(page_number)
-                parts.append(part)
+def split_each_page(
+    pages: Iterable[Tuple[Union[int, str], str]], text_splitter
+) -> Tuple[List[Union[int, str]], List[str]]:
+    """
+    Splits each page on its own, so no chunk runs from one page to the next.
 
-    elif all(isinstance(sublist, list) for sublist in chunking_strategy):
-        # Raise exception for unsupported chunking strategy not implemented
-        # The goal here is to create chunks from specific pages
-        raise Exception("Specific chunking strategy is not implemented yet")
+    Args:
+        pages (`Iterable[Tuple[Union[int, str], str]]`): The number and the text of each page or section.
+        text_splitter: What cuts text to size.
 
-    else:
-        raise Exception("Chunking strategy is not defined")
+    Returns:
+        The page each chunk is from, and the chunks.
+    """
+    page_numbers = []
+    chunks = []
+    for page_number, page_text in pages:
+        for chunk in text_splitter.split_text(page_text):
+            page_numbers.append(page_number)
+            chunks.append(chunk)
+    return page_numbers, chunks
 
-    if document_name.endswith(tuple(audio_video_extensions)):
-        text_results_df = pd.DataFrame(
-            [
-                [
-                    document_name,
-                    "text",
-                    timestamp_range,
-                    part,
-                    cfg_tokenizer.count_tokens(chunk),
-                    chunk,
-                ]
-                for timestamp_range, part, chunk in zip(timestamp_ranges, parts, chunks)
-            ],
-            columns=["Source", "Modality", "Divider", "Part", "Tokens", "Content"],
-        )
-        return text_results_df
-    else:
-        text_results_df = pd.DataFrame(
-            [
-                [
-                    document_name,
-                    "text",
-                    page_number,
-                    part,
-                    cfg_tokenizer.count_tokens(chunk),
-                    chunk,
-                ]
-                for page_number, part, chunk in zip(page_numbers, parts, chunks)
-            ],
-            columns=["Source", "Modality", "Divider", "Part", "Tokens", "Content"],
-        )
-        return text_results_df
+
+def number_parts(dividers: List[Union[int, str]]) -> List[int]:
+    """
+    Numbers the chunks of each page, from 0.
+
+    Args:
+        dividers (`List[Union[int, str]]`): The page, section or timestamps of each chunk.
+
+    Returns:
+        The number of each chunk among those with the same divider.
+    """
+    counter = {}
+    parts = []
+    for divider in dividers:
+        part = counter.get(divider, 0)
+        counter[divider] = part + 1
+        parts.append(part)
+    return parts
 
 
 def split_text_recursively(
@@ -379,23 +361,29 @@ def split_text_recursively(
     chunk_overlap: int,
 ) -> pd.DataFrame:
     """
-    This function splits a DataFrame containing text data (text_results_df) into chunks based on the chunking_strategy.
+    This function splits a DataFrame containing text data (text_results_df) into chunks based on the chunking_strategy:
+
+    - 'ALL', or an empty list, splits the text of all pages together.
+    - 'PAGE_BY_PAGE', or a list with an entry for each row, splits each page on its own.
+    - 'MARKDOWN' splits a Markdown file at its headings, and the text of any other file together.
+
+    Every page or section longer than the chunk size is cut to size. A recording is split at its timestamps, whatever the strategy.
 
     Args:
         text_results_df (`pd.DataFrame`): DataFrame containing text data with columns like 'Divider' and 'Content'.
-        chunking_strategy (`Union[str, List[int]]`): Defines how to split the text. Can be a string ('ALL' or 'PAGE_BY_PAGE') or a list of integers.
+        chunking_strategy (`Union[str, List[int]]`): How the text is divided before it is cut to size.
         document_name (`str`): Name of the document being processed.
-        cfg_tokenizer: Tokenizer object used to count tokens (if chunk_unit is 'tokens').
-        chunk_unit (`str`): Unit for chunk size ('tokens' or characters).
+        cfg_tokenizer: Tokenizer object used to count tokens.
+        chunk_unit (`str`): Unit for chunk size ('tokens' or 'characters').
         chunk_size (`int`): Maximum size of each chunk (in tokens or characters).
         chunk_overlap (`int`): Number of characters/tokens to overlap between chunks.
 
     Returns:
-        A new DataFrame with additional columns like 'Source', 'Modality', 'Part', 'Tokens', and 'Content'.
+        A new DataFrame with the columns 'Source', 'Modality', 'Divider', 'Part', 'Tokens', and 'Content'.
     """
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    # Define function to determine chunk length based on unit
+    # count_tokens works with any tokenizer type (tiktoken / HuggingFace / word-count)
     length_function = cfg_tokenizer.count_tokens if chunk_unit == "tokens" else len
 
     # Initialize text splitter with specified parameters
@@ -406,133 +394,46 @@ def split_text_recursively(
         is_separator_regex=False,
     )
 
-    # Audio and Video extensions
-    audio_video_extensions = [
-        ".mp3",
-        ".wav",
-        ".flac",
-        ".ogg",
-        ".amr",
-        ".webm",
-        ".mp4",
-        ".mov",
-        ".avi",
-    ]
-
-    # Handle different chunking strategies
-    if (isinstance(chunking_strategy, List) and len(chunking_strategy) == 0) or (
-        chunking_strategy == "ALL"
-    ):
-        if document_name.endswith(tuple(audio_video_extensions)):
-            timestamp_pattern = r"(<CFG_IDENTIFIED_AS_TIMESTAMP_[\d.]+ - [\d.]+>)"
-            identified_timestamps = (
-                "<CFG_IDENTIFIED_AS_TIMESTAMP_"
-                + text_results_df["Divider"].astype(str)
-                + ">"
-            )
-            combined_text = " ".join(
-                identified_timestamps
-                + text_results_df["Content"].apply(clean_up_string)
-            )
-            chunks_strings = regex_split_text(combined_text, timestamp_pattern)
-
-            timestamp_ranges, chunks = find_timestamp_indices(
-                [chunk for chunk in chunks_strings],
-                identified_timestamps.to_list(),
-            )
-
-            counter = {}  # initialize the counter
-            parts = []  # keep track of the parts list
-            for i in timestamp_ranges:
-                part = counter.get(i, 0)
-                counter[i] = part + 1
-                parts.append(part)
-        else:
-            identified_pages = (
-                "<CFG_IDENTIFIED_AS_PAGE_"
-                + text_results_df["Divider"].astype(str)
-                + ">"
-            )
-            chunks = text_splitter.create_documents(
-                [
-                    " ".join(
-                        identified_pages
-                        + text_results_df["Content"].apply(clean_up_string)
-                    )
-                ]
-            )
-            page_numbers, chunks = find_keyword_indices(
-                [document.page_content for document in chunks],
-                identified_pages.to_list()[1:],
-            )
-            counter = {}  # initialize the counter
-            parts = []  # keep track of the parts list
-            for i in page_numbers:
-                part = counter.get(i, 0)
-                counter[i] = part + 1
-                parts.append(part)
-
-    elif (
-        isinstance(chunking_strategy, List)
+    is_markdown_file = has_extension(document_name, MARKDOWN_EXTENSIONS)
+    has_entry_per_row = (
+        isinstance(chunking_strategy, list)
         and len(chunking_strategy) == text_results_df.shape[0]
-    ) or (chunking_strategy == "PAGE_BY_PAGE"):
-        # Create chunks from each page individually
-        chunks = []
-        page_numbers = []
-        parts = []
-        for page_number, page_text in zip(
-            text_results_df["Divider"],
-            text_results_df["Content"].apply(clean_up_string),
-        ):
+    )
 
-            page_chunks = text_splitter.create_documents([page_text])
-
-            for part in range(len(page_chunks)):
-                chunk = page_chunks[part].page_content
-                chunks.append(chunk)
-                page_numbers.append(page_number)
-                parts.append(part)
-
+    if has_extension(document_name, AUDIO_VIDEO_EXTENSIONS):
+        dividers, chunks = split_at_timestamps(text_results_df)
+    elif chunking_strategy == "MARKDOWN" and is_markdown_file:
+        sections = split_at_headings("\n\n".join(text_results_df["Content"]))
+        dividers, chunks = split_each_page(enumerate(sections, start=1), text_splitter)
+    elif chunking_strategy in ("ALL", "MARKDOWN", []):
+        dividers, chunks = split_as_a_whole(text_results_df, text_splitter)
+    elif chunking_strategy == "PAGE_BY_PAGE" or has_entry_per_row:
+        # a page can have several rows, such as the paragraphs of a Word document
+        pages = text_results_df.groupby("Divider", sort=False, dropna=False)["Content"]
+        dividers, chunks = split_each_page(
+            pages.agg(" ".join).apply(clean_up_string).items(), text_splitter
+        )
     elif all(isinstance(sublist, list) for sublist in chunking_strategy):
         # Raise exception for unsupported chunking strategy not implemented
         # The goal here is to create chunks from specific pages
         raise Exception("Specific chunking strategy is not implemented yet")
-
     else:
         raise Exception("Chunking strategy is not defined")
 
-    if document_name.endswith(tuple(audio_video_extensions)):
-        text_results_df = pd.DataFrame(
+    return pd.DataFrame(
+        [
             [
-                [
-                    document_name,
-                    "text",
-                    timestamp_range,
-                    part,
-                    cfg_tokenizer.count_tokens(chunk),
-                    chunk,
-                ]
-                for timestamp_range, part, chunk in zip(timestamp_ranges, parts, chunks)
-            ],
-            columns=["Source", "Modality", "Divider", "Part", "Tokens", "Content"],
-        )
-        return text_results_df
-    else:
-        text_results_df = pd.DataFrame(
-            [
-                [
-                    document_name,
-                    "text",
-                    page_number,
-                    part,
-                    cfg_tokenizer.count_tokens(chunk),
-                    chunk,
-                ]
-                for page_number, part, chunk in zip(page_numbers, parts, chunks)
-            ],
-            columns=["Source", "Modality", "Divider", "Part", "Tokens", "Content"],
-        )
-        return text_results_df
+                document_name,
+                "text",
+                divider,
+                part,
+                cfg_tokenizer.count_tokens(chunk),
+                chunk,
+            ]
+            for divider, part, chunk in zip(dividers, number_parts(dividers), chunks)
+        ],
+        columns=["Source", "Modality", "Divider", "Part", "Tokens", "Content"],
+    )
 
 
 def split_text_semantically(

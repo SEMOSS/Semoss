@@ -13,6 +13,7 @@ The `genai_client` package is organized into several key sub-modules:
 
 *   **Clients (`./clients/`)**: Contains modules for initializing and configuring clients for specific GenAI providers or services.
 *   **Embedders (`./embedders/`)**: Provides classes for generating vector embeddings from text or images using various embedding models. Each embedder typically wraps a specific model or service.
+*   **Rerankers (`./rerankers/`)**: Provides classes that order documents by how well each one answers a query, which sharpens the results of a vector search.
 *   **Text Generation (`./text_generation/`)**: Includes clients for text and chat completion tasks, supporting different models and features like streaming.
 *   **Tokenizers (`./tokenizers/`)**: Offers tools to count tokens and tokenize text according to different models' tokenization schemes, which is important for managing context windows and predicting costs.
 *   **Model Keys (`./model_keys/`)**: Defines standardized keys or enums to refer to various supported models, ensuring consistency.
@@ -26,6 +27,18 @@ This documentation will provide details on each of these components.
 The `text_generation` sub-package provides a unified interface for interacting with various large language models for text and chat completion tasks. It includes an abstract base client and concrete implementations for providers like Anthropic, AWS Bedrock, Google Vertex AI, OpenAI, Azure OpenAI, and Oobabooga's Text Generation WebUI.
 
 - [Text Generation Clients Overview](./text_generation_overview.md)
+
+### Embedders
+
+The `embedders` sub-package turns text, images, and video into vectors for semantic search, with classes for OpenAI, Azure OpenAI, AWS Bedrock, NVIDIA, Google, and local models.
+
+- [Embedders Overview](./embedders_overview.md)
+
+### Rerankers
+
+The `rerankers` sub-package orders documents by a query with the reranking models on AWS Bedrock and NVIDIA NIM, or with one that runs on your own machine.
+
+- [Rerankers Overview](./rerankers_overview.md)
 
 ### Tokenizers
 
@@ -49,6 +62,7 @@ This file defines shared constants and base dataclasses for model responses.
     *   `TEMPLATE`, `TEMPLATE_NAME`: Related to prompt templating.
     *   `FULL_PROMPT`: Key for the fully constructed prompt.
     *   `IMAGE_ENCODED`, `IMAGE_URL`, `IMAGE_EXTENSION`: Related to image inputs.
+    *   `EMBEDDING_PURPOSE`: Key for what embeddings are for, with the values in the `EmbeddingPurpose` enum.
 
 *   **Response Dataclasses**: These provide a standardized structure for responses received from model engines.
     *   `AbstractModelEngineResponse`: A base dataclass including:
@@ -65,6 +79,8 @@ This file defines shared constants and base dataclasses for model responses.
         *   `logprobs` (List[float]): Log probabilities for tokens (if available).
     *   `EmbeddingsModelEngineResponse(AbstractModelEngineResponse)`: For embedding model responses.
         *   `response` (List[float]): The numerical vector embedding.
+    *   `RerankModelEngineResponse`: For reranking model responses.
+        *   `response` (List[RerankResult]): The best documents first, each with its `index` in the list that was sent and its `score`.
 
 ### `utils.py`
 

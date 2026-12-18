@@ -35,8 +35,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -401,6 +403,59 @@ public class AbstractVectorDatabaseUnitTests extends SemossUnitTest {
 				assertTrue(Files.exists(docDirPath.resolve(fileName1))); // moved to doc folder
 				assertTrue(Files.exists(docDirPath.resolve(fileName2))); // moved to doc folder
 			}
+		}
+	}
+
+	@Test
+	void anUploadUsesTheChunkingStrategySetOnTheVectorDatabase() throws Exception {
+		assertChunkingStrategy("\"ALL\"", Map.of(), Map.of());
+		assertChunkingStrategy("\"PAGE_BY_PAGE\"", Map.of(Constants.CHUNKING_STRATEGY, " page_by_page "), Map.of());
+		assertChunkingStrategy("\"MARKDOWN\"", Map.of(Constants.CHUNKING_STRATEGY, "MARKDOWN"), Map.of());
+		assertChunkingStrategy("\"ALL\"", Map.of(Constants.CHUNKING_STRATEGY, "BY_CHAPTER"), Map.of());
+	}
+
+	@Test
+	void anUploadCanAskForAnotherChunkingStrategy() throws Exception {
+		Map<String, String> pageByPage = Map.of(Constants.CHUNKING_STRATEGY, "PAGE_BY_PAGE");
+
+		assertChunkingStrategy("\"ALL\"", pageByPage, Map.of("chunkingStrategy", "ALL"));
+		assertChunkingStrategy("[1, 2]", pageByPage, Map.of("chunkingStrategy", List.of(1, 2)));
+	}
+
+	/**
+	 * Checks the chunking strategy a vector database gives Python for a document.
+	 *
+	 * @param expected         the strategy, as Python reads it
+	 * @param settings         the settings of the vector database
+	 * @param uploadParameters the parameters of the upload
+	 */
+	private void assertChunkingStrategy(String expected, Map<String, String> settings,
+			Map<String, Object> uploadParameters) throws Exception {
+		String embedderId = "123-456-789";
+		Map<String, String> allSettings = new HashMap<>(settings);
+		allSettings.put(Constants.EMBEDDER_ENGINE_ID, embedderId);
+		AbstractVectorDatabaseEngine vectorDatabase = new VectorDatabaseEngine();
+		openEngine(tempDir, vectorDatabase, allSettings);
+		verifyModelProps(vectorDatabase, embedderId, "embedder_model", "OPEN_AI");
+
+		Map<String, Object> parameters = new HashMap<>(uploadParameters);
+		parameters.put("indexClass", "index_class");
+		parameters.put(Constants.INSIGHT, insight);
+		Path file = Files.createDirectories(tempDir.resolve("insight")).resolve("notes.txt");
+		Files.writeString(file, "some text");
+
+		try (MockedConstruction<PyTranslator> translators = Mockito.mockConstruction(PyTranslator.class);
+				MockedStatic<VectorDatabaseCSVTable> tables = Mockito.mockStatic(VectorDatabaseCSVTable.class);
+				MockedStatic<Utility> utility = Mockito.mockStatic(Utility.class)) {
+			VectorDatabaseCSVTable table = mock(VectorDatabaseCSVTable.class);
+			tables.when(() -> VectorDatabaseCSVTable.initCSVTable(any())).thenReturn(table);
+			utility.when(() -> Utility.getModel(embedderId)).thenReturn(modelEmbedder);
+			utility.when(() -> Utility.normalizePath(file.toString())).thenReturn(file.toString());
+
+			vectorDatabase.addDocument(List.of(file.toString()), parameters);
+
+			verify(translators.constructed().get(0))
+					.runScriptNoCancelTrace(contains("chunking_strategy = " + expected + ","));
 		}
 	}
 

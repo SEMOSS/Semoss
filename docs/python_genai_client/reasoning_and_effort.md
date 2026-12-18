@@ -17,8 +17,8 @@ compatibility.
 
 > The providers split into two camps. **Effort-based**: OpenAI, modern Anthropic
 > (Opus 4.6+/Sonnet 4.6/Fable), Gemini 3.x. **Token-budget-based**: Gemini 2.5,
-> Bedrock Converse, legacy Anthropic. A shared canonical `effort ⇄ budget` ladder
-> lets one set of inputs work everywhere.
+> legacy Anthropic. Bedrock Converse serves models of both kinds. A shared canonical
+> `effort ⇄ budget` ladder lets one set of inputs work everywhere.
 
 ## Where these keys come from
 
@@ -47,14 +47,14 @@ maps that result onto its native shape:
 | `openai/openai_message_builder.py` | `_resolve_extended_reasoning` (Responses), `_resolve_reasoning_effort` (Chat Completions) | `reasoning={"effort": ..., "summary": "auto"}` / `reasoning_effort=...` |
 | `anthropic/anthropic_message_builder.py` | `_resolve_extended_thinking` | modern: `thinking={"type":"adaptive"}` + `output_config={"effort": ...}`; legacy: `thinking={"type":"enabled","budget_tokens": N}` |
 | `google_genai/google_genai_builder.py` | `_resolve_thinking_config` | Gemini 3: `ThinkingConfig(thinking_level=...)`; Gemini 2.5: `ThinkingConfig(thinking_budget=N)` |
-| `bedrock/bedrock_message_builder.py` | `_resolve_reasoning_config` / `_apply_reasoning` | `additionalModelRequestFields.reasoning_config={"type":"enabled","budget_tokens": N}` |
+| `bedrock/bedrock_message_builder.py` | `_apply_reasoning`, with `reasoning_fields` in `bedrock/bedrock_reasoning.py` | The field the model's family defines, inside `additionalModelRequestFields` (see [Bedrock Converse](#bedrock-converse)) |
 
 ## What each canonical `effort` becomes per provider
 
 You always send one of the 7 canonical values; each builder maps it to that
 provider's native value (budgets have a floor of `1024`):
 
-| You send `effort` | OpenAI `reasoning.effort` | Claude **modern** `output_config.effort` | Claude **legacy** `budget_tokens` | Gemini **3** `thinking_level` | Gemini **2.5** `thinking_budget` | Bedrock `reasoning_config.budget_tokens` |
+| You send `effort` | OpenAI `reasoning.effort` | Claude **modern** `output_config.effort` | Claude **legacy** `budget_tokens` | Gemini **3** `thinking_level` | Gemini **2.5** `thinking_budget` | Bedrock Claude **legacy** `reasoning_config.budget_tokens` |
 |---|---|---|---|---|---|---|
 | `none` | `none` | `low` | 1024 | `MINIMAL` | 1024 | 1024 |
 | `minimal` | `minimal` | `low` | 1024 | `MINIMAL` | 1024 | 1024 |
@@ -72,8 +72,31 @@ This is why the mapping clamps — the native domains differ:
 |---|---|
 | OpenAI | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` — **but per-model** (gpt-5: minimal/low/medium/high; gpt-5.1: none/low/medium/high; gpt-5.5: +xhigh). No `max`. |
 | Claude modern (Opus 4.6+/Sonnet 4.6/Fable) | `low`, `medium`, `high`, `xhigh`, `max` (`xhigh` only Fable/Opus 4.7+) |
-| Claude legacy / Bedrock / Gemini 2.5 | token budget (no effort) — effort is bucketed to a budget |
+| Claude legacy / Gemini 2.5 | token budget (no effort) — effort is bucketed to a budget |
+| Bedrock Converse | set by the model's family (see [Bedrock Converse](#bedrock-converse)) |
 | Gemini 3 | `MINIMAL`, `LOW`, `MEDIUM`, `HIGH` (no xhigh/max) |
+
+## Bedrock Converse
+
+Converse has no reasoning setting of its own. Each model family takes the one its
+provider defines, and `bedrock_reasoning.py` picks it from the model id:
+
+| Model family | Field in `additionalModelRequestFields` |
+|---|---|
+| Claude 4.6 and later | `thinking={"type":"adaptive"}` + `output_config={"effort": ...}` |
+| Claude before 4.6 | `reasoning_config={"type":"enabled","budget_tokens": N}` |
+| OpenAI GPT | `reasoning={"effort": ...}` |
+| Amazon Nova 2 Lite | `reasoningConfig={"type":"enabled","maxReasoningEffort": ...}` |
+| OpenAI gpt-oss, Grok, Nemotron 3, Kimi K3, GLM 5.3 and 5.4 | `reasoning_effort=...` |
+
+* Each family lists the levels it takes. An effort outside the list is sent as the
+  highest level below it, or as the family's lowest level when there is none below.
+* A model with no documented reasoning setting, such as one that always reasons, is
+  sent none.
+* An id that does not name its model, such as the ARN of an application inference
+  profile, is sent a token budget.
+* Claude 4.7 and later take no `temperature`, `top_p` or `top_k`, and earlier Claude
+  models take none while they think. The builder leaves them out in both cases.
 
 ## Invalid values — defaults to `medium`
 

@@ -70,11 +70,12 @@ import prerna.util.ValueUtils;
  * Admits model calls under the usage limits that apply to the person calling.
  *
  * <p>
- * Every model call passes through here. {@code AbstractModelEngine} (ask and
- * embeddings), {@code TypeSafeEngine}, {@code EmbeddedModelEngine} and
- * {@code ModelBatchManager} call {@code ModelUsageRestrictionUtility.admit},
- * which calls {@link #admit(User, IModelEngine, ModelUsageRequest)}, before the
- * call starts. The call then runs with its usage left passed to Python as the
+ * Every model call passes through here. {@code AbstractModelEngine} (ask,
+ * embeddings, and the calls of a {@code RerankEngine}), {@code TypeSafeEngine},
+ * {@code EmbeddedModelEngine} and {@code ModelBatchManager} call
+ * {@code ModelUsageRestrictionUtility.admit}, which calls
+ * {@link #admit(User, IModelEngine, ModelUsageRequest)}, before the call
+ * starts. The call then runs with its usage left passed to Python as the
  * {@code usage_ceiling} keyword argument
  * ({@link ModelUsageTicket#pythonCeiling()}). When it ends,
  * {@link ModelUsageTicket#bill(ModelUsageReport)} replaces the reservation with
@@ -269,8 +270,7 @@ public final class ModelUsageGuard {
 		// keyed by the primary login, the login the person's counters are kept under
 		Pair<String, String> primary = User.getPrimaryUserIdAndTypePair(user);
 		String key = primary.getValue0() + KEY_SEPARATOR + primary.getValue1() + KEY_SEPARATOR + engineId
-				+ (grantee == null ? ""
-						: KEY_SEPARATOR + grantee.engineType() + KEY_SEPARATOR + grantee.engineId());
+				+ (grantee == null ? "" : KEY_SEPARATOR + grantee.engineType() + KEY_SEPARATOR + grantee.engineId());
 		// read before resolving: a change written while the path resolves bumps
 		// the version past this one, so the next call resolves again
 		long version = SecurityModelUsageLimitUtils.version();

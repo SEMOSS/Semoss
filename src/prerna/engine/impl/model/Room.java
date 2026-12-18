@@ -754,7 +754,60 @@ public class Room implements Serializable {
 		// No prebuilt reply: a complete batch gets a model call, with runtimeContext
 		// after the results
 		return continueAfterToolExecutionResults(paramValuesMap, parentMessageId, modelEngine, insight, systemPrompt,
-				null, runtimeContext);
+				null, runtimeContext, null);
+	}
+
+	/**
+	 * What a person sent while a tool batch ran, for the model to read with the
+	 * batch's results. The room calls it while it holds its locks, once the saved
+	 * copy is read and every call of the batch has a result.
+	 */
+	public interface MessagesAfterTools {
+
+		/**
+		 * Takes the messages to read now, oldest first. A message taken is the caller's
+		 * alone, and nothing else reads or starts it, until {@link #saved} or
+		 * {@link #notSaved} is called.
+		 *
+		 * @return the messages taken; empty when none can be read now
+		 */
+		List<MessageAfterTools> take();
+
+		/**
+		 * The messages taken are in the room: saved in the batch's results message.
+		 *
+		 * @param messageId the results message's id
+		 */
+		void saved(String messageId);
+
+		/** The messages taken were not saved, so the model does not read them. */
+		void notSaved();
+	}
+
+	/**
+	 * One message a person sent while a tool batch ran.
+	 *
+	 * @param text   what the model reads
+	 * @param uiText the words the person typed, which the room shows
+	 * @param shown  what the results message keeps about it for people, as one
+	 *               entry of {@link InputMessage#AGENT_STEERS}
+	 */
+	public record MessageAfterTools(String text, String uiText, Map<String, Object> shown) {
+	}
+
+	/**
+	 * Continues a finished tool batch as
+	 * {@link #continueAfterToolExecutionResultsWithRuntimeContext} does, with what
+	 * the person sent while the tools ran in place of the harness status. Their
+	 * words follow the last result as text of their own and are saved before the
+	 * model is asked.
+	 */
+	public AskModelEngineResponse continueAfterToolExecutionResultsWithUserMessages(Map<String, Object> paramValuesMap,
+			String parentMessageId, IModelEngine modelEngine, Insight insight, String systemPrompt,
+			MessagesAfterTools userMessages) {
+		// No prebuilt reply and no status: a complete batch gets a model call
+		return continueAfterToolExecutionResults(paramValuesMap, parentMessageId, modelEngine, insight, systemPrompt,
+				null, null, userMessages);
 	}
 
 	/**
@@ -899,22 +952,24 @@ public class Room implements Serializable {
 			ResponseMessage prebuiltResponse) {
 		// No runtime context: nothing is added after the results
 		return continueAfterToolExecutionResults(paramValuesMap, parentMessageId, modelEngine, insight, systemPrompt,
-				prebuiltResponse, null);
+				prebuiltResponse, null, null);
 	}
 
 	/**
 	 * Continues a tool batch from its saved results, once every call of the batch
 	 * has one. The results message gets {@code systemPrompt}, when given, as its
 	 * first part, and {@code runtimeContext} after the results unless a provider
-	 * tool of the batch is still waiting or the text is there already. Then the
-	 * model is asked, or {@code prebuiltResponse}, when given, is saved as the
-	 * reply. The message lock and the room mutation lock stay held through the
-	 * model call. Returns the model's response, or null when a call of the batch
-	 * has no result yet or a prebuilt reply was saved.
+	 * tool of the batch is still waiting, the text is there already, or the
+	 * message holds what the person sent while the tools ran, which
+	 * {@code userMessages} adds. Then the model is asked, or
+	 * {@code prebuiltResponse}, when given, is saved as the reply. The message lock
+	 * and the room mutation lock stay held through the model call. Returns the
+	 * model's response, or null when a call of the batch has no result yet or a
+	 * prebuilt reply was saved.
 	 */
 	private AskModelEngineResponse continueAfterToolExecutionResults(Map<String, Object> paramValuesMap,
 			String parentMessageId, IModelEngine modelEngine, Insight insight, String systemPrompt,
-			ResponseMessage prebuiltResponse, String runtimeContext) {
+			ResponseMessage prebuiltResponse, String runtimeContext, MessagesAfterTools userMessages) {
 		// The message lock, then the room mutation lock, as in ask; both stay held
 		// through the model call
 		ReentrantLock lock = getMessageLock();
@@ -957,8 +1012,16 @@ public class Room implements Serializable {
 				}
 				// A provider tool the model called beside ours is still waiting: the provider
 				// runs it only when the message carrying our results holds nothing else.
-				if (runtimeContext != null && !runtimeContext.isBlank()
-						&& !hasPendingProviderToolCall(context.toolResponse)
+				boolean providerToolWaits = hasPendingProviderToolCall(context.toolResponse);
+				// What the person sent while the tools ran is read here, after the tools and
+				// before the model is asked
+				if (userMessages != null && !providerToolWaits) {
+					addUserMessages(toolResultsMessage, userMessages, userIdAndType);
+				}
+				// No status beside the person's words: they are the last thing the model reads
+				// in this request, and the status comes back with the next results
+				if (runtimeContext != null && !runtimeContext.isBlank() && !providerToolWaits
+						&& toolResultsMessage.getOrnament(InputMessage.AGENT_STEERS) == null
 						&& toolResultsMessage.getParts().stream().noneMatch(part -> part instanceof TextMessagePart text
 								&& runtimeContext.equals(text.getText()))) {
 					// TEXT must follow every TOOL_RESULT: provider adapters emit it as trailing
@@ -975,6 +1038,68 @@ public class Room implements Serializable {
 			}
 		} finally {
 			lock.unlock();
+		}
+	}
+
+	/**
+	 * Adds what the person sent while the tools ran to the batch's results message:
+	 * one text part straight after the last result, which is the place every
+	 * provider takes a person's words in, and what the room shows for each message
+	 * under {@link InputMessage#AGENT_STEERS}. The room is saved before the model
+	 * is asked, so a message the run read is in the room whatever becomes of the
+	 * request. A save that fails takes the words back out, and the messages stay
+	 * waiting. The caller holds the room's locks.
+	 */
+	private void addUserMessages(InputMessage toolResultsMessage, MessagesAfterTools userMessages,
+			Pair<String, String> userIdAndType) {
+		// Read once per results message: one that holds a person's words already takes
+		// no more, and what waits is read with the next results
+		if (toolResultsMessage.getOrnament(InputMessage.AGENT_STEERS) != null) {
+			return;
+		}
+		List<MessageAfterTools> taken = userMessages.take();
+		if (taken == null || taken.isEmpty()) {
+			return;
+		}
+		List<MessagePart> partsBefore = toolResultsMessage.getParts();
+		boolean saved = false;
+		try {
+			// One text part, oldest message first, with a blank line between two
+			StringBuilder text = new StringBuilder();
+			StringBuilder uiText = new StringBuilder();
+			List<Map<String, Object>> shown = new ArrayList<>();
+			for (MessageAfterTools message : taken) {
+				if (!shown.isEmpty()) {
+					text.append("\n\n");
+					uiText.append("\n\n");
+				}
+				text.append(message.text());
+				uiText.append(message.uiText());
+				shown.add(message.shown());
+			}
+			// Straight after the last result, so it is the message's first text
+			List<MessagePart> parts = new ArrayList<>(partsBefore);
+			int afterResults = 0;
+			for (int i = 0; i < parts.size(); i++) {
+				if (parts.get(i) instanceof ToolResultMessagePart) {
+					afterResults = i + 1;
+				}
+			}
+			parts.add(afterResults, new TextMessagePart(text.toString(), uiText.toString()));
+			toolResultsMessage.setParts(parts);
+			toolResultsMessage.setOrnament(InputMessage.AGENT_STEERS, shown);
+			toolResultsMessage.normalizeForWrite();
+			// During an agent run the save throws once the run is stopped
+			saved = RoomMessageStore.persist(this, userIdAndType);
+		} finally {
+			if (saved) {
+				userMessages.saved(toolResultsMessage.getMessageId());
+			} else {
+				toolResultsMessage.setParts(partsBefore);
+				toolResultsMessage.removeOrnament(InputMessage.AGENT_STEERS);
+				toolResultsMessage.normalizeForWrite();
+				userMessages.notSaved();
+			}
 		}
 	}
 
@@ -1635,8 +1760,8 @@ public class Room implements Serializable {
 		List<Map<String, Object>> aggregated = new ArrayList<>();
 		Map<String, Object> o = getOptionsMap();
 
-		// make sure the same toolbox is not accidentally added more than once
-		Set<String> ensureUnique = new HashSet<>();
+		// Treat disabled toolboxes as already seen across all sources.
+		Set<String> ensureUnique = new HashSet<>(SystemDefaultEngines.getDisabledMCPs());
 
 		// The room's own toolbox comes from disk, with no options.mcp entry needed.
 		// Done first so ensureUnique skips a room whose options also list the room id.
@@ -1673,11 +1798,13 @@ public class Room implements Serializable {
 			}
 		}
 
+		// Older rooms can name the workspace with a bare id.
+		String workspaceId = o.get("workspace") instanceof String id ? id.trim() : null;
 		if (o.containsKey("workspace")) {
 			try {
 				Map<String, Object> workspace = ValueUtils.toStringKeyMap(o.get("workspace"));
 				if (workspace != null && workspace.containsKey("workspace_id")) {
-					String workspaceId = (String) workspace.get("workspace_id");
+					workspaceId = ValueUtils.trimToNull(workspace.get("workspace_id"));
 
 					// legacy: workspace_resource rows
 					try {
@@ -1744,9 +1871,17 @@ public class Room implements Serializable {
 			}
 		}
 
-		// collaboration rooms get the platform defaults whatever their agent
+		// Resolve defaults here so existing rooms pick up deployment changes
+		// without saving the private twin's tools on the room or its agent.
 		if (CollaborationUtils.isCollaborationRoom(this)) {
-			for (String toolId : SystemDefaultEngines.getCollaborationMCPs()) {
+			List<String> defaults = new ArrayList<>(SystemDefaultEngines.getCollaborationMCPs());
+			if (CollaborationUtils.isMainTwinChat(this, workspaceId)) {
+				defaults.addAll(SystemDefaultEngines.getMainTwinMCPs());
+				for (Map<String, String> app : CollaborationUtils.mainTwinMcpApps(insight == null ? null : insight.getUser())) {
+					defaults.add(app.get("id"));
+				}
+			}
+			for (String toolId : defaults) {
 				if (ensureUnique.add(toolId)) {
 					try {
 						aggregated.addAll(getToolJson(toolId, maxLength, sanitizeToolNamesForLLM, lookup));
