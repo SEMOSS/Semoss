@@ -148,5 +148,9 @@ def summarize_usage(
             if included
             else "caller_supplied"
         ),
-        recent_events=sorted(included, key=lambda item: item.event.occurred_at, reverse=True)[:20],
+        # Events arrive in insertion order. Reversing first makes the stable sort put the
+        # most recently stored event first when several share one timestamp.
+        recent_events=sorted(
+            reversed(included), key=lambda item: item.event.occurred_at, reverse=True
+        )[:20],
     )
