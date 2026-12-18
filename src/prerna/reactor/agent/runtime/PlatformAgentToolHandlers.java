@@ -74,6 +74,7 @@ import prerna.om.Insight;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
+import prerna.reactor.agent.screenshot.AppScreenshotTool;
 import prerna.reactor.agent.skill.Skill;
 import prerna.reactor.agent.skill.SkillScanner;
 import prerna.reactor.agent.skill.SkillScanner.DiscoveredSkill;
@@ -313,6 +314,10 @@ final class PlatformAgentToolHandlers {
 									"Maximum execution seconds before the run is killed. Defaults to 60, max 600."))),
 					List.of("code")), PlatformAgentToolHandlers::executeNodeCode));
 		}
+		// Always registered; the master switch decides per call whether it is offered
+		// (PlatformAgentTools hides it) or refused, so a change to RDF_Map applies at once
+		add(tools, handler(AppScreenshotTool.NAME, AppScreenshotTool.DESCRIPTION, AppScreenshotTool.inputSchema(),
+				(params, tc) -> AppScreenshotTool.execute(params, tc.ctx)));
 		add(tools, handler("TodoWrite", "Replaces the current todo list with a validated full-state JSON array.",
 				objectSchema(props(prop("items_json", stringProp("""
 						JSON array of todo items: [{"id":"...","content":"...",\
