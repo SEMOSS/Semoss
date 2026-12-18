@@ -892,47 +892,6 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * This method is deprecated. Please do not use and expect an projectId for
-	 * input in your method.
-	 * 
-	 * @return
-	 */
-	@Deprecated
-	public static String testUserProjectIdForAlias(User user, String potentialId) {
-		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
-		List<String> ids = new ArrayList<String>();
-
-		SelectQueryStruct qs = new SelectQueryStruct();
-		qs.addSelector(new QueryColumnSelector("PROJECTPERMISSION__PROJECTID"));
-		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTNAME", "==", potentialId));
-		qs.addExplicitFilter(getUserGrantsFilter(user, "PROJECTPERMISSION"));
-		qs.addRelation("PROJECT", "PROJECTPERMISSION", "inner.join");
-
-		ids = QueryExecutionUtility.flushToListString(securityDb, qs);
-		if (ids.isEmpty()) {
-			// query = "SELECT DISTINCT PROJECT.PROJECTID FROM PROJECT WHERE
-			// PROJECT.PROJECTNAME='" + potentialId + "' AND PROJECT.GLOBAL=TRUE";
-
-			qs = new SelectQueryStruct();
-			qs.addSelector(new QueryColumnSelector("PROJECT__PROJECTID"));
-			qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("PROJECT__PROJECTNAME", "==", potentialId));
-			qs.addExplicitFilter(
-					SimpleQueryFilter.makeColToValFilter("PROJECT__GLOBAL", "==", true, PixelDataType.BOOLEAN));
-
-			ids = QueryExecutionUtility.flushToListString(securityDb, qs);
-		}
-
-		if (ids.size() == 1) {
-			potentialId = ids.get(0);
-		} else if (ids.size() > 1) {
-			throw new IllegalArgumentException("There are 2 projects with the name " + potentialId
-					+ ". Please pass in the correct id to know which source you want to load from");
-		}
-
-		return potentialId;
-	}
-
-	/**
 	 * Get the engine alias for a id
 	 *
 	 * @return
@@ -1775,6 +1734,9 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	 */
 	public static void deleteProject(User user, String projectId) {
 		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.OWNER);
+		if (user != null) {
+			requireNotTwinForDeletion(projectId);
+		}
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		List<String> deletes = new ArrayList<>();
 		deletes.add("DELETE FROM PROJECT WHERE PROJECTID=?");
@@ -2469,26 +2431,47 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 	}
 
 	/**
-	 * Marks a new project as a Digital Twin. Nothing takes the mark off; it goes
-	 * when the project is deleted. The user needs to own the project.
+	 * Protects the Collaboration Agent behind the personal Digital Twin and every
+	 * persona, including inactive ones. Call after checking access and before
+	 * deleting any workspace data or replacing project files.
+	 */
+	public static void requireNotTwinForDeletion(String projectId) {
+		if (Constants.AGENT_COLLABORATION.equals(projectId)) {
+			throw new IllegalArgumentException("The Digital Twin cannot be deleted or replaced.");
+		}
+		if (isDigitalTwin(projectId)) {
+			throw new IllegalArgumentException(
+					"Personas cannot be deleted or replaced. Deactivate the persona instead.");
+		}
+	}
+
+	/**
+	 * Marks a new project as a Digital Twin. The mark stays with the project even
+	 * when it is deactivated. Recheck the limit under the same account lock used by
+	 * reactivation in case the last slot was taken during creation.
 	 *
 	 * @param user      the signed in user
 	 * @param projectId the project
-	 * @throws IllegalArgumentException when the user does not own the project
+	 * @throws IllegalArgumentException when the user does not own the project or is
+	 *                                  at the limit
 	 */
 	public static void markDigitalTwin(User user, String projectId) {
 		ResourceWriteAccess.requireProject(user, projectId, AccessPermissionEnum.OWNER);
 		IRDBMSEngine securityDb = SystemEngineRegistry.getSecurityDb();
 		try {
-			QueryExecutionUtility.executeUpdate(securityDb,
-					securityDb.getQueryUtil().createInsertPreparedStatementString("PROJECTMETA",
-							new String[] { "PROJECTID", "METAKEY", "METAVALUE", "METAORDER" }),
-					ps -> {
-						ps.setString(1, projectId);
-						ps.setString(2, DIGITAL_TWIN_METAKEY);
-						ps.setString(3, "true");
-						ps.setInt(4, 0);
-					});
+			QueryExecutionUtility.write(securityDb, security -> {
+				PersonaWorkspaces.lockAndCheckCapacity(security, user);
+				return QueryExecutionUtility.executeUpdate(security,
+						"INSERT INTO PROJECTMETA (PROJECTID, METAKEY, METAVALUE, METAORDER) VALUES (?, ?, ?, ?)",
+						ps -> {
+							ps.setString(1, projectId);
+							ps.setString(2, DIGITAL_TWIN_METAKEY);
+							ps.setString(3, "true");
+							ps.setInt(4, 0);
+						});
+			});
+		} catch (IllegalArgumentException e) {
+			throw e;
 		} catch (Exception e) {
 			classLogger.error("Failed to mark a project as a Digital Twin", e);
 			throw new IllegalStateException("Unable to mark the project as a persona", e);
@@ -2732,7 +2715,8 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CATALOGNAME", "project_catalog_name"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CREATEDBY", "project_created_by"));
 		qs1.addSelector(new QueryColumnSelector(projectPrefix + "CREATEDBYTYPE", "project_created_by_type"));
-		if (projectMetadataFilter != null && projectMetadataFilter.containsKey(DIGITAL_TWIN_METAKEY)) {
+		boolean personas = projectMetadataFilter != null && projectMetadataFilter.containsKey(DIGITAL_TWIN_METAKEY);
+		if (personas) {
 			// The Digital Twin's owner name, given only when exactly one account
 			// matches the creator
 			// A legacy untyped creator id may identify people on more than one provider.
@@ -2894,10 +2878,22 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 					getCreatedByFilter(projectPrefix + "CREATEDBY", projectPrefix + "CREATEDBYTYPE", createdBy));
 		}
 
-		// only show those that are visible
-		// remember, user preferences cast this to int
-		qs1.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USER_PREFERENCES__VISIBILITY", "==",
-				Arrays.asList(new Object[] { 1, null }), PixelDataType.CONST_INT));
+		// Owners need to see every persona they created to manage their limit,
+		// including those they have hidden from the ordinary agent directory.
+		boolean managingPersonas = personas && createdBy != null && !createdBy.isEmpty()
+				&& User.getUserIdAndType(user).containsAll(createdBy)
+				&& List.of(AccessPermissionEnum.OWNER.getId()).equals(effectivePermissions);
+		Set<String> inactive = personas || (projectTypes != null && projectTypes.contains("WORKSPACE"))
+				? PersonaWorkspaces.inactiveFor(user)
+				: Set.of();
+		if (!managingPersonas) {
+			if (!inactive.isEmpty()) {
+				qs1.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(projectPrefix + "PROJECTID", "!=",
+						new ArrayList<>(inactive)));
+			}
+			qs1.addExplicitFilter(SimpleQueryFilter.makeColToValFilter("USER_PREFERENCES__VISIBILITY", "==",
+					Arrays.asList(new Object[] { 1, null }), PixelDataType.CONST_INT));
+		}
 		// favorites only
 		// remember, user preferences cast this to int
 		if (favoritesOnly) {
@@ -2969,7 +2965,13 @@ public class SecurityProjectUtils extends AbstractSecurityUtils {
 		qs1.setLimit(long_limit);
 		qs1.setOffSet(long_offset);
 
-		return QueryExecutionUtility.flushRsToMap(securityDb, qs1);
+		List<Map<String, Object>> projects = QueryExecutionUtility.flushRsToMap(securityDb, qs1);
+		if (managingPersonas) {
+			for (Map<String, Object> row : projects) {
+				row.put("digital_twin_active", !inactive.contains(row.get("project_id")));
+			}
+		}
+		return projects;
 	}
 
 	/**

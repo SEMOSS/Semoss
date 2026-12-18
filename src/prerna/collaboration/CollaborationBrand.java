@@ -28,6 +28,7 @@
 package prerna.collaboration;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -40,12 +41,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.theme.AdminThemeUtils;
 import prerna.util.Constants;
+import prerna.util.SystemDefaultEngines;
 
 /**
- * The app's name, draft folder and email styling, from the "collaboration" block of the active admin
- * theme. With no theme the app is plain "Collaboration".
+ * Branding and Digital Twin defaults from the "collaboration" block of the active
+ * admin theme. Only the branding is passed to routines.
  */
 public final class CollaborationBrand {
 
@@ -65,7 +68,7 @@ public final class CollaborationBrand {
 	private static volatile Brand cached;
 	private static volatile long loadedAt;
 
-	private record Brand(String name, String draftFolderName, Map<String, Object> email) {
+	private record Brand(String name, String draftFolderName, Map<String, Object> email, List<String> digitalTwinMcpAppIds) {
 	}
 
 	private CollaborationBrand() {
@@ -79,6 +82,11 @@ public final class CollaborationBrand {
 	/** The Outlook folder routine drafts are saved in. */
 	public static String draftFolderName() {
 		return load().draftFolderName();
+	}
+
+	/** Configured app ids in theme order. Visibility is checked separately for each user. */
+	static List<String> digitalTwinMcpAppIds() {
+		return load().digitalTwinMcpAppIds();
 	}
 
 	/** What a routine's Python steps read as the "brand" input. */
@@ -116,11 +124,13 @@ public final class CollaborationBrand {
 		String name = DEFAULT_NAME;
 		String folder = null;
 		Map<String, Object> email = new LinkedHashMap<>();
+		List<String> mcpApps = List.of();
 		try {
 			JsonObject block = collaborationBlock();
 			if (block != null) {
 				name = text(block, "name", 80, DEFAULT_NAME);
 				folder = text(block, "draftFolderName", 120, null);
+				mcpApps = mcpAppIds(block.get("digitalTwinMcpAppIds"));
 				JsonElement emailElem = block.get("email");
 				if (emailElem != null && emailElem.isJsonObject()) {
 					JsonObject styling = emailElem.getAsJsonObject();
@@ -142,7 +152,26 @@ public final class CollaborationBrand {
 			// a broken theme leaves the app unbranded rather than failing a routine
 			classLogger.debug(Constants.STACKTRACE, e);
 		}
-		return new Brand(name, folder == null ? name + " drafts" : folder, email);
+		return new Brand(name, folder == null ? name + " drafts" : folder, email, mcpApps);
+	}
+
+	private static List<String> mcpAppIds(JsonElement value) {
+		if (value == null || !value.isJsonArray()) {
+			return List.of();
+		}
+		LinkedHashSet<String> ids = new LinkedHashSet<>();
+		for (JsonElement entry : value.getAsJsonArray()) {
+			if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) {
+				continue;
+			}
+			String id = entry.getAsString().strip();
+			// Web search is registered conditionally and has its own deployment switch.
+			if (!id.isEmpty() && !MCPUtility.ROOM_MCP_ID.equals(id) && !Constants.MCP_WEB_SEARCH.equals(id)
+					&& !SystemDefaultEngines.isSystemProject(id)) {
+				ids.add(id);
+			}
+		}
+		return List.copyOf(ids);
 	}
 
 	private static JsonObject collaborationBlock() {

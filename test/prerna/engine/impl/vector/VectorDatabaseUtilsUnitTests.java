@@ -49,14 +49,14 @@ public class VectorDatabaseUtilsUnitTests extends SemossUnitTest {
 	public static final String PART = "Part";
 	public static final String TOKENS = "Tokens";
 	public static final String CONTENT = "Content";
-	
+
 	final private String source = "source";
 	final private String modality = "modality";
 	final private String divider = "divider";
 	final private String part = "part";
 	final private int tokens = 10;
 	final private String content = "content";
-	
+
 	@Test
 	void testConvertFilesToCSV() throws Exception {
 		String mainDir = tempDir.toString();
@@ -67,21 +67,44 @@ public class VectorDatabaseUtilsUnitTests extends SemossUnitTest {
 		String titleStr = String.join(",", Arrays.asList(SOURCE, MODALITY, DIVIDER, PART, CONTENT));
 		String contentStr = String.join(",", Arrays.asList(source, modality, divider, part, content));
 		List<String> lines = Arrays.asList(titleStr, contentStr);
-	    Files.write(newFilePath, lines);
-	    File newFile = newFilePath.toFile();
-	    assertLinesMatch(lines, Files.readAllLines(newFilePath));
-	    
+		Files.write(newFilePath, lines);
+		File newFile = newFilePath.toFile();
+		assertLinesMatch(lines, Files.readAllLines(newFilePath));
+
 		String processedFileName = "processedFile.csv";
-	    Path processedFilePath = mainDirPath.resolve(processedFileName);
+		Path processedFilePath = mainDirPath.resolve(processedFileName);
 
-	    int rowsWritten = VectorDatabaseUtils.convertFilesToCSV(processedFilePath.toString(), newFile);
+		int rowsWritten = VectorDatabaseUtils.convertFilesToCSV(processedFilePath.toString(), newFile);
 
-	    assertTrue(Files.exists(processedFilePath));
+		assertTrue(Files.exists(processedFilePath));
 		String updatedContentStr = String.join("\",\"",
 				Arrays.asList(fileName, "text", "1", "0", titleStr + " " + contentStr));
 		updatedContentStr = "\"" + updatedContentStr + "\"";
 		lines = Arrays.asList(titleStr, updatedContentStr);
 		assertLinesMatch(lines, Files.readAllLines(processedFilePath));
-	    assertEquals(1, rowsWritten);
+		assertEquals(1, rowsWritten);
+	}
+
+	@Test
+	void theTextOfAMarkdownFileKeepsItsLineBreaks() throws Exception {
+		for (String name : List.of("guide.md", "guide.markdown")) {
+			Path file = Files.writeString(tempDir.resolve(name), "# Title\r\n\r\nsome text\n");
+			Path extracted = tempDir.resolve(name + ".csv");
+			Files.deleteIfExists(extracted);
+
+			int rows = VectorDatabaseUtils.convertFilesToCSV(extracted.toString(), file.toFile());
+
+			assertEquals(1, rows);
+			assertEquals("Source,Modality,Divider,Part,Content\r\n\"" + name
+					+ "\",\"text\",\"1\",\"0\",\"# Title\n\nsome text\"\r\n", Files.readString(extracted));
+		}
+	}
+
+	@Test
+	void aChunkingStrategyThatDoesNotExistIsReadAsTheDefault() {
+		assertEquals("ALL", VectorDatabaseUtils.readChunkingStrategy(null, "id"));
+		assertEquals("ALL", VectorDatabaseUtils.readChunkingStrategy(" ", "id"));
+		assertEquals("ALL", VectorDatabaseUtils.readChunkingStrategy("BY_CHAPTER", "id"));
+		assertEquals("PAGE_BY_PAGE", VectorDatabaseUtils.readChunkingStrategy("Page_by_page", "id"));
 	}
 }

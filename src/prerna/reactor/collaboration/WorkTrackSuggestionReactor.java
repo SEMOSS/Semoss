@@ -30,13 +30,12 @@ package prerna.reactor.collaboration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import prerna.collaboration.WorkWhatNeedsMe;
+import prerna.collaboration.WorkTodo;
 import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
-// WorkTrackSuggestion(conversationId=["..."], what=["..."], who=["..."], due=["..."], urgency=["high"], quote=["..."], subject=["..."]);
+// WorkTrackSuggestion(conversationId=["..."], what=["..."], who=["..."], due=["..."], urgency=["high"], quote=["..."], subject=["..."], webLink=["..."]);
 public class WorkTrackSuggestionReactor extends AbstractCollaborationReactor {
-
 	private static final String CONVERSATION_ID = "conversationId";
 	private static final String TITLE = "title";
 	private static final String WHAT = "what";
@@ -46,10 +45,12 @@ public class WorkTrackSuggestionReactor extends AbstractCollaborationReactor {
 	private static final String QUOTE = "quote";
 	private static final String SUBJECT = "subject";
 	private static final String TASK_ID = "taskId";
+	private static final String WEB_LINK = "webLink";
+	private static final String SOURCE = "source";
 
 	public WorkTrackSuggestionReactor() {
-		this.keysToGet = new String[] { CONVERSATION_ID, TITLE, WHAT, WHO, DUE, URGENCY, QUOTE, SUBJECT, TASK_ID };
-		this.keyRequired = new int[] { 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+		this.keysToGet = new String[] { CONVERSATION_ID, TITLE, WHAT, WHO, DUE, URGENCY, QUOTE, SUBJECT, TASK_ID, WEB_LINK, SOURCE };
+		this.keyRequired = new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 	}
 
 	@Override
@@ -61,22 +62,24 @@ public class WorkTrackSuggestionReactor extends AbstractCollaborationReactor {
 				input.put(key, value);
 			}
 		}
-		return mapResult(WorkWhatNeedsMe.track(getUser(), input));
+		return mapResult(WorkTodo.track(getUser(), input));
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition().description(
-				"Admits a single live conversation on demand and saves it as a tracked Work item and step with quote evidence")
-				.key(CONVERSATION_ID, "Microsoft Graph conversationId to admit and track")
-				.key(TITLE, "Optional work item title; defaults to what or subject")
-				.key(WHAT, "Action phrase for the tracked step")
-				.key(WHO, "Who asked")
+				"Saves an ask from mail or a Teams chat as a Microsoft To Do task (or a step under taskId), linked to where it came from")
+				.key(CONVERSATION_ID, "Mail conversation id or Teams chat id; linked on the task so a later scan knows it is tracked")
+				.key(TITLE, "Optional task title; defaults to what or subject")
+				.key(WHAT, "Action phrase for the task")
+				.key(WHO, "Who asked; written into the task notes")
 				.key(DUE, "Optional due date (YYYY-MM-DD) or deadline phrase")
 				.key(URGENCY, "Optional priority: high, medium, or low")
-				.key(QUOTE, "Optional quote evidence from the message")
+				.key(QUOTE, "Optional quote from the message; written into the task notes")
 				.key(SUBJECT, "Optional email subject")
-				.key(TASK_ID, "Optional existing work item id to add the step under")
-				.output(Map.class, "threadId, task, and step");
+				.key(TASK_ID, "Optional existing work item id to add a step under")
+				.key(WEB_LINK, "Optional link that opens the mail or chat")
+				.key(SOURCE, "Optional: email (default) or teams")
+				.output(Map.class, "task, and step when taskId was given");
 	}
 }

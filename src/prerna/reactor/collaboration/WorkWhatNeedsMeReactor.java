@@ -54,7 +54,7 @@ public class WorkWhatNeedsMeReactor extends AbstractCollaborationReactor {
 		return super.getReactorDefinition().description(
 				"Scans the owner's recent Focused Inbox live (with keep-out rules applied and skipping threads the owner "
 						+ "already answered) to surface emails that need a reply, decision, or action. Writes nothing to "
-						+ "the database; use SaveWork or WorkTrackSuggestion only if the owner asks to track an item")
+						+ "the database; use SaveTask only if the owner asks to track an item")
 				.key(DAYS, key -> key.type(Integer.class).description("Days back to scan (1 to 7, default 2)"))
 				.key(LIMIT, key -> key.type(Integer.class).description("Maximum asks to return (1 to 30, default 15)"))
 				.output(Map.class, "asks (list of {who, what, due, urgency, conversationId, messageId, subject, from, "

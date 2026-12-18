@@ -19,6 +19,22 @@ Every MCP tool is a JSON object in a `tools` array. The runtime merges tools fro
 
 A room collects tools from its own toolbox, `options.mcp`, and its workspace (legacy workspace resources plus `CONFIG_JSON.mcps`) in [Room.getAllToolsJsonForRoom](../../src/prerna/engine/impl/model/Room.java). Engine and project files are read through [InternalMCP](../../src/prerna/engine/impl/InternalMCP.java). Only the `tools` array is read; a file-level `_meta` is ignored.
 
+## Default MCP apps for the Collaboration Digital Twin
+
+In **Settings → Admin Theme → Collaboration → Digital Twin**, use **Default MCP Apps** to select apps and save the theme. The active theme supplies the defaults. The same setting is available in the JSON editor under `collaboration.digitalTwinMcpAppIds`. Use project IDs, in the order the apps should appear.
+
+```json
+{
+  "collaboration": {
+    "digitalTwinMcpAppIds": ["97d62ded-bfd0-4e21-8496-67909aa63171"]
+  }
+}
+```
+
+Only Code and Blocks apps tagged `MCP` and visible to the signed-in user qualify. Selecting an app grants no additional access. System MCPs such as Web Search keep their existing deployment settings.
+
+New and existing private Digital Twin chats inherit these apps at run time. Explicit room and agent selections take precedence. Shared personas, other agents, delegated tasks, unattended routines and subagents receive no defaults from this setting. Clear the list or omit the key to remove the defaults. Reload Collaboration to refresh the list shown in chat settings.
+
 ## Remote MCP authentication with a signing key
 
 SEMOSS supports the OAuth client credentials grant with `private_key_jwt` authentication. It signs a short-lived client assertion, exchanges it for an access token, and sends the bearer token on MCP requests, including initialization and tool discovery.

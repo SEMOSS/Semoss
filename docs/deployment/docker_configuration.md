@@ -29,3 +29,28 @@ Rebuild `local-monolith` to pick up backend code changes, then recreate the appl
 ## Kubernetes and deployment properties
 
 For Kubernetes and infrastructure deployment, or semoss-artifacts property configuration, see [SEMOSS-deployment](https://github.com/SEMOSS/SEMOSS-deployment).
+
+### Collaboration persona limits
+
+Use a positive whole number for each limit or `-1` to disable that limit independently. Missing or invalid values, including zero, use the defaults of five active personas per creator and 100 MB of files per persona. Each MB is 1,048,576 bytes.
+
+For example, to allow ten active personas per creator and unlimited file storage per persona, add these entries to the SEMOSS container's `env` list in your Deployment.
+
+```yaml
+env:
+  - name: COLLAB_PERSONA_MAX_ACTIVE
+    value: "10"
+  - name: COLLAB_PERSONA_MAX_STORAGE_MB
+    value: "-1"
+```
+
+For a local installation, the equivalent lines in `RDF_Map.prop` are
+
+```properties
+COLLAB_PERSONA_MAX_ACTIVE 10
+COLLAB_PERSONA_MAX_STORAGE_MB -1
+```
+
+The container configuration script writes nonempty environment values to the matching RDF Map entries before startup. The server reads RDF Map first and checks the environment if the entry is missing or blank.
+
+Restart all SEMOSS instances with the same settings. **Lowering the active limit deactivates older personas at startup**, keeping the newest active ones up to the limit. Raising or disabling it leaves inactive personas available for manual reactivation. Lowering the storage limit preserves existing files and blocks additions that would exceed the limit.
