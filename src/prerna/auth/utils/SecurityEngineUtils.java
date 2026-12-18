@@ -63,6 +63,7 @@ import prerna.engine.api.IEngine;
 import prerna.engine.api.IRDBMSEngine;
 import prerna.engine.api.IRawSelectWrapper;
 import prerna.engine.impl.SmssUtilities;
+import prerna.engine.impl.model.usage.ModelUsageCost;
 import prerna.notifications.NotificationDbUtils;
 import prerna.query.querystruct.SelectQueryStruct;
 import prerna.query.querystruct.filters.AndQueryFilter;
@@ -1268,6 +1269,8 @@ public class SecurityEngineUtils extends AbstractSecurityUtils {
 				classLogger.error("Failed to delete engine", e);
 			}
 		}
+		// the model's prices went with its MODELMETADATA row
+		ModelUsageCost.clearCache(engineId);
 		SecurityCatalogDependencyUtils.deleteAllDependencies(engineId);
 		// every model usage limit on the engine: people's, teams', apps', engines',
 		// public use and its total, and the limits other models give the engine

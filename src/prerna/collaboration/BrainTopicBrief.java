@@ -43,15 +43,14 @@ import prerna.collaboration.BrainTopicRoomUtils.Chat;
 import prerna.engine.impl.model.Room;
 
 /**
- * What the owner's assistant is told about the chat's topics on every turn: each topic's description and open
- * work items. It rides in the per-turn runtime note, not the system prompt, because work items
- * change mid-chat and the system prompt has to stay the same for caching.
+ * What the owner's assistant is told about the chat's topics on every turn: each topic's description, threads
+ * and files. It rides in the per-turn runtime note, not the system prompt, because it can change mid-chat and
+ * the system prompt has to stay the same for caching.
  */
 public final class BrainTopicBrief {
 
 	private static final Logger classLogger = LogManager.getLogger(BrainTopicBrief.class);
 
-	static final int MAX_ITEMS = 10;
 	private static final int MAX_DESCRIPTION = 400;
 
 	private BrainTopicBrief() {
@@ -132,8 +131,7 @@ public final class BrainTopicBrief {
 				return null;
 			}
 			Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
-			StringBuilder out = new StringBuilder("[Chat topics]\nThis chat is about the topics below. Their open "
-					+ "work items are as of this turn; use ListMyWork or GetWork for more.");
+			StringBuilder out = new StringBuilder("[Chat topics]\nThis chat is about the topics below, as of this turn.");
 			for (String topicId : topics) {
 				out.append("\n\n").append(topic(user, owner.getValue0(), owner.getValue1(), topicId));
 			}
@@ -179,67 +177,7 @@ public final class BrainTopicBrief {
 			classLogger.warn("Could not count the threads of topic {} for the brief", topicId, e);
 		}
 		out.append(BrainTopicFiles.brief(ownerId, ownerType, topicId));
-		// the topic's work items, each with the owner's next step or who they wait on
-		List<Map<String, Object>> items = new ArrayList<>();
-		for (Object o : (List<?>) WorkTaskUtils.listMyWork(user, Map.of("topicId", topicId)).get("workItems")) {
-			if (o instanceof Map<?, ?> m) {
-				items.add((Map<String, Object>) m);
-			}
-		}
-		out.append("\nOpen work items:").append(items.isEmpty() ? " none" : "");
-		for (Map<String, Object> item : items.subList(0, Math.min(items.size(), MAX_ITEMS))) {
-			out.append("\n- ").append(item.get("title")).append(" (id ").append(item.get("id"));
-			if ("proposed".equals(item.get("state"))) {
-				out.append(", not reviewed yet");
-			}
-			out.append(")");
-			String next = nextStep(item);
-			if (next != null) {
-				out.append(": ").append(next);
-			}
-		}
-		if (items.size() > MAX_ITEMS) {
-			out.append("\n").append(items.size() - MAX_ITEMS).append(" more; use ListMyWork with this topic.");
-		}
 		return out.toString();
-	}
-
-	// the owner's next step, else the first one someone else owes
-	@SuppressWarnings("unchecked")
-	private static String nextStep(Map<String, Object> item) {
-		List<Map<String, Object>> steps = item.get("openSteps") instanceof List<?> l ? (List<Map<String, Object>>) l
-				: List.of();
-		for (Map<String, Object> st : steps) {
-			if (st.get("assigneeId") == null) {
-				return "next " + st.get("text");
-			}
-		}
-		for (Map<String, Object> st : steps) {
-			Object who = st.get("assigneeName");
-			return "waiting on " + (who == null ? "someone" : who) + " to " + st.get("text");
-		}
-		return null;
-	}
-
-	/** The topic's open work items: title, status, due, whether the owner reviewed it, and the next step. */
-	static List<Map<String, Object>> openWork(String ownerId, String ownerType, String topicId, int limit) {
-		List<Map<String, Object>> out = new ArrayList<>();
-		for (Object o : (List<?>) WorkTaskUtils.listMyWork(ownerId, ownerType, Map.of("topicId", topicId)).get("workItems")) {
-			if (!(o instanceof Map<?, ?> m) || out.size() >= limit) {
-				continue;
-			}
-			@SuppressWarnings("unchecked")
-			Map<String, Object> item = (Map<String, Object>) m;
-			Map<String, Object> row = new LinkedHashMap<>();
-			row.put("id", item.get("id"));
-			row.put("title", item.get("title"));
-			row.put("status", item.get("status"));
-			row.put("due", item.get("due"));
-			row.put("reviewed", !WorkTaskUtils.PROPOSED.equals(item.get("state")));
-			row.put("next", nextStep(item));
-			out.add(row);
-		}
-		return out;
 	}
 
 	private static String clip(String text, int max) {

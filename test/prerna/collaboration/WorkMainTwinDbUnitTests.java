@@ -271,7 +271,14 @@ class WorkMainTwinDbUnitTests {
 	@Test
 	void theirSettingsCarryTheTwinAndAFailedReadLeavesItOut() throws Exception {
 		try (MockedStatic<CollaborationUtils> collaboration = mockStatic(CollaborationUtils.class);
+				MockedStatic<PersonaLimits> limits = mockStatic(PersonaLimits.class);
 				MockedStatic<WorkTwinAvatar> avatar = mockStatic(WorkTwinAvatar.class)) {
+			var apps = List.of(Map.of("id", "billing", "name", "Billing", "type", "PROJECT"));
+			collaboration.when(() -> CollaborationUtils.mainTwinMcpApps(user)).thenReturn(apps);
+			limits.when(PersonaLimits::maxActive).thenReturn(12, -1);
+			assertEquals(12, BrainProfileUtils.getSettings(user).get("personaMaxActive"));
+			assertEquals(-1, BrainProfileUtils.getSettings(user).get("personaMaxActive"));
+			assertEquals(apps, BrainProfileUtils.getSettings(user).get("digitalTwinMcpApps"));
 			assertEquals(true, BrainProfileUtils.getSettings(user).get("twinStudio"));
 			assertEquals(Map.of("name", "Owner's Digital Twin"), BrainProfileUtils.getSettings(user).get("mainTwin"));
 

@@ -5,8 +5,10 @@ Java always sends two keys in the param map: ``thinking`` (bool) and ``effort``
 
 * effort-based ........ OpenAI, modern Anthropic (Opus 4.6+/Sonnet 4.6/Fable),
                         Gemini 3.x (``thinking_level``)
-* token-budget-based .. Gemini 2.5 (``thinking_budget``), Bedrock Converse
-                        (``reasoning_config.budget_tokens``), legacy Anthropic
+* token-budget-based .. Gemini 2.5 (``thinking_budget``), legacy Anthropic
+
+Bedrock Converse serves models of both camps; ``bedrock_reasoning`` picks the
+setting by model.
 
 ``normalize_reasoning`` collapses the incoming param map (and, where available,
 the SMSS ``ModelSettings``) into a single canonical result. Each builder then
