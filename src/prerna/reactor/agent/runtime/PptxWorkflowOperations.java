@@ -36,6 +36,7 @@ import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import prerna.ds.node.NodeUtils;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.config.AgentConfigLoader;
 import prerna.reactor.agent.config.SubAgentSpec;
@@ -59,6 +60,10 @@ final class PptxWorkflowOperations implements PptxWorkflow.Operations {
 
 	@Override
 	public JSONObject build(Map<String, Object> args) throws Exception {
+		if (!NodeUtils.isNodeToolEnabled()) {
+			throw new PptxWorkflow.NonRecoverableBuildException(
+					"ExecuteNodeCode is disabled on this server; enable AGENT_DEFAULT_TOOLS_ENABLE_NODE in RDF_Map.prop to run BuildPptx.");
+		}
 		// The report is handed back in a file: ExecuteNodeCode caps its output at 40,000
 		// characters, and a long deck's advisory warnings alone exceed that.
 		String report = ".semoss/pptx-workflow/" + ctx.getRunId() + "/build-report-" + UUID.randomUUID() + ".json";

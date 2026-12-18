@@ -52,6 +52,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -118,6 +119,19 @@ final class PlatformAgentToolHandlers {
 	private static final String PROP_ENABLE_BASH = "AGENT_DEFAULT_TOOLS_ENABLE_BASH";
 	private static final int MAX_PYTHON_CODE_LENGTH = 200_000;
 	private static final int MAX_PYTHON_OUTPUT_LENGTH = 40_000;
+	private static final int FILE_LOCK_STRIPES = 256;
+	private static final ReentrantLock[] FILE_LOCKS = new ReentrantLock[FILE_LOCK_STRIPES];
+	static {
+		for (int i = 0; i < FILE_LOCK_STRIPES; i++) {
+			FILE_LOCKS[i] = new ReentrantLock();
+		}
+	}
+	private static final Pattern READFILE_LINE_PREFIX = Pattern.compile("(?m)^\\s*\\d+\\t");
+	private static final Pattern INLINE_IMG_TAG_BASE64 = Pattern.compile(
+			"<img\\b[^>]*\\bsrc\\s*=\\s*(['\"])data:image/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\\s]{128,})\\1[^>]*>",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern INLINE_DATA_URI_BASE64 = Pattern.compile(
+			"data:image/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]{128,})", Pattern.CASE_INSENSITIVE);
 	private static final int MAX_NODE_CODE_LENGTH = 200_000;
 	private static final int MAX_NODE_OUTPUT_LENGTH = 40_000;
 	private static final int DEFAULT_NODE_TIMEOUT_SECONDS = 60;
@@ -270,9 +284,12 @@ final class PlatformAgentToolHandlers {
 						Executes one command in the working directory. Allowed commands: %s. \
 						One command per call: no pipes, chaining, redirects (including 2>&1), $(), or backticks. \
 						Use working-directory-relative paths; no absolute paths, ~ paths, or .. . \
-						node, npm, npx are not available here; use ExecuteNodeCode for JavaScript. \
+						%s\
 						Capture output via the tool result, not shell redirects.\
-						""".formatted(describeAllowedCommands()), objectSchema(props(prop("command", stringProp(
+						""".formatted(describeAllowedCommands(),
+						NodeUtils.isNodeToolEnabled()
+								? "node, npm, npx are not available here; use ExecuteNodeCode for JavaScript. "
+								: "node, npm, and npx are not available here. "), objectSchema(props(prop("command", stringProp(
 						"Single command to execute. Shell chains, pipes, redirects, and command substitution are blocked.")),
 						prop("description", stringProp("Short reason for running the command."))), List.of("command")),
 						PlatformAgentToolHandlers::bashCommand));
@@ -430,7 +447,7 @@ final class PlatformAgentToolHandlers {
 				return "Error: could not extract text from " + filePath + ": " + lastLine(e.getMessage());
 			}
 		} else {
-			byte[] bytes = Files.readAllBytes(file.toPath());
+			byte[] bytes = withFileLock(file, () -> Files.readAllBytes(file.toPath()));
 			content = decodeTextOrNull(bytes);
 			if (content == null) {
 				return "Error: " + filePath + " is a binary file (" + bytes.length
@@ -571,7 +588,7 @@ final class PlatformAgentToolHandlers {
 		return lines[lines.length - 1].strip();
 	}
 
-	private static String writeFile(Map<String, Object> params, ToolContext tc) {
+	private static String writeFile(Map<String, Object> params, ToolContext tc) throws Exception {
 		String filePath = stringParam(params, PARAM_PATH);
 		String content = stringParam(params, "content");
 		if (filePath == null || filePath.trim().isEmpty()) {
@@ -581,7 +598,7 @@ final class PlatformAgentToolHandlers {
 		boolean override = overrideParam == null || parseBoolean(overrideParam);
 		File file = tc.resolve(filePath);
 		tc.requireWritable(file);
-		SavedAsset saved = saveTextFile(file, content, override, tc);
+		SavedAsset saved = withFileLock(file, () -> saveTextFile(file, content, override, tc));
 		if (saved.renamed()) {
 			return "Wrote file: " + saved.savedPath() + " (" + saved.requestedPath() + " already exists)";
 		}
@@ -594,32 +611,30 @@ final class PlatformAgentToolHandlers {
 			return "Error: path is required";
 		}
 		String oldString = stringParam(params, "old_string");
-		String newString = stringParam(params, "new_string");
+		String rawNewString = stringParam(params, "new_string");
 		boolean replaceAll = parseBoolean(params.get("replace_all"));
 		if (oldString == null || oldString.isEmpty()) {
 			return "Error: old_string must not be empty";
 		}
-		if (newString == null) {
-			newString = "";
+		final String newString = rawNewString == null ? "" : rawNewString;
+		if (oldString.equals(newString)) {
+			return "Error: old_string and new_string are identical";
 		}
 		File file = tc.resolve(filePath);
 		tc.requireWritable(file);
-		if (!file.exists() || !file.isFile()) {
-			return "Error: file not found: " + filePath;
-		}
-		String content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-		int occurrences = countOccurrences(content, oldString);
-		if (occurrences == 0) {
-			return "Error: old_string not found in file: " + filePath;
-		}
-		if (!replaceAll && occurrences > 1) {
-			return "Error: old_string appears " + occurrences + " times in " + filePath
-					+ ". Provide more surrounding context to make it unique, or use replace_all=true.";
-		}
-		String updated = replaceAll ? content.replace(oldString, newString)
-				: content.replaceFirst(Pattern.quote(oldString), Matcher.quoteReplacement(newString));
-		saveTextFile(file, updated, true, tc);
-		return "Replaced " + occurrences + " occurrence(s) in: " + tc.toRelative(file.getAbsolutePath());
+		return withFileLock(file, () -> {
+			if (!file.exists() || !file.isFile()) {
+				return "Error: file not found: " + filePath;
+			}
+			String content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+			EditOutcome outcome = applyExactEdit(content, oldString, newString, replaceAll,
+					"old_string", " in file: " + filePath, " in " + filePath);
+			if (outcome.error() != null) {
+				return outcome.error();
+			}
+			saveTextFile(file, outcome.updated(), true, tc);
+			return "Replaced " + outcome.occurrences() + " occurrence(s) in: " + tc.toRelative(file.getAbsolutePath());
+		});
 	}
 
 	private static String multiEdit(Map<String, Object> params, ToolContext tc) throws Exception {
@@ -645,46 +660,127 @@ final class PlatformAgentToolHandlers {
 		}
 		File file = tc.resolve(filePath);
 		tc.requireWritable(file);
-		if (!file.exists() || !file.isFile()) {
-			return "Error: file not found: " + filePath;
+		return withFileLock(file, () -> {
+			if (!file.exists() || !file.isFile()) {
+				return "Error: file not found: " + filePath;
+			}
+			String working = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+			int totalReplacements = 0;
+			for (int i = 0; i < edits.length(); i++) {
+				JSONObject edit;
+				try {
+					edit = edits.getJSONObject(i);
+				} catch (Exception e) {
+					return "Error: edits[" + i + "] is not an object";
+				}
+				String oldString = optString(edit, "old_string");
+				String newString = optString(edit, "new_string");
+				boolean replaceAll = edit.optBoolean("replace_all", false);
+				if (oldString == null || oldString.isEmpty()) {
+					return "Error: edits[" + i + "].old_string is required and must not be empty";
+				}
+				if (newString == null) {
+					newString = "";
+				}
+				if (oldString.equals(newString)) {
+					return "Error: edits[" + i + "].old_string and new_string are identical";
+				}
+				String notFoundSuffix = i > 0
+						? " (note: edits apply in order; an earlier edit may have changed this text)"
+						: "";
+				EditOutcome outcome = applyExactEdit(working, oldString, newString, replaceAll,
+						"edits[" + i + "].old_string", notFoundSuffix, "");
+				if (outcome.error() != null) {
+					return outcome.error();
+				}
+				working = outcome.updated();
+				totalReplacements += outcome.occurrences();
+			}
+			saveTextFile(file, working, true, tc);
+			return "Applied " + edits.length() + " edit(s) (" + totalReplacements + " replacement(s)) to: "
+					+ tc.toRelative(file.getAbsolutePath());
+		});
+	}
+
+	record EditOutcome(String updated, int occurrences, String error) {
+	}
+
+	/**
+	 * Applies one exact string replacement to {@code content}. When the exact
+	 * {@code oldString} is not found in a CRLF ({@code \r\n}) file and
+	 * {@code oldString} uses LF ({@code \n})—matching {@code ReadFile}'s line-based
+	 * display—falls back to CRLF matching while preserving CRLF line endings in the
+	 * replacement text.
+	 */
+	static EditOutcome applyExactEdit(String content, String oldString, String newString, boolean replaceAll,
+			String label, String notFoundSuffix, String duplicateLocation) {
+		String matchTarget = oldString;
+		String replacement = newString;
+		int occurrences = countOccurrences(content, matchTarget);
+		if (occurrences == 0 && content.contains("\r\n") && oldString.contains("\n") && !oldString.contains("\r")) {
+			String crlfOld = oldString.replace("\n", "\r\n");
+			int crlfOccurrences = countOccurrences(content, crlfOld);
+			if (crlfOccurrences > 0) {
+				matchTarget = crlfOld;
+				replacement = newString.replace("\r\n", "\n").replace("\n", "\r\n");
+				occurrences = crlfOccurrences;
+			}
 		}
-		String working = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
-		int totalReplacements = 0;
-		for (int i = 0; i < edits.length(); i++) {
-			JSONObject edit;
+		if (occurrences == 0) {
+			String hint = READFILE_LINE_PREFIX.matcher(oldString).find()
+					? " (hint: ReadFile prepends line numbers like '   42\\t'; omit the line-number prefix from old_string)"
+					: "";
+			return new EditOutcome(null, 0, "Error: " + label + " not found" + notFoundSuffix + hint);
+		}
+		if (!replaceAll && occurrences > 1) {
+			return new EditOutcome(null, 0,
+					"Error: " + label + " appears " + occurrences + " times" + duplicateLocation
+							+ ". Provide more surrounding context to make it unique, or use replace_all=true.");
+		}
+		String updated = replaceAll ? content.replace(matchTarget, replacement)
+				: content.replaceFirst(Pattern.quote(matchTarget), Matcher.quoteReplacement(replacement));
+		return new EditOutcome(updated, occurrences, null);
+	}
+
+	@FunctionalInterface
+	private interface ThrowingSupplier<T> {
+		T get() throws Exception;
+	}
+
+	private static int lockStripe(File file) {
+		String key = file.toPath().toAbsolutePath().normalize().toString();
+		return Math.floorMod(key.hashCode(), FILE_LOCK_STRIPES);
+	}
+
+	static <T> T withFileLock(File file, ThrowingSupplier<T> action) throws Exception {
+		ReentrantLock lock = FILE_LOCKS[lockStripe(file)];
+		lock.lock();
+		try {
+			return action.get();
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	private static <T> T withFileLocks(File first, File second, ThrowingSupplier<T> action) throws Exception {
+		int s1 = lockStripe(first);
+		int s2 = lockStripe(second);
+		if (s1 == s2) {
+			return withFileLock(first, action);
+		}
+		int low = Math.min(s1, s2);
+		int high = Math.max(s1, s2);
+		FILE_LOCKS[low].lock();
+		try {
+			FILE_LOCKS[high].lock();
 			try {
-				edit = edits.getJSONObject(i);
-			} catch (Exception e) {
-				return "Error: edits[" + i + "] is not an object";
+				return action.get();
+			} finally {
+				FILE_LOCKS[high].unlock();
 			}
-			String oldString = optString(edit, "old_string");
-			String newString = optString(edit, "new_string");
-			boolean replaceAll = edit.optBoolean("replace_all", false);
-			if (oldString == null || oldString.isEmpty()) {
-				return "Error: edits[" + i + "].old_string is required and must not be empty";
-			}
-			if (newString == null) {
-				newString = "";
-			}
-			if (oldString.equals(newString)) {
-				return "Error: edits[" + i + "].old_string and new_string are identical";
-			}
-			int occurrences = countOccurrences(working, oldString);
-			if (occurrences == 0) {
-				return "Error: edits[" + i + "].old_string not found"
-						+ (i > 0 ? " (note: edits apply in order; an earlier edit may have changed this text)" : "");
-			}
-			if (!replaceAll && occurrences > 1) {
-				return "Error: edits[" + i + "].old_string appears " + occurrences + " times. "
-						+ "Provide more surrounding context to make it unique, or set replace_all=true.";
-			}
-			working = replaceAll ? working.replace(oldString, newString)
-					: working.replaceFirst(Pattern.quote(oldString), Matcher.quoteReplacement(newString));
-			totalReplacements += occurrences;
+		} finally {
+			FILE_LOCKS[low].unlock();
 		}
-		saveTextFile(file, working, true, tc);
-		return "Applied " + edits.length() + " edit(s) (" + totalReplacements + " replacement(s)) to: "
-				+ tc.toRelative(file.getAbsolutePath());
 	}
 
 	private static String moveFile(Map<String, Object> params, ToolContext tc) throws Exception {
@@ -700,16 +796,19 @@ final class PlatformAgentToolHandlers {
 		File target = tc.resolve(newValue);
 		tc.requireWritable(source);
 		tc.requireWritable(target);
-		if (!source.exists()) {
-			return "Error: file not found: " + filePath;
-		}
-		File parent = target.getParentFile();
-		if (parent != null && !parent.exists()) {
-			parent.mkdirs();
-		}
-		Files.move(source.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-		pushRoom(tc);
-		return "Moved " + tc.toRelative(source.getAbsolutePath()) + " to " + tc.toRelative(target.getAbsolutePath());
+		return withFileLocks(source, target, () -> {
+			if (!source.exists()) {
+				return "Error: file not found: " + filePath;
+			}
+			File parent = target.getParentFile();
+			if (parent != null && !parent.exists()) {
+				parent.mkdirs();
+			}
+			Files.move(source.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			pushRoom(tc);
+			return "Moved " + tc.toRelative(source.getAbsolutePath()) + " to "
+					+ tc.toRelative(target.getAbsolutePath());
+		});
 	}
 
 	private static String deleteFile(Map<String, Object> params, ToolContext tc) throws Exception {
@@ -719,12 +818,14 @@ final class PlatformAgentToolHandlers {
 		}
 		File target = tc.resolve(filePath);
 		tc.requireWritable(target);
-		if (!target.exists()) {
-			return "Error: path not found: " + filePath;
-		}
-		deleteTree(target.toPath());
-		pushRoom(tc);
-		return "Deleted: " + filePath;
+		return withFileLock(target, () -> {
+			if (!target.exists()) {
+				return "Error: path not found: " + filePath;
+			}
+			deleteTree(target.toPath());
+			pushRoom(tc);
+			return "Deleted: " + filePath;
+		});
 	}
 
 	private static String globFiles(Map<String, Object> params, ToolContext tc) throws Exception {
@@ -882,7 +983,7 @@ final class PlatformAgentToolHandlers {
 		return sb.toString().trim();
 	}
 
-	private static String copyAgentFile(Map<String, Object> params, ToolContext tc) {
+	private static String copyAgentFile(Map<String, Object> params, ToolContext tc) throws Exception {
 		String filePath = stringParam(params, PARAM_PATH);
 		if (filePath == null || filePath.trim().isEmpty()) {
 			return "Error: path is required";
@@ -899,9 +1000,12 @@ final class PlatformAgentToolHandlers {
 		// directory, so the rules for writing one apply
 		FileSystemUtil.validateAssetFiles(Collections.singletonList(requested),
 				Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE)));
-		File written = FileSystemUtil.copyResolvedFile(source.getAbsolutePath(), target.getAbsolutePath(),
-				parseBoolean(params.get(ReactorKeysEnum.OVERRIDE.getKey())));
-		pushRoom(tc);
+		File written = withFileLock(target, () -> {
+			File copiedFile = FileSystemUtil.copyResolvedFile(source.getAbsolutePath(), target.getAbsolutePath(),
+					parseBoolean(params.get(ReactorKeysEnum.OVERRIDE.getKey())));
+			pushRoom(tc);
+			return copiedFile;
+		});
 		String saved = tc.toRelative(written.getAbsolutePath());
 		String copied = "Copied " + tc.toRelative(source.getAbsolutePath()) + " to " + saved;
 		return saved.equals(requested) ? copied : copied + " (" + requested + " already exists)";
@@ -998,7 +1102,7 @@ final class PlatformAgentToolHandlers {
 		}
 	}
 
-	private static String formatPythonOutput(Object output) {
+	static String formatPythonOutput(Object output) {
 		String formatted;
 		if (output == null || "\"\"".equals(output)) {
 			formatted = "(no output)";
@@ -1011,11 +1115,43 @@ final class PlatformAgentToolHandlers {
 				formatted = output.toString();
 			}
 		}
+		formatted = stripInlineBase64Images(formatted);
 		if (formatted.length() > MAX_PYTHON_OUTPUT_LENGTH) {
 			String marker = "\n[output truncated at " + MAX_PYTHON_OUTPUT_LENGTH + " characters]";
 			return formatted.substring(0, MAX_PYTHON_OUTPUT_LENGTH - marker.length()) + marker;
 		}
 		return formatted;
+	}
+
+	/**
+	 * Replaces oversized inline base64 image blobs (such as matplotlib HTML
+	 * {@code <img src='data:image/png;base64,...'>} outputs) with compact
+	 * placeholders so chart-rendering Python calls do not flood conversation
+	 * context or crowd out stdout/stderr diagnostics.
+	 */
+	static String stripInlineBase64Images(String text) {
+		if (text == null || !text.contains("data:image/")) {
+			return text;
+		}
+		String stripped = replaceBase64Pattern(text, INLINE_IMG_TAG_BASE64, 2, 3);
+		if (stripped.contains("data:image/")) {
+			stripped = replaceBase64Pattern(stripped, INLINE_DATA_URI_BASE64, 1, 2);
+		}
+		return stripped;
+	}
+
+	private static String replaceBase64Pattern(String text, Pattern pattern, int subtypeGroup, int payloadGroup) {
+		Matcher m = pattern.matcher(text);
+		StringBuffer sb = new StringBuffer();
+		while (m.find()) {
+			String subtype = m.group(subtypeGroup);
+			int payloadChars = m.group(payloadGroup).length();
+			long approxKb = Math.max(1L, Math.round((payloadChars * 3.0 / 4.0) / 1024.0));
+			String placeholder = "[inline image/" + subtype + " omitted: ~" + approxKb + " KB base64]";
+			m.appendReplacement(sb, Matcher.quoteReplacement(placeholder));
+		}
+		m.appendTail(sb);
+		return sb.toString();
 	}
 
 	private static String executeNodeCode(Map<String, Object> params, ToolContext tc) {
@@ -1488,7 +1624,9 @@ final class PlatformAgentToolHandlers {
 			String cmd = stripQuotes(parts[0]);
 			if (!cmd.isEmpty() && !ALLOWED_COMMANDS.contains(cmd)) {
 				return "Command not allowed: " + cmd + ". Allowed commands: " + describeAllowedCommands() + "."
-						+ (Set.of("node", "npm", "npx").contains(cmd) ? " Use ExecuteNodeCode for JavaScript." : "");
+						+ (Set.of("node", "npm", "npx").contains(cmd) && NodeUtils.isNodeToolEnabled()
+								? " Use ExecuteNodeCode for JavaScript."
+								: "");
 			}
 		}
 		return null;

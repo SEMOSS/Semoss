@@ -30,14 +30,17 @@ package prerna.reactor.agent.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mockStatic;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 import prerna.collaboration.CollaborationPrompts;
+import prerna.ds.node.NodeUtils;
 
 class HarnessToolEnvironmentUnitTests {
 
@@ -47,15 +50,29 @@ class HarnessToolEnvironmentUnitTests {
 	// spacing as on dev, before toolboxes
 	@Test
 	void keepsDefaultSpacingWithBuiltInTools() {
-		String block = SemossAgentHarness.toolEnvironmentBlock(false, false, null);
-		assertTrue(block.startsWith("\n## Tool environment\n- BashCommand, when enabled, allows: "));
-		assertTrue(block.contains("tool result.\n- In ExecutePythonCode"));
-		assertTrue(block.contains("destination.\n- node, npm, and npx are unavailable through BashCommand."));
-		assertTrue(block.endsWith("when available."));
+		try (MockedStatic<NodeUtils> nodeUtils = mockStatic(NodeUtils.class)) {
+			nodeUtils.when(NodeUtils::isNodeToolEnabled).thenReturn(true);
+			String block = SemossAgentHarness.toolEnvironmentBlock(false, false, null);
+			assertTrue(block.startsWith("\n## Tool environment\n- BashCommand, when enabled, allows: "));
+			assertTrue(block.contains("tool result.\n- In ExecutePythonCode"));
+			assertTrue(block.contains("destination.\n- node, npm, and npx are unavailable through BashCommand."));
+			assertTrue(block.endsWith("when available."));
 
-		String both = SemossAgentHarness.toolEnvironmentBlock(false, true, CollaborationPrompts.FILES_PROMPT);
-		assertTrue(both.contains("destination.\n\n" + CollaborationPrompts.FILES_PROMPT
-				+ "\n- node, npm, npx and ExecuteNodeCode are unavailable"));
+			String both = SemossAgentHarness.toolEnvironmentBlock(false, true, CollaborationPrompts.FILES_PROMPT);
+			assertTrue(both.contains("destination.\n\n" + CollaborationPrompts.FILES_PROMPT
+					+ "\n- node, npm, npx and ExecuteNodeCode are unavailable"));
+		}
+	}
+
+	@Test
+	void omitsExecuteNodeCodeNotesWhenNodeToolIsDisabled() {
+		try (MockedStatic<NodeUtils> nodeUtils = mockStatic(NodeUtils.class)) {
+			nodeUtils.when(NodeUtils::isNodeToolEnabled).thenReturn(false);
+			String block = SemossAgentHarness.toolEnvironmentBlock(false, false, null);
+			assertTrue(block.startsWith("\n## Tool environment\n- BashCommand, when enabled, allows: "));
+			assertTrue(block.contains("tool result.\n- In ExecutePythonCode"));
+			assertFalse(block.contains("ExecuteNodeCode"));
+		}
 	}
 
 	@Test

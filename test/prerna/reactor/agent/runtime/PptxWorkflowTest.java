@@ -641,8 +641,44 @@ class PptxWorkflowTest {
 		assertNull(workflow.completionError());
 	}
 
+	@Test
+	void nonRecoverableBuildExceptionFailsFastWithoutRepairLoop() {
+		operations.buildException = new PptxWorkflow.NonRecoverableBuildException(
+				"ExecuteNodeCode is disabled on this server; enable AGENT_DEFAULT_TOOLS_ENABLE_NODE in RDF_Map.prop to run BuildPptx.");
+		var result = workflow.build(args, 1);
+		assertTrue(workflow.isTerminal(), "Non-recoverable build error must terminate workflow immediately");
+		assertEquals("incomplete", workflow.snapshot().getString("phase"));
+		assertEquals(0, workflow.snapshot().getInt("structuralFailures"));
+		assertNotNull(workflow.completionError());
+		assertTrue(workflow.completionError().contains("ExecuteNodeCode is disabled"));
+		assertTrue(result.getString("buildError").contains("ExecuteNodeCode is disabled"));
+	}
+
+	@Test
+	void unknownExecuteNodeCodeToolErrorFailsFastWithoutRepairLoop() {
+		operations.buildException = new IllegalArgumentException("Unknown platform agent tool: ExecuteNodeCode");
+		var result = workflow.build(args, 1);
+		assertTrue(workflow.isTerminal(), "Missing ExecuteNodeCode tool must terminate workflow immediately");
+		assertEquals("incomplete", workflow.snapshot().getString("phase"));
+		assertEquals(0, workflow.snapshot().getInt("structuralFailures"));
+		assertNotNull(workflow.completionError());
+		assertTrue(workflow.completionError().contains("Unknown platform agent tool: ExecuteNodeCode"));
+		assertTrue(result.getString("buildError").contains("Unknown platform agent tool: ExecuteNodeCode"));
+	}
+
+	@Test
+	void ordinaryBuildExceptionStillEntersStructuralRepair() {
+		operations.buildException = new IllegalStateException("SyntaxError: Unexpected token");
+		var result = workflow.build(args, 1);
+		assertFalse(workflow.isTerminal(), "Recoverable generator error should still enter structural_repair");
+		assertEquals("structural_repair", workflow.snapshot().getString("phase"));
+		assertEquals(1, workflow.snapshot().getInt("structuralFailures"));
+		assertTrue(result.getString("buildError").contains("SyntaxError"));
+	}
+
 	final class FakeOperations implements PptxWorkflow.Operations {
 		boolean valid = true, cancelBuild;
+		Exception buildException;
 		String severity, corruption, instructions, engine, unavailable;
 
 		@Override
@@ -659,6 +695,9 @@ class PptxWorkflowTest {
 			buildCalls++;
 			if (cancelBuild) {
 				throw new prerna.reactor.agent.exceptions.AgentCancelledException();
+			}
+			if (buildException != null) {
+				throw buildException;
 			}
 			try (var zip = new ZipOutputStream(Files.newOutputStream(root.resolve("deck.pptx")))) {
 				for (var part : Map.of("ppt/slides/slide1.xml", slide1, "ppt/slides/slide2.xml", slide2,
