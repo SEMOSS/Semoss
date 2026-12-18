@@ -1,0 +1,20 @@
+{
+  "name": "SEMOSS development",
+  "connection_ids": ["demo"],
+  "components": [
+    {
+      "id": "application",
+      "name": "Application server",
+      "resources": [
+        {"connection_id": "demo", "resource_id": "vm-semoss"}
+      ]
+    },
+    {
+      "id": "inference",
+      "name": "Model inference",
+      "resources": [
+        {"connection_id": "demo", "resource_id": "inference-profile-semoss"}
+      ]
+    }
+  ]
+}

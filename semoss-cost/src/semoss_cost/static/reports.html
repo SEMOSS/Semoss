@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEMOSS Cost | Report workspace</title>
+  <link rel="stylesheet" href="/demo.css"><script type="module" src="/reports.js"></script>
+</head>
+<body><main>
+  <nav aria-label="Cost navigation"><a href="/">Cost dashboard</a> /
+    <a href="/pricing">Pricing &amp; Infrastructure</a> / Report workspace</nav>
+  <header><div><p class="eyebrow">SEMOSS / YOUR REPORT WORKSPACE</p>
+    <h1>Your questions.<br>Your cost views.</h1>
+    <p class="muted">Filter, group, select columns, and save reusable views. No code needed.</p></div>
+    <div class="demo-badge" id="workspace-badge">REPORT WORKSPACE<br><span>Verifying data source...</span></div>
+  </header>
+  <section class="toolbar" aria-label="Workspace access">
+    <label>Demo person<select id="person"><option value="alice">Alice</option><option value="bob">Bob</option></select></label>
+    <label>Data access<select id="access"><option value="personal">My usage only</option>
+      <option value="shared">All sample users (demo admin)</option></select></label>
+    <button id="admin" type="button">Enable synthetic admin</button>
+    <button id="leave-admin" type="button" disabled>Leave synthetic admin</button>
+    <p class="note" id="access-note">The demo admin switch is public, not production authentication.
+      Shared presets never grant access to somebody else's data.</p>
+  </section>
+  <p id="source-status" class="note"></p>
+  <p id="status" role="status" aria-live="polite">Loading your workspace...</p>
+  <p id="error" role="alert" hidden></p>
+  <section class="toolbar" aria-label="Saved report views">
+    <label>Saved view<select id="views"><option value="">New custom view</option></select></label>
+    <button id="new-view" type="button">New view</button>
+    <button id="delete-view" type="button" disabled>Delete selected view</button>
+  </section>
+  <form id="report-form">
+    <section class="panel pricing-section">
+      <h2>1. Choose your scope</h2>
+      <div class="form-grid">
+        <label>View name<input id="name" required maxlength="512"></label>
+        <label>Source<select id="source"><option value="synthetic">Synthetic AI usage sample</option>
+          <option disabled>Native SEMOSS: configure operator API first</option>
+          <option disabled>Databases / storage / GPU: collector unavailable</option></select></label>
+        <label>Date preset<select id="preset"><option value="sample">Sample period</option>
+          <option value="week">Last 7 sample days</option><option value="custom">Custom dates</option></select></label>
+        <label>Start date (UTC)<input type="date" id="start" required></label>
+        <label>End date (UTC, exclusive)<input type="date" id="end" required></label>
+      </div>
+      <div class="form-grid pricing-section">
+        <label>Applications<select id="applications" multiple size="3"></select></label>
+        <label>Models / engines<select id="models" multiple size="3"></select></label>
+        <label>Users<select id="users" multiple size="3"></select></label>
+      </div>
+      <p class="note">No selection means all authorized values. Use Command/Ctrl-click to select multiple
+        values or clear a selection. Different filter categories are combined with AND.</p>
+    </section>
+    <section class="panel pricing-section">
+      <h2>2. Make it useful to you</h2>
+      <div class="form-grid">
+        <label>Group by<select id="group"></select></label>
+        <label>Sort by<select id="sort"></select></label>
+        <label>Order<select id="direction"><option value="desc">Highest first</option><option value="asc">Lowest first</option></select></label>
+        <label>Maximum groups<input type="number" id="limit" value="100" min="1" max="1000" required></label>
+      </div>
+      <fieldset><legend>Report columns (select at least one)</legend><div id="metrics" class="metric-choices"></div></fieldset>
+      <div class="toolbar">
+        <button type="submit" id="run">Run report</button>
+        <button type="button" id="save-personal">Save personal view</button>
+        <button type="button" id="save-shared" disabled>Publish shared view</button>
+      </div>
+      <p class="note" id="publishing-note">Saved views store settings, not permissions or frozen results. Dates remain fixed
+        until edited. Publishing a shared view requires demo admin; production requires the operator.</p>
+    </section>
+  </form>
+  <section class="panel pricing-section" aria-label="Report results">
+    <h2 id="result-title">Run a report to see results</h2>
+    <p id="result-summary" class="muted"></p>
+    <p id="coverage" class="note"></p>
+    <div class="report-table"><table id="results"><caption>Configured report output</caption></table></div>
+    <p class="note">Unavailable is not zero. Known costs can be partial when prices are missing.
+      Application, model and person views describe the same expenses: do not add them together.</p>
+  </section>
+</main></body></html>

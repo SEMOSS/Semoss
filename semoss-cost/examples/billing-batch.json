@@ -1,0 +1,35 @@
+{
+  "records": [
+    {
+      "record_id": "compute-2026-12-01",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic compute",
+      "resource_id": "vm-semoss",
+      "amount": "10.00",
+      "currency": "USD"
+    },
+    {
+      "record_id": "inference-2026-12-01",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic Bedrock",
+      "resource_id": "inference-profile-semoss",
+      "amount": "2.50",
+      "currency": "USD"
+    },
+    {
+      "record_id": "shared-2026-12-01",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic shared networking",
+      "amount": "1.25",
+      "currency": "USD"
+    },
+    {
+      "record_id": "credit-2026-12-01",
+      "billing_date": "2026-12-01",
+      "service": "Synthetic compute credit",
+      "resource_id": "vm-semoss",
+      "amount": "-0.50",
+      "currency": "USD"
+    }
+  ]
+}

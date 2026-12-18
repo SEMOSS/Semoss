@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEMOSS Cost | Pricing &amp; Infrastructure</title>
+  <link rel="stylesheet" href="/demo.css">
+  <script src="/pricing.js" type="module"></script>
+</head>
+<body>
+<main>
+  <nav aria-label="Cost navigation"><a href="/">Cost dashboard</a> / Pricing &amp; Infrastructure /
+    <a href="/reports">Report workspace</a></nav>
+  <header>
+    <div><p class="eyebrow">SEMOSS / PRICING MANAGEMENT</p><h1>Your hosting.<br>Your cost assumptions.</h1>
+      <p class="muted">Select a provider or local infrastructure. Preview, then save a versioned rate card.</p></div>
+    <div class="demo-badge">CONFIGURATION ONLY<br><span>No credentials, discovery, or cloud changes</span></div>
+  </header>
+  <section class="toolbar" aria-label="Synthetic pricing administration">
+    <button id="enter-admin" type="button">Enter synthetic pricing admin</button>
+    <button id="leave-admin" type="button" disabled>Leave pricing admin</button>
+    <button id="reload" type="button">Reload saved profile (discard edits)</button>
+    <p class="note">Public demo role, not real authentication. Alice/Bob sessions do not grant pricing access.
+      Only this isolated synthetic profile can be edited here. Never enter secrets or real account details.</p>
+  </section>
+  <p id="status" role="status" aria-live="polite">Loading saved configuration...</p>
+  <p id="error" role="alert" hidden></p>
+  <form id="pricing-form">
+    <fieldset id="pricing-fields" disabled>
+      <legend>Deployment pricing profile</legend>
+      <section class="panel">
+        <h2>1. Choose your environment</h2>
+        <div class="form-grid">
+          <label>Profile name<input id="profile-name" required maxlength="512"></label>
+          <label>Hosting provider
+            <select id="provider">
+              <option value="aws">AWS</option><option value="azure">Azure</option>
+              <option value="gcp">GCP</option><option value="local">Local / on-premises</option>
+            </select>
+          </label>
+          <label>Currency code<input id="currency" required pattern="[A-Z]{3}" maxlength="3" value="USD"></label>
+        </div>
+        <fieldset id="cloud-fields">
+          <legend>Cloud configuration labels</legend>
+          <div class="form-grid">
+            <label>Account / subscription / project label<input id="scope-id" required maxlength="512"></label>
+            <label>Region label<input id="region" required maxlength="512"></label>
+            <label>Approved billing export reference (optional)<input id="billing-export" maxlength="512"></label>
+          </div>
+          <p class="note">These are descriptive labels only. Selecting AWS, Azure, or GCP does not connect
+            to billing, request permissions, verify prices, or provision infrastructure.</p>
+        </fieldset>
+        <fieldset id="local-fields" hidden disabled>
+          <legend>Local infrastructure cost pool</legend>
+          <div class="form-grid">
+            <label>Host / location label<input id="location" required maxlength="512" value="Synthetic local host"></label>
+            <label>CPU cores<input id="cpu" type="number" min="1" step="1" required value="16"></label>
+            <label>Memory (GiB)<input id="memory" type="number" min="1" step="1" required value="64"></label>
+            <label>GPU count<input id="gpus" type="number" min="0" step="1" required value="0"></label>
+            <label>Monthly operations cost<input id="operations" type="number" min="0" max="1000000" step="0.000001" required value="0"></label>
+            <label>Monthly hardware amortization<input id="hardware" type="number" min="0" max="1000000" step="0.000001" required value="0"></label>
+          </div>
+          <p class="note">Illustrative defaults: replace them with your own assumptions. Operations may include
+            electricity, hosting, licenses, and maintenance. Enter hardware purchase cost divided by useful-life
+            months as amortization. This monthly budget is not metered spend and is not allocated to users.</p>
+        </fieldset>
+      </section>
+      <section class="panel pricing-section">
+        <h2>2. Set AI model rates</h2>
+        <p class="note">Exact model names, with separate input/output prices per 1,000,000 tokens in the selected
+          currency. Enter explicit zero rates for local models if their cost is already in the infrastructure
+          budget. Token estimates and infrastructure budgets are never added together here.</p>
+        <div id="model-rates"></div>
+        <button id="add-model" type="button">Add model rate</button>
+      </section>
+      <section class="panel pricing-section">
+        <h2>3. Preview and publish</h2>
+        <label>Change note / rate source<input id="change-note" required maxlength="512"
+          placeholder="For example: illustrative rates for a local POC"></label>
+        <p class="note">Saving makes a new version active for newly ingested requests. Existing events retain
+          their price snapshots. No scheduled effective dates or provider-price verification in this POC.</p>
+        <div class="toolbar">
+          <button id="preview" type="submit">Preview pricing</button>
+          <button id="save" type="button" disabled>Save pricing version</button>
+        </div>
+        <div id="preview-result" role="status" aria-live="polite"></div>
+      </section>
+    </fieldset>
+  </form>
+  <footer>Configuration persists in the dedicated demo database. The synthetic billing history and its
+    forecast are unchanged by these settings. Production pricing management requires the operator
+    bearer credential; SEMOSS administrator integration is not connected yet.</footer>
+</main>
+<template id="model-template">
+  <div class="model-row form-grid">
+    <label><span>Model</span><input name="model" required maxlength="512"></label>
+    <label><span>Input rate per million</span><input name="input_per_million" type="number"
+      min="0" max="1000000" step="0.000001" required></label>
+    <label><span>Output rate per million</span><input name="output_per_million" type="number"
+      min="0" max="1000000" step="0.000001" required></label>
+    <button type="button">Remove model</button>
+  </div>
+</template>
+</body>
+</html>

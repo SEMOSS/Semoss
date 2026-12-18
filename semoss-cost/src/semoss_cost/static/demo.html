@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEMOSS Cost | Interactive proof of concept</title>
+  <link rel="stylesheet" href="/demo.css">
+  <script src="/demo.js" type="module"></script>
+</head>
+<body>
+<main>
+  <nav aria-label="Cost navigation">Cost dashboard / <a href="/pricing">Pricing &amp; Infrastructure</a> /
+    <a href="/reports">Report workspace</a></nav>
+  <header>
+    <div><p class="eyebrow">SEMOSS / COST INTELLIGENCE</p><h1>Know what belongs.<br>See what comes next.</h1>
+      <p class="muted">Tag-scoped billing, usage estimates, and explainable forecasting.</p></div>
+    <div class="demo-badge">SYNTHETIC DATA ONLY<br><span>No cloud credentials or model calls</span></div>
+  </header>
+  <section class="toolbar" aria-label="Demo controls">
+    <label>Billing scope
+      <select id="scope">
+        <option value="semoss">SEMOSS production tags only</option>
+        <option value="all">All demo connection charges</option>
+      </select>
+    </label>
+    <label>Future spend scenario
+      <select id="growth">
+        <option value="0">Unchanged spend</option>
+        <option value="25">25% higher spend</option>
+        <option value="50">50% higher spend</option>
+        <option value="-25">25% lower spend</option>
+      </select>
+    </label>
+    <button id="refresh" type="button">Refresh data</button>
+  </section>
+  <p id="status" role="status" aria-live="polite">Loading the local ledger...</p>
+  <p id="error" role="alert" hidden></p>
+  <div class="metrics">
+    <section class="card"><p class="eyebrow">BILLING HISTORY / FIXTURE</p>
+      <h2 id="billed">--</h2><p>December 1-14, 2026</p>
+      <p class="muted" id="included">Awaiting records</p></section>
+    <section class="card"><p class="eyebrow">LIVE USAGE / ESTIMATE</p>
+      <h2 id="estimated">--</h2><p id="event-count">No simulated requests yet</p>
+      <p class="muted">Separate from billing. Never added twice.</p></section>
+    <section class="card"><p class="eyebrow">NEXT 30 DAYS / SCENARIO</p>
+      <h2 id="forecast">--</h2><p id="baseline">Baseline pending</p>
+      <p class="muted">Assumption-based, not an AWS forecast.</p></section>
+  </div>
+  <section class="panel personal-panel" aria-label="Personal cost demonstration">
+    <p class="eyebrow">MY COSTS / SYNTHETIC IDENTITIES</p>
+    <div class="section-heading">
+      <h2 id="personal-title">Select a demo person</h2>
+      <label>Demo person
+        <select id="person">
+          <option value="alice">Alice (synthetic)</option>
+          <option value="bob">Bob (synthetic)</option>
+        </select>
+      </label>
+    </div>
+    <p class="note">Public persona switch for testing, not real SEMOSS sign-in.
+      This synthetic operator dashboard stays visible to everyone.
+      Personal reports use server-scoped identities and always apply the SEMOSS production filter.</p>
+    <div class="columns">
+      <div>
+        <p class="eyebrow">REQUESTS I TRIGGERED / DECEMBER 15</p>
+        <h2 id="my-cost">--</h2><p id="my-count" class="muted">Loading personal estimates</p>
+        <table><caption>My usage by activity (estimates by currency)</caption>
+          <thead><tr><th>Activity</th><th>Cost</th></tr></thead><tbody id="my-activities"></tbody>
+        </table>
+      </div>
+      <div>
+        <p class="eyebrow">APPLICATIONS I OWN / DECEMBER 15</p>
+        <table><caption>Authorized application totals across users (estimates by currency)</caption>
+          <thead><tr><th>Application</th><th>Cost</th></tr></thead><tbody id="my-applications"></tbody>
+        </table>
+        <p class="note">Application totals overlap personal usage; do not add them together.
+          Ownership does not make another person's request your personal charge.
+          Shared infrastructure and legacy unattributed events are not assigned to a person.</p>
+      </div>
+    </div>
+  </section>
+  <div class="columns">
+    <section class="panel">
+      <div class="section-heading"><div><p class="eyebrow">SCOPE &amp; ATTRIBUTION</p><h2>Only the right charges.</h2></div>
+      <span class="pill" id="excluded">-- excluded</span></div>
+      <p id="scope-description" class="muted"></p>
+      <table><caption>In-scope billing breakdown (USD)</caption>
+        <thead><tr><th>Component</th><th>Cost</th></tr></thead><tbody id="components"></tbody>
+      </table>
+      <p class="note">Unallocated charges pass the deployment filter but lack an unambiguous component.
+        They remain visible, not silently discarded.</p>
+    </section>
+    <section class="panel">
+      <p class="eyebrow">BASELINE + WHAT-IF</p><h2>A forecast you can explain.</h2>
+      <svg id="chart" viewBox="0 0 560 170" role="img" aria-label="Daily synthetic billing history"></svg>
+      <p class="muted" id="daily">Daily mean pending</p>
+      <p class="note">Daily mean × 30 days × scenario multiplier. No validated prediction interval.
+        Complete calendar coverage does not prove complete billing.</p>
+      <details><summary>Inspect daily history and assumptions</summary>
+        <table><caption>Historical daily totals (USD)</caption><thead><tr><th>Date</th><th>Cost</th></tr></thead>
+          <tbody id="days"></tbody></table><ul id="assumptions"></ul>
+      </details>
+    </section>
+  </div>
+  <section class="panel live-panel">
+    <div><p class="eyebrow">SIMULATED LIVE METERING</p><h2>Watch an estimate arrive.</h2>
+      <p>1,000 input + 200 output tokens at the selected model's configured rates.</p>
+      <p class="muted" id="pricing-version">Loading active pricing...</p>
+      <p class="muted">Each click stores a synthetic estimate with its rate snapshot. No LLM is invoked.</p></div>
+    <label>AI model<select id="model"></select></label>
+    <label>Application
+      <select id="application">
+        <option value="playground">Playground (owned by Alice)</option>
+        <option value="assistant">Assistant (owned by Bob)</option>
+      </select>
+    </label>
+    <label>Activity
+      <select id="activity">
+        <option value="application_use">Application use</option>
+        <option value="development">Development / testing</option>
+      </select>
+    </label>
+    <button id="simulate" type="button">Simulate LLM request</button>
+    <p id="last-event" class="note">Events persist in the dedicated demo database across restarts.</p>
+  </section>
+  <footer>
+    <strong>Designed for restricted access.</strong> This demo needs no cloud permissions.
+    Production billing will read approved exports; tag administration stays with account administrators.
+    No live AWS connector, automated SEMOSS metering, or invoice reconciliation is connected here.
+  </footer>
+</main>
+</body>
+</html>

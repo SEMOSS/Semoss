@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEMOSS Cost | Administrator console</title>
+  <link rel="stylesheet" href="/demo.css"><link rel="stylesheet" href="/platform.css">
+  <script type="module" src="/platform.js"></script>
+</head>
+<body><main>
+  <header><div><p class="eyebrow">SEMOSS / ADMINISTRATOR CONSOLE</p>
+    <h1>Manage access.<br>Explain every cost.</h1>
+    <p class="muted">Native SEMOSS application grants, real metadata, and managed assumptions.</p>
+  </div><div class="demo-badge">SEMOSS ADMIN REQUIRED<br><span>Not the synthetic demo or a cloud bill</span></div></header>
+  <p id="status" role="status" aria-live="polite">Verifying administrator permission...</p>
+  <p id="error" role="alert" hidden></p>
+  <section id="sign-in" class="panel pricing-section" hidden>
+    <p><a href="/">Sign in with SEMOSS</a> to verify access again.</p>
+  </section>
+  <div id="workspace" hidden>
+    <nav id="workspace-nav" aria-label="Workspace account">
+      <a href="/my-costs">My personal workspace</a>
+      <button id="logout" type="button">Sign out</button>
+    </nav>
+    <p id="identity" class="note"></p><p id="connection" class="note"></p>
+    <section id="access" class="panel pricing-section" data-page="secure">
+      <h2>Application access</h2>
+      <p class="note">Changes apply to real SEMOSS application permissions, not a separate cost-report role.
+        The user ID and login type always identify one account. Revoking a direct grant does not remove
+        access inherited from a group or a public application. Application access never reveals another
+        person's cost items; all-user financial reporting requires SEMOSS administrator permission.
+        New grants have no expiry. Edit expiring grants in SEMOSS; this page will not reset their expiry.</p>
+      <form id="application-search-form" class="toolbar">
+        <label>Find an application<input id="application-search" maxlength="200" placeholder="Name or ID"></label>
+        <button type="submit">Find applications</button>
+        <button id="applications-next" type="button">More applications</button>
+      </form>
+      <label>Application to manage<select id="grant-application"></select></label>
+      <p id="application-access-note" class="note"></p>
+      <form id="user-search-form" class="toolbar">
+        <label>Find a SEMOSS user<input id="user-search" maxlength="200" placeholder="Name or user ID"></label>
+        <button type="submit">Find users</button><button id="users-next" type="button">More users</button>
+      </form>
+      <form id="grant-form">
+        <div class="form-grid">
+          <label>User and login type<select id="grant-user" required></select></label>
+          <label>Action<select id="grant-action"><option value="add">Add direct grant</option>
+            <option value="edit">Change direct grant</option><option value="remove">Revoke direct grant</option></select></label>
+          <label>Native role<select id="grant-permission"><option value="READ_ONLY">Read only (READ_ONLY)</option>
+            <option value="EDIT">Editor (EDIT)</option><option value="OWNER">Owner / author (OWNER)</option></select></label>
+        </div>
+        <label><input id="grant-confirm" type="checkbox" required>I confirm this change to real SEMOSS application access.</label>
+        <button type="submit">Apply SEMOSS permission</button>
+      </form>
+      <div class="report-table"><table id="members"><caption>Direct SEMOSS application grants</caption></table></div>
+      <div class="toolbar"><button id="members-previous" type="button">Previous grants</button>
+        <button id="members-next" type="button">Next grants</button><span id="members-count"></span></div>
+    </section>
+    <section id="usage" class="panel pricing-section" data-page="explorer">
+      <h2>Usage breakdown</h2>
+      <form id="usage-form">
+        <div class="form-grid">
+          <label>Data access<select id="scope"><option value="personal">My usage only</option>
+            <option value="shared">All users (SEMOSS admin)</option></select></label>
+          <label>Start date (UTC)<input id="start" type="date" required></label>
+          <label>End date (UTC, exclusive)<input id="end" type="date" required></label>
+          <label>Group by<select id="group"><option value="resource">Resource / engine</option>
+            <option value="user">User + login type</option><option value="application">Application</option>
+            <option value="day">Day</option><option value="kind">Resource type</option></select></label>
+          <label>Usage type<select id="kind"><option value="">All imported types</option>
+            <option value="database">Database queries</option><option value="model">Model responses</option></select></label>
+          <label>Filter by<select id="filter-kind"><option value="resource">Resource / model</option>
+            <option value="application">Application</option></select></label>
+          <label>Show only<select id="issue"><option value="">All matching operations</option>
+            <option value="unpriced">Unpriced operations</option><option value="failed">Failed queries</option>
+            <option value="unassigned_application">No application recorded</option></select></label>
+          <label>Resource or application ID (optional)<input id="resource-filter" list="resource-ids" maxlength="512"></label>
+        </div>
+        <div class="toolbar"><button type="submit">Run usage report</button>
+          <button type="button" id="sync-model" data-admin>Sync model metadata</button>
+          <button type="button" id="sync-database" data-admin>Sync query metadata</button>
+          <label data-admin><input id="open-day" type="checkbox" checked>Allow today's provisional metadata</label>
+        </div>
+      </form>
+      <p class="note">Windows are limited to 31 days. No cloud/provider calls, prompts, answers, or SQL text are imported.
+        Live reads and pagination cannot prove completeness.</p>
+      <div id="totals" class="cost-cards"></div>
+      <div class="report-table"><table id="groups"><caption>Run a report to see matching usage.</caption></table></div>
+    </section>
+    <section id="items" class="panel pricing-section" data-page="explorer">
+      <h2>Itemized operations</h2>
+      <p class="note">Choose an operation to inspect its identity, resource, timestamps, quantities,
+        calculation, source-recorded amount or saved pricing version. Known zero and unavailable remain distinct.</p>
+      <div class="report-table itemized-table" role="region" aria-label="Scroll itemized operations" tabindex="0">
+        <table id="events"><caption>Matching operation metadata</caption></table></div>
+      <div class="toolbar"><button id="items-previous" type="button">Previous items</button>
+        <button id="items-next" type="button">Next items</button><span id="pagination"></span></div>
+      <pre id="trace" hidden></pre>
+    </section>
+    <section class="panel pricing-section" data-page="explorer">
+      <h2>Understand database costs</h2>
+      <p>Query count, database ID, user identity, elapsed milliseconds, and failures come from
+        SEMOSS's query tracking. Application IDs and CPU/I/O quantities are unavailable in that source.</p>
+      <p class="note">Elapsed time is not CPU time. A rate per request or elapsed second is an operator-defined
+        estimate. Tracking must be enabled; an empty read does not prove there was no activity.</p>
+    </section>
+    <section id="rates" class="panel pricing-section" data-admin data-page="integrations">
+      <h2>Managed pricing <span id="version"></span></h2>
+      <p class="note">USD only. Rates apply when operations are first imported and are preserved as snapshots.
+        Updating a rate does not silently reprice old operations. Recorded SEMOSS costs take precedence.</p>
+      <form id="rate-form">
+        <div class="form-grid">
+          <label>Resource / model ID<input id="rate-resource" list="resource-ids" required maxlength="512"></label>
+          <label>Resource type<select id="rate-kind"><option value="database">Database</option><option value="model">Model</option></select></label>
+          <label>Rate unit<select id="rate-unit"><option value="request">Per logged operation</option>
+            <option value="query_second">Per elapsed query second</option></select></label>
+          <label id="rate-price-label">USD per unit / million input tokens<input id="rate-price" type="number" min="0" max="1000000" step="0.000001" required></label>
+          <label id="output-price-field" hidden>USD per million output tokens<input id="rate-output" type="number" min="0" max="1000000" step="0.000001"></label>
+          <label>Assumption / rate source<input id="rate-note" required maxlength="512" placeholder="Describe the source and effective assumption"></label>
+        </div><button type="submit">Save resource rate</button>
+      </form>
+      <div class="report-table"><table id="rates-table"><caption>Configured rate snapshots</caption></table></div>
+    </section>
+    <section id="allocation" class="panel pricing-section" data-page="explorer">
+      <h2>Allocate shared infrastructure</h2>
+      <p class="note">A pool redistributes an existing infrastructure expense; it is not an extra charge.
+        Do not add these allocations to another estimate of the same cost. Allocation runs preserve their
+        settings version and input digest. Missing weights remain unallocated.</p>
+      <form id="pool-form" data-admin>
+        <div class="form-grid">
+          <label>Pool ID<input id="pool-id" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,99}" required></label>
+          <label>Name<input id="pool-name" required maxlength="512"></label>
+          <label>Monthly cost (USD)<input id="pool-amount" type="number" min="0" step="0.000001" required></label>
+          <label>Method<select id="pool-method"><option value="requests">Logged operation count</option>
+            <option value="query_ms">Elapsed database query time</option><option value="equal">Equal active subjects</option>
+            <option value="fixed">Explicit weights (advanced)</option></select></label>
+          <label>Allocate to<select id="pool-group"><option value="user">User + login type</option>
+            <option value="application">Application</option><option value="resource">Resource</option></select></label>
+          <label>Resource ID to include (optional)<input id="pool-resource" list="resource-ids"></label>
+        </div>
+        <label id="weights-field" hidden>Fixed weights (JSON, decimal strings)
+          <textarea id="pool-weights" rows="3" placeholder='[{"scope":{"kind":"user","id":"user-id","login_type":"NATIVE"},"weight":"1"}]'></textarea></label>
+        <button type="submit">Save cost pool</button>
+      </form>
+      <div class="report-table"><table id="pools-table"><caption>Declared shared cost pools</caption></table></div>
+      <button id="allocate" type="button">Calculate allocations for report window</button>
+      <p id="allocation-summary" class="note"></p>
+      <div class="report-table"><table id="shares"><caption>Authorized allocation shares</caption></table></div>
+    </section>
+    <section id="budgets" class="panel pricing-section" data-page="budgets">
+      <h2>Budget settings &amp; in-app alerts</h2>
+      <p class="note">Notification-only: no resource shutdowns, spending caps, email, or webhook delivery.
+        A budget selects one cost basis to avoid double counting. Projections are observed-data run rates,
+        not complete invoices. Evaluate after syncing.</p>
+      <form id="budget-form" data-admin>
+        <div class="form-grid">
+          <label>Budget ID<input id="budget-id" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,99}" required></label>
+          <label>Name<input id="budget-name" required maxlength="512"></label>
+          <label>Scope<select id="budget-scope"><option value="user">User</option>
+            <option value="application">Application</option><option value="resource">Resource</option>
+            <option value="deployment">Whole deployment</option></select></label>
+          <label>Subject ID<input id="budget-subject" required></label>
+          <label>Login type (user scope)<input id="budget-login" value="NATIVE"></label>
+          <label>Limit (USD)<input id="budget-amount" type="number" min="0.000001" step="0.000001" required></label>
+          <label>Cost basis<select id="budget-basis"><option value="usage_estimate">Usage estimates</option>
+            <option value="semoss_recorded_model_cost">SEMOSS-recorded model costs</option>
+            <option value="allocated_infrastructure">Allocated infrastructure</option></select></label>
+          <label>Warn at percent<input id="budget-threshold" type="number" min="1" max="100" value="80" required></label>
+          <label>Budget start<input id="budget-start" type="date" required></label>
+          <label>Budget end (exclusive, max 31 days)<input id="budget-end" type="date" required></label>
+        </div><button type="submit">Save budget</button>
+      </form>
+      <div class="report-table"><table id="budgets-table"><caption>Configured budgets</caption></table></div>
+      <div class="toolbar"><button id="evaluate" type="button" data-admin>Evaluate budgets</button>
+        <button id="refresh-alerts" type="button">Refresh my authorized alerts</button></div>
+      <div id="alerts"></div>
+    </section>
+    <section id="forecast" class="panel pricing-section" data-admin data-page="explorer">
+      <h2>Workload-based what-if forecasts</h2>
+      <p class="note">Enter assumptions explicitly. Fixed costs stay separate from variable usage.
+        The historical backtest measures a rolling daily-cost baseline, not the what-if scenario's accuracy.</p>
+      <form id="forecast-form">
+        <div class="form-grid">
+          <label>Forecast start<input id="forecast-start" type="date" required></label>
+          <label>Days<input id="forecast-days" type="number" min="1" max="90" value="30" required></label>
+          <label>Current active users<input id="forecast-users" type="number" min="1" max="1000000" value="1" required></label>
+          <label>Future active users<input id="forecast-future-users" type="number" min="0" max="1000000" value="1" required></label>
+          <label>Requests per user per day<input id="forecast-requests" type="number" min="0" max="1000000" step="0.01" value="1" required></label>
+          <label>Usage growth (%)<input id="forecast-growth" type="number" min="-100" max="500" value="0" step="0.01" required></label>
+          <label>Resource rate<select id="forecast-rate" required></select></label>
+          <label>Input tokens per request<input id="forecast-input" type="number" min="0" value="1000" required></label>
+          <label>Output tokens per request<input id="forecast-output" type="number" min="0" value="200" required></label>
+          <label>Elapsed query seconds per request<input id="forecast-seconds" type="number" min="0" step="0.001" value="1" required></label>
+          <label>Token-size growth (%)<input id="forecast-token-growth" type="number" min="-100" max="500" step="0.01" value="0" required></label>
+          <label>Non-overlapping fixed pools (optional)<select id="forecast-pools" multiple size="3"></select></label>
+        </div><button type="submit">Run what-if forecast</button>
+      </form><div id="forecast-result"></div>
+    </section>
+    <details class="panel pricing-section" data-admin data-page="secure"><summary>Advanced: versioned control settings</summary>
+      <p class="note">Edit multiple workload rates, pool filters and budgets together. Decimal amounts must be
+        JSON strings. The expected version prevents overwriting another administrator's changes.</p>
+      <textarea id="settings-json" rows="16" aria-label="Complete control settings JSON"></textarea>
+      <div class="toolbar"><button id="reload-controls" type="button">Reload current controls</button>
+        <button id="save-settings" type="button">Save complete settings as a new version</button></div>
+    </details>
+  </div>
+  <datalist id="resource-ids"></datalist>
+</main></body></html>
