@@ -57,6 +57,7 @@ import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.CopyFilesToEngineRunner;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.ICustomEmbeddingsFunctionEngine;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IFunctionEngine;
@@ -120,6 +121,7 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	protected String defaultChunkUnit;
 	protected String defaultExtractionMethod;
 	protected String defaultChunkingMethod;
+	protected String defaultChunkingStrategy;
 
 	protected boolean customDocumentProcessor = false;
 	protected String customDocumentProcessorFunctionID = null;
@@ -168,6 +170,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 		this.defaultExtractionMethod = this.smssProp.getProperty(Constants.EXTRACTION_METHOD, "None");
 		this.distanceMethod = this.smssProp.getProperty(Constants.DISTANCE_METHOD, getDefaultDistanceMethod());
 		this.defaultChunkingMethod = this.smssProp.getProperty(Constants.DEFAULT_CHUNKING_METHOD, "recursive");
+		this.defaultChunkingStrategy = VectorDatabaseUtils
+				.readChunkingStrategy(this.smssProp.getProperty(Constants.CHUNKING_STRATEGY), this.engineId);
 
 		this.defaultIndexClass = "default";
 		if (this.smssProp.containsKey(Constants.INDEX_CLASSES)) {
@@ -293,7 +297,8 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 			// create a list to store all the net new files so we
 			// can push them to the cloud
 			List<String> filesToCopyToCloud = new ArrayList<>();
-			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault("chunkingStrategy", "ALL"));
+			String chunkingStrategy = PyUtils.determineStringType(parameters.getOrDefault(
+					VectorDatabaseParamOptionsEnum.CHUNKING_STRATEGY.getKey(), this.defaultChunkingStrategy));
 
 			// move the documents from insight into documents folder and extract text
 			for (String fileName : filePaths) {
@@ -914,18 +919,21 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * 
-	 * @param content
-	 * @param insight
-	 * @return
+	 * Embeds one text with the database's embeddings model, as floats.
+	 *
+	 * @param content the text to embed
+	 * @param insight the insight the call is made from
+	 * @param purpose whether the text is stored in the database or searches it
+	 * @return the vector of the text
 	 */
-	protected Float[] getEmbeddingsFloat(String content, Insight insight) {
+	protected Float[] getEmbeddingsFloat(String content, Insight insight, EmbeddingPurposeEnum purpose) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
+				.getResponse().get(0);
 		Float[] retFloat = new Float[embeddingsResponse.size()];
 		for (int vecIndex = 0; vecIndex < retFloat.length; vecIndex++) {
 			retFloat[vecIndex] = embeddingsResponse.get(vecIndex).floatValue();
@@ -935,18 +943,21 @@ public abstract class AbstractVectorDatabaseEngine extends AbstractEngine implem
 	}
 
 	/**
-	 * 
-	 * @param content
-	 * @param insight
-	 * @return
+	 * Embeds one text with the database's embeddings model, as doubles.
+	 *
+	 * @param content the text to embed
+	 * @param insight the insight the call is made from
+	 * @param purpose whether the text is stored in the database or searches it
+	 * @return the vector of the text
 	 */
-	protected List<Double> getEmbeddingsDouble(String content, Insight insight) {
+	protected List<Double> getEmbeddingsDouble(String content, Insight insight, EmbeddingPurposeEnum purpose) {
 		if (!modelPropsLoaded) {
 			verifyModelProps();
 		}
 		IModelEngine embeddingsEngine = Utility.getModel(this.embedderEngineId);
 		List<Double> embeddingsResponse = embeddingsEngine
-				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), null).getResponse().get(0);
+				.embeddings(Arrays.asList(new String[] { content }), getInsight(insight), purpose.toParameters())
+				.getResponse().get(0);
 		return embeddingsResponse;
 	}
 

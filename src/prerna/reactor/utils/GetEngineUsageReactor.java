@@ -205,6 +205,7 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						| Send media | pass a public URL or an uploaded file of any type (image, pdf, document, spreadsheet, audio, video); what the model can actually read depends on the model |
 						| Constrain the output | pass a JSON schema and get schema-valid JSON back |
 						| Create embeddings | turn text into vectors, usually to store in a Vector engine |
+						| Rerank | order search results or texts by how well each one answers a question, with a reranking model |
 
 						## Key concepts
 
@@ -353,6 +354,35 @@ public class GetEngineUsageReactor extends AbstractReactor {
 						            "operationType": ["OPERATION"]
 						        }
 						    ]
+						}
+						```
+
+						Reranking (Rerank engines)
+
+						Only for model engines registered with `MODEL_TYPE` `RERANK`. Instead of generating text, the model reads the question with each text and scores how well the text answers it. Scores compare within one call only.
+
+						`Rerank` takes the results of a vector database search and returns the best ones first, each with its `Rerank_Score`. Search for more results than needed, then keep the best few.
+
+						```
+						VectorDatabaseQuery(engine = "<your vector engine id>", command = "<encode>Who wrote the report?</encode>", limit = [50])
+						    | Rerank(engine = "<engineid>", command = "<encode>Who wrote the report?</encode>", limit = [5]);
+						```
+
+						`RerankDocuments` orders any list of texts. Each result has the `index` of the text in `values` and its `score`.
+
+						```
+						RerankDocuments(engine = "<engineid>", command = "<encode>Who wrote the report?</encode>", values = ["The sky is blue.", "Ana wrote the report."], limit = [1]);
+						```
+
+						Example Output
+
+						Same envelope; the ranking is at `pixelReturn[0].output.response`.
+
+						```json
+						"output": {
+						    "response": [{"index": 1, "score": 0.94}],
+						    "numberOfTokensInPrompt": 14,
+						    "numberOfTokensInResponse": 0
 						}
 						```
 

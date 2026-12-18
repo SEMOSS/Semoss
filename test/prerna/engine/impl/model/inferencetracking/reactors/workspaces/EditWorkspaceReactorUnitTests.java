@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -190,6 +191,33 @@ class EditWorkspaceReactorUnitTests {
 		assertEquals(true, saved.getValue());
 		workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(eq(AGENT), eq("Research"), any(), any(),
 				eq(false), any(), any()), times(1));
+	}
+
+	@Test
+	void evenAnOwnerMustUseThePersonaActionToChangeItsState() {
+		security.when(() -> SecurityProjectUtils.isDigitalTwin(AGENT)).thenReturn(true);
+		security.when(() -> SecurityProjectUtils.userIsOwner(user, AGENT)).thenReturn(true);
+		for (boolean active : List.of(true, false)) {
+			workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(AGENT))
+					.thenReturn(Map.of("workspace_id", AGENT, "is_active", active));
+			var refused = assertThrows(IllegalArgumentException.class,
+					() -> edit(Map.of(AbstractWorkspaceReactor.IS_ACTIVE, String.valueOf(!active))).execute());
+			assertEquals("Use WorkSetPersonaActive to activate or deactivate a persona", refused.getMessage());
+		}
+		dependencies.verifyNoInteractions();
+		sync.verifyNoInteractions();
+	}
+
+	@Test
+	void aPersonaProfileEditNeverWritesTheStateEvenWhenTheFormEchoesIt() {
+		security.when(() -> SecurityProjectUtils.isDigitalTwin(AGENT)).thenReturn(true);
+		assertEquals(true, edit(Map.of(AbstractWorkspaceReactor.IS_ACTIVE, "true")).execute().getValue());
+
+		workspaces.when(() -> ModelInferenceLogsUtils.getWorkspaceEntry(AGENT))
+				.thenReturn(Map.of("workspace_id", AGENT, "is_active", false));
+		assertEquals(true, edit(Map.of()).execute().getValue());
+		workspaces.verify(() -> ModelInferenceLogsUtils.updateWorkspaceEntry(eq(AGENT), eq("Research"), any(), any(),
+				isNull(), any(), any()), times(2));
 	}
 
 	@Test

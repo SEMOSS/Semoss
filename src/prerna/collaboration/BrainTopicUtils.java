@@ -64,8 +64,6 @@ public final class BrainTopicUtils {
 	static final int DORMANT_AFTER_DAYS = 30;
 
 	public static final int DEFAULT_LIMIT = 30;
-	// open action items listed on one topic in full
-	private static final int OPEN_ITEMS_SHOWN = 20;
 
 	private static final String SUMMARY_COLUMNS = "TOPIC_ID, NAME, SHORT_NAME, ACCOUNT_ID, KIND, COLOR, STATUS, "
 			+ "LAST_ACTIVITY_AT";
@@ -101,10 +99,9 @@ public final class BrainTopicUtils {
 		}
 
 		Map<String, Integer> threads = countThreadsByTopic(ownerId, ownerType);
-		Map<String, Integer> openItems = WorkTaskUtils.openByTopic(ownerId, ownerType);
 		List<Map<String, Object>> items = CollaborationDbUtils.query(CollaborationDbUtils.page(
 				"SELECT " + SUMMARY_COLUMNS + " FROM BRAIN_TOPIC" + where + " ORDER BY NAME, TOPIC_ID", limit, offset),
-				rs -> mapSummary(rs, threads, openItems), params.toArray());
+				rs -> mapSummary(rs, threads), params.toArray());
 
 		Map<String, Object> page = new LinkedHashMap<>();
 		page.put("items", items);
@@ -133,12 +130,11 @@ public final class BrainTopicUtils {
 
 	public static Map<String, Object> getTopic(String ownerId, String ownerType, String topicId) {
 		Map<String, Integer> threads = Map.of(topicId, countThreads(ownerId, ownerType, topicId));
-		Map<String, Integer> openItems = WorkTaskUtils.openByTopic(ownerId, ownerType);
 		Map<String, Object> topic = CollaborationDbUtils.queryOne(
 				"SELECT " + SUMMARY_COLUMNS + ", DESCRIPTION, KEYWORDS_JSON, CALENDAR_SERIES_JSON FROM BRAIN_TOPIC "
 						+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?",
 				rs -> {
-					Map<String, Object> row = mapSummary(rs, threads, openItems);
+					Map<String, Object> row = mapSummary(rs, threads);
 					row.put("description", CollaborationDbUtils.getString(rs, "DESCRIPTION"));
 					row.put("keywords",
 							CollaborationDbUtils.parseList(CollaborationDbUtils.getString(rs, "KEYWORDS_JSON")));
@@ -151,7 +147,6 @@ public final class BrainTopicUtils {
 		}
 
 		// the topic's notes are memories linked to it (BrainListMemories)
-		topic.put("openWorkItems", BrainTopicBrief.openWork(ownerId, ownerType, topicId, OPEN_ITEMS_SHOWN));
 		topic.put("people", getPeople(ownerId, ownerType, topicId));
 		topic.put("folders", BrainMailFolders.ofTopic(ownerId, ownerType, topicId));
 		topic.put("files", BrainTopicFiles.ofTopic(ownerId, ownerType, topicId));
@@ -476,15 +471,6 @@ public final class BrainTopicUtils {
 					ownerId, ownerType, sourceTopicId, ownerId, ownerType, targetTopicId);
 			CollaborationDbUtils.update(conn, "UPDATE BRAIN_TOPIC_FILE SET TOPIC_ID = ?" + owned, targetTopicId,
 					ownerId, ownerType, sourceTopicId);
-			// the source's work items are the target's now; one on both keeps the target's link
-			CollaborationDbUtils.update(conn, "DELETE FROM WORK_TASK_TOPIC" + owned + " AND TASK_ID IN (SELECT "
-					+ "TASK_ID FROM WORK_TASK_TOPIC WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND TOPIC_ID = ?)",
-					ownerId, ownerType, sourceTopicId, ownerId, ownerType, targetTopicId);
-			CollaborationDbUtils.update(conn, "UPDATE WORK_TASK_TOPIC SET TOPIC_ID = ?" + owned, targetTopicId,
-					ownerId, ownerType, sourceTopicId);
-			// under the source's id, Work's pending candidates would fail their save on every run
-			CollaborationDbUtils.update(conn, "UPDATE WORK_CANDIDATE SET TOPIC_ID = ?" + owned, targetTopicId,
-					ownerId, ownerType, sourceTopicId);
 			retargetChoices(conn, ownerId, ownerType, sourceTopicId, targetTopicId, now);
 			for (String table : new String[] { "BRAIN_TOPIC_PERSON", "BRAIN_TOPIC_NOTE", "BRAIN_RULE" }) {
 				CollaborationDbUtils.update(conn, "UPDATE " + table + " SET TOPIC_ID = ?" + owned, targetTopicId,
@@ -573,7 +559,7 @@ public final class BrainTopicUtils {
 				}
 			}
 			for (String table : new String[] { "BRAIN_THREAD_TOPIC", "BRAIN_THREAD_TOPIC_REJECTION", "BRAIN_TOPIC_PERSON", "BRAIN_TOPIC_NOTE",
-					"BRAIN_RULE", "BRAIN_TOPIC_FOLDER", "BRAIN_TOPIC_FILE", "WORK_TASK_TOPIC", "BRAIN_TOPIC" }) {
+					"BRAIN_RULE", "BRAIN_TOPIC_FOLDER", "BRAIN_TOPIC_FILE", "BRAIN_TOPIC" }) {
 				CollaborationDbUtils.update(conn, "DELETE FROM " + table + owned, ownerId, ownerType, topicId);
 			}
 			// memories only about this topic go with it, as its notes did; the others just lose the link
@@ -591,9 +577,6 @@ public final class BrainTopicUtils {
 								+ "WHERE OWNER_ID = ? AND OWNER_TYPE = ? AND LINK_TOPIC_ID = ?",
 						ownerId, ownerType, topicId);
 			}
-			// under its id, Work's pending candidates would fail their save on every run
-			CollaborationDbUtils.update(conn, "UPDATE WORK_CANDIDATE SET TOPIC_ID = NULL" + owned, ownerId, ownerType,
-					topicId);
 			retargetChoices(conn, ownerId, ownerType, topicId, null, now);
 			CollaborationDbUtils.update(conn,
 					"UPDATE BRAIN_TOPIC SET MERGE_CANDIDATE_ID = NULL "
@@ -703,12 +686,10 @@ public final class BrainTopicUtils {
 
 	// ---- mapping ----
 
-	private static Map<String, Object> mapSummary(ResultSet rs, Map<String, Integer> threads,
-			Map<String, Integer> openItems) throws SQLException {
+	private static Map<String, Object> mapSummary(ResultSet rs, Map<String, Integer> threads) throws SQLException {
 		String topicId = CollaborationDbUtils.getString(rs, "TOPIC_ID");
 		Map<String, Object> stats = new LinkedHashMap<>();
 		stats.put("threads", threads.getOrDefault(topicId, 0));
-		stats.put("openItems", openItems.getOrDefault(topicId, 0));
 		stats.put("lastActivity", CollaborationDbUtils.getTimestamp(rs, "LAST_ACTIVITY_AT"));
 
 		Map<String, Object> row = new LinkedHashMap<>();

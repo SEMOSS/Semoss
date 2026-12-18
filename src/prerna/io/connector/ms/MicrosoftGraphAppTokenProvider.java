@@ -28,9 +28,9 @@
 package prerna.io.connector.ms;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -42,8 +42,7 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
-import prerna.auth.AccessToken;
-import prerna.security.HttpHelperUtility;
+import prerna.io.connector.OAuthTokenProvider;
 import prerna.util.ValueUtils;
 
 /**
@@ -53,8 +52,9 @@ import prerna.util.ValueUtils;
  * <p>
  * An instance is bound to one set of application credentials, so callers that
  * connect as a service identity rather than as the signed in user hold their
- * own provider and get their own cached token. The token is refreshed on demand
- * and reused until it is within {@link #EXPIRY_BUFFER_MILLIS} of expiring.
+ * own provider and get their own cached token. {@link OAuthTokenProvider}
+ * requests the token on demand and reuses it until it is within
+ * {@link #EXPIRY_BUFFER} of expiring.
  * </p>
  *
  * <p>
@@ -79,23 +79,16 @@ public class MicrosoftGraphAppTokenProvider {
 	 * Renew this far ahead of the stated expiry so a token cannot lapse midway
 	 * through a multi request operation such as a chunked upload.
 	 */
-	public static final long EXPIRY_BUFFER_MILLIS = 300_000L;
-
-	/**
-	 * Shortest window a token is ever cached for, so an absent or unreadable
-	 * expires_in cannot turn every Graph call into a token request.
-	 */
-	private static final long MIN_CACHE_MILLIS = 30_000L;
+	private static final Duration EXPIRY_BUFFER = Duration.ofMinutes(5);
 
 	private final String tenantId;
 	private final String clientId;
-	private final String clientSecret;
-	private final String scope;
-
-	private String cachedToken = null;
-	private long cachedTokenExpiryMillis = 0;
+	private final OAuthTokenProvider tokenProvider;
 
 	/**
+	 * A provider for one app registration. No token is requested until one is
+	 * needed.
+	 *
 	 * @param tenantId     Azure AD tenant id or domain
 	 * @param clientId     application (client) id of the app registration
 	 * @param clientSecret client secret for the app registration
@@ -116,8 +109,10 @@ public class MicrosoftGraphAppTokenProvider {
 		}
 		this.tenantId = tenantId.trim();
 		this.clientId = clientId.trim();
-		this.clientSecret = clientSecret.trim();
-		this.scope = ValueUtils.isBlank(scope) ? DEFAULT_SCOPE : scope.trim();
+		this.tokenProvider = new OAuthTokenProvider(LOGIN_BASE + this.tenantId + TOKEN_PATH, Map.of(),
+				Map.of("grant_type", "client_credentials", "client_id", this.clientId, "client_secret",
+						clientSecret.trim(), "scope", ValueUtils.isBlank(scope) ? DEFAULT_SCOPE : scope.trim()),
+				EXPIRY_BUFFER);
 	}
 
 	/**
@@ -125,22 +120,37 @@ public class MicrosoftGraphAppTokenProvider {
 	 * absent or close to expiring.
 	 *
 	 * @return the bearer token value
-	 * @throws IllegalStateException if the token endpoint does not return a token
+	 * @throws IllegalStateException if the token endpoint does not return a token,
+	 *                               with the reason it gave
 	 */
-	public synchronized String getAccessToken() {
-		if (this.cachedToken != null && System.currentTimeMillis() < this.cachedTokenExpiryMillis) {
-			return this.cachedToken;
+	public String getAccessToken() {
+		try {
+			return this.tokenProvider.getAccessToken();
+		} catch (IllegalArgumentException e) {
+			throw new IllegalStateException("Unable to acquire an app-only Microsoft Graph token for tenant "
+					+ this.tenantId
+					+ ". Verify the client id, client secret and tenant, and that admin consent has been granted."
+					+ " Detailed message = " + e.getMessage(), e);
 		}
-		return refresh();
 	}
 
 	/**
-	 * Discards the cached token so the next call acquires a fresh one. Used when
-	 * Graph rejects a token that has not yet reached its stated expiry.
+	 * Discards the cached token, whichever it is, so the next call acquires a fresh
+	 * one. Used after a failed call whose cause may be a permission that is about
+	 * to be changed.
 	 */
-	public synchronized void invalidate() {
-		this.cachedToken = null;
-		this.cachedTokenExpiryMillis = 0;
+	public void invalidate() {
+		this.tokenProvider.discard();
+	}
+
+	/**
+	 * Discards a token Graph rejected before its stated expiry, so the next call
+	 * acquires a fresh one. A token another call has already replaced is kept.
+	 *
+	 * @param refusedToken the token the rejected call was sent with
+	 */
+	public void invalidate(String refusedToken) {
+		this.tokenProvider.discard(refusedToken);
 	}
 
 	/**
@@ -221,34 +231,6 @@ public class MicrosoftGraphAppTokenProvider {
 			classLogger.debug("Unable to read the roles claim out of the Microsoft Graph token", e);
 			return Collections.emptySet();
 		}
-	}
-
-	private String refresh() {
-		String tokenEndpoint = LOGIN_BASE + this.tenantId + TOKEN_PATH;
-
-		Map<String, String> params = new HashMap<>();
-		params.put("client_id", this.clientId);
-		params.put("client_secret", this.clientSecret);
-		params.put("scope", this.scope);
-		params.put("grant_type", "client_credentials");
-
-		AccessToken newToken = HttpHelperUtility.getAccessToken(tokenEndpoint, params, true, true);
-		if (newToken == null || ValueUtils.isBlank(newToken.getAccess_token())) {
-			throw new IllegalStateException("Unable to acquire an app-only Microsoft Graph token for tenant "
-					+ this.tenantId
-					+ ". Verify the client id, client secret and tenant, and that admin consent has been granted.");
-		}
-
-		this.cachedToken = newToken.getAccess_token();
-		long expiresInMillis = newToken.getExpires_in() * 1000L;
-		// renew ahead of the stated expiry, but keep a floor: a missing or unparsed
-		// expires_in would otherwise collapse the window to zero and send a token
-		// request per Graph call
-		long usableMillis = Math.max(MIN_CACHE_MILLIS, expiresInMillis - EXPIRY_BUFFER_MILLIS);
-		this.cachedTokenExpiryMillis = System.currentTimeMillis() + usableMillis;
-		classLogger.debug("Acquired app-only Microsoft Graph token for tenant {}, usable for {} ms", this.tenantId,
-				usableMillis);
-		return this.cachedToken;
 	}
 
 }

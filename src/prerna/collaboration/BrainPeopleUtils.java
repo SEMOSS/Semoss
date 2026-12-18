@@ -129,6 +129,11 @@ public final class BrainPeopleUtils {
 		return findPeople(user, query, limit, true);
 	}
 
+	/** Search the signed-in user's Microsoft directory for compose recipients. */
+	public static List<Map<String, Object>> searchMicrosoftRecipients(User user, String query) throws Exception {
+		return BrainGraphHeaderSource.searchRecipientDirectory(user, query, 12);
+	}
+
 	static List<Map<String, Object>> findPeople(User user, String query, int limit, boolean includeDirectory) {
 		Pair<String, String> owner = CollaborationDbUtils.ownerOf(user);
 		List<String> words = java.util.Arrays.stream(query.trim().toLowerCase().split("[\\s,;]+"))

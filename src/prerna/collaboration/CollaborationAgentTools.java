@@ -101,7 +101,7 @@ import prerna.reactor.collaboration.WorkListMyWorkReactor;
 import prerna.reactor.collaboration.WorkManageCustomRoutineReactor;
 import prerna.reactor.collaboration.WorkOpenSkillReactor;
 import prerna.reactor.collaboration.WorkPublishSkillReactor;
-import prerna.reactor.collaboration.WorkSaveCustomRoutineReactor;
+import prerna.reactor.collaboration.WorkSaveChatCustomRoutineReactor;
 import prerna.reactor.collaboration.WorkSaveRoutinePreferencesReactor;
 import prerna.reactor.collaboration.WorkRemoveFromTwinReactor;
 import prerna.reactor.collaboration.WorkSaveToTwinReactor;
@@ -153,9 +153,9 @@ public final class CollaborationAgentTools {
 		// mail through Brain first: the owner's classified threads, with never-ingest
 		// and exclusions applied
 		// the owner's work items and to-do list
-		REACTORS.put("ListMyWork", WorkListMyWorkReactor.class);
-		REACTORS.put("GetWork", WorkGetWorkReactor.class);
-		REACTORS.put("SaveWork", WorkSaveWorkReactor.class);
+		REACTORS.put("ListTasks", WorkListMyWorkReactor.class);
+		REACTORS.put("GetTask", WorkGetWorkReactor.class);
+		REACTORS.put("SaveTask", WorkSaveWorkReactor.class);
 		REACTORS.put("AddStep", WorkAddStepReactor.class);
 		REACTORS.put("UpdateStep", WorkUpdateStepReactor.class);
 		REACTORS.put("ListTopics", BrainListTopicsReactor.class);
@@ -214,7 +214,7 @@ public final class CollaborationAgentTools {
 		REACTORS.put("SearchMemories", BrainSearchMemoriesReactor.class);
 		// the owner's routines and skills; saving, running and changing them wait for
 		// the owner
-		REACTORS.put("CreateRoutine", WorkSaveCustomRoutineReactor.class);
+		REACTORS.put("CreateRoutine", WorkSaveChatCustomRoutineReactor.class);
 		REACTORS.put("ListRoutines", WorkListCustomRoutinesReactor.class);
 		REACTORS.put("ManageRoutine", WorkManageCustomRoutineReactor.class);
 		// the Preferences text of the inbox brief, which
@@ -273,29 +273,6 @@ public final class CollaborationAgentTools {
 	private static final Set<String> LIVE_DROPPED = Set.of("ListTopics", "EditTopic", "TagTopic", "RelatedThreads",
 			"EditThread");
 
-	private static final Map<String, String> LIVE_WORK_DESCRIPTIONS = Map.of(
-			"ListMyWork",
-			"The owner's tracked to-do list: their open work items (outcomes they are driving), each with its open "
-					+ "steps, plus loose steps. Use it when the owner asks what is on their plate, for their to-do "
-					+ "list, or what they owe someone. For mail waiting on a reply, use WorkWhatNeedsMe or SearchMail.",
-			"GetWork",
-			"One of the owner's tracked work items in full: every step and its status, the timeline of updates and "
-					+ "decisions, and linked threads.",
-			"SaveWork",
-			"Creates or changes one of the owner's tracked work items: an outcome they are driving (add single asks "
-					+ "with AddStep). Leave out taskId to create one with a title. Pass taskId to rename it, set status "
-					+ "(active, waiting, blocked, done, dropped), next step, who it waits on, due date, or add a note.",
-			"AddStep",
-			"Adds a to-do step to the owner's tracked list when they ask (\"add X to my list\", \"remind me to Y by "
-					+ "Friday\"): under a work item when it serves one, or as a standalone step. A step for someone else "
-					+ "(assigneeId) is something the owner is waiting on.",
-			"UpdateStep",
-			"Changes a step on the owner's tracked list when they say what happened: mark it done, dropped, or waiting, "
-					+ "with an outcome note; change its text or due date; or move it under a work item.");
-
-	private static final Set<String> LIVE_STRIPPED_WORK_PARAMS = Set.of("topicId", "topicIds", "removeTopicIds",
-			"includeSuggested");
-
 	// what the chat card calls a tool when its words alone would not say it
 	private static final Map<String, String> TITLES = Map.of("ShowItem", "Open Beside Chat", "UseSkillInAssistant",
 			"Digital Twin Skills", "SaveToDigitalTwin", "Add a File to This Persona", "RemoveFromDigitalTwin",
@@ -303,7 +280,7 @@ public final class CollaborationAgentTools {
 
 	// said first in a mail tool's description, so the model knows which side of
 	// Brain it is on
-	private static final Map<String, String> SOURCE_NOTES = Map.of("ListMyWork",
+	private static final Map<String, String> SOURCE_NOTES = Map.of("ListTasks",
 			"[Brain: the owner's to-do list and work items, start here for what is on their plate]", "ListTopics",
 			"[Brain: topics, or one topic in full with its people]", "EditTopic",
 			"[Brain: changes a topic, or creates one]", "EditThread", "[Brain: changes a thread's topics]", "TagTopic",
@@ -318,7 +295,7 @@ public final class CollaborationAgentTools {
 					+ "Archive, which Brain does not read.]");
 
 	private static final Map<String, String> LIVE_SOURCE_NOTES = Map.of(
-			"ListMyWork", "[Work: the owner's tracked to-do list and work items]",
+			"ListTasks", "[Microsoft To Do: the owner's to-do list and work items]",
 			"SaveDraft", "[Outlook: saves a draft in the owner's drafts folder for them to review; it never sends]",
 			"SearchMail",
 			"[Microsoft 365, live: searches the owner's mail across subject, body, and participants (sender: mail from one "
@@ -628,16 +605,11 @@ public final class CollaborationAgentTools {
 		for (JSONObject tool : built.values()) {
 			String name = tool.getString("name");
 			String note = notes.get(name);
-			String baseDescription = !brainEnabled && LIVE_WORK_DESCRIPTIONS.containsKey(name)
-					? LIVE_WORK_DESCRIPTIONS.get(name)
-					: tool.getString("description");
+			String baseDescription = tool.getString("description");
 			tool.put("description",
 					(note == null ? "" : note + " ") + renamed(baseDescription, reactorName, toolNameOf));
 			JSONObject properties = tool.getJSONObject("inputSchema").optJSONObject("properties");
 			if (properties != null) {
-				if (!brainEnabled && LIVE_WORK_DESCRIPTIONS.containsKey(name)) {
-					LIVE_STRIPPED_WORK_PARAMS.forEach(properties::remove);
-				}
 				for (String key : properties.keySet()) {
 					JSONObject property = properties.getJSONObject(key);
 					property.put("description", renamed(property.optString("description"), reactorName, toolNameOf));

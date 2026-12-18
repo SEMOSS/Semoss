@@ -27,21 +27,17 @@
  *******************************************************************************/
 package prerna.engine.impl.model.inferencetracking.reactors.workspaces;
 
-import java.util.List;
-
-import prerna.auth.User;
+import prerna.auth.utils.PersonaWorkspaces;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.reactor.ReactorDefinition;
-import prerna.sablecc2.om.PixelDataType;
-import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
 /**
- * Creates the calling user's Digital Twin: an agent, made the way
+ * Creates a shareable persona for the calling user, made the way
  * {@link AddWorkspaceReactor} makes one, that answers from copies of emails,
  * chats and files its owner adds to its files. It is marked
  * ({@link SecurityProjectUtils#DIGITAL_TWIN_METAKEY}) so it can only ever be
- * shared with named people. A user may create multiple twins.
+ * shared with named people. The server may limit active personas per creator.
  *
  * <pre>
  * AddDigitalTwin(name, description, systemPrompt, mcp, prompts, skills, useDefaultAgentTools)
@@ -51,36 +47,20 @@ public class AddDigitalTwinReactor extends AddWorkspaceReactor {
 
 	@Override
 	public NounMetadata execute() {
-		User user = requireUser();
-		NounMetadata created = super.execute();
-		if (created.getNounType() != PixelDataType.ERROR) {
-			// shortcut: if this write fails the new agent stays, as an ordinary private
-			// agent; delete it here if that ever happens
-			SecurityProjectUtils.markDigitalTwin(user, (String) created.getValue());
-		}
-		return created;
+		PersonaWorkspaces.requireCapacity(requireUser());
+		return createWorkspace(true);
 	}
 
 	@Override
 	public ReactorDefinition getReactorDefinition() {
 		return super.getReactorDefinition()
-				.description("Create the calling user's Digital Twin: an agent that answers from copies of emails, "
-						+ "chats and files its owner adds to its files, and that can only be shared with named "
-						+ "people. A user may create multiple twins.")
+				.description("Create a persona that answers from copies of emails, chats and files its owner adds. "
+						+ "It can only be shared with named people. BrainGetSettings returns the active persona "
+						+ "limit in personaMaxActive.")
 				.key(NAME,
-						"The twin's name. It starts with a letter and holds letters, numbers, spaces, hyphens "
+						"The persona's name. It starts with a letter and holds letters, numbers, spaces, hyphens "
 								+ "and underscores.")
-				.key(DESCRIPTION, "What the twin is for")
-				.key(SYSTEM_PROMPT, "The twin's instructions")
-				.key(ReactorKeysEnum.MCP,
-						key -> key.type(List.class)
-								.description("The toolboxes the twin can use, each a map with its id and type"))
-				.key(PROMPTS, key -> key.list(String.class).description("Ids of the prompts attached to the twin"))
-				.key(SKILLS, key -> key.list(String.class).description("Ids of the skills attached to the twin"))
-				.key(USE_DEFAULT_AGENT_TOOLS, key -> key.type(Boolean.class).description(
-						"Whether the twin has the general built-in tools, which it reads its own files with. "
-								+ "Defaults to true."))
-				.output(String.class, "The new Digital Twin's id");
+				.output(String.class, "The new persona's id");
 	}
 
 }
