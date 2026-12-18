@@ -101,7 +101,7 @@ import prerna.reactor.collaboration.WorkListMyWorkReactor;
 import prerna.reactor.collaboration.WorkManageCustomRoutineReactor;
 import prerna.reactor.collaboration.WorkOpenSkillReactor;
 import prerna.reactor.collaboration.WorkPublishSkillReactor;
-import prerna.reactor.collaboration.WorkSaveCustomRoutineReactor;
+import prerna.reactor.collaboration.WorkSaveChatCustomRoutineReactor;
 import prerna.reactor.collaboration.WorkSaveRoutinePreferencesReactor;
 import prerna.reactor.collaboration.WorkRemoveFromTwinReactor;
 import prerna.reactor.collaboration.WorkSaveToTwinReactor;
@@ -215,7 +215,7 @@ public final class CollaborationAgentTools {
 		REACTORS.put("SearchMemories", BrainSearchMemoriesReactor.class);
 		// the owner's routines and skills; saving, running and changing them wait for
 		// the owner
-		REACTORS.put("CreateRoutine", WorkSaveCustomRoutineReactor.class);
+		REACTORS.put("CreateRoutine", WorkSaveChatCustomRoutineReactor.class);
 		REACTORS.put("ListRoutines", WorkListCustomRoutinesReactor.class);
 		REACTORS.put("ManageRoutine", WorkManageCustomRoutineReactor.class);
 		// the Preferences text of the inbox brief, which
