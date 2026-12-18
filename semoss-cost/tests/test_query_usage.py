@@ -63,6 +63,29 @@ def test_query_metadata_only_fixed_sql_and_explicit_open_day() -> None:
     assert rows[0].recorded_usd is None
 
 
+def test_query_metadata_accepts_lower_case_column_names() -> None:
+    """PostgreSQL-backed SEMOSS returns unquoted column names in lower case."""
+    row: list[object] = ["id", "alice", "NATIVE", "db", "2026-12-01 00:15:00", None, 12, False]
+    payload = page([row])
+    payload["pixelReturn"][0]["output"]["data"]["headers"] = [name.lower() for name in HEADERS]  # type: ignore[index]
+    connector = QueryConnector(
+        source(), transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    )
+    rows = connector.fetch_queries(WINDOW, now=datetime(2026, 12, 2, tzinfo=UTC))
+    assert [event.event_id for event in rows] == ["id"]
+
+
+@pytest.mark.parametrize("headers", [["id", "userid"], list(reversed(HEADERS)), [1, 2, 3], None])
+def test_query_metadata_still_rejects_other_columns(headers: object) -> None:
+    payload = page([])
+    payload["pixelReturn"][0]["output"]["data"]["headers"] = headers  # type: ignore[index]
+    connector = QueryConnector(
+        source(), transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    )
+    with pytest.raises(ConnectorError, match="metadata"):
+        connector.fetch_queries(WINDOW, now=datetime(2026, 12, 2, tzinfo=UTC))
+
+
 @pytest.mark.parametrize(
     "row",
     [
