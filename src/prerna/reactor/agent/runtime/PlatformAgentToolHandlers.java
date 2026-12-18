@@ -71,7 +71,10 @@ import prerna.ds.node.NodeUtils;
 import prerna.ds.py.PyTranslator;
 import prerna.ds.py.PyUtils;
 import prerna.om.Insight;
+import prerna.reactor.AbstractReactor;
 import prerna.reactor.agent.AgentRunContext;
+import prerna.reactor.agent.a2ui.RenderUIReactor;
+import prerna.reactor.agent.a2ui.ShowUIReactor;
 import prerna.reactor.agent.mcp.MCPUtility;
 import prerna.reactor.agent.mcp.MCPUtility.MCPExecution;
 import prerna.reactor.agent.skill.Skill;
@@ -320,6 +323,11 @@ final class PlatformAgentToolHandlers {
 										prop("max_bytes", integerProp("Maximum bytes to return. Defaults to 8192."))),
 								List.of("skill_name")),
 						PlatformAgentToolHandlers::loadSkill));
+		add(tools, reactorToolHandler(ShowUIReactor.TOOL_NAME, new ShowUIReactor(), (params, tc) -> {
+			throw new IllegalArgumentException(ShowUIReactor.APPROVAL_NOT_SUPPORTED_MESSAGE);
+		}));
+		add(tools, reactorToolHandler(RenderUIReactor.TOOL_NAME, new RenderUIReactor(),
+				(params, tc) -> RenderUIReactor.executeTool(params)));
 		return Collections.unmodifiableMap(tools);
 	}
 
@@ -345,6 +353,35 @@ final class PlatformAgentToolHandlers {
 				meta.put("SMSS_TOOL_KIND", TOOL_KIND);
 				meta.put(MCPUtility.SMSS_MCP_EXECUTION, MCPExecution.AUTO.getValue());
 				tool.put("_meta", meta);
+				return tool;
+			}
+
+			@Override
+			public String execute(Map<String, Object> params, AgentRunContext ctx) throws Exception {
+				return executor.execute(params != null ? params : Collections.emptyMap(), toolContext(ctx));
+			}
+		};
+	}
+
+	private static ToolHandler reactorToolHandler(String name, AbstractReactor prototype, ToolExecutor executor) {
+		return new ToolHandler() {
+			@Override
+			public String getName() {
+				return name;
+			}
+
+			@Override
+			public JSONObject asToolDefinition() {
+				JSONObject tool = prototype.asMcpTool();
+				tool.put("name", name);
+				tool.put("title", MCPUtility.formatToTitleCase(name));
+				JSONObject meta = tool.optJSONObject("_meta");
+				if (meta == null) {
+					meta = new JSONObject();
+					tool.put("_meta", meta);
+				}
+				meta.put("SMSS_TOOL_KIND", TOOL_KIND);
+				meta.put(MCPUtility.SMSS_FUNCTION_NAME, name);
 				return tool;
 			}
 

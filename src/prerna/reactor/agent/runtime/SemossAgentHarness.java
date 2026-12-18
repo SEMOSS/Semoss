@@ -31,12 +31,20 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 
@@ -56,8 +64,11 @@ import prerna.engine.impl.model.message.AbstractMessage;
 import prerna.engine.impl.model.message.AgentRunMessageContext;
 import prerna.engine.impl.model.message.InputMessage;
 import prerna.engine.impl.model.message.MessagePart;
+import prerna.engine.impl.model.message.MessageType;
 import prerna.engine.impl.model.message.MessageUtils;
 import prerna.engine.impl.model.message.ResponseMessage;
+import prerna.engine.impl.model.message.TextMessagePart;
+import prerna.engine.impl.model.message.ToolCallMessagePart;
 import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.engine.impl.model.responses.AskErrorModelEngineResponse;
@@ -68,6 +79,8 @@ import prerna.reactor.agent.AgentHarnessResult;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.AgentRunner;
 import prerna.reactor.agent.IAgentHarness;
+import prerna.reactor.agent.a2ui.RenderUIReactor;
+import prerna.reactor.agent.a2ui.ShowUIReactor;
 import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.config.SubAgentSpec;
 import prerna.reactor.agent.exceptions.AgentBudgetException;
@@ -185,6 +198,9 @@ public class SemossAgentHarness implements IAgentHarness {
 			defaultAndExplicitTools
 					.removeIf(tool -> Set.of("ExecuteNodeCode", "InspectPptx").contains(tool.get("name")));
 		}
+		if (ctx.getSpawnDepth() > AgentRunContext.ROOT_SPAWN_DEPTH || agentConfig.hasPptxWorkflow()) {
+			defaultAndExplicitTools.removeIf(tool -> Set.of("ShowUI", "RenderUI").contains(tool.get("name")));
+		}
 		if (agentConfig.hasPptxWorkflow() || pptxOnDemand) {
 			defaultAndExplicitTools.add(PptxWorkflow.toolDefinition());
 			defaultAndExplicitTools.add(PptxWorkflow.editToolDefinition());
@@ -268,6 +284,15 @@ public class SemossAgentHarness implements IAgentHarness {
 						? CollaborationPrompts.routinePrompt(CollaborationUtils.routineDelivery(room))
 						: CollaborationPrompts.BASE_PROMPT);
 		composed.append("\n\n").append(DeferredAgentTools.PROMPT);
+		composed.append("\n\n").append(SemossHarnessPrompts.TOOL_COMMUNICATION);
+		Set<Object> offeredTools = new HashSet<>();
+		Stream.concat(defaultAndExplicitTools.stream(), subAgentTools.stream())
+				.forEach(tool -> offeredTools.add(tool.get("name")));
+		String a2uiGuidance = SemossHarnessPrompts.a2uiGuidance(offeredTools.contains(ShowUIReactor.TOOL_NAME),
+				offeredTools.contains(RenderUIReactor.TOOL_NAME));
+		if (!a2uiGuidance.isEmpty()) {
+			composed.append("\n\n").append(a2uiGuidance);
+		}
 		// Prompt block matches the tools exposed to this run.
 		if (canSpawn && !agentConfig.hasPptxWorkflow()) {
 			composed.append("\n\n").append(buildSubAgentPromptBlock(subAgentSpecs));
@@ -418,6 +443,7 @@ public class SemossAgentHarness implements IAgentHarness {
 					throw new IllegalStateException(
 							"Cannot resume agent run because no assistant response was produced");
 				}
+				promoteTextToolCallsIfPresent(response, room, ctx, defaultAndExplicitTools, subAgentTools);
 				tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
 				completeActiveItems(ctx.getRunId(), response);
 			} else {
@@ -463,6 +489,7 @@ public class SemossAgentHarness implements IAgentHarness {
 				} finally {
 					state.progress().endModel();
 				}
+				promoteTextToolCallsIfPresent(response, room, ctx, defaultAndExplicitTools, subAgentTools);
 				tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
 				completeActiveItems(ctx.getRunId(), response);
 			}
@@ -517,6 +544,7 @@ public class SemossAgentHarness implements IAgentHarness {
 					}
 					tagAgentRunMessagesFrom(room, runMessageStartIndex, ctx.getRunId());
 					response = requireModelResponse(next, "after tool batch at iteration " + state.getIterations());
+					promoteTextToolCallsIfPresent(response, room, ctx, defaultAndExplicitTools, subAgentTools);
 					if (state.isTerminal()) {
 						finalOutputMessageId = response.getMessageId();
 						tagAgentRun(response, ctx.getRunId(), RUN_ROLE_FINAL_OUTPUT);
@@ -565,6 +593,7 @@ public class SemossAgentHarness implements IAgentHarness {
 						} finally {
 							state.progress().endModel();
 						}
+						promoteTextToolCallsIfPresent(response, room, ctx, defaultAndExplicitTools, subAgentTools);
 						tagAgentRun(response, ctx.getRunId(), roleForAssistant(response));
 						completeActiveItems(ctx.getRunId(), response);
 
@@ -1606,7 +1635,9 @@ public class SemossAgentHarness implements IAgentHarness {
 				Each entry above is a packaged set of instructions for a recurring task, \
 				written because getting that task right from memory is unreliable. When the \
 				work in front of you is covered by one, call LoadSkill(skill_name="<name>") \
-				and follow what it says before writing anything. A description is all you get \
+				and follow its instructions. Load it directly without announcing it. If the \
+				current prompt already explains the task and says the skill is optional, use \
+				the skill when you need more detail. Otherwise, a description is all you get \
 				here; the actual patterns, parameters, and output shapes are only in the body. \
 				Loading a skill that turns out not to apply costs one tool call, so load it \
 				when unsure rather than guessing. This list is already complete -- you do not \
@@ -1753,6 +1784,155 @@ public class SemossAgentHarness implements IAgentHarness {
 	private static String loginName(User user) {
 		AccessToken login = user == null ? null : user.getAccessToken(user.getPrimaryLogin());
 		return login == null ? null : login.getName();
+	}
+
+	/**
+	 * Fallback for models whose runtime occasionally emits a tool call as raw JSON
+	 * in assistant text (for example {@code {"name":"RenderUI","args":{...}}})
+	 * instead of a structured provider tool call.
+	 */
+	private static boolean promoteTextToolCallsIfPresent(ResponseMessage response, Room room, AgentRunContext ctx,
+			List<Map<String, Object>> defaultAndExplicitTools, List<Map<String, Object>> subAgentTools) {
+		if (response == null || hasAssistantToolCalls(response)) {
+			return false;
+		}
+		String raw = response.getContent();
+		if (raw == null) {
+			return false;
+		}
+		String candidate = unwrapToolCallJsonText(raw);
+		if (candidate == null) {
+			return false;
+		}
+
+		Object parsed;
+		try {
+			JSONTokener tokener = new JSONTokener(candidate);
+			parsed = tokener.nextValue();
+			if (tokener.nextClean() != 0) {
+				return false;
+			}
+		} catch (JSONException e) {
+			return false;
+		}
+
+		List<JSONObject> objects = new ArrayList<>();
+		if (parsed instanceof JSONObject obj) {
+			objects.add(obj);
+		} else if (parsed instanceof JSONArray arr && !arr.isEmpty()) {
+			for (int i = 0; i < arr.length(); i++) {
+				if (!(arr.opt(i) instanceof JSONObject item)) {
+					return false;
+				}
+				objects.add(item);
+			}
+		} else {
+			return false;
+		}
+
+		Set<String> allowedNames = new HashSet<>();
+		if (defaultAndExplicitTools != null) {
+			for (Map<String, Object> tool : defaultAndExplicitTools) {
+				Object name = tool.get("name");
+				if (name != null) {
+					allowedNames.add(String.valueOf(name));
+				}
+			}
+		}
+		if (subAgentTools != null) {
+			for (Map<String, Object> tool : subAgentTools) {
+				Object name = tool.get("name");
+				if (name != null) {
+					allowedNames.add(String.valueOf(name));
+				}
+			}
+		}
+		if (room != null) {
+			allowedNames.addAll(room.getToolLookupByLLMName().keySet());
+			if (CollaborationUtils.isCollaborationRoom(room)) {
+				allowedNames.add("ShowUI");
+				allowedNames.add("RenderUI");
+			}
+		}
+
+		Set<String> allowedKeys = Set.of("id", "type", "name", "arguments", "args", "parameters");
+		List<Map<String, Object>> promotedCalls = new ArrayList<>(objects.size());
+		for (JSONObject obj : objects) {
+			for (String key : obj.keySet()) {
+				if (!allowedKeys.contains(key)) {
+					return false;
+				}
+			}
+			String name = ValueUtils.trimToNull(obj.optString("name", null));
+			if (name == null || !allowedNames.contains(name)) {
+				return false;
+			}
+			Object argsRaw = obj.has("arguments") ? obj.opt("arguments")
+					: obj.has("args") ? obj.opt("args") : obj.opt("parameters");
+			Map<String, Object> argsMap;
+			if (argsRaw instanceof JSONObject argsObj) {
+				argsMap = argsObj.toMap();
+			} else if (argsRaw instanceof String argsText) {
+				try {
+					argsMap = new JSONObject(argsText).toMap();
+				} catch (JSONException e) {
+					return false;
+				}
+			} else {
+				return false;
+			}
+			String id = ValueUtils.trimToNull(obj.optString("id", null));
+			if (id == null) {
+				id = "call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+			}
+			Map<String, Object> toolCall = new LinkedHashMap<>();
+			toolCall.put("id", id);
+			toolCall.put("type", "function");
+			toolCall.put("name", name);
+			toolCall.put("arguments", argsMap);
+			promotedCalls.add(toolCall);
+		}
+		if (promotedCalls.isEmpty()) {
+			return false;
+		}
+
+		List<MessagePart> updatedParts = new ArrayList<>();
+		for (MessagePart part : response.getParts()) {
+			if (!(part instanceof TextMessagePart)) {
+				updatedParts.add(part);
+			}
+		}
+		for (Map<String, Object> tc : promotedCalls) {
+			updatedParts.add(new ToolCallMessagePart(tc));
+		}
+		response.setParts(updatedParts);
+		response.setContent(null);
+		response.setToolResponses(promotedCalls);
+		response.setMessageType(MessageType.RESPONSE_TOOL);
+		persistAgentRunTags(room, ctx);
+		if (ctx != null && ctx.getRunId() != null && !ctx.getRunId().isBlank()) {
+			AgentRunStreamService.get().completeActiveMessage(ctx.getRunId(), response.getMessageId(), "");
+		}
+		logger.info("SemossAgentHarness: promoted text-emitted tool call(s) {} room={} messageId={}",
+				promotedCalls.stream().map(m -> m.get("name")).toList(), room != null ? room.getId() : null,
+				response.getMessageId());
+		return true;
+	}
+
+	private static String unwrapToolCallJsonText(String raw) {
+		String s = raw.trim();
+		if (s.startsWith("<tool_call>") && s.endsWith("</tool_call>")) {
+			s = s.substring("<tool_call>".length(), s.length() - "</tool_call>".length()).trim();
+		} else if (s.startsWith("```") && s.endsWith("```")) {
+			int firstNl = s.indexOf('\n');
+			if (firstNl > 0) {
+				s = s.substring(firstNl + 1, s.length() - 3).trim();
+			}
+		}
+		if ((s.startsWith("{") && s.endsWith("}")) || (s.startsWith("[") && s.endsWith("]"))) {
+			return s;
+		}
+		return null;
 	}
 
 }

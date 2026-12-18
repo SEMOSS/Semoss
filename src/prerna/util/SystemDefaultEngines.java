@@ -61,7 +61,8 @@ public class SystemDefaultEngines {
 			Constants.SKILL_PAGINATION, Constants.SKILL_PERMISSIONS, Constants.SKILL_PYTHON, Constants.SKILL_ROOM,
 			Constants.SKILL_STORAGE, Constants.SKILL_USER, Constants.SKILL_VECTOR);
 
-	private static final List<String> SYSTEM_SKILLS = List.of(Constants.SKILL_AGENT_RUN, Constants.SKILL_APP_BOOTSTRAP,
+	private static final List<String> SYSTEM_SKILLS = List.of(Constants.SKILL_A2UI, Constants.SKILL_AGENT_RUN,
+			Constants.SKILL_APP_BOOTSTRAP,
 			Constants.SKILL_APP_DATA, Constants.SKILL_BUILD_AND_PUBLISH, Constants.SKILL_COLLABORATION,
 			Constants.SKILL_DATABASE, Constants.SKILL_DOCX,
 			Constants.SKILL_EXPORTS, Constants.SKILL_FILE_UPLOADS, Constants.SKILL_FRONTEND_DESIGN,
@@ -70,8 +71,9 @@ public class SystemDefaultEngines {
 			Constants.SKILL_STORAGE, Constants.SKILL_USER, Constants.SKILL_VECTOR, Constants.SKILL_WORKFLOW_AUTOMATION,
 			Constants.SKILL_XLSX);
 
-	private static final List<String> COLLABORATION_SKILLS = List.of(Constants.SKILL_COLLABORATION,
-			Constants.SKILL_DOCX, Constants.SKILL_PPTX, Constants.SKILL_PYTHON, Constants.SKILL_XLSX);
+	private static final List<String> COLLABORATION_SKILLS = List.of(Constants.SKILL_A2UI,
+			Constants.SKILL_COLLABORATION, Constants.SKILL_DOCX, Constants.SKILL_PPTX, Constants.SKILL_PYTHON,
+			Constants.SKILL_XLSX);
 
 	private static final List<String> COLLABORATION_MCPS = List.of(Constants.MCP_PIXABAY);
 

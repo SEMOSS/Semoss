@@ -1134,6 +1134,7 @@ public class Constants {
 	public static final String APP_REACT_TEMPLATE = "react-template";
 
 	// system (platform) skill names
+	public static final String SKILL_A2UI = "a2ui";
 	public static final String SKILL_AGENT_RUN = "agent-run";
 	public static final String SKILL_APP_BOOTSTRAP = "app-bootstrap";
 	public static final String SKILL_APP_DATA = "app-data";

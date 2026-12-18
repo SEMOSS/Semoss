@@ -1,4 +1,5 @@
 import json, base64, uuid
+from threading import Lock
 from typing import List, Optional, Dict, Any, Tuple
 from types import SimpleNamespace
 from pydantic import BaseModel
@@ -86,6 +87,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
             raise ValueError("generation_api must be generate_content or interactions")
         self.generation_api = generation_api
         self._interactions_client = None
+        self._interactions_client_lock = Lock()
         self.video_client = GoogleGenAiVideoClient(parent_client=self)
 
         self.safety_settings = safety_settings
