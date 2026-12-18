@@ -35,7 +35,13 @@ def _query_rows(payload: object, window: SyncWindow, limit: int) -> list[CostEve
         raise ValueError("Missing query metadata")
     data = output["data"]
     headers, values = data.get("headers"), data.get("values")
-    if headers != list(QUERY_FIELDS) or not isinstance(values, list) or len(values) > limit:
+    # Some SQL engines (for example PostgreSQL) fold unquoted column names to lower case.
+    names = (
+        [name.upper() for name in headers]
+        if isinstance(headers, list) and all(isinstance(name, str) for name in headers)
+        else None
+    )
+    if names != list(QUERY_FIELDS) or not isinstance(values, list) or len(values) > limit:
         raise ValueError("Unexpected query metadata columns")
     rows = []
     for values_row in values:
