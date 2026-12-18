@@ -99,10 +99,12 @@ import prerna.reactor.automation.run.AutomationRunStore;
 import prerna.reactor.automation.run.RunAutomationDefinitionReactor;
 import prerna.reactor.agent.skill.SkillProjects;
 import prerna.reactor.automation.utils.AutomationRuntimeUtils;
+import prerna.reactor.collaboration.WorkSaveChatCustomRoutineReactor;
 import prerna.reactor.scheduler.SchedulerDatabaseUtility;
 import prerna.reactor.scheduler.SchedulerFactorySingleton;
 import prerna.rpa.config.JobConfigKeys;
 import prerna.rpa.quartz.jobs.insight.RunPixelJobFromDB;
+import prerna.sablecc2.om.NounStore;
 import prerna.util.Constants;
 import prerna.util.SystemEngineRegistry;
 import prerna.util.Utility;
@@ -335,6 +337,43 @@ class WorkInboxRoutineUnitTests {
 			settings.putAll(Map.of("name", "Pipeline", "prompt", "Summarize the pipeline", "tools",
 					List.of(salesDb, jira, policies)));
 			assertEquals(List.of(jira, policies), WorkCustomRoutine.KIND.agent().config(user, settings).get("mcps"));
+		}
+	}
+
+	@Test
+	void chatAddsSkillsWithoutRemovingExistingOnesAndEditorCanStillReplaceThem() {
+		try (MockedStatic<SecurityProjectUtils> projects = mockStatic(SecurityProjectUtils.class);
+				MockedStatic<SkillProjects> skills = mockStatic(SkillProjects.class)) {
+			skills.when(() -> SkillProjects.isSkillProject(anyString())).thenReturn(true);
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(eq(user), anyString())).thenReturn(true);
+			String id = (String) WorkCustomRoutine.saveAddingSkills(user, null,
+					Map.of("enabled", false, "name", "Pipeline", "prompt", "Summarize", "skills",
+							List.of("first"))).get("id");
+			WorkSaveChatCustomRoutineReactor chat = new WorkSaveChatCustomRoutineReactor() {
+				@Override
+				protected User getUser() {
+					return user;
+				}
+			};
+			chat.setNounStore(new NounStore("routine"));
+			chat.getNounStore().makeGenRowStruct("routineId").addLiteral(id);
+			chat.getNounStore().makeGenRowStruct("skills").addLiteral("second,second");
+			assertEquals(List.of("first", "second"), ((Map<?, ?>) chat.execute().getValue()).get("skills"));
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, "first")).thenReturn(false);
+			assertEquals(List.of("first", "second", "third"), WorkCustomRoutine.saveAddingSkills(user, id,
+					Map.of("skills", List.of("first", "third"))).get("skills"));
+			assertEquals(List.of("first", "second", "third"),
+					WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of())).get("skills"));
+			projects.when(() -> SecurityProjectUtils.userCanViewProject(user, "unavailable")).thenReturn(false);
+			assertThrows(IllegalArgumentException.class,
+					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of("unavailable"))));
+			assertThrows(IllegalArgumentException.class,
+					() -> WorkCustomRoutine.saveAddingSkills(user, id, Map.of("skills", List.of(Map.of("id", "third")))));
+			assertThrows(IllegalArgumentException.class, () -> WorkCustomRoutine.saveAddingSkills(user, id,
+					Map.of("skills", List.of("4", "5", "6", "7", "8", "9", "10", "11"))));
+			assertEquals(List.of("first", "second", "third"), WorkRoutine.get(WorkCustomRoutine.KIND, user, id).get("skills"));
+			assertEquals(List.of("second"), WorkCustomRoutine.save(user, id, Map.of("skills", List.of("second")))
+					.get("skills"));
 		}
 	}
 
