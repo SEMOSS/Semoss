@@ -104,6 +104,15 @@ public class RemoteBrowserRecordingService {
 		case "key":
 			recordKey(session, event);
 			break;
+		case "open-link-in-new-tab":
+			session.clearPendingTypeStep();
+			recordNavigation(session, event.getUrl());
+			session.getRemoteBrowserRecordedSteps()
+					.add(new RemoteBrowserRecordedStep().type("navigate").url(event.getUrl())
+							.viewport(session.getViewportWidth(), session.getViewportHeight())
+							.timestamp(System.currentTimeMillis()));
+			break;
+
 		case "navigate":
 			session.clearPendingTypeStep();
 			appendStep(session, event,

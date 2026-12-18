@@ -148,6 +148,10 @@ public class RemoteBrowserInputService {
 			return result;
 		}
 
+		if ("link-at-point".equals(event.getType()) || "open-link-in-new-tab".equals(event.getType())) {
+			return handleLinkAction(session, page, event, result);
+		}
+
 		String urlBefore = safeUrl(page);
 		String type = event.getType();
 		classLogger.info("Remote viewer dispatch start session={} event={} urlBefore={}", session.getSessionId(),
@@ -217,6 +221,72 @@ public class RemoteBrowserInputService {
 					e.getMessage());
 			result.put("success", false);
 			result.put("error", e.getMessage() == null ? "Browser action did not settle" : e.getMessage());
+		}
+		return result;
+	}
+
+	private static Map<String, Object> handleLinkAction(RemoteBrowserSession session, Page page,
+			RemoteBrowserInputEvent event, Map<String, Object> result) {
+		Page opened = null;
+		String originalTab = session.getActiveTabId();
+		try {
+			Object href = page.evaluate("""
+					({x, y}) => {
+						let doc = document;
+						while (doc) {
+							let node = doc.elementFromPoint(x, y);
+							while (node?.shadowRoot) {
+								const child = node.shadowRoot.elementFromPoint(x, y);
+								if (!child || child === node) break;
+								node = child;
+							}
+							if (node?.localName === 'iframe') {
+								const rect = node.getBoundingClientRect();
+								x -= rect.left + node.clientLeft;
+								y -= rect.top + node.clientTop;
+								doc = node.contentDocument;
+								continue;
+							}
+							while (node) {
+								const link = node.closest('a[href], area[href]');
+								if (link) {
+									const url = new URL(link.getAttribute('href'), link.baseURI);
+									return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+								}
+								node = node.getRootNode().host;
+							}
+							return null;
+						}
+						return null;
+					}
+					""", Map.of("x", event.getX(), "y", event.getY()));
+			String url = href instanceof String link && link.length() <= 2048 ? link : null;
+			if ("open-link-in-new-tab".equals(event.getType())) {
+				if (url == null || !url.equals(event.getUrl())) {
+					throw new IllegalStateException("The link changed. Right-click it again.");
+				}
+				RemoteBrowserUrlSafetyValidator.validate(url);
+				opened = session.getContext().newPage();
+				String tabId = session.getPlaywrightSession().findTabId(opened);
+				if (tabId == null) {
+					tabId = session.getPlaywrightSession().registerPage(opened, null);
+				}
+				navigate(opened, event);
+				session.setActiveTabId(tabId);
+			}
+			result.put("success", true);
+			result.put("url", url);
+		} catch (RuntimeException e) {
+			if (opened != null) {
+				try {
+					opened.close();
+				} catch (PlaywrightException ignored) {
+					// Session cleanup also closes any remaining pages.
+				}
+				session.setActiveTabId(originalTab);
+			}
+			result.put("success", false);
+			result.put("error", e.getMessage() == null ? "Unable to open browser link" : e.getMessage());
 		}
 		return result;
 	}

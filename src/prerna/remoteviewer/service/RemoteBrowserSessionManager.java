@@ -476,7 +476,8 @@ public class RemoteBrowserSessionManager {
 						Map<String, Object> executionResult;
 						session.getPlaywrightSession().getOperationLock().lock();
 						try {
-							if (!isTabControl(event)) {
+							if (!isTabControl(event) && !"link-at-point".equals(event.getType())
+									&& !"open-link-in-new-tab".equals(event.getType())) {
 								RemoteBrowserSelectorService.enrich(session, event);
 							}
 							executionResult = RemoteBrowserInputService.dispatch(session, event);
@@ -491,7 +492,9 @@ public class RemoteBrowserSessionManager {
 									session.getPlaywrightSession().bindReplayPage(event.getReplayTriggerTabId(),
 											replayPopup);
 								}
-								RemoteBrowserRecordingService.record(session, event);
+								if (!"link-at-point".equals(event.getType())) {
+									RemoteBrowserRecordingService.record(session, event);
+								}
 							}
 						} finally {
 							session.getPlaywrightSession().getOperationLock().unlock();
@@ -502,6 +505,9 @@ public class RemoteBrowserSessionManager {
 							sendTabState(session);
 						} else {
 							sendReplayStepResult(session, event, executionResult);
+							if ("open-link-in-new-tab".equals(event.getType())) {
+								sendTabState(session);
+							}
 						}
 					}
 					session.touchActivity();
