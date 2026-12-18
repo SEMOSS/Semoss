@@ -371,6 +371,10 @@ public final class AgentConfigLoader {
 			// them
 			names.add("TodoWrite");
 			names.add("TodoRead");
+			// CollaborationAgentTools supplies its own chat-scoped ShowUI and RenderUI
+			// tools that automatically drop out in routines and delegated runs
+			names.add("ShowUI");
+			names.add("RenderUI");
 		}
 		JSONObject toolPolicy = cfgJson != null ? cfgJson.optJSONObject("tool_policy") : null;
 		JSONObject defaultTools = toolPolicy != null ? toolPolicy.optJSONObject("default_tools") : null;
@@ -566,6 +570,9 @@ public final class AgentConfigLoader {
 			logger.info("AgentConfigLoader: collaboration skills room={} defaults={} effective={}", room.getId(),
 					SystemDefaultEngines.getCollaborationSkills(),
 					out.stream().map(ref -> ref.get("skill_id")).toList());
+		} else if (SystemDefaultEngines.isSystemProject(prerna.util.Constants.SKILL_A2UI)
+				&& seen.add(prerna.util.Constants.SKILL_A2UI)) {
+			out.add(skillRef(prerna.util.Constants.SKILL_A2UI, null));
 		}
 
 		return out;

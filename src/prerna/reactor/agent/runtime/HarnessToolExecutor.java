@@ -67,6 +67,8 @@ import prerna.reactor.agent.AgentHarnessResult;
 import prerna.reactor.agent.AgentRunContext;
 import prerna.reactor.agent.AgentRunTarget;
 import prerna.reactor.agent.IToolHook;
+import prerna.reactor.agent.a2ui.A2uiPayloadValidator;
+import prerna.reactor.agent.a2ui.ShowUIReactor;
 import prerna.reactor.agent.config.AgentConfig;
 import prerna.reactor.agent.config.SubAgentSpec;
 import prerna.reactor.agent.exceptions.AgentCancelledException;
@@ -179,7 +181,7 @@ final class HarnessToolExecutor {
 		if (!askToolCalls.isEmpty()) {
 			List<Map<String, Object>> autoToolCalls = new ArrayList<>();
 			for (Map<String, Object> toolCall : toolCalls) {
-				if (!isAskTool(toolCall)) {
+				if (!askToolCalls.contains(toolCall)) {
 					autoToolCalls.add(toolCall);
 				}
 			}
@@ -359,7 +361,9 @@ final class HarnessToolExecutor {
 		// when this method runs on a worker thread from the parallel-tool pool.
 		ToolExecOutcome outcome;
 		try {
-			if (state.pptxWorkflow() != null && tc.toolCall.containsKey("_pptxBatchError")) {
+			if (tc.toolCall.get("_a2uiValidationError") instanceof String validationError) {
+				outcome = new ToolExecOutcome(validationError, false);
+			} else if (state.pptxWorkflow() != null && tc.toolCall.containsKey("_pptxBatchError")) {
 				outcome = new ToolExecOutcome(String.valueOf(tc.toolCall.get("_pptxBatchError")), false);
 			} else if (state.pptxWorkflow() != null && PptxEditSession.TOOL.equals(tc.rawToolName)) {
 				outcome = new ToolExecOutcome(state.pptxWorkflow().prepareEdit(tc.toolParams).toString(), true);
@@ -428,9 +432,8 @@ final class HarnessToolExecutor {
 	}
 
 	/**
-	 * Return only the tool calls in the batch with {@code SMSS_MCP_EXECUTION=ask}.
-	 * The enriched {@code _meta} is attached by
-	 * {@code Room.updateToolResponseMeta()} before this method is called.
+	 * Find calls that should pause the run. Invalid forms go through normal tool
+	 * error handling so the model can repair them before the user sees a form.
 	 */
 	private static List<Map<String, Object>> getAskToolCalls(List<Map<String, Object>> toolCalls) {
 		List<Map<String, Object>> askToolCalls = new ArrayList<>();
@@ -438,9 +441,18 @@ final class HarnessToolExecutor {
 			return askToolCalls;
 		}
 		for (Map<String, Object> toolCall : toolCalls) {
-			if (isAskTool(toolCall)) {
-				askToolCalls.add(toolCall);
+			if (!isAskTool(toolCall)) {
+				continue;
 			}
+			if (ShowUIReactor.TOOL_NAME.equals(toolCall.get("name"))) {
+				try {
+					A2uiPayloadValidator.validateArguments(new ParsedToolCall(toolCall).toolParams, true);
+				} catch (IllegalArgumentException invalid) {
+					toolCall.put("_a2uiValidationError", "Invalid ShowUI arguments: " + invalid.getMessage());
+					continue;
+				}
+			}
+			askToolCalls.add(toolCall);
 		}
 		return askToolCalls;
 	}

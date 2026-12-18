@@ -3,6 +3,7 @@
 import base64
 from copy import deepcopy
 import json
+import logging
 from urllib.parse import urlparse
 
 from google.genai import types
@@ -18,6 +19,9 @@ from ...message_builders.google_genai.google_interactions_builder import (
 from ...message_builders.semoss_base.semoss_streaming_util import StreamUtil
 from ...usage_ceiling import PromptCount, count_prompt_tokens, note_output_stop
 from ..model_engine_exception import ErrorDetails, ModelEngineException
+
+
+logger = logging.getLogger(__name__)
 
 
 class InteractionErrorDetails(ErrorDetails):
@@ -408,6 +412,18 @@ def _count_prompt(client, request):
         return _estimate_prompt(request)
 
 
+def _get_interactions_client(client, replace=None):
+    # Overlapping first calls share one owner. Dropping an SDK Client closes its
+    # transport even if another thread still holds an Interactions stream.
+    with client._interactions_client_lock:
+        if client._interactions_client is None or client._interactions_client is replace:
+            # A per-call version override drops the Vertex project/location prefix.
+            client._interactions_client = GoogleClient(
+                client.client_config, api_version="v1"
+            ).genai_client
+        return client._interactions_client
+
+
 def ask_interactions(client, messages, inline_citations=True):
     compatibility = messages[-1].param_map.get("google_interactions_replay_available")
     if compatibility is False:
@@ -437,17 +453,21 @@ def ask_interactions(client, messages, inline_citations=True):
     )
     if fit is not None and fit.lowered:
         config["max_output_tokens"] = fit.max_tokens
-    # The SDK owns transport retries. Never restart a partially consumed generation.
-    if client._interactions_client is None:
-        # A per-call version override in SDK 3.4 drops the Vertex project/location prefix.
-        client._interactions_client = GoogleClient(
-            client.client_config, api_version="v1"
-        ).genai_client
-    result = client._interactions_client.interactions.create(
-        model=client.model_name,
-        automatic_continuation=False,
-        **request,
-    )
+    # Keep a reference to the SDK owner until the response stream is closed.
+    sdk = _get_interactions_client(client)
+    try:
+        result = sdk.interactions.create(
+            model=client.model_name, automatic_continuation=False, **request
+        )
+    except RuntimeError as error:
+        if str(error) != "Cannot send a request, as the client has been closed.":
+            raise
+        # HTTPX rejected the request before dispatch, so one replacement is safe.
+        logger.warning("Reopening the Google Interactions client after its HTTP transport closed.")
+        sdk = _get_interactions_client(client, replace=sdk)
+        result = sdk.interactions.create(
+            model=client.model_name, automatic_continuation=False, **request
+        )
     stream = get_smss_stream() if request["stream"] else None
     if request["stream"]:
         accumulator = InteractionStream(stream)

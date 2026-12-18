@@ -53,6 +53,7 @@ import prerna.engine.impl.model.message.ToolResultMessagePart;
 import prerna.engine.impl.model.message.ToolResultPart;
 import prerna.om.Insight;
 import prerna.reactor.AbstractReactor;
+import prerna.reactor.agent.a2ui.ShowUIReactor;
 import prerna.reactor.agent.run.AgentRunActionStore;
 import prerna.reactor.agent.run.AgentRunRecord;
 import prerna.reactor.agent.run.AgentRunService;
@@ -173,6 +174,9 @@ public final class AgentToolDecisionHandler {
 		}
 
 		String toolName = ValueUtils.trimToNull(pendingAction.get("toolName"));
+		if (ShowUIReactor.TOOL_NAME.equals(toolName)) {
+			throw new IllegalArgumentException(ShowUIReactor.APPROVAL_NOT_SUPPORTED_MESSAGE);
+		}
 		// Delegation tools are platform actions, not MCP tools, so they have no engine.
 		boolean delegationSubmit = HumanDelegationService.SUBMIT_TOOL_NAME.equals(toolName);
 		boolean delegationRequest = HumanDelegationService.TOOL_NAME.equals(toolName);

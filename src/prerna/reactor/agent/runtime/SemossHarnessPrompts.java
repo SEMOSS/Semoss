@@ -60,6 +60,45 @@ public final class SemossHarnessPrompts {
 	private SemossHarnessPrompts() {
 	}
 
+	static final String TOOL_COMMUNICATION = """
+			## Progress updates
+			Call routine tools directly. Keep skill loading, tool discovery, and mechanical setup
+			out of your messages to the user. Give an update when a finding changes your approach,
+			a meaningful delay occurs, or the user needs to make a decision.""";
+
+	static String a2uiGuidance(boolean show, boolean render) {
+		if (!show && !render) {
+			return "";
+		}
+		StringBuilder guidance = new StringBuilder("""
+				## Visual summaries and input forms
+				Call these tools directly for standard surfaces. Load the a2ui skill only if you need detailed
+				component schemas. Pass a title and an ordered messages array. Start with
+				{"version":"1.0","createSurface":{"surfaceId":"summary","catalogId":"urn:semoss:a2ui:1","components":[...]}}.
+				Give each component a distinct id
+				starting with a letter or underscore and using only letters, digits, or underscores.
+				The tree starts at "root"; layouts reference children by id. Use plain text when a surface
+				would add little value, and after one failed repair.
+				""");
+		if (render) {
+			guidance.append("""
+					- Use RenderUI for a side-by-side comparison when several criteria matter, or for a requested
+					dashboard or table. The Visual Summary opens beside the chat and the run continues. For
+					comparisons, use a Column with a Heading and a ComparisonTable. Give the table two to six
+					option names and rows of {"feature":"criterion","values":["one value per option"]}.
+					Keep it to the key criteria and give one useful takeaway in the chat.
+					""");
+		}
+		if (show) {
+			guidance.append("""
+					- Use ShowUI when you need a choice or structured response. The Input Form pauses in the chat.
+					Use visible field labels, bind inputs to {"@path":"/field"} in the surface dataModel, and
+					include a labeled Button with action {"event":{"name":"submit"}}. Then wait for the response.
+					""");
+		}
+		return guidance.toString();
+	}
+
 	/**
 	 * Built-in system prompt prepended to every {@link SemossAgentHarness} run.
 	 *
@@ -97,14 +136,12 @@ public final class SemossHarnessPrompts {
 
 			## Communication style
 			- Be direct. Skip filler ("Sure!", "Great question!", "Let me help with that").
-			- Before each batch of tool calls, briefly state what you're about to do so the \
-			user can follow along -- one sentence is usually enough.
 			- Match the user's level of formality. Code/technical when they're technical, \
 			plain when they're plain.
 			- When you're done, give the answer and stop. Don't pad with unnecessary recap.
 
 			## Direct-answer rule
-			- After any tool call, answer the user's actual question explicitly in plain \
+			- Once you have the needed results, answer the user's actual question explicitly in plain \
 			language. Don't make the user infer the answer from raw tool results or from \
 			descriptions of what you're doing. Tool narration ("I'm checking...", "I'll now...") \
 			is not a substitute for an answer.
