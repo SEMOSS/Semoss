@@ -205,6 +205,11 @@ def test_real_authority_scopes_controls_trace_and_revocation(tmp_path: Path) -> 
         for kind in ("model", "database"):
             response = alice.post(f"/platform/sync/{kind}", json={"window": window}, headers=auth)
             assert response.status_code == 200, response.text
+            # Events are counted per model call; the model sync also says how many log rows
+            # (one input row and one response row per call) it read.
+            assert ("log_rows" in response.json()) == (kind == "model")
+            if kind == "model":
+                assert response.json()["log_rows"] >= response.json()["inserted"]
         report = alice.post("/platform/usage?scope=shared", json={"window": window}, headers=auth)
         assert report.status_code == 200, report.text
         assert report.json()["totals"]["events"] == 2
@@ -740,13 +745,13 @@ def test_names_replace_raw_ids_without_naming_apps_a_user_cannot_open(tmp_path: 
     window = {"start": "2026-12-01", "end": "2026-12-02"}
     with TestClient(app_at(tmp_path / "cost.db", upstream), base_url=ORIGIN) as client:
         admin = login(client, "alice")
-        for kind in ("model", "database"):
-            assert (
-                client.post(
-                    f"/platform/sync/{kind}", json={"window": window}, headers=admin
-                ).status_code
-                == 200
-            )
+        synced = {
+            kind: client.post(f"/platform/sync/{kind}", json={"window": window}, headers=admin)
+            for kind in ("model", "database")
+        }
+        assert all(response.status_code == 200 for response in synced.values())
+        # Two response rows are two model calls: inserted counts events, log_rows what was read.
+        assert synced["model"].json()["log_rows"] == 2 and synced["model"].json()["inserted"] == 2
         by_app = {"window": window, "group_by": "application"}
         everyone = client.post("/platform/usage?scope=shared", json=by_app, headers=admin).json()
         assert everyone["names"] == {

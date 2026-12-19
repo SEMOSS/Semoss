@@ -507,6 +507,10 @@ def create_platform_app(
             expected_revision=revision,
         )
         refresh_names(client)
+        if kind == "model":
+            # inserted, corrected and unchanged count cost events (one per model call, which
+            # SEMOSS logs as an input row and a response row); log_rows is what was read.
+            result = {**result, "log_rows": len(fetched.rows)}
         return result
 
     @app.post("/platform/sync/{kind}")
