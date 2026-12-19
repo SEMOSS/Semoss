@@ -1,0 +1,688 @@
+"""Estimate AWS cost from observed usage when billing and Cost Explorer are unavailable.
+
+Reads resource inventory and CloudWatch metrics with the process's own AWS identity (the
+default credential chain, normally an instance or task role), prices the observed quantities
+with the price catalog, and returns one line per day and resource. Nothing here reads an
+invoice. Every amount is a list-price usage estimate; a missing price is unavailable, not zero.
+"""
+
+import calendar
+import os
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Any, Literal, Protocol
+
+from pydantic import Field
+
+from semoss_cost.aws_prices import (
+    IndexedCatalog,
+    PriceEntry,
+    PriceService,
+    model_key_from_id,
+    money,
+    normalize_model,
+    tiered_cost,
+)
+from semoss_cost.costing import CostPool
+from semoss_cost.models import Model
+from semoss_cost.semoss_usage import SyncWindow
+
+GIB = Decimal(1024**3)
+HOURS_PER_DAY = Decimal(24)
+MILLION = Decimal(1_000_000)
+AwsService = Literal["ec2", "ebs", "rds", "s3", "fargate", "bedrock"]
+RDS_STORAGE_TYPES = {
+    "gp2": "General Purpose",
+    "gp3": "General Purpose-GP3",
+    "io1": "Provisioned IOPS",
+    "io2": "Provisioned IOPS-IO2",
+    "standard": "Magnetic",
+}
+
+
+class AwsSettings(Model):
+    enabled: bool = False
+    regions: list[str] = Field(default_factory=list, max_length=20)
+    tag: tuple[str, str] | None = None
+    price_file: Path | None = None
+    price_api: bool = False
+    bedrock_models: dict[str, str] = Field(default_factory=dict, max_length=500)
+    bedrock_engines: dict[str, str] = Field(default_factory=dict, max_length=500)
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "AwsSettings":
+        values = os.environ if env is None else env
+        flag = values.get("SEMOSS_COST_AWS_ENABLED", "false")
+        if flag not in ("true", "false"):
+            raise ValueError("SEMOSS_COST_AWS_ENABLED must be true or false")
+        if flag == "false":
+            return cls()
+        regions = [
+            item.strip()
+            for item in (
+                values.get("SEMOSS_COST_AWS_REGIONS")
+                or values.get("AWS_REGION")
+                or values.get("AWS_DEFAULT_REGION")
+                or ""
+            ).split(",")
+            if item.strip()
+        ]
+        if not regions:
+            raise ValueError("Set SEMOSS_COST_AWS_REGIONS (or AWS_REGION) to use AWS estimates")
+        tag: tuple[str, str] | None = None
+        if values.get("SEMOSS_COST_AWS_TAG"):
+            key, separator, value = values["SEMOSS_COST_AWS_TAG"].partition("=")
+            if not key or not separator:
+                raise ValueError("SEMOSS_COST_AWS_TAG must look like Key=Value")
+            tag = (key, value)
+        models: dict[str, str] = {}
+        for pair in filter(None, values.get("SEMOSS_COST_AWS_BEDROCK_MODELS", "").split(";")):
+            model_id, separator, name = pair.partition("=")
+            if not model_id.strip() or not separator or not name.strip():
+                raise ValueError("SEMOSS_COST_AWS_BEDROCK_MODELS must look like id=Name;id=Name")
+            models[model_id.strip()] = name.strip()
+        engines: dict[str, str] = {}
+        for pair in filter(None, values.get("SEMOSS_COST_AWS_BEDROCK_ENGINES", "").split(";")):
+            engine_id, separator, model_id = pair.partition("=")
+            if not engine_id.strip() or not separator or not model_id.strip():
+                raise ValueError(
+                    "SEMOSS_COST_AWS_BEDROCK_ENGINES must look like engine-id=bedrock-model-id;..."
+                )
+            engines[engine_id.strip()] = model_id.strip()
+        price_flag = values.get("SEMOSS_COST_AWS_PRICE_API", "false")
+        if price_flag not in ("true", "false"):
+            raise ValueError("SEMOSS_COST_AWS_PRICE_API must be true or false")
+        return cls(
+            enabled=True,
+            regions=regions,
+            tag=tag,
+            price_file=Path(values["SEMOSS_COST_AWS_PRICE_FILE"])
+            if values.get("SEMOSS_COST_AWS_PRICE_FILE")
+            else None,
+            price_api=price_flag == "true",
+            bedrock_models=models,
+            bedrock_engines=engines,
+        )
+
+
+class AwsDayLine(Model):
+    day: date
+    service: AwsService
+    component: str
+    resource_id: str = Field(min_length=1, max_length=1024)
+    resource_name: str | None = Field(default=None, max_length=512)
+    region: str
+    quantity: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+    unit: str
+    unit_usd: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] | None = None
+    amount_usd: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)] | None = None
+    formula: str = Field(max_length=1024)
+    note: str | None = Field(default=None, max_length=512)
+
+    @property
+    def key(self) -> tuple[str, str, str, str, str]:
+        return (self.day.isoformat(), self.service, self.component, self.resource_id, self.region)
+
+
+class AwsCollection(Model):
+    lines: list[AwsDayLine] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class Paginator(Protocol):
+    def paginate(self, **kwargs: Any) -> Iterable[Mapping[str, Any]]: ...
+
+
+class Client(Protocol):
+    def get_paginator(self, operation: str) -> Paginator: ...
+
+
+class Session(Protocol):
+    def client(self, service: str, region_name: str | None = None) -> Any: ...
+
+
+def default_session() -> Session:
+    try:
+        import boto3
+    except ImportError as exc:  # pragma: no cover - depends on the optional extra
+        raise RuntimeError("Install the aws extra: uv sync --extra aws") from exc
+    return boto3.Session()  # type: ignore[no-any-return]
+
+
+def days_in(window: SyncWindow) -> list[date]:
+    return [window.start + timedelta(days=n) for n in range((window.end - window.start).days)]
+
+
+def _month_days(day: date) -> int:
+    return calendar.monthrange(day.year, day.month)[1]
+
+
+def _as_date(value: object) -> date | None:
+    if isinstance(value, datetime):
+        return value.astimezone(UTC).date() if value.tzinfo else value.date()
+    return None
+
+
+def _pages(client: Any, operation: str, key: str, **kwargs: Any) -> Iterator[Mapping[str, Any]]:
+    for page in client.get_paginator(operation).paginate(**kwargs):
+        yield from page.get(key, [])
+
+
+def _bounds(window: SyncWindow) -> tuple[datetime, datetime]:
+    zero = datetime.min.time()
+    return (
+        datetime.combine(window.start, zero, tzinfo=UTC),
+        datetime.combine(window.end, zero, tzinfo=UTC),
+    )
+
+
+class AwsCollector:
+    def __init__(
+        self,
+        settings: AwsSettings,
+        catalog: IndexedCatalog | None,
+        session: Session | None = None,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.settings = settings
+        self.catalog = catalog
+        self.session = session
+        self.now = now
+
+    # ------------------------------------------------------------------ plumbing
+
+    def _client(self, service: str, region: str) -> Any:
+        if self.session is None:
+            self.session = default_session()
+        return self.session.client(service, region_name=region)
+
+    def _tag_ok(self, tags: object) -> bool:
+        if self.settings.tag is None:
+            return True
+        key, value = self.settings.tag
+        if isinstance(tags, Mapping):
+            return tags.get(key) == value
+        # EC2, RDS and S3 name the fields Key/Value; ECS names them key/value.
+        return any(
+            isinstance(tag, Mapping)
+            and (tag.get("Key") or tag.get("key")) == key
+            and (tag.get("Value") if "Value" in tag else tag.get("value")) == value
+            for tag in (tags if isinstance(tags, list) else [])
+        )
+
+    def _price(
+        self, service: PriceService, key: str, region: str
+    ) -> tuple[PriceEntry | None, str | None]:
+        entry = self.catalog.get(service, key, region) if self.catalog else None
+        if entry is None:
+            return None, f"No {service} price for {key} in {region} in the price catalog"
+        return entry, None
+
+    def _line(
+        self,
+        day: date,
+        service: AwsService,
+        component: str,
+        resource_id: str,
+        name: str | None,
+        region: str,
+        quantity: Decimal,
+        unit: str,
+        entry: PriceEntry | None,
+        missing: str | None,
+        formula: str,
+        *,
+        daily_fraction: Decimal = Decimal(1),
+        per: Decimal = Decimal(1),
+        amount: Decimal | None = None,
+    ) -> AwsDayLine:
+        """Price ``quantity`` (in the entry's unit) and keep the arithmetic readable."""
+        unit_usd = None
+        if entry is not None:
+            unit_usd = entry.tiers[0].usd
+            if amount is None:
+                amount = money(tiered_cost(quantity / per, entry.tiers) * daily_fraction)
+            formula = f"{formula} x ${unit_usd.normalize():f} = ${amount:f}"
+        else:
+            amount = None
+        return AwsDayLine(
+            day=day,
+            service=service,
+            component=component,
+            resource_id=resource_id[:1024],
+            resource_name=name,
+            region=region,
+            quantity=quantity,
+            unit=unit,
+            unit_usd=unit_usd,
+            amount_usd=amount,
+            formula=formula,
+            note=missing,
+        )
+
+    def _hourly(
+        self, cw: Any, namespace: str, metric: str, dimension: str, value: str, window: SyncWindow
+    ) -> dict[date, int]:
+        """Hours with at least one CloudWatch sample: the resource was running that hour."""
+        start, end = _bounds(window)
+        response = cw.get_metric_statistics(
+            Namespace=namespace,
+            MetricName=metric,
+            Dimensions=[{"Name": dimension, "Value": value}],
+            StartTime=start,
+            EndTime=end,
+            Period=3600,
+            Statistics=["SampleCount"],
+        )
+        hours: dict[date, int] = defaultdict(int)
+        for point in response.get("Datapoints", []):
+            stamp = _as_date(point.get("Timestamp"))
+            if stamp is not None and point.get("SampleCount", 0) > 0:
+                hours[stamp] += 1
+        return hours
+
+    # ------------------------------------------------------------------ services
+
+    def collect(self, window: SyncWindow) -> AwsCollection:
+        result = AwsCollection()
+        steps: list[tuple[str, Callable[[str, SyncWindow], list[AwsDayLine]]]] = [
+            ("EC2 and EBS", self._ec2_and_ebs),
+            ("RDS", self._rds),
+            ("S3", self._s3),
+            ("Fargate", self._fargate),
+            ("Bedrock", self._bedrock),
+        ]
+        for region in self.settings.regions:
+            for label, step in steps:
+                try:
+                    result.lines.extend(step(region, window))
+                except Exception as exc:  # one service's failure must not hide the others
+                    code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+                    result.notes.append(
+                        f"{label} in {region} was not estimated: {code or type(exc).__name__}"
+                    )
+        for line in result.lines:
+            if line.note and line.note not in result.notes:
+                result.notes.append(line.note)
+        return result
+
+    def _ec2_and_ebs(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        ec2, cw = self._client("ec2", region), self._client("cloudwatch", region)
+        lines: list[AwsDayLine] = []
+        filters = (
+            [{"Name": f"tag:{self.settings.tag[0]}", "Values": [self.settings.tag[1]]}]
+            if self.settings.tag
+            else []
+        )
+        for reservation in _pages(ec2, "describe_instances", "Reservations", Filters=filters):
+            for instance in reservation.get("Instances", []):
+                if instance.get("State", {}).get("Name") == "terminated":
+                    continue
+                identifier = str(instance["InstanceId"])
+                system = "windows" if instance.get("Platform") == "windows" else "linux"
+                kind = str(instance.get("InstanceType", "unknown"))
+                entry, missing = self._price("ec2", f"{kind}|{system}", region)
+                name = next(
+                    (t["Value"] for t in instance.get("Tags", []) if t.get("Key") == "Name"), None
+                )
+                hours = self._hourly(
+                    cw, "AWS/EC2", "CPUUtilization", "InstanceId", identifier, window
+                )
+                for day in days_in(window):
+                    count = Decimal(hours.get(day, 0))
+                    if count:
+                        lines.append(
+                            self._line(
+                                day,
+                                "ec2",
+                                f"{kind} {system}",
+                                identifier,
+                                name,
+                                region,
+                                count,
+                                "hours",
+                                entry,
+                                missing,
+                                f"{count} running hours",
+                            )
+                        )
+        for volume in _pages(ec2, "describe_volumes", "Volumes", Filters=filters):
+            created = _as_date(volume.get("CreateTime"))
+            kind = str(volume.get("VolumeType", "unknown"))
+            size = Decimal(int(volume.get("Size", 0)))
+            entry, missing = self._price("ebs", kind, region)
+            for day in days_in(window):
+                if created is not None and created > day:
+                    continue
+                lines.append(
+                    self._line(
+                        day,
+                        "ebs",
+                        f"{kind} storage",
+                        str(volume["VolumeId"]),
+                        None,
+                        region,
+                        size,
+                        "GB",
+                        entry,
+                        missing,
+                        f"{size} GB / {_month_days(day)} days of a month",
+                        daily_fraction=Decimal(1) / _month_days(day),
+                    )
+                )
+        return lines
+
+    def _rds(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        rds, cw = self._client("rds", region), self._client("cloudwatch", region)
+        lines: list[AwsDayLine] = []
+        for db in _pages(rds, "describe_db_instances", "DBInstances"):
+            if self.settings.tag:
+                tags = rds.list_tags_for_resource(ResourceName=db["DBInstanceArn"]).get(
+                    "TagList", []
+                )
+                if not self._tag_ok(tags):
+                    continue
+            identifier = str(db["DBInstanceIdentifier"])
+            engine = str(db.get("Engine", "unknown")).lower()
+            option = "multi-az" if db.get("MultiAZ") else "single-az"
+            klass = str(db.get("DBInstanceClass", "unknown"))
+            entry, missing = self._price("rds", f"{klass}|{engine}|{option}", region)
+            hours = self._hourly(
+                cw, "AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", identifier, window
+            )
+            created = _as_date(db.get("InstanceCreateTime"))
+            storage_kind = RDS_STORAGE_TYPES.get(str(db.get("StorageType", "gp2")), "unknown")
+            storage, storage_missing = self._price(
+                "rds_storage", f"{storage_kind}|{engine}|{option}", region
+            )
+            size = Decimal(int(db.get("AllocatedStorage", 0)))
+            for day in days_in(window):
+                count = Decimal(hours.get(day, 0))
+                if count:
+                    lines.append(
+                        self._line(
+                            day,
+                            "rds",
+                            f"{klass} {engine} {option}",
+                            identifier,
+                            None,
+                            region,
+                            count,
+                            "hours",
+                            entry,
+                            missing,
+                            f"{count} running hours",
+                        )
+                    )
+                if size and (created is None or created <= day):
+                    lines.append(
+                        self._line(
+                            day,
+                            "rds",
+                            f"{engine} storage",
+                            identifier,
+                            None,
+                            region,
+                            size,
+                            "GB",
+                            storage,
+                            storage_missing,
+                            f"{size} GB / {_month_days(day)} days of a month",
+                            daily_fraction=Decimal(1) / _month_days(day),
+                        )
+                    )
+        return lines
+
+    def _s3(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        s3, cw = self._client("s3", region), self._client("cloudwatch", region)
+        start, end = _bounds(window)
+        sizes: dict[str, dict[date, Decimal]] = {}
+        for bucket in s3.list_buckets().get("Buckets", []):
+            name = str(bucket["Name"])
+            location = s3.get_bucket_location(Bucket=name).get("LocationConstraint") or "us-east-1"
+            if location != region:
+                continue
+            if self.settings.tag:
+                try:
+                    tags = s3.get_bucket_tagging(Bucket=name).get("TagSet", [])
+                except Exception:
+                    tags = []  # a bucket without tags simply does not match
+                if not self._tag_ok(tags):
+                    continue
+            points = cw.get_metric_statistics(
+                Namespace="AWS/S3",
+                MetricName="BucketSizeBytes",
+                Dimensions=[
+                    {"Name": "BucketName", "Value": name},
+                    {"Name": "StorageType", "Value": "StandardStorage"},
+                ],
+                StartTime=start,
+                EndTime=end,
+                Period=86400,
+                Statistics=["Average"],
+            ).get("Datapoints", [])
+            by_day = {
+                d: Decimal(str(p["Average"])) / GIB
+                for p in points
+                if (d := _as_date(p.get("Timestamp"))) is not None
+            }
+            if by_day:
+                sizes[name] = by_day
+        entry, missing = self._price("s3_standard", "standard", region)
+        lines: list[AwsDayLine] = []
+        for day in days_in(window):
+            present = {name: by_day[day] for name, by_day in sizes.items() if day in by_day}
+            total = sum(present.values(), Decimal(0))
+            if not total:
+                continue
+            for name, gigabytes in present.items():
+                # Tiers apply to the account's total, so each bucket takes its share of it.
+                share = gigabytes / total
+                amount = (
+                    money(tiered_cost(total, entry.tiers) / _month_days(day) * share)
+                    if entry is not None
+                    else None
+                )
+                lines.append(
+                    self._line(
+                        day,
+                        "s3",
+                        "Standard storage",
+                        name,
+                        None,
+                        region,
+                        gigabytes,
+                        "GB",
+                        entry,
+                        missing,
+                        f"{gigabytes:.3f} GB of {total:.3f} GB total Standard storage, "
+                        f"1/{_month_days(day)} of a month, tiered",
+                        amount=amount,
+                    )
+                )
+        return lines
+
+    def _fargate(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        ecs = self._client("ecs", region)
+        lines: list[AwsDayLine] = []
+        for cluster in _pages(ecs, "list_clusters", "clusterArns"):
+            arns = list(_pages(ecs, "list_services", "serviceArns", cluster=cluster))
+            for offset in range(0, len(arns), 10):
+                described = ecs.describe_services(
+                    cluster=cluster, services=arns[offset : offset + 10], include=["TAGS"]
+                )
+                for service in described.get("services", []):
+                    providers = {
+                        item.get("capacityProvider")
+                        for item in service.get("capacityProviderStrategy", [])
+                    }
+                    if service.get("launchType") != "FARGATE" and "FARGATE" not in providers:
+                        continue
+                    if not self._tag_ok(service.get("tags", [])):
+                        continue
+                    lines.extend(self._fargate_service(ecs, service, region, window))
+        return lines
+
+    def _fargate_service(
+        self, ecs: Any, service: Mapping[str, Any], region: str, window: SyncWindow
+    ) -> list[AwsDayLine]:
+        running = Decimal(int(service.get("runningCount", 0)))
+        task = ecs.describe_task_definition(taskDefinition=service["taskDefinition"])[
+            "taskDefinition"
+        ]
+        arch = "arm" if task.get("runtimePlatform", {}).get("cpuArchitecture") == "ARM64" else "x86"
+        vcpu = Decimal(int(task.get("cpu", 0))) / 1024
+        memory = Decimal(int(task.get("memory", 0))) / 1024
+        created = _as_date(service.get("createdAt"))
+        resource = str(service["serviceArn"])
+        name = str(service.get("serviceName", ""))
+        cpu_price, cpu_missing = self._price("fargate_vcpu", arch, region)
+        gb_price, gb_missing = self._price("fargate_gb", arch, region)
+        assumption = f"{running} running tasks now, assumed constant for the day"
+        lines: list[AwsDayLine] = []
+        for day in days_in(window):
+            if not running or (created is not None and created > day):
+                continue
+            hours = running * HOURS_PER_DAY
+            lines.append(
+                self._line(
+                    day,
+                    "fargate",
+                    "vCPU",
+                    resource,
+                    name,
+                    region,
+                    hours * vcpu,
+                    "vCPU-hours",
+                    cpu_price,
+                    cpu_missing,
+                    f"{vcpu} vCPU x {hours} task-hours ({assumption})",
+                )
+            )
+            lines.append(
+                self._line(
+                    day,
+                    "fargate",
+                    "memory",
+                    resource,
+                    name,
+                    region,
+                    hours * memory,
+                    "GB-hours",
+                    gb_price,
+                    gb_missing,
+                    f"{memory} GB x {hours} task-hours ({assumption})",
+                )
+            )
+        return lines
+
+    def _bedrock(self, region: str, window: SyncWindow) -> list[AwsDayLine]:
+        cw = self._client("cloudwatch", region)
+        start, end = _bounds(window)
+        models = {
+            dim["Value"]
+            for metric in _pages(
+                cw, "list_metrics", "Metrics", Namespace="AWS/Bedrock", MetricName="InputTokenCount"
+            )
+            for dim in metric.get("Dimensions", [])
+            if dim.get("Name") == "ModelId"
+        }
+        known = self.catalog.models(region) if self.catalog else {}
+        lines: list[AwsDayLine] = []
+        for model_id in sorted(models):
+            wanted = self.settings.bedrock_models.get(model_id)
+            key = normalize_model(wanted) if wanted else model_key_from_id(model_id)
+            sides: tuple[tuple[str, str, PriceService], ...] = (
+                ("input tokens", "InputTokenCount", "bedrock_input"),
+                ("output tokens", "OutputTokenCount", "bedrock_output"),
+            )
+            for component, metric, service in sides:
+                points = cw.get_metric_statistics(
+                    Namespace="AWS/Bedrock",
+                    MetricName=metric,
+                    Dimensions=[{"Name": "ModelId", "Value": model_id}],
+                    StartTime=start,
+                    EndTime=end,
+                    Period=86400,
+                    Statistics=["Sum"],
+                ).get("Datapoints", [])
+                entry, missing = (
+                    self._price(service, key, region)
+                    if key in known
+                    else (None, f"No Bedrock price matched model {model_id}; map it explicitly")
+                )
+                for point in points:
+                    day = _as_date(point.get("Timestamp"))
+                    tokens = Decimal(str(point.get("Sum", 0)))
+                    if day is None or not tokens:
+                        continue
+                    lines.append(
+                        self._line(
+                            day,
+                            "bedrock",
+                            component,
+                            model_id,
+                            known.get(key),
+                            region,
+                            tokens,
+                            "tokens",
+                            entry,
+                            missing,
+                            f"{tokens:f} tokens / 1,000,000",
+                            per=MILLION,
+                        )
+                    )
+        return lines
+
+
+def totals_by_service(lines: Iterable[AwsDayLine]) -> dict[str, tuple[Decimal, int]]:
+    """Known USD per service and how many lines had no price (so were left out)."""
+    known: dict[str, Decimal] = defaultdict(Decimal)
+    unpriced: dict[str, int] = defaultdict(int)
+    for line in lines:
+        if line.amount_usd is None:
+            unpriced[line.service] += 1
+        else:
+            known[line.service] += line.amount_usd
+    return {
+        service: (known[service], unpriced[service])
+        for service in sorted(set(known) | set(unpriced))
+    }
+
+
+def estimate_pools(lines: Iterable[AwsDayLine]) -> tuple[list[tuple[CostPool, Decimal]], list[str]]:
+    """Turn priced estimate lines into shared-cost pools for the allocation engine.
+
+    Unpriced lines are left out and reported; they are never treated as zero. Bedrock is
+    not a shared pool: it is account-level model spend, and SEMOSS model calls are already
+    priced per user from rates, so allocating it too would count the same spend twice. It
+    stays visible as a cross-check.
+    """
+    summary = {
+        service: figures
+        for service, figures in totals_by_service(lines).items()
+        if service != "bedrock"
+    }
+    pools: list[tuple[CostPool, Decimal]] = []
+    warnings: list[str] = []
+    for service, (amount, unpriced) in summary.items():
+        if amount > 0:
+            pools.append(
+                (
+                    CostPool(
+                        id=f"aws-{service}",
+                        name=f"AWS {service} usage estimate",
+                        monthly_usd=Decimal(0),
+                    ),
+                    money(amount),
+                )
+            )
+        if unpriced:
+            warnings.append(
+                f"aws-{service}: {unpriced} estimate lines have no price and are excluded."
+            )
+    return pools, warnings

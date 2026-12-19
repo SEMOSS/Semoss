@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SEMOSS Cost | My costs</title>
+  <link rel="stylesheet" href="/demo.css"><link rel="stylesheet" href="/platform.css">
+  <script type="module" src="/platform-user.js"></script>
+</head>
+<body><main>
+  <header><div><p class="eyebrow">SEMOSS / PERSONAL COST WORKSPACE</p>
+    <h1>My itemized costs</h1>
+    <p class="muted">Understand your activity, quantities, and how each cost was calculated.</p>
+  </div><div class="demo-badge">MY USAGE ONLY<br><span>SEMOSS identity and application access</span></div></header>
+  <p id="status" role="status" aria-live="polite">Verifying your SEMOSS session...</p>
+  <p id="error" role="alert" hidden></p>
+  <div id="workspace" hidden>
+    <nav id="workspace-nav" aria-label="Workspace account">
+      <a href="/admin" id="admin-link" hidden>Admin console</a>
+      <button id="logout" type="button">Sign out</button>
+    </nav>
+    <p id="identity" class="note"></p>
+    <section id="usage" class="panel pricing-section" data-page="explorer">
+      <h2>Usage breakdown</h2>
+      <form id="application-search-form" class="toolbar">
+        <label>Find an accessible application<input id="application-search" maxlength="200" placeholder="Name or ID"></label>
+        <button type="submit">Find applications</button>
+        <button type="button" id="applications-next">More applications</button>
+      </form>
+      <form id="usage-form">
+        <div class="form-grid">
+          <label>Filter by<select id="filter-kind"><option value="application">Application</option>
+            <option value="resource">Resource / model</option></select></label>
+          <label>Application<select id="application"><option value="">All my authorized usage</option></select></label>
+          <label>Show only<select id="issue"><option value="">All matching operations</option>
+            <option value="unpriced">Unpriced operations</option><option value="failed">Failed queries</option>
+            <option value="unassigned_application">No application recorded</option></select></label>
+          <label hidden>Resource / model ID (optional)<input id="resource-filter" maxlength="512"></label>
+          <label>Start date (UTC)<input id="start" type="date" required></label>
+          <label>End date (UTC, exclusive)<input id="end" type="date" required></label>
+          <label>Group by<select id="group"><option value="application">Application</option>
+            <option value="resource">Resource / model</option><option value="day">Day</option>
+            <option value="kind">Resource type</option></select></label>
+          <label>Usage type<select id="kind"><option value="">All imported types</option>
+            <option value="model">Model responses</option><option value="database">Database queries</option></select></label>
+        </div><button type="submit">Run usage report</button>
+      </form>
+      <p class="note">Only your user ID and login type are included. Application roles never grant access to
+        somebody else's cost items. Access is rechecked on every report; revoked applications are excluded.
+        Your own operations without an application remain visible as unassigned, never guessed.</p>
+      <div id="totals" class="cost-cards"></div>
+      <div class="report-table"><table id="groups"><caption>Your authorized usage totals</caption></table></div>
+    </section>
+    <section id="items" class="panel pricing-section" data-page="explorer">
+      <h2>Operation-by-operation detail</h2>
+      <p class="note">Recorded amounts and estimates are separate, and neither is a provider invoice.
+        Missing amounts are unavailable, not zero. Database elapsed time is not CPU time.
+        No prompts, answers, or SQL text are collected.</p>
+      <div class="report-table itemized-table" role="region" aria-label="Scroll itemized operations" tabindex="0">
+        <table id="events"><caption>Run a report to see your line items.</caption></table></div>
+      <div class="toolbar"><button id="previous" type="button">Previous items</button>
+        <button id="next" type="button">Next items</button><span id="pagination"></span></div>
+      <pre id="trace" hidden></pre>
+    </section>
+    <section id="allocation" class="panel pricing-section" data-page="explorer">
+      <h2>My infrastructure share</h2>
+      <p class="note">A separate allocation of an existing expense, not another charge to add to overlapping
+        usage costs. Only your user-level shares are shown; no other users or pool totals.</p>
+      <button id="allocate" type="button">Calculate my shares for report window</button>
+      <div class="report-table"><table id="shares"><caption>Your authorized allocation shares</caption></table></div>
+    </section>
+    <section class="panel pricing-section" data-page="budgets">
+      <h2>My budget alerts</h2>
+      <p class="note">Personal account-level alerts may cover earlier usage, including applications you no
+        longer access. They are saved notifications, not a new bill or a spending cap.</p>
+      <button id="refresh-alerts" type="button">Refresh my alerts</button><div id="alerts"></div>
+    </section>
+  </div>
+</main></body></html>

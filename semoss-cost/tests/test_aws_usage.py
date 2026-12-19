@@ -1,0 +1,449 @@
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from aws_fakes import REGION, FakeClient, FakeSession, hourly, utc
+
+from semoss_cost.aws_prices import IndexedCatalog, PriceCatalog
+from semoss_cost.aws_usage import (
+    AwsCollector,
+    AwsSettings,
+    estimate_pools,
+    totals_by_service,
+)
+from semoss_cost.semoss_usage import SyncWindow
+
+WINDOW = SyncWindow(start=date(2026, 12, 1), end=date(2026, 12, 3))  # two days; December has 31
+
+
+def entry(
+    service: str, key: str, unit: str, *tiers: tuple[str, str], label: str | None = None
+) -> dict[str, Any]:
+    return {
+        "offer": "AmazonTest",
+        "service": service,
+        "key": key,
+        "region": REGION,
+        "unit": unit,
+        "tiers": [{"from_quantity": begin, "usd": usd} for begin, usd in tiers],
+        "label": label,
+    }
+
+
+def catalog(*entries: dict[str, Any]) -> IndexedCatalog:
+    return IndexedCatalog(
+        PriceCatalog.model_validate({"retrieved_at": "2026-12-01T00:00:00Z", "entries": entries})
+    )
+
+
+def collector(
+    settings: AwsSettings | None, prices: IndexedCatalog | None, **clients: FakeClient
+) -> AwsCollector:
+    return AwsCollector(
+        settings or AwsSettings(enabled=True, regions=[REGION]),
+        prices,
+        FakeSession(**clients),
+        now=lambda: utc(2026, 12, 3),
+    )
+
+
+def cloudwatch(**by_dimension: list[dict[str, Any]]) -> FakeClient:
+    """CloudWatch that answers per dimension value (instance, bucket or model)."""
+
+    def statistics(**request: Any) -> dict[str, Any]:
+        value = request["Dimensions"][0]["Value"]
+        name = request["MetricName"]
+        return {"Datapoints": by_dimension.get(f"{value}:{name}", by_dimension.get(value, []))}
+
+    return FakeClient(get_metric_statistics=statistics)
+
+
+def instance(
+    identifier: str, kind: str = "m5.large", state: str = "running", **extra: Any
+) -> dict[str, Any]:
+    return {
+        "InstanceId": identifier,
+        "InstanceType": kind,
+        "State": {"Name": state},
+        "Tags": [{"Key": "Name", "Value": f"name-{identifier}"}],
+        **extra,
+    }
+
+
+def test_settings_are_off_by_default_and_validate_when_enabled() -> None:
+    assert AwsSettings.from_env({}).enabled is False
+    assert AwsSettings.from_env({"SEMOSS_COST_AWS_ENABLED": "false"}) == AwsSettings()
+    on = {"SEMOSS_COST_AWS_ENABLED": "true"}
+    with pytest.raises(ValueError, match="REGIONS"):
+        AwsSettings.from_env(on)
+    full = AwsSettings.from_env(
+        {
+            **on,
+            "SEMOSS_COST_AWS_REGIONS": "us-gov-west-1, us-gov-east-1",
+            "SEMOSS_COST_AWS_TAG": "app=semoss",
+            "SEMOSS_COST_AWS_PRICE_FILE": "/etc/prices.json",
+            "SEMOSS_COST_AWS_PRICE_API": "true",
+            "SEMOSS_COST_AWS_BEDROCK_MODELS": "id-one=Model One;id-two=Model Two",
+        }
+    )
+    assert full.regions == ["us-gov-west-1", "us-gov-east-1"]
+    assert full.tag == ("app", "semoss") and full.price_api is True
+    assert full.bedrock_models == {"id-one": "Model One", "id-two": "Model Two"}
+    assert str(full.price_file) == "/etc/prices.json"
+    assert AwsSettings.from_env({**on, "AWS_REGION": "us-gov-west-1"}).regions == ["us-gov-west-1"]
+    for bad in (
+        {"SEMOSS_COST_AWS_ENABLED": "yes"},
+        {**on, "AWS_REGION": "r", "SEMOSS_COST_AWS_TAG": "novalue"},
+        {**on, "AWS_REGION": "r", "SEMOSS_COST_AWS_PRICE_API": "1"},
+        {**on, "AWS_REGION": "r", "SEMOSS_COST_AWS_BEDROCK_MODELS": "missing-name"},
+    ):
+        with pytest.raises(ValueError):
+            AwsSettings.from_env(bad)
+
+
+def test_ec2_hours_come_from_cloudwatch_samples_and_price_by_platform() -> None:
+    ec2 = FakeClient(
+        describe_instances=[
+            {
+                "Reservations": [
+                    {
+                        "Instances": [
+                            instance("i-1"),
+                            instance("i-win", Platform="windows"),
+                            instance("i-gone", state="terminated"),
+                        ]
+                    }
+                ]
+            }
+        ],
+        describe_volumes=[],
+    )
+    cw = cloudwatch(
+        **{
+            "i-1": hourly(utc(2026, 12, 1), 24) + hourly(utc(2026, 12, 2), 10),
+            "i-win": hourly(utc(2026, 12, 2), 3),
+        }
+    )
+    prices = catalog(
+        entry("ec2", "m5.large|linux", "hour", ("0", "0.12")),
+        entry("ec2", "m5.large|windows", "hour", ("0", "0.20")),
+    )
+    result = collector(None, prices, ec2=ec2, cloudwatch=cw).collect(WINDOW)
+    by_key = {(line.day.isoformat(), line.resource_id): line for line in result.lines}
+    assert set(by_key) == {
+        ("2026-12-01", "i-1"),
+        ("2026-12-02", "i-1"),
+        ("2026-12-02", "i-win"),
+    }
+    assert by_key[("2026-12-01", "i-1")].amount_usd == Decimal("2.88")  # 24 h x $0.12
+    assert by_key[("2026-12-02", "i-1")].amount_usd == Decimal("1.2")
+    assert by_key[("2026-12-02", "i-win")].amount_usd == Decimal("0.6")
+    assert by_key[("2026-12-01", "i-1")].resource_name == "name-i-1"
+    assert "24 running hours x $0.12 = $2.880000" in by_key[("2026-12-01", "i-1")].formula
+    assert result.notes == []
+
+
+def test_a_missing_price_is_unavailable_not_zero_and_is_reported() -> None:
+    ec2 = FakeClient(
+        describe_instances=[{"Reservations": [{"Instances": [instance("i-1", "x9.huge")]}]}],
+        describe_volumes=[],
+    )
+    cw = cloudwatch(**{"i-1": hourly(utc(2026, 12, 1), 5)})
+    result = collector(None, catalog(), ec2=ec2, cloudwatch=cw).collect(WINDOW)
+    [line] = result.lines
+    assert line.amount_usd is None and line.unit_usd is None
+    assert "No ec2 price for x9.huge|linux" in result.notes[0]
+    assert totals_by_service(result.lines) == {"ec2": (Decimal(0), 1)}
+    pools, warnings = estimate_pools(result.lines)
+    assert pools == [] and "1 estimate lines have no price" in warnings[0]
+
+
+def test_a_missing_catalog_still_collects_unpriced_lines() -> None:
+    ec2 = FakeClient(
+        describe_instances=[{"Reservations": [{"Instances": [instance("i-1")]}]}],
+        describe_volumes=[],
+    )
+    cw = cloudwatch(**{"i-1": hourly(utc(2026, 12, 1), 1)})
+    [line] = collector(None, None, ec2=ec2, cloudwatch=cw).collect(WINDOW).lines
+    assert line.amount_usd is None
+
+
+def test_tag_filter_is_sent_to_ec2_and_matched_for_other_services() -> None:
+    ec2 = FakeClient(describe_instances=[{"Reservations": []}], describe_volumes=[])
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    collector(settings, catalog(), ec2=ec2, cloudwatch=cloudwatch()).collect(WINDOW)
+    expected = [{"Name": "tag:app", "Values": ["semoss"]}]
+    assert ec2.pagers["describe_instances"].kwargs["Filters"] == expected
+    assert ec2.pagers["describe_volumes"].kwargs["Filters"] == expected
+    matcher = collector(settings, catalog())
+    assert matcher._tag_ok([{"Key": "app", "Value": "semoss"}])
+    assert matcher._tag_ok({"app": "semoss"})
+    assert matcher._tag_ok([{"key": "app", "value": "semoss"}])  # ECS spelling
+    assert not matcher._tag_ok([{"Key": "app", "Value": "other"}, "junk"])
+    assert not matcher._tag_ok(None)
+    assert collector(None, catalog())._tag_ok(None)
+
+
+def test_ebs_is_prorated_per_day_and_starts_at_creation() -> None:
+    ec2 = FakeClient(
+        describe_instances=[{"Reservations": []}],
+        describe_volumes=[
+            {
+                "Volumes": [
+                    {
+                        "VolumeId": "vol-old",
+                        "VolumeType": "gp3",
+                        "Size": 310,
+                        "CreateTime": utc(2026, 6, 1),
+                    },
+                    {
+                        "VolumeId": "vol-new",
+                        "VolumeType": "gp3",
+                        "Size": 100,
+                        "CreateTime": utc(2026, 12, 2, 8),
+                    },
+                ]
+            }
+        ],
+    )
+    prices = catalog(entry("ebs", "gp3", "gb_month", ("0", "0.10")))
+    result = collector(None, prices, ec2=ec2, cloudwatch=cloudwatch()).collect(WINDOW)
+    amounts = {(line.day.isoformat(), line.resource_id): line.amount_usd for line in result.lines}
+    assert amounts == {
+        ("2026-12-01", "vol-old"): Decimal("1.000000"),  # 310 GB x $0.10 / 31 days
+        ("2026-12-02", "vol-old"): Decimal("1.000000"),
+        ("2026-12-02", "vol-new"): Decimal("0.322581"),  # 100 GB x $0.10 / 31 days
+    }
+
+
+def test_rds_bills_instance_hours_and_storage_even_for_a_stopped_day() -> None:
+    db = {
+        "DBInstanceIdentifier": "semoss-db",
+        "DBInstanceArn": "arn:aws-us-gov:rds:us-gov-west-1:111:db:semoss-db",
+        "DBInstanceClass": "db.m5.large",
+        "Engine": "postgres",
+        "MultiAZ": True,
+        "StorageType": "gp3",
+        "AllocatedStorage": 310,
+        "InstanceCreateTime": utc(2026, 1, 1),
+    }
+    rds = FakeClient(
+        describe_db_instances=[{"DBInstances": [db]}],
+        list_tags_for_resource={"TagList": [{"Key": "app", "Value": "semoss"}]},
+    )
+    cw = cloudwatch(**{"semoss-db": hourly(utc(2026, 12, 1), 12)})
+    prices = catalog(
+        entry("rds", "db.m5.large|postgres|multi-az", "hour", ("0", "0.30")),
+        entry("rds_storage", "General Purpose-GP3|postgres|multi-az", "gb_month", ("0", "0.23")),
+    )
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    result = collector(settings, prices, rds=rds, cloudwatch=cw).collect(WINDOW)
+    rows = {(line.day.isoformat(), line.component): line.amount_usd for line in result.lines}
+    assert rows == {
+        ("2026-12-01", "db.m5.large postgres multi-az"): Decimal("3.6"),
+        ("2026-12-01", "postgres storage"): Decimal("2.3"),  # 310 GB x $0.23 / 31
+        ("2026-12-02", "postgres storage"): Decimal("2.3"),  # stopped all day, still stored
+    }
+    assert rds.calls[0][0] == "list_tags_for_resource"
+    other = FakeClient(
+        describe_db_instances=[{"DBInstances": [db]}],
+        list_tags_for_resource={"TagList": [{"Key": "app", "Value": "different"}]},
+    )
+    skipped = collector(settings, prices, rds=other, cloudwatch=cw).collect(WINDOW)
+    assert skipped.lines == []
+
+
+def s3_client() -> FakeClient:
+    buckets = {"a": REGION, "b": REGION, "elsewhere": "eu-west-1", "untagged": REGION}
+
+    def location(Bucket: str) -> dict[str, str]:  # noqa: N803 - boto3 argument name
+        return {"LocationConstraint": buckets[Bucket]}
+
+    def tagging(Bucket: str) -> dict[str, Any]:  # noqa: N803
+        if Bucket == "untagged":
+            raise RuntimeError("NoSuchTagSet")
+        return {"TagSet": [{"Key": "app", "Value": "semoss"}]}
+
+    return FakeClient(
+        list_buckets={"Buckets": [{"Name": name} for name in buckets]},
+        get_bucket_location=location,
+        get_bucket_tagging=tagging,
+    )
+
+
+def test_s3_standard_storage_shares_account_tiers_across_buckets() -> None:
+    gib = 1024**3
+    cw = cloudwatch(
+        a=[{"Timestamp": utc(2026, 12, 1), "Average": 30000 * gib}],
+        b=[{"Timestamp": utc(2026, 12, 1), "Average": 30000 * gib}],
+        elsewhere=[{"Timestamp": utc(2026, 12, 1), "Average": 999 * gib}],
+    )
+    prices = catalog(
+        entry("s3_standard", "standard", "gb_month", ("0", "0.039"), ("51200", "0.037"))
+    )
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    result = collector(settings, prices, s3=s3_client(), cloudwatch=cw).collect(WINDOW)
+    month = Decimal(51200) * Decimal("0.039") + Decimal(8800) * Decimal("0.037")
+    assert {line.resource_id for line in result.lines} == {"a", "b"}
+    total = sum((line.amount_usd or Decimal(0) for line in result.lines), Decimal(0))
+    assert abs(total - month / 31) < Decimal("0.00001")
+    assert all(line.amount_usd == result.lines[0].amount_usd for line in result.lines)
+    assert "tiered" in result.lines[0].formula
+
+
+def test_s3_without_a_tag_filter_includes_untagged_buckets() -> None:
+    gib = 1024**3
+    cw = cloudwatch(untagged=[{"Timestamp": utc(2026, 12, 2), "Average": 31 * gib}])
+    prices = catalog(entry("s3_standard", "standard", "gb_month", ("0", "0.1")))
+    [line] = collector(None, prices, s3=s3_client(), cloudwatch=cw).collect(WINDOW).lines
+    assert (line.resource_id, line.day, line.amount_usd) == (
+        "untagged",
+        date(2026, 12, 2),
+        Decimal("0.1"),
+    )
+
+
+def fargate_client(**service: Any) -> FakeClient:
+    described = {
+        "serviceArn": "arn:aws-us-gov:ecs:us-gov-west-1:111:service/c/web",
+        "serviceName": "web",
+        "launchType": "FARGATE",
+        "runningCount": 2,
+        "taskDefinition": "web:1",
+        "createdAt": utc(2026, 12, 2),
+        "tags": [{"key": "app", "value": "semoss"}],
+        **service,
+    }
+    return FakeClient(
+        list_clusters=[{"clusterArns": ["c"]}],
+        list_services=[{"serviceArns": ["s1"]}],
+        describe_services={"services": [described]},
+        describe_task_definition={
+            "taskDefinition": {
+                "cpu": "512",
+                "memory": "2048",
+                "runtimePlatform": {"cpuArchitecture": "ARM64"},
+            }
+        },
+    )
+
+
+def test_fargate_assumes_the_current_task_count_from_creation_on() -> None:
+    prices = catalog(
+        entry("fargate_vcpu", "arm", "vcpu_hour", ("0", "0.04")),
+        entry("fargate_gb", "arm", "gb_hour", ("0", "0.005")),
+    )
+    ecs = fargate_client()
+    result = collector(None, prices, ecs=ecs).collect(WINDOW)
+    rows = {(line.day.isoformat(), line.component): line for line in result.lines}
+    assert set(rows) == {("2026-12-02", "vCPU"), ("2026-12-02", "memory")}  # created on the 2nd
+    assert rows[("2026-12-02", "vCPU")].amount_usd == Decimal("0.96")  # 0.5 vCPU x 48 h x 0.04
+    assert rows[("2026-12-02", "memory")].amount_usd == Decimal("0.48")  # 2 GB x 48 h x 0.005
+    assert "assumed constant" in rows[("2026-12-02", "vCPU")].formula
+
+
+def test_fargate_skips_other_launch_types_and_unmatched_tags() -> None:
+    prices = catalog(entry("fargate_vcpu", "arm", "vcpu_hour", ("0", "0.04")))
+    settings = AwsSettings(enabled=True, regions=[REGION], tag=("app", "semoss"))
+    assert (
+        collector(settings, prices, ecs=fargate_client(launchType="EC2")).collect(WINDOW).lines
+        == []
+    )
+    wrong = fargate_client(tags=[{"key": "app", "value": "x"}])
+    assert collector(settings, prices, ecs=wrong).collect(WINDOW).lines == []
+    capacity = fargate_client(
+        launchType=None, capacityProviderStrategy=[{"capacityProvider": "FARGATE"}]
+    )
+    assert collector(settings, prices, ecs=capacity).collect(WINDOW).lines
+    idle = fargate_client(runningCount=0)
+    assert collector(settings, prices, ecs=idle).collect(WINDOW).lines == []
+
+
+def bedrock_cloudwatch() -> FakeClient:
+    def metrics(**request: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "Metrics": [
+                    {"Dimensions": [{"Name": "ModelId", "Value": model}]}
+                    for model in ("anthropic.claude-sonnet-4-5-20250929-v1:0", "mystery.model-v1:0")
+                ]
+            }
+        ]
+
+    def statistics(**request: Any) -> dict[str, Any]:
+        tokens = 2_000_000 if request["MetricName"] == "InputTokenCount" else 500_000
+        return {"Datapoints": [{"Timestamp": utc(2026, 12, 1), "Sum": tokens}]}
+
+    client = FakeClient(get_metric_statistics=statistics)
+    client.responses["list_metrics"] = metrics()
+    return client
+
+
+def test_bedrock_tokens_are_priced_per_million_and_unmatched_models_are_flagged() -> None:
+    prices = catalog(
+        entry(
+            "bedrock_input", "claudesonnet45", "million_tokens", ("0", "3.6"), label="Sonnet 4.5"
+        ),
+        entry(
+            "bedrock_output", "claudesonnet45", "million_tokens", ("0", "18"), label="Sonnet 4.5"
+        ),
+    )
+    result = collector(None, prices, cloudwatch=bedrock_cloudwatch()).collect(WINDOW)
+    by = {(line.resource_id[:9], line.component): line for line in result.lines}
+    assert by[("anthropic", "input tokens")].amount_usd == Decimal("7.2")
+    assert by[("anthropic", "output tokens")].amount_usd == Decimal("9")
+    assert by[("mystery.m", "input tokens")].amount_usd is None
+    assert any("No Bedrock price matched model mystery.model" in note for note in result.notes)
+    mapped = AwsSettings(
+        enabled=True, regions=[REGION], bedrock_models={"mystery.model-v1:0": "Claude Sonnet 4.5"}
+    )
+    explicit = collector(mapped, prices, cloudwatch=bedrock_cloudwatch()).collect(WINDOW)
+    assert all(line.amount_usd is not None for line in explicit.lines)
+
+
+def test_one_service_failing_never_hides_the_others() -> None:
+    class Denied(Exception):
+        response = {"Error": {"Code": "AccessDenied"}}
+
+    session = FakeSession(
+        ec2=Denied(),
+        rds=FakeClient(describe_db_instances=[{"DBInstances": []}]),
+        cloudwatch=cloudwatch(),
+        s3=FakeClient(list_buckets={"Buckets": []}),
+        ecs=FakeClient(list_clusters=[{"clusterArns": []}]),
+    )
+    result = AwsCollector(
+        AwsSettings(enabled=True, regions=[REGION]),
+        catalog(),
+        session,
+        now=lambda: utc(2026, 12, 3),
+    ).collect(WINDOW)
+    assert result.notes == [f"EC2 and EBS in {REGION} was not estimated: AccessDenied"]
+    assert ("rds", REGION) in session.requested
+
+
+def test_pools_group_known_amounts_by_service_and_report_unpriced_lines() -> None:
+    ec2 = FakeClient(
+        describe_instances=[
+            {"Reservations": [{"Instances": [instance("i-1"), instance("i-2", "x9.huge")]}]}
+        ],
+        describe_volumes=[],
+    )
+    cw = cloudwatch(**{"i-1": hourly(utc(2026, 12, 1), 2), "i-2": hourly(utc(2026, 12, 1), 2)})
+    prices = catalog(entry("ec2", "m5.large|linux", "hour", ("0", "0.5")))
+    lines = collector(None, prices, ec2=ec2, cloudwatch=cw).collect(WINDOW).lines
+    pools, warnings = estimate_pools(lines)
+    [(pool, amount)] = pools
+    assert (pool.id, amount) == ("aws-ec2", Decimal("1.000000"))
+    assert warnings == ["aws-ec2: 1 estimate lines have no price and are excluded."]
+
+
+def test_bedrock_stays_a_cross_check_and_is_never_allocated_as_a_pool() -> None:
+    bedrock = catalog(
+        entry("bedrock_input", "claudesonnet45", "million_tokens", ("0", "3.6"), label="S"),
+        entry("bedrock_output", "claudesonnet45", "million_tokens", ("0", "18"), label="S"),
+    )
+    lines = collector(None, bedrock, cloudwatch=bedrock_cloudwatch()).collect(WINDOW).lines
+    assert totals_by_service(lines)["bedrock"][0] > 0
+    assert estimate_pools(lines) == ([], [])

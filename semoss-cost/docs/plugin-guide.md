@@ -1,0 +1,655 @@
+# SEMOSS Cost plugin: enablement and operation
+
+This guide covers the **connected SEMOSS Cost plugin**, its optional SEMOSS
+navigation entry, and the administrator and personal reporting interfaces.
+
+The plugin is currently a development prototype. It reads real SEMOSS usage
+metadata, applies documented pricing assumptions, and allocates declared shared
+costs. It does **not** collect or reconcile cloud invoices.
+
+## Contents
+
+- [What gets enabled](#what-gets-enabled)
+- [Enable the connected service](#enable-the-connected-service)
+- [Add the native SEMOSS menu](#add-the-native-semoss-menu)
+- [How it works](#how-it-works)
+- [Navigate the cost workspace](#navigate-the-cost-workspace)
+- [Administrator and user workflows](#administrator-and-user-workflows)
+- [Disable the plugin](#disable-the-plugin)
+- [Troubleshooting](#troubleshooting)
+- [Current limits and further references](#current-limits-and-further-references)
+
+## What gets enabled
+
+| Component | Purpose | Default |
+| --- | --- | --- |
+| Connected cost service | Native SEMOSS authentication, itemized reporting, pricing, allocations, budgets, and forecasts | Off |
+| Optional native menu | Opens the connected plugin from SEMOSS in a new tab | Hidden |
+| Synthetic demo | Independent demonstration with fabricated billing data, normally on port 8766 | Separate application |
+
+The connected service normally uses `http://127.0.0.1:8767` during local
+development. Its entry point is `semoss_cost.platform:create_platform_app`.
+The demo and older operator API are separate factories: **the plugin flag does
+not disable those applications**.
+
+There are two configuration steps if you want the native menu:
+
+1. Set `SEMOSS_COST_ENABLED=true` in the **cost service's process environment**.
+2. Deploy the modified SEMOSS frontend and generate its public menu configuration
+   from the same setting.
+
+Setting a variable only on an unmodified SEMOSS container does not install a
+plugin or add a menu item. Direct access to the cost service works without the
+optional native menu.
+
+## Enable the connected service
+
+### Prerequisites
+
+- An existing, reachable SEMOSS instance and permitted native username/password
+  accounts. An administrator account is needed for imports and management.
+- Python 3.11 or newer and `uv`; this implementation has been validated on 3.11.
+- A writable, private directory for the SQLite ledger.
+- A trusted TLS certificate chain for SEMOSS. Supply a CA file if your
+  deployment uses a private CA; do not disable certificate verification.
+- SEMOSS usage tracking must be available to collect model/query metadata.
+  Login success alone does not establish that usage collection is available.
+
+The supplied Docker Compose setup is for an **already prepared local instance**.
+It assumes cached images, an external TLS volume, and provisioned accounts.
+It is not a general-purpose SEMOSS installer. See the
+[prepared-instance instructions](../README.md#run-against-the-prepared-local-instance).
+
+### Start the service
+
+Run these commands from the `semoss-cost` directory. Replace the example SEMOSS
+URL with your Monolith base URL, not its browser-facing `SemossWeb` URL.
+
+```bash
+uv sync --python 3.11 --frozen
+umask 077
+
+export SEMOSS_COST_ENABLED=true
+export SEMOSS_COST_PLATFORM_URL=https://semoss.example.org/Monolith
+export SEMOSS_COST_PUBLIC_URL=http://127.0.0.1:8767
+export SEMOSS_COST_PLATFORM_TIMEZONE=UTC
+export SEMOSS_COST_DB="$PWD/data/platform.db"
+```
+
+For the prepared local instance, replace the upstream and ledger settings with:
+
+```bash
+export SEMOSS_COST_PLATFORM_URL=https://localhost:8443/Monolith
+export SEMOSS_COST_PLATFORM_CA="$PWD/data/instance/readiness-ca.pem"
+export SEMOSS_COST_DB="$PWD/data/instance/platform.db"
+```
+
+Then start the service:
+
+```bash
+uv run --frozen uvicorn semoss_cost.platform:create_platform_app \
+  --factory --host 127.0.0.1 --port 8767 --workers 1
+```
+
+Do not launch a second process if the plugin is already running. The command runs
+in the foreground; use your approved process manager with the same environment
+and one worker for persistent operation. Merely creating an environment file does
+not load it unless your launcher explicitly does so.
+
+Open `http://127.0.0.1:8767/` and sign in with a SEMOSS native account:
+
+- Administrators are directed to `/admin`.
+- Other users are directed to `/my-costs`.
+- `/native-reports` provides saved AI report views.
+
+Opening a protected page without a plugin session returns to sign-in. API calls
+without a session return HTTP 401. Native SEMOSS browser sign-in is **not**
+automatically reused: the plugin currently has its own sign-in flow, not SSO.
+
+Check the process from another terminal:
+
+```bash
+curl --fail --silent --show-error http://127.0.0.1:8767/health
+```
+
+An enabled service returns `{"status":"ok"}`. This is a process-health check,
+**not** proof of SEMOSS access, complete usage data, or billing accuracy. Confirm
+sign-in and perform an authorized metadata sync to validate those access paths.
+
+### Environment settings
+
+| Variable | Required/default | Meaning |
+| --- | --- | --- |
+| `SEMOSS_COST_ENABLED` | Default `false` | Registers the connected plugin when `true`. Accepts case-insensitive `true`/`false`, not `1`/`0` or `yes`/`no`. |
+| `SEMOSS_COST_PLATFORM_URL` | Required when enabled | SEMOSS Monolith base URL, including its context path. |
+| `SEMOSS_COST_PUBLIC_URL` | `http://127.0.0.1:8767` | Exact browser origin used for host, origin, and cookie checks. No path, query, credentials, or fragment. |
+| `SEMOSS_COST_PLATFORM_CA` | Optional | Trusted CA file for the upstream SEMOSS TLS connection; otherwise normal certificate trust is used. |
+| `SEMOSS_COST_PLATFORM_TIMEZONE` | `UTC` | IANA timezone of source timestamps. Match the SEMOSS source, not a viewer's preferred display timezone. |
+| `SEMOSS_COST_PLATFORM_COOKIE_NAME` | `monolith` | Upstream SEMOSS session-cookie name; change only when the instance uses another name. |
+| `SEMOSS_COST_DB` | `data/platform.db` | Persistent SQLite ledger path, relative to the process working directory unless absolute. |
+| `SEMOSS_COST_AWS_ENABLED` | Default `false` | Turns on AWS usage estimates (see the AWS section). Needs the `aws` extra. |
+| `SEMOSS_COST_AWS_REGIONS` | Required when enabled (or `AWS_REGION`) | Comma-separated regions to read. |
+| `SEMOSS_COST_AWS_PRICE_FILE` | Optional | Price catalog built by `python -m semoss_cost.aws_prices`, loaded at start-up. |
+| `SEMOSS_COST_AWS_PRICE_API` | Default `false` | Also refresh prices from the AWS Price List API at each sync. |
+| `SEMOSS_COST_AWS_TAG` | Optional `Key=Value` | Count only resources with this tag. |
+| `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. |
+| `SEMOSS_COST_AWS_BEDROCK_ENGINES` | Optional `engine-id=bedrock-model-id;...` | Pair a SEMOSS model engine with a Bedrock model when their names do not match, for the Bedrock check. |
+| `SEMOSS_COST_AUTOSYNC_DAYS` | Default `0` (off), max `90` | When set, a SEMOSS **administrator** sign-in starts a background catch-up that reads model and database metadata for every closed day in that look-back not already covered by a completed sync. It uses the signed-in administrator's own session; no credential is stored, so collection stops when that session ends (15 minutes). Today is never read, and a day read before it closed is re-read. Progress and failures appear under `autosync` in `/platform/status`. |
+
+URLs outside literal loopback require HTTPS. Local HTTP is allowed for
+`127.0.0.1` and `::1`, not arbitrary hosts. For non-local access, use an approved
+HTTPS deployment at a dedicated origin, such as `https://costs.example.org`;
+subpath hosting is not supported by this configuration. Keep native credentials
+out of command arguments, configuration examples, source control, and logs.
+
+### AWS usage estimates (no Cost Explorer or billing access)
+
+Some AWS accounts cannot use Cost Explorer or billing APIs, for example accounts in
+the `aws-us-gov` partition. The plugin can still estimate AWS cost from what the
+account **does** allow: read-only inventory and CloudWatch usage metrics, priced with AWS's
+published on-demand list prices. This is off by default and works in any AWS partition.
+
+It reads only metadata and metrics with the process's own AWS identity (the default
+credential chain, normally an instance or task role). It never accepts or stores access
+keys, and it never reads an invoice. Every figure is a **usage estimate at list price**:
+discounts, reservations, savings plans, credits, taxes and support are excluded, and a line
+with no price is unavailable, not zero.
+
+**1. Install the optional dependencies** (`boto3` to read AWS, `ijson` to read large price files):
+
+```bash
+uv sync --python 3.11 --frozen --extra aws
+```
+
+**2. Build a price catalog.** AWS publishes one price file per service and region. Download the
+ones you need from a machine that can reach them, then convert them into one small catalog:
+
+```bash
+REGION=us-gov-west-1   # use your region
+for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels; do
+  curl -fsS -o "$offer.json" \
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/$offer/current/$REGION/index.json"
+done
+uv run --frozen --extra aws python -m semoss_cost.aws_prices --out aws-prices.json --region "$REGION" \
+  --offer AmazonEC2=AmazonEC2.json --offer AmazonRDS=AmazonRDS.json --offer AmazonS3=AmazonS3.json \
+  --offer AmazonECS=AmazonECS.json --offer AmazonBedrock=AmazonBedrock.json \
+  --offer AmazonBedrockFoundationModels=AmazonBedrockFoundationModels.json
+```
+
+The EC2 file is several hundred MB; it is streamed, not loaded into memory. Copy `aws-prices.json`
+to the plugin host. Re-running with `--merge aws-prices.json` refreshes only the offers and
+regions you pass. If the host can reach the AWS Price List API with its own credentials, set
+`SEMOSS_COST_AWS_PRICE_API=true` to refresh prices at each sync; any failure keeps the stored
+catalog and is reported.
+
+**3. Turn it on:**
+
+```bash
+export SEMOSS_COST_AWS_ENABLED=true
+export SEMOSS_COST_AWS_REGIONS=us-gov-west-1
+export SEMOSS_COST_AWS_PRICE_FILE=/etc/semoss-cost/aws-prices.json
+# Optional: only count resources carrying this tag, so other workloads in the account are not included.
+export SEMOSS_COST_AWS_TAG=app=semoss
+# Optional: map a Bedrock model ID to its price-list name when it cannot be matched automatically.
+export SEMOSS_COST_AWS_BEDROCK_MODELS='us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0=Claude Sonnet 4.5'
+```
+
+**4. Grant read-only access** to the process's role. All actions are read-only; the last is only
+needed for `SEMOSS_COST_AWS_PRICE_API=true`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": [
+      "ec2:DescribeInstances", "ec2:DescribeVolumes",
+      "rds:DescribeDBInstances", "rds:ListTagsForResource",
+      "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
+      "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
+      "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics",
+      "pricing:GetProducts"
+    ],
+    "Resource": "*"
+  }]
+}
+```
+
+A SEMOSS administrator then opens **Integrations -> AWS usage estimates**, picks the dates and
+selects **Sync AWS usage**. A service the role cannot read is skipped and named in the notes; it
+never fails the other services. Sync closed days; each sync replaces the stored estimate for the
+days it covers.
+
+What is estimated, and how:
+
+| Service | Quantity observed | Priced as |
+| --- | --- | --- |
+| EC2 | Hours with CloudWatch samples, per instance (Linux or Windows, shared tenancy) | Instance type x hours |
+| EBS | Volume size from the day the volume was created | GB-month, prorated per day |
+| RDS | Running hours from CloudWatch; allocated storage while the instance exists | Instance class, engine and Single/Multi-AZ; storage type |
+| S3 | Average Standard-class size per bucket per day | GB-month with AWS's volume tiers shared across buckets |
+| Fargate | Current running task count x task CPU and memory, assumed constant for the day | vCPU-hours and GB-hours, x86 or ARM |
+| Bedrock | Input and output tokens per model per day | On-demand price per million tokens |
+
+Not estimated: provisioned IOPS and throughput, snapshots, requests, data transfer, S3 classes other
+than Standard, Fargate Spot, Savings Plan or Reserved pricing, Bedrock batch, cache, long-context and
+provisioned throughput, and anything not listed above. EC2 and RDS compute is counted only for hours
+with CloudWatch samples, so stopped hours are not billed (RDS storage still is). An RDS or EBS volume deleted before the sync is not seen. A Bedrock model
+is priced only when its ID matches a price-list name exactly after normalization or you map it.
+
+How it joins the rest of the plugin:
+
+- EC2, EBS, RDS, S3 and Fargate estimates become shared-cost pools named `aws-<service>`, allocated
+  across users by request count exactly like a pool you declare, in **Allocate shared infrastructure**,
+  budgets and forecasts. The allocation warns when the estimates cover fewer days than the window.
+- Bedrock is **not** allocated. It is account-level model spend that SEMOSS model calls are already
+  priced against through rates, so it is shown as a cross-check on those rates.
+
+#### Bedrock check against SEMOSS
+
+Under the AWS estimates, **Bedrock check against SEMOSS** (administrators only; also
+`POST /platform/aws/bedrock-reconciliation` with `{"window": ..., "tolerance_percent": "5"}`) lines up what
+SEMOSS recorded for each model with what CloudWatch counted for the same model and dates:
+input and output tokens, SEMOSS recorded USD, and the Bedrock estimate in USD, with the gap
+(Bedrock minus SEMOSS, as a percentage of SEMOSS) for each. It needs a SEMOSS model sync and an AWS
+sync for the dates, and it is shown per model and per day.
+
+- Models match by name: a SEMOSS engine called `Claude Sonnet 4.5` matches the Bedrock model
+  `anthropic.claude-sonnet-4-5-...`. If names differ, set `SEMOSS_COST_AWS_BEDROCK_ENGINES`
+  (`engine-id=bedrock-model-id`). `SEMOSS_COST_AWS_BEDROCK_MODELS` still maps Bedrock IDs to price-list names.
+- A row is **Agrees** when both token counts and the USD figures are within the tolerance
+  (default 5%), **Differs** when any is not, **Incomplete data** when a value is unknown, and
+  **Only one side** when a model has usage in just one place. A missing value is unknown, never zero:
+  SEMOSS calls with no recorded cost or no tokens, and Bedrock lines with no price, make that comparison unknown.
+- A gap is a prompt to look, not proof of an error. Bedrock counts every caller in the account and
+  region, SEMOSS models can run on another provider, Bedrock input tokens exclude cache reads and
+  writes, and prompt caching, batch and long-context pricing are not estimated.
+- SEMOSS calls logged without a model are shown under `unknown-model` and cannot be matched.
+- Personal users see only their own allocated share, never the AWS lines or pool totals.
+
+### What your SEMOSS instance must provide
+
+Sign-in and every upstream write call use SEMOSS's own session and CSRF token, so
+two things must be true before the plugin can connect:
+
+1. **SEMOSS must have its CSRF filter enabled.** The plugin asks
+   `/api/config/fetchCsrf` for an `X-CSRF-Token` before it signs in. An instance
+   without the filter does not return one, and sign-in fails with "SEMOSS did not
+   provide a CSRF token." In the SEMOSS container image the filter is off unless
+   you set `ENABLE_CSRF=true` in the container environment (the image's
+   `setCSRF.sh` then turns it on in `web.xml` at start-up). Restart the SEMOSS
+   container after changing it. Other deployments need the equivalent CSRF filter
+   active in the Monolith `web.xml`.
+2. **`SEMOSS_COST_PLATFORM_URL` must be HTTPS, or HTTP to a literal `127.0.0.1` or
+   `::1`.** The same rule applies to `SEMOSS_COST_PUBLIC_URL`. The name
+   `localhost` is not a literal loopback address, so
+   `http://localhost:9090/Monolith` is rejected at start-up with "Use HTTPS URLs,
+   or literal loopback HTTP, without credentials." For a SEMOSS on your own
+   machine, either use `http://127.0.0.1:<port>/Monolith`, or put a TLS proxy in
+   front of it and point `SEMOSS_COST_PLATFORM_CA` at the certificate you trust.
+   Do not turn certificate verification off.
+
+3. **SEMOSS must be a build that records model usage with its engine.** A sync reads
+   `AdminGetEnterpriseUsage` model logs. Each row needs `TIME`, `MESSAGE_ID` and
+   `MESSAGE_TYPE`; tokens, latency, model, application, room, login type, recorded
+   cost and the billed-to columns are optional. A row with no `MODEL_ID` is kept
+   under the model `unknown-model`, which has no rate, so only a cost SEMOSS
+   recorded counts for it. Recorded cost, login type, cache and thinking tokens and
+   the billed-to columns come from SEMOSS builds that include the usage-cost change
+   (SEMOSS PR #3164, merged 2026-10-16). On an older build the add-on still syncs,
+   but those figures stay empty and costs are estimated from token rates.
+
+Native sessions last 15 minutes. After that the administrator or user signs in
+again.
+
+Settings are read at startup. Update the process manager's environment and
+restart the cost process to apply changes.
+
+## Add the native SEMOSS menu
+
+### One-time frontend installation
+
+Use the **modified sibling `semoss-ui` checkout provided with this work**, based
+on SEMOSS UI `v5.4.0`. A fresh, unmodified upstream checkout does not contain this
+cost-menu integration. Other SEMOSS UI releases need compatibility validation.
+
+From `semoss-cost`, build that frontend once:
+
+```bash
+cd ../semoss-ui
+npm exec --yes --package=node@24 -- pnpm install --frozen-lockfile --ignore-scripts --filter @semoss/client...
+npm exec --yes --package=node@24 -- pnpm exec turbo run build --filter=@semoss/client...
+cd ../semoss-cost
+```
+
+Node 24 and pnpm 10.13.x are the frontend's supported toolchain. The built client
+includes a disabled `cost-plugin.json` by default. Do not edit compiled
+JavaScript bundles to inject navigation.
+
+### Configure the menu
+
+In a shell with the same `SEMOSS_COST_ENABLED` and `SEMOSS_COST_PUBLIC_URL` values
+as the cost service, run:
+
+```bash
+uv run --frozen python local/configure_navigation.py
+```
+
+The helper validates the flag and, when enabled, the service URL before atomically
+writing `data/instance/cost-plugin.json`. The enabled configuration looks like:
+
+```json
+{
+  "enabled": true,
+  "url": "http://127.0.0.1:8767"
+}
+```
+
+This is **public configuration**, not a secret store. It contains only enablement
+and the browser-facing cost-service URL.
+
+For the prepared Docker Desktop instance, deploy the optional read-only overlay:
+
+```bash
+docker --context desktop-linux compose \
+  -f local/compose.yaml -f local/compose.navigation.yaml \
+  up -d --no-deps --force-recreate --wait --wait-timeout 240 semoss
+```
+
+**This recreates the SEMOSS container and interrupts its active sessions.** Its
+existing data volumes are retained. The overlay mounts the rebuilt client and
+runtime configuration; it does not rebuild Java, modify the base image, provision
+SEMOSS accounts, or start the separate cost service.
+
+For another deployment, the helper accepts `--output /path/to/cost-plugin.json`.
+Serve that file beside the modified client's built `index.html`. Use your
+deployment system to publish it read-only and preserve the cost service's exact
+public origin.
+
+After deployment, refresh SEMOSS and open its sidebar:
+
+- Administrators see **Cost administration**, linking to `/admin`.
+- Other users see **My costs**, linking to `/my-costs`.
+- Links open a new tab; the plugin independently authenticates and authorizes
+  the user. The menu label is not an authorization decision.
+
+Changing the flag or URL requires regenerating and redeploying this file, not
+rebuilding the frontend. The Compose recipe uses `--force-recreate` so its
+file-backed configuration mount is refreshed. Missing or invalid configuration
+hides the link and logs a browser error. A valid disabled configuration does not
+contact the cost service.
+
+## How it works
+
+```text
+SEMOSS model/query metadata
+          |
+          | Administrator-triggered sync
+          v
+Normalized identities, resources, timestamps, and quantities
+          |
+          | SEMOSS-recorded model amount or current operator rate
+          v
+SQLite ledger: operation + saved pricing snapshot
+          |
+          +--> Permission-filtered itemized reports and cost traces
+          +--> Shared-cost allocations and audit runs
+          +--> Budget evaluation and workload forecasts
+```
+
+### Collection and storage
+
+The plugin connects to the configured SEMOSS instance, not directly to AWS,
+Azure, or GCP. Administrators explicitly sync model or query metadata for a
+UTC date window of at most 31 days. Start dates are inclusive and end dates exclusive.
+Current-day imports require opt-in and remain provisional.
+
+- **Models:** logged responses, model IDs, native identity, timestamps, token
+  metadata, available application IDs, and recorded cost metadata. Requests
+  without a recorded response are not priced by this source.
+- **Database queries:** query IDs, database IDs, native identity, timestamps,
+  elapsed time, and available failure status from `QUERY_TRACKING`.
+  This source has no application ID or measured CPU/I/O quantities.
+
+The connected collector does not import `catalina.out`, prompts, model answers,
+SQL text, or passwords into the ledger. Missing application attribution remains
+unassigned; it is not guessed from the database or user.
+
+The ledger retains usage, pricing snapshots, control versions, allocations,
+saved report definitions, and alerts. It is bound to the SEMOSS source URL and
+timezone; do not reuse it for another instance without a reviewed migration.
+Keep its directory private and use SQLite-aware backups.
+Commitment declarations and optimization-review decisions are part of the same
+versioned controls. Removing a current declaration does not erase its audit history.
+
+### Three different kinds of cost
+
+| Basis | How it is obtained | Interpretation |
+| --- | --- | --- |
+| SEMOSS-recorded model cost | Available `COST_MICROS` converted to USD | An amount recorded by SEMOSS, not independently reconciled against a vendor invoice |
+| Usage estimate | Operator-managed rates per logged operation, elapsed query second, or million input/output tokens | An estimate with an explicit assumption and saved rate version |
+| Allocated infrastructure | Declared monthly USD pools, calendar-prorated and distributed by configured weights or observed usage | A share of an existing expense, not an additional expense |
+
+Recorded model cost takes precedence over a manual estimate. Missing prices,
+missing quantities, ambiguous input/response pairing, and unsupported special-token
+pricing do not silently become zero-cost events. Known zero and unavailable are
+different states.
+
+Configure rates **before the first import** when estimates are needed. Changing a
+rate later does not automatically reprice imported history. **Explain cost**
+shows the operation's evidence and saved valuation.
+
+Shared pools can be distributed by logged operation count, query elapsed time,
+equal active subjects, or explicit weights, grouped by user, application, or
+resource. Unattributed amounts remain unallocated. Do not add a pool's allocations
+to another estimate of the same infrastructure expense.
+
+The connected pricing controls use **USD only**. Query elapsed time is not CPU
+time, and a per-query estimate is not an exact database bill.
+
+### Authorization and privacy
+
+The backend obtains identity and administrator status from SEMOSS and rechecks
+authenticated requests. Personal usage is matched by **both user ID and login
+type**, then filtered against current application access before pagination.
+Totals cover all authorized matches, not just the displayed page.
+
+Administrators can manage native direct application grants using `OWNER`, `EDIT`,
+and `READ_ONLY`. These actions change **real SEMOSS application permissions**;
+there is no separate cost-plugin grant database. Confirmation is required.
+New grants have no expiry; edits to existing expiring grants are refused rather
+than silently extending access.
+
+Application ownership does not grant access to other users' itemized costs.
+Only SEMOSS administrators can request all-user financial reports. Revoking a
+direct grant takes effect on subsequent reads, but does not remove independent
+group/public access. Own application-unassigned operations remain visible.
+Personal allocation shares and budget alerts may retain earlier financial
+activity for applications that are no longer accessible.
+
+Plugin sessions are held in memory, expire after 15 minutes, and do not survive
+a restart. Run one worker. The browser receives a separate HttpOnly,
+SameSite=Strict cookie and a write-CSRF token, not the upstream SEMOSS cookie.
+
+## Navigate the cost workspace
+
+Both interfaces use the same responsive navigation and cost terminology.
+Administrators receive management controls; users receive only their authorized
+personal views. The sidebar flows from **Home** to **Secure**:
+
+1. **Home:** review recorded model cost, usage estimates, operations and unpriced
+   observations separately. The daily chart offers operations, recorded USD or
+   estimated USD. Missing days/amounts remain unavailable. Click an observed day
+   or focus it and press Enter/Space to open that day's itemized Explorer.
+2. **Cost Explorer:** choose a date window, application or resource/model, usage
+   type and grouping. Use the section links for usage totals, itemized operations,
+   infrastructure shares and administrator workload forecasts. **Explain cost**
+   opens the stored source and pricing evidence for one operation.
+3. **Reports:** customize and save model-metadata views. This is the existing
+   saved-report builder inside the same navigation, not a second permission
+   system. It does not report database operations.
+4. **Integrations:** inspect the last successful model/query sync and import
+   metadata as an administrator. Configure rates below the connection cards.
+   AWS/Bedrock, Azure and GCP cards explicitly say **Not implemented**; they
+   neither authorize cloud accounts nor collect invoices. Local hardware costs
+   are declared estimates, not automatically metered hardware consumption.
+5. **Budgets:** inspect known costs against each budget's limit, with progress,
+   remaining amount and data-quality state. A known overrun is flagged even if
+   additional operations are unpriced. Each budget uses its **own configured
+   period and scope**, not the Explorer filters. Administrators configure and
+   evaluate budgets; users see their own account budgets and alerts.
+6. **Commitments** (administrators): add/edit/remove a manual monthly USD
+   obligation with provider, start, exclusive end, optional resource and evidence
+   note. The window amount is calendar-prorated; term status is as of today.
+   This is not a reservation purchase, utilization calculation, provider quote or
+   verified saving. Do not add a declaration to an overlapping usage expense,
+   allocation or invoice.
+7. **Optimizations:** review observed unpriced activity, failed queries and
+   missing application attribution. Administrators can save a note and one of
+   **Open**, **Reviewing**, **Planned** or **Dismissed**. These decisions are
+   scoped to reporting access, selection filter, resource/type and dates.
+   Users cannot edit them. A finding is a lead to investigate, not proof of
+   avoidable spend; there is no captured-savings state or automatic remediation.
+8. **Secure:** inspect browser/SEMOSS transport, native RBAC and collection
+   boundaries. Loopback HTTP is labeled development transport. Cloud security
+   posture is **Not assessed**; configuration does not imply certification or a
+   compliance score. Administrators also manage real application grants here.
+
+**Report context** is collapsed on Home and expanded in Explorer/Integrations.
+Open **Edit dates & filters**, change the fields, then select **Run usage report**.
+The current dates, grouping, filters and chart measure survive navigation and
+reload in the same tab, scoped to your exact identity and workspace. Sign-out
+clears these settings; results and session tokens are not saved to browser
+storage. Storage failures are shown explicitly.
+
+Reports carry over dates and compatible application/model filters. Database-only
+Explorer filters do not carry into the model-only builder; the page explains that
+boundary. Selecting a saved report applies that report's own settings. Changing
+filters invalidates displayed results; a failed refresh reports an error rather
+than a successful empty or zero-cost result.
+
+## Administrator and user workflows
+
+### Administrator
+
+1. Sign in at the cost-service root. Start on **Home**, then open **Secure** for
+   application access. Review the selected application, exact user/login type,
+   and role before confirming any grant change.
+2. In **Integrations**, configure **Managed pricing** for relevant resource/model
+   IDs, with a meaningful assumption or price-source note. Configure
+   non-overlapping infrastructure pools in **Cost Explorer** if needed.
+3. In **Integrations**, choose a completed UTC date window and use **Sync model
+   metadata** and/or **Sync query metadata**. For an initial closed-period import,
+   set the exclusive end date no later than today and uncheck **Allow today's
+   provisional metadata**.
+4. In **Cost Explorer**, run a usage report. Select **All users (SEMOSS admin)** when appropriate,
+   group by resource, application, user, day, or type, and inspect **Explain cost**.
+5. Calculate infrastructure allocations in **Cost Explorer** and evaluate
+   **Budgets** after syncing. Budgets select a cost basis to avoid double counting.
+6. Use **Reports** for reusable model views and **What-if forecasts** in Explorer
+   for explicit workload scenarios. Review evidence-backed findings in
+   **Optimizations**; record planning obligations in **Commitments** when useful.
+
+Imports and budget evaluation are manual. Alerts are in-app notifications, not
+spending caps, resource shutdowns, email, or webhooks. Workload scenarios express
+assumptions; the historical backtest needs sufficient observed, priced history
+and does not certify scenario accuracy.
+
+### User
+
+1. Sign in directly or follow **My costs** from the SEMOSS sidebar.
+2. Review **Home**, then use **Cost Explorer** to select dates, application or
+   resource/model, and usage type. Run the report.
+3. Review quantities, cost status, and itemized operations. Open **Explain cost**
+   to distinguish recorded amounts from estimates; calculate your infrastructure
+   shares separately.
+4. Use **Budgets** for personal progress/alerts and **Reports** for saved model
+   views. **Optimizations**, **Integrations** and **Secure** explain data gaps,
+   source availability and access without exposing administrative controls.
+
+An administrator-created or shared saved report does not override personal data
+access. If access changes, subsequent report results can change; reports are live
+views, not frozen financial statements.
+
+## Disable the plugin
+
+1. Set `SEMOSS_COST_ENABLED=false` in the cost service's deployment environment
+   and restart that service using the same platform factory. Setting a variable
+   in another shell does not change an already running process.
+2. If the native menu is installed, export the same value in the configuration
+   shell, rerun `local/configure_navigation.py`, and redeploy its output using the
+   same overlay/deployment procedure above.
+3. Refresh open SEMOSS pages.
+
+When kept running in disabled mode, `/health` returns:
+
+```json
+{"status": "ok", "cost_enabled": false}
+```
+
+Cost pages, login, APIs, static assets, and API documentation return HTTP 404.
+The disabled factory does not initialize/open the ledger, contact SEMOSS, or
+require `SEMOSS_COST_PLATFORM_URL`. You can instead omit the service entirely.
+
+**Disabling retains existing ledger data and does not undo native SEMOSS
+application grants.** Hiding only the menu does not disable a still-enabled cost
+service. The synthetic demo and legacy operator API remain independent.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Cost pages return 404 | Confirm the platform factory and `SEMOSS_COST_ENABLED=true` in the running process, not merely a shell or the SEMOSS container. |
+| Native menu is absent | Confirm the modified frontend was built/deployed, its `cost-plugin.json` is served beside `index.html`, and the file is enabled. Check browser errors and refresh. |
+| Menu appears but the plugin is unavailable | The menu does not start the service. Check the URL, service process, and service-side flag independently. |
+| Invalid host or same-origin error | Use the exact `SEMOSS_COST_PUBLIC_URL`; do not interchange `localhost` and `127.0.0.1` or change the browser port. Check proxy host forwarding. |
+| Sign-in fails with "SEMOSS did not provide a CSRF token" | The SEMOSS instance has no CSRF filter. Enable it (`ENABLE_CSRF=true` in the SEMOSS container image), restart SEMOSS, and retry. See [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide). |
+| Service will not start: "Use HTTPS URLs, or literal loopback HTTP, without credentials" | `SEMOSS_COST_PLATFORM_URL` or `SEMOSS_COST_PUBLIC_URL` uses plain HTTP with a host other than `127.0.0.1` or `::1` (including `localhost`). Use HTTPS, or `127.0.0.1`. |
+| AWS sync says "No AWS price catalog" | Set `SEMOSS_COST_AWS_PRICE_FILE` to a catalog built with `python -m semoss_cost.aws_prices`, or enable the Price List API. See [AWS usage estimates](#aws-usage-estimates-no-cost-explorer-or-billing-access). |
+| An AWS service is "not estimated: AccessDenied" | Grant the process's role the read-only actions in the AWS section. Other services still estimate. |
+| An AWS line shows "Unavailable" | The catalog has no price for that resource (for example an unlisted instance type or a Bedrock model that needs mapping). Rebuild the catalog or set `SEMOSS_COST_AWS_BEDROCK_MODELS`. |
+| Sync fails with "SEMOSS returned incompatible usage metadata" | The message ends with the fields SEMOSS sent wrongly (names only, never values), for example `message_type` or `tokens`. Nothing from that page was imported. Check that the SEMOSS build records model usage (see [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide)) and that the window is a closed day range. |
+| TLS verification fails | Check the SEMOSS hostname and trusted CA file. Do not turn verification off. |
+| HTTP 401 or 403 | Reauthenticate after expiry/restart; confirm native administrator status for admin operations and current application grants for personal reports. |
+| Empty usage or unavailable costs | Check tracking, sync dates, permissions, source quantities, and rates. A successful empty read does not prove there was no activity. |
+| Existing amounts do not change after a rate update | Stored valuation snapshots are intentional; rate changes do not perform historical repricing. |
+| An ID shows instead of a model or application name | Names are read from SEMOSS's administrator catalog (`AdminGetEnterpriseUsageFilterOptions`) each time an administrator syncs. Sync again as an administrator; a SEMOSS version without that catalog, or a failed read, leaves the ID visible and never fails the sync. Application names are shown only for applications the signed-in user can currently open. Hover a name to see its ID. |
+| Query usage has no application | The query-tracking source does not provide an application ID. It remains unassigned. |
+| Home shows no data yet | An administrator must sync metadata in Integrations. A successful empty import still does not establish zero spend. |
+| A review is no longer visible | Check the selected dates, reporting scope, filter and status. Reviews belong to an evidence scope; they do not carry into another scope. |
+| A declaration amount differs from its monthly rate | Window USD is calendar-prorated only over the overlapping term. Monthly USD is the manually declared full-month obligation. |
+| A save reports a version conflict | Another settings version was saved. Use Secure's advanced controls to reload, review the current values, and retry intentionally rather than overwriting them. |
+| Source/timezone mismatch | Use the ledger associated with this source. Do not bypass the binding check or silently combine deployments. |
+
+## Current limits and further references
+
+- Collection is administrator-driven: there is no unattended service-account
+  collector, so days are only read while an administrator signs in.
+- No live AWS/Azure/GCP billing collectors, CloudWatch collector, automatic
+  provider price catalog, or invoice reconciliation. Provider preparations
+  discussed separately are not implemented connectors.
+- No production SSO or high-availability session store. The local Docker setup
+  and custom frontend overlay are development tools, not an assessed production
+  deployment.
+- No complete IDE/MCP attribution chain, accepted-delivery-outcome accounting,
+  or vendor-funded or externally hosted credit reconciliation.
+- No automatic reservation purchases, measured commitment utilization, verified
+  cloud savings, remediation jobs, cloud posture scan or compliance assessment.
+- Model metadata can be absent, and usage completeness remains unknown.
+  Neither illustrative local prices nor synthetic demo output is a verified bill.
+- The native UI integration is validated against the modified `v5.4.0` checkout.
+  Its production build and focused tests passed, but the upstream full-project
+  TypeScript check is not clean; see the release qualification below.
+
+Further references:
+
+- [Technical overview, workflows, and API](../README.md#connected-control-center)
+- [Prepared local instance and credentials handling](../README.md#run-against-the-prepared-local-instance)
+- [Native frontend integration and release qualification](../README.md#optional-native-semoss-menu)
+- [SEMOSS UI build and runtime configuration](../../semoss-ui/README.md#optional-cost-reporting)
+- [Environment gate and authorization implementation](../src/semoss_cost/platform.py)
+- [Public navigation configuration helper](../local/configure_navigation.py)
+- [Read-only local frontend overlay](../local/compose.navigation.yaml)
+
+The local acceptance scripts are for prepared test fixtures and include grant
+and pricing mutations. They are not production onboarding commands.

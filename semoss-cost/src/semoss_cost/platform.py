@@ -1,0 +1,1133 @@
+import json
+import os
+import secrets
+import threading
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from pydantic import ConfigDict, Field, SecretStr
+from starlette.middleware.base import RequestResponseEndpoint
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from semoss_cost.allocation import ExtraPool, allocate
+from semoss_cost.api import create_app
+from semoss_cost.autosync import MAX_LOOKBACK_DAYS, covered_days, plan_catchup
+from semoss_cost.aws_prices import (
+    OFFER_CODES,
+    IndexedCatalog,
+    PriceCatalog,
+    fetch_prices_api,
+    load_catalog,
+)
+from semoss_cost.aws_usage import (
+    AwsCollector,
+    AwsSettings,
+    days_in,
+    estimate_pools,
+    totals_by_service,
+)
+from semoss_cost.aws_usage import Session as AwsSession
+from semoss_cost.bedrock_reconcile import reconcile
+from semoss_cost.budgets import BudgetAlert, evaluate_budgets
+from semoss_cost.costing import (
+    ControlSettings,
+    CostedEvent,
+    Kind,
+    Scope,
+    StoredControls,
+    model_events,
+    summarize_costs,
+    utc_now,
+)
+from semoss_cost.ledger import ImportConflict, MissingEntity
+from semoss_cost.model_comparison import ModelComparison, compare_models
+from semoss_cost.models import Identifier, Model, Text
+from semoss_cost.operations_ledger import OperationsLedger
+from semoss_cost.platform_access import ApplicationGrant, MemberPage
+from semoss_cost.platform_client import PlatformClient, PlatformPrincipal, PlatformSettings
+from semoss_cost.platform_sessions import Session, Sessions
+from semoss_cost.query_usage import QueryConnector
+from semoss_cost.reports import (
+    GROUP_LABELS,
+    METRIC_LABELS,
+    CustomReport,
+    ReportDefinition,
+    StoredReportView,
+    Visibility,
+    build_report,
+)
+from semoss_cost.semoss_connector import ConnectorError, SemossConnector, validate_sync_window
+from semoss_cost.semoss_usage import NativeUsageRow, SemossIdentity, SourceID, SyncWindow
+from semoss_cost.workload_forecast import WorkloadPlan, backtest, project_workload
+from semoss_cost.workspace import (
+    build_overview,
+    commitment_summary,
+    governance_checks,
+    summarize_budget,
+)
+
+COOKIE = "semoss_cost_live"
+SOURCE = "local"
+AccessScope = Literal["personal", "shared"]
+STATIC = Path(__file__).with_name("static")
+
+
+class Login(Model):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    username: Text
+    password: SecretStr = Field(min_length=1, max_length=1024, repr=False)
+
+
+class SyncRequest(Model):
+    window: SyncWindow
+    include_open_day: bool = False
+
+
+class ReconcileRequest(Model):
+    window: SyncWindow
+    tolerance_percent: Decimal = Field(default=Decimal(5), ge=0, le=100, allow_inf_nan=False)
+
+
+Issue = Literal["unpriced", "failed", "unassigned_application"]
+
+
+def has_issue(row: CostedEvent, issue: Issue) -> bool:
+    if issue == "unpriced":
+        return row.valuation.amount_usd is None
+    if issue == "failed":
+        return row.event.failed is True
+    return row.event.application_id is None
+
+
+class UsageQuery(Model):
+    window: SyncWindow
+    filter: Scope = Field(default_factory=Scope)
+    kind: Kind | None = None
+    issue: Issue | None = None
+    group_by: Literal["user", "application", "resource", "day", "kind"] = "resource"
+    limit: Annotated[int, Field(ge=1, le=500, strict=True)] = 100
+    offset: Annotated[int, Field(ge=0, le=1_000_000, strict=True)] = 0
+
+
+@dataclass
+class Access:
+    token: str
+    session: Session
+    principal: PlatformPrincipal
+
+
+def is_cost_enabled() -> bool:
+    flag = os.environ.get("SEMOSS_COST_ENABLED", "false").strip().lower()
+    if flag not in {"true", "false"}:
+        raise ValueError("SEMOSS_COST_ENABLED must be true or false")
+    return flag == "true"
+
+
+def autosync_days_from_env() -> int:
+    raw = os.environ.get("SEMOSS_COST_AUTOSYNC_DAYS", "0").strip()
+    if not raw.isdecimal() or not 0 <= int(raw) <= MAX_LOOKBACK_DAYS:
+        raise ValueError(f"SEMOSS_COST_AUTOSYNC_DAYS must be 0-{MAX_LOOKBACK_DAYS}")
+    return int(raw)
+
+
+def start_thread(job: Callable[[], None]) -> None:
+    threading.Thread(target=job, name="semoss-cost-autosync", daemon=True).start()
+
+
+def create_platform_app(
+    *,
+    autosync_days: int | None = None,
+    spawn: Callable[[Callable[[], None]], None] = start_thread,
+    enabled: bool | None = None,
+    database_path: Path | None = None,
+    settings: PlatformSettings | None = None,
+    transport: httpx.BaseTransport | None = None,
+    now: Callable[[], datetime] = utc_now,
+    aws: AwsSettings | None = None,
+    aws_session: AwsSession | None = None,
+) -> FastAPI:
+    if enabled is None:
+        enabled = is_cost_enabled()
+    if not enabled:
+        disabled = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+        @disabled.get("/health")
+        def disabled_health() -> dict[str, str | bool]:
+            return {"status": "ok", "cost_enabled": False}
+
+        return disabled
+    config = settings or PlatformSettings(
+        base_url=os.environ["SEMOSS_COST_PLATFORM_URL"],
+        public_url=os.environ.get("SEMOSS_COST_PUBLIC_URL", "http://127.0.0.1:8767"),
+        ca_file=(
+            Path(os.environ["SEMOSS_COST_PLATFORM_CA"])
+            if os.environ.get("SEMOSS_COST_PLATFORM_CA")
+            else None
+        ),
+        timezone=os.environ.get("SEMOSS_COST_PLATFORM_TIMEZONE", "UTC"),
+        session_cookie_name=os.environ.get("SEMOSS_COST_PLATFORM_COOKIE_NAME", "monolith"),
+    )
+    lookback = autosync_days_from_env() if autosync_days is None else autosync_days
+    if not 0 <= lookback <= MAX_LOOKBACK_DAYS:
+        raise ValueError(f"autosync_days must be 0-{MAX_LOOKBACK_DAYS}")
+    path = database_path or Path(os.environ.get("SEMOSS_COST_DB", "data/platform.db"))
+    app = create_app(database_path=path, api_token=secrets.token_urlsafe(32), semoss_sources={})
+    app.title = "SEMOSS Cost | Connected control center"
+    ledger = OperationsLedger(path)
+    aws_config = AwsSettings.from_env() if aws is None else aws
+    sessions = Sessions(now)
+    parent_lifespan = app.router.lifespan_context
+    secure_cookie = urlsplit(config.public_url).scheme == "https"
+    host = urlsplit(config.public_url).hostname
+    assert host is not None
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[host])
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        async with parent_lifespan(application):
+            ledger.initialize()
+            load_price_file()
+            try:
+                yield
+            finally:
+                sessions.close()
+
+    app.router.lifespan_context = lifespan
+
+    @app.middleware("http")
+    async def private_responses(request: Request, call_next: RequestResponseEndpoint) -> Response:
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin is not None and origin != config.public_url:
+                return JSONResponse(
+                    status_code=403, content={"detail": "Same-origin requests required"}
+                )
+        response = await call_next(request)
+        if response.status_code == 401 and request.url.path in {
+            "/admin",
+            "/my-costs",
+            "/native-reports",
+        }:
+            response = RedirectResponse("/", status_code=303)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "Cookie"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+            "base-uri 'none'; form-action 'self'"
+        )
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request: Request, error: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+                    for item in error.errors()
+                ],
+            },
+        )
+
+    def require_csrf(request: Request, session: Session) -> None:
+        if request.method not in ("GET", "HEAD"):
+            supplied = request.headers.get("X-Cost-CSRF", "")
+            if not secrets.compare_digest(supplied.encode(), session.csrf.encode()):
+                raise HTTPException(
+                    status_code=403, detail="Valid cost-workspace CSRF token required"
+                )
+
+    def authenticated(request: Request) -> Iterator[Access]:
+        token = request.cookies.get(COOKIE)
+        with sessions.use(token) as session:
+            require_csrf(request, session)
+            principal = session.client.principal()
+            ledger.check_semoss_binding(SOURCE, config.pixel_url, config.timezone)
+            yield Access(token or "", session, principal)
+
+    def administrator(access: Annotated[Access, Depends(authenticated)]) -> Access:
+        if not access.principal.is_admin:
+            raise HTTPException(status_code=403, detail="SEMOSS administrator permission required")
+        return access
+
+    def scope_for(access: Access, scope: AccessScope) -> Scope | None:
+        if scope == "shared":
+            if not access.principal.is_admin:
+                raise HTTPException(
+                    status_code=403, detail="All-user reporting requires SEMOSS admin"
+                )
+            return None
+        return access.principal.scope
+
+    def source_is_local(definition: ReportDefinition) -> None:
+        if definition.source_id != SOURCE:
+            raise MissingEntity("SEMOSS source is not configured")
+
+    def require_application(access: Access, application_id: str) -> None:
+        projects = access.session.client.applications(
+            admin=access.principal.is_admin,
+            limit=1,
+            offset=0,
+            search="",
+            application_id=application_id,
+        )
+        if not projects:
+            raise MissingEntity("Application not found or unavailable")
+
+    def allowed_applications(access: Access) -> set[str] | None:
+        return None if access.principal.is_admin else access.session.client.allowed_applications()
+
+    @app.get("/platform/applications")
+    def applications(
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+        search: Annotated[str, Query(max_length=200)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        offset: Annotated[int, Query(ge=0, le=10_000)] = 0,
+    ) -> dict[str, object]:
+        permission = scope_for(access, scope)
+        items = access.session.client.applications(
+            admin=permission is None,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "applications": [item.model_dump(mode="json") for item in items],
+            "next_offset": offset + limit if len(items) == limit else None,
+        }
+
+    @app.get("/platform/users")
+    def users(
+        access: Annotated[Access, Depends(administrator)],
+        search: Annotated[str, Query(max_length=200)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        offset: Annotated[int, Query(ge=0, le=10_000)] = 0,
+    ) -> dict[str, object]:
+        items = access.session.client.users(search=search, limit=limit, offset=offset)
+        return {
+            "users": [item.model_dump(mode="json") for item in items],
+            "next_offset": offset + limit if len(items) == limit else None,
+        }
+
+    @app.get("/platform/applications/{application_id}/members")
+    def members(
+        application_id: SourceID,
+        access: Annotated[Access, Depends(administrator)],
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        offset: Annotated[int, Query(ge=0, le=10_000)] = 0,
+    ) -> MemberPage:
+        require_application(access, application_id)
+        return access.session.client.application_members(application_id, limit=limit, offset=offset)
+
+    @app.post("/platform/applications/{application_id}/members")
+    @app.put("/platform/applications/{application_id}/members")
+    def grant_application(
+        application_id: SourceID,
+        body: ApplicationGrant,
+        request: Request,
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, bool]:
+        require_application(access, application_id)
+        access.session.client.change_application_member(
+            application_id,
+            body.identity,
+            "add" if request.method == "POST" else "edit",
+            body,
+        )
+        return {"success": True}
+
+    @app.delete("/platform/applications/{application_id}/members")
+    def revoke_application(
+        application_id: SourceID,
+        body: SemossIdentity,
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, bool]:
+        require_application(access, application_id)
+        access.session.client.change_application_member(application_id, body, "remove")
+        return {"success": True}
+
+    @app.post("/platform/login")
+    def login(body: Login, response: Response) -> dict[str, object]:
+        client = PlatformClient(config, transport=transport)
+        retained = False
+        try:
+            principal = client.login(body.username, body.password)
+            token, entry = sessions.add(client)
+            retained = True
+            if lookback and principal.is_admin:
+                spawn(lambda: catch_up(token))
+            response.set_cookie(
+                COOKIE,
+                token,
+                httponly=True,
+                secure=secure_cookie,
+                samesite="strict",
+                max_age=900,
+                path="/",
+            )
+            return {**principal.model_dump(mode="json"), "csrf": entry.csrf}
+        finally:
+            if not retained:
+                client.close()
+
+    @app.get("/platform/session")
+    def session(access: Annotated[Access, Depends(authenticated)]) -> dict[str, object]:
+        return {
+            **access.principal.model_dump(mode="json"),
+            "csrf": access.session.csrf,
+            "semoss_url": config.base_url,
+        }
+
+    @app.delete("/platform/session")
+    def logout(request: Request, response: Response) -> dict[str, bool]:
+        token = request.cookies.get(COOKIE)
+        with sessions.use(token) as session:
+            require_csrf(request, session)
+            try:
+                session.client.logout()
+            finally:
+                sessions.forget(token or "")
+                session.client.close()
+                response.delete_cookie(COOKIE, path="/", secure=secure_cookie, samesite="strict")
+        return {"logged_out": True}
+
+    @app.get("/platform/status")
+    def status(access: Annotated[Access, Depends(authenticated)]) -> dict[str, object]:
+        return {
+            "source": SOURCE,
+            "connection": "authenticated",
+            "synthetic": False,
+            "syncs": ledger.sync_status(SOURCE),
+            "autosync": {"lookback_days": lookback, **autosync_state},
+            "completeness": "unknown",
+            "notes": [
+                "Real model-response and database-query metadata; no invoice or cloud calls.",
+                "Model windows use the configured source timezone; query timestamps are UTC.",
+                "Query tracking has no application ID, CPU usage or per-query bill.",
+                "An empty read does not prove logging is enabled or the source is complete.",
+                "Current-day reads are provisional; rerun after the day closes.",
+            ],
+        }
+
+    def aws_extra(window: SyncWindow) -> tuple[list[ExtraPool], list[str]]:
+        """Shared-cost pools measured from AWS usage for the window, with caveats."""
+        if not aws_config.enabled:
+            return [], []
+        lines = ledger.aws_lines(window)
+        pools, warnings = estimate_pools(lines)
+        covered = len({line.day for line in lines})
+        wanted = len(days_in(window))
+        if pools and covered < wanted:
+            warnings.append(
+                f"AWS usage estimates cover {covered} of {wanted} days in this window; "
+                "sync AWS usage for the remaining days."
+            )
+        return pools, warnings
+
+    def refresh_names(client: PlatformClient) -> None:
+        """Best effort: names are display-only, so a failed read never fails a sync."""
+        dimensions: tuple[tuple[Literal["app", "engine"], str], ...] = (
+            ("app", "application"),
+            ("engine", "engine"),
+        )
+        for dimension, label in dimensions:
+            try:
+                found = client.entity_names(dimension)
+            except ConnectorError:
+                continue
+            ledger.save_names(SOURCE, label, found)
+
+    def names_for(
+        access: Access, applications: Iterable[str | None], engines: Iterable[str | None]
+    ) -> dict[str, str]:
+        """Display names for IDs already present in rows the caller may see.
+
+        Application names follow the same access rule as application rows; an
+        application the caller cannot open is never named.
+        """
+        allowed = allowed_applications(access)
+        app_ids = {
+            item
+            for item in applications
+            if item is not None and (allowed is None or item in allowed)
+        }
+        engine_ids = {item for item in engines if item is not None}
+        return {
+            **ledger.names(SOURCE, "engine", engine_ids),
+            **ledger.names(SOURCE, "application", app_ids),
+        }
+
+    def collect(
+        client: PlatformClient, kind: Kind, window: SyncWindow, include_open_day: bool
+    ) -> dict[str, int | str]:
+        source = client.source()
+        revision = ledger.operation_revision(SOURCE, kind)
+        controls = ledger.controls()
+        if kind == "model":
+            native_revision = ledger.semoss_revision(SOURCE)
+            fetched = SemossConnector(source, transport=transport).fetch(
+                window, now=now(), include_open_day=include_open_day
+            )
+            ledger.import_semoss_usage(
+                SOURCE,
+                config.pixel_url,
+                config.timezone,
+                window,
+                fetched,
+                expected_sync=native_revision,
+            )
+            events = model_events(fetched.rows)
+        else:
+            events = QueryConnector(source, transport=transport).fetch_queries(
+                window, now=now(), include_open_day=include_open_day
+            )
+        result = ledger.import_events(
+            SOURCE,
+            config.pixel_url,
+            config.timezone,
+            kind,
+            window,
+            events,
+            controls,
+            expected_revision=revision,
+        )
+        refresh_names(client)
+        if kind == "model":
+            # inserted, corrected and unchanged count cost events (one per model call, which
+            # SEMOSS logs as an input row and a response row); log_rows is what was read.
+            result = {**result, "log_rows": len(fetched.rows)}
+        return result
+
+    @app.post("/platform/sync/{kind}")
+    def sync(
+        kind: Kind, body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, int | str]:
+        return collect(access.session.client, kind, body.window, body.include_open_day)
+
+    autosync_state: dict[str, object] = {
+        "state": "idle" if lookback else "disabled",
+        "last_run_at": None,
+        "windows_synced": 0,
+        "error": None,
+    }
+    autosync_lock = threading.Lock()
+
+    def catch_up(token: str) -> None:
+        """Read closed days no past sync covered, using the admin's own live session."""
+        if not autosync_lock.acquire(blocking=False):
+            return
+        try:
+            zone = ZoneInfo(config.timezone)
+            autosync_state.update(state="running", error=None, windows_synced=0)
+            done = 0
+            kinds: tuple[Kind, Kind] = ("model", "database")
+            for kind in kinds:
+                covered = covered_days(ledger.sync_windows(SOURCE, kind), zone)
+                for window in plan_catchup(covered, now(), zone, lookback):
+                    with sessions.use(token) as session:
+                        collect(session.client, kind, window, False)
+                    done += 1
+                    autosync_state["windows_synced"] = done
+            autosync_state["state"] = "idle"
+        except HTTPException:
+            autosync_state.update(state="stopped", error="Administrator session ended")
+        except (ConnectorError, ImportConflict) as exc:
+            autosync_state.update(state="failed", error=str(exc))
+        except Exception:
+            autosync_state.update(state="failed", error="Unexpected catch-up failure")
+        finally:
+            autosync_state["last_run_at"] = now().isoformat()
+            autosync_lock.release()
+
+    def authorized_rows(
+        body: UsageQuery,
+        access: Access,
+        scope: AccessScope,
+    ) -> list[CostedEvent]:
+        permission = scope_for(access, scope)
+        if not ledger.sync_status(SOURCE):
+            raise HTTPException(
+                status_code=409, detail="No successful metadata sync; ask an administrator"
+            )
+        if body.filter.kind == "application":
+            assert body.filter.id is not None
+            require_application(access, body.filter.id)
+        allowed = allowed_applications(access)
+        return [
+            row
+            for row in ledger.cost_events(SOURCE, body.window, permission)
+            if body.filter.matches(row.event)
+            and (body.kind is None or row.event.kind == body.kind)
+            and (
+                allowed is None
+                or row.event.application_id is None
+                or row.event.application_id in allowed
+            )
+        ]
+
+    @app.post("/platform/workspace")
+    def workspace(
+        body: UsageQuery,
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> dict[str, object]:
+        permission = scope_for(access, scope)
+        syncs = ledger.sync_status(SOURCE)
+        controls = ledger.controls()
+        overview = (
+            build_overview(
+                authorized_rows(body, access, scope),
+                body.window,
+                controls,
+                permission,
+                selection=body.filter,
+            )
+            if syncs
+            else None
+        )
+        progress = []
+        for budget in controls.definition.budgets:
+            if permission is not None and budget.scope != permission:
+                continue
+            rows = ledger.cost_events(SOURCE, budget.window)
+            shares = allocate(
+                controls, budget.window, [row.event for row in rows], aws_extra(budget.window)[0]
+            ).shares
+            progress.append(
+                summarize_budget(budget, rows, shares, now=now()).model_dump(mode="json")
+            )
+        insights = overview.insights if overview else []
+        return {
+            "names": names_for(
+                access,
+                [],
+                [item.resource_id for item in insights if item.kind in ("model", "database")],
+            ),
+            "usage": overview.model_dump(mode="json") if overview else None,
+            "source": {
+                "state": "imported" if syncs else "not_synced",
+                "syncs": syncs,
+                "completeness": "unknown",
+                "billing": "not_implemented",
+            },
+            "budgets": progress,
+            "commitments": [
+                commitment_summary(item, body.window, now().astimezone(UTC).date()).model_dump(
+                    mode="json"
+                )
+                for item in controls.definition.commitments
+            ]
+            if access.principal.is_admin
+            else [],
+            "security": [
+                item.model_dump(mode="json")
+                for item in governance_checks(config.public_url, config.base_url)
+            ],
+        }
+
+    @app.post("/platform/model-comparison")
+    def model_comparison(
+        body: UsageQuery,
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> ModelComparison:
+        query = body.model_copy(update={"kind": "model", "issue": None})
+        rows = authorized_rows(query, access, scope)
+        permission = scope_for(access, scope)
+        try:
+            native, _ = ledger.read_semoss_usage(
+                SOURCE,
+                body.window,
+                access.principal.identity if permission is not None else None,
+            )
+        except MissingEntity:
+            native = []
+        allowed = allowed_applications(access)
+        selection = body.filter
+        native = [
+            row
+            for row in native
+            if (allowed is None or row.application_id is None or row.application_id in allowed)
+            and (
+                selection.kind == "deployment"
+                or (
+                    selection.kind == "user"
+                    and (row.user_id, row.user_type) == (selection.id, selection.login_type)
+                )
+                or (selection.kind == "application" and row.application_id == selection.id)
+                or (selection.kind == "resource" and row.model_id == selection.id)
+            )
+        ]
+        comparison = compare_models(rows, native)
+        comparison.names = names_for(access, [], [item.model_id for item in comparison.models])
+        return comparison
+
+    @app.post("/platform/usage")
+    def usage(
+        body: UsageQuery,
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> dict[str, object]:
+        rows = authorized_rows(body, access, scope)
+        if body.issue is not None:
+            rows = [row for row in rows if has_issue(row, body.issue)]
+        groups: dict[tuple[str | None, ...], list[CostedEvent]] = {}
+        for row in rows:
+            event = row.event
+            key = (
+                (event.user_id, event.login_type)
+                if body.group_by == "user"
+                else (event.application_id,)
+                if body.group_by == "application"
+                else (event.resource_id, event.kind)
+                if body.group_by == "resource"
+                else (event.kind,)
+                if body.group_by == "kind"
+                else (event.occurred_at.astimezone(UTC).date().isoformat(),)
+            )
+            groups.setdefault(key, []).append(row)
+        ordered = sorted(groups, key=lambda key: tuple(value or "" for value in key))
+        shown = rows[body.offset : body.offset + body.limit]
+        names = names_for(
+            access,
+            [row.event.application_id for row in rows],
+            [row.event.resource_id for row in rows if row.event.kind in ("model", "database")],
+        )
+        by_name = body.group_by in ("application", "resource")
+        return {
+            "source": SOURCE,
+            "names": names,
+            "synthetic": False,
+            "completeness": "unknown",
+            "totals": summarize_costs(rows).model_dump(mode="json"),
+            "total_groups": len(groups),
+            "groups": [
+                {
+                    "label": " / ".join(
+                        (names.get(value, value) if by_name and position == 0 else value)
+                        if value is not None
+                        else "[unassigned]"
+                        for position, value in enumerate(key)
+                    ),
+                    "key": list(key),
+                    "totals": summarize_costs(groups[key]).model_dump(mode="json"),
+                }
+                for key in ordered[: body.limit]
+            ],
+            "total_events": len(rows),
+            "next_offset": (
+                body.offset + body.limit if body.offset + body.limit < len(rows) else None
+            ),
+            "events": [row.model_dump(mode="json") for row in shown],
+            "notes": [
+                "Recorded costs, estimated usage and shared allocations are separate cost views.",
+                "Model events are logged responses; "
+                "open or failed requests without a response are not priced.",
+                "No SQL text, prompt or response content is collected.",
+                "Missing amounts remain unavailable, not zero. Totals cover all matching events.",
+                "Personal line items require current application access, or no application ID. "
+                "Grants never expose others' line items. Pagination is not a frozen snapshot.",
+            ],
+        }
+
+    @app.get("/platform/trace/{kind}/{event_id}")
+    def trace(
+        kind: Kind,
+        event_id: str,
+        access: Annotated[Access, Depends(authenticated)],
+    ) -> CostedEvent:
+        item = ledger.trace(SOURCE, kind, event_id)
+        if not access.principal.is_admin and not access.principal.scope.matches(item.event):
+            raise MissingEntity("Cost event not found")
+        if not access.principal.is_admin and item.event.application_id is not None:
+            require_application(access, item.event.application_id)
+        return item
+
+    @app.get("/platform/controls")
+    def controls(
+        access: Annotated[Access, Depends(administrator)],
+        version: Annotated[int | None, Query(ge=0)] = None,
+    ) -> StoredControls:
+        return ledger.controls(version)
+
+    @app.put("/platform/controls")
+    def save_controls(
+        body: ControlSettings,
+        access: Annotated[Access, Depends(administrator)],
+        expected_version: Annotated[int, Query(ge=0)] = 0,
+    ) -> StoredControls:
+        return ledger.save_controls(body, expected_version, access.principal.owner)
+
+    @app.post("/platform/allocations")
+    def allocations(
+        window: SyncWindow,
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> dict[str, object]:
+        permission = scope_for(access, scope)
+        controls = ledger.controls()
+        events = [row.event for row in ledger.cost_events(SOURCE, window)]
+        extra, aws_warnings = aws_extra(window)
+        result = allocate(controls, window, events, extra)
+        result.warnings.extend(aws_warnings)
+        run_id = ledger.save_allocation(controls, window, events, result, extra)
+        if permission is not None:
+            return {
+                "shares": [
+                    row.model_dump(mode="json") for row in result.shares if row.scope == permission
+                ],
+                "note": "Only your user-scoped shares. Other users and pool totals are hidden.",
+            }
+        return {**result.model_dump(mode="json"), "run_id": run_id}
+
+    @app.get("/platform/allocation-runs/{run_id}")
+    def allocation_run(
+        run_id: str, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        return ledger.allocation_run(run_id)
+
+    @app.post("/platform/budgets/evaluate")
+    def budgets(access: Annotated[Access, Depends(administrator)]) -> list[BudgetAlert]:
+        controls = ledger.controls()
+        alerts: list[BudgetAlert] = []
+        for budget in controls.definition.budgets:
+            rows = ledger.cost_events(SOURCE, budget.window)
+            shares = allocate(
+                controls, budget.window, [row.event for row in rows], aws_extra(budget.window)[0]
+            ).shares
+            one = controls.model_copy(
+                update={"definition": controls.definition.model_copy(update={"budgets": [budget]})}
+            )
+            alerts.extend(evaluate_budgets(one, rows, shares, now=now()))
+        ledger.save_alerts(alerts, evaluated_version=controls.version)
+        return alerts
+
+    @app.get("/platform/alerts")
+    def alerts(
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> list[BudgetAlert]:
+        return ledger.alerts(scope_for(access, scope))
+
+    @app.post("/platform/alerts/{alert_id}/acknowledge")
+    def acknowledge(
+        alert_id: str, access: Annotated[Access, Depends(authenticated)]
+    ) -> dict[str, bool]:
+        allowed = ledger.alerts(None if access.principal.is_admin else access.principal.scope)
+        if not any(row.id == alert_id for row in allowed):
+            raise MissingEntity("Alert not found")
+        ledger.acknowledge_alert(alert_id)
+        return {"acknowledged": True}
+
+    @app.post("/platform/forecast")
+    def forecast(
+        body: WorkloadPlan,
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, object]:
+        today = now().astimezone(UTC).date()
+        history = ledger.cost_events(
+            SOURCE, SyncWindow(start=today - timedelta(days=31), end=today)
+        )
+        return {
+            "projection": project_workload(ledger.controls(), body).model_dump(mode="json"),
+            "backtest": backtest(history, "usage_estimate").model_dump(mode="json"),
+        }
+
+    def model_rows(
+        access: Access,
+        definition: ReportDefinition,
+        scope: AccessScope,
+    ) -> tuple[list[NativeUsageRow], datetime]:
+        source_is_local(definition)
+        permission = scope_for(access, scope)
+        rows, synced_at = ledger.read_semoss_usage(
+            SOURCE,
+            definition.window,
+            access.principal.identity if permission is not None else None,
+        )
+        allowed = allowed_applications(access)
+        return [
+            row
+            for row in rows
+            if allowed is None or row.application_id is None or row.application_id in allowed
+        ], synced_at
+
+    def aws_catalog_for_use() -> PriceCatalog | None:
+        return ledger.aws_catalog()
+
+    def refresh_aws_prices(notes: list[str]) -> None:
+        """Optional live refresh; any failure keeps the stored catalog and says so."""
+        if not (aws_config.enabled and aws_config.price_api):
+            return
+        try:
+            if aws_session is not None:
+                client = aws_session.client("pricing", region_name="us-east-1")
+            else:
+                from semoss_cost.aws_usage import default_session
+
+                client = default_session().client("pricing", region_name="us-east-1")
+        except Exception as exc:
+            notes.append(f"Price List API unavailable: {type(exc).__name__}")
+            return
+        current = ledger.aws_catalog()
+        for region in aws_config.regions:
+            for offer in OFFER_CODES:
+                try:
+                    fresh = fetch_prices_api(client, offer, region)
+                except Exception as exc:
+                    code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+                    notes.append(
+                        f"Price List API for {offer} in {region} failed: "
+                        f"{code or type(exc).__name__}"
+                    )
+                    continue
+                if fresh.entries:
+                    current = fresh if current is None else current.merged(fresh)
+        if current is not None:
+            ledger.save_aws_catalog(current)
+
+    def load_price_file() -> None:
+        if aws_config.enabled and aws_config.price_file is not None:
+            loaded = load_catalog(aws_config.price_file)
+            existing = ledger.aws_catalog()
+            ledger.save_aws_catalog(loaded if existing is None else existing.merged(loaded))
+
+    @app.get("/platform/aws/status")
+    def aws_status(access: Annotated[Access, Depends(administrator)]) -> dict[str, object]:
+        if not aws_config.enabled:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "regions": aws_config.regions,
+            "tag": list(aws_config.tag) if aws_config.tag else None,
+            "price_api": aws_config.price_api,
+            **ledger.aws_status(),
+            "basis": "AWS usage estimate at on-demand list price; not an invoice.",
+        }
+
+    @app.post("/platform/aws/prices")
+    def aws_prices(
+        body: PriceCatalog, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        existing = ledger.aws_catalog()
+        ledger.save_aws_catalog(body if existing is None else existing.merged(body))
+        return {"entries": len(body.entries), "sources": len(body.sources)}
+
+    @app.post("/platform/aws/sync")
+    def aws_sync(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        notes: list[str] = []
+        refresh_aws_prices(notes)
+        catalog = aws_catalog_for_use()
+        if catalog is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "No AWS price catalog. Set SEMOSS_COST_AWS_PRICE_FILE "
+                    "or enable the Price List API."
+                ),
+            )
+        collection = AwsCollector(
+            aws_config, IndexedCatalog(catalog), aws_session, now=now
+        ).collect(body.window)
+        collection.notes[:0] = notes
+        ledger.save_aws_lines(body.window, collection)
+        priced = sum(line.amount_usd is not None for line in collection.lines)
+        return {
+            "lines": len(collection.lines),
+            "priced_lines": priced,
+            "unpriced_lines": len(collection.lines) - priced,
+            "notes": collection.notes[:50],
+        }
+
+    @app.post("/platform/aws/estimates")
+    def aws_estimates(
+        window: SyncWindow, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        lines = ledger.aws_lines(window)
+        return {
+            "totals": {
+                service: {"known_usd": str(amount), "unpriced_lines": unpriced}
+                for service, (amount, unpriced) in totals_by_service(lines).items()
+            },
+            "total_lines": len(lines),
+            "lines": [line.model_dump(mode="json") for line in lines[:500]],
+            "days_with_estimates": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": [
+                "AWS usage estimate at on-demand list price: not an invoice and not billed cost.",
+                "Discounts, reservations, savings plans, credits, taxes and support are excluded.",
+                "A line with no price is unavailable, not zero, and is left out of totals.",
+            ],
+        }
+
+    @app.post("/platform/aws/bedrock-reconciliation")
+    def bedrock_reconciliation(
+        body: ReconcileRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        try:
+            rows, _ = ledger.read_semoss_usage(SOURCE, body.window, None)
+        except MissingEntity:
+            raise HTTPException(
+                status_code=409,
+                detail="Sync SEMOSS model usage first: there is nothing to compare Bedrock with.",
+            ) from None
+        names = ledger.names(SOURCE, "engine", {row.model_id for row in rows})
+        result = reconcile(
+            rows,
+            ledger.aws_lines(body.window),
+            window=body.window,
+            names=names,
+            settings=aws_config,
+            tolerance_percent=body.tolerance_percent,
+        )
+        return result.model_dump(mode="json")
+
+    @app.get("/platform/report-options")
+    def report_options(
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> dict[str, object]:
+        today = now().astimezone(UTC).date()
+        definition = ReportDefinition(
+            name="My native AI usage" if scope == "personal" else "Native AI usage, all users",
+            source_id=SOURCE,
+            window=SyncWindow(start=today.replace(day=1), end=today + timedelta(days=1)),
+        )
+        rows, _ = model_rows(access, definition, scope)
+        return {
+            "groups": GROUP_LABELS,
+            "metrics": METRIC_LABELS,
+            "default": definition.model_dump(mode="json"),
+            "names": names_for(
+                access, [row.application_id for row in rows], [row.model_id for row in rows]
+            ),
+            "applications": sorted({row.application_id for row in rows if row.application_id}),
+            "models": sorted({row.model_id for row in rows}),
+            "users": sorted(
+                {
+                    json.dumps(
+                        {"user_id": row.user_id, "login_type": row.user_type},
+                        separators=(",", ":"),
+                    )
+                    for row in rows
+                    if row.user_id is not None and row.user_type is not None
+                }
+            ),
+            "source_status": "Connected model metadata. Completeness unknown; not a cloud invoice.",
+        }
+
+    @app.post("/platform/reports/run")
+    def run_report(
+        definition: ReportDefinition,
+        access: Annotated[Access, Depends(authenticated)],
+        scope: AccessScope = "personal",
+    ) -> CustomReport:
+        rows, synced_at = model_rows(access, definition, scope)
+        result = build_report(definition, rows)
+        result.last_sync_at = synced_at
+        result.names = names_for(
+            access,
+            [row.application_id for row in rows],
+            [row.model_id for row in rows],
+        )
+        if definition.group_by in ("application", "model"):
+            for group in result.groups:
+                group.label = " / ".join(
+                    result.names.get(value, value) if value is not None else "[unassigned]"
+                    for value in group.key
+                )
+        return result
+
+    @app.get("/platform/report-views")
+    def views(access: Annotated[Access, Depends(authenticated)]) -> list[StoredReportView]:
+        return ledger.report_views(access.principal.owner)
+
+    def view_owner(access: Access, visibility: Visibility) -> str:
+        if visibility == "shared":
+            if not access.principal.is_admin:
+                raise HTTPException(status_code=403, detail="Publishing requires SEMOSS admin")
+            return "shared"
+        return access.principal.owner
+
+    @app.put("/platform/report-views/{visibility}/{view_id}")
+    def save_view(
+        visibility: Visibility,
+        view_id: Identifier,
+        definition: ReportDefinition,
+        access: Annotated[Access, Depends(authenticated)],
+        expected_version: Annotated[int, Query(ge=0)] = 0,
+    ) -> StoredReportView:
+        source_is_local(definition)
+        return ledger.save_report_view(
+            view_owner(access, visibility), view_id, definition, expected_version
+        )
+
+    @app.delete("/platform/report-views/{visibility}/{view_id}")
+    def delete_view(
+        visibility: Visibility,
+        view_id: Identifier,
+        access: Annotated[Access, Depends(authenticated)],
+        expected_version: Annotated[int, Query(ge=1)],
+    ) -> dict[str, bool]:
+        ledger.delete_report_view(view_owner(access, visibility), view_id, expected_version)
+        return {"deleted": True}
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(STATIC / "platform-login.html")
+
+    @app.get("/admin", include_in_schema=False)
+    def admin_page(access: Annotated[Access, Depends(administrator)]) -> FileResponse:
+        return FileResponse(STATIC / "platform.html")
+
+    @app.get("/my-costs", include_in_schema=False)
+    def personal_page(access: Annotated[Access, Depends(authenticated)]) -> FileResponse:
+        return FileResponse(STATIC / "platform-user.html")
+
+    @app.get("/native-reports", include_in_schema=False)
+    def reports(access: Annotated[Access, Depends(authenticated)]) -> FileResponse:
+        return FileResponse(STATIC / "reports.html")
+
+    @app.get("/{asset}", include_in_schema=False)
+    def static_file(asset: str) -> FileResponse:
+        if asset not in {
+            "platform.js",
+            "platform.css",
+            "demo.css",
+            "shared.js",
+            "reports.js",
+            "platform-login.js",
+            "platform-user.js",
+            "platform-ui.js",
+            "platform-workspace.js",
+        }:
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(STATIC / asset)
+
+    return app
