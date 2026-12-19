@@ -120,17 +120,20 @@ const gapText = (gap, format) => {
 const verdictText = {
   agrees: "Agrees", differs: "Differs", incomplete: "Incomplete data", one_side_only: "Only one side has usage",
 };
+const tokensText = (side, name) => side
+  ? `${count(side.input_tokens)} / ${count(side.output_tokens)}` : `No ${name} usage`;
 const reconciliationRow = (item, withDay) => [
   ...(withDay ? [item.day] : []),
   item.label,
   item.status === "matched" ? "Matched" : item.status === "semoss_only" ? "SEMOSS only" : "Bedrock only",
-  `${count(item.semoss?.input_tokens)} / ${count(item.semoss?.output_tokens)}`,
-  `${count(item.bedrock?.input_tokens)} / ${count(item.bedrock?.output_tokens)}`,
+  verdictText[item.verdict],
+  tokensText(item.semoss, "SEMOSS"),
+  tokensText(item.bedrock, "Bedrock"),
   item.input_tokens ? `in ${gapText(item.input_tokens, count)}; out ${gapText(item.output_tokens, count)}` : "n/a",
   item.semoss ? amount(item.semoss.recorded_usd) : "n/a",
   item.bedrock ? amount(item.bedrock.estimate_usd) : "n/a",
   item.usd ? gapText(item.usd, amount) : "n/a",
-  [verdictText[item.verdict], ...item.flags].join(" "),
+  item.flags.join(" "),
 ];
 async function loadBedrock() {
   const notes = byId("bedrock-notes");
@@ -147,8 +150,8 @@ async function loadBedrock() {
     notes.replaceChildren(Object.assign(document.createElement("li"), { textContent: error.message }));
     return;
   }
-  const headings = ["Model", "Match", "SEMOSS in / out tokens", "Bedrock in / out tokens",
-    "Token gap (Bedrock minus SEMOSS)", "SEMOSS recorded USD", "Bedrock estimate USD", "USD gap", "Result"];
+  const headings = ["Model", "Match", "Result", "SEMOSS in / out tokens", "Bedrock in / out tokens",
+    "Token gap (Bedrock minus SEMOSS)", "SEMOSS recorded USD", "Bedrock estimate USD", "USD gap", "Why"];
   table("bedrock-models", headings, result.models.map(item => reconciliationRow(item, false)));
   table("bedrock-days", ["Day", ...headings], result.days.map(item => reconciliationRow(item, true)));
   const c = result.counts;
@@ -403,6 +406,7 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   await loadStatus();
   await report();
   await workspace.refresh();
+  if (byId("aws").dataset.off === "false") await loadAws(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
   byId("status").textContent = `${kind}: ${result.inserted} events inserted, ${result.updated} corrected, ${
     result.unchanged} unchanged${read}. Current-day data and source completeness remain provisional.`;

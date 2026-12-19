@@ -156,6 +156,9 @@ def test_models_on_one_side_only_are_listed_not_dropped() -> None:
     assert by["engine2"].status == "semoss_only" and by["engine2"].bedrock is None
     assert by["unknownmodel"].status == "semoss_only"
     assert any("without a model" in flag for flag in by["unknownmodel"].flags)
+    # A mapping cannot help calls that have no model, so the row says only that.
+    assert len(by["unknownmodel"].flags) == 1 and "mapping" not in by["unknownmodel"].flags[0]
+    assert "mapping" in by["engine2"].flags[0]
     assert by["llama370binstruct"].status == "bedrock_only"
     assert result.counts == {"differs": 0, "incomplete": 0, "one_side_only": 3, "agrees": 1}
     assert result.models[-1].verdict == "agrees"  # needs-a-look rows come first
