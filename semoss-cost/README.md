@@ -262,7 +262,10 @@ Settings:
 - `SEMOSS_COST_ENABLED`: default `false`; explicitly set `true` to register the
   connected plugin. Changing this requires a process restart.
 - `SEMOSS_COST_PLATFORM_URL`: required SEMOSS Monolith base URL. Remote upstreams
-  require HTTPS; loopback HTTP is permitted only for local development.
+  require HTTPS; loopback HTTP is permitted only for local development and only
+  for a literal `127.0.0.1` or `::1`, not `localhost`. The SEMOSS instance must
+  also have its CSRF filter enabled (`ENABLE_CSRF=true` in the container image).
+  See [What your SEMOSS instance must provide](docs/plugin-guide.md#what-your-semoss-instance-must-provide).
 - `SEMOSS_COST_PUBLIC_URL`: exact browser origin, default `http://127.0.0.1:8767`.
   Host and write-origin checks use this value.
 - `SEMOSS_COST_PLATFORM_CA`: optional trusted CA file; TLS verification is never
