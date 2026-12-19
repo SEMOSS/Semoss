@@ -1015,7 +1015,7 @@ def create_platform_app(
     ) -> dict[str, object]:
         today = now().astimezone(UTC).date()
         definition = ReportDefinition(
-            name="My native AI usage",
+            name="My native AI usage" if scope == "personal" else "Native AI usage, all users",
             source_id=SOURCE,
             window=SyncWindow(start=today.replace(day=1), end=today + timedelta(days=1)),
         )

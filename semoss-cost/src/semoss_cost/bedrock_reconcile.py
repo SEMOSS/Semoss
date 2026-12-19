@@ -154,11 +154,16 @@ def _row(
             else "no SEMOSS calls matched; Bedrock was used outside SEMOSS or the SEMOSS model "
             "needs a mapping"
         )
-        lonely = [f"Only {only} has usage: {other}."]
-        if semoss is not None and UNKNOWN_MODEL in semoss.engine_ids:
-            lonely.append(
-                "SEMOSS logged some calls without a model, so they cannot be matched to Bedrock."
-            )
+        unmatched = (
+            "SEMOSS logged these calls without a model, so they cannot be matched to Bedrock."
+        )
+        if semoss is not None and semoss.engine_ids == [UNKNOWN_MODEL]:
+            # A mapping cannot help a row that has no model, so do not suggest one.
+            lonely = [f"Only SEMOSS has usage: {unmatched}"]
+        else:
+            lonely = [f"Only {only} has usage: {other}."]
+            if semoss is not None and UNKNOWN_MODEL in semoss.engine_ids:
+                lonely.append(unmatched.replace("these calls", "some calls"))
         return ReconciliationRow(
             day=day,
             key=key,

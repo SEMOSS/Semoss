@@ -752,6 +752,8 @@ def test_names_replace_raw_ids_without_naming_apps_a_user_cannot_open(tmp_path: 
         assert all(response.status_code == 200 for response in synced.values())
         # Two response rows are two model calls: inserted counts events, log_rows what was read.
         assert synced["model"].json()["log_rows"] == 2 and synced["model"].json()["inserted"] == 2
+        shared_options = client.get("/platform/report-options?scope=shared").json()
+        assert shared_options["default"]["name"] == "Native AI usage, all users"
         by_app = {"window": window, "group_by": "application"}
         everyone = client.post("/platform/usage?scope=shared", json=by_app, headers=admin).json()
         assert everyone["names"] == {
@@ -783,6 +785,7 @@ def test_names_replace_raw_ids_without_naming_apps_a_user_cannot_open(tmp_path: 
         assert compared["names"] == {"model": "Demo model"}
         options = client.get("/platform/report-options").json()
         assert options["names"] == {"model": "Demo model", "app-one": "First app"}
+        assert options["default"]["name"] == "My native AI usage"
         report = client.post(
             "/platform/reports/run",
             json={**options["default"], "window": window, "group_by": "application"},
