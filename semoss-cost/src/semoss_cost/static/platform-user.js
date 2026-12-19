@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, applicationOptions, callPlatform, option, renderAlerts, renderUsage, table, withFeedback } from "./platform-ui.js";
+import { amount, applicationOptions, callPlatform, option, readWindow, renderAlerts, renderUsage, table, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
 let csrf = "";
@@ -8,7 +8,7 @@ let nextOffset = null;
 let applicationOffset = null;
 let workspace = null;
 const limit = 50;
-const windowValue = () => ({ start: byId("start").value, end: byId("end").value });
+const windowValue = readWindow;
 const controls = busy => {
   byId("workspace").setAttribute("aria-busy", String(busy));
   document.querySelectorAll("button,input,select").forEach(control => {

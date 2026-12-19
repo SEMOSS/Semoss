@@ -39,6 +39,15 @@ export const callPlatform = (path, csrf, method = "GET", body) => fetchJSON(`/pl
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
+// The Start and End dates every sync and report needs. Say so plainly when one is empty,
+// rather than sending the request and showing a generic failure.
+export function readWindow() {
+  const start = byId("start").value;
+  const end = byId("end").value;
+  if (!start || !end) throw new Error("Choose a start date and an end date first.");
+  return { start, end };
+}
+
 export async function withFeedback(action, setBusy) {
   setBusy(true);
   byId("error").hidden = true;

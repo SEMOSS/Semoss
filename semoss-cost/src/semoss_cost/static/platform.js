@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, applicationOptions, callPlatform, cards, option, renderAlerts, renderUsage, table, when, withFeedback } from "./platform-ui.js";
+import { amount, applicationOptions, callPlatform, cards, option, readWindow, renderAlerts, renderUsage, table, when, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
 let principal = null;
@@ -14,7 +14,7 @@ let eventOffset = 0;
 let nextEventOffset = null;
 let workspace = null;
 const currentScope = () => byId("scope").value;
-const windowValue = () => ({ start: byId("start").value, end: byId("end").value });
+const windowValue = readWindow;
 const labelScope = scope => scope.kind === "deployment" ? "Deployment"
   : `${scope.kind}: ${scope.id}${scope.login_type ? ` / ${scope.login_type}` : ""}`;
 
