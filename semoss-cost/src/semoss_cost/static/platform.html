@@ -120,6 +120,19 @@
       </form>
       <div class="report-table"><table id="rates-table"><caption>Configured rate snapshots</caption></table></div>
     </section>
+    <section id="aws" class="panel pricing-section" data-admin data-page="integrations" data-off="true" hidden>
+      <h2>AWS usage estimates</h2>
+      <p class="note">For AWS accounts where billing and Cost Explorer are not available. Quantities come from
+        resource inventory and CloudWatch usage metrics, priced at on-demand list prices. These are estimates,
+        not invoices: discounts, reservations, savings plans, credits, taxes and support are excluded, and a
+        line with no price is unavailable, not zero. Priced infrastructure totals join the shared-cost
+        allocation; Bedrock is an account-level cross-check and is not allocated.</p>
+      <p id="aws-status" class="note"></p>
+      <div class="toolbar"><button type="button" id="aws-sync">Sync AWS usage for the selected dates</button></div>
+      <div class="report-table"><table id="aws-totals"><caption>Estimate by service</caption></table></div>
+      <div class="report-table"><table id="aws-lines"><caption>Estimate lines (first 500 for the dates)</caption></table></div>
+      <ul id="aws-notes" class="notes"></ul>
+    </section>
     <section id="allocation" class="panel pricing-section" data-page="explorer">
       <h2>Allocate shared infrastructure</h2>
       <p class="note">A pool redistributes an existing infrastructure expense; it is not an extra charge.

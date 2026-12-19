@@ -1,0 +1,373 @@
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from aws_fakes import REGION, FakeClient, offer, product, term, write_offer
+
+from semoss_cost.aws_prices import (
+    IndexedCatalog,
+    PriceCatalog,
+    Tier,
+    fetch_prices_api,
+    load_catalog,
+    main,
+    model_key_from_id,
+    parse_offer,
+    parse_offer_file,
+    save_catalog,
+    tiered_cost,
+)
+
+HOURS = ("Hrs", "0", "Inf")
+
+
+def s3_offer() -> dict[str, object]:
+    return offer(
+        {
+            "s3std": product(
+                "Storage",
+                volumeType="Standard",
+                usagetype="UGW1-TimedStorage-ByteHrs",
+            ),
+            "s3tables": product(
+                "Storage", volumeType="Tables", usagetype="UGW1-Tables-TimedStorage-ByteHrs"
+            ),
+            "s3api": product("API Request", usagetype="UGW1-Requests-Tier1"),
+        },
+        {
+            "s3std": term(
+                ("GB-Mo", "0", "51200", "0.0390000000"),
+                ("GB-Mo", "51200", "512000", "0.0370000000"),
+                ("GB-Mo", "512000", "Inf", "0.0355000000"),
+            ),
+            "s3tables": term(("GB-Mo", "0", "Inf", "0.0448500000")),
+            "s3api": term(("Requests", "0", "Inf", "0.0000050000")),
+        },
+    )
+
+
+def test_s3_standard_keeps_tiers_and_ignores_other_products() -> None:
+    catalog = parse_offer("AmazonS3", s3_offer())
+    [entry] = catalog.entries
+    assert (entry.service, entry.key, entry.region, entry.unit) == (
+        "s3_standard",
+        "standard",
+        REGION,
+        "gb_month",
+    )
+    assert [(t.from_quantity, t.usd) for t in entry.tiers] == [
+        (Decimal(0), Decimal("0.039")),
+        (Decimal(51200), Decimal("0.037")),
+        (Decimal(512000), Decimal("0.0355")),
+    ]
+    assert catalog.sources[0].publication_date == "2026-12-10T00:00:00Z"
+    assert "Estimates, not invoices" in catalog.note
+
+
+def test_tiered_cost_prices_only_the_quantity_above_each_boundary() -> None:
+    tiers = [
+        Tier(from_quantity=Decimal(0), usd=Decimal("0.039")),
+        Tier(from_quantity=Decimal(51200), usd=Decimal("0.037")),
+    ]
+    assert tiered_cost(Decimal(100), tiers) == Decimal("3.9")
+    assert tiered_cost(Decimal(51200), tiers) == Decimal(51200) * Decimal("0.039")
+    assert tiered_cost(Decimal(60000), tiers) == (
+        Decimal(51200) * Decimal("0.039") + Decimal(8800) * Decimal("0.037")
+    )
+    assert tiered_cost(Decimal(0), tiers) == 0
+
+
+def test_fargate_prices_split_by_architecture_and_skip_windows_and_storage() -> None:
+    document = offer(
+        {
+            "cpu": product("Compute", usagetype="UGW1-Fargate-vCPU-Hours:perCPU"),
+            "gb": product("Compute", usagetype="UGW1-Fargate-GB-Hours"),
+            "armcpu": product("Compute", usagetype="UGW1-Fargate-ARM-vCPU-Hours:perCPU"),
+            "armgb": product("Compute", usagetype="UGW1-Fargate-ARM-GB-Hours"),
+            "win": product("Compute", usagetype="UGW1-Fargate-Windows-vCPU-Hours:perCPU"),
+            "disk": product("Compute", usagetype="UGW1-Fargate-EphemeralStorage-GB-Hours"),
+        },
+        {
+            "cpu": term(("hours", "0", "Inf", "0.0486000000")),
+            "gb": term(("hours", "0", "Inf", "0.0053000000")),
+            "armcpu": term(("hours", "0", "Inf", "0.0374304000")),
+            "armgb": term(("hours", "0", "Inf", "0.0040866000")),
+            "win": term(("hours", "0", "Inf", "0.0558900000")),
+            "disk": term(("GB-Hours", "0", "Inf", "0.0001330000")),
+        },
+    )
+    found = {(e.service, e.key): e.tiers[0].usd for e in parse_offer("AmazonECS", document).entries}
+    assert found == {
+        ("fargate_vcpu", "x86"): Decimal("0.0486"),
+        ("fargate_gb", "x86"): Decimal("0.0053"),
+        ("fargate_vcpu", "arm"): Decimal("0.0374304"),
+        ("fargate_gb", "arm"): Decimal("0.0040866"),
+    }
+
+
+def test_ec2_and_ebs_prices_use_shared_tenancy_without_extra_software() -> None:
+    linux = {
+        "instanceType": "m5.large",
+        "tenancy": "Shared",
+        "operatingSystem": "Linux",
+        "preInstalledSw": "NA",
+        "capacitystatus": "Used",
+        "licenseModel": "No License required",
+    }
+    document = offer(
+        {
+            "linux": product("Compute Instance", **linux),
+            "windows": product("Compute Instance", **{**linux, "operatingSystem": "Windows"}),
+            "dedicated": product("Compute Instance", **{**linux, "tenancy": "Dedicated"}),
+            "sql": product("Compute Instance", **{**linux, "preInstalledSw": "SQL Std"}),
+            "reserved": product("Compute Instance", **{**linux, "capacitystatus": "AllocatedHost"}),
+            "gp3": product("Storage", volumeApiName="gp3"),
+            "iops": product("System Operation", volumeApiName="io1"),
+        },
+        {
+            "linux": term(("Hrs", "0", "Inf", "0.1200000000")),
+            "windows": term(("Hrs", "0", "Inf", "0.2000000000")),
+            "dedicated": term(("Hrs", "0", "Inf", "9")),
+            "sql": term(("Hrs", "0", "Inf", "9")),
+            "reserved": term(("Hrs", "0", "Inf", "9")),
+            "gp3": term(("GB-Mo", "0", "Inf", "0.0960000000")),
+            "iops": term(("IOPS-Mo", "0", "Inf", "0.1")),
+        },
+    )
+    found = {(e.service, e.key): e.tiers[0].usd for e in parse_offer("AmazonEC2", document).entries}
+    assert found == {
+        ("ec2", "m5.large|linux"): Decimal("0.12"),
+        ("ec2", "m5.large|windows"): Decimal("0.2"),
+        ("ebs", "gp3"): Decimal("0.096"),
+    }
+
+
+def test_rds_prices_skip_licensed_engines_and_keep_deployment_option() -> None:
+    base = {"instanceType": "db.m5.large", "databaseEngine": "PostgreSQL"}
+    document = offer(
+        {
+            "single": product(
+                "Database Instance",
+                **base,
+                deploymentOption="Single-AZ",
+                licenseModel="No license required",
+            ),
+            "multi": product(
+                "Database Instance",
+                **base,
+                deploymentOption="Multi-AZ",
+                licenseModel="No license required",
+            ),
+            "byol": product(
+                "Database Instance",
+                instanceType="db.m5.large",
+                databaseEngine="Oracle",
+                deploymentOption="Single-AZ",
+                licenseModel="Bring your own license",
+            ),
+            "mirror": product(
+                "Database Instance",
+                **base,
+                deploymentOption="Multi-AZ (SQL Server Mirror)",
+                licenseModel="No license required",
+            ),
+            "disk": product(
+                "Database Storage",
+                volumeType="General Purpose-GP3",
+                databaseEngine="PostgreSQL",
+                deploymentOption="Single-AZ",
+            ),
+        },
+        {
+            "single": term(("Hrs", "0", "Inf", "0.1710000000")),
+            "multi": term(("Hrs", "0", "Inf", "0.3420000000")),
+            "byol": term(("Hrs", "0", "Inf", "9")),
+            "mirror": term(("Hrs", "0", "Inf", "9")),
+            "disk": term(("GB-Mo", "0", "Inf", "0.1150000000")),
+        },
+    )
+    found = {(e.service, e.key): e.tiers[0].usd for e in parse_offer("AmazonRDS", document).entries}
+    assert found == {
+        ("rds", "db.m5.large|postgresql|single-az"): Decimal("0.171"),
+        ("rds", "db.m5.large|postgresql|multi-az"): Decimal("0.342"),
+        ("rds_storage", "General Purpose-GP3|postgresql|single-az"): Decimal("0.115"),
+    }
+
+
+def test_bedrock_prices_convert_units_and_drop_ambiguous_models() -> None:
+    document = offer(
+        {
+            "in": product(
+                "Amazon Bedrock",
+                model="Claude Sonnet 4.5",
+                inferenceType="Input tokens",
+                feature="On-demand Inference",
+                usagetype="UGW1-MP:UGW1_input_tokens_standard-Units",
+            ),
+            "out": product(
+                "Amazon Bedrock",
+                model="Claude Sonnet 4.5",
+                inferenceType="Output tokens",
+                feature="On-demand Inference",
+                usagetype="UGW1-MP:UGW1_output_tokens_standard-Units",
+            ),
+            "long": product(
+                "Amazon Bedrock",
+                model="Claude Sonnet 4.5",
+                inferenceType="Input tokens",
+                feature="On-demand Inference",
+                usagetype="UGW1-MP:UGW1_input_tokens_long_ctx_standard-Units",
+            ),
+            "batch": product(
+                "Amazon Bedrock",
+                model="Claude Sonnet 4.5",
+                inferenceType="Output tokens",
+                feature="Batch Inference",
+                usagetype="UGW1-MP:UGW1_OutputTokenCount_Batch-Units",
+            ),
+            "llama": product(
+                "Amazon Bedrock",
+                model="Llama 3 8B",
+                inferenceType="Input tokens",
+                usagetype="UGW1-Llama3-8B-input-tokens",
+            ),
+            "dup1": product(
+                "Amazon Bedrock",
+                model="Twice Priced",
+                inferenceType="Input tokens",
+                feature="On-demand Inference",
+                usagetype="a",
+            ),
+            "dup2": product(
+                "Amazon Bedrock",
+                model="Twice Priced",
+                inferenceType="Input tokens",
+                feature="On-demand Inference",
+                usagetype="b",
+            ),
+        },
+        {
+            "in": term(("1M tokens", "0", "Inf", "3.6")),
+            "out": term(("1M tokens", "0", "Inf", "18")),
+            "long": term(("1M tokens", "0", "Inf", "7.2")),
+            "batch": term(("1M tokens", "0", "Inf", "9")),
+            "llama": term(("1K tokens", "0", "Inf", "0.0003")),
+            "dup1": term(("1M tokens", "0", "Inf", "1")),
+            "dup2": term(("1M tokens", "0", "Inf", "2")),
+        },
+    )
+    found = {
+        (e.service, e.key): (e.tiers[0].usd, e.label)
+        for e in parse_offer("AmazonBedrock", document).entries
+    }
+    assert found == {
+        ("bedrock_input", "claudesonnet45"): (Decimal("3.6"), "Claude Sonnet 4.5"),
+        ("bedrock_output", "claudesonnet45"): (Decimal(18), "Claude Sonnet 4.5"),
+        ("bedrock_input", "llama38b"): (Decimal("0.3"), "Llama 3 8B"),
+    }
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "arn:aws-us-gov:bedrock:us-gov-west-1::foundation-model/anthropic.claude-sonnet-4-5-v1:0",
+    ],
+)
+def test_bedrock_model_ids_reduce_to_the_comparable_name(model_id: str) -> None:
+    assert model_key_from_id(model_id) == "claudesonnet45"
+
+
+def test_streamed_file_parse_matches_the_in_memory_parse(tmp_path: Path) -> None:
+    pytest.importorskip("ijson")
+    path = tmp_path / "s3.json"
+    write_offer(path, s3_offer())
+    streamed = parse_offer_file("AmazonS3", path, wanted_regions={REGION})
+    assert streamed.entries == parse_offer("AmazonS3", s3_offer()).entries
+    assert parse_offer_file("AmazonS3", path, wanted_regions={"eu-west-1"}).entries == []
+
+
+def test_unsupported_offers_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Unsupported"):
+        parse_offer("AmazonKinesis", {})
+    with pytest.raises(ValueError, match="Unsupported"):
+        fetch_prices_api(FakeClient(), "AmazonKinesis", REGION)
+    pytest.importorskip("ijson")
+    with pytest.raises(ValueError, match="Unsupported"):
+        parse_offer_file("AmazonKinesis", tmp_path / "missing.json")
+
+
+def test_price_api_reads_every_page_with_the_region_filter() -> None:
+    document = s3_offer()
+    products = document["products"]
+    terms = document["terms"]["OnDemand"]  # type: ignore[index]
+    assert isinstance(products, dict)
+
+    def item(sku: str) -> str:
+        return json.dumps(
+            {"product": {**products[sku], "sku": sku}, "terms": {"OnDemand": terms[sku]}}  # type: ignore[index]
+        )
+
+    pages = {None: {"PriceList": [item("s3tables")], "NextToken": "more"}}
+    pages["more"] = {"PriceList": [item("s3std")]}
+    seen: list[dict[str, object]] = []
+
+    def get_products(**request: object) -> object:
+        seen.append(request)
+        return pages[request.get("NextToken")]  # type: ignore[index]
+
+    catalog = fetch_prices_api(FakeClient(get_products=get_products), "AmazonS3", REGION)
+    assert [e.key for e in catalog.entries] == ["standard"]
+    assert catalog.sources[0].origin == "api"
+    assert len(seen) == 2
+    assert {"Type": "TERM_MATCH", "Field": "regionCode", "Value": REGION} in seen[0]["Filters"]  # type: ignore[operator]
+
+
+def test_catalog_round_trip_merge_and_command_line(tmp_path: Path) -> None:
+    pytest.importorskip("ijson")
+    first = parse_offer("AmazonS3", s3_offer())
+    save_catalog(first, tmp_path / "one.json")
+    assert load_catalog(tmp_path / "one.json") == first
+    other = parse_offer("AmazonS3", s3_offer()).model_copy(
+        update={"entries": [first.entries[0].model_copy(update={"key": "other"})]}
+    )
+    merged = first.merged(other)
+    assert [e.key for e in merged.entries] == ["other"]  # a refresh replaces the whole offer+region
+    write_offer(tmp_path / "s3.json", s3_offer())
+    out = tmp_path / "catalog.json"
+    assert main(["--out", str(out), "--offer", f"AmazonS3={tmp_path / 's3.json'}"]) == 0
+    extended = tmp_path / "extended.json"
+    assert main(["--out", str(extended), "--merge", str(out)]) == 0
+    assert load_catalog(extended).entries == first.entries
+    with pytest.raises(SystemExit):
+        main(["--out", str(extended)])
+    with pytest.raises(SystemExit):
+        main(["--out", str(extended), "--offer", "AmazonS3"])
+
+
+def test_indexed_catalog_lists_models_with_both_token_prices() -> None:
+    entries = []
+    for service in ("bedrock_input", "bedrock_output"):
+        entries.append(
+            {
+                "offer": "AmazonBedrock",
+                "service": service,
+                "key": "claudesonnet45",
+                "region": REGION,
+                "unit": "million_tokens",
+                "tiers": [{"from_quantity": "0", "usd": "1"}],
+                "label": "Claude Sonnet 4.5",
+            }
+        )
+    entries.append({**entries[0], "key": "inputonly"})
+    catalog = PriceCatalog.model_validate(
+        {"retrieved_at": "2026-12-18T00:00:00Z", "entries": entries}
+    )
+    indexed = IndexedCatalog(catalog)
+    assert indexed.models(REGION) == {"claudesonnet45": "Claude Sonnet 4.5"}
+    assert indexed.models("eu-west-1") == {}
+    assert indexed.get("bedrock_input", "claudesonnet45", REGION) is not None
+    assert catalog.entry("bedrock_input", "inputonly", REGION) is not None
+    assert catalog.entry("ec2", "x", REGION) is None

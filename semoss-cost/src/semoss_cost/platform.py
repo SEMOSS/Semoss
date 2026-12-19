@@ -19,9 +19,24 @@ from pydantic import ConfigDict, Field, SecretStr
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from semoss_cost.allocation import allocate
+from semoss_cost.allocation import ExtraPool, allocate
 from semoss_cost.api import create_app
 from semoss_cost.autosync import MAX_LOOKBACK_DAYS, covered_days, plan_catchup
+from semoss_cost.aws_prices import (
+    OFFER_CODES,
+    IndexedCatalog,
+    PriceCatalog,
+    fetch_prices_api,
+    load_catalog,
+)
+from semoss_cost.aws_usage import (
+    AwsCollector,
+    AwsSettings,
+    days_in,
+    estimate_pools,
+    totals_by_service,
+)
+from semoss_cost.aws_usage import Session as AwsSession
 from semoss_cost.budgets import BudgetAlert, evaluate_budgets
 from semoss_cost.costing import (
     ControlSettings,
@@ -50,7 +65,7 @@ from semoss_cost.reports import (
     Visibility,
     build_report,
 )
-from semoss_cost.semoss_connector import ConnectorError, SemossConnector
+from semoss_cost.semoss_connector import ConnectorError, SemossConnector, validate_sync_window
 from semoss_cost.semoss_usage import NativeUsageRow, SemossIdentity, SourceID, SyncWindow
 from semoss_cost.workload_forecast import WorkloadPlan, backtest, project_workload
 from semoss_cost.workspace import (
@@ -132,6 +147,8 @@ def create_platform_app(
     settings: PlatformSettings | None = None,
     transport: httpx.BaseTransport | None = None,
     now: Callable[[], datetime] = utc_now,
+    aws: AwsSettings | None = None,
+    aws_session: AwsSession | None = None,
 ) -> FastAPI:
     if enabled is None:
         enabled = is_cost_enabled()
@@ -161,6 +178,7 @@ def create_platform_app(
     app = create_app(database_path=path, api_token=secrets.token_urlsafe(32), semoss_sources={})
     app.title = "SEMOSS Cost | Connected control center"
     ledger = OperationsLedger(path)
+    aws_config = AwsSettings.from_env() if aws is None else aws
     sessions = Sessions(now)
     parent_lifespan = app.router.lifespan_context
     secure_cookie = urlsplit(config.public_url).scheme == "https"
@@ -172,6 +190,7 @@ def create_platform_app(
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         async with parent_lifespan(application):
             ledger.initialize()
+            load_price_file()
             try:
                 yield
             finally:
@@ -398,6 +417,21 @@ def create_platform_app(
             ],
         }
 
+    def aws_extra(window: SyncWindow) -> tuple[list[ExtraPool], list[str]]:
+        """Shared-cost pools measured from AWS usage for the window, with caveats."""
+        if not aws_config.enabled:
+            return [], []
+        lines = ledger.aws_lines(window)
+        pools, warnings = estimate_pools(lines)
+        covered = len({line.day for line in lines})
+        wanted = len(days_in(window))
+        if pools and covered < wanted:
+            warnings.append(
+                f"AWS usage estimates cover {covered} of {wanted} days in this window; "
+                "sync AWS usage for the remaining days."
+            )
+        return pools, warnings
+
     def refresh_names(client: PlatformClient) -> None:
         """Best effort: names are display-only, so a failed read never fails a sync."""
         dimensions: tuple[tuple[Literal["app", "engine"], str], ...] = (
@@ -560,7 +594,9 @@ def create_platform_app(
             if permission is not None and budget.scope != permission:
                 continue
             rows = ledger.cost_events(SOURCE, budget.window)
-            shares = allocate(controls, budget.window, [row.event for row in rows]).shares
+            shares = allocate(
+                controls, budget.window, [row.event for row in rows], aws_extra(budget.window)[0]
+            ).shares
             progress.append(
                 summarize_budget(budget, rows, shares, now=now()).model_dump(mode="json")
             )
@@ -735,8 +771,10 @@ def create_platform_app(
         permission = scope_for(access, scope)
         controls = ledger.controls()
         events = [row.event for row in ledger.cost_events(SOURCE, window)]
-        result = allocate(controls, window, events)
-        run_id = ledger.save_allocation(controls, window, events, result)
+        extra, aws_warnings = aws_extra(window)
+        result = allocate(controls, window, events, extra)
+        result.warnings.extend(aws_warnings)
+        run_id = ledger.save_allocation(controls, window, events, result, extra)
         if permission is not None:
             return {
                 "shares": [
@@ -758,7 +796,9 @@ def create_platform_app(
         alerts: list[BudgetAlert] = []
         for budget in controls.definition.budgets:
             rows = ledger.cost_events(SOURCE, budget.window)
-            shares = allocate(controls, budget.window, [row.event for row in rows]).shares
+            shares = allocate(
+                controls, budget.window, [row.event for row in rows], aws_extra(budget.window)[0]
+            ).shares
             one = controls.model_copy(
                 update={"definition": controls.definition.model_copy(update={"budgets": [budget]})}
             )
@@ -815,6 +855,123 @@ def create_platform_app(
             for row in rows
             if allowed is None or row.application_id is None or row.application_id in allowed
         ], synced_at
+
+    def aws_catalog_for_use() -> PriceCatalog | None:
+        return ledger.aws_catalog()
+
+    def refresh_aws_prices(notes: list[str]) -> None:
+        """Optional live refresh; any failure keeps the stored catalog and says so."""
+        if not (aws_config.enabled and aws_config.price_api):
+            return
+        try:
+            if aws_session is not None:
+                client = aws_session.client("pricing", region_name="us-east-1")
+            else:
+                from semoss_cost.aws_usage import default_session
+
+                client = default_session().client("pricing", region_name="us-east-1")
+        except Exception as exc:
+            notes.append(f"Price List API unavailable: {type(exc).__name__}")
+            return
+        current = ledger.aws_catalog()
+        for region in aws_config.regions:
+            for offer in OFFER_CODES:
+                try:
+                    fresh = fetch_prices_api(client, offer, region)
+                except Exception as exc:
+                    code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+                    notes.append(
+                        f"Price List API for {offer} in {region} failed: "
+                        f"{code or type(exc).__name__}"
+                    )
+                    continue
+                if fresh.entries:
+                    current = fresh if current is None else current.merged(fresh)
+        if current is not None:
+            ledger.save_aws_catalog(current)
+
+    def load_price_file() -> None:
+        if aws_config.enabled and aws_config.price_file is not None:
+            loaded = load_catalog(aws_config.price_file)
+            existing = ledger.aws_catalog()
+            ledger.save_aws_catalog(loaded if existing is None else existing.merged(loaded))
+
+    @app.get("/platform/aws/status")
+    def aws_status(access: Annotated[Access, Depends(administrator)]) -> dict[str, object]:
+        if not aws_config.enabled:
+            return {"enabled": False}
+        return {
+            "enabled": True,
+            "regions": aws_config.regions,
+            "tag": list(aws_config.tag) if aws_config.tag else None,
+            "price_api": aws_config.price_api,
+            **ledger.aws_status(),
+            "basis": "AWS usage estimate at on-demand list price; not an invoice.",
+        }
+
+    @app.post("/platform/aws/prices")
+    def aws_prices(
+        body: PriceCatalog, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        existing = ledger.aws_catalog()
+        ledger.save_aws_catalog(body if existing is None else existing.merged(body))
+        return {"entries": len(body.entries), "sources": len(body.sources)}
+
+    @app.post("/platform/aws/sync")
+    def aws_sync(
+        body: SyncRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        validate_sync_window(body.window, now(), ZoneInfo("UTC"), body.include_open_day)
+        notes: list[str] = []
+        refresh_aws_prices(notes)
+        catalog = aws_catalog_for_use()
+        if catalog is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "No AWS price catalog. Set SEMOSS_COST_AWS_PRICE_FILE "
+                    "or enable the Price List API."
+                ),
+            )
+        collection = AwsCollector(
+            aws_config, IndexedCatalog(catalog), aws_session, now=now
+        ).collect(body.window)
+        collection.notes[:0] = notes
+        ledger.save_aws_lines(body.window, collection)
+        priced = sum(line.amount_usd is not None for line in collection.lines)
+        return {
+            "lines": len(collection.lines),
+            "priced_lines": priced,
+            "unpriced_lines": len(collection.lines) - priced,
+            "notes": collection.notes[:50],
+        }
+
+    @app.post("/platform/aws/estimates")
+    def aws_estimates(
+        window: SyncWindow, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        lines = ledger.aws_lines(window)
+        return {
+            "totals": {
+                service: {"known_usd": str(amount), "unpriced_lines": unpriced}
+                for service, (amount, unpriced) in totals_by_service(lines).items()
+            },
+            "total_lines": len(lines),
+            "lines": [line.model_dump(mode="json") for line in lines[:500]],
+            "days_with_estimates": len({line.day for line in lines}),
+            "days_in_window": len(days_in(window)),
+            "notes": [
+                "AWS usage estimate at on-demand list price: not an invoice and not billed cost.",
+                "Discounts, reservations, savings plans, credits, taxes and support are excluded.",
+                "A line with no price is unavailable, not zero, and is left out of totals.",
+            ],
+        }
 
     @app.get("/platform/report-options")
     def report_options(

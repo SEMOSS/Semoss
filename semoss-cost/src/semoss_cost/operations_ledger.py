@@ -3,7 +3,9 @@ from datetime import UTC, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from semoss_cost.allocation import AllocationResult
+from semoss_cost.allocation import AllocationResult, ExtraPool
+from semoss_cost.aws_prices import PriceCatalog
+from semoss_cost.aws_usage import AwsCollection, AwsDayLine
 from semoss_cost.budgets import BudgetAlert
 from semoss_cost.costing import (
     ControlSettings,
@@ -54,6 +56,19 @@ class OperationsLedger(Ledger):
                     source_id TEXT NOT NULL, dimension TEXT NOT NULL, entity_id TEXT NOT NULL,
                     name TEXT NOT NULL, updated_at TEXT NOT NULL,
                     PRIMARY KEY (source_id, dimension, entity_id)
+                );
+                CREATE TABLE IF NOT EXISTS aws_price_catalog (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS aws_lines (
+                    day TEXT NOT NULL, service TEXT NOT NULL, component TEXT NOT NULL,
+                    resource_id TEXT NOT NULL, region TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (day, service, component, resource_id, region)
+                );
+                CREATE TABLE IF NOT EXISTS aws_syncs (
+                    id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, window TEXT NOT NULL,
+                    result TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS allocation_runs (
                     id TEXT PRIMARY KEY, controls_version INTEGER NOT NULL,
@@ -131,6 +146,75 @@ class OperationsLedger(Ledger):
                 ).fetchall()
                 found.update({str(row["entity_id"]): str(row["name"]) for row in rows})
         return found
+
+    def save_aws_catalog(self, catalog: PriceCatalog) -> None:
+        with self._db() as db:
+            db.execute(
+                "INSERT INTO aws_price_catalog(id, payload, updated_at) VALUES (1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, "
+                "updated_at=excluded.updated_at",
+                (catalog.model_dump_json(), datetime.now(UTC).isoformat()),
+            )
+
+    def aws_catalog(self) -> PriceCatalog | None:
+        with self._db() as db:
+            row = db.execute("SELECT payload FROM aws_price_catalog WHERE id=1").fetchone()
+        return PriceCatalog.model_validate_json(row["payload"]) if row else None
+
+    def save_aws_lines(self, window: SyncWindow, collection: AwsCollection) -> str:
+        """Replace the stored lines for the window's days with a fresh estimate."""
+        sync_id = stable_id(window.model_dump_json(), datetime.now(UTC).isoformat(), uuid4().hex)
+        with self._db() as db:
+            db.execute(
+                "DELETE FROM aws_lines WHERE day >= ? AND day < ?",
+                (window.start.isoformat(), window.end.isoformat()),
+            )
+            db.executemany(
+                "INSERT OR REPLACE INTO aws_lines VALUES (?,?,?,?,?,?)",
+                [(*line.key, line.model_dump_json()) for line in collection.lines],
+            )
+            db.execute(
+                "INSERT INTO aws_syncs VALUES (?,?,?,?)",
+                (
+                    sync_id,
+                    datetime.now(UTC).isoformat(),
+                    window.model_dump_json(),
+                    json.dumps({"lines": len(collection.lines), "notes": collection.notes[:50]}),
+                ),
+            )
+        return sync_id
+
+    def aws_lines(self, window: SyncWindow) -> list[AwsDayLine]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT payload FROM aws_lines WHERE day >= ? AND day < ? "
+                "ORDER BY day, service, component, resource_id",
+                (window.start.isoformat(), window.end.isoformat()),
+            ).fetchall()
+        return [AwsDayLine.model_validate_json(row["payload"]) for row in rows]
+
+    def aws_status(self) -> dict[str, object]:
+        with self._db() as db:
+            last = db.execute(
+                "SELECT completed_at, window, result FROM aws_syncs ORDER BY rowid DESC LIMIT 1"
+            ).fetchone()
+            span = db.execute(
+                "SELECT MIN(day) AS first, MAX(day) AS last FROM aws_lines"
+            ).fetchone()
+        catalog = self.aws_catalog()
+        return {
+            "last_sync_at": last["completed_at"] if last else None,
+            "last_window": json.loads(last["window"]) if last else None,
+            "last_result": json.loads(last["result"]) if last else None,
+            "days_covered": [span["first"], span["last"]] if span and span["first"] else None,
+            "prices": None
+            if catalog is None
+            else {
+                "retrieved_at": catalog.retrieved_at.isoformat(),
+                "entries": len(catalog.entries),
+                "sources": [item.model_dump(mode="json") for item in catalog.sources],
+            },
+        }
 
     def operation_revision(self, source_id: str, kind: Kind) -> str:
         with self._db() as db:
@@ -300,12 +384,14 @@ class OperationsLedger(Ledger):
         window: SyncWindow,
         events: list[CostEvent],
         result: AllocationResult,
+        extra: tuple[ExtraPool, ...] | list[ExtraPool] = (),
     ) -> str:
         digest = stable_id(
             *(
                 row.model_dump_json()
                 for row in sorted(events, key=lambda event: (event.kind, event.event_id))
-            )
+            ),
+            *(f"{pool.id}={amount}" for pool, amount in extra),
         )
         run_id = stable_id(str(controls.version), window.model_dump_json(), digest)
         with self._db() as db:

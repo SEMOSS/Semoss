@@ -127,6 +127,12 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_PLATFORM_TIMEZONE` | `UTC` | IANA timezone of source timestamps. Match the SEMOSS source, not a viewer's preferred display timezone. |
 | `SEMOSS_COST_PLATFORM_COOKIE_NAME` | `monolith` | Upstream SEMOSS session-cookie name; change only when the instance uses another name. |
 | `SEMOSS_COST_DB` | `data/platform.db` | Persistent SQLite ledger path, relative to the process working directory unless absolute. |
+| `SEMOSS_COST_AWS_ENABLED` | Default `false` | Turns on AWS usage estimates (see the AWS section). Needs the `aws` extra. |
+| `SEMOSS_COST_AWS_REGIONS` | Required when enabled (or `AWS_REGION`) | Comma-separated regions to read. |
+| `SEMOSS_COST_AWS_PRICE_FILE` | Optional | Price catalog built by `python -m semoss_cost.aws_prices`, loaded at start-up. |
+| `SEMOSS_COST_AWS_PRICE_API` | Default `false` | Also refresh prices from the AWS Price List API at each sync. |
+| `SEMOSS_COST_AWS_TAG` | Optional `Key=Value` | Count only resources with this tag. |
+| `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. |
 | `SEMOSS_COST_AUTOSYNC_DAYS` | Default `0` (off), max `90` | When set, a SEMOSS **administrator** sign-in starts a background catch-up that reads model and database metadata for every closed day in that look-back not already covered by a completed sync. It uses the signed-in administrator's own session; no credential is stored, so collection stops when that session ends (15 minutes). Today is never read, and a day read before it closed is re-read. Progress and failures appear under `autosync` in `/platform/status`. |
 
 URLs outside literal loopback require HTTPS. Local HTTP is allowed for
@@ -134,6 +140,110 @@ URLs outside literal loopback require HTTPS. Local HTTP is allowed for
 HTTPS deployment at a dedicated origin, such as `https://costs.example.org`;
 subpath hosting is not supported by this configuration. Keep native credentials
 out of command arguments, configuration examples, source control, and logs.
+
+### AWS usage estimates (no Cost Explorer or billing access)
+
+Some AWS accounts cannot use Cost Explorer or billing APIs, for example accounts in
+the `aws-us-gov` partition. The plugin can still estimate AWS cost from what the
+account **does** allow: read-only inventory and CloudWatch usage metrics, priced with AWS's
+published on-demand list prices. This is off by default and works in any AWS partition.
+
+It reads only metadata and metrics with the process's own AWS identity (the default
+credential chain, normally an instance or task role). It never accepts or stores access
+keys, and it never reads an invoice. Every figure is a **usage estimate at list price**:
+discounts, reservations, savings plans, credits, taxes and support are excluded, and a line
+with no price is unavailable, not zero.
+
+**1. Install the optional dependencies** (`boto3` to read AWS, `ijson` to read large price files):
+
+```bash
+uv sync --python 3.11 --frozen --extra aws
+```
+
+**2. Build a price catalog.** AWS publishes one price file per service and region. Download the
+ones you need from a machine that can reach them, then convert them into one small catalog:
+
+```bash
+REGION=us-gov-west-1   # use your region
+for offer in AmazonEC2 AmazonRDS AmazonS3 AmazonECS AmazonBedrock AmazonBedrockFoundationModels; do
+  curl -fsS -o "$offer.json" \
+    "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/$offer/current/$REGION/index.json"
+done
+uv run --frozen --extra aws python -m semoss_cost.aws_prices --out aws-prices.json --region "$REGION" \
+  --offer AmazonEC2=AmazonEC2.json --offer AmazonRDS=AmazonRDS.json --offer AmazonS3=AmazonS3.json \
+  --offer AmazonECS=AmazonECS.json --offer AmazonBedrock=AmazonBedrock.json \
+  --offer AmazonBedrockFoundationModels=AmazonBedrockFoundationModels.json
+```
+
+The EC2 file is several hundred MB; it is streamed, not loaded into memory. Copy `aws-prices.json`
+to the plugin host. Re-running with `--merge aws-prices.json` refreshes only the offers and
+regions you pass. If the host can reach the AWS Price List API with its own credentials, set
+`SEMOSS_COST_AWS_PRICE_API=true` to refresh prices at each sync; any failure keeps the stored
+catalog and is reported.
+
+**3. Turn it on:**
+
+```bash
+export SEMOSS_COST_AWS_ENABLED=true
+export SEMOSS_COST_AWS_REGIONS=us-gov-west-1
+export SEMOSS_COST_AWS_PRICE_FILE=/etc/semoss-cost/aws-prices.json
+# Optional: only count resources carrying this tag, so other workloads in the account are not included.
+export SEMOSS_COST_AWS_TAG=app=semoss
+# Optional: map a Bedrock model ID to its price-list name when it cannot be matched automatically.
+export SEMOSS_COST_AWS_BEDROCK_MODELS='us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0=Claude Sonnet 4.5'
+```
+
+**4. Grant read-only access** to the process's role. All actions are read-only; the last is only
+needed for `SEMOSS_COST_AWS_PRICE_API=true`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": [
+      "ec2:DescribeInstances", "ec2:DescribeVolumes",
+      "rds:DescribeDBInstances", "rds:ListTagsForResource",
+      "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
+      "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
+      "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics",
+      "pricing:GetProducts"
+    ],
+    "Resource": "*"
+  }]
+}
+```
+
+A SEMOSS administrator then opens **Integrations -> AWS usage estimates**, picks the dates and
+selects **Sync AWS usage**. A service the role cannot read is skipped and named in the notes; it
+never fails the other services. Sync closed days; each sync replaces the stored estimate for the
+days it covers.
+
+What is estimated, and how:
+
+| Service | Quantity observed | Priced as |
+| --- | --- | --- |
+| EC2 | Hours with CloudWatch samples, per instance (Linux or Windows, shared tenancy) | Instance type x hours |
+| EBS | Volume size from the day the volume was created | GB-month, prorated per day |
+| RDS | Running hours from CloudWatch; allocated storage while the instance exists | Instance class, engine and Single/Multi-AZ; storage type |
+| S3 | Average Standard-class size per bucket per day | GB-month with AWS's volume tiers shared across buckets |
+| Fargate | Current running task count x task CPU and memory, assumed constant for the day | vCPU-hours and GB-hours, x86 or ARM |
+| Bedrock | Input and output tokens per model per day | On-demand price per million tokens |
+
+Not estimated: provisioned IOPS and throughput, snapshots, requests, data transfer, S3 classes other
+than Standard, Fargate Spot, Savings Plan or Reserved pricing, Bedrock batch, cache, long-context and
+provisioned throughput, and anything not listed above. EC2 and RDS compute is counted only for hours
+with CloudWatch samples, so stopped hours are not billed (RDS storage still is). An RDS or EBS volume deleted before the sync is not seen. A Bedrock model
+is priced only when its ID matches a price-list name exactly after normalization or you map it.
+
+How it joins the rest of the plugin:
+
+- EC2, EBS, RDS, S3 and Fargate estimates become shared-cost pools named `aws-<service>`, allocated
+  across users by request count exactly like a pool you declare, in **Allocate shared infrastructure**,
+  budgets and forecasts. The allocation warns when the estimates cover fewer days than the window.
+- Bedrock is **not** allocated. It is account-level model spend that SEMOSS model calls are already
+  priced against through rates, so it is shown as a cross-check on those rates.
+- Personal users see only their own allocated share, never the AWS lines or pool totals.
 
 ### What your SEMOSS instance must provide
 
@@ -463,6 +573,9 @@ service. The synthetic demo and legacy operator API remain independent.
 | Invalid host or same-origin error | Use the exact `SEMOSS_COST_PUBLIC_URL`; do not interchange `localhost` and `127.0.0.1` or change the browser port. Check proxy host forwarding. |
 | Sign-in fails with "SEMOSS did not provide a CSRF token" | The SEMOSS instance has no CSRF filter. Enable it (`ENABLE_CSRF=true` in the SEMOSS container image), restart SEMOSS, and retry. See [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide). |
 | Service will not start: "Use HTTPS URLs, or literal loopback HTTP, without credentials" | `SEMOSS_COST_PLATFORM_URL` or `SEMOSS_COST_PUBLIC_URL` uses plain HTTP with a host other than `127.0.0.1` or `::1` (including `localhost`). Use HTTPS, or `127.0.0.1`. |
+| AWS sync says "No AWS price catalog" | Set `SEMOSS_COST_AWS_PRICE_FILE` to a catalog built with `python -m semoss_cost.aws_prices`, or enable the Price List API. See [AWS usage estimates](#aws-usage-estimates-no-cost-explorer-or-billing-access). |
+| An AWS service is "not estimated: AccessDenied" | Grant the process's role the read-only actions in the AWS section. Other services still estimate. |
+| An AWS line shows "Unavailable" | The catalog has no price for that resource (for example an unlisted instance type or a Bedrock model that needs mapping). Rebuild the catalog or set `SEMOSS_COST_AWS_BEDROCK_MODELS`. |
 | TLS verification fails | Check the SEMOSS hostname and trusted CA file. Do not turn verification off. |
 | HTTP 401 or 403 | Reauthenticate after expiry/restart; confirm native administrator status for admin operations and current application grants for personal reports. |
 | Empty usage or unavailable costs | Check tracking, sync dates, permissions, source quantities, and rates. A successful empty read does not prove there was no activity. |

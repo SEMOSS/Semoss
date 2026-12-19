@@ -9,6 +9,12 @@ dependencies = [
     "uvicorn>=0.34,<1",
 ]
 
+[project.optional-dependencies]
+aws = [
+    "boto3>=1.35,<2",
+    "ijson>=3.3,<4",
+]
+
 [dependency-groups]
 dev = [
     "mypy>=1.15,<2",
@@ -37,3 +43,6 @@ python_version = "3.11"
 strict = true
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+module = ["boto3", "ijson"]
+ignore_missing_imports = true

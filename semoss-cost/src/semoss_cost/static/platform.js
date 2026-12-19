@@ -71,7 +71,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["alerts", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["aws-totals", "aws-lines", "aws-notes", "alerts", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   byId("settings-json").value = "";
@@ -82,6 +82,41 @@ function clearPrivateWorkspace() {
   byId("application-access-note").textContent = "";
   accessControls();
 }
+
+async function loadAws(refresh = false) {
+  const info = await api("aws/status");
+  const panel = byId("aws");
+  if (!info.enabled) { panel.dataset.off = "true"; return; }
+  if (panel.dataset.off === "true") {
+    panel.dataset.off = "false";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+  const prices = info.prices
+    ? `Prices: ${info.prices.entries} entries, retrieved ${when(info.prices.retrieved_at)}.`
+    : "No price catalog loaded yet.";
+  byId("aws-status").textContent = `Regions: ${info.regions.join(", ")}${
+    info.tag ? `; only resources tagged ${info.tag[0]}=${info.tag[1]}` : ""}. ${prices} ${
+    info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
+  if (!refresh) return;
+  const result = await api("aws/estimates", "POST", windowValue());
+  table("aws-totals", ["Service", "Known estimate USD", "Lines without a price"],
+    Object.entries(result.totals).map(([service, item]) => [service, amount(item.known_usd), item.unpriced_lines]));
+  table("aws-lines", ["Day", "Service", "Resource", "Quantity", "Unit price", "Estimate USD", "How it was calculated"],
+    result.lines.map(line => [line.day, `${line.service}: ${line.component}`,
+      line.resource_name ? `${line.resource_name} (${line.resource_id})` : line.resource_id,
+      `${Number(line.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })} ${line.unit}`,
+      amount(line.unit_usd), amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
+  byId("aws-notes").replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("aws-sync").addEventListener("click", () => act(async () => {
+  const result = await api("aws/sync", "POST", {
+    window: windowValue(), include_open_day: byId("open-day").checked,
+  });
+  await loadAws(true);
+  await workspace.refresh();
+  byId("status").textContent = `AWS: ${result.lines} estimate lines, ${result.priced_lines} priced, ${
+    result.unpriced_lines} without a price.${result.notes.length ? ` ${result.notes.join(" ")}` : ""}`;
+}));
 
 async function loadStatus() {
   const source = await api("status");
@@ -242,6 +277,7 @@ async function enter(session) {
   byId("scope").value = "shared";
   accessControls();
   await loadStatus();
+  await loadAws(true).catch(() => { byId("aws").dataset.off = "true"; });
   if (session.is_admin) await loadControls();
   await loadApplications();
   await loadUsers();

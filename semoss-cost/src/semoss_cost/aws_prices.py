@@ -1,0 +1,480 @@
+"""AWS unit prices for estimating infrastructure and Bedrock cost without billing access.
+
+Prices come from AWS's published on-demand price lists, either as the offer files AWS
+publishes or through the Price List API. They are normalized into one small, versioned
+catalog. Everything derived from it is a usage estimate at list price: it excludes
+discounts, reservations, savings plans, credits, taxes and support, and is not an invoice.
+"""
+
+import json
+import re
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from pydantic import AwareDatetime, Field
+
+from semoss_cost.models import Model
+
+CATALOG_FORMAT: Literal["semoss-cost-aws-prices/1"] = "semoss-cost-aws-prices/1"
+MAX_ENTRIES = 200_000
+
+PriceService = Literal[
+    "ec2",
+    "ebs",
+    "rds",
+    "rds_storage",
+    "s3_standard",
+    "fargate_vcpu",
+    "fargate_gb",
+    "bedrock_input",
+    "bedrock_output",
+]
+PriceUnit = Literal["hour", "gb_month", "vcpu_hour", "gb_hour", "million_tokens"]
+OFFER_CODES = {
+    "AmazonEC2": ("ec2", "ebs"),
+    "AmazonRDS": ("rds", "rds_storage"),
+    "AmazonS3": ("s3_standard",),
+    "AmazonECS": ("fargate_vcpu", "fargate_gb"),
+    "AmazonBedrock": ("bedrock_input", "bedrock_output"),
+    "AmazonBedrockFoundationModels": ("bedrock_input", "bedrock_output"),
+}
+Money6 = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+
+
+class Tier(Model):
+    from_quantity: Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+    usd: Money6
+
+
+class PriceEntry(Model):
+    offer: str = Field(min_length=1, max_length=64)
+    service: PriceService
+    key: str = Field(min_length=1, max_length=256)
+    region: str = Field(min_length=1, max_length=64)
+    unit: PriceUnit
+    tiers: list[Tier] = Field(min_length=1, max_length=20)
+    label: str | None = Field(default=None, max_length=256)
+
+
+class PriceSource(Model):
+    offer_code: str
+    region: str
+    publication_date: str | None = None
+    origin: Literal["file", "api"]
+
+
+class PriceCatalog(Model):
+    format: Literal["semoss-cost-aws-prices/1"] = CATALOG_FORMAT
+    retrieved_at: AwareDatetime
+    sources: list[PriceSource] = Field(default_factory=list, max_length=200)
+    entries: list[PriceEntry] = Field(default_factory=list, max_length=MAX_ENTRIES)
+    note: str = (
+        "On-demand list prices. Discounts, reservations, savings plans, credits, taxes and "
+        "support are not included. Estimates, not invoices."
+    )
+
+    def entry(self, service: PriceService, key: str, region: str) -> PriceEntry | None:
+        for item in self.entries:
+            if item.service == service and item.key == key and item.region == region:
+                return item
+        return None
+
+    def merged(self, other: "PriceCatalog") -> "PriceCatalog":
+        """Combine catalogs: ``other`` replaces everything here from the same offer and region."""
+        refreshed = {(s.offer_code, s.region) for s in other.sources}
+        return PriceCatalog(
+            retrieved_at=max(self.retrieved_at, other.retrieved_at),
+            sources=[s for s in self.sources if (s.offer_code, s.region) not in refreshed]
+            + other.sources,
+            entries=[e for e in self.entries if (e.offer, e.region) not in refreshed]
+            + other.entries,
+        )
+
+
+class IndexedCatalog:
+    """Fast lookups over a catalog; build once per estimate run."""
+
+    def __init__(self, catalog: PriceCatalog) -> None:
+        self.catalog = catalog
+        self._index = {(e.service, e.key, e.region): e for e in catalog.entries}
+
+    def get(self, service: PriceService, key: str, region: str) -> PriceEntry | None:
+        return self._index.get((service, key, region))
+
+    def models(self, region: str) -> dict[str, str]:
+        """Normalized Bedrock model name -> display name, for models with both token prices."""
+        inputs = {
+            e.key: e.label
+            for e in self.catalog.entries
+            if e.service == "bedrock_input" and e.region == region
+        }
+        return {
+            e.key: inputs.get(e.key) or e.label or e.key
+            for e in self.catalog.entries
+            if e.service == "bedrock_output" and e.region == region and e.key in inputs
+        }
+
+
+def tiered_cost(quantity: Decimal, tiers: list[Tier]) -> Decimal:
+    """Cost of ``quantity`` where each tier prices only the quantity above its lower bound."""
+    ordered = sorted(tiers, key=lambda tier: tier.from_quantity)
+    total = Decimal(0)
+    for index, tier in enumerate(ordered):
+        upper = ordered[index + 1].from_quantity if index + 1 < len(ordered) else None
+        if quantity <= tier.from_quantity:
+            break
+        top = quantity if upper is None else min(quantity, upper)
+        total += (top - tier.from_quantity) * tier.usd
+    return total
+
+
+def money(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+
+
+def normalize_model(name: str) -> str:
+    """Compare Bedrock model names and IDs by letters and digits only."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def model_key_from_id(model_id: str) -> str:
+    """Reduce a Bedrock model or inference-profile ID to the comparable form of its name."""
+    base = model_id.split("/")[-1]
+    base = re.sub(r"^(?:[a-z]{2}(?:-[a-z]+)?\.)", "", base)  # inference-profile region prefix
+    base = re.sub(r"^[a-z0-9]+\.", "", base, count=1)  # provider prefix such as anthropic.
+    base = re.sub(r":\d+$", "", base)
+    base = re.sub(r"-v\d+$", "", base)
+    base = re.sub(r"-\d{8}$", "", base)
+    return normalize_model(base)
+
+
+_REGION_PREFIX = r"(?:[A-Z]{2,4}\d-)?"
+_FARGATE = re.compile(
+    rf"^{_REGION_PREFIX}Fargate-(?P<arm>ARM-)?(?P<what>vCPU|GB)-Hours(?::perCPU)?$"
+)
+_RDS_ENGINES = re.compile(r"[^a-z0-9]+")
+
+
+def _text(attributes: Mapping[str, Any], name: str) -> str:
+    value = attributes.get(name)
+    return value if isinstance(value, str) else ""
+
+
+def _classify(
+    offer: str, attributes: Mapping[str, Any], family: str | None
+) -> dict[str, Any] | None:
+    """Return the catalog identity for a product, or None when it is not one we price."""
+    region = _text(attributes, "regionCode")
+    usage = _text(attributes, "usagetype")
+    if offer == "AmazonEC2":
+        if family == "Compute Instance":
+            system = _text(attributes, "operatingSystem")
+            if (
+                _text(attributes, "tenancy") == "Shared"
+                and system in ("Linux", "Windows")
+                and _text(attributes, "preInstalledSw") == "NA"
+                and _text(attributes, "capacitystatus") == "Used"
+                and _text(attributes, "licenseModel") in ("", "No License required")
+            ):
+                key = f"{_text(attributes, 'instanceType')}|{system.lower()}"
+                return {"service": "ec2", "key": key, "region": region, "unit": "hour"}
+        if family == "Storage" and _text(attributes, "volumeApiName"):
+            return {
+                "service": "ebs",
+                "key": _text(attributes, "volumeApiName"),
+                "region": region,
+                "unit": "gb_month",
+            }
+    elif offer == "AmazonRDS":
+        engine = _RDS_ENGINES.sub("-", _text(attributes, "databaseEngine").lower()).strip("-")
+        option = "multi-az" if _text(attributes, "deploymentOption") == "Multi-AZ" else "single-az"
+        if _text(attributes, "deploymentOption") not in ("Single-AZ", "Multi-AZ"):
+            return None
+        if family == "Database Instance" and _text(attributes, "licenseModel") in (
+            "",
+            "No license required",
+        ):
+            key = f"{_text(attributes, 'instanceType')}|{engine}|{option}"
+            return {"service": "rds", "key": key, "region": region, "unit": "hour"}
+        if family == "Database Storage" and _text(attributes, "volumeType"):
+            key = f"{_text(attributes, 'volumeType')}|{engine}|{option}"
+            return {"service": "rds_storage", "key": key, "region": region, "unit": "gb_month"}
+    elif offer == "AmazonS3":
+        if family == "Storage" and _text(attributes, "volumeType") == "Standard":
+            if usage.endswith("TimedStorage-ByteHrs"):
+                return {
+                    "service": "s3_standard",
+                    "key": "standard",
+                    "region": region,
+                    "unit": "gb_month",
+                }
+    elif offer == "AmazonECS":
+        found = _FARGATE.match(usage)
+        if found:
+            arch = "arm" if found["arm"] else "x86"
+            vcpu = found["what"] == "vCPU"
+            return {
+                "service": "fargate_vcpu" if vcpu else "fargate_gb",
+                "key": arch,
+                "region": region,
+                "unit": "vcpu_hour" if vcpu else "gb_hour",
+            }
+    elif offer in ("AmazonBedrock", "AmazonBedrockFoundationModels"):
+        kind = _text(attributes, "inferenceType")
+        lowered = usage.lower()
+        if (
+            kind in ("Input tokens", "Output tokens")
+            and _text(attributes, "feature") in ("", "On-demand Inference")
+            and not any(word in lowered for word in ("long_ctx", "batch", "cache", "provisioned"))
+        ):
+            model = _text(attributes, "model")
+            if model:
+                return {
+                    "service": "bedrock_input" if kind == "Input tokens" else "bedrock_output",
+                    "key": normalize_model(model),
+                    "region": region,
+                    "unit": "million_tokens",
+                    "label": model,
+                }
+    return None
+
+
+_UNIT_SCALE = {"1K tokens": Decimal(1000), "1M tokens": Decimal(1)}
+_UNITS = {
+    "hour": {"Hrs", "hours", "Hour", "Hours"},
+    "gb_month": {"GB-Mo"},
+    "vcpu_hour": {"hours", "vCPU-Hours"},
+    "gb_hour": {"hours", "GB-Hours"},
+}
+
+
+def _tiers(unit: str, term: Mapping[str, Any]) -> list[Tier] | None:
+    tiers: list[Tier] = []
+    for dimension in term.get("priceDimensions", {}).values():
+        raw = dimension.get("pricePerUnit", {}).get("USD")
+        offered = dimension.get("unit", "")
+        if raw is None:
+            return None
+        try:
+            price = Decimal(raw)
+            begin = Decimal(str(dimension.get("beginRange", "0")))
+        except ArithmeticError:
+            return None
+        if unit == "million_tokens":
+            scale = _UNIT_SCALE.get(offered)
+            if scale is None:
+                return None
+            price *= scale
+        elif offered not in _UNITS[unit]:
+            return None
+        tiers.append(Tier(from_quantity=begin, usd=price))
+    return tiers or None
+
+
+def build_entries(
+    offer: str,
+    products: Mapping[str, Mapping[str, Any]],
+    on_demand: Mapping[str, Mapping[str, Any]],
+    *,
+    wanted_regions: set[str] | None = None,
+) -> list[PriceEntry]:
+    """Normalize classified products with their on-demand terms.
+
+    A key with more than one distinct price (for example a model offered at two list
+    prices) is dropped: an ambiguous price must show as unavailable, not be guessed.
+    """
+    found: dict[tuple[str, str, str], list[PriceEntry]] = {}
+    for sku, meta in products.items():
+        if wanted_regions is not None and meta["region"] not in wanted_regions:
+            continue
+        terms = on_demand.get(sku)
+        if not terms:
+            continue
+        for term in terms.values():
+            tiers = _tiers(meta["unit"], term)
+            if tiers is None:
+                continue
+            entry = PriceEntry(
+                offer=offer,
+                service=meta["service"],
+                key=meta["key"],
+                region=meta["region"],
+                unit=meta["unit"],
+                tiers=tiers,
+                label=meta.get("label"),
+            )
+            found.setdefault((entry.service, entry.key, entry.region), []).append(entry)
+            break
+    entries = []
+    for candidates in found.values():
+        prices = {json.dumps([t.model_dump(mode="json") for t in c.tiers]) for c in candidates}
+        if len(prices) == 1:
+            entries.append(candidates[0])
+    return sorted(entries, key=lambda e: (e.service, e.key, e.region))
+
+
+def _classified(
+    offer: str, items: Iterable[tuple[str, Mapping[str, Any]]]
+) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for sku, product in items:
+        meta = _classify(offer, product.get("attributes", {}), product.get("productFamily"))
+        if meta is not None and meta["region"]:
+            out[sku] = meta
+    return out
+
+
+def parse_offer(
+    offer: str, document: Mapping[str, Any], *, wanted_regions: set[str] | None = None
+) -> PriceCatalog:
+    """Parse an AWS offer document that is already in memory."""
+    if offer not in OFFER_CODES:
+        raise ValueError(f"Unsupported AWS offer: {offer}")
+    products = _classified(offer, document.get("products", {}).items())
+    entries = build_entries(
+        offer,
+        products,
+        document.get("terms", {}).get("OnDemand", {}),
+        wanted_regions=wanted_regions,
+    )
+    return _catalog(offer, document.get("publicationDate"), entries, "file")
+
+
+def parse_offer_file(
+    offer: str, path: Path, *, wanted_regions: set[str] | None = None
+) -> PriceCatalog:
+    """Stream a large AWS offer file (EC2's is several hundred MB) with constant memory."""
+    import ijson  # optional dependency, installed with the "aws" extra
+
+    if offer not in OFFER_CODES:
+        raise ValueError(f"Unsupported AWS offer: {offer}")
+    with path.open("rb") as handle:
+        publication = next(iter(ijson.items(handle, "publicationDate")), None)
+        handle.seek(0)
+        products = _classified(offer, ijson.kvitems(handle, "products"))
+        handle.seek(0)
+        terms = {
+            sku: value for sku, value in ijson.kvitems(handle, "terms.OnDemand") if sku in products
+        }
+    entries = build_entries(offer, products, terms, wanted_regions=wanted_regions)
+    return _catalog(offer, publication, entries, "file")
+
+
+def _catalog(
+    offer: str, publication: object, entries: list[PriceEntry], origin: Literal["file", "api"]
+) -> PriceCatalog:
+    regions = sorted({entry.region for entry in entries})
+    return PriceCatalog(
+        retrieved_at=datetime.now(UTC),
+        sources=[
+            PriceSource(
+                offer_code=offer,
+                region=region,
+                publication_date=publication if isinstance(publication, str) else None,
+                origin=origin,
+            )
+            for region in regions
+        ],
+        entries=entries,
+    )
+
+
+_API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
+    "AmazonEC2": [
+        [
+            ("productFamily", "Compute Instance"),
+            ("tenancy", "Shared"),
+            ("preInstalledSw", "NA"),
+            ("capacitystatus", "Used"),
+            ("operatingSystem", system),
+        ]
+        for system in ("Linux", "Windows")
+    ]
+    + [[("productFamily", "Storage")]],
+    "AmazonRDS": [
+        [("productFamily", "Database Instance")],
+        [("productFamily", "Database Storage")],
+    ],
+    "AmazonS3": [[("productFamily", "Storage")]],
+    "AmazonECS": [[("productFamily", "Compute")]],
+    "AmazonBedrock": [[]],
+    "AmazonBedrockFoundationModels": [[]],
+}
+
+
+def fetch_prices_api(pricing_client: Any, offer: str, region: str) -> PriceCatalog:
+    """Read prices through the Price List API.
+
+    The API is served from a small set of regions and may not accept every account's
+    credentials; callers treat any failure as "use the price file instead".
+    """
+    if offer not in OFFER_CODES:
+        raise ValueError(f"Unsupported AWS offer: {offer}")
+    products: dict[str, Mapping[str, Any]] = {}
+    terms: dict[str, Mapping[str, Any]] = {}
+    for extra in _API_FILTERS[offer]:
+        filters = [{"Type": "TERM_MATCH", "Field": "regionCode", "Value": region}] + [
+            {"Type": "TERM_MATCH", "Field": field, "Value": value} for field, value in extra
+        ]
+        token: str | None = None
+        while True:
+            request: dict[str, Any] = {"ServiceCode": offer, "Filters": filters, "MaxResults": 100}
+            if token:
+                request["NextToken"] = token
+            page = pricing_client.get_products(**request)
+            for raw in page.get("PriceList", []):
+                item = json.loads(raw) if isinstance(raw, str) else raw
+                sku = item["product"]["sku"]
+                products[sku] = item["product"]
+                terms[sku] = item.get("terms", {}).get("OnDemand", {})
+            token = page.get("NextToken")
+            if not token:
+                break
+    classified = _classified(offer, products.items())
+    entries = build_entries(offer, classified, terms, wanted_regions={region})
+    return _catalog(offer, None, entries, "api")
+
+
+def load_catalog(path: Path) -> PriceCatalog:
+    return PriceCatalog.model_validate_json(path.read_text())
+
+
+def save_catalog(catalog: PriceCatalog, path: Path) -> None:
+    path.write_text(catalog.model_dump_json(indent=1))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Build or extend a price catalog from AWS offer files.
+
+    Example: python -m semoss_cost.aws_prices --out prices.json \\
+        --offer AmazonS3=AmazonS3.json --offer AmazonEC2=AmazonEC2.json --region us-gov-west-1
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="semoss_cost.aws_prices", description=main.__doc__)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--offer", action="append", default=[], metavar="CODE=FILE", help="offer code and file"
+    )
+    parser.add_argument("--region", action="append", default=[], help="keep only these regions")
+    parser.add_argument("--merge", type=Path, help="existing catalog to extend")
+    args = parser.parse_args(argv)
+    catalog = load_catalog(args.merge) if args.merge else None
+    for spec in args.offer:
+        code, _, file = spec.partition("=")
+        if not file:
+            parser.error("--offer needs CODE=FILE")
+        part = parse_offer_file(code, Path(file), wanted_regions=set(args.region) or None)
+        catalog = part if catalog is None else catalog.merged(part)
+    if catalog is None:
+        parser.error("give at least one --offer or --merge")
+    save_catalog(catalog, args.out)
+    print(f"{len(catalog.entries)} prices from {len(catalog.sources)} sources -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
