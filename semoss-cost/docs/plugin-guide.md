@@ -135,6 +135,31 @@ HTTPS deployment at a dedicated origin, such as `https://costs.example.org`;
 subpath hosting is not supported by this configuration. Keep native credentials
 out of command arguments, configuration examples, source control, and logs.
 
+### What your SEMOSS instance must provide
+
+Sign-in and every upstream write call use SEMOSS's own session and CSRF token, so
+two things must be true before the plugin can connect:
+
+1. **SEMOSS must have its CSRF filter enabled.** The plugin asks
+   `/api/config/fetchCsrf` for an `X-CSRF-Token` before it signs in. An instance
+   without the filter does not return one, and sign-in fails with "SEMOSS did not
+   provide a CSRF token." In the SEMOSS container image the filter is off unless
+   you set `ENABLE_CSRF=true` in the container environment (the image's
+   `setCSRF.sh` then turns it on in `web.xml` at start-up). Restart the SEMOSS
+   container after changing it. Other deployments need the equivalent CSRF filter
+   active in the Monolith `web.xml`.
+2. **`SEMOSS_COST_PLATFORM_URL` must be HTTPS, or HTTP to a literal `127.0.0.1` or
+   `::1`.** The same rule applies to `SEMOSS_COST_PUBLIC_URL`. The name
+   `localhost` is not a literal loopback address, so
+   `http://localhost:9090/Monolith` is rejected at start-up with "Use HTTPS URLs,
+   or literal loopback HTTP, without credentials." For a SEMOSS on your own
+   machine, either use `http://127.0.0.1:<port>/Monolith`, or put a TLS proxy in
+   front of it and point `SEMOSS_COST_PLATFORM_CA` at the certificate you trust.
+   Do not turn certificate verification off.
+
+Native sessions last 15 minutes. After that the administrator or user signs in
+again.
+
 Settings are read at startup. Update the process manager's environment and
 restart the cost process to apply changes.
 
@@ -436,6 +461,8 @@ service. The synthetic demo and legacy operator API remain independent.
 | Native menu is absent | Confirm the modified frontend was built/deployed, its `cost-plugin.json` is served beside `index.html`, and the file is enabled. Check browser errors and refresh. |
 | Menu appears but the plugin is unavailable | The menu does not start the service. Check the URL, service process, and service-side flag independently. |
 | Invalid host or same-origin error | Use the exact `SEMOSS_COST_PUBLIC_URL`; do not interchange `localhost` and `127.0.0.1` or change the browser port. Check proxy host forwarding. |
+| Sign-in fails with "SEMOSS did not provide a CSRF token" | The SEMOSS instance has no CSRF filter. Enable it (`ENABLE_CSRF=true` in the SEMOSS container image), restart SEMOSS, and retry. See [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide). |
+| Service will not start: "Use HTTPS URLs, or literal loopback HTTP, without credentials" | `SEMOSS_COST_PLATFORM_URL` or `SEMOSS_COST_PUBLIC_URL` uses plain HTTP with a host other than `127.0.0.1` or `::1` (including `localhost`). Use HTTPS, or `127.0.0.1`. |
 | TLS verification fails | Check the SEMOSS hostname and trusted CA file. Do not turn verification off. |
 | HTTP 401 or 403 | Reauthenticate after expiry/restart; confirm native administrator status for admin operations and current application grants for personal reports. |
 | Empty usage or unavailable costs | Check tracking, sync dates, permissions, source quantities, and rates. A successful empty read does not prove there was no activity. |
