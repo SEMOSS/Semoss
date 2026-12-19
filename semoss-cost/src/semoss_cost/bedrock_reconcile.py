@@ -18,14 +18,12 @@ from pydantic import Field
 from semoss_cost.aws_prices import model_key_from_id, normalize_model
 from semoss_cost.aws_usage import AwsDayLine, AwsSettings
 from semoss_cost.models import Model
-from semoss_cost.semoss_usage import NativeUsageRow, SyncWindow, native_totals
+from semoss_cost.semoss_usage import UNKNOWN_MODEL, NativeUsageRow, SyncWindow, native_totals
 
 Status = Literal["matched", "semoss_only", "bedrock_only"]
 Verdict = Literal["agrees", "differs", "incomplete", "one_side_only"]
 Check = Literal["agrees", "differs", "unknown"]
 HUNDRED = Decimal(100)
-# The engine name the SEMOSS connector files calls under when a log row carries no MODEL_ID.
-UNKNOWN_MODEL = "unknown-model"
 
 
 class SemossSide(Model):
