@@ -2,7 +2,7 @@ import json
 import os
 import secrets
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -398,6 +398,39 @@ def create_platform_app(
             ],
         }
 
+    def refresh_names(client: PlatformClient) -> None:
+        """Best effort: names are display-only, so a failed read never fails a sync."""
+        dimensions: tuple[tuple[Literal["app", "engine"], str], ...] = (
+            ("app", "application"),
+            ("engine", "engine"),
+        )
+        for dimension, label in dimensions:
+            try:
+                found = client.entity_names(dimension)
+            except ConnectorError:
+                continue
+            ledger.save_names(SOURCE, label, found)
+
+    def names_for(
+        access: Access, applications: Iterable[str | None], engines: Iterable[str | None]
+    ) -> dict[str, str]:
+        """Display names for IDs already present in rows the caller may see.
+
+        Application names follow the same access rule as application rows; an
+        application the caller cannot open is never named.
+        """
+        allowed = allowed_applications(access)
+        app_ids = {
+            item
+            for item in applications
+            if item is not None and (allowed is None or item in allowed)
+        }
+        engine_ids = {item for item in engines if item is not None}
+        return {
+            **ledger.names(SOURCE, "engine", engine_ids),
+            **ledger.names(SOURCE, "application", app_ids),
+        }
+
     def collect(
         client: PlatformClient, kind: Kind, window: SyncWindow, include_open_day: bool
     ) -> dict[str, int | str]:
@@ -422,7 +455,7 @@ def create_platform_app(
             events = QueryConnector(source, transport=transport).fetch_queries(
                 window, now=now(), include_open_day=include_open_day
             )
-        return ledger.import_events(
+        result = ledger.import_events(
             SOURCE,
             config.pixel_url,
             config.timezone,
@@ -432,6 +465,8 @@ def create_platform_app(
             controls,
             expected_revision=revision,
         )
+        refresh_names(client)
+        return result
 
     @app.post("/platform/sync/{kind}")
     def sync(
@@ -529,7 +564,13 @@ def create_platform_app(
             progress.append(
                 summarize_budget(budget, rows, shares, now=now()).model_dump(mode="json")
             )
+        insights = overview.insights if overview else []
         return {
+            "names": names_for(
+                access,
+                [],
+                [item.resource_id for item in insights if item.kind in ("model", "database")],
+            ),
             "usage": overview.model_dump(mode="json") if overview else None,
             "source": {
                 "state": "imported" if syncs else "not_synced",
@@ -585,7 +626,9 @@ def create_platform_app(
                 or (selection.kind == "resource" and row.model_id == selection.id)
             )
         ]
-        return compare_models(rows, native)
+        comparison = compare_models(rows, native)
+        comparison.names = names_for(access, [], [item.model_id for item in comparison.models])
+        return comparison
 
     @app.post("/platform/usage")
     def usage(
@@ -612,8 +655,16 @@ def create_platform_app(
             )
             groups.setdefault(key, []).append(row)
         ordered = sorted(groups, key=lambda key: tuple(value or "" for value in key))
+        shown = rows[body.offset : body.offset + body.limit]
+        names = names_for(
+            access,
+            [row.event.application_id for row in rows],
+            [row.event.resource_id for row in rows if row.event.kind in ("model", "database")],
+        )
+        by_name = body.group_by in ("application", "resource")
         return {
             "source": SOURCE,
+            "names": names,
             "synthetic": False,
             "completeness": "unknown",
             "totals": summarize_costs(rows).model_dump(mode="json"),
@@ -621,8 +672,12 @@ def create_platform_app(
             "groups": [
                 {
                     "label": " / ".join(
-                        value if value is not None else "[unassigned]" for value in key
+                        (names.get(value, value) if by_name and position == 0 else value)
+                        if value is not None
+                        else "[unassigned]"
+                        for position, value in enumerate(key)
                     ),
+                    "key": list(key),
                     "totals": summarize_costs(groups[key]).model_dump(mode="json"),
                 }
                 for key in ordered[: body.limit]
@@ -631,9 +686,7 @@ def create_platform_app(
             "next_offset": (
                 body.offset + body.limit if body.offset + body.limit < len(rows) else None
             ),
-            "events": [
-                row.model_dump(mode="json") for row in rows[body.offset : body.offset + body.limit]
-            ],
+            "events": [row.model_dump(mode="json") for row in shown],
             "notes": [
                 "Recorded costs, estimated usage and shared allocations are separate cost views.",
                 "Model events are logged responses; "
@@ -779,6 +832,9 @@ def create_platform_app(
             "groups": GROUP_LABELS,
             "metrics": METRIC_LABELS,
             "default": definition.model_dump(mode="json"),
+            "names": names_for(
+                access, [row.application_id for row in rows], [row.model_id for row in rows]
+            ),
             "applications": sorted({row.application_id for row in rows if row.application_id}),
             "models": sorted({row.model_id for row in rows}),
             "users": sorted(
@@ -803,6 +859,17 @@ def create_platform_app(
         rows, synced_at = model_rows(access, definition, scope)
         result = build_report(definition, rows)
         result.last_sync_at = synced_at
+        result.names = names_for(
+            access,
+            [row.application_id for row in rows],
+            [row.model_id for row in rows],
+        )
+        if definition.group_by in ("application", "model"):
+            for group in result.groups:
+                group.label = " / ".join(
+                    result.names.get(value, value) if value is not None else "[unassigned]"
+                    for value in group.key
+                )
         return result
 
     @app.get("/platform/report-views")

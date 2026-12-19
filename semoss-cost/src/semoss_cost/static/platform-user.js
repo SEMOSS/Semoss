@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, callPlatform, option, renderAlerts, renderUsage, table, withFeedback } from "./platform-ui.js";
+import { amount, applicationOptions, callPlatform, option, renderAlerts, renderUsage, table, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
 let csrf = "";
@@ -54,9 +54,7 @@ async function applications(append = false) {
   const result = await api(`applications?${params}`);
   if (!append) byId("application").replaceChildren(option("", "All my authorized usage"));
   const existing = new Set([...byId("application").options].map(item => item.value));
-  for (const item of result.applications) {
-    if (!existing.has(item.id)) byId("application").append(option(item.id, `${item.name} (${item.id})`));
-  }
+  byId("application").append(...applicationOptions(result.applications.filter(item => !existing.has(item.id))));
   applicationOffset = result.next_offset;
 }
 async function alerts() {

@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, callPlatform, cards, option, renderAlerts, renderUsage, table, when, withFeedback } from "./platform-ui.js";
+import { amount, applicationOptions, callPlatform, cards, option, renderAlerts, renderUsage, table, when, withFeedback } from "./platform-ui.js";
 import { mountWorkspace, usageQuery } from "./platform-workspace.js";
 
 let principal = null;
@@ -106,7 +106,7 @@ async function report() {
   byId("pagination").textContent = `${eventOffset + (result.events.length ? 1 : 0)}-${
     eventOffset + result.events.length} of ${result.total_events} authorized items. Totals cover all items.`;
   byId("resource-ids").replaceChildren(...[...new Set(result.events.map(row => row.event.resource_id))]
-    .map(id => option(id, id)));
+    .map(id => option(id, result.names?.[id] ?? id)));
   byId("status").textContent = `Report updated: ${totals.events} operations; ${result.total_groups} groups.
     ${totals.unassigned_applications} operations lack application attribution;
     ${totals.missing_query_durations} queries lack elapsed time. At most 100 groups shown; line items are paginated.`;
@@ -175,13 +175,11 @@ async function loadApplications(append = false) {
   const result = await api(`applications?${params}`);
   if (!append) byId("grant-application").replaceChildren();
   const existing = new Set([...byId("grant-application").options].map(item => item.value));
-  for (const item of result.applications) {
-    if (!existing.has(item.id)) {
-      const entry = option(item.id, `${item.name} (${item.id})`);
-      entry.dataset.public = String(item.global_access);
-      byId("grant-application").append(entry);
-    }
-  }
+  const fresh = result.applications.filter(item => !existing.has(item.id));
+  applicationOptions(fresh).forEach((entry, index) => {
+    entry.dataset.public = String(fresh[index].global_access);
+    byId("grant-application").append(entry);
+  });
   applicationOffset = result.next_offset;
   memberOffset = 0;
   await loadMembers();

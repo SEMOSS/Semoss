@@ -25,6 +25,9 @@ from semoss_cost.semoss_connector import (
 )
 from semoss_cost.semoss_usage import SemossIdentity
 
+CATALOG_PAGE_SIZE = 100
+CATALOG_MAX_PAGES = 20
+
 
 class PlatformSettings(Model):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -155,6 +158,28 @@ class PlatformClient:
             raise ConnectorError(
                 "invalid_response", "SEMOSS returned incompatible metadata."
             ) from exc
+
+    def entity_names(self, dimension: Literal["app", "engine"]) -> dict[str, str]:
+        """Read SEMOSS's admin-only ID-to-name catalog for applications or engines."""
+        names: dict[str, str] = {}
+        for page in range(CATALOG_MAX_PAGES):
+            output = self.pixel(
+                "AdminGetEnterpriseUsageFilterOptions("
+                f'dimension=["{dimension}"],limit=[{CATALOG_PAGE_SIZE}],'
+                f"offset=[{page * CATALOG_PAGE_SIZE}]);"
+            )
+            rows = output.get("rows") if isinstance(output, dict) else None
+            if not isinstance(rows, list):
+                raise ConnectorError("invalid_response", "SEMOSS returned an invalid name catalog.")
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                entity_id, name = row.get("ENTITY_ID"), row.get("ENTITY_NAME")
+                if isinstance(entity_id, str) and isinstance(name, str) and entity_id and name:
+                    names[entity_id[:512]] = name[:512]
+            if not (isinstance(output, dict) and output.get("hasMore") is True):
+                break
+        return names
 
     def source(self) -> SemossSource:
         cookie = self.client.build_request("POST", self.settings.pixel_url).headers.get("cookie")
