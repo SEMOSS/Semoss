@@ -269,7 +269,7 @@ Settings:
 - `SEMOSS_COST_AWS_ENABLED` (default `false`) and related `SEMOSS_COST_AWS_*` settings estimate AWS
   infrastructure and Bedrock cost from read-only inventory and CloudWatch metrics when Cost Explorer
   and billing are unavailable. Install with `uv sync --extra aws`. Estimates are at list price and are
-  not invoices. See [AWS usage estimates](docs/plugin-guide.md#aws-usage-estimates-no-cost-explorer-or-billing-access).
+  not invoices. A Bedrock check compares them with the usage SEMOSS recorded per model. See [AWS usage estimates](docs/plugin-guide.md#aws-usage-estimates-no-cost-explorer-or-billing-access).
 - `SEMOSS_COST_PUBLIC_URL`: exact browser origin, default `http://127.0.0.1:8767`.
   Host and write-origin checks use this value.
 - `SEMOSS_COST_PLATFORM_CA`: optional trusted CA file; TLS verification is never

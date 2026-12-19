@@ -133,6 +133,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AWS_PRICE_API` | Default `false` | Also refresh prices from the AWS Price List API at each sync. |
 | `SEMOSS_COST_AWS_TAG` | Optional `Key=Value` | Count only resources with this tag. |
 | `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. |
+| `SEMOSS_COST_AWS_BEDROCK_ENGINES` | Optional `engine-id=bedrock-model-id;...` | Pair a SEMOSS model engine with a Bedrock model when their names do not match, for the Bedrock check. |
 | `SEMOSS_COST_AUTOSYNC_DAYS` | Default `0` (off), max `90` | When set, a SEMOSS **administrator** sign-in starts a background catch-up that reads model and database metadata for every closed day in that look-back not already covered by a completed sync. It uses the signed-in administrator's own session; no credential is stored, so collection stops when that session ends (15 minutes). Today is never read, and a day read before it closed is re-read. Progress and failures appear under `autosync` in `/platform/status`. |
 
 URLs outside literal loopback require HTTPS. Local HTTP is allowed for
@@ -243,6 +244,27 @@ How it joins the rest of the plugin:
   budgets and forecasts. The allocation warns when the estimates cover fewer days than the window.
 - Bedrock is **not** allocated. It is account-level model spend that SEMOSS model calls are already
   priced against through rates, so it is shown as a cross-check on those rates.
+
+#### Bedrock check against SEMOSS
+
+Under the AWS estimates, **Bedrock check against SEMOSS** (administrators only; also
+`POST /platform/aws/bedrock-reconciliation` with `{"window": ..., "tolerance_percent": "5"}`) lines up what
+SEMOSS recorded for each model with what CloudWatch counted for the same model and dates:
+input and output tokens, SEMOSS recorded USD, and the Bedrock estimate in USD, with the gap
+(Bedrock minus SEMOSS, as a percentage of SEMOSS) for each. It needs a SEMOSS model sync and an AWS
+sync for the dates, and it is shown per model and per day.
+
+- Models match by name: a SEMOSS engine called `Claude Sonnet 4.5` matches the Bedrock model
+  `anthropic.claude-sonnet-4-5-...`. If names differ, set `SEMOSS_COST_AWS_BEDROCK_ENGINES`
+  (`engine-id=bedrock-model-id`). `SEMOSS_COST_AWS_BEDROCK_MODELS` still maps Bedrock IDs to price-list names.
+- A row is **Agrees** when both token counts and the USD figures are within the tolerance
+  (default 5%), **Differs** when any is not, **Incomplete data** when a value is unknown, and
+  **Only one side** when a model has usage in just one place. A missing value is unknown, never zero:
+  SEMOSS calls with no recorded cost or no tokens, and Bedrock lines with no price, make that comparison unknown.
+- A gap is a prompt to look, not proof of an error. Bedrock counts every caller in the account and
+  region, SEMOSS models can run on another provider, Bedrock input tokens exclude cache reads and
+  writes, and prompt caching, batch and long-context pricing are not estimated.
+- SEMOSS calls logged without a model are shown under `unknown-model` and cannot be matched.
 - Personal users see only their own allocated share, never the AWS lines or pool totals.
 
 ### What your SEMOSS instance must provide

@@ -132,6 +132,19 @@
       <div class="report-table"><table id="aws-totals"><caption>Estimate by service</caption></table></div>
       <div class="report-table"><table id="aws-lines"><caption>Estimate lines (first 500 for the dates)</caption></table></div>
       <ul id="aws-notes" class="notes"></ul>
+      <h3>Bedrock check against SEMOSS</h3>
+      <p class="note">Compares the model cost and tokens SEMOSS recorded with the Bedrock tokens CloudWatch counted
+        for the same dates, per model. Models match by name unless you map them. Bedrock counts every caller in
+        the account, so a model also used outside SEMOSS will show more Bedrock usage. A gap is a prompt to look,
+        not proof of an error.</p>
+      <div class="toolbar">
+        <label>Flag gaps above <input id="bedrock-tolerance" type="number" min="0" max="100" step="1" value="5"> %</label>
+        <button type="button" id="bedrock-refresh">Compare Bedrock with SEMOSS</button>
+      </div>
+      <p id="bedrock-summary" class="note"></p>
+      <div class="report-table"><table id="bedrock-models"><caption>Per model for the dates</caption></table></div>
+      <div class="report-table"><table id="bedrock-days"><caption>Per model per day</caption></table></div>
+      <ul id="bedrock-notes" class="notes"></ul>
     </section>
     <section id="allocation" class="panel pricing-section" data-page="explorer">
       <h2>Allocate shared infrastructure</h2>

@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -37,6 +38,7 @@ from semoss_cost.aws_usage import (
     totals_by_service,
 )
 from semoss_cost.aws_usage import Session as AwsSession
+from semoss_cost.bedrock_reconcile import reconcile
 from semoss_cost.budgets import BudgetAlert, evaluate_budgets
 from semoss_cost.costing import (
     ControlSettings,
@@ -90,6 +92,11 @@ class Login(Model):
 class SyncRequest(Model):
     window: SyncWindow
     include_open_day: bool = False
+
+
+class ReconcileRequest(Model):
+    window: SyncWindow
+    tolerance_percent: Decimal = Field(default=Decimal(5), ge=0, le=100, allow_inf_nan=False)
 
 
 Issue = Literal["unpriced", "failed", "unassigned_application"]
@@ -972,6 +979,30 @@ def create_platform_app(
                 "A line with no price is unavailable, not zero, and is left out of totals.",
             ],
         }
+
+    @app.post("/platform/aws/bedrock-reconciliation")
+    def bedrock_reconciliation(
+        body: ReconcileRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled:
+            raise HTTPException(status_code=404, detail="AWS estimates are not enabled")
+        try:
+            rows, _ = ledger.read_semoss_usage(SOURCE, body.window, None)
+        except MissingEntity:
+            raise HTTPException(
+                status_code=409,
+                detail="Sync SEMOSS model usage first: there is nothing to compare Bedrock with.",
+            ) from None
+        names = ledger.names(SOURCE, "engine", {row.model_id for row in rows})
+        result = reconcile(
+            rows,
+            ledger.aws_lines(body.window),
+            window=body.window,
+            names=names,
+            settings=aws_config,
+            tolerance_percent=body.tolerance_percent,
+        )
+        return result.model_dump(mode="json")
 
     @app.get("/platform/report-options")
     def report_options(
