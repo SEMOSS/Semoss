@@ -1,4 +1,5 @@
 import calendar
+from collections.abc import Sequence
 from datetime import date, timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, localcontext
 
@@ -52,14 +53,24 @@ def _subject(pool: CostPool, event: CostEvent) -> Scope | None:
     return Scope(kind=pool.group_by, id=identifier) if identifier is not None else None
 
 
+ExtraPool = tuple[CostPool, Decimal]
+
+
 def allocate(
-    controls: StoredControls, window: SyncWindow, events: list[CostEvent]
+    controls: StoredControls,
+    window: SyncWindow,
+    events: list[CostEvent],
+    extra: Sequence[ExtraPool] = (),
 ) -> AllocationResult:
+    """Split declared pools, plus ``extra`` pools whose window amount is already known."""
     result = AllocationResult()
     with localcontext() as context:
         context.prec = 50
-        for pool in controls.definition.pools:
-            amount = prorate_monthly(pool.monthly_usd, window.start, window.end)
+        pools = [
+            (pool, prorate_monthly(pool.monthly_usd, window.start, window.end))
+            for pool in controls.definition.pools
+        ] + list(extra)
+        for pool, amount in pools:
             result.pool_total_usd += amount
             weights: dict[str, Decimal] = {}
             subjects: dict[str, Scope | None] = {}

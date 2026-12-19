@@ -135,7 +135,7 @@ export function mountShell(session, { reports = false, logout } = {}) {
       else anchor.removeAttribute("aria-current");
     });
     document.querySelectorAll("[data-page]").forEach(section => {
-      section.hidden = !section.dataset.page.split(" ").includes(page[0]);
+      section.hidden = section.dataset.off === "true" || !section.dataset.page.split(" ").includes(page[0]);
     });
     const filters = byId("context-details");
     if (filters) filters.open = page[0] === "explorer" || page[0] === "integrations";
