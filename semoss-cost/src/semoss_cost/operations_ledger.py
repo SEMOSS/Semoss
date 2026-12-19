@@ -50,6 +50,11 @@ class OperationsLedger(Ledger):
                     resolved INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS budget_alert_scope ON budget_alerts(scope);
+                CREATE TABLE IF NOT EXISTS entity_names (
+                    source_id TEXT NOT NULL, dimension TEXT NOT NULL, entity_id TEXT NOT NULL,
+                    name TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    PRIMARY KEY (source_id, dimension, entity_id)
+                );
                 CREATE TABLE IF NOT EXISTS allocation_runs (
                     id TEXT PRIMARY KEY, controls_version INTEGER NOT NULL,
                     window TEXT NOT NULL, input_digest TEXT NOT NULL, result TEXT NOT NULL
@@ -100,6 +105,32 @@ class OperationsLedger(Ledger):
             )
             db.execute("UPDATE budget_alerts SET resolved=1")
         return result
+
+    def save_names(self, source_id: str, dimension: str, names: dict[str, str]) -> None:
+        """Remember display names SEMOSS reported; a later read replaces an earlier one."""
+        stamp = datetime.now(UTC).isoformat()
+        with self._db() as db:
+            db.executemany(
+                "INSERT INTO entity_names(source_id, dimension, entity_id, name, updated_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(source_id, dimension, entity_id) "
+                "DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
+                [(source_id, dimension, key, name, stamp) for key, name in names.items()],
+            )
+
+    def names(self, source_id: str, dimension: str, ids: set[str]) -> dict[str, str]:
+        found: dict[str, str] = {}
+        wanted = sorted(ids)
+        with self._db() as db:
+            for start in range(0, len(wanted), 500):
+                chunk = wanted[start : start + 500]
+                marks = ",".join("?" * len(chunk))
+                rows = db.execute(
+                    "SELECT entity_id, name FROM entity_names "
+                    f"WHERE source_id=? AND dimension=? AND entity_id IN ({marks})",
+                    (source_id, dimension, *chunk),
+                ).fetchall()
+                found.update({str(row["entity_id"]): str(row["name"]) for row in rows})
+        return found
 
     def operation_revision(self, source_id: str, kind: Kind) -> str:
         with self._db() as db:

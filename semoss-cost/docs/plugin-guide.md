@@ -467,6 +467,7 @@ service. The synthetic demo and legacy operator API remain independent.
 | HTTP 401 or 403 | Reauthenticate after expiry/restart; confirm native administrator status for admin operations and current application grants for personal reports. |
 | Empty usage or unavailable costs | Check tracking, sync dates, permissions, source quantities, and rates. A successful empty read does not prove there was no activity. |
 | Existing amounts do not change after a rate update | Stored valuation snapshots are intentional; rate changes do not perform historical repricing. |
+| An ID shows instead of a model or application name | Names are read from SEMOSS's administrator catalog (`AdminGetEnterpriseUsageFilterOptions`) each time an administrator syncs. Sync again as an administrator; a SEMOSS version without that catalog, or a failed read, leaves the ID visible and never fails the sync. Application names are shown only for applications the signed-in user can currently open. Hover a name to see its ID. |
 | Query usage has no application | The query-tracking source does not provide an application ID. It remains unassigned. |
 | Home shows no data yet | An administrator must sync metadata in Integrations. A successful empty import still does not establish zero spend. |
 | A review is no longer visible | Check the selected dates, reporting scope, filter and status. Reviews belong to an evidence scope; they do not carry into another scope. |

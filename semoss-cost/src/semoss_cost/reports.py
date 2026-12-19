@@ -85,6 +85,7 @@ class StoredReportView(Model):
 
 class ReportGroup(Model):
     label: str
+    key: list[str | None] = Field(default_factory=list)
     values: dict[Metric, Decimal | int | None]
 
 
@@ -98,6 +99,7 @@ class CustomReport(Model):
     coverage: NativeTotals
     last_sync_at: AwareDatetime | None = None
     completeness: Literal["unknown"] = "unknown"
+    names: dict[str, str] = Field(default_factory=dict)
     note: str = (
         "USD model costs, not invoices. Unknown is not zero. Totals include every matching group, "
         "even when the display limit hides groups. Cache/thinking tokens are not additive tokens. "
@@ -155,6 +157,7 @@ def build_report(
     groups = [
         ReportGroup(
             label=" / ".join(value if value is not None else "[unassigned]" for value in key),
+            key=list(key),
             values=_metrics(events, definition.metrics),
         )
         for key, events in grouped.items()

@@ -1,6 +1,8 @@
 import { byId } from "./shared.js";
 import { amount, cards, option, table, when } from "./platform-ui.js";
 
+const shownName = (names, id) => names?.[id] ?? id;
+
 const pages = [
   ["home", "Home", "A clear view of your usage, cost evidence and next steps.", "M3 10 12 3l9 7v11h-6v-7H9v7H3Z"],
   ["explorer", "Cost Explorer", "Follow a cost from its daily trend to the operation that produced it.", "M4 20V10m8 10V4m8 16v-7"],
@@ -283,13 +285,20 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
     }
     element.value = stored[id];
   }
+  const filterName = filter => {
+    if (filter.kind === "application") {
+      const chosen = byId("application")?.selectedOptions[0];
+      return chosen && chosen.value === filter.id ? chosen.textContent : filter.id;
+    }
+    return shownName({ ...comparison?.names, ...latest?.names }, filter.id);
+  };
   const updateContext = () => {
     byId("context-scope").textContent = byId("scope")?.value === "shared" ? "All users / administrator" : "My usage only";
     const query = usageQuery();
     byId("context-summary").textContent = `${query.window.start} to ${query.window.end} (exclusive, UTC) / ${
       byId("kind").selectedOptions[0].textContent}${
       byId("issue").value ? ` / ${byId("issue").selectedOptions[0].textContent}` : ""} / ${
-      query.filter.kind === "deployment" ? "All authorized resources" : `${query.filter.kind}: ${query.filter.id}`}`;
+      query.filter.kind === "deployment" ? "All authorized resources" : `${query.filter.kind}: ${filterName(query.filter)}`}`;
     const resource = byId("filter-kind").value === "resource";
     if (byId("application")) {
       byId("application").closest("label").hidden = resource;
@@ -395,7 +404,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
       return;
     }
     const sorts = {
-      model_id: (a, b) => a.model_id.localeCompare(b.model_id),
+      model_id: (a, b) => shownName(comparison.names, a.model_id).localeCompare(shownName(comparison.names, b.model_id)),
       responses: (a, b) => b.responses - a.responses,
       recorded: (a, b) => Number(b.avg_recorded_usd ?? -1) - Number(a.avg_recorded_usd ?? -1),
       latency: (a, b) => Number(b.latency.median_ms ?? -1) - Number(a.latency.median_ms ?? -1),
@@ -409,10 +418,10 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
     };
     const percent = value => value === null ? "Unavailable" : `${(Number(value) * 100).toFixed(1)}%`;
     const rows = [...comparison.models].sort(sorts[byId("model-sort").value]).map(item => {
-      const name = text("button", item.model_id);
+      const name = text("button", shownName(comparison.names, item.model_id));
       name.type = "button";
       name.className = "link-button";
-      name.title = "Open this model's operations in Explorer";
+      name.title = `Open this model's operations in Explorer (ID: ${item.model_id})`;
       name.addEventListener("click", () => openExplorer({ kind: "model", resource: item.model_id }));
       return [name,
         stacked(String(item.responses), item.sample === "small" ? "small sample" : "adequate sample"),
@@ -435,7 +444,7 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
       card.className = "insight-card";
       card.dataset.insightId = item.id;
       card.append(text("span", displayState(item.category), "status-chip"), text("h3", item.title),
-        text("p", `${item.kind} / ${item.resource_id}`, "resource-label"),
+        text("p", `${item.kind} / ${shownName(latest?.names, item.resource_id)}`, "resource-label"),
         text("p", item.evidence), text("p", item.next_step, "note"));
       const open = text("button", "Open matching operations in Explorer");
       open.type = "button";

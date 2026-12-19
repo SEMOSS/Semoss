@@ -34,6 +34,8 @@ class FakeSemoss:
         self.model_rows: list[dict[str, object]] = []
         self.mutations: list[dict[str, str]] = []
         self.reject_permissions = False
+        self.catalog: dict[str, list[dict[str, str]]] = {"app": [], "engine": []}
+        self.catalog_unavailable = False
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         cookie = request.headers.get("cookie", "")
@@ -110,6 +112,16 @@ class FakeSemoss:
             if self.unavailable:
                 return httpx.Response(401)
             output: dict[str, object] = {"NATIVE": {"id": user}}
+        elif expression.startswith("AdminGetEnterpriseUsageFilterOptions"):
+            if self.catalog_unavailable:
+                return httpx.Response(500)
+            dimension = "app" if 'dimension=["app"]' in expression else "engine"
+            output = {
+                "rows": self.catalog[dimension],
+                "hasMore": False,
+                "limit": 100,
+                "offset": 0,
+            }
         elif expression.startswith("AdminGetEnterpriseUsage"):
             output = {"source": "model", "limit": 250, "rows": self.model_rows}
         elif expression.startswith("AdminSqlQuery"):
@@ -695,3 +707,101 @@ def test_workspace_is_explicit_when_empty_and_preserves_role_boundaries(tmp_path
             "verification": None,
         }
         assert restarted.get("/platform-workspace.js").status_code == 200
+
+
+def named_usage_upstream() -> FakeSemoss:
+    upstream = FakeSemoss()
+    upstream.catalog = {
+        "app": [
+            {"ENTITY_ID": "app-one", "ENTITY_NAME": "First app"},
+            {"ENTITY_ID": "app-two", "ENTITY_NAME": "Second app"},
+        ],
+        "engine": [{"ENTITY_ID": "model", "ENTITY_NAME": "Demo model"}],
+    }
+    upstream.model_rows = [
+        {
+            "MESSAGE_ID": message_id,
+            "MESSAGE_TYPE": "RESPONSE",
+            "MODEL_ID": "model",
+            "TIME": "2026-12-01 01:00:00",
+            "USER_ID": "bob",
+            "USER_TYPE": "NATIVE",
+            "APP_ID": application,
+            "TOKENS": 10,
+            "COST_MICROS": 1000,
+        }
+        for message_id, application in [("granted", "app-one"), ("not-granted", "app-two")]
+    ]
+    return upstream
+
+
+def test_names_replace_raw_ids_without_naming_apps_a_user_cannot_open(tmp_path: Path) -> None:
+    upstream = named_usage_upstream()
+    window = {"start": "2026-12-01", "end": "2026-12-02"}
+    with TestClient(app_at(tmp_path / "cost.db", upstream), base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        for kind in ("model", "database"):
+            assert (
+                client.post(
+                    f"/platform/sync/{kind}", json={"window": window}, headers=admin
+                ).status_code
+                == 200
+            )
+        by_app = {"window": window, "group_by": "application"}
+        everyone = client.post("/platform/usage?scope=shared", json=by_app, headers=admin).json()
+        assert everyone["names"] == {
+            "model": "Demo model",
+            "app-one": "First app",
+            "app-two": "Second app",
+        }
+        assert {(g["label"], tuple(g["key"])) for g in everyone["groups"]} == {
+            ("First app", ("app-one",)),
+            ("Second app", ("app-two",)),
+            ("[unassigned]", (None,)),
+        }
+        by_model = client.post(
+            "/platform/usage?scope=shared",
+            json={**by_app, "group_by": "resource"},
+            headers=admin,
+        ).json()
+        assert {g["label"]: g["key"] for g in by_model["groups"]} == {
+            "Demo model / model": ["model", "model"],
+            "db-1 / database": ["db-1", "database"],
+        }
+
+        reader = login(client, "bob")
+        mine = client.post("/platform/usage", json=by_app, headers=reader).json()
+        assert mine["names"] == {"model": "Demo model", "app-one": "First app"}
+        assert {g["label"] for g in mine["groups"]} == {"First app", "[unassigned]"}
+        assert "Second app" not in str(mine)
+        compared = client.post("/platform/model-comparison", json=by_app, headers=reader).json()
+        assert compared["names"] == {"model": "Demo model"}
+        options = client.get("/platform/report-options").json()
+        assert options["names"] == {"model": "Demo model", "app-one": "First app"}
+        report = client.post(
+            "/platform/reports/run",
+            json={**options["default"], "window": window, "group_by": "application"},
+            headers=reader,
+        ).json()
+        assert [(g["label"], g["key"]) for g in report["groups"]] == [("First app", ["app-one"])]
+        assert report["names"] == {"model": "Demo model", "app-one": "First app"}
+        workspace = client.post("/platform/workspace", json=by_app, headers=reader).json()
+        assert "Second app" not in str(workspace)
+
+
+def test_a_failed_name_lookup_never_fails_the_sync_and_ids_still_show(tmp_path: Path) -> None:
+    upstream = named_usage_upstream()
+    upstream.catalog_unavailable = True
+    window = {"start": "2026-12-01", "end": "2026-12-02"}
+    with TestClient(app_at(tmp_path / "cost.db", upstream), base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        for kind in ("model", "database"):
+            response = client.post(f"/platform/sync/{kind}", json={"window": window}, headers=admin)
+            assert response.status_code == 200, response.text
+        result = client.post(
+            "/platform/usage?scope=shared",
+            json={"window": window, "group_by": "application"},
+            headers=admin,
+        ).json()
+        assert result["names"] == {}
+        assert {g["label"] for g in result["groups"]} == {"app-one", "app-two", "[unassigned]"}

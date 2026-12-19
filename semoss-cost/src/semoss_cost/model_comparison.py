@@ -9,6 +9,8 @@ indistinguishable here from either case.
 from decimal import Decimal, localcontext
 from typing import Literal
 
+from pydantic import Field
+
 from semoss_cost.costing import CostedEvent
 from semoss_cost.models import Model
 from semoss_cost.semoss_usage import NativeUsageRow
@@ -44,6 +46,7 @@ class ModelRow(Model):
 class ModelComparison(Model):
     models: list[ModelRow]
     notes: list[str]
+    names: dict[str, str] = Field(default_factory=dict)
 
 
 def _quantize(value: Decimal) -> Decimal:

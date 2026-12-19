@@ -55,10 +55,10 @@ function filterChoices(id, available, selectedValues) {
       const identity = JSON.parse(value);
       return [value, `${identity.user_id} / ${identity.login_type}`];
     }
-    return [value, value];
+    return [value, options.names?.[value] ?? value];
   });
   for (const value of selectedValues) {
-    if (!available.includes(value)) entries.push([value, `${value} (not in current scope)`]);
+    if (!available.includes(value)) entries.push([value, `${options.names?.[value] ?? value} (not in current scope)`]);
   }
   choices(id, entries, selectedValues);
 }
