@@ -16,6 +16,7 @@ from semoss_cost.costing import (
     ResourceRate,
     Scope,
     StoredControls,
+    Valuation,
     model_events,
     price_event,
     summarize_costs,
@@ -328,13 +329,53 @@ def test_model_pairing_never_reuses_input_tokens_for_multiple_responses() -> Non
     )
     other = response.model_copy(update={"message_id": "another"})
     assert all(item.input_tokens is None for item in model_events([incoming, response, other]))
-    unknown_cache = incoming.model_copy(update={"cache_read_tokens": None})
-    normalized = model_events([unknown_cache, response])[0]
     settings = controls(rates=[rate(kind="model", unit="tokens", price="2", output_price="4")])
-    assert price_event(normalized, settings).valuation.amount_usd is None
-    assert price_event(
-        model_events([incoming, response])[0], settings
-    ).valuation.amount_usd == Decimal("0.002800")
+    reported = price_event(model_events([incoming, response])[0], settings).valuation
+    assert reported.amount_usd == Decimal("0.002800")
+    assert "not reported" not in reported.formula
+
+
+def test_unreported_cache_and_thinking_counts_are_excluded_but_real_ones_are_not_guessed() -> None:
+    settings = controls(rates=[rate(kind="model", unit="tokens", price="2", output_price="4")])
+
+    def valuation(**counts: int | None) -> Valuation:
+        incoming = NativeUsageRow(
+            message_id="input",
+            transaction_id="transaction",
+            message_type="INPUT",
+            occurred_at=START,
+            model_id="db-1",
+            tokens=1000,
+            user_id="alice",
+            user_type="NATIVE",
+            cache_read_tokens=counts.get("cache_read"),
+            cache_creation_tokens=counts.get("cache_creation"),
+        )
+        response = incoming.model_copy(
+            update={
+                "message_id": "output",
+                "message_type": "RESPONSE",
+                "tokens": 200,
+                "thinking_tokens": counts.get("thinking"),
+            }
+        )
+        return price_event(model_events([incoming, response])[0], settings).valuation
+
+    # SEMOSS leaves these empty for models that do not report them (NULL, not zero).
+    empty = valuation()
+    assert empty.amount_usd == Decimal("0.002800")
+    assert empty.basis == "usage_estimate"
+    assert "not reported by SEMOSS and are excluded" in empty.formula
+    one_empty = valuation(cache_read=0, cache_creation=0)
+    assert one_empty.amount_usd == Decimal("0.002800")
+    assert "not reported" in one_empty.formula
+    # Real non-zero counts still need cache or thinking prices this estimate does not have.
+    for counts in ({"cache_read": 5}, {"cache_creation": 5}, {"thinking": 5}):
+        assert (
+            valuation(**{"cache_read": 0, "cache_creation": 0, "thinking": 0, **counts}).amount_usd
+            is None
+        )
+        assert valuation(**counts).amount_usd is None
 
 
 def test_source_local_import_dates_do_not_discard_utc_boundary_events(tmp_path: Path) -> None:

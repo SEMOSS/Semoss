@@ -185,7 +185,11 @@ changed sidebar/component files. This is not a clean full-project type-check.
    resource, identity, time, quantities, valuation basis, and the immutable
    pricing snapshot used. Available SEMOSS model `COST_MICROS` takes precedence.
    Missing prices, missing token quantities, ambiguous request/response pairing,
-   and unsupported cache/thinking-token pricing are not silently treated as zero.
+   and non-zero cache/thinking-token counts are not silently treated as zero.
+   When SEMOSS leaves the cache or thinking token columns empty (as a stock
+   deployment does), input and output tokens are still priced as a usage
+   estimate and the cost trace says those counts were not reported and are
+   excluded.
 3. **Database metering:** read `QUERY_TRACKING` metadata through an admin-only,
    fixed query, not by importing `catalina.out` or arbitrary SQL. Track query IDs,
    databases, user identities, timestamps, elapsed milliseconds, and failure flags.

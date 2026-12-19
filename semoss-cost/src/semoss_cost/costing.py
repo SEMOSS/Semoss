@@ -33,6 +33,7 @@ class CostEvent(Model):
     failed: Annotated[bool, Field(strict=True)] | None = None
     recorded_usd: Amount | None = None
     special_token_pricing: bool = False
+    special_tokens_unreported: bool = False
     billed_source_type: SourceID | None = None
     billed_subject_id: SourceID | None = None
     billed_subject_type: SourceID | None = None
@@ -253,6 +254,11 @@ def price_event(event: CostEvent, controls: StoredControls) -> CostedEvent:
                     f"({event.input_tokens} input * {rate.price} + "
                     f"{event.output_tokens} output * {rate.output_price}) / 1000000"
                 )
+                if event.special_tokens_unreported:
+                    formula += (
+                        "; cache and thinking token counts were not reported by SEMOSS "
+                        "and are excluded"
+                    )
             else:
                 formula = "Required quantities or cache/thinking price semantics are unavailable."
             if amount is not None:
@@ -337,12 +343,15 @@ def model_events(rows: list[NativeUsageRow]) -> list[CostEvent]:
         incoming = (
             candidates[0] if len(candidates) == 1 and response_counts[pairing(row)] == 1 else None
         )
-        special = (
-            row.thinking_tokens != 0
-            or incoming is None
-            or incoming.cache_read_tokens != 0
-            or incoming.cache_creation_tokens != 0
+        # An empty count means the model does not report it; a real non-zero count means
+        # cache or thinking prices apply, which this estimate does not guess.
+        extras = (
+            row.thinking_tokens,
+            incoming.cache_read_tokens if incoming else None,
+            incoming.cache_creation_tokens if incoming else None,
         )
+        special = incoming is None or any(count not in (None, 0) for count in extras)
+        unreported = any(count is None for count in extras)
         results.append(
             CostEvent(
                 event_id=row.key,
@@ -357,6 +366,7 @@ def model_events(rows: list[NativeUsageRow]) -> list[CostEvent]:
                 output_tokens=row.tokens,
                 duration_ms=row.latency_ms,
                 special_token_pricing=special,
+                special_tokens_unreported=unreported,
                 recorded_usd=(
                     Decimal(row.cost_micros) / 1_000_000 if row.cost_micros is not None else None
                 ),
