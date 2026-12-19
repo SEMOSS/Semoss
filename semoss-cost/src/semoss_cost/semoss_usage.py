@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, Field, StringConstraints, model_validator
 from semoss_cost.models import Model, Text
 
 Count = Annotated[int, Field(ge=0, le=9_223_372_036_854_775_807, strict=True)]
+UNKNOWN_MODEL = "unknown-model"
 SourceID = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=512)]
 
 

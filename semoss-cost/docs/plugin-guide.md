@@ -267,6 +267,16 @@ two things must be true before the plugin can connect:
    front of it and point `SEMOSS_COST_PLATFORM_CA` at the certificate you trust.
    Do not turn certificate verification off.
 
+3. **SEMOSS must be a build that records model usage with its engine.** A sync reads
+   `AdminGetEnterpriseUsage` model logs. Each row needs `TIME`, `MESSAGE_ID` and
+   `MESSAGE_TYPE`; tokens, latency, model, application, room, login type, recorded
+   cost and the billed-to columns are optional. A row with no `MODEL_ID` is kept
+   under the model `unknown-model`, which has no rate, so only a cost SEMOSS
+   recorded counts for it. Recorded cost, login type, cache and thinking tokens and
+   the billed-to columns come from SEMOSS builds that include the usage-cost change
+   (SEMOSS PR #3164, merged 2026-10-16). On an older build the add-on still syncs,
+   but those figures stay empty and costs are estimated from token rates.
+
 Native sessions last 15 minutes. After that the administrator or user signs in
 again.
 
@@ -576,6 +586,7 @@ service. The synthetic demo and legacy operator API remain independent.
 | AWS sync says "No AWS price catalog" | Set `SEMOSS_COST_AWS_PRICE_FILE` to a catalog built with `python -m semoss_cost.aws_prices`, or enable the Price List API. See [AWS usage estimates](#aws-usage-estimates-no-cost-explorer-or-billing-access). |
 | An AWS service is "not estimated: AccessDenied" | Grant the process's role the read-only actions in the AWS section. Other services still estimate. |
 | An AWS line shows "Unavailable" | The catalog has no price for that resource (for example an unlisted instance type or a Bedrock model that needs mapping). Rebuild the catalog or set `SEMOSS_COST_AWS_BEDROCK_MODELS`. |
+| Sync fails with "SEMOSS returned incompatible usage metadata" | The message ends with the fields SEMOSS sent wrongly (names only, never values), for example `message_type` or `tokens`. Nothing from that page was imported. Check that the SEMOSS build records model usage (see [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide)) and that the window is a closed day range. |
 | TLS verification fails | Check the SEMOSS hostname and trusted CA file. Do not turn verification off. |
 | HTTP 401 or 403 | Reauthenticate after expiry/restart; confirm native administrator status for admin operations and current application grants for personal reports. |
 | Empty usage or unavailable costs | Check tracking, sync dates, permissions, source quantities, and rates. A successful empty read does not prove there was no activity. |
