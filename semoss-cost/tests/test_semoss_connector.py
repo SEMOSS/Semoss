@@ -108,6 +108,53 @@ def test_fixed_paginated_metadata_read_and_exact_recorded_costs() -> None:
     assert report.synthetic is False
 
 
+def sparse(record: dict[str, object]) -> dict[str, object]:
+    """A row with its NULL columns left out, as some SEMOSS builds return it."""
+    return {key: value for key, value in record.items() if value is not None}
+
+
+def fetch_rows(records: list[dict[str, object]]) -> list[object]:
+    pages = iter([records, []])
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=envelope(next(pages))))
+    return SemossConnector(source(), transport=transport).fetch(WINDOW, now=NOW).rows
+
+
+def test_rows_without_a_model_are_kept_under_an_unknown_model() -> None:
+    records = [
+        sparse(row(MODEL_ID=None, APP_ID=None, ROOM_ID=None)),
+        sparse(row("RESPONSE", MODEL_ID=None, APP_ID=None, ROOM_ID=None)),
+    ]
+    assert all("MODEL_ID" not in record for record in records)
+    rows = fetch_rows(records)
+    assert [item.model_id for item in rows] == ["unknown-model", "unknown-model"]
+    report = summarize_native_usage("local", WINDOW, rows)
+    assert report.totals.recorded_cost_usd == Decimal("0.006")
+    assert report.totals.output_tokens == 200
+    assert report.totals.priced_response_rows == 1
+    assert report.totals.unpriced_response_rows == 0
+
+
+def test_an_explicit_null_model_is_also_unknown() -> None:
+    assert fetch_rows([row("RESPONSE", MODEL_ID=None)])[0].model_id == "unknown-model"
+
+
+def test_an_unknown_model_without_a_recorded_cost_is_unpriced_not_free() -> None:
+    rows = fetch_rows([sparse(row("RESPONSE", MODEL_ID=None, COST_MICROS=None))])
+    report = summarize_native_usage("local", WINDOW, rows)
+    assert report.totals.recorded_cost_usd is None
+    assert report.totals.unpriced_response_rows == 1
+
+
+def test_an_incompatible_page_names_the_bad_fields_but_never_their_values() -> None:
+    bad = row("RESPONSE", TOKENS=-1, MESSAGE_TYPE="PRIVATE-VALUE")
+    with pytest.raises(ConnectorError) as caught:
+        fetch_rows([bad])
+    message = str(caught.value)
+    assert "nothing imported" in message
+    assert "tokens" in message and "message_type" in message
+    assert "PRIVATE-VALUE" not in message and "-1" not in message
+
+
 @pytest.mark.parametrize(
     "response,code",
     [

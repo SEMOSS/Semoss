@@ -13,7 +13,7 @@ import httpx
 from pydantic import ConfigDict, Field, SecretStr, ValidationError, model_validator
 
 from semoss_cost.models import Model, Text
-from semoss_cost.semoss_usage import FetchedUsage, NativeUsageRow, SyncWindow
+from semoss_cost.semoss_usage import UNKNOWN_MODEL, FetchedUsage, NativeUsageRow, SyncWindow
 
 MAX_RESPONSE_BYTES = 2_000_000
 FIELDS = {
@@ -142,18 +142,27 @@ def source_timestamp(raw: object, zone: ZoneInfo) -> datetime:
     return occurred.astimezone(UTC)
 
 
+def problem(exc: ValueError | ValidationError) -> str:
+    """Names what was wrong without echoing any value from SEMOSS."""
+    if isinstance(exc, ValidationError):
+        names = {".".join(str(part) for part in error["loc"]) or "row" for error in exc.errors()}
+        return "invalid or missing " + ", ".join(sorted(names)) + " (check the SEMOSS version)"
+    return str(exc)
+
+
 def _normalize(raw: object, zone: ZoneInfo, window: SyncWindow) -> NativeUsageRow:
     if not isinstance(raw, dict):
         raise ValueError("Invalid source row")
     occurred = source_timestamp(raw.get("TIME"), zone)
     if not window.start <= occurred.astimezone(zone).date() < window.end:
         raise ValueError("Source row is outside the requested window")
-    return NativeUsageRow.model_validate(
-        {
-            **{field: raw[column] for column, field in FIELDS.items() if column in raw},
-            "occurred_at": occurred.astimezone(UTC),
-        }
-    )
+    fields = {field: raw[column] for column, field in FIELDS.items() if column in raw}
+    # A SEMOSS build can leave a null column out of a row, and a call logged without an
+    # engine has no MODEL_ID. Keep the row (its recorded cost and tokens still count)
+    # under an explicit unknown model, which has no rate, rather than rejecting the page.
+    if fields.get("model_id") is None:
+        fields["model_id"] = UNKNOWN_MODEL
+    return NativeUsageRow.model_validate({**fields, "occurred_at": occurred.astimezone(UTC)})
 
 
 def pixel_output(payload: object) -> object:
@@ -280,7 +289,8 @@ class SemossConnector:
                 except (ValueError, ValidationError) as exc:
                     raise ConnectorError(
                         "invalid_response",
-                        "SEMOSS returned incompatible usage metadata; nothing imported.",
+                        "SEMOSS returned incompatible usage metadata; nothing imported."
+                        f" Problem: {problem(exc)}.",
                     ) from exc
                 for row in rows:
                     if row.key in seen:

@@ -11,6 +11,7 @@ from semoss_cost.semoss_connector import (
     ConnectorError,
     SemossConnector,
     pixel_output,
+    problem,
     source_timestamp,
     tls_verification,
     validate_sync_window,
@@ -113,7 +114,8 @@ class QueryConnector(SemossConnector):
                 except (ValueError, ValidationError) as exc:
                     raise ConnectorError(
                         "invalid_response",
-                        "SEMOSS returned incompatible query metadata; nothing imported.",
+                        "SEMOSS returned incompatible query metadata; nothing imported."
+                        f" Problem: {problem(exc)}.",
                     ) from exc
                 for row in rows:
                     if row.event_id in seen:
