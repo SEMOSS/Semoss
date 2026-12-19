@@ -403,8 +403,9 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   await loadStatus();
   await report();
   await workspace.refresh();
-  byId("status").textContent = `${kind}: ${result.inserted} inserted, ${result.updated} corrected, ${
-    result.unchanged} unchanged. Current-day data and source completeness remain provisional.`;
+  const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
+  byId("status").textContent = `${kind}: ${result.inserted} events inserted, ${result.updated} corrected, ${
+    result.unchanged} unchanged${read}. Current-day data and source completeness remain provisional.`;
 }));
 byId("rate-kind").addEventListener("change", () => {
   const model = byId("rate-kind").value === "model";
