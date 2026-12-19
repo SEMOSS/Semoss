@@ -50,6 +50,7 @@ class AwsSettings(Model):
     price_file: Path | None = None
     price_api: bool = False
     bedrock_models: dict[str, str] = Field(default_factory=dict, max_length=500)
+    bedrock_engines: dict[str, str] = Field(default_factory=dict, max_length=500)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AwsSettings":
@@ -83,6 +84,14 @@ class AwsSettings(Model):
             if not model_id.strip() or not separator or not name.strip():
                 raise ValueError("SEMOSS_COST_AWS_BEDROCK_MODELS must look like id=Name;id=Name")
             models[model_id.strip()] = name.strip()
+        engines: dict[str, str] = {}
+        for pair in filter(None, values.get("SEMOSS_COST_AWS_BEDROCK_ENGINES", "").split(";")):
+            engine_id, separator, model_id = pair.partition("=")
+            if not engine_id.strip() or not separator or not model_id.strip():
+                raise ValueError(
+                    "SEMOSS_COST_AWS_BEDROCK_ENGINES must look like engine-id=bedrock-model-id;..."
+                )
+            engines[engine_id.strip()] = model_id.strip()
         price_flag = values.get("SEMOSS_COST_AWS_PRICE_API", "false")
         if price_flag not in ("true", "false"):
             raise ValueError("SEMOSS_COST_AWS_PRICE_API must be true or false")
@@ -95,6 +104,7 @@ class AwsSettings(Model):
             else None,
             price_api=price_flag == "true",
             bedrock_models=models,
+            bedrock_engines=engines,
         )
 
 

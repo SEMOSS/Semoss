@@ -71,7 +71,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["aws-totals", "aws-lines", "aws-notes", "alerts", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["aws-totals", "aws-lines", "aws-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   byId("settings-json").value = "";
@@ -107,7 +107,57 @@ async function loadAws(refresh = false) {
       `${Number(line.quantity).toLocaleString(undefined, { maximumFractionDigits: 3 })} ${line.unit}`,
       amount(line.unit_usd), amount(line.amount_usd), line.note ? `${line.formula}. ${line.note}` : line.formula]));
   byId("aws-notes").replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+  await loadBedrock();
 }
+const count = value => value === null || value === undefined ? "Unknown"
+  : Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 });
+const gapText = (gap, format) => {
+  if (!gap || gap.check === "unknown") return "Unknown";
+  const sign = Number(gap.amount) > 0 ? "+" : "";
+  const percent = gap.percent === null ? "" : ` (${sign}${Number(gap.percent).toFixed(1)}%)`;
+  return `${sign}${format(gap.amount)}${percent}${gap.check === "differs" ? " ⚠" : ""}`;
+};
+const verdictText = {
+  agrees: "Agrees", differs: "Differs", incomplete: "Incomplete data", one_side_only: "Only one side has usage",
+};
+const reconciliationRow = (item, withDay) => [
+  ...(withDay ? [item.day] : []),
+  item.label,
+  item.status === "matched" ? "Matched" : item.status === "semoss_only" ? "SEMOSS only" : "Bedrock only",
+  `${count(item.semoss?.input_tokens)} / ${count(item.semoss?.output_tokens)}`,
+  `${count(item.bedrock?.input_tokens)} / ${count(item.bedrock?.output_tokens)}`,
+  item.input_tokens ? `in ${gapText(item.input_tokens, count)}; out ${gapText(item.output_tokens, count)}` : "n/a",
+  item.semoss ? amount(item.semoss.recorded_usd) : "n/a",
+  item.bedrock ? amount(item.bedrock.estimate_usd) : "n/a",
+  item.usd ? gapText(item.usd, amount) : "n/a",
+  [verdictText[item.verdict], ...item.flags].join(" "),
+];
+async function loadBedrock() {
+  const notes = byId("bedrock-notes");
+  const tolerance = Number(byId("bedrock-tolerance").value);
+  let result;
+  try {
+    result = await api("aws/bedrock-reconciliation", "POST", {
+      window: windowValue(), tolerance_percent: String(Number.isFinite(tolerance) ? tolerance : 5),
+    });
+  } catch (error) {
+    byId("bedrock-summary").textContent = "";
+    byId("bedrock-models").replaceChildren();
+    byId("bedrock-days").replaceChildren();
+    notes.replaceChildren(Object.assign(document.createElement("li"), { textContent: error.message }));
+    return;
+  }
+  const headings = ["Model", "Match", "SEMOSS in / out tokens", "Bedrock in / out tokens",
+    "Token gap (Bedrock minus SEMOSS)", "SEMOSS recorded USD", "Bedrock estimate USD", "USD gap", "Result"];
+  table("bedrock-models", headings, result.models.map(item => reconciliationRow(item, false)));
+  table("bedrock-days", ["Day", ...headings], result.days.map(item => reconciliationRow(item, true)));
+  const c = result.counts;
+  byId("bedrock-summary").textContent = `${c.agrees} agree, ${c.differs} differ, ${c.incomplete} incomplete, ${
+    c.one_side_only} on one side only. Totals: SEMOSS recorded ${amount(result.semoss_recorded_usd)}, Bedrock estimate ${
+    amount(result.bedrock_estimate_usd)}.`;
+  notes.replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("bedrock-refresh").addEventListener("click", () => act(loadBedrock));
 byId("aws-sync").addEventListener("click", () => act(async () => {
   const result = await api("aws/sync", "POST", {
     window: windowValue(), include_open_day: byId("open-day").checked,
