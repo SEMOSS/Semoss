@@ -145,6 +145,20 @@
       <div class="report-table"><table id="bedrock-models"><caption>Per model for the dates</caption></table></div>
       <div class="report-table"><table id="bedrock-days"><caption>Per model per day</caption></table></div>
       <ul id="bedrock-notes" class="notes"></ul>
+      <div id="bedrock-calls" hidden>
+        <h3>Call by call (Bedrock invocation log)</h3>
+        <p class="note">Pairs each SEMOSS model call with Bedrock's own record of the call: same model, same input
+          and output tokens, and times close together. It reads only ids, times, models, caller roles and token
+          counts from the log, never prompts or replies. SEMOSS does not store Bedrock's request id, so a pairing is a
+          close match, not a join on the id.</p>
+        <div class="toolbar">
+          <label>Pair calls within <input id="calls-tolerance" type="number" min="1" max="300" step="1" value="120"> seconds</label>
+          <button type="button" id="calls-refresh">Match calls with the Bedrock log</button>
+        </div>
+        <p id="calls-summary" class="note"></p>
+        <div class="report-table"><table id="calls-table"><caption>Calls that need a look first (up to 200)</caption></table></div>
+        <ul id="calls-notes" class="notes"></ul>
+      </div>
     </section>
     <section id="allocation" class="panel pricing-section" data-page="explorer">
       <h2>Allocate shared infrastructure</h2>

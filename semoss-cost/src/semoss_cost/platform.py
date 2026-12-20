@@ -38,6 +38,12 @@ from semoss_cost.aws_usage import (
     totals_by_service,
 )
 from semoss_cost.aws_usage import Session as AwsSession
+from semoss_cost.bedrock_calls import (
+    MAX_TOLERANCE_SECONDS,
+    InvocationLogError,
+    InvocationLogReader,
+    compare_calls,
+)
 from semoss_cost.bedrock_reconcile import reconcile
 from semoss_cost.budgets import BudgetAlert, evaluate_budgets
 from semoss_cost.costing import (
@@ -97,6 +103,11 @@ class SyncRequest(Model):
 class ReconcileRequest(Model):
     window: SyncWindow
     tolerance_percent: Decimal = Field(default=Decimal(5), ge=0, le=100, allow_inf_nan=False)
+
+
+class CallCompareRequest(Model):
+    window: SyncWindow
+    tolerance_seconds: int = Field(default=120, ge=1, le=MAX_TOLERANCE_SECONDS)
 
 
 Issue = Literal["unpriced", "failed", "unassigned_application"]
@@ -916,6 +927,7 @@ def create_platform_app(
             "regions": aws_config.regions,
             "tag": list(aws_config.tag) if aws_config.tag else None,
             "price_api": aws_config.price_api,
+            "bedrock_calls": aws_config.bedrock_log_group is not None,
             **ledger.aws_status(),
             "basis": "AWS usage estimate at on-demand list price; not an invoice.",
         }
@@ -1005,6 +1017,38 @@ def create_platform_app(
             names=names,
             settings=aws_config,
             tolerance_percent=body.tolerance_percent,
+        )
+        return result.model_dump(mode="json")
+
+    @app.post("/platform/aws/bedrock-calls")
+    def bedrock_calls(
+        body: CallCompareRequest, access: Annotated[Access, Depends(administrator)]
+    ) -> dict[str, object]:
+        if not aws_config.enabled or not aws_config.bedrock_log_group:
+            raise HTTPException(
+                status_code=404, detail="Bedrock invocation-log matching is not configured"
+            )
+        try:
+            rows, _ = ledger.read_semoss_usage(SOURCE, body.window, None)
+        except MissingEntity:
+            raise HTTPException(
+                status_code=409,
+                detail="Sync SEMOSS model usage first: there are no SEMOSS calls to match.",
+            ) from None
+        try:
+            fetched = InvocationLogReader(aws_config, aws_session).read(body.window)
+        except InvocationLogError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
+        names = ledger.names(SOURCE, "engine", {row.model_id for row in rows})
+        result = compare_calls(
+            model_events(rows),
+            fetched.calls,
+            window=body.window,
+            names=names,
+            settings=aws_config,
+            tolerance_seconds=body.tolerance_seconds,
+            truncated_days=fetched.truncated_days,
+            skipped_records=fetched.skipped_records,
         )
         return result.model_dump(mode="json")
 

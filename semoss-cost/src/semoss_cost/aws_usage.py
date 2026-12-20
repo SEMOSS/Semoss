@@ -51,6 +51,11 @@ class AwsSettings(Model):
     price_api: bool = False
     bedrock_models: dict[str, str] = Field(default_factory=dict, max_length=500)
     bedrock_engines: dict[str, str] = Field(default_factory=dict, max_length=500)
+    # Optional: Bedrock model-invocation logging to CloudWatch Logs, for the call-by-call check.
+    bedrock_log_group: Annotated[str, Field(pattern=r"^[A-Za-z0-9_./#-]{1,512}$")] | None = None
+    bedrock_log_region: Annotated[str, Field(pattern=r"^[a-z0-9-]{5,30}$")] | None = None
+    # Count only calls whose caller identity contains this text (normally the role SEMOSS runs as).
+    bedrock_caller: Annotated[str, Field(pattern=r"^[A-Za-z0-9_+=,.@:/-]{1,256}$")] | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "AwsSettings":
@@ -105,6 +110,9 @@ class AwsSettings(Model):
             price_api=price_flag == "true",
             bedrock_models=models,
             bedrock_engines=engines,
+            bedrock_log_group=values.get("SEMOSS_COST_AWS_BEDROCK_LOG_GROUP") or None,
+            bedrock_log_region=values.get("SEMOSS_COST_AWS_BEDROCK_LOG_REGION") or None,
+            bedrock_caller=values.get("SEMOSS_COST_AWS_BEDROCK_CALLER") or None,
         )
 
 
