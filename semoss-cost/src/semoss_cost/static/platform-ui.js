@@ -39,12 +39,16 @@ export const callPlatform = (path, csrf, method = "GET", body) => fetchJSON(`/pl
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
+// A mistake in what the user typed or left empty: nothing reached the server, so the status line
+// must not suggest an operation failed.
+export class InputError extends Error {}
+
 // The Start and End dates every sync and report needs. Say so plainly when one is empty,
 // rather than sending the request and showing a generic failure.
 export function readWindow() {
   const start = byId("start").value;
   const end = byId("end").value;
-  if (!start || !end) throw new Error("Choose a start date and an end date first.");
+  if (!start || !end) throw new InputError("Choose a start date and an end date first.");
   return { start, end };
 }
 
@@ -56,7 +60,9 @@ export async function withFeedback(action, setBusy) {
   } catch (error) {
     byId("error").textContent = error instanceof Error ? error.message : "Operation failed";
     byId("error").hidden = false;
-    byId("status").textContent = "Operation failed. No success or zero cost is implied.";
+    byId("status").textContent = error instanceof InputError
+      ? "Nothing was sent."
+      : "Operation failed. No success or zero cost is implied.";
   } finally {
     setBusy(false);
   }
