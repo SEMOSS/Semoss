@@ -418,3 +418,13 @@ summary { cursor: pointer; font-weight: 700; }
   .cost-workspace .governance-check .status-chip { grid-row: auto; }
   .cost-workspace .governance-check p { grid-column: 1; }
 }
+
+/* Budget pace and drivers */
+.budget-pace { font-size: 13px; font-weight: 500; margin: 4px 0; }
+.budget-pace[data-pace="will_run_out"], .budget-pace[data-pace="over_budget"] { color: #991b1b; }
+.budget-pace[data-pace="unknown"] { color: #525252; font-weight: 400; }
+.drivers { margin: 6px 0; }
+.driver-row { margin: 2px 0; font-size: 12.5px; color: #404040; }
+.alert-card .driver-row { color: inherit; }
+#alert-delivery { margin-top: 18px; }
+#alert-delivery p { margin: 4px 0; }

@@ -208,8 +208,11 @@ changed sidebar/component files. This is not a clean full-project type-check.
    against one cost basis. Evaluate to persist deduplicated threshold,
    projected-overrun, missing-price, and insufficient-data alerts. Users can view
    and acknowledge only authorized alerts; historical/resolved alerts remain
-   auditable. These are **in-app notifications**, not hard caps, shutdowns, email,
-   or webhooks. Sync and evaluation are manual.
+   auditable. Each budget shows the date it will run out at the current pace and its
+   largest resource, application and user drivers. Alerts are **notifications**, not hard caps or
+   shutdowns; they stay in the app unless the deployer sets a webhook or SMTP destination
+   (`SEMOSS_COST_ALERT_*`), after which each new threshold, over-budget or projected-overrun alert
+   is sent once per channel after a sync or evaluation. Syncs are still started by an administrator.
 6. **Workload forecasts:** vary active users, requests per user, token sizes, query
    durations, and growth. Fixed pools stay separate from variable consumption;
    select only non-overlapping fixed costs. The separate historical backtest uses
@@ -310,7 +313,8 @@ All `/platform` routes except login require a native session. Writes also requir
 | `POST /platform/workspace` | Authorized overview, observed timeline, evidence-backed findings, budget progress, admin-only commitment summaries and configuration checks; accepts the usage-query filters |
 | `GET/PUT /platform/controls` | Admin-only versioned rates, pools, budgets, commitment declarations and review decisions; `version` reads history, `expected_version` prevents lost updates |
 | `POST /platform/allocations`; `GET /platform/allocation-runs/{run_id}` | Authorized shares and admin-only persisted audits |
-| `POST /platform/budgets/evaluate`; `GET /platform/alerts`; `POST /platform/alerts/{id}/acknowledge` | Evaluate, inspect, and acknowledge alerts |
+| `POST /platform/budgets/evaluate`; `GET /platform/alerts`; `POST /platform/alerts/{id}/acknowledge` | Evaluate (and announce new alerts to a configured webhook or email), inspect, and acknowledge alerts |
+| `GET /platform/alerts/delivery`; `POST /platform/alerts/delivery/test` | Admin-only delivery status (host and last result only) and a test message |
 | `POST /platform/forecast` | Admin-only workload scenarios and historical-baseline backtest |
 | `/platform/report-options`, `/platform/reports/run`, `/platform/report-views` | Native AI report options, execution, and saved definitions |
 
@@ -416,7 +420,8 @@ the ordinary operator-protected API, never the public demo dashboard.
 | [query_usage.py](src/semoss_cost/query_usage.py) | Bounded, metadata-only query-tracking collector |
 | [costing.py](src/semoss_cost/costing.py), [operations_ledger.py](src/semoss_cost/operations_ledger.py) | Cost evidence, immutable rate snapshots, revisions, versioned controls and persistent operational ledger |
 | [allocation.py](src/semoss_cost/allocation.py) | Pure, conservative shared-pool allocation and exact rounding |
-| [budgets.py](src/semoss_cost/budgets.py) | Scoped budget evaluation and notification-only alert contracts |
+| [budgets.py](src/semoss_cost/budgets.py) | Scoped budget evaluation, run-out date, top drivers and notification-only alert contracts |
+| [alert_delivery.py](src/semoss_cost/alert_delivery.py) | Optional webhook and email delivery of budget alerts; settings, message building, no secrets in output |
 | [workload_forecast.py](src/semoss_cost/workload_forecast.py) | Fixed/variable workload scenarios and observed-history backtesting |
 | [reports.py](src/semoss_cost/reports.py) | Validated customizable report definitions, filtering, grouping, sorting and selected metrics |
 | [people.py](src/semoss_cost/people.py) | Personal usage, activity breakdowns, and separate authorized app-owner aggregates |

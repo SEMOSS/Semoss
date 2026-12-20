@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import secrets
 import threading
@@ -20,6 +21,18 @@ from pydantic import ConfigDict, Field, SecretStr
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from semoss_cost.alert_delivery import (
+    AlertItem,
+    AlertNotifier,
+    NOTIFY_KINDS,
+    AlertSettings,
+    SmtpConnect,
+    build_message,
+    connect_smtp,
+    delivery_key,
+    due,
+    probe_message,
+)
 from semoss_cost.allocation import ExtraPool, allocate
 from semoss_cost.api import create_app
 from semoss_cost.autosync import MAX_LOOKBACK_DAYS, covered_days, plan_catchup
@@ -45,7 +58,7 @@ from semoss_cost.bedrock_calls import (
     compare_calls,
 )
 from semoss_cost.bedrock_reconcile import reconcile
-from semoss_cost.budgets import BudgetAlert, evaluate_budgets
+from semoss_cost.budgets import BudgetAlert, Driver, evaluate_budgets
 from semoss_cost.costing import (
     ControlSettings,
     CostedEvent,
@@ -83,6 +96,7 @@ from semoss_cost.workspace import (
     summarize_budget,
 )
 
+logger = logging.getLogger("semoss_cost")
 COOKIE = "semoss_cost_live"
 SOURCE = "local"
 AccessScope = Literal["personal", "shared"]
@@ -167,6 +181,9 @@ def create_platform_app(
     now: Callable[[], datetime] = utc_now,
     aws: AwsSettings | None = None,
     aws_session: AwsSession | None = None,
+    alert_settings: AlertSettings | None = None,
+    alert_transport: httpx.BaseTransport | None = None,
+    alert_smtp: SmtpConnect = connect_smtp,
 ) -> FastAPI:
     if enabled is None:
         enabled = is_cost_enabled()
@@ -197,6 +214,12 @@ def create_platform_app(
     app.title = "SEMOSS Cost | Connected control center"
     ledger = OperationsLedger(path)
     aws_config = AwsSettings.from_env() if aws is None else aws
+    notifier = AlertNotifier(
+        AlertSettings.from_env() if alert_settings is None else alert_settings,
+        transport=alert_transport,
+        smtp=alert_smtp,
+    )
+    notify_lock = threading.Lock()
     sessions = Sessions(now)
     parent_lifespan = app.router.lifespan_context
     secure_cookie = urlsplit(config.public_url).scheme == "https"
@@ -528,7 +551,9 @@ def create_platform_app(
     def sync(
         kind: Kind, body: SyncRequest, access: Annotated[Access, Depends(administrator)]
     ) -> dict[str, int | str]:
-        return collect(access.session.client, kind, body.window, body.include_open_day)
+        result = collect(access.session.client, kind, body.window, body.include_open_day)
+        announce_in_background()
+        return result
 
     autosync_state: dict[str, object] = {
         "state": "idle" if lookback else "disabled",
@@ -554,6 +579,8 @@ def create_platform_app(
                         collect(session.client, kind, window, False)
                     done += 1
                     autosync_state["windows_synced"] = done
+            if done:
+                announce_in_background()
             autosync_state["state"] = "idle"
         except HTTPException:
             autosync_state.update(state="stopped", error="Administrator session ended")
@@ -611,7 +638,7 @@ def create_platform_app(
             if syncs
             else None
         )
-        progress = []
+        summaries = []
         for budget in controls.definition.budgets:
             if permission is not None and budget.scope != permission:
                 continue
@@ -619,9 +646,12 @@ def create_platform_app(
             shares = allocate(
                 controls, budget.window, [row.event for row in rows], aws_extra(budget.window)[0]
             ).shares
-            progress.append(
-                summarize_budget(budget, rows, shares, now=now()).model_dump(mode="json")
-            )
+            summaries.append(summarize_budget(budget, rows, shares, now=now()))
+        driver_groups = named_drivers(access, [item.drivers for item in summaries])
+        progress = [
+            item.model_copy(update={"drivers": group}).model_dump(mode="json")
+            for item, group in zip(summaries, driver_groups, strict=True)
+        ]
         insights = overview.insights if overview else []
         return {
             "names": names_for(
@@ -812,8 +842,30 @@ def create_platform_app(
     ) -> dict[str, object]:
         return ledger.allocation_run(run_id)
 
-    @app.post("/platform/budgets/evaluate")
-    def budgets(access: Annotated[Access, Depends(administrator)]) -> list[BudgetAlert]:
+    def named_drivers(access: Access | None, groups: list[list[Driver]]) -> list[list[Driver]]:
+        """Fill in display names. `access` None means an administrator-wide outbound message."""
+        flat = [item for group in groups for item in group if item.id is not None]
+        apps = {item.id for item in flat if item.dimension == "application" and item.id}
+        resources = {item.id for item in flat if item.dimension == "resource" and item.id}
+        names = (
+            {
+                **ledger.names(SOURCE, "engine", resources),
+                **ledger.names(SOURCE, "application", apps),
+            }
+            if access is None
+            else names_for(access, apps, resources)
+        )
+        return [
+            [
+                item.model_copy(
+                    update={"name": item.name or (names.get(item.id) if item.id else None)}
+                )
+                for item in group
+            ]
+            for group in groups
+        ]
+
+    def evaluate_all() -> list[BudgetAlert]:
         controls = ledger.controls()
         alerts: list[BudgetAlert] = []
         for budget in controls.definition.budgets:
@@ -828,12 +880,116 @@ def create_platform_app(
         ledger.save_alerts(alerts, evaluated_version=controls.version)
         return alerts
 
+    def notify(alerts: list[BudgetAlert]) -> None:
+        """Announce each alert condition once per channel; a failed send is retried later."""
+        if not notifier.channels:
+            return
+        with notify_lock:
+            try:
+                budgets = {item.id: item for item in ledger.controls().definition.budgets}
+                saved = {item.id: item for item in ledger.alerts()}
+                eligible = [
+                    item
+                    for item in due([saved.get(alert.id, alert) for alert in alerts])
+                    if item.budget_id in budgets
+                ]
+                if not eligible:
+                    return
+                named = named_drivers(None, [item.drivers for item in eligible])
+                eligible = [
+                    item.model_copy(update={"drivers": group})
+                    for item, group in zip(eligible, named, strict=True)
+                ]
+                link = f"{config.public_url.rstrip('/')}/admin"
+                for channel in notifier.channels:
+                    sent = ledger.delivered_keys(channel)
+                    pending = [
+                        (item, delivery_key(item, budgets[item.budget_id].window.model_dump_json()))
+                        for item in eligible
+                    ]
+                    pending = [(item, key) for item, key in pending if key not in sent]
+                    if not pending:
+                        continue
+                    message = build_message(
+                        [
+                            AlertItem(
+                                alert=item,
+                                budget_name=budgets[item.budget_id].name,
+                                limit_usd=budgets[item.budget_id].amount_usd,
+                            )
+                            for item, _ in pending
+                        ],
+                        link=link,
+                        include_users=notifier.settings.include_users,
+                    )
+                    result = notifier.send(channel, message)
+                    ledger.record_delivery(
+                        channel,
+                        [key for _, key in pending],
+                        ok=result.ok,
+                        detail=result.detail,
+                        at=now(),
+                    )
+            except Exception as exc:
+                logger.warning("Alert delivery stopped (%s)", type(exc).__name__)
+
+    def announce_in_background() -> None:
+        """After new data arrives, re-check budgets and announce anything new."""
+        if not notifier.channels:
+            return
+
+        def job() -> None:
+            try:
+                notify(evaluate_all())
+            except Exception as exc:
+                logger.warning("Budget check after sync stopped (%s)", type(exc).__name__)
+
+        spawn(job)
+
+    @app.post("/platform/budgets/evaluate")
+    def budgets(access: Annotated[Access, Depends(administrator)]) -> list[BudgetAlert]:
+        alerts = evaluate_all()
+        notify(alerts)
+        return alerts
+
     @app.get("/platform/alerts")
     def alerts(
         access: Annotated[Access, Depends(authenticated)],
         scope: AccessScope = "personal",
     ) -> list[BudgetAlert]:
-        return ledger.alerts(scope_for(access, scope))
+        found = ledger.alerts(scope_for(access, scope))
+        groups = named_drivers(access, [item.drivers for item in found])
+        return [
+            item.model_copy(update={"drivers": group})
+            for item, group in zip(found, groups, strict=True)
+        ]
+
+    @app.get("/platform/alerts/delivery")
+    def alert_delivery(access: Annotated[Access, Depends(administrator)]) -> dict[str, object]:
+        last = ledger.last_delivery_attempts()
+        return {
+            "channels": [
+                {"channel": channel, "destination": where, "last": last.get(channel)}
+                for channel, where in notifier.destinations().items()
+            ],
+            "sends": list(NOTIFY_KINDS),
+            "includes_users": notifier.settings.include_users,
+        }
+
+    @app.post("/platform/alerts/delivery/test")
+    def alert_delivery_test(
+        access: Annotated[Access, Depends(administrator)],
+    ) -> dict[str, object]:
+        if not notifier.channels:
+            raise HTTPException(status_code=404, detail="Alert delivery is not configured")
+        message = probe_message(f"{config.public_url.rstrip('/')}/admin")
+        results = []
+        with notify_lock:
+            for channel in notifier.channels:
+                result = notifier.send(channel, message)
+                ledger.record_delivery(channel, [], ok=result.ok, detail=result.detail, at=now())
+                results.append(result.model_dump())
+        return {"results": results}
 
     @app.post("/platform/alerts/{alert_id}/acknowledge")
     def acknowledge(
