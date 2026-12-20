@@ -6,7 +6,8 @@ budgets, workload forecasts, and a separate synthetic billing demo.
 The standalone add-on does not require backend changes to SEMOSS. Optional native
 menu integration is provided in the matching SEMOSS frontend source checkout.
 
-**Start here:** [Plugin enablement and operation guide](docs/plugin-guide.md)
+**Start here:** [Plugin enablement and operation guide](docs/plugin-guide.md)  
+**Permissions:** it needs no SEMOSS service account (everyone signs in as themselves) and no AWS write access; the exact SEMOSS, host and AWS IAM requirements are in [Required permissions](docs/plugin-guide.md#required-permissions).
 covers setup, native-menu installation, administrator/user workflows, cost
 calculation, RBAC, disabling the plugin, and troubleshooting.
 
