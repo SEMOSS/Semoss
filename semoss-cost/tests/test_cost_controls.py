@@ -48,6 +48,14 @@ def event(event_id: str = "query-1", **changes: object) -> CostEvent:
     )
 
 
+def test_duration_is_a_number_in_json_not_a_decimal_string() -> None:
+    data = event(duration_ms="3641.0").model_dump(mode="json")
+    assert data["duration_ms"] == 3641.0 and isinstance(data["duration_ms"], float)
+    assert event(duration_ms=None).model_dump(mode="json")["duration_ms"] is None
+    # The value is still an exact Decimal for pricing and allocation.
+    assert event(duration_ms="3641.5").duration_ms == Decimal("3641.5")
+
+
 def controls(**changes: object) -> StoredControls:
     return StoredControls(
         version=1,

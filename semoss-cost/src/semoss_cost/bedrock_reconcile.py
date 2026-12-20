@@ -142,13 +142,19 @@ def _row(
     engines: set[str],
     lines: list[AwsDayLine],
     tolerance: Decimal,
+    *,
+    aws_stored: bool = True,
 ) -> ReconciliationRow:
     semoss = _semoss_side(rows, engines) if rows else None
     bedrock = _bedrock_side(lines) if lines else None
     if semoss is None or bedrock is None:
         only = "SEMOSS" if bedrock is None else "Bedrock"
         other = (
-            "no CloudWatch usage for a matching Bedrock model; the model may use another "
+            # With no AWS usage stored at all, the likely reason is that it was never synced,
+            # not that this model has no match.
+            "no AWS usage is stored for this window, so AWS usage may not have been synced yet"
+            if bedrock is None and not aws_stored
+            else "no CloudWatch usage for a matching Bedrock model; the model may use another "
             "provider, region or account, or it needs a mapping"
             if bedrock is None
             else "no SEMOSS calls matched; Bedrock was used outside SEMOSS or the SEMOSS model "
@@ -276,6 +282,7 @@ def reconcile(
         bedrock_by[key].append(line)
         bedrock_by_day[(line.day, key)].append(line)
 
+    aws_stored = bool(bedrock_by)
     models = [
         _row(
             key,
@@ -285,6 +292,7 @@ def reconcile(
             engines.get(key, set()),
             bedrock_by.get(key, []),
             tolerance_percent,
+            aws_stored=aws_stored,
         )
         for key in sorted(set(semoss_by) | set(bedrock_by))
     ]
@@ -297,6 +305,7 @@ def reconcile(
             engines.get(key, set()),
             bedrock_by_day.get((day, key), []),
             tolerance_percent,
+            aws_stored=aws_stored,
         )
         for day, key in sorted(set(semoss_by_day) | set(bedrock_by_day))
     ]

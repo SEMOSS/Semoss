@@ -265,6 +265,21 @@ sync for the dates, and it is shown per model and per day.
   region, SEMOSS models can run on another provider, Bedrock input tokens exclude cache reads and
   writes, and prompt caching, batch and long-context pricing are not estimated.
 - SEMOSS calls logged without a model are shown under `unknown-model` and cannot be matched.
+- **Shared AWS account.** CloudWatch reports Bedrock usage per model for the whole account and
+  region, not per caller. If other teams or applications use the same model, their calls show as
+  extra Bedrock usage (**Only one side**, or a gap beyond the tolerance). Run the check in an
+  account or region used only by SEMOSS where you can, and read a Bedrock-side surplus as "someone
+  else also used this model" until you have ruled that out.
+- **Failed calls are not counted.** A call that fails before SEMOSS gets a response (for example,
+  access denied on a model the account cannot use) leaves a SEMOSS room but no message rows. The
+  add-on reads only what SEMOSS logs, so such a call is not an event and the failure count
+  under-reports. Bedrock's own error logs and metrics are the place to see those.
+- **Cache and thinking tokens.** When SEMOSS reports no cache or thinking tokens for a call, the
+  add-on does not count them and marks the event as having unreported special tokens. A cost that
+  depends on them is not covered by the estimate.
+- **Prompt text is not read.** The add-on collects token counts, times and IDs, never prompts or
+  replies. That describes the add-on only: if your AWS account has Bedrock model-invocation logging
+  turned on, those logs can contain prompt text under the account's own access controls.
 - Personal users see only their own allocated share, never the AWS lines or pool totals.
 
 ### What your SEMOSS instance must provide

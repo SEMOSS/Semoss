@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BeforeValidator, Field, model_validator
+from pydantic import AwareDatetime, BeforeValidator, Field, PlainSerializer, model_validator
 
 from semoss_cost.models import Identifier, Model, Money, Text, require_decimal_string
 from semoss_cost.semoss_usage import Count, NativeUsageRow, SourceID, SyncWindow
@@ -28,7 +28,13 @@ class CostEvent(Model):
     input_tokens: Count | None = None
     output_tokens: Count | None = None
     duration_ms: (
-        Annotated[Decimal, Field(ge=0, le=9_223_372_036_854_775_807, allow_inf_nan=False)] | None
+        Annotated[
+            Decimal,
+            Field(ge=0, le=9_223_372_036_854_775_807, allow_inf_nan=False),
+            # Milliseconds are a plain number in JSON, not a decimal string like "3641.0".
+            PlainSerializer(float, return_type=float, when_used="json"),
+        ]
+        | None
     ) = None
     failed: Annotated[bool, Field(strict=True)] | None = None
     recorded_usd: Amount | None = None
