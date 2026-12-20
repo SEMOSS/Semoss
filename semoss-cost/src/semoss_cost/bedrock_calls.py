@@ -1,0 +1,449 @@
+"""Match SEMOSS model calls with Bedrock's own model-invocation log, one call at a time.
+
+CloudWatch metrics only say how many tokens a model served for the whole account. When the
+account also logs model invocations to CloudWatch Logs, each Bedrock call has its own record:
+time, request id, model, caller role and token counts. This module reads just those fields
+(never the prompt or reply text, which the same records may hold), and pairs them with the
+calls SEMOSS logged.
+
+SEMOSS does not store Bedrock's request id, so a pairing is a close match, never a join on
+the id: the same model, the same input and output tokens and times within a few seconds. Calls
+that pair on model and time but not on tokens are shown as differing, not dropped.
+"""
+
+import time
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, Literal
+
+from pydantic import AwareDatetime, Field
+
+from semoss_cost.aws_usage import AwsSettings, Session, days_in, default_session
+from semoss_cost.bedrock_reconcile import bedrock_key, engine_key
+from semoss_cost.costing import CostEvent
+from semoss_cost.models import Model
+from semoss_cost.semoss_usage import SyncWindow
+
+QUERY_LIMIT = 10_000  # most records one Logs Insights query returns
+PAD = timedelta(minutes=5)  # read a little past each end so calls near an edge can still pair
+MAX_TOLERANCE_SECONDS = int(PAD.total_seconds())
+MAX_SHOWN = 200
+Status = Literal[
+    "matched", "tokens_differ", "tokens_unknown", "semoss_only", "bedrock_only", "bedrock_failed"
+]
+PROBLEM_FIRST: dict[str, int] = {
+    "tokens_differ": 0,
+    "bedrock_failed": 1,
+    "bedrock_only": 2,
+    "semoss_only": 3,
+    "tokens_unknown": 4,
+    "matched": 5,
+}
+
+
+class InvocationLogError(Exception):
+    """The invocation log could not be read. The message is safe to show: no ARNs or ids."""
+
+
+class BedrockCall(Model):
+    request_id: str = Field(max_length=200)
+    occurred_at: AwareDatetime
+    model_id: str = Field(max_length=500)
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    region: str | None = None
+    caller: str | None = None  # role name only, never the account id
+    error_code: str | None = None
+
+
+class InvocationFetch(Model):
+    calls: list[BedrockCall]
+    truncated_days: list[date]
+    skipped_records: int
+
+
+class CallRow(Model):
+    status: Status
+    occurred_at: AwareDatetime
+    label: str
+    semoss_input_tokens: int | None = None
+    semoss_output_tokens: int | None = None
+    bedrock_input_tokens: int | None = None
+    bedrock_output_tokens: int | None = None
+    seconds_apart: float | None = None
+    request_id: str | None = None
+    region: str | None = None
+    caller: str | None = None
+    error_code: str | None = None
+
+
+class CallComparison(Model):
+    window: SyncWindow
+    tolerance_seconds: int
+    caller_filter: bool
+    counts: dict[str, int]
+    semoss_calls: int
+    bedrock_calls: int
+    truncated_days: list[date]
+    skipped_records: int
+    calls_total: int
+    calls: list[CallRow]
+    notes: list[str]
+
+
+def caller_name(arn: str | None) -> str | None:
+    """The role or user name from a caller ARN, without the account id."""
+    if not arn:
+        return None
+    parts = arn.split("/")
+    if ":assumed-role" in parts[0] and len(parts) >= 2:
+        return parts[1] or None
+    return parts[-1] or None
+
+
+def _count(value: object) -> int | None:
+    try:
+        return int(str(value))
+    except ValueError:
+        return None
+
+
+def _moment(value: object) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace(" ", "T").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def parse_record(row: Sequence[Mapping[str, Any]]) -> BedrockCall | None:
+    values = {
+        item["field"]: item["value"]
+        for item in row
+        if isinstance(item.get("field"), str) and isinstance(item.get("value"), str)
+    }
+    when = _moment(values.get("@timestamp"))
+    request_id = values.get("requestId")
+    model_id = values.get("modelId")
+    if when is None or not request_id or not model_id:
+        return None
+    return BedrockCall(
+        request_id=request_id[:200],
+        occurred_at=when,
+        model_id=model_id[:500],
+        input_tokens=_count(values.get("inputTokens")),
+        output_tokens=_count(values.get("outputTokens")),
+        region=values.get("region") or None,
+        caller=caller_name(values.get("callerArn")),
+        error_code=(values.get("errorCode") or None),
+    )
+
+
+class InvocationLogReader:
+    """Reads Bedrock invocation records with CloudWatch Logs Insights, a few fields at a time."""
+
+    def __init__(
+        self,
+        settings: AwsSettings,
+        session: Session | None = None,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+        timeout_seconds: float = 120,
+    ) -> None:
+        self.settings = settings
+        self.session = session
+        self.sleep = sleep
+        self.monotonic = monotonic
+        self.timeout_seconds = timeout_seconds
+
+    def query(self) -> str:
+        # Only these fields are selected, so prompt and reply text never leave CloudWatch.
+        caller = (
+            f' | filter identity.arn like "{self.settings.bedrock_caller}"'
+            if self.settings.bedrock_caller
+            else ""
+        )
+        return (
+            "fields @timestamp, requestId, modelId, region, identity.arn as callerArn, "
+            "input.inputTokenCount as inputTokens, output.outputTokenCount as outputTokens, "
+            f"errorCode{caller} | sort @timestamp asc | limit {QUERY_LIMIT}"
+        )
+
+    def read(self, window: SyncWindow) -> InvocationFetch:
+        group = self.settings.bedrock_log_group
+        if not group:
+            raise InvocationLogError("No Bedrock invocation log group is configured.")
+        region = self.settings.bedrock_log_region or (
+            self.settings.regions[0] if self.settings.regions else None
+        )
+        if self.session is None:
+            self.session = default_session()
+        logs = self.session.client("logs", region_name=region)
+        calls: dict[str, BedrockCall] = {}
+        truncated: list[date] = []
+        skipped = 0
+        for day in days_in(window):
+            start = datetime.combine(day, datetime.min.time(), tzinfo=UTC) - PAD
+            end = start + timedelta(days=1) + 2 * PAD - timedelta(seconds=1)
+            records = self._run(logs, group, start, end)
+            if len(records) >= QUERY_LIMIT:
+                truncated.append(day)
+            for record in records:
+                call = parse_record(record)
+                if call is None:
+                    skipped += 1
+                else:
+                    calls.setdefault(call.request_id, call)
+        return InvocationFetch(
+            calls=sorted(calls.values(), key=lambda item: item.occurred_at),
+            truncated_days=truncated,
+            skipped_records=skipped,
+        )
+
+    def _run(
+        self, logs: Any, group: str, start: datetime, end: datetime
+    ) -> list[list[dict[str, Any]]]:
+        try:
+            query_id = logs.start_query(
+                logGroupName=group,
+                startTime=int(start.timestamp()),
+                endTime=int(end.timestamp()),
+                queryString=self.query(),
+                limit=QUERY_LIMIT,
+            )["queryId"]
+            deadline = self.monotonic() + self.timeout_seconds
+            while True:
+                answer = logs.get_query_results(queryId=query_id)
+                status = answer.get("status")
+                if status == "Complete":
+                    return list(answer.get("results", []))
+                if status in ("Failed", "Cancelled", "Timeout"):
+                    raise InvocationLogError(f"CloudWatch Logs ended the query as {status}.")
+                if self.monotonic() >= deadline:
+                    logs.stop_query(queryId=query_id)
+                    raise InvocationLogError("CloudWatch Logs took too long; try fewer days.")
+                self.sleep(1)
+        except InvocationLogError:
+            raise
+        except Exception as exc:
+            # A raw AWS error can carry ARNs and account ids, so only its error code is shown.
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            hint = f" ({code})" if isinstance(code, str) and code.isalnum() else ""
+            raise InvocationLogError(
+                f"Could not read the Bedrock invocation log{hint}. Check the log group name, "
+                "its region, and that the role may run CloudWatch Logs queries on it."
+            ) from None
+
+
+def _pairs(
+    events: Sequence[tuple[int, datetime]],
+    calls: Sequence[tuple[int, datetime]],
+    tolerance: timedelta,
+) -> list[tuple[float, int, int]]:
+    """Every (seconds apart, event, call) within the tolerance; ``calls`` is sorted by time."""
+    times = [moment for _, moment in calls]
+    found = []
+    for event_index, when in events:
+        low = bisect_left(times, when - tolerance)
+        high = bisect_right(times, when + tolerance)
+        for position in range(low, high):
+            found.append(
+                (abs((times[position] - when).total_seconds()), event_index, calls[position][0])
+            )
+    return found
+
+
+def _assign(
+    pairs: list[tuple[float, int, int]], used_events: set[int], used_calls: set[int]
+) -> list[tuple[float, int, int]]:
+    chosen = []
+    for gap, event_index, call_index in sorted(pairs):
+        if event_index in used_events or call_index in used_calls:
+            continue
+        used_events.add(event_index)
+        used_calls.add(call_index)
+        chosen.append((gap, event_index, call_index))
+    return chosen
+
+
+def compare_calls(
+    events: Sequence[CostEvent],
+    calls: Sequence[BedrockCall],
+    *,
+    window: SyncWindow,
+    names: Mapping[str, str],
+    settings: AwsSettings,
+    tolerance_seconds: int,
+    truncated_days: Sequence[date] = (),
+    skipped_records: int = 0,
+) -> CallComparison:
+    tolerance = timedelta(seconds=tolerance_seconds)
+    start = datetime.combine(window.start, datetime.min.time(), tzinfo=UTC)
+    end = datetime.combine(window.end, datetime.min.time(), tzinfo=UTC)
+    event_keys = [engine_key(event.resource_id, names, settings) for event in events]
+    ok = [call for call in calls if call.error_code is None]
+    call_keys = [bedrock_key(call.model_id, settings) for call in ok]
+    used_events: set[int] = set()
+    used_calls: set[int] = set()
+    rows: list[CallRow] = []
+
+    def label(event: CostEvent | None, call: BedrockCall | None) -> str:
+        if event is not None and event.resource_id in names:
+            return names[event.resource_id]
+        if call is not None:
+            return call.model_id.split("/")[-1]
+        return event.resource_id if event is not None else "Unknown model"
+
+    def pair_row(status: Status, gap: float, event: CostEvent, call: BedrockCall) -> CallRow:
+        return CallRow(
+            status=status,
+            occurred_at=event.occurred_at,
+            label=label(event, call),
+            semoss_input_tokens=event.input_tokens,
+            semoss_output_tokens=event.output_tokens,
+            bedrock_input_tokens=call.input_tokens,
+            bedrock_output_tokens=call.output_tokens,
+            seconds_apart=round(gap, 1),
+            request_id=call.request_id,
+            region=call.region,
+            caller=call.caller,
+        )
+
+    by_call: dict[tuple[str, int | None, int | None], list[int]] = defaultdict(list)
+    for index, call in enumerate(ok):
+        by_call[(call_keys[index], call.input_tokens, call.output_tokens)].append(index)
+    by_event: dict[tuple[str, int | None, int | None], list[int]] = defaultdict(list)
+    for index, event in enumerate(events):
+        if event.input_tokens is not None and event.output_tokens is not None:
+            by_event[(event_keys[index], event.input_tokens, event.output_tokens)].append(index)
+
+    # Pass 1: same model and exactly the same tokens, nearest in time first.
+    for bucket, event_indexes in by_event.items():
+        call_indexes = by_call.get(bucket, [])
+        for gap, event_index, call_index in _assign(
+            _pairs(
+                [(i, events[i].occurred_at) for i in event_indexes],
+                [(i, ok[i].occurred_at) for i in call_indexes],
+                tolerance,
+            ),
+            used_events,
+            used_calls,
+        ):
+            rows.append(pair_row("matched", gap, events[event_index], ok[call_index]))
+
+    # Pass 2: same model and time but different (or unknown) tokens.
+    remaining_calls: dict[str, list[int]] = defaultdict(list)
+    for index in range(len(ok)):
+        if index not in used_calls:
+            remaining_calls[call_keys[index]].append(index)
+    remaining_events: dict[str, list[int]] = defaultdict(list)
+    for index in range(len(events)):
+        if index not in used_events:
+            remaining_events[event_keys[index]].append(index)
+    for key, event_indexes in remaining_events.items():
+        call_indexes = remaining_calls.get(key, [])
+        for gap, event_index, call_index in _assign(
+            _pairs(
+                [(i, events[i].occurred_at) for i in event_indexes],
+                [(i, ok[i].occurred_at) for i in call_indexes],
+                tolerance,
+            ),
+            used_events,
+            used_calls,
+        ):
+            event, call = events[event_index], ok[call_index]
+            known = event.input_tokens is not None and event.output_tokens is not None
+            rows.append(pair_row("tokens_differ" if known else "tokens_unknown", gap, event, call))
+
+    for index, event in enumerate(events):
+        if index not in used_events:
+            rows.append(
+                CallRow(
+                    status="semoss_only",
+                    occurred_at=event.occurred_at,
+                    label=label(event, None),
+                    semoss_input_tokens=event.input_tokens,
+                    semoss_output_tokens=event.output_tokens,
+                )
+            )
+    for index, call in enumerate(ok):
+        if index not in used_calls and start <= call.occurred_at < end:
+            rows.append(unpaired(call, "bedrock_only", label(None, call)))
+    for call in calls:
+        if call.error_code is not None and start <= call.occurred_at < end:
+            rows.append(unpaired(call, "bedrock_failed", label(None, call)))
+
+    counts = {status: sum(row.status == status for row in rows) for status in PROBLEM_FIRST}
+    rows.sort(key=lambda row: (PROBLEM_FIRST[row.status], row.occurred_at))
+    in_window = [call for call in calls if start <= call.occurred_at < end]
+    return CallComparison(
+        window=window,
+        tolerance_seconds=tolerance_seconds,
+        caller_filter=settings.bedrock_caller is not None,
+        counts=counts,
+        semoss_calls=len(events),
+        bedrock_calls=len(in_window),
+        truncated_days=list(truncated_days),
+        skipped_records=skipped_records,
+        calls_total=len(rows),
+        calls=rows[:MAX_SHOWN],
+        notes=notes_for(settings, counts, truncated_days, skipped_records, tolerance_seconds),
+    )
+
+
+def unpaired(call: BedrockCall, status: Status, label: str) -> CallRow:
+    return CallRow(
+        status=status,
+        occurred_at=call.occurred_at,
+        label=label,
+        bedrock_input_tokens=call.input_tokens,
+        bedrock_output_tokens=call.output_tokens,
+        request_id=call.request_id,
+        region=call.region,
+        caller=call.caller,
+        error_code=call.error_code,
+    )
+
+
+def notes_for(
+    settings: AwsSettings,
+    counts: Mapping[str, int],
+    truncated_days: Sequence[date],
+    skipped: int,
+    tolerance_seconds: int,
+) -> list[str]:
+    notes = [
+        "SEMOSS does not store Bedrock's request id, so each pairing is a close match: the same "
+        f"model, the same input and output tokens, and times within {tolerance_seconds} seconds. "
+        "It is not a join on the id.",
+        "Only ids, times, models, caller roles and token counts are read from the invocation "
+        "log. Prompt and reply text is never requested.",
+    ]
+    if settings.bedrock_caller is None:
+        notes.append(
+            "Every caller in the account is counted. Set SEMOSS_COST_AWS_BEDROCK_CALLER to the "
+            "role SEMOSS runs as, so other teams' calls do not show as Bedrock only."
+        )
+    else:
+        notes.append(
+            "Only calls whose caller matches the configured text are counted, so a Bedrock-only "
+            "call is one that role made outside SEMOSS or that SEMOSS did not log."
+        )
+    if counts.get("bedrock_failed"):
+        notes.append(
+            f"Bedrock logged {counts['bedrock_failed']} failed calls. SEMOSS keeps no usage rows "
+            "for a call that fails before a response, so the SEMOSS failure count misses them."
+        )
+    if truncated_days:
+        shown = ", ".join(day.isoformat() for day in truncated_days)
+        notes.append(
+            f"CloudWatch returned its maximum of {QUERY_LIMIT:,} records for {shown}; later calls "
+            "that day are missing, so some SEMOSS-only rows may be false. Use a narrower caller "
+            "filter."
+        )
+    if skipped:
+        notes.append(f"{skipped} log records lacked a time, request id or model and were skipped.")
+    return notes

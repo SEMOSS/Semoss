@@ -97,6 +97,7 @@ async function loadAws(refresh = false) {
   byId("aws-status").textContent = `Regions: ${info.regions.join(", ")}${
     info.tag ? `; only resources tagged ${info.tag[0]}=${info.tag[1]}` : ""}. ${prices} ${
     info.last_sync_at ? `Last sync ${when(info.last_sync_at)}.` : "Not synced yet."}`;
+  byId("bedrock-calls").hidden = !info.bedrock_calls;
   if (!refresh) return;
   const result = await api("aws/estimates", "POST", windowValue());
   table("aws-totals", ["Service", "Known estimate USD", "Lines without a price"],
@@ -161,6 +162,40 @@ async function loadBedrock() {
   notes.replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
 }
 byId("bedrock-refresh").addEventListener("click", () => act(loadBedrock));
+const callResult = {
+  matched: "Matched", tokens_differ: "Tokens differ", tokens_unknown: "SEMOSS tokens unknown",
+  semoss_only: "SEMOSS only", bedrock_only: "Bedrock only", bedrock_failed: "Bedrock call failed",
+};
+const pairText = (input, output) => input === null && output === null ? "n/a" : `${count(input)} / ${count(output)}`;
+async function loadCalls() {
+  const notes = byId("calls-notes");
+  const tolerance = Number(byId("calls-tolerance").value);
+  let result;
+  try {
+    result = await api("aws/bedrock-calls", "POST", {
+      window: windowValue(), tolerance_seconds: Number.isFinite(tolerance) ? Math.round(tolerance) : 120,
+    });
+  } catch (error) {
+    byId("calls-summary").textContent = "";
+    byId("calls-table").replaceChildren();
+    notes.replaceChildren(Object.assign(document.createElement("li"), { textContent: error.message }));
+    return;
+  }
+  table("calls-table", ["Time (UTC)", "Model", "Result", "SEMOSS in / out tokens", "Bedrock in / out tokens",
+    "Seconds apart", "Bedrock request id", "Caller", "Detail"],
+  result.calls.map(item => [when(item.occurred_at), item.label, callResult[item.status],
+    pairText(item.semoss_input_tokens, item.semoss_output_tokens),
+    pairText(item.bedrock_input_tokens, item.bedrock_output_tokens),
+    item.seconds_apart === null ? "n/a" : item.seconds_apart, item.request_id ?? "n/a", item.caller ?? "n/a",
+    item.error_code ?? ""]));
+  const c = result.counts;
+  byId("calls-summary").textContent = `${result.semoss_calls} SEMOSS calls and ${result.bedrock_calls} Bedrock calls: ${
+    c.matched} matched, ${c.tokens_differ} with different tokens, ${c.tokens_unknown} with SEMOSS tokens unknown, ${
+    c.semoss_only} SEMOSS only, ${c.bedrock_only} Bedrock only, ${c.bedrock_failed} failed in Bedrock.${
+    result.calls_total > result.calls.length ? ` Showing ${result.calls.length} of ${result.calls_total}.` : ""}`;
+  notes.replaceChildren(...result.notes.map(note => Object.assign(document.createElement("li"), { textContent: note })));
+}
+byId("calls-refresh").addEventListener("click", () => act(loadCalls));
 byId("aws-sync").addEventListener("click", () => act(async () => {
   const result = await api("aws/sync", "POST", {
     window: windowValue(), include_open_day: byId("open-day").checked,

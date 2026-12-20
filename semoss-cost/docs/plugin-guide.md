@@ -134,6 +134,9 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AWS_TAG` | Optional `Key=Value` | Count only resources with this tag. |
 | `SEMOSS_COST_AWS_BEDROCK_MODELS` | Optional `id=Name;id=Name` | Map Bedrock model IDs to price-list model names. |
 | `SEMOSS_COST_AWS_BEDROCK_ENGINES` | Optional `engine-id=bedrock-model-id;...` | Pair a SEMOSS model engine with a Bedrock model when their names do not match, for the Bedrock check. |
+| `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` | Optional CloudWatch log group name | The log group that receives Bedrock model-invocation logging. Turns on the call-by-call check. |
+| `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
+| `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
 | `SEMOSS_COST_AUTOSYNC_DAYS` | Default `0` (off), max `90` | When set, a SEMOSS **administrator** sign-in starts a background catch-up that reads model and database metadata for every closed day in that look-back not already covered by a completed sync. It uses the signed-in administrator's own session; no credential is stored, so collection stops when that session ends (15 minutes). Today is never read, and a day read before it closed is re-read. Progress and failures appear under `autosync` in `/platform/status`. |
 
 URLs outside literal loopback require HTTPS. Local HTTP is allowed for
@@ -281,6 +284,39 @@ sync for the dates, and it is shown per model and per day.
   replies. That describes the add-on only: if your AWS account has Bedrock model-invocation logging
   turned on, those logs can contain prompt text under the account's own access controls.
 - Personal users see only their own allocated share, never the AWS lines or pool totals.
+
+#### Call by call, from the Bedrock invocation log
+
+CloudWatch metrics only give token totals per model for the whole account. If the account also
+sends **Bedrock model-invocation logging** to CloudWatch Logs, the add-on can pair each SEMOSS
+model call with Bedrock's own record of it. This is optional and off until you set
+`SEMOSS_COST_AWS_BEDROCK_LOG_GROUP`; the add-on cannot turn invocation logging on.
+
+- Set `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` (and `_LOG_REGION` if it differs), and set
+  `SEMOSS_COST_AWS_BEDROCK_CALLER` to the role SEMOSS runs as. Without the caller setting every
+  caller in the account is counted, so another team's calls show as **Bedrock only**.
+- Give the role `logs:StartQuery`, `logs:GetQueryResults` and `logs:StopQuery` on that log group
+  Each check runs one CloudWatch Logs Insights query per
+  day, which CloudWatch bills by the data it scans.
+- Sync SEMOSS model usage, then open **Integrations -> AWS usage estimates -> Call by call** and
+  select **Match calls with the Bedrock log**. It does not need the AWS usage sync.
+- The query selects only the time, request id, model, region, caller identity (shown as the role
+  name, never the account id), input and output token counts, and any error code. Prompt and
+  reply text is never requested, even though those records contain it.
+- SEMOSS does not store Bedrock's request id, so a pairing is a close match, not a join on the id:
+  the same model, the same input and output tokens, and times within the chosen number of seconds
+  (default 120, at most 300), nearest first. A pair with the same model and time but different
+  tokens is shown as **Tokens differ**, never hidden.
+- Results: **Matched**, **Tokens differ**, **SEMOSS tokens unknown**, **SEMOSS only** (no Bedrock
+  record), **Bedrock only** (a record SEMOSS did not log; with the caller setting, calls that role
+  made outside SEMOSS), and **Bedrock call failed** (a record with an error code). Failed calls
+  appear here even though SEMOSS keeps no usage rows for them. Problems are listed first, up to
+  200 rows.
+- CloudWatch Logs Insights returns at most 10,000 records per query. If a day reaches that, the
+  result says so, because calls after the cut are missing and would show as SEMOSS only.
+- Field names follow the invocation-log JSON for streaming Converse calls
+  (`input.inputTokenCount`, `output.outputTokenCount`, `identity.arn`, `errorCode`). The plain
+  Converse and InvokeModel shapes have not been checked against a real log.
 
 ### What your SEMOSS instance must provide
 
