@@ -209,6 +209,20 @@ def test_no_bedrock_usage_says_so_instead_of_showing_a_clean_result() -> None:
     assert result.bedrock_estimate_usd is None
 
 
+def test_a_never_synced_window_does_not_blame_a_missing_mapping() -> None:
+    rows, lines = agreeing()
+    # Nothing from AWS is stored for these dates, so the likely cause is a sync never run.
+    unsynced = run(rows, [])
+    flag = unsynced.models[0].flags[0]
+    assert "may not have been synced" in flag
+    assert "mapping" not in flag and "provider" not in flag
+    # Once AWS usage is stored, a SEMOSS model with no Bedrock match keeps the mapping hint.
+    other = [semoss_row("RESPONSE", 10, engine="engine-2", cost=5)]
+    synced = run(rows + other, lines)
+    unmatched = next(item for item in synced.models if item.key == "engine2")
+    assert "mapping" in unmatched.flags[0] and "synced" not in unmatched.flags[0]
+
+
 def test_non_bedrock_aws_lines_are_ignored() -> None:
     rows, lines = agreeing()
     ec2 = AwsDayLine(
