@@ -11,6 +11,7 @@ costs. It does **not** collect or reconcile cloud invoices.
 
 - [What gets enabled](#what-gets-enabled)
 - [Enable the connected service](#enable-the-connected-service)
+- [Required permissions](#required-permissions)
 - [Add the native SEMOSS menu](#add-the-native-semoss-menu)
 - [How it works](#how-it-works)
 - [Navigate the cost workspace](#navigate-the-cost-workspace)
@@ -205,7 +206,8 @@ export SEMOSS_COST_AWS_BEDROCK_MODELS='us-gov.anthropic.claude-sonnet-4-5-202509
 ```
 
 **4. Grant read-only access** to the process's role. All actions are read-only; the last is only
-needed for `SEMOSS_COST_AWS_PRICE_API=true`:
+needed for `SEMOSS_COST_AWS_PRICE_API=true`. The [Required permissions](#required-permissions)
+section explains each action and which ones depend on a setting:
 
 ```json
 {
@@ -302,9 +304,10 @@ model call with Bedrock's own record of it. This is optional and off until you s
 - Set `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` (and `_LOG_REGION` if it differs), and set
   `SEMOSS_COST_AWS_BEDROCK_CALLER` to the role SEMOSS runs as. Without the caller setting every
   caller in the account is counted, so another team's calls show as **Bedrock only**.
-- Give the role `logs:StartQuery`, `logs:GetQueryResults` and `logs:StopQuery` on that log group
-  Each check runs one CloudWatch Logs Insights query per
-  day, which CloudWatch bills by the data it scans.
+- Give the role `logs:StartQuery` and `logs:GetQueryResults` on that log group, and `logs:StopQuery`
+  on `*` (AWS cannot limit it to a log group); the exact policy is under
+  [Required permissions](#required-permissions). Each check runs one CloudWatch Logs Insights query
+  per day, which CloudWatch bills by the data it scans.
 - Sync SEMOSS model usage, then open **Integrations -> AWS usage estimates -> Call by call** and
   select **Match calls with the Bedrock log**. It does not need the AWS usage sync.
 - The query selects only the time, request id, model, region, caller identity (shown as the role
@@ -405,6 +408,145 @@ again.
 
 Settings are read at startup. Update the process manager's environment and
 restart the cost process to apply changes.
+
+## Required permissions
+
+This is the complete list of what the add-on needs. Anything not listed here is **not** used:
+it never needs a SEMOSS service account, AWS billing or Cost Explorer access, any AWS write
+permission, `sts`, `iam`, `bedrock:*` (it never calls Bedrock), or access to S3 objects.
+
+### 1. SEMOSS: no service account, only the signed-in person's own rights
+
+The add-on holds **no standing SEMOSS credential**. Everyone signs in with their own SEMOSS native
+account, and every call to SEMOSS runs as that person for the 15 minutes their session lasts. SEMOSS
+decides what each call may do. There is nothing to provision for the add-on itself.
+
+| Who | What they can do | SEMOSS right it relies on |
+| --- | --- | --- |
+| Any SEMOSS user (native login) | See their own usage and cost, personal budgets and alerts, and only for applications they can currently open | A valid native account. The add-on reads who they are (`GetUserInfo`) and the applications they can open (`/api/auth/project/getProjects`). It never reads another user's data for them. |
+| SEMOSS **administrator** | Everything else: sync usage, shared and all-user reports, rates, pools, budgets, evaluate and alert delivery tests, allocations, forecasts, the AWS panels, application access (Secure) | SEMOSS admin status (`/api/auth/admin/user/isAdminUser` returns true). Admin calls used: `AdminGetEnterpriseUsage` (model usage logs), `AdminSqlQuery` on `UserTrackingDatabase` (query metadata), `AdminGetEnterpriseUsageFilterOptions` (ID-to-name catalog), `/api/auth/admin/project/getProjects`, `/api/auth/admin/user/getAllUsers` and `/api/auth/admin/project/getProjectUsers`. |
+
+- Admin-only functions return 403 for everyone else, enforced by the add-on **and** by SEMOSS itself.
+- **Secure is the one place the add-on writes to SEMOSS.** An administrator can add, change or
+  remove a user's permission on an application (`addProjectUserPermission`,
+  `editProjectUserPermission`, `removeProjectUserPermission`, levels such as `READ_ONLY`, `EDIT`
+  and `OWNER`). These change real SEMOSS permissions, are done as that administrator, and need an
+  explicit confirmation. Nothing else writes to SEMOSS.
+- The administrator's session must outlive a sync. The optional sign-in catch-up
+  (`SEMOSS_COST_AUTOSYNC_DAYS`) stops when that session ends, so it cannot collect unattended.
+- What SEMOSS must expose: the CSRF filter on, and a build that records model usage (see
+  [What your SEMOSS instance must provide](#what-your-semoss-instance-must-provide)). Query
+  metadata needs SEMOSS's query-tracking database (`UserTrackingDatabase`).
+
+### 2. The host that runs the add-on
+
+| Need | Detail |
+| --- | --- |
+| Outbound HTTPS to SEMOSS | To `SEMOSS_COST_PLATFORM_URL`, with a trusted certificate (`SEMOSS_COST_PLATFORM_CA` if private). Plain HTTP only to a literal `127.0.0.1` or `::1`. |
+| Inbound from browsers | At the origin in `SEMOSS_COST_PUBLIC_URL` (HTTPS outside loopback). |
+| Write access to the ledger | Read and write on the SQLite file in `SEMOSS_COST_DB` **and its directory** (SQLite creates journal files beside it). This is the only place the add-on writes. Back it up like any database; it holds usage metadata, budgets, rates and alert history, never passwords. |
+| Read access to optional files | `SEMOSS_COST_PLATFORM_CA` and `SEMOSS_COST_AWS_PRICE_FILE`, when set. |
+| An unprivileged account | It needs no root and no extra capabilities. Run it as an unprivileged user; the only application data it writes is the ledger. |
+| Outbound to an alert destination | Only if configured: the webhook host over HTTPS, and the SMTP host and port. The SMTP account must be allowed to send as `SEMOSS_COST_ALERT_MAIL_FROM`. No SEMOSS or AWS permission is involved. |
+
+### 3. AWS: read-only IAM, only if AWS mode or call-by-call matching is on
+
+The add-on uses the process's own identity from the default AWS credential chain (normally the
+instance or task role). It never takes access keys. All actions below are read-only. If you use none
+of the AWS features, grant nothing.
+
+**A. AWS usage estimates** (`SEMOSS_COST_AWS_ENABLED=true`), in every region listed in
+`SEMOSS_COST_AWS_REGIONS`:
+
+| Action | Used for | Needed when |
+| --- | --- | --- |
+| `ec2:DescribeInstances`, `ec2:DescribeVolumes` | EC2 instances and EBS volumes | Always |
+| `rds:DescribeDBInstances` | RDS instances and storage | Always |
+| `rds:ListTagsForResource` | The RDS tag limit | Only with `SEMOSS_COST_AWS_TAG` |
+| `ecs:ListClusters`, `ecs:ListServices`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition` | Fargate services and their CPU and memory | Always |
+| `s3:ListAllMyBuckets`, `s3:GetBucketLocation` | Which Standard-class buckets live in the region | Always |
+| `s3:GetBucketTagging` | The S3 tag limit | Only with `SEMOSS_COST_AWS_TAG` |
+| `cloudwatch:GetMetricStatistics` | Running hours (EC2, RDS), bucket size (S3), Bedrock token counts | Always |
+| `cloudwatch:ListMetrics` | Finding Bedrock models that have usage | Always (also used by the Bedrock check) |
+| `pricing:GetProducts` | Refreshing list prices from the AWS Price List API, called in `us-east-1` | Only with `SEMOSS_COST_AWS_PRICE_API=true` |
+
+If a tag limit hides Fargate services that do carry the tag, also allow `ecs:ListTagsForResource`
+(read-only). AWS's documentation does not say whether `DescribeServices` returns tags without it,
+and the add-on does not request it by default.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "SemossCostAwsEstimatesReadOnly",
+    "Effect": "Allow",
+    "Action": [
+      "ec2:DescribeInstances", "ec2:DescribeVolumes",
+      "rds:DescribeDBInstances", "rds:ListTagsForResource",
+      "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition",
+      "s3:ListAllMyBuckets", "s3:GetBucketLocation", "s3:GetBucketTagging",
+      "cloudwatch:GetMetricStatistics", "cloudwatch:ListMetrics"
+    ],
+    "Resource": "*"
+  }]
+}
+```
+
+These reads are granted on `*` because the add-on has to see every resource to find the ones
+that count. `SEMOSS_COST_AWS_TAG` limits what is **counted**, not what the role can list. Leave out
+the `rds:ListTagsForResource` and `s3:GetBucketTagging` lines if you do not set a tag, and add
+`"pricing:GetProducts"` only for `SEMOSS_COST_AWS_PRICE_API=true`. A service the role cannot read is
+skipped and named in the sync notes, never silently counted as zero, and never stops the others.
+
+**B. Call-by-call matching** (`SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` set). This needs three CloudWatch
+Logs actions, on the region of that log group (`SEMOSS_COST_AWS_BEDROCK_LOG_REGION`):
+
+| Action | Resource it can be limited to |
+| --- | --- |
+| `logs:StartQuery` | The log group |
+| `logs:GetQueryResults` | The log group |
+| `logs:StopQuery` | **Cannot be limited**: AWS defines no resource type for it, so it needs `"*"` |
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SemossCostInvocationLogQuery",
+      "Effect": "Allow",
+      "Action": ["logs:StartQuery", "logs:GetQueryResults"],
+      "Resource": [
+        "arn:aws:logs:REGION:ACCOUNT_ID:log-group:LOG_GROUP_NAME",
+        "arn:aws:logs:REGION:ACCOUNT_ID:log-group:LOG_GROUP_NAME:*"
+      ]
+    },
+    {
+      "Sid": "SemossCostStopInvocationLogQuery",
+      "Effect": "Allow",
+      "Action": "logs:StopQuery",
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+Replace `aws` with `aws-us-gov` (or your partition), and fill in the region, account and log group
+name. `logs:StopQuery` on `*` can only stop a query by its ID, and the add-on uses it only to cancel
+a query it started itself after a timeout.
+
+What this grants in practice: the role can run Logs Insights queries against that log group, so it
+can **read every record in it, including prompts and replies of every caller in the account**,
+even though the add-on only ever selects time, request ID, model, region, caller, token counts and
+error code. The add-on does not read prompt text, but the role could. Limit the audience of that
+role, and use `SEMOSS_COST_AWS_BEDROCK_CALLER` so other callers' records are left out of the
+results. Logs Insights bills by the data scanned.
+
+**C. Turning invocation logging on** is outside the add-on. Someone with the rights to configure
+Bedrock model-invocation logging must send it to CloudWatch Logs; the add-on cannot do this and
+needs no Bedrock permission to read the result.
+
+**Not needed:** `logs:DescribeLogGroups`, `ce:*`, `aws-portal:*`, `bedrock:*`, any `Put`, `Create`,
+`Update`, `Delete` or `Tag` action, `sts:*`, and any permission on S3 objects.
 
 ## Add the native SEMOSS menu
 
