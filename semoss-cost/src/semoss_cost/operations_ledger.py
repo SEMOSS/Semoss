@@ -52,6 +52,15 @@ class OperationsLedger(Ledger):
                     resolved INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS budget_alert_scope ON budget_alerts(scope);
+                CREATE TABLE IF NOT EXISTS alert_deliveries (
+                    delivery_key TEXT NOT NULL, channel TEXT NOT NULL,
+                    delivered_at TEXT NOT NULL,
+                    PRIMARY KEY (delivery_key, channel)
+                );
+                CREATE TABLE IF NOT EXISTS alert_delivery_attempts (
+                    channel TEXT PRIMARY KEY, attempted_at TEXT NOT NULL,
+                    ok INTEGER NOT NULL, detail TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS entity_names (
                     source_id TEXT NOT NULL, dimension TEXT NOT NULL, entity_id TEXT NOT NULL,
                     name TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -466,6 +475,44 @@ class OperationsLedger(Ledger):
             )
             for row in rows
         ]
+
+    def delivered_keys(self, channel: str) -> set[str]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT delivery_key FROM alert_deliveries WHERE channel=?", (channel,)
+            ).fetchall()
+        return {str(row["delivery_key"]) for row in rows}
+
+    def record_delivery(
+        self, channel: str, keys: list[str], *, ok: bool, detail: str, at: datetime
+    ) -> None:
+        """Remember an attempt; only a successful one marks its alerts as announced."""
+        stamp = at.isoformat()
+        with self._db() as db:
+            db.execute(
+                "INSERT INTO alert_delivery_attempts(channel, attempted_at, ok, detail) "
+                "VALUES (?,?,?,?) ON CONFLICT(channel) DO UPDATE SET "
+                "attempted_at=excluded.attempted_at, ok=excluded.ok, detail=excluded.detail",
+                (channel, stamp, int(ok), detail),
+            )
+            if ok:
+                db.executemany(
+                    "INSERT OR IGNORE INTO alert_deliveries(delivery_key, channel, delivered_at) "
+                    "VALUES (?,?,?)",
+                    [(key, channel, stamp) for key in keys],
+                )
+
+    def last_delivery_attempts(self) -> dict[str, dict[str, object]]:
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM alert_delivery_attempts").fetchall()
+        return {
+            str(row["channel"]): {
+                "attempted_at": str(row["attempted_at"]),
+                "ok": bool(row["ok"]),
+                "detail": str(row["detail"]),
+            }
+            for row in rows
+        }
 
     def acknowledge_alert(self, alert_id: str) -> None:
         with self._db() as db:

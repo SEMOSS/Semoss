@@ -188,9 +188,9 @@
     </section>
     <section id="budgets" class="panel pricing-section" data-page="budgets">
       <h2>Budget settings &amp; in-app alerts</h2>
-      <p class="note">Notification-only: no resource shutdowns, spending caps, email, or webhook delivery.
-        A budget selects one cost basis to avoid double counting. Projections are observed-data run rates,
-        not complete invoices. Evaluate after syncing.</p>
+      <p class="note">Notification-only: no resource shutdowns or spending caps. Alerts appear here, and can also
+        be sent to a webhook or email if the deployment sets a destination. A budget selects one cost basis to
+        avoid double counting. Projections are observed-data run rates, not complete invoices. Evaluate after syncing.</p>
       <form id="budget-form" data-admin>
         <div class="form-grid">
           <label>Budget ID<input id="budget-id" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,99}" required></label>
@@ -213,6 +213,12 @@
       <div class="toolbar"><button id="evaluate" type="button" data-admin>Evaluate budgets</button>
         <button id="refresh-alerts" type="button">Refresh my authorized alerts</button></div>
       <div id="alerts"></div>
+      <div id="alert-delivery" data-admin>
+        <h3>Alert delivery</h3>
+        <p id="delivery-summary" class="note">Checking delivery settings...</p>
+        <div id="delivery-channels"></div>
+        <button id="delivery-test" type="button" hidden>Send a test message</button>
+      </div>
     </section>
     <section id="forecast" class="panel pricing-section" data-admin data-page="explorer">
       <h2>Workload-based what-if forecasts</h2>

@@ -161,6 +161,39 @@ export function renderUsage(result, explain, showUser = false) {
   }));
 }
 
+const DRIVER_LABELS = { resource: "Biggest resources", application: "Biggest applications", user: "Biggest users" };
+
+// The largest known contributors to a budget; unpriced operations are not counted as zero.
+export function renderDrivers(drivers) {
+  const box = document.createElement("div");
+  box.className = "drivers";
+  for (const dimension of ["resource", "application", "user"]) {
+    const items = drivers.filter(driver => driver.dimension === dimension);
+    if (!items.length) continue;
+    const row = document.createElement("p");
+    row.className = "driver-row";
+    const label = document.createElement("strong");
+    label.textContent = `${DRIVER_LABELS[dimension]}: `;
+    row.append(label, items.map(item =>
+      `${item.name ?? item.id ?? "Not attributed"} ${amount(item.amount_usd)} (${item.share_percent}%)`).join("; "));
+    box.append(row);
+  }
+  return box;
+}
+
+// One plain sentence about where a budget is heading, or why that is not known yet.
+export function paceText(budget) {
+  if (budget.pace === "over_budget") return "Known spend has reached the limit.";
+  if (budget.pace === "will_run_out") {
+    const early = budget.days_early >= 1
+      ? `${budget.days_early} day${budget.days_early === 1 ? "" : "s"} before the window ends`
+      : "on the last day of the window";
+    return `At this pace the budget runs out on ${budget.runs_out_on} (UTC), ${early}.`;
+  }
+  if (budget.pace === "on_pace") return `On pace to finish at about ${amount(budget.projected_usd)} of ${amount(budget.limit_usd)}.`;
+  return "Pace is not available yet: it needs at least a day of fully priced usage.";
+}
+
 export function renderAlerts(alerts, acknowledge) {
   byId("alerts").replaceChildren(...alerts.map(alert => {
     const box = document.createElement("article");
@@ -175,7 +208,9 @@ export function renderAlerts(alerts, acknowledge) {
     button.dataset.acknowledged = String(alert.acknowledged);
     button.disabled = alert.acknowledged;
     button.addEventListener("click", () => acknowledge(alert.id));
-    box.append(heading, text, button);
+    box.append(heading, text);
+    if (alert.drivers?.length) box.append(renderDrivers(alert.drivers));
+    box.append(button);
     return box;
   }));
   if (!alerts.length) byId("alerts").textContent =

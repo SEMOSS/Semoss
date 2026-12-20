@@ -71,7 +71,7 @@ function clearPrivateWorkspace() {
   csrf = "";
   settings = null;
   invalidate();
-  for (const id of ["aws-totals", "aws-lines", "aws-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "rates-table", "pools-table", "budgets-table", "forecast-result",
+  for (const id of ["aws-totals", "aws-lines", "aws-notes", "bedrock-models", "bedrock-days", "bedrock-notes", "bedrock-summary", "alerts", "delivery-channels", "rates-table", "pools-table", "budgets-table", "forecast-result",
     "forecast-rate", "forecast-pools", "resource-ids", "members", "grant-user",
     "grant-application"]) byId(id).replaceChildren();
   byId("settings-json").value = "";
@@ -292,6 +292,30 @@ async function loadAlerts() {
   }));
 }
 
+async function loadDelivery() {
+  const info = await api("alerts/delivery");
+  const channels = byId("delivery-channels");
+  byId("delivery-test").hidden = !info.channels.length;
+  if (!info.channels.length) {
+    byId("delivery-summary").textContent =
+      "Not configured: alerts appear on this page only. A deployment administrator can set a webhook or email destination (see the plugin guide).";
+    channels.replaceChildren();
+    return;
+  }
+  byId("delivery-summary").textContent =
+    `New threshold, over-budget and projected-overrun alerts are sent once after a sync or evaluation${
+      info.includes_users ? ", with user names" : ", without user names"}. A failed send is retried at the next check.`;
+  channels.replaceChildren(...info.channels.map(item => {
+    const line = document.createElement("p");
+    line.className = "note";
+    const last = item.last
+      ? `last attempt ${when(item.last.attempted_at)}: ${item.last.ok ? "delivered" : "failed"} (${item.last.detail})`
+      : "no attempt yet";
+    line.textContent = `${item.channel === "email" ? "Email" : "Webhook"} to ${item.destination}; ${last}.`;
+    return line;
+  }));
+}
+
 async function loadApplications(append = false) {
   const params = new URLSearchParams({ scope: "shared", search: byId("application-search").value,
     limit: "25", offset: String(append ? applicationOffset : 0) });
@@ -370,6 +394,7 @@ async function enter(session) {
   await loadApplications();
   await loadUsers();
   await loadAlerts();
+  await loadDelivery().catch(() => { byId("delivery-summary").textContent = "Delivery status is unavailable."; });
   workspace = mountWorkspace(session, {
     api, act, saveItem: updateList, removeItem,
     report: async () => { eventOffset = 0; await report(); },
@@ -526,10 +551,17 @@ byId("budget-form").addEventListener("submit", event => {
 byId("evaluate").addEventListener("click", () => act(async () => {
   await api("budgets/evaluate", "POST");
   await loadAlerts();
+  await loadDelivery();
   await workspace.refresh();
   byId("status").textContent = "Budgets evaluated; alerts persisted without duplicate notifications.";
 }));
 byId("refresh-alerts").addEventListener("click", () => act(loadAlerts));
+byId("delivery-test").addEventListener("click", () => act(async () => {
+  const outcome = await api("alerts/delivery/test", "POST");
+  await loadDelivery();
+  byId("status").textContent = `Test message: ${outcome.results.map(item =>
+    `${item.channel} ${item.ok ? "delivered" : "failed"} (${item.detail})`).join("; ")}.`;
+}));
 byId("forecast-form").addEventListener("input", () => byId("forecast-result").replaceChildren());
 byId("forecast-form").addEventListener("submit", event => {
   event.preventDefault();

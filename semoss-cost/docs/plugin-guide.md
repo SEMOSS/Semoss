@@ -137,6 +137,13 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AWS_BEDROCK_LOG_GROUP` | Optional CloudWatch log group name | The log group that receives Bedrock model-invocation logging. Turns on the call-by-call check. |
 | `SEMOSS_COST_AWS_BEDROCK_LOG_REGION` | Optional region, default the first AWS region | Region of that log group. |
 | `SEMOSS_COST_AWS_BEDROCK_CALLER` | Optional text, such as the role name | Count only invocation-log records whose caller identity contains this text. Set it to the role SEMOSS runs as, so other callers in a shared account are left out. |
+| `SEMOSS_COST_ALERT_WEBHOOK_URL` | Optional `https` URL | Send budget alerts to a chat or automation webhook (Slack, Teams incoming webhook, or anything that accepts a JSON POST). Treated as a secret: never shown by the API or logs. `http` is allowed only for a literal loopback address. |
+| `SEMOSS_COST_ALERT_SMTP_HOST` | Optional host name | Send budget alerts by email through this SMTP server. Also needs `SEMOSS_COST_ALERT_MAIL_FROM` and `SEMOSS_COST_ALERT_MAIL_TO`. |
+| `SEMOSS_COST_ALERT_SMTP_PORT` | Default `587` | SMTP port. |
+| `SEMOSS_COST_ALERT_SMTP_SECURITY` | `starttls` (default), `ssl` or `none` | Certificate-verified encryption. `none` is allowed only to a literal loopback host. |
+| `SEMOSS_COST_ALERT_SMTP_USER`, `SEMOSS_COST_ALERT_SMTP_PASSWORD` | Optional, set together | SMTP login. The password is a secret and never shown. |
+| `SEMOSS_COST_ALERT_MAIL_FROM`, `SEMOSS_COST_ALERT_MAIL_TO` | Plain `name@domain` addresses | Sender, and up to 20 comma-separated recipients. |
+| `SEMOSS_COST_ALERT_INCLUDE_USERS` | Default `false` | Name the largest **users** in outgoing messages. Off by default so a chat channel does not become a list of who spent what. |
 | `SEMOSS_COST_AUTOSYNC_DAYS` | Default `0` (off), max `90` | When set, a SEMOSS **administrator** sign-in starts a background catch-up that reads model and database metadata for every closed day in that look-back not already covered by a completed sync. It uses the signed-in administrator's own session; no credential is stored, so collection stops when that session ends (15 minutes). Today is never read, and a day read before it closed is re-read. Progress and failures appear under `autosync` in `/platform/status`. |
 
 URLs outside literal loopback require HTTPS. Local HTTP is allowed for
@@ -317,6 +324,49 @@ model call with Bedrock's own record of it. This is optional and off until you s
 - Field names follow the invocation-log JSON for streaming Converse calls
   (`input.inputTokenCount`, `output.outputTokenCount`, `identity.arn`, `errorCode`). The plain
   Converse and InvokeModel shapes have not been checked against a real log.
+
+### Budget alerts, run-out dates and top drivers
+
+Each budget card shows where it is heading and what is driving it:
+
+- **Run-out date.** From the spend so far, the card says, for example, "At this pace the budget
+  runs out on 2026-12-26 (UTC), 5 days before the window ends." The pace is the average since the
+  budget window began, needs at least one full day of data, and is not shown while any in-scope
+  operation is unpriced (a missing price is never counted as zero). Infrastructure-pool budgets
+  have no pace.
+- **Biggest drivers.** The three largest known contributors by resource, application and user,
+  with their share of the known spend. The dimension a budget already fixes is not repeated (a
+  personal budget lists no users). Unpriced operations are left out, not treated as free. A user
+  only sees application names they can open.
+- **Alerts** now include the over-budget case: a threshold alert fires at the budget's warning
+  percentage and a separate **over budget** alert fires when known spend reaches the limit.
+  Alerts show the same drivers, and a projected-overrun alert carries the run-out date.
+
+**Sending alerts out.** An alert that only appears on a page is easy to miss, so the add-on can
+also send them to a webhook, by email, or both. The destination is set by whoever deploys the
+add-on in the `SEMOSS_COST_ALERT_*` variables above, never in the web UI, so no signed-in user can
+point the server at an address. It is off until you set one.
+
+- Threshold, over-budget and projected-overrun alerts are sent. Missing-price and no-data alerts
+  stay in the app.
+- Each condition is announced **once per channel** (per budget, window and kind), in one message
+  that groups everything new by budget. A failed send is recorded and tried again at the next
+  check; editing an unrelated control does not re-announce.
+- A check runs after every successful sync (including the sign-in catch-up) and whenever an
+  administrator selects **Evaluate budgets**. The add-on holds no SEMOSS credential of its own,
+  so it cannot sync by itself: **if nobody signs in and syncs, no new alert is sent.** Pair it with
+  `SEMOSS_COST_AUTOSYNC_DAYS`, which refreshes data when an administrator signs in.
+- A message holds the budget name, known spend against the limit, the run-out date, and the largest
+  resources and applications (users only with `SEMOSS_COST_ALERT_INCLUDE_USERS=true`). It never
+  holds prompts, replies or credentials. Anything that is not a plain number or a name is stripped
+  of control characters, and webhook text escapes `& < >` so a name cannot become a chat mention or
+  link. The same facts arrive in an `alerts` array for automations.
+- The webhook URL and the SMTP password are secrets. They are not logged, not returned by any API
+  and not put in an error message; the **Alert delivery** panel under **Budgets** shows only the
+  host name and the result of the last attempt. Redirects from a webhook are not followed.
+- Select **Send a test message** to check a destination. It carries no budget data.
+- Alerts are notifications only. They do not stop spending, and a budget is only as complete as its
+  priced usage.
 
 ### What your SEMOSS instance must provide
 
@@ -601,8 +651,9 @@ than a successful empty or zero-cost result.
    for explicit workload scenarios. Review evidence-backed findings in
    **Optimizations**; record planning obligations in **Commitments** when useful.
 
-Imports and budget evaluation are manual. Alerts are in-app notifications, not
-spending caps, resource shutdowns, email, or webhooks. Workload scenarios express
+Imports are manual (or caught up at administrator sign-in), and budgets are evaluated after each
+sync or on demand. Alerts are notifications, not spending caps or resource shutdowns; they reach
+a webhook or email only when the deployment configures one (see Budget alerts). Workload scenarios express
 assumptions; the historical backtest needs sufficient observed, priced history
 and does not certify scenario accuracy.
 

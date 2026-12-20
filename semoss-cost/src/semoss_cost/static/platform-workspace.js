@@ -1,5 +1,5 @@
 import { byId } from "./shared.js";
-import { amount, cards, option, table, when } from "./platform-ui.js";
+import { amount, cards, option, paceText, renderDrivers, table, when } from "./platform-ui.js";
 
 const shownName = (names, id) => names?.[id] ?? id;
 
@@ -517,6 +517,12 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
         fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
         bar.append(fill);
         card.append(bar, text("p", `${Number(budget.used_percent).toFixed(1)}% of limit from known costs; ${amount(budget.remaining_usd)} remaining before unknown costs.`));
+      }
+      if (budget.state !== "not_started") {
+        const pace = text("p", paceText(budget), "budget-pace");
+        pace.dataset.pace = budget.pace;
+        card.append(pace);
+        if (budget.drivers.length) card.append(renderDrivers(budget.drivers));
       }
       card.append(text("p", `${displayState(budget.basis)} / ${budget.window.start} to ${budget.window.end} (exclusive)`, "note"),
         text("p", budget.basis === "allocated_infrastructure"

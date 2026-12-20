@@ -3,8 +3,15 @@ from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlsplit
 
+from pydantic import Field
+
 from semoss_cost.allocation import AllocationShare, prorate_monthly
-from semoss_cost.budgets import observe_budget
+from semoss_cost.budgets import (
+    Driver,
+    days_early,
+    observe_budget,
+    top_drivers,
+)
 from semoss_cost.costing import (
     Budget,
     Commitment,
@@ -161,6 +168,11 @@ class BudgetProgress(Model):
     used_percent: Decimal | None
     unknown_events: int
     state: str
+    pace: Literal["over_budget", "will_run_out", "on_pace", "unknown"] = "unknown"
+    projected_usd: Decimal | None = None
+    runs_out_on: date | None = None
+    days_early: int | None = None
+    drivers: list[Driver] = Field(default_factory=list)
 
 
 def summarize_budget(
@@ -198,6 +210,23 @@ def summarize_budget(
         used_percent=percentage,
         unknown_events=observation.unknown,
         state=state,
+        pace=(
+            "over_budget"
+            if percentage is not None and percentage >= 100
+            else "will_run_out"
+            if observation.exhausts_at is not None
+            else "on_pace"
+            if observation.projection is not None
+            else "unknown"
+        ),
+        projected_usd=observation.projection,
+        runs_out_on=observation.exhausts_at.date() if observation.exhausts_at else None,
+        days_early=(
+            days_early(observation.exhausts_at, budget.window.end)
+            if observation.exhausts_at
+            else None
+        ),
+        drivers=top_drivers(budget, rows, now=now),
     )
 
 
