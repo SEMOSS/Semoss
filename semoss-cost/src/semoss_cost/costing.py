@@ -1,4 +1,5 @@
 import hashlib
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Annotated, Literal, Self
@@ -295,31 +296,61 @@ class CostSummary(Model):
     unassigned_applications: int
 
 
-def summarize_costs(events: list[CostedEvent]) -> CostSummary:
-    def amounts(basis: str) -> Decimal | None:
-        known = [
-            row.valuation.amount_usd
-            for row in events
-            if row.valuation.basis == basis and row.valuation.amount_usd is not None
-        ]
-        return sum(known, Decimal(0)) if known else None
+class CostAccumulator:
+    """Builds a CostSummary one event at a time, so callers need not hold every event."""
 
-    queries = [row.event for row in events if row.event.kind == "database"]
-    durations = [row.duration_ms for row in queries if row.duration_ms is not None]
-    return CostSummary(
-        events=len(events),
-        recorded_usd=amounts("semoss_recorded_model_cost"),
-        estimated_usd=amounts("usage_estimate"),
-        unpriced_events=sum(row.valuation.amount_usd is None for row in events),
-        failures=sum(row.failed is True for row in queries),
-        unknown_failure_events=sum(row.failed is None for row in queries),
-        query_ms=sum(durations, Decimal(0)) if durations else None,
-        missing_query_durations=sum(row.duration_ms is None for row in queries),
-        unattributed_events=sum(
-            row.event.user_id is None or row.event.login_type is None for row in events
-        ),
-        unassigned_applications=sum(row.event.application_id is None for row in events),
-    )
+    def __init__(self) -> None:
+        self.events = 0
+        self._amounts: dict[str, Decimal] = {}
+        self._unpriced = 0
+        self._failures = 0
+        self._unknown_failures = 0
+        self._query_ms: Decimal | None = None
+        self._missing_durations = 0
+        self._unattributed = 0
+        self._unassigned = 0
+
+    def add(self, row: CostedEvent) -> None:
+        event = row.event
+        self.events += 1
+        amount = row.valuation.amount_usd
+        if amount is None:
+            self._unpriced += 1
+        else:
+            basis = row.valuation.basis
+            self._amounts[basis] = self._amounts.get(basis, Decimal(0)) + amount
+        if event.user_id is None or event.login_type is None:
+            self._unattributed += 1
+        if event.application_id is None:
+            self._unassigned += 1
+        if event.kind == "database":
+            self._failures += event.failed is True
+            self._unknown_failures += event.failed is None
+            if event.duration_ms is None:
+                self._missing_durations += 1
+            else:
+                self._query_ms = (self._query_ms or Decimal(0)) + event.duration_ms
+
+    def result(self) -> CostSummary:
+        return CostSummary(
+            events=self.events,
+            recorded_usd=self._amounts.get("semoss_recorded_model_cost"),
+            estimated_usd=self._amounts.get("usage_estimate"),
+            unpriced_events=self._unpriced,
+            failures=self._failures,
+            unknown_failure_events=self._unknown_failures,
+            query_ms=self._query_ms,
+            missing_query_durations=self._missing_durations,
+            unattributed_events=self._unattributed,
+            unassigned_applications=self._unassigned,
+        )
+
+
+def summarize_costs(events: Iterable[CostedEvent]) -> CostSummary:
+    accumulator = CostAccumulator()
+    for row in events:
+        accumulator.add(row)
+    return accumulator.result()
 
 
 def model_events(rows: list[NativeUsageRow]) -> list[CostEvent]:

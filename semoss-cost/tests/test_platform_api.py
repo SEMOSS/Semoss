@@ -1,3 +1,4 @@
+import threading
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -10,8 +11,10 @@ from fastapi.testclient import TestClient
 from test_cost_controls import USER, WINDOW, controls, rate
 from test_query_usage import page
 
+from semoss_cost import platform as platform_module
 from semoss_cost.costing import Budget, CostPool
-from semoss_cost.platform import create_platform_app
+from semoss_cost.operations_ledger import OperationsLedger
+from semoss_cost.platform import create_platform_app, heavy_reads_from_env
 from semoss_cost.platform_client import PlatformSettings
 
 NOW = datetime(2026, 12, 3, tzinfo=UTC)
@@ -813,3 +816,133 @@ def test_a_failed_name_lookup_never_fails_the_sync_and_ids_still_show(tmp_path: 
         ).json()
         assert result["names"] == {}
         assert {g["label"] for g in result["groups"]} == {"app-one", "app-two", "[unassigned]"}
+
+
+def synced_admin(client: TestClient) -> tuple[dict[str, str], dict[str, str]]:
+    auth = login(client, "alice")
+    definition = controls(rates=[rate()]).definition.model_dump(mode="json")
+    assert (
+        client.put("/platform/controls?expected_version=0", json=definition, headers=auth)
+    ).status_code == 200
+    window = {"start": "2026-12-01", "end": "2026-12-02"}
+    for kind in ("model", "database"):
+        assert (
+            client.post(f"/platform/sync/{kind}", json={"window": window}, headers=auth)
+        ).status_code == 200
+    return auth, window
+
+
+def test_the_usage_table_streams_rows_and_matches_the_list_based_totals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = app_at(tmp_path / "ledger.db", FakeSemoss())
+    with TestClient(app, base_url=ORIGIN) as client:
+        auth, window = synced_admin(client)
+        expected = client.post(
+            "/platform/usage?scope=shared", json={"window": window, "limit": 1}, headers=auth
+        ).json()
+
+        def never_list(*_: object, **__: object) -> None:
+            raise AssertionError("usage must not load every event into a list")
+
+        monkeypatch.setattr(OperationsLedger, "cost_events", never_list)
+        for group_by in ("user", "application", "resource", "day", "kind"):
+            response = client.post(
+                "/platform/usage?scope=shared",
+                json={"window": window, "limit": 1, "group_by": group_by},
+                headers=auth,
+            )
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["totals"] == expected["totals"]
+            assert body["total_events"] == expected["total_events"] == 2
+            assert len(body["events"]) == 1
+            assert body["next_offset"] == 1
+            assert len(body["groups"]) == 1  # the group list obeys the same limit
+            full = client.post(
+                "/platform/usage?scope=shared",
+                json={"window": window, "group_by": group_by},
+                headers=auth,
+            ).json()
+            assert sum(group["totals"]["events"] for group in full["groups"]) == 2
+        second = client.post(
+            "/platform/usage?scope=shared",
+            json={"window": window, "limit": 1, "offset": 1},
+            headers=auth,
+        ).json()
+        assert second["next_offset"] is None
+        assert (
+            second["events"][0]["event"]["event_id"] != expected["events"][0]["event"]["event_id"]
+        )
+
+
+def test_extra_large_reads_wait_then_get_a_retry_later_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "ledger.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(FakeSemoss()),
+        now=lambda: NOW,
+        max_heavy_reads=1,
+    )
+    monkeypatch.setattr(platform_module, "HEAVY_READ_WAIT_SECONDS", 0.2)
+    entered, release = threading.Event(), threading.Event()
+    real = OperationsLedger.iter_cost_events
+
+    def slow(self: OperationsLedger, *args: object, **kwargs: object) -> object:
+        entered.set()
+        assert release.wait(10)
+        return real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    with TestClient(app, base_url=ORIGIN) as first, TestClient(app, base_url=ORIGIN) as second:
+        auth, window = synced_admin(first)
+        other = login(second, "alice")
+        monkeypatch.setattr(OperationsLedger, "iter_cost_events", slow)
+        results: list[int] = []
+        worker = threading.Thread(
+            target=lambda: results.append(
+                first.post(
+                    "/platform/usage?scope=shared", json={"window": window}, headers=auth
+                ).status_code
+            )
+        )
+        worker.start()
+        assert entered.wait(10)
+        busy = second.post("/platform/usage?scope=shared", json={"window": window}, headers=other)
+        assert busy.status_code == 503
+        assert busy.headers["retry-after"] == "5"
+        # A cheap request is not blocked by the busy slot.
+        assert second.get("/platform/session").status_code == 200
+        release.set()
+        worker.join(10)
+        assert results == [200]
+        monkeypatch.setattr(OperationsLedger, "iter_cost_events", real)
+        assert (
+            second.post(
+                "/platform/usage?scope=shared", json={"window": window}, headers=other
+            ).status_code
+            == 200
+        )
+
+
+def test_the_heavy_read_cap_must_be_a_sane_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for bad in (0, 65):
+        with pytest.raises(ValueError, match="max_heavy_reads"):
+            create_platform_app(
+                enabled=True,
+                database_path=tmp_path / "x.db",
+                settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+                max_heavy_reads=bad,
+            )
+    for raw in ("0", "65", "many", "-1"):
+        monkeypatch.setenv("SEMOSS_COST_MAX_HEAVY_READS", raw)
+        with pytest.raises(ValueError, match="SEMOSS_COST_MAX_HEAVY_READS"):
+            heavy_reads_from_env()
+    monkeypatch.setenv("SEMOSS_COST_MAX_HEAVY_READS", "8")
+    assert heavy_reads_from_env() == 8
+    monkeypatch.delenv("SEMOSS_COST_MAX_HEAVY_READS")
+    assert heavy_reads_from_env() == 4

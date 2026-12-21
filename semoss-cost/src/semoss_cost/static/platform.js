@@ -468,8 +468,11 @@ for (const kind of ["model", "database"]) byId(`sync-${kind}`).addEventListener(
   await workspace.refresh();
   if (byId("aws").dataset.off === "false") await loadAws(true);
   const read = result.log_rows === undefined ? "" : ` (${result.log_rows} log rows read)`;
+  const dst = result.dst_adjusted
+    ? ` ${result.dst_adjusted} log time${result.dst_adjusted === 1 ? "" : "s"} fell in a daylight-saving change and ${
+      result.dst_adjusted === 1 ? "was" : "were"} read as the earlier time.` : "";
   byId("status").textContent = `${kind}: ${result.inserted} events inserted, ${result.updated} corrected, ${
-    result.unchanged} unchanged${read}. Current-day data and source completeness remain provisional.`;
+    result.unchanged} unchanged${read}.${dst} Current-day data and source completeness remain provisional.`;
 }));
 byId("rate-kind").addEventListener("change", () => {
   const model = byId("rate-kind").value === "model";

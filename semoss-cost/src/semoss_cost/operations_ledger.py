@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -362,9 +363,10 @@ class OperationsLedger(Ledger):
             )
         return result
 
-    def cost_events(
+    def iter_cost_events(
         self, source_id: str, window: SyncWindow, scope: Scope | None = None
-    ) -> list[CostedEvent]:
+    ) -> Iterator[CostedEvent]:
+        """Yield matching events one at a time so a large window is never held whole."""
         query = (
             "SELECT payload FROM cost_events WHERE source_id=? AND usage_date>=? AND usage_date<?"
         )
@@ -373,9 +375,15 @@ class OperationsLedger(Ledger):
             query += " AND user_id=? AND login_type=?"
             params.extend([str(scope.id), str(scope.login_type)])
         with self._db() as db:
-            rows = db.execute(query + " ORDER BY usage_date, event_id", params).fetchall()
-        events = [CostedEvent.model_validate_json(row["payload"]) for row in rows]
-        return events if scope is None else [row for row in events if scope.matches(row.event)]
+            for row in db.execute(query + " ORDER BY usage_date, event_id", params):
+                item = CostedEvent.model_validate_json(row["payload"])
+                if scope is None or scope.matches(item.event):
+                    yield item
+
+    def cost_events(
+        self, source_id: str, window: SyncWindow, scope: Scope | None = None
+    ) -> list[CostedEvent]:
+        return list(self.iter_cost_events(source_id, window, scope))
 
     def trace(self, source_id: str, kind: Kind, event_id: str) -> CostedEvent:
         with self._db() as db:
