@@ -352,7 +352,9 @@ class BedrockClient(AbstractTextGenerationClient):
     def _request_id(response: Any) -> Optional[str]:
         """The id Bedrock gave the call (its request id, which its invocation log and
         CloudTrail show as requestId), or None when the response has none."""
-        metadata = response.get("ResponseMetadata") if hasattr(response, "get") else None
+        metadata = (
+            response.get("ResponseMetadata") if hasattr(response, "get") else None
+        )
         if not hasattr(metadata, "get"):
             return None
         return clean_request_id(metadata.get("RequestId"))

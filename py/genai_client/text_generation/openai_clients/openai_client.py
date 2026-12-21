@@ -27,6 +27,7 @@ from ..model_engine_exception import (
     result_or_provider_error,
 )
 from ...utils import azure_openai_client, azure_openai_v1_url, string_to_bool
+from ...request_ids import note_provider_response
 from ...usage_ceiling import (
     PromptCount,
     TextCounter,
@@ -442,6 +443,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         response = self.client.completions.create(
             model=self.model_settings.model_name, **request
         )
+        note_provider_response(response, "x-request-id", "request-id")
         if request.get("stream", True):
             final_query = ""
             for chunk in response:
@@ -478,6 +480,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         response = self.client.responses.create(
             model=self.model_settings.model_name, **request
         )
+        note_provider_response(response, "x-request-id", "request-id")
 
         if request.get("stream", False):
             response_tokens = 0
@@ -804,6 +807,7 @@ class OpenAiClient(AbstractTextGenerationClient):
         response = self.client.chat.completions.create(
             model=self.model_settings.model_name, **request
         )
+        note_provider_response(response, "x-request-id", "request-id")
 
         if request.get("stream", False):
             response_tokens = 0

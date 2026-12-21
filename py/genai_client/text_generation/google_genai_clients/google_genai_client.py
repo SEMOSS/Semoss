@@ -24,6 +24,7 @@ from smss_thread_local import get_smss_stream
 from ...message_builders.semoss_base.semoss_streaming_util import StreamUtil
 from ..model_engine_exception import ModelEngineException
 from ...utils import string_to_bool
+from ...request_ids import note_request_id
 from ...usage_ceiling import (
     PromptCount,
     count_prompt_tokens,
@@ -176,6 +177,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
                 )
 
             model_response = self.generate_with_retry(call_generate_content)
+            note_request_id(getattr(model_response, "response_id", None))
             # stopped by max_output_tokens, which marks the response usageCapped
             # when the ceiling set it
             note_output_stop(self._stopped_at_output_maximum(model_response))
@@ -692,6 +694,7 @@ class GoogleGenAiTextClient(AbstractTextGenerationClient):
         )
 
         for event in stream:
+            note_request_id(getattr(event, "response_id", None))
             parts_with_fc = []
             if self._stopped_at_output_maximum(event):
                 note_output_stop(True)

@@ -13,6 +13,7 @@ from ..message_builders.semoss_base.semoss_models import (
     ModelSettings,
     SEMOSSMessage,
 )
+from ..request_ids import request_id_scope
 from ..utils import string_to_bool
 from ..message_builders.semoss_base.document_input import DocumentInputProcessor
 from ..usage_ceiling import (
@@ -206,7 +207,7 @@ class AbstractTextGenerationClient(ABC):
     def ask(self, *args: Any, **kwargs: Any) -> Dict:
         # the usage ceiling is held for this call only and never reaches ask_call
         ceiling = UsageCeiling.from_value(kwargs.pop(USAGE_CEILING, None))
-        with usage_ceiling_scope(ceiling) as ceiling_call:
+        with usage_ceiling_scope(ceiling) as ceiling_call, request_id_scope() as noted:
             try:
                 response = self.ask_call(*args, **kwargs)
             except UsageLimitDoesNotFitError as e:
@@ -223,6 +224,13 @@ class AbstractTextGenerationClient(ABC):
             and ceiling_call.capped(response.response_tokens)
         ):
             response.usage_capped = True
+        # the id the provider gave the call, for matching it with the provider's log or
+        # invoice; a client that read it onto its response has already set it
+        if (
+            isinstance(response, (AskModelEngineResponse, AskModelEngineResponse2))
+            and response.provider_request_id is None
+        ):
+            response.provider_request_id = noted.value
         if isinstance(response, AskModelEngineResponse):
             return response.to_dict()
         if isinstance(response, AskModelEngineResponse2):
