@@ -26,8 +26,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from semoss_cost.alert_delivery import (
     NOTIFY_KINDS,
     AlertItem,
+    AlertMessage,
     AlertNotifier,
     AlertSettings,
+    Channel,
     SmtpConnect,
     build_message,
     connect_smtp,
@@ -1166,6 +1168,7 @@ def create_platform_app(
                     for item, group in zip(eligible, named, strict=True)
                 ]
                 link = f"{config.public_url.rstrip('/')}/admin"
+                plans: list[tuple[Channel, list[str], AlertMessage]] = []
                 for channel in notifier.channels:
                     sent = ledger.delivered_keys(channel)
                     pending = [
@@ -1187,13 +1190,16 @@ def create_platform_app(
                         link=link,
                         include_users=notifier.settings.include_users,
                     )
-                    result = notifier.send(channel, message)
+                    plans.append((channel, [key for _, key in pending], message))
+                if not plans:
+                    return
+                # One thread per channel, so a dead webhook and a dead mail server cost one
+                # timeout together, not two in a row.
+                with ThreadPoolExecutor(max_workers=len(plans)) as pool:
+                    results = list(pool.map(lambda plan: notifier.send(plan[0], plan[2]), plans))
+                for (channel, keys, _), result in zip(plans, results, strict=True):
                     ledger.record_delivery(
-                        channel,
-                        [key for _, key in pending],
-                        ok=result.ok,
-                        detail=result.detail,
-                        at=now(),
+                        channel, keys, ok=result.ok, detail=result.detail, at=now()
                     )
             except Exception as exc:
                 logger.warning("Alert delivery stopped (%s)", type(exc).__name__)
@@ -1257,15 +1263,16 @@ def create_platform_app(
         if not notifier.channels:
             raise HTTPException(status_code=404, detail="Alert delivery is not configured")
         message = probe_message(f"{config.public_url.rstrip('/')}/admin")
-        with notify_lock:
-            # One thread per channel, so a dead webhook and a dead mail server cost one
-            # timeout together, not two in a row.
-            with ThreadPoolExecutor(max_workers=len(notifier.channels)) as pool:
-                outcomes = list(pool.map(lambda c: notifier.send(c, message), notifier.channels))
-            results = []
-            for channel, result in zip(notifier.channels, outcomes, strict=True):
-                ledger.record_delivery(channel, [], ok=result.ok, detail=result.detail, at=now())
-                results.append(result.model_dump())
+        # No lock: the probe names no budget alert, so it cannot repeat or hide an
+        # announcement, and it must not wait behind a background send that is stuck on a
+        # slow receiver. One thread per channel, so a dead webhook and a dead mail server
+        # cost one timeout together, not two in a row.
+        with ThreadPoolExecutor(max_workers=len(notifier.channels)) as pool:
+            outcomes = list(pool.map(lambda c: notifier.send(c, message), notifier.channels))
+        results = []
+        for channel, result in zip(notifier.channels, outcomes, strict=True):
+            ledger.record_delivery(channel, [], ok=result.ok, detail=result.detail, at=now())
+            results.append(result.model_dump())
         return {"results": results}
 
     @app.post("/platform/alerts/{alert_id}/acknowledge")
@@ -1426,6 +1433,15 @@ def create_platform_app(
                 "AWS usage estimate at on-demand list price: not an invoice and not billed cost.",
                 "Discounts, reservations, savings plans, credits, taxes and support are excluded.",
                 "A line with no price is unavailable, not zero, and is left out of totals.",
+                *(
+                    [
+                        "EC2 is priced as on-demand instance hours. Instances covered by a "
+                        "Savings Plan or reservation, or in a discount program, cost less than "
+                        "shown here; compare with Cost Explorer's amortized view where you can."
+                    ]
+                    if any(line.service == "ec2" for line in lines)
+                    else []
+                ),
             ],
         }
 

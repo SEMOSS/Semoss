@@ -922,3 +922,81 @@ def test_the_test_message_with_both_channels_hanging_costs_one_deadline(
             ("email", False, "Failed (TimeoutError)"),
         ]
         release.set()
+
+
+def hanging_alert_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, threading.Event]:
+    """An app whose webhook and mail server both stall, and whose background jobs really run
+    in the background, as they do when a sync or a budget check announces an alert."""
+    monkeypatch.setattr(alert_delivery, "DEADLINE_SECONDS", 0.4)
+    release = threading.Event()
+
+    def hang(request: httpx.Request) -> httpx.Response:
+        release.wait(5)
+        return httpx.Response(200)
+
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "hang.db",
+        settings=PlatformSettings(base_url="https://semoss.example/Monolith"),
+        transport=httpx.MockTransport(named_usage_upstream()),
+        now=lambda: NOW,
+        spawn=lambda job: threading.Thread(target=job, daemon=True).start(),
+        alert_settings=AlertSettings(
+            webhook_url=HOOK,
+            smtp_host="smtp.example.com",
+            mail_from="cost@example.com",
+            mail_to=["a@example.com"],
+            smtp_user="user",
+            smtp_password="pw",
+        ),
+        alert_transport=httpx.MockTransport(hang),
+        alert_smtp=lambda settings: StallingSmtp(settings, 0.3),  # type: ignore[arg-type, return-value]
+    )
+    return app, release
+
+
+def attempts(client: TestClient, admin: dict[str, str]) -> list[Any]:
+    channels = client.get("/platform/alerts/delivery", headers=admin).json()["channels"]
+    return [channel["last"] for channel in channels]
+
+
+def test_the_test_message_does_not_wait_for_a_background_send_stuck_on_a_receiver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, release = hanging_alert_app(tmp_path, monkeypatch)
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        client.put("/platform/controls", json=two_budgets(), headers=admin)
+        sync_all(client, admin)  # announces in the background, to receivers that hang
+        started = time.monotonic()
+        results = client.post("/platform/alerts/delivery/test", headers=admin).json()["results"]
+        # One deadline of its own: not the background send's first, then its own.
+        assert time.monotonic() - started < 0.7
+        assert [(r["channel"], r["detail"]) for r in results] == [
+            ("webhook", "Failed (TimeoutError)"),
+            ("email", "Failed (TimeoutError)"),
+        ]
+        release.set()
+
+
+def test_a_background_send_to_two_hanging_receivers_costs_one_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, release = hanging_alert_app(tmp_path, monkeypatch)
+    with TestClient(app, base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        client.put("/platform/controls", json=two_budgets(), headers=admin)
+        started = time.monotonic()
+        sync_all(client, admin)
+        seen = attempts(client, admin)
+        while None in seen and time.monotonic() - started < 3:
+            time.sleep(0.02)
+            seen = attempts(client, admin)
+        elapsed = time.monotonic() - started
+        assert None not in seen, "both channels should have been tried"
+        assert [a["detail"] for a in seen] == ["Failed (TimeoutError)", "Failed (TimeoutError)"]
+        # In turn they would take two deadlines (0.8 s) or more.
+        assert elapsed < 0.7
+        release.set()
