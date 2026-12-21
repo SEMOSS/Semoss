@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import org.javatuples.Pair;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,7 +57,7 @@ import prerna.util.sql.SqlQueryUtilFactory;
  */
 class PlaygroundRoomsQueryUnitTests {
 
-	private static final String USER = "user-1";
+	private static final Pair<String, String> USER = Pair.with("user-1", "NATIVE");
 	private static final String PROJECT = "playground";
 
 	private Connection connection;
@@ -65,9 +66,10 @@ class PlaygroundRoomsQueryUnitTests {
 	void setUp() throws Exception {
 		connection = DriverManager.getConnection("jdbc:h2:mem:playground_rooms_" + UUID.randomUUID());
 		try (Statement statement = connection.createStatement()) {
-			statement.execute("CREATE TABLE ROOM (ROOM_ID VARCHAR(50), ROOM_NAME VARCHAR(255), USER_ID VARCHAR(255), "
-					+ "PROJECT_ID VARCHAR(255), IS_ACTIVE BOOLEAN, DATE_CREATED TIMESTAMP, UPDATED_AT TIMESTAMP, "
-					+ "PINNED BOOLEAN, WORKSPACE_ID VARCHAR(255), PARENT_ROOM_ID VARCHAR(50), MESSAGES CLOB)");
+			statement.execute(
+					"CREATE TABLE ROOM (ROOM_ID VARCHAR(50), ROOM_NAME VARCHAR(255), USER_ID VARCHAR(255), USER_TYPE VARCHAR(255), "
+							+ "PROJECT_ID VARCHAR(255), IS_ACTIVE BOOLEAN, DATE_CREATED TIMESTAMP, UPDATED_AT TIMESTAMP, "
+							+ "PINNED BOOLEAN, WORKSPACE_ID VARCHAR(255), PARENT_ROOM_ID VARCHAR(50), MESSAGES CLOB)");
 			// the real column is a BLOB, which message search reads as text
 			statement.execute("CREATE TABLE MESSAGE (MESSAGE_ID VARCHAR(50), ROOM_ID VARCHAR(50), MESSAGE_DATA BLOB)");
 			statement.execute("CREATE TABLE WORKSPACE (WORKSPACE_ID VARCHAR(255), NAME VARCHAR(255))");
@@ -80,9 +82,12 @@ class PlaygroundRoomsQueryUnitTests {
 		room("r4", "bravo", 4, 5, true, null);
 		room("r5", "Echo", 5, 6, false, "ws-a");
 
-		// never listed: another user's, inactive, without messages, another project,
-		// unnamed, and a subagent's child room
-		insertRoom("x-user", "Other", "user-2", PROJECT, true, 1, null, false, null, null, true);
+		// never listed: another user's, the same id under another login type,
+		// inactive, without messages, another project, unnamed, and a subagent's child
+		// room
+		insertRoom("x-user", "Other", Pair.with("user-2", "NATIVE"), PROJECT, true, 1, null, false, null, null, true);
+		insertRoom("x-login", "Other login", Pair.with("user-1", "MICROSOFT"), PROJECT, true, 1, null, false, null,
+				null, true);
 		insertRoom("x-inactive", "Gone", USER, PROJECT, false, 1, null, false, null, null, true);
 		insertRoom("x-empty", "Empty", USER, PROJECT, true, 1, null, false, null, null, false);
 		insertRoom("x-project", "Elsewhere", USER, "other", true, 1, null, false, null, null, true);
@@ -98,7 +103,8 @@ class PlaygroundRoomsQueryUnitTests {
 	@Test
 	void ungroupedListsPinnedFirstThenLastActivity() throws Exception {
 		List<Map<String, Object>> rows = list(PlaygroundRoomSort.DATE_UPDATED, "DESC", PlaygroundRoomGroup.NONE);
-		// pinned r4 (day 5) and r2 (never updated, created day 2), then r1 (9), r5 (6), r3 (4)
+		// pinned r4 (day 5) and r2 (never updated,
+		// created day 2), then r1 (9), r5 (6), r3 (4)
 		assertEquals(List.of("r4", "r2", "r1", "r5", "r3"), ids(rows));
 	}
 
@@ -128,12 +134,12 @@ class PlaygroundRoomsQueryUnitTests {
 	@Test
 	void pagesNeverOverlapOrSkip() throws Exception {
 		List<Map<String, Object>> all = list(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.AGENT);
-		List<Map<String, Object>> first = run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.AGENT, 2, -1,
-				null, null, null));
-		List<Map<String, Object>> second = run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.AGENT, 2, 2,
-				null, null, null));
-		List<Map<String, Object>> third = run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.AGENT, 2, 4,
-				null, null, null));
+		List<Map<String, Object>> first = run(
+				query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.AGENT, 2, -1, null, null, null));
+		List<Map<String, Object>> second = run(
+				query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.AGENT, 2, 2, null, null, null));
+		List<Map<String, Object>> third = run(
+				query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.AGENT, 2, 4, null, null, null));
 		assertEquals(ids(all).subList(0, 2), ids(first));
 		assertEquals(ids(all).subList(2, 4), ids(second));
 		assertEquals(ids(all).subList(4, 5), ids(third));
@@ -141,12 +147,12 @@ class PlaygroundRoomsQueryUnitTests {
 
 	@Test
 	void filtersBySearchPinnedAndRoomIds() throws Exception {
-		assertEquals(List.of("r2", "r3"), ids(run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.NONE, -1,
-				-1, "HA", null, null))));
-		assertEquals(List.of("r2", "r4"), ids(run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.NONE, -1,
-				-1, null, true, null))));
-		assertEquals(List.of("r3", "r1", "r5"), ids(run(query(PlaygroundRoomSort.NAME, "ASC",
-				PlaygroundRoomGroup.NONE, -1, -1, null, false, null))));
+		assertEquals(List.of("r2", "r3"),
+				ids(run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.NONE, -1, -1, "HA", null, null))));
+		assertEquals(List.of("r2", "r4"),
+				ids(run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.NONE, -1, -1, null, true, null))));
+		assertEquals(List.of("r3", "r1", "r5"),
+				ids(run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.NONE, -1, -1, null, false, null))));
 		assertEquals(List.of("r3", "r5"), ids(run(query(PlaygroundRoomSort.NAME, "ASC", PlaygroundRoomGroup.NONE, -1,
 				-1, null, null, List.of("r5", "r3", "x-user")))));
 	}
@@ -230,19 +236,22 @@ class PlaygroundRoomsQueryUnitTests {
 		insertRoom(id, name, USER, PROJECT, true, createdDay, updatedDay, pinned, workspace, null, true);
 	}
 
-	private void insertRoom(String id, String name, String user, String project, boolean active, int createdDay,
-			Integer updatedDay, boolean pinned, String workspace, String parent, boolean hasMessage) throws Exception {
-		try (PreparedStatement ps = connection.prepareStatement("INSERT INTO ROOM (ROOM_ID, ROOM_NAME, USER_ID, PROJECT_ID, IS_ACTIVE, DATE_CREATED, UPDATED_AT, PINNED, WORKSPACE_ID, PARENT_ROOM_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+	private void insertRoom(String id, String name, Pair<String, String> user, String project, boolean active,
+			int createdDay, Integer updatedDay, boolean pinned, String workspace, String parent, boolean hasMessage)
+			throws Exception {
+		try (PreparedStatement ps = connection.prepareStatement(
+				"INSERT INTO ROOM (ROOM_ID, ROOM_NAME, USER_ID, USER_TYPE, PROJECT_ID, IS_ACTIVE, DATE_CREATED, UPDATED_AT, PINNED, WORKSPACE_ID, PARENT_ROOM_ID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
 			ps.setString(1, id);
 			ps.setString(2, name);
-			ps.setString(3, user);
-			ps.setString(4, project);
-			ps.setBoolean(5, active);
-			ps.setTimestamp(6, day(createdDay));
-			ps.setTimestamp(7, updatedDay == null ? null : day(updatedDay));
-			ps.setBoolean(8, pinned);
-			ps.setString(9, workspace);
-			ps.setString(10, parent);
+			ps.setString(3, user.getValue0());
+			ps.setString(4, user.getValue1());
+			ps.setString(5, project);
+			ps.setBoolean(6, active);
+			ps.setTimestamp(7, day(createdDay));
+			ps.setTimestamp(8, updatedDay == null ? null : day(updatedDay));
+			ps.setBoolean(9, pinned);
+			ps.setString(10, workspace);
+			ps.setString(11, parent);
 			ps.executeUpdate();
 		}
 		if (hasMessage) {

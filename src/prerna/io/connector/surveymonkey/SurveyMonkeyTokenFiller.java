@@ -49,17 +49,17 @@ public class SurveyMonkeyTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String DEFAULT_JSON_PATTERN = "{id: id, email: email, username: username, first_name: first_name, last_name: last_name}.[id, email, username, join(' ', [first_name, last_name])]";
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
+	protected String getDefaultAuthorizeUrl(String providerKey) {
 		return AUTH_URL;
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
+	protected String getDefaultTokenUrl(String providerKey) {
 		return TOKEN_URL;
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return USER_INFO_URL;
 	}
 

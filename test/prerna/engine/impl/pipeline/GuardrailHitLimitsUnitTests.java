@@ -80,7 +80,7 @@ class GuardrailHitLimitsUnitTests {
 		static Statics open() {
 			Statics statics = new Statics(mockStatic(ModelInferenceLogsUtils.class), mockStatic(RoomMessageStore.class),
 					mockStatic(GuardrailAudit.class));
-			statics.rooms().when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString()))
+			statics.rooms().when(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString()))
 					.thenReturn(true);
 			return statics;
 		}
@@ -100,13 +100,12 @@ class GuardrailHitLimitsUnitTests {
 			GuardrailHitLimits limits = new GuardrailHitLimits(List.of(roomLimit(2, "toxicity", "injection")));
 
 			assertDoesNotThrow(() -> limits.countHit(CALL, null, ALICE, "toxicity", "g-1", "INPUT", "BLOCK"));
-			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(anyString(), anyString()),
-					never());
+			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(any(), anyString()), never());
 
 			SemossPixelException refused = assertThrows(SemossPixelException.class,
 					() -> limits.countHit(CALL, null, ALICE, "injection", "g-2", "OUTPUT", "BLOCK"));
 			assertEquals(GuardrailHitLimits.ROOM_LIMIT_MESSAGE, refused.getMessage());
-			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive("alice", "room-1"));
+			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(ALICE, "room-1"));
 			statics.redis().verify(() -> RoomMessageStore.evictRedisProjection("room-1"));
 			statics.audit().verify(() -> GuardrailAudit.recordRoomClose(null, CALL, "close", 2, 2));
 		}
@@ -125,7 +124,7 @@ class GuardrailHitLimitsUnitTests {
 			// the refusal says when the lock ends, and the room is closed too
 			assertTrue(refused.getMessage().startsWith("You can't use Assistant until "), refused.getMessage());
 			assertEquals(1, db.count("GUARDRAIL_LOCK"));
-			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive("alice", "room-1"));
+			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(ALICE, "room-1"));
 			statics.audit().verify(() -> GuardrailAudit.recordRoomClose(null, CALL, "close", 1, 1));
 			statics.audit().verify(() -> GuardrailAudit.recordUserLock(eq(null), eq(CALL), eq("lock"), eq(1), eq(1),
 					eq(60), eq(30), any(Timestamp.class)));
@@ -154,14 +153,14 @@ class GuardrailHitLimitsUnitTests {
 					() -> limits.countHit(CALL, null, ALICE, "toxicity", "g-1", "INPUT", "MASK"));
 			assertTrue(locked.getMessage().startsWith("You can't use Assistant until "), locked.getMessage());
 			assertEquals(1, db.count("GUARDRAIL_LOCK"));
-			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive("alice", "room-1"));
+			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(ALICE, "room-1"));
 			statics.audit().verify(() -> GuardrailAudit.recordUserLock(eq(null), eq(CALL), eq("lock"), eq(2), eq(2),
 					eq(60), eq(30), any(Timestamp.class)));
 
 			GuardrailAudit.Call nextRoom = new GuardrailAudit.Call("model-1", "Assistant", IEngine.CATALOG_TYPE.MODEL,
 					"askRoom", "room-2", false);
 			assertThrows(SemossPixelException.class, () -> limits.refuseIfLockedOrRoomClosed(nextRoom, null, ALICE));
-			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive("alice", "room-2"));
+			statics.rooms().verify(() -> ModelInferenceLogsUtils.doSetRoomToInactive(ALICE, "room-2"));
 			statics.audit().verify(
 					() -> GuardrailAudit.recordLockedRequest(eq(null), eq(nextRoom), eq("lock"), any(Timestamp.class)));
 			// the same id under another login is another user
@@ -194,14 +193,14 @@ class GuardrailHitLimitsUnitTests {
 		try (var db = new JdbcTestDatabase(); var statics = Statics.open()) {
 			GuardrailHitStoreJdbcUnitTests.createTables(db);
 			GuardrailHitLimits limits = new GuardrailHitLimits(List.of(roomLimit(1, "toxicity")));
-			statics.rooms().when(() -> ModelInferenceLogsUtils.isRoomInActive("alice", "room-1")).thenReturn(true);
+			statics.rooms().when(() -> ModelInferenceLogsUtils.isRoomInActive(ALICE, "room-1")).thenReturn(true);
 
 			SemossPixelException closed = assertThrows(SemossPixelException.class,
 					() -> limits.refuseIfLockedOrRoomClosed(CALL, null, ALICE));
 			assertEquals(GuardrailHitLimits.CLOSED_ROOM_MESSAGE, closed.getMessage());
 
 			// closing a room that reached its limit can fail, so its count refuses it too
-			statics.rooms().when(() -> ModelInferenceLogsUtils.isRoomInActive("alice", "room-1")).thenReturn(false);
+			statics.rooms().when(() -> ModelInferenceLogsUtils.isRoomInActive(ALICE, "room-1")).thenReturn(false);
 			GuardrailHitStore.recordHit(new GuardrailHitStore.Hit("model-1", "toxicity", "g-1", "askRoom", "INPUT",
 					"BLOCK", "room-1", null, ALICE), Utility.getCurrentSqlTimestampUTC());
 			assertThrows(SemossPixelException.class, () -> limits.refuseIfLockedOrRoomClosed(CALL, null, ALICE));

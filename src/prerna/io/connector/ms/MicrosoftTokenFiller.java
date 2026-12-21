@@ -55,19 +55,19 @@ public class MicrosoftTokenFiller extends AbstractOAuthTokenFiller {
 	private static final String[] DEFAULT_BEAN_PROPS = { "name", "id", "email" };
 
 	@Override
-	protected String getDefaultAuthorizeUrl(String prefix) {
-		String tenant = socialData.getProperty(prefix + "tenant");
+	protected String getDefaultAuthorizeUrl(String providerKey) {
+		String tenant = socialData.getProviderProperty(providerKey, "tenant");
 		return ValueUtils.isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/authorize";
 	}
 
 	@Override
-	protected String getDefaultTokenUrl(String prefix) {
-		String tenant = socialData.getProperty(prefix + "tenant");
+	protected String getDefaultTokenUrl(String providerKey) {
+		String tenant = socialData.getProviderProperty(providerKey, "tenant");
 		return ValueUtils.isBlank(tenant) ? null : MS_BASE + tenant + "/oauth2/v2.0/token";
 	}
 
 	@Override
-	protected String getDefaultUserInfoUrl(String prefix) {
+	protected String getDefaultUserInfoUrl(String providerKey) {
 		return USER_INFO_URL;
 	}
 
@@ -87,10 +87,11 @@ public class MicrosoftTokenFiller extends AbstractOAuthTokenFiller {
 	}
 
 	@Override
-	public void fillAccessToken(AccessToken accessToken, String prefix) {
-		super.fillAccessToken(accessToken, prefix);
+	public void fillAccessToken(AccessToken accessToken, String providerKey) {
+		super.fillAccessToken(accessToken, providerKey);
 		// enforce the external-user allowlist once the display name is populated
-		boolean loginExternalAllowed = Boolean.parseBoolean(socialData.getProperty(prefix + "login_external"));
+		boolean loginExternalAllowed = Boolean
+				.parseBoolean(socialData.getProviderProperty(providerKey, "login_external"));
 		if (!loginExternalAllowed && accessToken.getName() != null && accessToken.getName().contains("External")) {
 			throw new IllegalArgumentException("External users are not allowed");
 		}
@@ -103,20 +104,21 @@ public class MicrosoftTokenFiller extends AbstractOAuthTokenFiller {
 			return null;
 		}
 
-		String clientId = SocialPropertiesUtil.getInstance().getProperty("ms_client_id");
+		SocialPropertiesUtil social = SocialPropertiesUtil.getInstance();
+		String clientId = social.getProviderProperty(AuthProvider.MICROSOFT, "client_id");
 		if (ValueUtils.isBlank(clientId)) {
-			clientId = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_client_id");
+			clientId = social.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_client_id");
 		}
-		String clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_secret_key");
+		String clientSecret = social.getProviderProperty(AuthProvider.MICROSOFT, "secret_key");
 		if (ValueUtils.isBlank(clientSecret)) {
-			clientSecret = SocialPropertiesUtil.getInstance().getProperty("ms_graphapi_secret_key");
+			clientSecret = social.getProviderProperty(AuthProvider.MICROSOFT, "graphapi_secret_key");
 		}
-		String tenantId = SocialPropertiesUtil.getInstance().getProperty("ms_tenant");
+		String tenantId = social.getProviderProperty(AuthProvider.MICROSOFT, "tenant");
 		if (ValueUtils.isBlank(clientId) || ValueUtils.isBlank(tenantId)) {
 			return null;
 		}
 
-		String tokenEndpoint = SocialPropertiesUtil.getInstance().getProperty("ms_token_url");
+		String tokenEndpoint = social.getProviderProperty(AuthProvider.MICROSOFT, "token_url");
 		if (ValueUtils.isBlank(tokenEndpoint)) {
 			tokenEndpoint = MS_BASE + tenantId + "/oauth2/v2.0/token";
 		}

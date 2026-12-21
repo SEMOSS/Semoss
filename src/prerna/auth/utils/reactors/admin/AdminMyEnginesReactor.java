@@ -97,6 +97,7 @@ public class AdminMyEnginesReactor extends AbstractReactor {
 		GenRowStruct createdByGrs = getGenRowStruct(CREATED_BY);
 		List<Pair<String, String>> createdBy = AbstractSecurityUtils
 				.getCreatorPairs(createdByGrs == null ? null : createdByGrs.getAllValues());
+		// createdByMe adds every login of the caller's session to the creators
 		if (getBoolean(CREATED_BY_ME, false)) {
 			createdBy.addAll(User.getUserIdAndType(user));
 		}
@@ -106,6 +107,8 @@ public class AdminMyEnginesReactor extends AbstractReactor {
 				effectivePermissions, createdBy);
 
 		if (!engineInfo.isEmpty() && (!noMeta || includeUserT)) {
+			// Each engine's place in the page, so the rows read by engine id below
+			// are added to the right map
 			Map<String, Integer> index = new HashMap<>(engineInfo.size());
 			int size = engineInfo.size();
 			for (int i = 0; i < size; i++) {
@@ -116,6 +119,7 @@ public class AdminMyEnginesReactor extends AbstractReactor {
 			}
 
 			if (!noMeta) {
+				// The metadata of every engine on the page in one query, without markdown
 				try (IRawSelectWrapper wrapper = SecurityEngineUtils.getEngineMetadataWrapper(index.keySet(),
 						getMetaKeys(), true)) {
 					while (wrapper.hasNext()) {

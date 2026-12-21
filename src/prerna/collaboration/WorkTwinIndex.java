@@ -155,7 +155,7 @@ public final class WorkTwinIndex {
 			String engine = BrainTopicModel.engine(user);
 			IModelEngine model = engine == null ? null : Utility.getModel(engine);
 			if (model == null) {
-				note = "Descriptions need Teamwork's text model; an admin sets " + Constants.COLLAB_LLM_ENGINE_ID
+				note = "Descriptions need " + CollaborationBrand.name() + "'s text model; an admin sets " + Constants.COLLAB_LLM_ENGINE_ID
 						+ " in RDF_Map.prop";
 			} else {
 				describer = describer(model, user);

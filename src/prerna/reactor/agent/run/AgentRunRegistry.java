@@ -73,6 +73,7 @@ import prerna.reactor.agent.run.ClusterRoomTurnLock.RoomTurnLease;
  */
 final class AgentRunRegistry {
 
+	/** The logger for this class. */
 	private static final Logger logger = LogManager.getLogger(AgentRunRegistry.class);
 
 	/**
@@ -98,11 +99,15 @@ final class AgentRunRegistry {
 	 *         already registered
 	 */
 	Optional<ActiveRun> claimRoom(String runId, String roomId) {
+		// A claim needs both ids
 		if (runId == null || runId.isBlank() || roomId == null || roomId.isBlank()) {
 			throw new IllegalArgumentException(
 					"runId and roomId are required to claim a room. runId=" + runId + " roomId=" + roomId);
 		}
+		// This instance is the ownership token for the room
 		ActiveRun candidate = new ActiveRun(runId, roomId);
+		// putIfAbsent checks and claims the room in one step; a holder means the room
+		// is busy
 		ActiveRun roomHolder = byRoom.putIfAbsent(roomId, candidate);
 		if (roomHolder != null) {
 			logger.debug("AgentRunRegistry: room '{}' busy with runId='{}', not claiming for runId='{}'", roomId,
@@ -117,6 +122,7 @@ final class AgentRunRegistry {
 			logger.warn("AgentRunRegistry: runId='{}' is already registered, releasing room '{}'", runId, roomId);
 			return Optional.empty();
 		}
+		// Held in both maps; the caller owns the claim
 		return Optional.of(candidate);
 	}
 
@@ -137,18 +143,25 @@ final class AgentRunRegistry {
 	 * @return {@code true} when a run was registered under {@code runId}
 	 */
 	boolean requestCancel(String runId) {
+		// Only a run this server holds is cancelled here; a run waiting, or executing
+		// on another server, is stopped through its row
 		ActiveRun run = byRun.get(runId);
 		if (run == null) {
 			logger.debug("AgentRunRegistry: no active run to cancel for runId='{}'", runId);
 			return false;
 		}
+		// The flag first, so a run whose thread has not started sees the cancel when it
+		// does
 		run.cancelRequested.set(true);
+		// The attached thread is interrupted; a thread not yet started ignores it, and
+		// the flag covers that case
 		Thread thread = run.thread;
 		if (thread != null) {
 			thread.interrupt();
 		}
 		logger.info("AgentRunRegistry: cancel requested for runId='{}' room='{}' (thread {})", run.runId, run.roomId,
 				thread == null ? "not yet started" : "interrupted");
+		// The room and the lease are freed without waiting for the thread to unwind
 		run.close();
 		return true;
 	}
@@ -163,16 +176,24 @@ final class AgentRunRegistry {
 	 */
 	final class ActiveRun implements AutoCloseable {
 
+		/** The run, or a delivery's work id, holding the room. */
 		private final String runId;
+		/** The room this claim holds. */
 		private final String roomId;
+		/** Set by requestCancel; the run's thread checks it before it starts work. */
 		private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
+		/** Set by the first close(), so later calls return at once. */
 		private final AtomicBoolean released = new AtomicBoolean(false);
 
 		/** Set by {@link #attachThread}; null until the run's thread exists. */
 		private volatile Thread thread;
-		/** Set by {@link #attachLease}; null when the cluster queue is disabled. */
+		/**
+		 * Set by {@link #attachLease}; null until it is attached. With the cluster
+		 * queue off, the lease attached is {@code RoomTurnLease.NO_OP}.
+		 */
 		private volatile RoomTurnLease lease;
 
+		/** Creates a claim; only claimRoom calls it. */
 		private ActiveRun(String runId, String roomId) {
 			this.runId = runId;
 			this.roomId = roomId;
@@ -221,6 +242,7 @@ final class AgentRunRegistry {
 		 */
 		@Override
 		public void close() {
+			// Only the first call releases; a concurrent or later call returns here
 			if (!released.compareAndSet(false, true)) {
 				return;
 			}
@@ -228,6 +250,7 @@ final class AgentRunRegistry {
 			// after its room was reclaimed cannot evict the run that holds it now.
 			byRoom.remove(roomId, this);
 			byRun.remove(runId, this);
+			// The cluster lease is closed last; a failure is logged and the release goes on
 			if (lease != null) {
 				try {
 					lease.close();
@@ -239,6 +262,9 @@ final class AgentRunRegistry {
 			logger.debug("AgentRunRegistry: released runId='{}' room='{}'", runId, roomId);
 		}
 
+		/**
+		 * The run, its room, whether a thread is attached and whether a cancel came.
+		 */
 		@Override
 		public String toString() {
 			return "ActiveRun[runId=" + runId + ", roomId=" + roomId + ", started=" + (thread != null)

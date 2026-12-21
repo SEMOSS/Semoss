@@ -34,6 +34,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.cluster.util.ClusterUtil;
 import prerna.cluster.util.DeleteProjectRunner;
@@ -100,10 +103,14 @@ public class DeleteSkillReactor extends AbstractReactor {
 			throw new IllegalArgumentException("skillId is required");
 		}
 
-		if (AbstractSecurityUtils.adminOnlySkillDelete()) {
+		// When skill deletes are kept for admins, this reactor refuses every caller,
+		// admins included; admins delete through AdminDeleteSkillReactor
+		if (CatalogAdminSettings.adminOnly(Resource.SKILL, Operation.DELETE)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
+		// A refused delete throws an IllegalArgumentException; only a delete that
+		// failed part way comes back as an error result
 		try {
 			delete(user, skillId);
 		} catch (IllegalStateException e) {

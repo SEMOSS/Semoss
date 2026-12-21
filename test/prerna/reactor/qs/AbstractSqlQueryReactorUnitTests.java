@@ -239,6 +239,35 @@ class AbstractSqlQueryReactorUnitTests {
 		assertDoesNotThrow(() -> AbstractSqlQueryReactor.requireTransactionGuardrails(everyMethodGuarded));
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "", " ", "ten", "1.5" })
+	void aLimitThatIsNotANumberTakesTheDefault(String limit) {
+		assertEquals(500, AbstractSqlQueryReactor.parseLimit(limit));
+	}
+
+	@Test
+	void noLimitTakesTheDefault() {
+		assertEquals(500, AbstractSqlQueryReactor.parseLimit(null));
+	}
+
+	@Test
+	void aLimitIsKeptUpToTheMaximum() {
+		assertEquals(25, AbstractSqlQueryReactor.parseLimit("25"));
+		assertEquals(10_000, AbstractSqlQueryReactor.parseLimit(" 10000 "));
+		assertEquals(1_000_000, AbstractSqlQueryReactor.parseLimit("1000000"));
+	}
+
+	@Test
+	void aLimitPastTheMaximumTakesTheMaximum() {
+		assertEquals(1_000_000, AbstractSqlQueryReactor.parseLimit("1000001"));
+		assertEquals(1_000_000, AbstractSqlQueryReactor.parseLimit("2000000000"));
+	}
+
+	@Test
+	void aLimitOfMinusOneIsKeptSoEveryRowIsRead() {
+		assertEquals(-1, AbstractSqlQueryReactor.parseLimit("-1"));
+	}
+
 	private static String conflict(String sql) {
 		return AbstractSqlQueryReactor.transactionConflict(SqlScriptSplitter.split(sql).get(0).leadingWords());
 	}

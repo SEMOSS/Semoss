@@ -38,6 +38,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -81,7 +84,10 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyGuardrailAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding guardrail engines is kept for admins, a user who is not an
+		// admin is refused
+		if (CatalogAdminSettings.adminOnly(Resource.GUARDRAIL, Operation.ADD)
+				&& !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -99,8 +105,10 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(ReactorKeysEnum.GLOBAL.getKey()) + "");
 
 		NounMetadata warning = null;
+		// When making guardrails public is kept for admins, a public request from a
+		// user who is not an admin creates a private engine and returns a warning
 		if (global) {
-			if (AbstractSecurityUtils.adminOnlyEngineSetPublic(IEngine.CATALOG_TYPE.GUARDRAIL)
+			if (CatalogAdminSettings.adminOnly(IEngine.CATALOG_TYPE.GUARDRAIL, Operation.SET_PUBLIC)
 					&& !SecurityAdminUtils.userIsAdmin(user)) {
 				warning = NounMetadata.getWarningNounMessage(
 						"Public access can only be enabled by administrators. This item will be created as private.");
@@ -146,6 +154,9 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 			tempSmss.delete();
 			guardrail.setSmssFilePath(smssFile.getAbsolutePath());
 			UploadUtilities.addEngineToDIHelper(guardrailId, guardrailName, guardrail, smssFile);
+			// The security row records the user as the creator, who can edit the
+			// engine until anyone is given access, so the default markdown is saved
+			// before the owner rows go in
 			SecurityEngineUtils.addEngine(guardrailId, global, user);
 			SecurityEngineUtils.setDefaultEngineMarkdown(user, guardrailId, guardrail.getDefaultMarkdown());
 			CatalogDependencyDerivation.syncSmss(user, guardrailId, IEngine.CATALOG_TYPE.GUARDRAIL.name(),
@@ -160,6 +171,8 @@ public class CreateGuardrailEngineReactor extends AbstractReactor {
 		} catch (Exception e) {
 			classLogger.error("Failed to create guardrail engine '{}' with id '{}' and type '{}': {}", guardrailName,
 					guardrailId, guardrailTypeStr, e.getMessage(), e);
+			// Closes the engine and deletes its smss files, its engine folder, its
+			// DIHelper entries and its stored secrets
 			UploadUtilities.cleanUpCreateNewError(guardrail, guardrailId, tempSmss, smssFile, specificEngineFolder);
 			throw new IllegalArgumentException("Failed to create guardrail engine. Error: " + e.getMessage());
 		}

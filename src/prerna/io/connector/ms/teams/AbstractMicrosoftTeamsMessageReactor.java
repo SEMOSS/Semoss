@@ -72,6 +72,8 @@ public abstract class AbstractMicrosoftTeamsMessageReactor extends AbstractMicro
 	protected static final String MENTIONS = "mentions";
 	protected static final String ATTACHMENT_URLS = "attachmentUrls";
 	protected static final String ATTACHMENT_NAMES = "attachmentNames";
+	protected static final String IMAGE_PATHS = "imagePaths";
+	protected static final String FILE_PATHS = "filePaths";
 	protected static final String MAX_BODY_CHARS = "maxBodyChars";
 	protected static final String INCLUDE_REPLIES = "includeReplies";
 
@@ -90,6 +92,8 @@ public abstract class AbstractMicrosoftTeamsMessageReactor extends AbstractMicro
 	protected static final String MENTIONS_DESCRIPTION = "Optional email addresses or user ids to mention, which is what notifies those people. Passed as several values or as one comma separated value.";
 	protected static final String ATTACHMENT_URLS_DESCRIPTION = "Optional urls of files already in OneDrive or SharePoint to attach, such as the webUrl a OneDrive or Teams channel upload returns.";
 	protected static final String ATTACHMENT_NAMES_DESCRIPTION = "Optional names to show the attached files under, in the same order as the urls. The name each url ends in is used when omitted.";
+	protected static final String IMAGE_PATHS_DESCRIPTION = "Optional paths, relative to the insight folder, of png, jpeg or gif images to show inside the message after its text, as when a picture is pasted into a message in Teams. At most 10, each up to 4 MB.";
+	protected static final String FILE_PATHS_DESCRIPTION = "Optional paths, relative to the insight folder, of files to attach. Each is uploaded to the signed in user's OneDrive and attached as a link, so no separate upload is needed.";
 	protected static final String MAX_BODY_CHARS_DESCRIPTION = "Optional longest message body to return before it is truncated. Defaults to "
 			+ DEFAULT_MAX_BODY_CHARS + ".";
 	protected static final String INCLUDE_REPLIES_DESCRIPTION = "Optional boolean for whether the replies underneath a channel message come back as well. Defaults to false.";

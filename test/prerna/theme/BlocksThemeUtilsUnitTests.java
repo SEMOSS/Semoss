@@ -49,11 +49,14 @@ class BlocksThemeUtilsUnitTests {
 			assertThrows(IllegalArgumentException.class, () -> BlocksThemeUtils.addBlock(new HashMap<>()));
 			verify(db.engine, never()).getConnection();
 			db.execute(
-					"CREATE TABLE BLOCKS_TABLE (ID VARCHAR, NAME VARCHAR, SECTION VARCHAR, HOVER_TEXT VARCHAR, BLOCK_JSON CLOB, DATE_ADDED TIMESTAMP, IS_LATEST BOOLEAN, CREATED_BY VARCHAR)");
+					"CREATE TABLE BLOCKS_TABLE (ID VARCHAR, NAME VARCHAR, SECTION VARCHAR, HOVER_TEXT VARCHAR, BLOCK_JSON CLOB, DATE_ADDED TIMESTAMP, IS_LATEST BOOLEAN, CREATED_BY VARCHAR, CREATED_BY_TYPE VARCHAR)");
 			String json = "  {\"x\":1}  ";
-			String id = BlocksThemeUtils
-					.addBlock(new HashMap<>(Map.of("name", "name", "section", "test", "json", json)));
+			String id = BlocksThemeUtils.addBlock(new HashMap<>(Map.of("name", "name", "section", "test", "json", json,
+					"created_by", "admin", "created_by_type", "NATIVE")));
 			assertEquals(json, db.value("SELECT BLOCK_JSON FROM BLOCKS_TABLE"));
+			// the block keeps the login that added it, its id and login type
+			assertEquals("admin", db.value("SELECT CREATED_BY FROM BLOCKS_TABLE"));
+			assertEquals("NATIVE", db.value("SELECT CREATED_BY_TYPE FROM BLOCKS_TABLE"));
 			assertTrue(BlocksThemeUtils.deleteBlock(id, "BLOCKS_TABLE", false));
 			assertEquals(false, db.value("SELECT IS_LATEST FROM BLOCKS_TABLE"));
 			assertTrue(BlocksThemeUtils.deleteBlock(id, "BLOCKS_TABLE", true));

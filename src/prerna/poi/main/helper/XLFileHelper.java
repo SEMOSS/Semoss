@@ -52,6 +52,7 @@ import org.apache.poi.ss.usermodel.WorkbookFactory;
 import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
 import prerna.om.HeadersException;
+import prerna.poi.main.helper.excel.ExcelParsing;
 import prerna.util.ArrayUtilityMethods;
 import prerna.util.Constants;
 
@@ -338,7 +339,7 @@ public class XLFileHelper {
 			return thisCell.getStringCellValue();
 		} else if (type == CellType.NUMERIC) {
 			if (DateUtil.isCellDateFormatted(thisCell)) {
-				return new SemossDate(thisCell.getDateCellValue(), thisCell.getCellStyle().getDataFormatString());
+				return ExcelParsing.getDateCell(thisCell);
 			}
 			return thisCell.getNumericCellValue();
 		} else if (type == CellType.BOOLEAN) {
@@ -353,7 +354,7 @@ public class XLFileHelper {
 				return thisCell.getStringCellValue();
 			} else if (formulatype == CellType.NUMERIC) {
 				if (DateUtil.isCellDateFormatted(thisCell)) {
-					return new SemossDate(thisCell.getDateCellValue(), thisCell.getCellStyle().getDataFormatString());
+					return ExcelParsing.getDateCell(thisCell);
 				}
 				return thisCell.getNumericCellValue();
 			} else if (formulatype == CellType.BOOLEAN) {

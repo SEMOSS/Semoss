@@ -40,9 +40,11 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
+import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
 import prerna.project.api.IProject;
 import prerna.project.impl.ProjectHelper;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 import prerna.usertracking.AuditEventType;
@@ -62,6 +64,11 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 
 	@Override
 	public NounMetadata execute() {
+		return createWorkspace(false);
+	}
+
+	/** Keep the persona mark inside creation so a refused mark rolls back the new workspace. */
+	protected NounMetadata createWorkspace(boolean persona) {
 		Logger logger = getLogger(CLASS_NAME);
 
 		organizeKeys();
@@ -103,20 +110,21 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 		try {
 			workspaceProject = ProjectHelper.createWorkspaceProject(workspaceId, workspaceName,
 					IProject.PROJECT_TYPE.WORKSPACE, false, null, null, user, logger);
-			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, user.getPrimaryLoginToken().getId(),
-					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources);
-			try {
-				mirrorCoreFieldsIntoConfigJson(workspaceId, workspaceSystemPrompt, engines, projectDependencies,
-						skillIds, false, null, null, null, false, null, false, null, useDefaultToolsProvided,
-						useDefaultTools);
-			} catch (Exception mirrorEx) {
-				classLogger.warn(
-						"Created workspace '{}' but failed to mirror system_prompt/mcps/skills into CONFIG_JSON (legacy writes already succeeded)",
-						workspaceId, mirrorEx);
+			ModelInferenceLogsUtils.createNewWorkspaceEntry(workspaceId, User.getPrimaryUserIdAndTypePair(user),
+					workspaceName, workspaceDescription, workspaceSystemPrompt, workspaceResources,
+					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
+							useDefaultToolsProvided, useDefaultTools));
+			if (persona) {
+				SecurityProjectUtils.markDigitalTwin(user, workspaceId);
 			}
 		} catch (Exception e) {
 			classLogger.error("Failed to create workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			if (workspaceProject != null) {
+				try {
+					SecurityProjectUtils.deleteProject(user, workspaceId);
+				} catch (Exception e2) {
+					classLogger.error("Failed to remove security rows for partial workspace '{}'.", workspaceId, e2);
+				}
 				try {
 					workspaceProject.delete();
 				} catch (IOException e2) {
@@ -138,6 +146,21 @@ public class AddWorkspaceReactor extends AbstractWorkspaceReactor {
 				Map.of("resourceCount", workspaceResources.size(), "dependencyCount",
 						engines.size() + projectDependencies.size() + skillIds.size()));
 		return getSuccess(workspaceId);
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Create a private agent workspace")
+				.key(NAME, "The agent's name")
+				.key(DESCRIPTION, "What the agent is for")
+				.key(SYSTEM_PROMPT, "The agent's instructions")
+				.key(ReactorKeysEnum.MCP, key -> key.type(List.class)
+						.description("The toolboxes the agent can use, each a map with its id and type"))
+				.key(PROMPTS, key -> key.list(String.class).description("Ids of the prompts attached to the agent"))
+				.key(SKILLS, key -> key.list(String.class).description("Ids of the skills attached to the agent"))
+				.key(USE_DEFAULT_AGENT_TOOLS, key -> key.type(Boolean.class)
+						.description("Whether the agent can use the general built-in tools. Defaults to true."))
+				.output(String.class, "The new agent's workspace id");
 	}
 
 }

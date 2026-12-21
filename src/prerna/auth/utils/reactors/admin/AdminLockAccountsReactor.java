@@ -48,6 +48,8 @@ public class AdminLockAccountsReactor extends AbstractReactor {
 		}
 
 		organizeKeys();
+		// Accounts whose last login is at least this many days ago are locked:
+		// 90 unless given, with a decimal cut to whole days
 		int numDays = 90;
 		String input = this.keyValue.get(this.keysToGet[0]);
 		if (input != null && !(input = input.trim()).isEmpty()) {

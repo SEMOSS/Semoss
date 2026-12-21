@@ -51,6 +51,8 @@ public class AdminUnlockEngineReactor extends AbstractReactor {
 		boolean retBool = false;
 		// this method checks if you are an admin
 		ConcurrentMap<String, ReentrantLock> locks = EngineSyncUtility.getAllLocks(this.insight.getUser());
+		// Each lock released is also taken out of the map, so the next
+		// getEngineLock call for that engine makes a fresh lock
 		if(engineId == null) {
 			// unlock any current locks in use
 			for(String key : locks.keySet()) {

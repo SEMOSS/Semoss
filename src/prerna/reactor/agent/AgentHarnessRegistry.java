@@ -47,6 +47,7 @@ import prerna.collaboration.InboxBriefHarness;
  * harness
  * <li>{@code "claude_code"} -> {@link ClaudeCodeAgentHarness}
  * <li>{@code "github_copilot_py"} -> {@link GitHubCopilotPyAgentHarness}
+ * <li>{@code "inbox_brief"} -> {@link InboxBriefHarness}
  * </ul>
  *
  * <p>
@@ -56,13 +57,18 @@ import prerna.collaboration.InboxBriefHarness;
  */
 public final class AgentHarnessRegistry {
 
+	/** The logger for this class. */
 	private static final Logger logger = LogManager.getLogger(AgentHarnessRegistry.class);
 
+	/** The name of the harness a run uses when it names none. */
 	public static final String DEFAULT_HARNESS = "semoss";
 
+	/** The harnesses by name, in a synchronized map. */
 	private static final Map<String, IAgentHarness> REGISTRY;
 
 	static {
+		// The built-in harnesses under their names: the default platform harness,
+		// the CLI harness, the Python sidecar harness and the inbox brief harness
 		Map<String, IAgentHarness> m = new HashMap<>();
 		IAgentHarness semoss = new SemossAgentHarness();
 		IAgentHarness claudeCode = new ClaudeCodeAgentHarness();
@@ -71,9 +77,11 @@ public final class AgentHarnessRegistry {
 		m.put(semoss.getName(), semoss);
 		m.put(claudeCode.getName(), claudeCode);
 		m.put(githubCopilotPy.getName(), githubCopilotPy);
+		// Synchronized, as registering and lookups may run on different threads
 		REGISTRY = Collections.synchronizedMap(m);
 	}
 
+	/** Not instantiated: every method is static. */
 	private AgentHarnessRegistry() {
 
 	}
@@ -86,9 +94,11 @@ public final class AgentHarnessRegistry {
 	 * @param harness implementation to register; must not be null
 	 */
 	public static void register(IAgentHarness harness) {
+		// A null harness is refused
 		if (harness == null) {
 			throw new IllegalArgumentException("harness must not be null");
 		}
+		// The harness replaces any registered under the same name
 		REGISTRY.put(harness.getName(), harness);
 		logger.info("AgentHarnessRegistry: registered harness '{}'", harness.getName());
 	}
@@ -112,11 +122,13 @@ public final class AgentHarnessRegistry {
 	 * @throws IllegalArgumentException if a nonblank name is not registered
 	 */
 	public static IAgentHarness getOrDefault(String name) {
+		// The name is trimmed; none, or a blank one, picks the default harness
 		String normalizedName = name == null ? null : name.trim();
 		if (normalizedName == null || normalizedName.isEmpty()) {
 			return REGISTRY.get(DEFAULT_HARNESS);
 		}
 
+		// Any other name must be registered, so a typo never runs the default
 		IAgentHarness harness = REGISTRY.get(normalizedName);
 		if (harness == null) {
 			throw new IllegalArgumentException("Unknown harnessType: " + normalizedName);

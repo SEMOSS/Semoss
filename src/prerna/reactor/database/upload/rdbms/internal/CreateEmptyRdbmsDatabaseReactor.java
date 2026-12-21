@@ -40,6 +40,9 @@ import org.apache.logging.log4j.Logger;
 
 import prerna.auth.User;
 import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -110,7 +113,9 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 
-		if (AbstractSecurityUtils.adminOnlyDatabaseAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		// When adding databases is kept for admins, a user who is not an admin is
+		// refused
+		if (CatalogAdminSettings.adminOnly(Resource.DATABASE, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -134,6 +139,8 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			this.logger.info("Complete");
 
 			this.logger.info("Create properties file for database...");
+			// The credentials default to the sa user and an empty password, for
+			// SQLite as well as H2
 			String username = getString(USERNAME_KEY, "sa");
 			String password = getString(PASSWORD_KEY, "");
 			Map<String, Object> credDetails = new LinkedHashMap<>();
@@ -166,6 +173,7 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			UploadUtilities.addEngineToDIHelper(this.databaseId, this.databaseName, this.database, this.smssFile);
 
 			this.logger.info("Process database metadata to allow for traversing across databases");
+			// Also adds the database to the security database as private
 			UploadUtilities.updateMetadata(this.databaseId, user);
 			this.logger.info("Complete");
 		} catch (Exception e) {
@@ -188,6 +196,8 @@ public class CreateEmptyRdbmsDatabaseReactor extends AbstractReactor {
 			}
 		}
 
+		// Reached only when the create succeeded, since a failure rethrows above
+		// after the cleanup
 		SecurityEngineUtils.addEngineOwner(user, this.databaseId);
 
 		ClusterUtil.pushEngine(this.databaseId);

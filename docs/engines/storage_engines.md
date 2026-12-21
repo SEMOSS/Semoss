@@ -35,7 +35,7 @@ To add support for a new storage system:
 3.  **Implement Core Methods**: Provide concrete implementations for all methods defined in `IStorageEngine` (e.g., `list`, `copyToStorage`, `copyToLocal`, `deleteFromStorage`). This will involve using the target storage system's Java SDK or REST API client.
 4.  **Authentication and Credentials**:
     *   Securely manage authentication. Read necessary credentials (API keys, connection strings, tokens) from the SMSS properties. These properties can be backed by SEMOSS's secret store for enhanced security.
-    *   Implement any necessary client initialization or authentication handshake logic in the `open(Properties smssProp)` method.
+    *   Implement any necessary client initialization or authentication handshake logic in the `openEngine(CaseInsensitiveProperties smssProp)` method, after calling `super.openEngine(smssProp)`.
 5.  **Path Conventions**: Handle differences in path conventions between local file systems and the target object storage system (e.g., object keys vs. file paths, use of delimiters).
 6.  **Error Handling**: Implement robust error handling for API calls, network issues, and permission problems.
 7.  **SMSS Properties**: Define the necessary SMSS properties for your engine (e.g., endpoint URL, bucket name, API key names).

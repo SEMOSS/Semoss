@@ -31,7 +31,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -103,7 +103,7 @@ public class ExcelWorkbookFilePreProcessor {
 			throw new RuntimeException("Unable to read Excel file", e);
 		}
 
-		this.sheetProcessor = new HashMap<String, ExcelSheetPreProcessor>();
+		this.sheetProcessor = new LinkedHashMap<String, ExcelSheetPreProcessor>();
 	}
 
 	/**
@@ -128,7 +128,7 @@ public class ExcelWorkbookFilePreProcessor {
 	}
 
 	/**
-	 * Returns computed sheet preprocessors keyed by sheet name.
+	 * Returns computed sheet preprocessors keyed by sheet name, in workbook order.
 	 *
 	 * @return map of sheet names to their processors
 	 */

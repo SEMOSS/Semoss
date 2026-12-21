@@ -12,15 +12,23 @@ A user id is unique only within its login type: `jdoe` with `NATIVE` and `jdoe` 
 `MICROSOFT` are two different people, each with their own `SMSS_USER` row (`ID` and `TYPE`).
 So a user is always the pair, stored and passed together, never the id alone:
 
-- **Tables.** A table that records a user stores the login type beside the id, such as
-  `USER_ID` and `USER_TYPE`, or `USERID` and `TYPE`. Every insert writes both.
+- **Storing.** Wherever a user id is stored, its login type is stored beside it, in the same
+  write. In a table that is a type column beside the id column, such as `USER_ID` and
+  `USER_TYPE`, `USERID` and `TYPE`, or `CREATED_BY` and `CREATED_BY_TYPE`. A new id column
+  comes with its type column in the same change, and every insert and update that writes the
+  id writes the type. The same holds outside tables: JSON saved in a column or a file, a cache
+  or map key, an audit record, and a job or recipe that later runs as the user. So no new row
+  ever needs a fill to get its type.
 - **Code.** Methods, records and maps that carry a user carry both, as two values or a
   `Pair<String, String>` of id and type. Take both from the same login: a login's
   `AccessToken` gives the id (`getId()`) and the type (`getProvider().getLabel()`), and
   `User.getUserIdAndType` gives the pair for each of a user's logins.
 - **Reads.** A query for a user's rows matches the id and the type. For the signed in user,
   match any of their logins, as `AbstractSecurityUtils.getUserIdAndTypeFilter` does. A row with
-  no type matches the id alone, since its login type is not known.
+  no type matches no login. A lookup given no type, because the caller does not know it,
+  matches the id under any type, as `ModelInferenceLogsUtils.ownerCondition` does. The first
+  admin's `SMSS_USER` row, registered with the id alone, matches the id under any type until
+  they first sign in (`AbstractSecurityUtils.getLoginAccountFilter`).
 - **Pixel and REST.** A reactor key, request or response that names a user takes or returns
   both, such as `userId` with `userType`.
 - **The type's value** is the provider's label, such as `NATIVE` or `MICROSOFT`
@@ -65,3 +73,24 @@ public ReactorDefinition getReactorDefinition() {
 - **Migrating.** Those three methods are deprecated. New code does not override them, and a
   change that touches a reactor still overriding them moves the values into
   `getReactorDefinition()`, as each method's javadoc shows, and deletes the old methods.
+
+## A value goes into a pixel through PixelUtility.toPixelJson
+
+Code that builds a pixel writes each value with `PixelUtility.toPixelJson`, never as a Gson or
+org.json string or with quotes added by hand:
+
+```java
+String pixel = "SetProjectMetadata(project=[" + PixelUtility.toPixelJson(projectId) + "], meta=["
+		+ PixelUtility.toPixelJson(meta) + "]);";
+```
+
+- **What it writes.** JSON: a string with JSON's escapes, a list as a pixel list, a map as a pixel
+  map. Pixel reads a quoted value the way JSON does, so a backslash and the character after it
+  are one escape and `"C:\\temp\\"` is the text `C:\temp\`. A `<` that starts a string is written
+  as a unicode escape, so the value is never read as an encode block.
+- **Own Gson settings.** Code whose values need its own Gson, such as Automation's explicit nulls,
+  passes the tree: `PixelUtility.toPixelJson(gson.toJsonTree(value))`.
+- **Encode blocks.** `"<encode>...</encode>"` carries text written by hand, such as code in a
+  recipe step. The block is the whole quoted value: its opening tag right after the opening quote
+  and its closing tag right before the closing quote. Each value can be its own block, and a tag
+  anywhere else in a value is part of its text.

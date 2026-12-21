@@ -59,7 +59,7 @@ public class UploadAppReactor extends UploadProjectAppReactor {
 				.key(MODE_KEY, """
 						Optional paramter that is either 'create' or 'replace'.
 						'create' is the default and will break if the app id already exists.
-						'replace' will replace if the app id exist but user must be an owner of the app.
+						'replace' requires ownership. Digital Twins and personas cannot be replaced.
 						Default is 'replace' if no value is passed in.
 						""");
 	}

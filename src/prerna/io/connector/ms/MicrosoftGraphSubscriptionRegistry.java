@@ -336,9 +336,10 @@ public class MicrosoftGraphSubscriptionRegistry {
 	}
 
 	/**
-	 * The subscriptions held for one user.
+	 * The subscriptions held for one user, which are keyed on their Microsoft
+	 * login.
 	 *
-	 * @param userId the user to look for
+	 * @param userId the user's Microsoft login id
 	 * @return their subscriptions, empty when they have none
 	 */
 	public static List<Subscription> forUser(String userId) {
@@ -346,7 +347,8 @@ public class MicrosoftGraphSubscriptionRegistry {
 		if (userId == null) {
 			return found;
 		}
-		for (Map<String, Object> row : SecurityExternalConnectorsUtils.getMicrosoftGraphSubscriptionsByUser(userId)) {
+		for (Map<String, Object> row : SecurityExternalConnectorsUtils.getMicrosoftGraphSubscriptionsByUser(userId,
+				AuthProvider.MICROSOFT.toString())) {
 			found.add(new Subscription(row));
 		}
 		return found;

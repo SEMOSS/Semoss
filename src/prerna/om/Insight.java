@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.javatuples.Pair;
 
 import com.github.f4b6a3.uuid.alt.GUID;
 import com.google.gson.Gson;
@@ -663,16 +664,11 @@ public class Insight implements Serializable {
 		if (user != null) {
 			// if we have a chroot, mount the project for that user.
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				user.getSandbox().grantProject(this.user, projectId);
+				user.getSandbox().grantProject(user, projectId);
 			}
 
 			String appRootFolder = AssetUtility.getProjectAssetsFolder(resolvedName, projectId);
 			this.getCmdUtil().setWorkingDir(appRootFolder);
-		}
-
-		// if we have a chroot, mount the project for that user.
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-			this.user.getSandbox().grantProject(this.user, projectId);
 		}
 
 		this.contextReinitialized = true;
@@ -893,6 +889,19 @@ public class Insight implements Serializable {
 	}
 
 	/**
+	 * Returns whether this insight is the given user's: the user set on it is the
+	 * same person, sharing a login with the same id and login type. The ThreadStore
+	 * user {@link #getUser()} falls back to does not count, so an insight with no
+	 * user of its own is no one's.
+	 *
+	 * @param user the user to check, or null
+	 * @return true when the insight's own user is the same person
+	 */
+	public boolean belongsTo(User user) {
+		return this.user != null && this.user.isSamePerson(user);
+	}
+
+	/**
 	 * Returns the user's ID for a specific auth provider.
 	 *
 	 * @param provider the auth provider to look up
@@ -906,16 +915,28 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Returns the user's ID using the primary login provider. Returns "-1" when
-	 * there is no user.
+	 * Returns the id of the user's primary login. Returns "-1" when there is no
+	 * user.
 	 *
 	 * @return the user ID string
 	 */
 	public String getUserId() {
-		if (this.user == null) {
-			return "-1";
+		return getUserIdAndType().getValue0();
+	}
+
+	/**
+	 * Returns the id and login type of the user's primary login, the user that rows
+	 * written for this insight belong to. Returns "-1" with no type when there is
+	 * no user or the user has no login.
+	 *
+	 * @return the user id and login type
+	 */
+	public Pair<String, String> getUserIdAndType() {
+		AuthProvider login = this.user == null ? null : this.user.getPrimaryLogin();
+		if (login == null) {
+			return Pair.with("-1", null);
 		}
-		return user.getAccessToken(user.getLogins().get(0)).getId();
+		return Pair.with(this.user.getAccessToken(login).getId(), login.getLabel());
 	}
 
 	////////////////////////////////////////////////////////////////
@@ -1663,11 +1684,12 @@ public class Insight implements Serializable {
 	}
 
 	/**
-	 * Gives the user's sandbox this insight's own folder under the shared insight cache, the first
-	 * time the folder is asked for with a user known. Nothing else under the cache is ever granted,
-	 * so this is the only way the worker reaches it. An insight is built before its user is set, so
-	 * this cannot be done in the constructor. A saved insight's folder is inside its project, which
-	 * is granted by the user's permission on the project.
+	 * Gives the user's sandbox this insight's own folder under the shared insight
+	 * cache, the first time the folder is asked for with a user known. Nothing else
+	 * under the cache is ever granted, so this is the only way the worker reaches
+	 * it. An insight is built before its user is set, so this cannot be done in the
+	 * constructor. A saved insight's folder is inside its project, which is granted
+	 * by the user's permission on the project.
 	 */
 	private void grantInsightFolderOnce() {
 		if (this.insightFolderGranted || isSavedInsight()

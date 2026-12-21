@@ -313,6 +313,7 @@ class SandboxFilesUnitTests {
 			"prerna/util/Utility, writeWorkbook, (Lorg/apache/poi/ss/usermodel/Workbook;Ljava/lang/String;)V, true",
 			"prerna/util/Utility, folderHasAnyFiles, (Ljava/lang/String;)Z, true",
 			"prerna/util/Utility, getUniqueFilePath, (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;, true",
+			"prerna/util/unoserver/Unoserver, convertToFile, (Ljava/io/File;Ljava/lang/String;Ljava/lang/String;)Ljava/io/File;, false",
 			"org/apache/poi/openxml4j/opc/OPCPackage, open, (Ljava/lang/String;)Lorg/apache/poi/openxml4j/opc/OPCPackage;, true",
 			"org/apache/poi/openxml4j/opc/OPCPackage, create, (Ljava/lang/String;)Lorg/apache/poi/openxml4j/opc/OPCPackage;, true",
 			"org/apache/poi/ooxml/POIXMLDocument, openPackage, (Ljava/lang/String;)Lorg/apache/poi/openxml4j/opc/OPCPackage;, true",
@@ -401,11 +402,10 @@ class SandboxFilesUnitTests {
 
 	@ParameterizedTest
 	@ValueSource(strings = { "newExecutor", "newVirtualThreadExecutor" })
-	void withChrootOnATaskSubmittedToASignedInExecutorOpensFilesInTheUsersFolder(String newExecutor)
-			throws Throwable {
+	void withChrootOnATaskSubmittedToASignedInExecutorOpensFilesInTheUsersFolder(String newExecutor) throws Throwable {
 		DIHelper.getInstance().getCoreProp().setProperty(Constants.CHROOT_ENABLE, "true");
-		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("inFolder", newFile("notes.txt"))
-				.method("run", mv -> {
+		Class<?> probe = SandboxProbe.load(this.folder,
+				new SandboxProbe().method("inFolder", newFile("notes.txt")).method("run", mv -> {
 					mv.visitMethodInsn(Opcodes.INVOKESTATIC, "prerna/util/SignedInTasks", newExecutor,
 							"()Ljava/util/concurrent/ExecutorService;", false);
 					mv.visitInsn(Opcodes.DUP);

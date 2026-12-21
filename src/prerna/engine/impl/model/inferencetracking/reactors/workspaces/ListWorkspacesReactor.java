@@ -67,6 +67,7 @@ public class ListWorkspacesReactor extends AbstractReactor {
 		TYPES_FOR_SUBQUERY_COLUMNS.put("description", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("system_prompt", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("owner", SemossDataType.STRING);
+		TYPES_FOR_SUBQUERY_COLUMNS.put("owner_type", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("date_created", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("date_updated", SemossDataType.STRING);
 		TYPES_FOR_SUBQUERY_COLUMNS.put("is_creator", SemossDataType.BOOLEAN);

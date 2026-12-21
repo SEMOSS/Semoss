@@ -66,6 +66,8 @@ public class AdminLoadLdapUsersReactor extends AbstractReactor {
 		organizeKeys();
 		String searchContextName = this.keyValue.get(this.keysToGet[0]);
 		String searchFilter = this.keyValue.get(this.keysToGet[1]);
+		// Without a scope, -1 makes the LDAP authenticator use the search scope
+		// of its own settings
 		int searchContextScope = -1;
 		String searchContextScopeStr = this.keyValue.get(this.keysToGet[2]);
 		if (searchContextScopeStr != null && !(searchContextScopeStr = searchContextScopeStr.trim()).isEmpty()) {
@@ -102,10 +104,14 @@ public class AdminLoadLdapUsersReactor extends AbstractReactor {
 		List<AccessToken> updatedUsers = new ArrayList<>();
 
 		for (AccessToken newUser : foundUsers) {
+			// An authProvider given replaces the LDAP login type of each user found
 			if (newP != null) {
 				newUser.setProvider(newP);
 			}
-			boolean newUserAdded = SecurityUpdateUtils.addOAuthUser(newUser);
+			// addOAuthUser returns false when it adds no one, such as for a person
+			// who exists already; updateAttributes then updates that person's
+			// details. The admin is recorded as the creator of each account added
+			boolean newUserAdded = SecurityUpdateUtils.addOAuthUser(newUser, user);
 			if (newUserAdded) {
 				addedUsers.add(newUser);
 			} else if (updateAttributes) {

@@ -86,6 +86,8 @@ public final class CatalogTypes {
 
 	static {
 		List<String> engineTypes = new ArrayList<>();
+		// PROJECT is the generic kind of a project among the engine catalog types; a
+		// project is kept with its own project type instead
 		for (IEngine.CATALOG_TYPE type : IEngine.CATALOG_TYPE.values()) {
 			if (type != IEngine.CATALOG_TYPE.PROJECT && type != IEngine.CATALOG_TYPE.VENV) {
 				engineTypes.add(type.name());
@@ -273,6 +275,8 @@ public final class CatalogTypes {
 				typeById.put(id, type);
 			}
 		});
+		// An id found as an engine is not read as a project, even when its engine type
+		// is not a catalog type
 		idsToRead.removeAll(engineById.keySet());
 		CatalogDependencyReader.readProjects(new ArrayList<>(idsToRead))
 				.forEach((id, project) -> typeById.put(id, project.type()));

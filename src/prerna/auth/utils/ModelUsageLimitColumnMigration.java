@@ -166,9 +166,9 @@ final class ModelUsageLimitColumnMigration {
 	@Deprecated
 	static boolean copyLimits(IRDBMSEngine securityDb, String table, List<String> columns) {
 		if ("ENGINEPERMISSION".equals(table)) {
-			// a person's limit on a model is copied with no login type, since a grant keeps
-			// only the user id; setLimit gives it the one login type SMSS_USER has for the
-			// user id, and start up fills in the rest it can
+			// a person's limit on a model is copied with no login type, as the grants it
+			// moves from have none yet; setLimit gives it the one login type SMSS_USER
+			// has for the user id, and start up fills in the rest it can
 			return copyLimits(securityDb, table, columns, ENGINE_LIMIT_COLUMNS, "ENGINEID", "USERID",
 					(engineId, userId) -> ModelUsageLimitKey.direct(engineId, userId, null), true);
 		}
@@ -226,6 +226,8 @@ final class ModelUsageLimitColumnMigration {
 	private static boolean copyLimits(IRDBMSEngine securityDb, String table, List<String> allCols, String[] oldColumns,
 			String firstSubjectColumn, String secondSubjectColumn, BiFunction<String, String, ModelUsageLimitKey> keyOf,
 			boolean onModels) {
+		// The restriction column is dropped last, so a table without it has nothing
+		// left to copy
 		if (!hasColumn(allCols, oldColumns[0])) {
 			return true;
 		}
@@ -271,6 +273,7 @@ final class ModelUsageLimitColumnMigration {
 			boolean onModels) throws Exception {
 		String restriction = oldColumns[0];
 		String userKeyType = ModelUsageLimitKey.Type.USER.name();
+		// A limit on a model has a model id, and an all-models default has none
 		String engineIs = onModels ? "NOT NULL" : "NULL";
 
 		// 1. lock the rows to copy from, so another server's copy waits for this one
@@ -301,6 +304,8 @@ final class ModelUsageLimitColumnMigration {
 		for (ModelUsageLimitKey key : existing) {
 			defined.add(key.isDirect() ? key.withoutSubjectType() : key);
 		}
+		// A limit column that is gone already, such as one an earlier drop removed
+		// before it failed, is read as NULL
 		StringBuilder select = new StringBuilder("SELECT ").append(firstSubjectColumn).append(", ")
 				.append(secondSubjectColumn);
 		for (String column : oldColumns) {
@@ -335,6 +340,8 @@ final class ModelUsageLimitColumnMigration {
 				skipped++;
 				continue;
 			}
+			// A source keeps the limit someone set, or the one copied from an earlier
+			// row
 			if (!defined.add(key.isDirect() ? key.withoutSubjectType() : key)) {
 				classLogger.info("Skipped the model usage limit of {} in {}: it already has one", key, table);
 				skipped++;
@@ -486,6 +493,8 @@ final class ModelUsageLimitColumnMigration {
 					securityDb.removeData(dropIndexSql);
 				}
 			} catch (Exception e) {
+				// A drop with if exists does not fail on a missing index, so its failure is
+				// thrown; any other failure is passed over once the index is gone
 				if (allowIfExistsIndexs || queryUtil.indexExists(securityDb, indexName, table, database, schema)) {
 					throw e;
 				}

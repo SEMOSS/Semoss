@@ -85,7 +85,9 @@ import prerna.util.FileSystemUtil;
 import prerna.util.FileSystemUtil.SavedAsset;
 import prerna.util.Utility;
 import prerna.util.pptx.SemossPptxInspector;
+import prerna.util.sandbox.SandboxPaths;
 import prerna.util.sandbox.SandboxSettings;
+import prerna.util.unoserver.UnoserverOfficeConverter;
 
 final class PlatformAgentToolHandlers {
 
@@ -93,9 +95,13 @@ final class PlatformAgentToolHandlers {
 
 	private static final String TOOL_KIND = "semoss_platform_default";
 	private static final int DEFAULT_READ_MAX_LINES = 2000;
-	// MB of file ReadFile extracts as a document when RDF_Map sets no DOCUMENT_READ_MAX_FILE_MB
+	// MB of file ReadFile extracts as a document
+	// when RDF_Map sets no DOCUMENT_READ_MAX_FILE_MB
 	private static final int DEFAULT_DOCUMENT_READ_MAX_FILE_MB = 100;
 	private static final List<String> DOCLING_READ_EXTENSIONS = List.of("pdf", "docx", "pptx", "xlsx");
+	// Files ReadFile extracts when UnoServer is set up, after converting them to a
+	// format docling reads
+	private static final List<String> UNOSERVER_READ_EXTENSIONS = List.of("doc", "ppt", "xls", "rtf");
 	private static final int MAX_GLOB_RESULTS = 500;
 	private static final int DEFAULT_GREP_HEAD_LIMIT = 200;
 	private static final int MAX_MULTI_EDITS = 200;
@@ -118,7 +124,9 @@ final class PlatformAgentToolHandlers {
 	private static final int MAX_NODE_TIMEOUT_SECONDS = 600;
 	private static final String PARAM_PATH = "path";
 	private static final String PARAM_NEW_PATH = "new_path";
-	/** Starts the path of one of the agent's own files, such as agent:/guide.pdf. */
+	/**
+	 * Starts the path of one of the agent's own files, such as agent:/guide.pdf.
+	 */
 	static final String AGENT_FILES_PREFIX = "agent:";
 
 	private static final Set<String> ALLOWED_COMMANDS = new HashSet<>(Arrays.asList("pwd", "ls", "dir", "find", "cat",
@@ -155,8 +163,9 @@ final class PlatformAgentToolHandlers {
 		add(tools,
 				handler("ReadFile", """
 						Reads a file from the working directory. Returns content with line numbers \
-						and a continuation marker when more lines remain. PDF, DOCX, PPTX and XLSX files \
-						are returned as extracted Markdown text; other binary files are rejected.\
+						and a continuation marker when more lines remain. PDF, DOCX, PPTX and XLSX files, \
+						and DOC, PPT, XLS and RTF files when UnoServer is set up, are returned as extracted \
+						Markdown text; other binary files are rejected.\
 						""",
 						objectSchema(
 								props(prop(PARAM_PATH, stringProp("Path to read, relative to the working directory.")),
@@ -164,13 +173,16 @@ final class PlatformAgentToolHandlers {
 										prop("limit", integerProp("Maximum lines to return. Defaults to 2000."))),
 								List.of(PARAM_PATH)),
 						PlatformAgentToolHandlers::readFile));
-		add(tools, handler("WriteFile",
-				"Writes text to a file under the working directory, creating parent directories as needed.",
-				objectSchema(props(prop(PARAM_PATH, stringProp("Path to write, relative to the working directory.")),
-						prop("content", stringProp("Complete file content.")),
-						prop(ReactorKeysEnum.OVERRIDE.getKey(), booleanProp(FileSystemUtil.OVERRIDE_SAVE_DESCRIPTION))),
-						List.of(PARAM_PATH, "content")),
-				PlatformAgentToolHandlers::writeFile));
+		add(tools,
+				handler("WriteFile",
+						"Writes text to a file under the working directory, creating parent directories as needed.",
+						objectSchema(
+								props(prop(PARAM_PATH, stringProp("Path to write, relative to the working directory.")),
+										prop("content", stringProp("Complete file content.")),
+										prop(ReactorKeysEnum.OVERRIDE.getKey(),
+												booleanProp(FileSystemUtil.OVERRIDE_SAVE_DESCRIPTION))),
+								List.of(PARAM_PATH, "content")),
+						PlatformAgentToolHandlers::writeFile));
 		add(tools, handler("EditFile",
 				"Performs one exact string replacement in a file. Fails if the old string is not unique unless replace_all=true.",
 				objectSchema(
@@ -233,17 +245,14 @@ final class PlatformAgentToolHandlers {
 		add(tools, handler("CopyAgentFile", """
 				Copies one of the agent's own files (an agent:/ path) into the working directory, where it can be \
 				changed and used by every other tool. The agent's own file stays as it is.\
-				""",
-				objectSchema(
-						props(prop(PARAM_PATH, stringProp("The agent file to copy, such as agent:/templates/report.docx.")),
-								prop(PARAM_NEW_PATH, stringProp("""
-										Where to put the copy, relative to the working directory. Defaults to the \
-										file's own name at the top of the working directory.\
-										""")),
-								prop(ReactorKeysEnum.OVERRIDE.getKey(),
-										booleanProp(FileSystemUtil.OVERRIDE_KEEP_DESCRIPTION))),
-						List.of(PARAM_PATH)),
-				PlatformAgentToolHandlers::copyAgentFile));
+				""", objectSchema(
+				props(prop(PARAM_PATH, stringProp("The agent file to copy, such as agent:/templates/report.docx.")),
+						prop(PARAM_NEW_PATH, stringProp("""
+								Where to put the copy, relative to the working directory. Defaults to the \
+								file's own name at the top of the working directory.\
+								""")),
+						prop(ReactorKeysEnum.OVERRIDE.getKey(), booleanProp(FileSystemUtil.OVERRIDE_KEEP_DESCRIPTION))),
+				List.of(PARAM_PATH)), PlatformAgentToolHandlers::copyAgentFile));
 		if (isBashEnabled()) {
 			if (SandboxSettings.nonoEnabled() || SandboxSettings.openShellEnabled()) {
 				add(tools, handler("BashCommand", """
@@ -251,8 +260,9 @@ final class PlatformAgentToolHandlers {
 						redirects (>, <, 2>&1), and standard Unix tools are allowed inside the sandbox. \
 						Keep output concise (e.g. pipe through head/tail when inspecting large files).\
 						""",
-						objectSchema(props(prop("command", stringProp("Bash command to execute inside the sandbox.")),
-								prop("description", stringProp("Short reason for running the command."))),
+						objectSchema(
+								props(prop("command", stringProp("Bash command to execute inside the sandbox.")),
+										prop("description", stringProp("Short reason for running the command."))),
 								List.of("command")),
 						PlatformAgentToolHandlers::bashCommand));
 			} else {
@@ -407,10 +417,14 @@ final class PlatformAgentToolHandlers {
 		}
 		String content;
 		String extension = FilenameUtils.getExtension(file.getName()).toLowerCase(Locale.ROOT);
-		if (DOCLING_READ_EXTENSIONS.contains(extension)) {
-			// office/pdf files are zips or binary; read them as markdown via docling
+		List<String> documentExtensions = documentReadExtensions();
+		if (documentExtensions.contains(extension)) {
+			// office/pdf files are zips or binary; read them as markdown via docling,
+			// after UnoServer converts doc, ppt, xls and rtf files
 			try {
-				content = extractDocumentMarkdown(file, tc);
+				content = UNOSERVER_READ_EXTENSIONS.contains(extension)
+						? extractConvertedDocumentMarkdown(file, extension, tc)
+						: extractDocumentMarkdown(file, tc);
 			} catch (Exception e) {
 				logger.warn("ReadFile document extraction failed for " + filePath, e);
 				return "Error: could not extract text from " + filePath + ": " + lastLine(e.getMessage());
@@ -421,7 +435,7 @@ final class PlatformAgentToolHandlers {
 			if (content == null) {
 				return "Error: " + filePath + " is a binary file (" + bytes.length
 						+ " bytes); ReadFile only returns text. Supported documents: "
-						+ String.join(", ", DOCLING_READ_EXTENSIONS) + ".";
+						+ String.join(", ", documentExtensions) + ".";
 			}
 		}
 		List<String> lines = content.lines().toList();
@@ -456,6 +470,25 @@ final class PlatformAgentToolHandlers {
 		}
 	}
 
+	// converts a doc, ppt, xls or rtf file through UnoServer,
+	// then reads the converted copy as markdown; the copy sits
+	// in the working directory, where python can reach it
+	private static String extractConvertedDocumentMarkdown(File file, String sourceFormat, ToolContext tc)
+			throws Exception {
+		if (file.length() > documentReadMaxFileBytes()) {
+			throw new IllegalArgumentException("The file exceeds the document size limit.");
+		}
+		byte[] converted = UnoserverOfficeConverter.convert(Files.readAllBytes(file.toPath()), sourceFormat);
+		Path copy = Path.of(tc.root,
+				".converted-file-" + UUID.randomUUID() + "." + UnoserverOfficeConverter.getTargetFormat(sourceFormat));
+		try {
+			Files.write(copy, converted);
+			return extractDocumentMarkdown(copy.toFile(), tc);
+		} finally {
+			Files.deleteIfExists(copy);
+		}
+	}
+
 	// runs smssutil.get_document_markdown in the room's python process
 	private static String extractDocumentMarkdown(File file, ToolContext tc) throws Exception {
 		if (!isPythonToolEnabled()) {
@@ -476,9 +509,10 @@ final class PlatformAgentToolHandlers {
 				Files.deleteIfExists(copy);
 			}
 		}
+		// a sandboxed worker cannot open the host path, so it gets the deposited one
+		String workerPath = SandboxPaths.toWorkerPath(tc.ctx.getInsight().getUser(), file.getAbsolutePath(), true);
 		// pass the path as base64 so no quoting/escaping can break the script
-		String encodedPath = Base64.getEncoder()
-				.encodeToString(file.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+		String encodedPath = Base64.getEncoder().encodeToString(workerPath.getBytes(StandardCharsets.UTF_8));
 		String script = "from smssutil import get_document_markdown as _smss_doc_md\n" + "import base64 as _smss_b64\n"
 				+ "print(_smss_doc_md(_smss_b64.b64decode('" + encodedPath + "').decode('utf-8'), max_file_bytes="
 				+ documentReadMaxFileBytes() + "), end='')";
@@ -498,7 +532,10 @@ final class PlatformAgentToolHandlers {
 		return output == null ? "" : output.toString();
 	}
 
-	/** Bytes of file ReadFile extracts as a document: RDF_Map's DOCUMENT_READ_MAX_FILE_MB, or 100 MB. */
+	/**
+	 * Bytes of file ReadFile extracts as a document: RDF_Map's
+	 * DOCUMENT_READ_MAX_FILE_MB, or 100 MB.
+	 */
 	static long documentReadMaxFileBytes() {
 		String value = getTrimmedProperty(Constants.DOCUMENT_READ_MAX_FILE_MB);
 		long mb = DEFAULT_DOCUMENT_READ_MAX_FILE_MB;
@@ -511,6 +548,19 @@ final class PlatformAgentToolHandlers {
 			}
 		}
 		return mb * 1024L * 1024L;
+	}
+
+	/**
+	 * File extensions ReadFile extracts as documents: the ones docling reads, and
+	 * when UnoServer is set up, the ones converted for docling first.
+	 */
+	private static List<String> documentReadExtensions() {
+		if (!UnoserverOfficeConverter.isSetUp()) {
+			return DOCLING_READ_EXTENSIONS;
+		}
+		List<String> extensions = new ArrayList<>(DOCLING_READ_EXTENSIONS);
+		extensions.addAll(UNOSERVER_READ_EXTENSIONS);
+		return extensions;
 	}
 
 	private static String lastLine(String message) {
@@ -761,7 +811,8 @@ final class PlatformAgentToolHandlers {
 		List<String> results = new ArrayList<>();
 		List<Path> paths = new ArrayList<>();
 		try (Stream<Path> walk = Files.walk(baseDir.toPath())) {
-			// a link can point outside the folder being searched, and its target would be read
+			// a link can point outside the folder being
+			// searched, and its target would be read
 			walk.filter(p -> !Files.isDirectory(p) && !Files.isSymbolicLink(p)).filter(p -> fileMatcher == null
 					|| fileMatcher.matches(p.getFileName()) || fileMatcher.matches(baseDir.toPath().relativize(p)))
 					.sorted().forEach(paths::add);
@@ -844,7 +895,8 @@ final class PlatformAgentToolHandlers {
 		File target = tc.resolve(newPath == null || newPath.trim().isEmpty() ? source.getName() : newPath);
 		tc.requireWritable(target);
 		String requested = tc.toRelative(target.getAbsolutePath());
-		// the copy is a new file in the working directory, so the rules for writing one apply
+		// the copy is a new file in the working
+		// directory, so the rules for writing one apply
 		FileSystemUtil.validateAssetFiles(Collections.singletonList(requested),
 				Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.STRICT_SCRIPT_SOURCE)));
 		File written = FileSystemUtil.copyResolvedFile(source.getAbsolutePath(), target.getAbsolutePath(),
@@ -1705,7 +1757,10 @@ final class PlatformAgentToolHandlers {
 	private static final class ToolContext {
 		private final AgentRunContext ctx;
 		private final String root;
-		/** The folder of the agent's own files, read in place and never written; null when it has none. */
+		/**
+		 * The folder of the agent's own files, read in place and never written; null
+		 * when it has none.
+		 */
 		private final String agentRoot;
 
 		private ToolContext(AgentRunContext ctx, String root, String agentRoot) {
@@ -1726,9 +1781,9 @@ final class PlatformAgentToolHandlers {
 		}
 
 		/**
-		 * Resolves a path and, when nothing is there, the same path under the name
-		 * an upload stores a file by. An upload sanitizes the name, so "R&D.pptx" is
-		 * on disk as "R&amp;D.pptx", while a model asks for the name as it is written.
+		 * Resolves a path and, when nothing is there, the same path under the name an
+		 * upload stores a file by. An upload sanitizes the name, so "R&D.pptx" is on
+		 * disk as "R&amp;D.pptx", while a model asks for the name as it is written.
 		 */
 		private static File asStored(String path, Function<String, File> resolver) {
 			File file = resolver.apply(path);
@@ -1742,12 +1797,16 @@ final class PlatformAgentToolHandlers {
 						.apply(clean.substring(0, nameStart) + Utility.inputSanitizer(clean.substring(nameStart)));
 				return stored.exists() ? stored : file;
 			} catch (RuntimeException e) {
-				// the sanitizer is not set up here, or the stored name is not a path this run may read
+				// the sanitizer is not set up here, or the
+				// stored name is not a path this run may read
 				return file;
 			}
 		}
 
-		/** One of the agent's own files or folders, named with or without {@link #AGENT_FILES_PREFIX}. */
+		/**
+		 * One of the agent's own files or folders, named with or without
+		 * {@link #AGENT_FILES_PREFIX}.
+		 */
 		private File resolveAgentFile(String path) {
 			String clean = path.trim();
 			if (clean.startsWith(AGENT_FILES_PREFIX)) {
@@ -1767,7 +1826,10 @@ final class PlatformAgentToolHandlers {
 			}
 		}
 
-		/** Whether a file is one of the agent's own that the working directory does not also hold. */
+		/**
+		 * Whether a file is one of the agent's own that the working directory does not
+		 * also hold.
+		 */
 		private boolean isAgentFile(File file) {
 			String path = normalizePath(file.getAbsolutePath());
 			return agentRoot != null && path.startsWith(agentRoot + "/") && !path.startsWith(root + "/");

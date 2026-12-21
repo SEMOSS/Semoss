@@ -46,8 +46,11 @@ import prerna.sablecc2.om.nounmeta.NounMetadata;
  * Replaces the manual dependencies of an engine or a project, the ones a user
  * sets, with the engines and projects given, each with an optional name and
  * description. The automatic dependencies, which save reactors derive from the
- * item's own configuration, are kept. Each is checked against the security
- * database alone, so this works on any server of a cluster.
+ * item's own configuration, are kept. The user must be able to edit the item,
+ * and to view each engine or project they set, apart from the manual
+ * dependencies the item already has, which an editor keeps as another editor
+ * set them. Each is checked against the security database alone, so this works
+ * on any server of a cluster.
  */
 public class SetCatalogDependenciesReactor extends AbstractReactor {
 
@@ -73,7 +76,8 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 				dependencyIds.add(dependencyId);
 			}
 		}
-		Map<String, String> storedTypeById = CatalogTypes.readTypesOf(dependencyIds);
+		Map<String, String> settableTypeById = SecurityCatalogDependencyUtils.resolveDependencyTypesForEditor(user,
+				catalogId, dependencyIds);
 
 		List<Dependency> dependencies = new ArrayList<>();
 		for (Map<?, ?> entry : entries) {
@@ -87,9 +91,12 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 				throw new IllegalArgumentException("An engine or project cannot depend on itself");
 			}
 			String dependencyType = CatalogTypes.normalize((String) type);
-			String stored = storedTypeById.get(dependencyId);
+			// An id that does not exist and an id the user cannot set get the same
+			// answer, so the answer does not say which ids exist
+			String stored = settableTypeById.get(dependencyId);
 			if (stored == null) {
-				throw new IllegalArgumentException("No engine or project has the id '" + dependencyId + "'");
+				throw new IllegalArgumentException("Engine or project " + dependencyId
+						+ " does not exist or user does not have access to view it");
 			}
 			if (!stored.equals(dependencyType)) {
 				throw new IllegalArgumentException(
@@ -140,8 +147,9 @@ public class SetCatalogDependenciesReactor extends AbstractReactor {
 				.key(ReactorKeysEnum.CATALOG_ID, "The engine id or project id")
 				.key(DEPENDENCIES,
 						"The engines and projects it depends on, each as {id, type, name?, description?} with its "
-								+ "own engine type or project type. A name is a key unique for the item. An empty list "
-								+ "removes every manual dependency.")
+								+ "own engine type or project type. Each is one the user can view or one the item "
+								+ "already has as a manual dependency. A name is a key unique for the item. An empty "
+								+ "list removes every manual dependency.")
 				.output(Boolean.class, "True once the manual dependencies are saved");
 	}
 

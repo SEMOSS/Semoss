@@ -97,6 +97,7 @@ final class OwnAccessRequests {
 		qs.addExplicitFilter(SimpleQueryFilter.makeColToValFilter(table + "__APPROVER_DECISION", "==", WAITING));
 		qs.addExplicitFilter(AbstractSecurityUtils.getUserIdAndTypeFilter(user, table + "__REQUEST_USERID",
 				table + "__REQUEST_TYPE"));
+		// Newest first and cut to one row, so the latest waiting request is read
 		qs.addOrderBy(new QueryColumnOrderBySelector(table + "__REQUEST_TIMESTAMP", "DESC"));
 		qs.setLimit(1);
 		List<Map<String, Object>> rows = QueryExecutionUtility.flushRsToMap(SystemEngineRegistry.getSecurityDb(), qs);
@@ -131,6 +132,8 @@ final class OwnAccessRequests {
 		qs.addExplicitFilter(AbstractSecurityUtils.getUserIdAndTypeFilter(user, table + "__REQUEST_USERID",
 				table + "__REQUEST_TYPE"));
 		qs.addOrderBy(new QueryColumnOrderBySelector(table + "__REQUEST_TIMESTAMP", "DESC"));
+		// Rows come newest first, and only the first level read for each id is
+		// kept, so an id gets its latest request's level
 		Map<String, Integer> levels = new LinkedHashMap<>();
 		for (Map<String, Object> row : QueryExecutionUtility.flushRsToMap(SystemEngineRegistry.getSecurityDb(), qs)) {
 			if (row.get("TARGET_ID") != null && row.get("PERMISSION") instanceof Number level) {
@@ -163,6 +166,8 @@ final class OwnAccessRequests {
 		StringBuilder sql = new StringBuilder("UPDATE ").append(target.table())
 				.append(" SET APPROVER_DECISION = ?, APPROVER_USERID = ?, APPROVER_TYPE = ?, APPROVER_TIMESTAMP = ?")
 				.append(" WHERE ").append(target.column()).append(" = ? AND APPROVER_DECISION = ? AND (");
+		// One condition per login, matching its id and login type together, so a
+		// request any of the user's logins made is withdrawn
 		for (int i = 0; i < logins.size(); i++) {
 			sql.append(i == 0 ? "" : " OR ").append("(REQUEST_USERID = ? AND REQUEST_TYPE = ?)");
 		}

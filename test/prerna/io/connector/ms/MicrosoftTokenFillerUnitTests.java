@@ -95,8 +95,8 @@ class MicrosoftTokenFillerUnitTests {
 
 	private static MockedStatic<SocialPropertiesUtil> configuredMicrosoft() {
 		SocialPropertiesUtil properties = mock(SocialPropertiesUtil.class);
-		when(properties.getProperty("ms_client_id")).thenReturn("test-client");
-		when(properties.getProperty("ms_tenant")).thenReturn("test-tenant");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, "client_id")).thenReturn("test-client");
+		when(properties.getProviderProperty(AuthProvider.MICROSOFT, "tenant")).thenReturn("test-tenant");
 		MockedStatic<SocialPropertiesUtil> social = mockStatic(SocialPropertiesUtil.class);
 		social.when(SocialPropertiesUtil::getInstance).thenReturn(properties);
 		return social;

@@ -63,6 +63,8 @@ public final class UserRegistrationEmailService {
 
 				instance = new UserRegistrationEmailService();
 				String baseFolder = Utility.getBaseFolder();
+				// The templates are in emailTemplates under the base folder, joined with
+				// one separator whether or not the base folder ends in one
 				if (baseFolder.endsWith("/") || baseFolder.endsWith("\\")) {
 					instance.emailTemplatesFolder = baseFolder + instance.EMAIL_TEMPLATES_FOLDER + "/";
 				} else {

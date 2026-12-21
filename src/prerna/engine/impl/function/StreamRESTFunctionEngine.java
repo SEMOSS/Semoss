@@ -62,6 +62,7 @@ import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.engine.api.FunctionTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.sablecc2.comm.PixelJobManager;
 import prerna.sablecc2.comm.PixelJobRunner;
 import prerna.security.HttpHelperUtility;
@@ -78,8 +79,8 @@ public class StreamRESTFunctionEngine extends AbstractFunctionEngine {
 	private String contentType = "JSON";
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		this.httpMethod = smssProp.getProperty("HTTP_METHOD");
 		if (this.httpMethod == null || (this.httpMethod = this.httpMethod.trim().toUpperCase()).isEmpty()
@@ -180,16 +181,7 @@ public class StreamRESTFunctionEngine extends AbstractFunctionEngine {
 
 	private HttpUriRequestBase buildRequest(Map<String, Object> parameterValues) {
 		if (httpMethod.equalsIgnoreCase("GET") || httpMethod.equalsIgnoreCase("HEAD")) {
-			StringBuilder queryString = new StringBuilder();
-			boolean first = true;
-			for (String k : parameterValues.keySet()) {
-				if (!first) {
-					queryString.append("&");
-				}
-				queryString.append(k).append("=").append(parameterValues.get(k));
-				first = false;
-			}
-			String runTimeUrl = url + "?" + queryString;
+			String runTimeUrl = HttpHelperUtility.withQueryParameters(this.url, parameterValues);
 			if (httpMethod.equalsIgnoreCase("GET")) {
 				HttpGet httpGet = new HttpGet(runTimeUrl);
 				addHeaders(httpGet);

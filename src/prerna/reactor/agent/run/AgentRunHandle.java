@@ -49,6 +49,7 @@ public record AgentRunHandle(String runId, String roomId, AgentRunStatus status)
 
 	/** Null-tolerant, so the map allows null {@code roomId} and {@code status}. */
 	public Map<String, Object> toMap() {
+		// The run id, the room, and the status as its name, which callers read
 		Map<String, Object> map = new HashMap<>();
 		map.put("runId", runId);
 		map.put("roomId", roomId);

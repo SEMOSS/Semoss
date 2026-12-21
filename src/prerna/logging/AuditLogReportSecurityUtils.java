@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.logging;
 
+import org.javatuples.Pair;
+
 import prerna.auth.AccessPermissionEnum;
 import prerna.auth.User;
 import prerna.auth.utils.SecurityEngineUtils;
@@ -59,10 +61,12 @@ public class AuditLogReportSecurityUtils {
 
 		private final boolean owner;
 		private final String filterUserId;
+		private final String filterUserType;
 
-		public AuditLogAccess(boolean owner, String filterUserId) {
+		public AuditLogAccess(boolean owner, String filterUserId, String filterUserType) {
 			this.owner = owner;
 			this.filterUserId = filterUserId;
+			this.filterUserType = filterUserType;
 		}
 
 		/**
@@ -79,24 +83,35 @@ public class AuditLogReportSecurityUtils {
 		public String getFilterUserId() {
 			return filterUserId;
 		}
+
+		/**
+		 * @return the login type of the user the logs are scoped to, or null when the
+		 *         owner-selected filter gives none and the id alone is matched
+		 */
+		public String getFilterUserType() {
+			return filterUserType;
+		}
 	}
 
 	/**
 	 * Validate that the calling user is allowed to view audit logs for the given
 	 * project/engine/room and resolve the user id the logs must be scoped to.
 	 *
-	 * @param insight              the current insight (provides the calling user)
-	 * @param projectId            the project being queried (may be null/blank)
-	 * @param engineId             the engine being queried (may be null/blank)
-	 * @param roomId               the room being queried (may be null/blank)
-	 * @param selectedFilterUserId the user id the caller asked to filter on - only
-	 *                             honored when the caller is an owner
+	 * @param insight                the current insight (provides the calling user)
+	 * @param projectId              the project being queried (may be null/blank)
+	 * @param engineId               the engine being queried (may be null/blank)
+	 * @param roomId                 the room being queried (may be null/blank)
+	 * @param selectedFilterUserId   the user id the caller asked to filter on -
+	 *                               only honored when the caller is an owner
+	 * @param selectedFilterUserType the login type of that user, or null to match
+	 *                               the id under any login type - only honored when
+	 *                               the caller is an owner
 	 * @return the resolved {@link AuditLogAccess}
 	 * @throws IllegalArgumentException if no id is provided or the caller does not
 	 *                                  have access
 	 */
 	public static AuditLogAccess authorize(Insight insight, String projectId, String engineId, String roomId,
-			String selectedFilterUserId) {
+			String selectedFilterUserId, String selectedFilterUserType) {
 		User user = insight.getUser();
 
 		// validate we have values
@@ -104,14 +119,14 @@ public class AuditLogReportSecurityUtils {
 			throw new IllegalArgumentException("Must provide engine, project, or a room id");
 		}
 
-		String userId = user.getPrimaryLoginToken().getId();
+		Pair<String, String> userIdAndType = User.getPrimaryUserIdAndTypePair(user);
 
 		if (!isBlank(roomId)) {
 			if (isBlank(projectId) && isBlank(engineId)) {
 				// no project or engine but a room, so the room itself is what grants access
 				// this is a metadata only lookup - we never load the room object or its
 				// messages, which would take the room mutation lock and cache the room
-				if (!ModelInferenceLogsUtils.doCheckRoomExistsForUser(roomId, userId)) {
+				if (!ModelInferenceLogsUtils.doCheckRoomExistsForUser(roomId, userIdAndType)) {
 					if (!ModelInferenceLogsUtils.doCheckRoomExists(roomId)) {
 						throw new IllegalArgumentException("Room ID is not valid");
 					}
@@ -144,9 +159,14 @@ public class AuditLogReportSecurityUtils {
 			userIsOwner = level == AccessPermissionEnum.OWNER;
 		}
 
-		// owners may filter on any user; everyone else is restricted to their own logs
-		String filterUserId = userIsOwner ? selectedFilterUserId : userId;
-		return new AuditLogAccess(userIsOwner, filterUserId);
+		// owners may filter on any user; everyone else is restricted to their own
+		// login's logs
+		if (userIsOwner) {
+			return new AuditLogAccess(true, selectedFilterUserId,
+					isBlank(selectedFilterUserId) || isBlank(selectedFilterUserType) ? null
+							: selectedFilterUserType.trim());
+		}
+		return new AuditLogAccess(false, userIdAndType.getValue0(), userIdAndType.getValue1());
 	}
 
 	private static boolean isBlank(String value) {

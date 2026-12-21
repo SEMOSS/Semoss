@@ -31,12 +31,14 @@ import java.io.File;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -133,6 +135,9 @@ public class MicrosoftTeamsMessageHelper {
 	private static final String NEXT_LINK = "@odata.nextLink";
 	private static final String SOFT_DELETE = "/softDelete";
 	private static final String HOSTED_CONTENTS = "/hostedContents";
+	// what one message may show inline
+	private static final int MAX_INLINE_IMAGES = 10;
+	private static final long MAX_INLINE_IMAGE_BYTES = 4L * 1024 * 1024;
 
 	private static final String ONE_ON_ONE = "oneOnOne";
 	private static final String GROUP = "group";
@@ -735,10 +740,24 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static List<Map<String, Object>> listChatMessages(String accessToken, String chatId, int maxBodyChars,
 			int limit, boolean includeDisplayBody, Timeout timeout) throws Exception {
+		return listChatMessages(accessToken, chatId, maxBodyChars, limit, includeDisplayBody, timeout, null);
+	}
+
+	/**
+	 * As above, reading only the messages sent before {@code before} (an ISO-8601
+	 * instant), so a caller can page back past the newest {@code limit}. A null or
+	 * blank {@code before} starts at the newest message.
+	 */
+	public static List<Map<String, Object>> listChatMessages(String accessToken, String chatId, int maxBodyChars,
+			int limit, boolean includeDisplayBody, Timeout timeout, String before) throws Exception {
 		try {
 			requireValue(chatId, "Chat ID is required to read Microsoft Teams chat messages.");
 
 			String url = chatPath(chatId) + "/messages?$top=" + pageSize(limit) + "&$orderby=createdDateTime%20desc";
+			if (before != null && !before.isBlank()) {
+				// Graph needs the filter on the same property as the orderby
+				url += "&$filter=createdDateTime%20lt%20" + parseBefore(before);
+			}
 			List<Map<String, Object>> result = new ArrayList<>();
 			for (Map<String, Object> message : getPagedValues(accessToken, url, limit, timeout)) {
 				Map<String, Object> described = MicrosoftTeamsMessageMapper.toMessage(message, maxBodyChars, false);
@@ -752,6 +771,16 @@ public class MicrosoftTeamsMessageHelper {
 		} catch (Exception e) {
 			classLogger.error("Failed to read the messages of Microsoft Teams chat '{}'.", chatId, e);
 			throw e;
+		}
+	}
+
+	/** Normalizes a before value to an instant Graph accepts in a filter. */
+	private static String parseBefore(String before) {
+		try {
+			return Instant.parse(before.trim()).toString();
+		} catch (DateTimeParseException e) {
+			throw new IllegalArgumentException(
+					"before must be an ISO-8601 UTC time such as 2026-12-07T14:03:22Z, copied from a message's createdDateTime.");
 		}
 	}
 
@@ -891,11 +920,24 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	public static Map<String, Object> sendChatMessage(String accessToken, String chatId, String content, boolean html,
 			String[] mentions, String[] attachmentUrls, String[] attachmentNames, int maxBodyChars) throws Exception {
+		return sendChatMessage(accessToken, chatId, content, html, mentions, attachmentUrls, attachmentNames,
+				List.of(), maxBodyChars);
+	}
+
+	/**
+	 * The same, with images shown inside the message body, as when a picture is
+	 * pasted into a message in Teams.
+	 *
+	 * @param images image files to show in the body, after the text
+	 */
+	public static Map<String, Object> sendChatMessage(String accessToken, String chatId, String content, boolean html,
+			String[] mentions, String[] attachmentUrls, String[] attachmentNames, List<File> images, int maxBodyChars)
+			throws Exception {
 		try {
 			requireValue(chatId, "Chat ID is required to send a Microsoft Teams chat message.");
 
 			Map<String, Object> request = buildMessage(accessToken, null, content, html, mentions, attachmentUrls,
-					attachmentNames);
+					attachmentNames, images);
 			String url = chatPath(chatId) + "/messages";
 			return postMessage(accessToken, url, request, maxBodyChars);
 		} catch (Exception e) {
@@ -1250,13 +1292,23 @@ public class MicrosoftTeamsMessageHelper {
 	 */
 	private static Map<String, Object> buildMessage(String accessToken, String subject, String content, boolean html,
 			String[] mentions, String[] attachmentUrls, String[] attachmentNames) throws Exception {
+		return buildMessage(accessToken, subject, content, html, mentions, attachmentUrls, attachmentNames, List.of());
+	}
+
+	private static Map<String, Object> buildMessage(String accessToken, String subject, String content, boolean html,
+			String[] mentions, String[] attachmentUrls, String[] attachmentNames, List<File> images)
+			throws Exception {
 		boolean hasMentions = mentions != null && mentions.length > 0;
 		boolean hasAttachments = attachmentUrls != null && attachmentUrls.length > 0;
-		if (ValueUtils.isBlank(content) && !hasAttachments) {
+		boolean hasImages = images != null && !images.isEmpty();
+		if (ValueUtils.isBlank(content) && !hasAttachments && !hasImages) {
 			throw new IllegalArgumentException("A message needs something to say or something attached to it.");
 		}
+		if (hasImages && images.size() > MAX_INLINE_IMAGES) {
+			throw new IllegalArgumentException("A message can show at most " + MAX_INLINE_IMAGES + " images.");
+		}
 
-		boolean asHtml = html || hasMentions || hasAttachments;
+		boolean asHtml = html || hasMentions || hasAttachments || hasImages;
 		StringBuilder body = new StringBuilder();
 		Map<String, Object> request = new LinkedHashMap<>();
 
@@ -1283,6 +1335,29 @@ public class MicrosoftTeamsMessageHelper {
 		if (content != null) {
 			// a text body is shown as written, so only text going into html is escaped
 			body.append(html || !asHtml ? content : escapeHtml(content));
+		}
+
+		if (hasImages) {
+			// Graph ties each picture in the body to its bytes by the temporary id
+			List<Map<String, Object>> hosted = new ArrayList<>();
+			for (int i = 0; i < images.size(); i++) {
+				File image = images.get(i);
+				String mimeType = imageMimeType(image);
+				if (image.length() > MAX_INLINE_IMAGE_BYTES) {
+					throw new IllegalArgumentException("The image '" + image.getName() + "' is larger than "
+							+ (MAX_INLINE_IMAGE_BYTES / (1024 * 1024)) + " MB.");
+				}
+				String temporaryId = String.valueOf(i + 1);
+				body.append("<div><img src=\"../hostedContents/").append(temporaryId).append("/$value\" alt=\"")
+						.append(escapeHtml(image.getName())).append("\"></div>");
+
+				Map<String, Object> part = new LinkedHashMap<>();
+				part.put("@microsoft.graph.temporaryId", temporaryId);
+				part.put("contentBytes", Base64.getEncoder().encodeToString(Files.readAllBytes(image.toPath())));
+				part.put(CONTENT_TYPE, mimeType);
+				hosted.add(part);
+			}
+			request.put("hostedContents", hosted);
 		}
 
 		if (hasAttachments) {
@@ -1320,6 +1395,21 @@ public class MicrosoftTeamsMessageHelper {
 		messageBody.put(CONTENT, body.toString());
 		request.put(BODY, messageBody);
 		return request;
+	}
+
+	/** The media type of an image Teams can show in a message, from its extension. */
+	private static String imageMimeType(File image) {
+		String name = image.getName().toLowerCase(Locale.ROOT);
+		if (name.endsWith(".png")) {
+			return "image/png";
+		}
+		if (name.endsWith(".jpg") || name.endsWith(".jpeg")) {
+			return "image/jpeg";
+		}
+		if (name.endsWith(".gif")) {
+			return "image/gif";
+		}
+		throw new IllegalArgumentException("The file '" + image.getName() + "' is not a png, jpeg or gif image.");
 	}
 
 	/**

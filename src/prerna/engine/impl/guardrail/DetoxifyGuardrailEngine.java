@@ -31,13 +31,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Properties;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import prerna.ds.py.PyUtils;
 import prerna.engine.api.GuardrailTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.engine.impl.function.FunctionParameter;
 import prerna.sablecc2.om.GenRowStruct;
 import prerna.sablecc2.om.NounStore;
@@ -55,16 +55,16 @@ public class DetoxifyGuardrailEngine extends AbstractPythonGuardrailReactorFunct
 	}
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		String defaultThresholdStr = this.smssProp.getProperty(DEFAULT_THRESHOLD_KEY);
 		if (defaultThresholdStr != null && !(defaultThresholdStr = defaultThresholdStr.trim()).isEmpty()) {
 			try {
 				defaultThreshold = Double.parseDouble(defaultThresholdStr);
 			} catch (NumberFormatException e) {
-				classLogger.warn("Invalid default threshold value " + defaultThresholdStr
-						+ ". Revert to default value of " + defaultThreshold, e);
+				classLogger.warn("Invalid default threshold value '{}'. Using the default of {}", defaultThresholdStr,
+						defaultThreshold, e);
 			}
 		}
 

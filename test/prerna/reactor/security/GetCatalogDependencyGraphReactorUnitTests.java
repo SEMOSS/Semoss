@@ -28,6 +28,7 @@
 package prerna.reactor.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,12 +42,13 @@ import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
 import prerna.auth.utils.CatalogTypes;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityCatalogDependencyUtils.Dependency;
+import prerna.auth.utils.SecurityEngineUtils;
 import prerna.util.ValueUtils;
 
 /**
  * The graph around an item for the signed in user, as a reactor: what it uses
- * and what uses it. It is open to anyone who can view the item, and to no one
- * else.
+ * and what uses it. It is open to anyone who can view the item, and to everyone
+ * when it is discoverable.
  */
 class GetCatalogDependencyGraphReactorUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
@@ -90,6 +92,24 @@ class GetCatalogDependencyGraphReactorUnitTests extends AbstractReactorPermissio
 		IllegalArgumentException graph = assertThrows(IllegalArgumentException.class,
 				() -> graphOf(this.requester, Map.of("catalogId", ENGINE)));
 		assertTrue(graph.getMessage().contains(CANNOT_VIEW));
+	}
+
+	@Test
+	void aDiscoverableItemIsReadByAUserWhoCannotViewIt() throws Exception {
+		theProjectUsesTheEngine();
+		SecurityEngineUtils.setEngineDiscoverable(this.owner, ENGINE, true);
+
+		Map<String, Object> graph = graphOf(this.requester, Map.of("catalogId", ENGINE));
+
+		assertEquals(ENGINE, graph.get("root"));
+		List<?> nodes = (List<?>) graph.get("nodes");
+		Map<String, Object> root = ValueUtils.toStringKeyMap(nodes.get(0));
+		assertEquals("ROOT", root.get("side"));
+		assertEquals(false, root.get("isPrivate"));
+		assertEquals(ENGINE, root.get("name"));
+		assertNull(root.get("permission"));
+		// The project uses the engine, and the requester cannot view it
+		assertEquals(1, graph.get("hiddenCount"));
 	}
 
 	@Test

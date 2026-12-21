@@ -40,6 +40,7 @@ import prerna.reactor.ReactorDefinition;
 import prerna.reactor.cluster.VersionReactor;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
+import prerna.util.ValueUtils;
 import prerna.util.sandbox.SandboxSettings;
 
 public class AdminGetSystemInfoReactor extends AbstractReactor {
@@ -78,12 +79,14 @@ public class AdminGetSystemInfoReactor extends AbstractReactor {
 		systemInfoDetailsmap.put("clusterContainerIp", IClusterSynchronizer.CONTAINER_IP);
 		systemInfoDetailsmap.put("isClusterSync", ClusterSynchronizerFactory.IS_CLUSTER_SYNC_SETUP);
 
-		// null in local dev when pom.properties is not on the classpath
+		// unknown when the build file does not record the value or there is none
 		Map<String, String> versionMap = VersionReactor.getVersionMap(false);
 		systemInfoDetailsmap.put("semossVersion", versionValue(versionMap, VersionReactor.VERSION_KEY));
 		systemInfoDetailsmap.put("buildDate", versionValue(versionMap, VersionReactor.DATETIME_KEY));
+		systemInfoDetailsmap.put("buildCommit", ValueUtils.defaultIfBlank(VersionReactor.getBuildCommit(), "unknown"));
 
-		// mode() defaults to FAKECHROOT when unset, so only report it when jailing is on
+		// mode() defaults to FAKECHROOT when unset,
+		// so only report it when jailing is on
 		boolean chrootEnabled = SandboxSettings.chrootEnabled();
 		systemInfoDetailsmap.put("chrootEnabled", chrootEnabled);
 		systemInfoDetailsmap.put("sandboxMode", chrootEnabled ? SandboxSettings.mode().name() : "NONE");
@@ -96,8 +99,7 @@ public class AdminGetSystemInfoReactor extends AbstractReactor {
 	}
 
 	private static String versionValue(Map<String, String> versionMap, String key) {
-		String value = versionMap == null ? null : versionMap.get(key);
-		return value == null || value.isEmpty() ? "unknown" : value;
+		return ValueUtils.defaultIfBlank(versionMap.get(key), "unknown");
 	}
 
 	@Override
@@ -105,9 +107,9 @@ public class AdminGetSystemInfoReactor extends AbstractReactor {
 		return super.getReactorDefinition().description("""
 					Admin Only: Returns a map with properties about the instance including:
 					hostname, ipaddress, isCluster, storageProvider, isClusterScheduler, clusterContainerIp,
-					isClusterSync, semossVersion, buildDate, chrootEnabled, sandboxMode (NONE when chroot is
-					disabled, otherwise FAKECHROOT, NAMESPACE, NONO or OPENSHELL), agentSandboxEnabled,
-					javaVersion, osName, osArch
+					isClusterSync, semossVersion, buildDate, buildCommit (the git commit the build came from),
+					chrootEnabled, sandboxMode (NONE when chroot is disabled, otherwise FAKECHROOT, NAMESPACE,
+					NONO or OPENSHELL), agentSandboxEnabled, javaVersion, osName, osArch
 				""").noKeys();
 	}
 

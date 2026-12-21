@@ -46,6 +46,7 @@ import prerna.util.Constants;
 import prerna.util.SymlinkHelper;
 import prerna.util.UploadInputUtility;
 import prerna.util.sandbox.ISandbox;
+import prerna.util.sandbox.SandboxSettings;
 import prerna.util.sandbox.SandboxTransporter;
 
 public class LoadPyFromFileReactor extends AbstractReactor {
@@ -80,7 +81,9 @@ public class LoadPyFromFileReactor extends AbstractReactor {
 		try {
 			PyTranslator pyTranslator = this.insight.getPyTranslator();
 			User user = this.insight.getUser();
-			SymlinkHelper helper = user != null ? user.getUserSymlinkHelper() : null;
+			// A user has a symlink helper only with chroot on; with chroot off the file
+			// is read from the host as it is
+			SymlinkHelper helper = user != null && SandboxSettings.chrootEnabled() ? user.getUserSymlinkHelper() : null;
 			if (helper != null) {
 				ISandbox sandbox = user.getSandbox();
 				if (sandbox != null && sandbox.capabilities().needsSync()) {

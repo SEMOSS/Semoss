@@ -207,6 +207,8 @@ public final class SecurityEngineAccessUtils {
 		if (user == null || id == null) {
 			return null;
 		}
+		// No access is kept as an empty Optional, since computeIfAbsent keeps
+		// nothing for a null answer and would read it again on every call
 		return answersOf(user).levels.computeIfAbsent(key(id, project),
 				key -> Optional.ofNullable(project ? SecurityProjectUtils.getCurrentUserProjectAccess(user, id)
 						: SecurityEngineUtils.getCurrentUserEngineAccess(user, id)))
@@ -232,6 +234,8 @@ public final class SecurityEngineAccessUtils {
 			if (!project) {
 				return SecurityEngineUtils.engineIsDiscoverable(id);
 			}
+			// canOpenAnInsightOf throws when the rows cannot be read, which counts
+			// as not readable and is kept like any other answer
 			try {
 				return SecurityProjectUtils.projectIsDiscoverable(id)
 						|| CurrentPermissionLevel.canOpenAnInsightOf(user, id);
@@ -425,6 +429,8 @@ public final class SecurityEngineAccessUtils {
 					LISTED.invalidateAll();
 					PUBLIC.invalidateAll();
 					DISCOVERABLE.invalidateAll();
+					// Set after the caches are cleared, so a thread that reads the new
+					// version without the lock never finds the answers just cleared
 					answersVersion = version;
 				}
 			}
@@ -447,9 +453,13 @@ public final class SecurityEngineAccessUtils {
 		if (current != null && current.version == version && now - current.readAt < KEPT_FOR.toNanos()) {
 			return current;
 		}
+		// Checked again under the lock, so threads that find the last read out of
+		// date together read the database once and the others take that read
 		synchronized (RELOAD_LOCK) {
 			current = granteePermissions;
 			if (current == null || current.version != version || now - current.readAt >= KEPT_FOR.toNanos()) {
+				// Kept with the version taken before the read, so a permission saved
+				// while the read runs makes the next call read again
 				current = new GranteePermissions(version, now, SecurityEngine2EngineUtils.getPermissionsInEffect());
 				granteePermissions = current;
 			}

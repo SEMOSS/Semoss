@@ -56,18 +56,31 @@ import prerna.util.Utility;
  */
 final class ClusterRoomTurnLock {
 
+	/** The logger for this class. */
 	private static final Logger logger = LogManager.getLogger(ClusterRoomTurnLock.class);
 
+	/**
+	 * The setting that turns the cluster lock on; it also needs the shared store
+	 * enabled.
+	 */
 	private static final String QUEUE_ENABLED = "AGENT_RUN_QUEUE_ENABLED";
+	/** The setting for a lease's lifetime without a renewal, in milliseconds. */
 	private static final String ACTIVE_TTL_MS = "AGENT_RUN_ACTIVE_TTL_MS";
+	/** A lease's lifetime when the setting is missing or invalid: five minutes. */
 	private static final long DEFAULT_ACTIVE_TTL_MS = 300000L;
 
+	/** Not instantiated: every method is static. */
 	private ClusterRoomTurnLock() {
 
 	}
 
+	/**
+	 * Whether the cluster lock is used. With the setting missing, it is on whenever
+	 * the shared store is enabled; when set, it must be true and the store enabled.
+	 */
 	static boolean isQueueEnabled() {
 		String configured = Utility.getDIHelperProperty(QUEUE_ENABLED);
+		// Not set: on whenever the shared store is enabled
 		if (configured == null || configured.trim().isEmpty()) {
 			return RedisConnectionConfig.isRedisEnabled();
 		}
@@ -82,20 +95,32 @@ final class ClusterRoomTurnLock {
 	 *         {@code null} when another node holds the room
 	 */
 	static RoomTurnLease tryClaim(String runId, String roomId) {
+		// Off: every claim succeeds with the no-op lease, and this server's registry is
+		// the only gate
 		if (!isQueueEnabled()) {
 			return RoomTurnLease.NO_OP;
 		}
+		// The lease's lifetime, at least one second
 		long activeTtlMs = Math.max(1000L, getLongProperty(ACTIVE_TTL_MS, DEFAULT_ACTIVE_TTL_MS));
 		RoomMessageRedisClient redis = RoomMessageStore.redisClient();
+		// A random token fences this claim: release and renewal act only while the
+		// room's key still holds this run and token
 		String token = UUID.randomUUID().toString();
+		// Set only when the room's key is absent, with the lifetime; any other holder
+		// means the room is busy
 		if (!redis.tryClaimActiveRun(roomId, runId, token, activeTtlMs)) {
 			return null;
 		}
+		// Held: renewal keeps the key alive until the lease is closed
 		RoomTurnLease lease = new RoomTurnLease(redis, roomId, runId, token, activeTtlMs);
 		lease.startRenewal();
 		return lease;
 	}
 
+	/**
+	 * Reads a whole number setting, or the default when it is missing or not a
+	 * number.
+	 */
 	private static long getLongProperty(String key, long defaultValue) {
 		String value = Utility.getDIHelperProperty(key);
 		if (value == null || value.trim().isEmpty()) {
@@ -108,16 +133,31 @@ final class ClusterRoomTurnLock {
 		}
 	}
 
+	/**
+	 * One room's turn held across the cluster, renewed in the background until it
+	 * is closed.
+	 */
 	static final class RoomTurnLease implements AutoCloseable {
+		/**
+		 * The lease every claim returns when the cluster lock is off; closing it does
+		 * nothing.
+		 */
 		static final RoomTurnLease NO_OP = new RoomTurnLease(null, null, null, null, 0L);
 
+		/** The shared store's client, or null for the no-op lease. */
 		private final RoomMessageRedisClient redis;
+		/** The room whose turn this is. */
 		private final String roomId;
+		/** The run, or a delivery's work id, holding the turn. */
 		private final String runId;
+		/** The random token that fences this claim. */
 		private final String token;
+		/** How long the key lives without a renewal, in milliseconds. */
 		private final long ttlMs;
+		/** Set by close(); the renewal thread stops at its next wake. */
 		private volatile boolean closed;
 
+		/** Creates a lease; tryClaim and NO_OP make the only ones. */
 		private RoomTurnLease(RoomMessageRedisClient redis, String roomId, String runId, String token, long ttlMs) {
 			this.redis = redis;
 			this.roomId = roomId;
@@ -126,22 +166,34 @@ final class ClusterRoomTurnLock {
 			this.ttlMs = ttlMs;
 		}
 
+		/**
+		 * Starts a daemon thread that renews the room's key every third of its
+		 * lifetime, at most once a second, until the lease is closed.
+		 */
 		private void startRenewal() {
+			// The no-op lease has nothing to renew
 			if (redis == null || ttlMs <= 0L) {
 				return;
 			}
+			// A daemon thread per lease, so it never keeps the process from exiting
 			Thread renewalThread = new Thread(() -> {
+				// A third of the lifetime, so one failed renewal still leaves time for the next
 				long sleepMs = Math.max(1000L, ttlMs / 3L);
+				// Until close() sets closed; a close is seen when the current sleep ends
 				while (!closed) {
 					try {
 						Thread.sleep(sleepMs);
+						// Checked again after the sleep, so a closed lease is not renewed
 						if (!closed) {
+							// Extends the key only while it still holds this run and token
 							redis.renewActiveRun(roomId, runId, token, ttlMs);
 						}
 					} catch (InterruptedException e) {
+						// An interrupt ends the renewal
 						Thread.currentThread().interrupt();
 						return;
 					} catch (Exception e) {
+						// A failed renewal is logged and tried again at the next wake
 						logger.warn("AgentRun active-run lease renewal failed for room={} runId={}", roomId, runId, e);
 					}
 				}
@@ -150,15 +202,24 @@ final class ClusterRoomTurnLock {
 			renewalThread.start();
 		}
 
+		/**
+		 * Stops the renewal and deletes the room's key while it still holds this run
+		 * and token. Closing the no-op lease, or a closed lease, does nothing.
+		 */
 		@Override
 		public void close() {
+			// The no-op lease, or one already closed
 			if (closed || redis == null) {
 				return;
 			}
+			// Set first, so the renewal thread stops at its next check
 			closed = true;
 			try {
+				// Deletes the key only while it holds this run and token, so a lease that
+				// expired never removes the next holder's claim
 				redis.releaseActiveRun(roomId, runId, token);
 			} catch (Exception e) {
+				// A failed release is logged; the key then expires at the end of its lifetime
 				logger.warn("AgentRun active-run lease release failed for room={} runId={}", roomId, runId, e);
 			}
 		}

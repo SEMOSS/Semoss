@@ -28,6 +28,7 @@
 package prerna.reactor.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,16 +40,22 @@ import org.junit.jupiter.api.Test;
 import prerna.auth.User;
 import prerna.auth.utils.AbstractReactorPermissionUnitTestsSetup;
 import prerna.auth.utils.SecurityCatalogDependencyUtils;
+import prerna.auth.utils.SecurityEngineUtils;
+import prerna.engine.api.IEngine;
 
 /**
  * Setting the manual dependencies of a catalog item, the engines and projects a
  * user sets for it to depend on, as a reactor: each is saved with the type the
- * security database has for it, and the first entry that is wrong is the one
- * refused.
+ * security database has for it, each one the user can view or one the item
+ * already has, and the first entry that is wrong is the one refused.
  */
 class SetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUnitTestsSetup {
 
 	private static final String CANNOT_EDIT = "does not have access to edit";
+	/** An engine the owner owns and the editor holds nothing on */
+	private static final String PRIVATE_ENGINE = "engine-private";
+	/** A public engine the owner owns and the editor holds nothing on */
+	private static final String PUBLIC_ENGINE = "engine-public";
 
 	@Test
 	void theDependenciesGivenAreSavedWithTheirNames() {
@@ -94,7 +101,41 @@ class SetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUn
 		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
 				() -> set(anEditorWhoIsNotAnAdmin(), PROJECT, List.of(Map.of("id", "no-such-id", "type", "MODEL"))));
 
-		assertEquals("No engine or project has the id 'no-such-id'", refused.getMessage());
+		assertEquals(doesNotExistOrCannotView("no-such-id"), refused.getMessage());
+	}
+
+	@Test
+	void anEngineTheUserCannotViewIsRefusedAsAnIdThatDoesNotExist() {
+		createEngine(PRIVATE_ENGINE, false);
+
+		IllegalArgumentException refused = assertThrows(IllegalArgumentException.class, () -> set(
+				anEditorWhoIsNotAnAdmin(), PROJECT, List.of(Map.of("id", PRIVATE_ENGINE, "type", "MODEL"))));
+
+		assertEquals(doesNotExistOrCannotView(PRIVATE_ENGINE), refused.getMessage());
+		assertEquals(List.of(), SecurityCatalogDependencyUtils.getDependencies(PROJECT));
+	}
+
+	@Test
+	void aPublicEngineTheUserHoldsNothingOnCanBeSet() {
+		createEngine(PUBLIC_ENGINE, true);
+
+		set(anEditorWhoIsNotAnAdmin(), PROJECT, List.of(Map.of("id", PUBLIC_ENGINE, "type", "DATABASE")));
+
+		List<Map<String, Object>> dependencies = SecurityCatalogDependencyUtils.getDependencies(PROJECT);
+		assertEquals(1, dependencies.size());
+		assertEquals(PUBLIC_ENGINE, dependencies.get(0).get("catalog_id"));
+	}
+
+	@Test
+	void anEditorKeepsADependencyAnotherEditorSetThatTheyCannotView() {
+		createEngine(PRIVATE_ENGINE, false);
+		set(anOwnerWhoIsNotAnAdmin(), PROJECT, List.of(Map.of("id", PRIVATE_ENGINE, "type", "DATABASE")));
+
+		set(anEditorWhoIsNotAnAdmin(), PROJECT, List.of(Map.of("id", PRIVATE_ENGINE, "type", "DATABASE"),
+				Map.of("id", ENGINE, "type", "DATABASE", "name", "salesDb")));
+
+		assertEquals(2, SecurityCatalogDependencyUtils.getDependencies(PROJECT).size());
+		assertEquals(Map.of("salesDb", ENGINE), SecurityCatalogDependencyUtils.getNamedDependencies(PROJECT));
 	}
 
 	@Test
@@ -107,7 +148,7 @@ class SetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUn
 		IllegalArgumentException notATypeFirst = assertThrows(IllegalArgumentException.class,
 				() -> set(anEditorWhoIsNotAnAdmin(), PROJECT, List.of(notAType, missing)));
 
-		assertEquals("No engine or project has the id 'no-such-id'", missingFirst.getMessage());
+		assertEquals(doesNotExistOrCannotView("no-such-id"), missingFirst.getMessage());
 		assertTrue(notATypeFirst.getMessage().startsWith("Unknown catalog type 'NOT_A_TYPE'"),
 				notATypeFirst.getMessage());
 	}
@@ -138,5 +179,34 @@ class SetCatalogDependenciesReactorUnitTests extends AbstractReactorPermissionUn
 	 */
 	private void set(User user, String catalogId, List<Map<String, Object>> dependencies) {
 		run(new SetCatalogDependenciesReactor(), user, Map.of("catalogId", catalogId, "dependencies", dependencies));
+	}
+
+	/**
+	 * Creates a database the owner owns and the editor holds nothing on, checked
+	 * to be one the editor can view only when it is public.
+	 *
+	 * @param engineId the engine id
+	 * @param global   whether it is public
+	 */
+	private void createEngine(String engineId, boolean global) {
+		SecurityEngineUtils.addEngine(engineId, engineId, IEngine.CATALOG_TYPE.DATABASE, null, null, global,
+				this.owner);
+		SecurityEngineUtils.addEngineOwner(this.owner, engineId);
+		if (global) {
+			assertTrue(SecurityEngineUtils.userCanViewEngine(this.editor, engineId));
+		} else {
+			assertFalse(SecurityEngineUtils.userCanViewEngine(this.editor, engineId));
+		}
+	}
+
+	/**
+	 * The refusal of an id that does not exist or that the user cannot view, the
+	 * same for both.
+	 *
+	 * @param dependencyId the id asked for
+	 * @return the message
+	 */
+	private static String doesNotExistOrCannotView(String dependencyId) {
+		return "Engine or project " + dependencyId + " does not exist or user does not have access to view it";
 	}
 }

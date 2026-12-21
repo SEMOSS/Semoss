@@ -59,6 +59,7 @@ import org.apache.logging.log4j.Logger;
 
 import com.google.api.gax.paging.Page;
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.ServiceOptions;
 import com.google.cloud.storage.Blob;
 import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
@@ -67,6 +68,7 @@ import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageOptions;
 
 import prerna.engine.api.StorageTypeEnum;
+import prerna.engine.impl.CaseInsensitiveProperties;
 import prerna.util.Utility;
 
 public class GoogleCloudStorageEngine extends AbstractStorageEngine {
@@ -105,8 +107,8 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	private transient Bucket bucket;
 
 	@Override
-	public void open(Properties smssProp) throws Exception {
-		super.open(smssProp);
+	protected void openEngine(CaseInsensitiveProperties smssProp) throws Exception {
+		super.openEngine(smssProp);
 
 		migrateLegacyProperties(smssProp);
 
@@ -119,15 +121,17 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 		if (this.BUCKET == null || this.BUCKET.isEmpty()) {
 			throw new IllegalArgumentException("Bucket name is missing in properties.");
 		}
-		if (this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) {
-			throw new IllegalArgumentException("Project ID is missing in properties.");
-		}
 		boolean hasInlineJson = this.GCP_SERVICE_ACCOUNT_JSON != null
 				&& !this.GCP_SERVICE_ACCOUNT_JSON.trim().isEmpty();
 		boolean hasFile = this.GCP_SERVICE_ACCOUNT_FILE != null && !this.GCP_SERVICE_ACCOUNT_FILE.trim().isEmpty();
-		if (!hasInlineJson && !hasFile) {
-			throw new IllegalArgumentException("Set the service account credential with either "
-					+ GCS_SERVICE_ACCOUNT_JSON_KEY + " or " + GCS_SERVICE_ACCOUNT_FILE_KEY + ".");
+		// no key set means Application Default Credentials (Workload Identity on GKE)
+		boolean useDefaultCredentials = !hasInlineJson && !hasFile;
+		if ((this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) && useDefaultCredentials) {
+			// the metadata server knows the project when running keyless on GCP
+			this.PROJECT_ID = ServiceOptions.getDefaultProjectId();
+		}
+		if (this.PROJECT_ID == null || this.PROJECT_ID.isEmpty()) {
+			throw new IllegalArgumentException("Project ID is missing in properties.");
 		}
 		// Create service client
 		createServiceClient();
@@ -230,14 +234,17 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 	public void createServiceClient() throws FileNotFoundException, IOException {
 		String json = readServiceAccountJson(this.GCP_SERVICE_ACCOUNT_JSON, this.GCP_SERVICE_ACCOUNT_FILE);
+		StorageOptions.Builder builder = StorageOptions.newBuilder().setProjectId(this.PROJECT_ID);
 		if (json == null) {
-			throw new IllegalArgumentException("Set the service account credential with either "
-					+ GCS_SERVICE_ACCOUNT_JSON_KEY + " or " + GCS_SERVICE_ACCOUNT_FILE_KEY + ".");
+			// no key configured: Application Default Credentials (Workload Identity on GKE, gcloud ADC locally)
+			builder.setCredentials(GoogleCredentials.getApplicationDefault());
+			classLogger.info("No service account key set, using Application Default Credentials.");
+		} else {
+			try (InputStream credentialStream = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))) {
+				builder.setCredentials(GoogleCredentials.fromStream(credentialStream));
+			}
 		}
-		try (InputStream credentialStream = new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))) {
-			this.storage = StorageOptions.newBuilder().setProjectId(this.PROJECT_ID)
-					.setCredentials(GoogleCredentials.fromStream(credentialStream)).build().getService();
-		}
+		this.storage = builder.build().getService();
 		classLogger.info("Google cloud storage Service client created successfully.");
 	}
 
@@ -506,12 +513,7 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 
 			transfers.add(() -> {
 				try {
-					retryOperation(() -> {
-						// downloadTo streams to the file. getContent would pull the whole
-						// object into the heap, which does not survive several of these
-						// running at once
-						blob.downloadTo(localFilePath);
-					}, "Syncing file to local: " + blob.getName());
+					retryOperation(() -> downloadFile(blob, localFilePath), "Syncing file to local: " + blob.getName());
 					classLogger.debug(fileExists ? "Updated file: {}" : "Downloaded new file: {}", localFilePath);
 					return new TransferOutcome(blob.getName(), null);
 				} catch (Exception e) {
@@ -1085,11 +1087,16 @@ public class GoogleCloudStorageEngine extends AbstractStorageEngine {
 	 * whole object as a byte array first, which does not survive several concurrent
 	 * downloads of large files.
 	 *
+	 * The file is then given the blob's update time, so a named generation gets its
+	 * own time rather than the time of the download.
+	 *
 	 * @param blob          the blob to fetch
 	 * @param localFilePath where to write it
 	 */
 	private void downloadFile(Blob blob, Path localFilePath) {
 		blob.downloadTo(localFilePath);
+		applyStoredLastModified(localFilePath, blob.getUpdateTimeOffsetDateTime() == null ? null
+				: blob.getUpdateTimeOffsetDateTime().toInstant().toEpochMilli());
 	}
 
 	@Override

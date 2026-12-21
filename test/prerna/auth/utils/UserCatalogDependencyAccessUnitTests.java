@@ -133,7 +133,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 
 		assertEquals(false, access.get("ready"));
 		assertEquals(List.of(Map.of("id", VECTOR, "kind", "ENGINE", "type", VECTOR_TYPE, "isPrivate", true,
-				"dependentId", AGENT, "role", "KNOWLEDGE", "delegatedTo", AGENT)), rows(access.get("delegated")));
+				"dependentId", AGENT, "role", "KNOWLEDGE", "delegatedTo", List.of(AGENT))), rows(access.get("delegated")));
 		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "dependentId",
 				VECTOR, "role", "EMBEDDER")), rows(access.get("missing")));
 
@@ -144,7 +144,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		assertEquals(List.of(), access.get("missing"));
 		List<Map<String, Object>> delegated = rows(access.get("delegated"));
 		assertEquals(List.of(VECTOR, MODEL), List.of(delegated.get(0).get("id"), delegated.get(1).get("id")));
-		assertEquals(VECTOR, delegated.get(1).get("delegatedTo"));
+		assertEquals(List.of(VECTOR), delegated.get(1).get("delegatedTo"));
 	}
 
 	@Test
@@ -159,7 +159,7 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		assertEquals(2, delegated.size());
 		assertEquals(MODEL, delegated.get(1).get("id"));
 		assertEquals(VECTOR, delegated.get(1).get("dependentId"));
-		assertEquals(AGENT, delegated.get(1).get("delegatedTo"));
+		assertEquals(List.of(AGENT), delegated.get(1).get("delegatedTo"));
 	}
 
 	@Test
@@ -193,6 +193,30 @@ public class UserCatalogDependencyAccessUnitTests extends AbstractSecurityUtilsU
 		assertEquals(1, missing.size());
 		assertEquals(MODEL, missing.get(0).get("id"));
 		assertEquals(VECTOR, missing.get(0).get("dependentId"));
+	}
+
+	@Test
+	void aDependencyIsMissingWhenOnePathToItIsNotCoveredEvenWhenAnotherIs() throws Exception {
+		UnitTestSecurityAuthUtils.createProjectOfType("agent2", "Helper", AGENT_TYPE, admin);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForEngine(admin, MEMBER_ID, VECTOR, READ_ONLY);
+		uses(AGENT, AGENT_TYPE, "agent2", AGENT_TYPE, CatalogDependencyRole.SUBAGENT);
+		uses("agent2", AGENT_TYPE, VECTOR, VECTOR_TYPE, CatalogDependencyRole.KNOWLEDGE);
+		UnitTestSecurityAuthUtils.addPermissionsToUserForProject(admin, "agent2", MEMBER_ID, READ_ONLY);
+		gives(MODEL, AGENT, PROJECT_GRANTEE);
+
+		Map<String, Object> access = UserCatalogDependencyAccess.check(member, AGENT, AGENT_TYPE);
+
+		assertEquals(false, access.get("ready"));
+		assertEquals(List.of(Map.of("id", MODEL, "kind", "ENGINE", "type", MODEL_TYPE, "isPrivate", true, "dependentId",
+				VECTOR, "role", "EMBEDDER")), rows(access.get("missing")));
+
+		gives(MODEL, "agent2", PROJECT_GRANTEE);
+
+		access = UserCatalogDependencyAccess.check(member, AGENT, AGENT_TYPE);
+		assertEquals(true, access.get("ready"));
+		Map<String, Object> model = rows(access.get("delegated")).stream()
+				.filter(row -> MODEL.equals(row.get("id"))).findFirst().orElseThrow();
+		assertEquals(List.of(AGENT, "agent2"), model.get("delegatedTo"));
 	}
 
 	/**

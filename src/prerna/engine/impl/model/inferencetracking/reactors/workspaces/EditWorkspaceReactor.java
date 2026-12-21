@@ -39,10 +39,11 @@ import java.util.stream.Collectors;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.User;
+import prerna.auth.utils.SecurityCatalogDependencyUtils;
 import prerna.auth.utils.SecurityProjectUtils;
 import prerna.engine.impl.model.inferencetracking.ModelInferenceLogsUtils;
+import prerna.reactor.ReactorDefinition;
 import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
@@ -69,10 +70,9 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 	 * Presence-detects {@code reactorKey} (via {@link #getGenRowStruct(String)});
 	 * if present, stages it into {@code updates} under {@code jsonKey}. A
 	 * present-but-blank value stages a {@code null}, which
-	 * {@link AbstractWorkspaceReactor#mirrorCoreFieldsIntoConfigJson} reads as
-	 * "clear this field" (falls back to the run-time default/cap) rather than a
-	 * validation failure - mirrors the blank-clears-{@code modelId} convention
-	 * above.
+	 * {@link AbstractWorkspaceReactor#configJsonWithCoreFields} reads as "clear
+	 * this field" (falls back to the run-time default/cap) rather than a validation
+	 * failure - mirrors the blank-clears-{@code modelId} convention above.
 	 *
 	 * @throws IllegalArgumentException if a non-blank value isn't a parseable
 	 *                                  integer &gt;= minValue
@@ -108,7 +108,6 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 		String workspaceName = this.keyValue.get(NAME);
 		String workspaceDescription = this.keyValue.get(DESCRIPTION);
 		String workspaceSystemPrompt = this.keyValue.get(SYSTEM_PROMPT);
-		boolean isActive = !"false".equalsIgnoreCase(this.keyValue.get(IS_ACTIVE));
 
 		if (SystemDefaultEngines.getSystemAgents().contains(workspaceId)) {
 			throw new IllegalArgumentException(
@@ -120,26 +119,25 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 			throw new IllegalArgumentException("Workspace not found");
 		}
 
-		Boolean currentlyActive = (Boolean) current.get("is_active");
+		boolean currentlyActive = Boolean.TRUE.equals(current.get("is_active"));
 
 		if (!SecurityProjectUtils.userCanEditProject(user, workspaceId)) {
 			throw new IllegalArgumentException(
 					"Workspace " + workspaceId + " does not exist or user does not have access to the workspace");
 		}
 
-		if (!currentlyActive && isActive) {
-			if (SecurityProjectUtils.userIsOwner(user, workspaceId)) {
-				ModelInferenceLogsUtils.doSetWorksapceToActive(workspaceId);
-			} else {
-				throw new IllegalArgumentException("User must be an owner to set the workspace to active");
+		// Persona profile forms can echo the current state. Only WorkSetPersonaActive
+		// may change it, since activation has to check the creator's limit.
+		boolean persona = SecurityProjectUtils.isDigitalTwin(workspaceId);
+		boolean isActive = persona && getGenRowStruct(IS_ACTIVE) == null ? currentlyActive
+				: !"false".equalsIgnoreCase(this.keyValue.get(IS_ACTIVE));
+		if (currentlyActive != isActive) {
+			if (persona) {
+				throw new IllegalArgumentException("Use WorkSetPersonaActive to activate or deactivate a persona");
 			}
-		}
-
-		if (currentlyActive && !isActive) {
-			if (SecurityProjectUtils.userIsOwner(user, workspaceId)) {
-				ModelInferenceLogsUtils.doSetWorksapceToActive(workspaceId);
-			} else {
-				throw new IllegalArgumentException("User must be an owner to set the workspace to inactive");
+			if (!SecurityProjectUtils.userIsOwner(user, workspaceId)) {
+				throw new IllegalArgumentException(
+						"User must be an owner to set the workspace to " + (isActive ? "active" : "inactive"));
 			}
 		}
 
@@ -215,36 +213,20 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 			greetingEnabled = Boolean.valueOf(raw);
 		}
 
+		// the workspace row, its resources and CONFIG_JSON (system prompt, MCP and
+		// skill refs, plus the other fields of this edit, keeping any field the edit
+		// does not name) are saved in one write
 		try {
 			ModelInferenceLogsUtils.updateWorkspaceEntry(workspaceId, workspaceName, workspaceDescription,
-					workspaceSystemPrompt, isActive, workspaceResources);
+					workspaceSystemPrompt, persona ? null : isActive, workspaceResources,
+					configJsonWithCoreFields(workspaceSystemPrompt, engines, projectDependencies, skillIds,
+							modelIdProvided, workspaceModelId, budgetUpdates, spawnPolicyUpdates, subagentsProvided,
+							subagentUpdates, hooksProvided, hookUpdates, useDefaultToolsProvided, useDefaultTools,
+							disabledDefaultToolsProvided, disabledDefaultTools, greetingProvided, greeting,
+							greetingEnabledProvided, greetingEnabled));
 		} catch (Exception e) {
 			classLogger.error("Failed to update workspace '{}' (ID: {}).", workspaceName, workspaceId, e);
 			return getError("Error during workspace update: " + e.getMessage());
-		}
-
-		// Dual-write CONFIG_JSON: mirror system_prompt + MCP engine/project refs +
-		// skill refs into WORKSPACE.CONFIG_JSON. Preserve any other CONFIG_JSON fields
-		// (e.g. hooks) the workspace already has. Best-effort - a failure here is
-		// logged
-		// but does not fail the reactor, since the legacy SYSTEM_PROMPT column +
-		// WORKSPACE_RESOURCE rows already landed and AgentConfigLoader still resolves
-		// correctly from those.
-		try {
-			mirrorCoreFieldsIntoConfigJson(workspaceId, workspaceSystemPrompt, engines, projectDependencies, skillIds,
-					modelIdProvided, workspaceModelId, budgetUpdates, spawnPolicyUpdates, subagentsProvided,
-					subagentUpdates, hooksProvided, hookUpdates, useDefaultToolsProvided, useDefaultTools,
-					disabledDefaultToolsProvided, disabledDefaultTools, greetingProvided, greeting,
-					greetingEnabledProvided, greetingEnabled);
-		} catch (Exception e) {
-			classLogger.warn(
-					"Failed to mirror system_prompt/mcps/skills into CONFIG_JSON for workspaceId '{}' (legacy writes already succeeded)",
-					workspaceId, e);
-			recordWorkspaceDependencies(user, workspaceId);
-			Map<String, Object> partial = new HashMap<>();
-			partial.put("success", true);
-			partial.put("warning", "Workspace saved but CONFIG_JSON sync failed: " + e.getMessage());
-			return new NounMetadata(partial, PixelDataType.MAP);
 		}
 
 		recordWorkspaceDependencies(user, workspaceId);
@@ -252,6 +234,14 @@ public class EditWorkspaceReactor extends AbstractWorkspaceReactor {
 				Map.of("isActive", isActive, "resourceCount", workspaceResources.size(), "dependencyCount",
 						engines.size() + projectDependencies.size() + skillIds.size()));
 		return new NounMetadata(true, PixelDataType.BOOLEAN);
+	}
+
+	@Override
+	public ReactorDefinition getReactorDefinition() {
+		return super.getReactorDefinition().description("Update a workspace's configuration and resources")
+				.key(IS_ACTIVE, key -> key.type(Boolean.class).description(
+						"Whether the workspace is active. To change a persona's state, use WorkSetPersonaActive."))
+				.output(Boolean.class, "Whether the workspace was saved");
 	}
 
 }

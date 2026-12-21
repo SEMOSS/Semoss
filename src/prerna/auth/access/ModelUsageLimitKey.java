@@ -53,10 +53,9 @@ package prerna.auth.access;
  *                    the platform and a model's total
  * @param subjectType the person's login type, the team's type, or the catalog
  *                    type of the app or engine given the permission. A person's
- *                    grant on a model keeps the login type too, though
- *                    {@code ENGINEPERMISSION} keeps only the user id; it is
+ *                    grant on a model keeps the login type of its grant; it is
  *                    null only for a grant's limit whose login type is not
- *                    known
+ *                    known, which applies to each login of the user id
  */
 public record ModelUsageLimitKey(Type type, String engineId, String subjectId, String subjectType) {
 

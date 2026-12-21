@@ -44,7 +44,9 @@ import org.apache.logging.log4j.Logger;
 import com.google.gson.reflect.TypeToken;
 
 import prerna.auth.User;
-import prerna.auth.utils.AbstractSecurityUtils;
+import prerna.auth.utils.CatalogAdminSettings;
+import prerna.auth.utils.CatalogAdminSettings.Operation;
+import prerna.auth.utils.CatalogAdminSettings.Resource;
 import prerna.auth.utils.SecurityAdminUtils;
 import prerna.auth.utils.SecurityEngineUtils;
 import prerna.auth.utils.SecurityQueryUtils;
@@ -82,7 +84,7 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 			throwUserNotPublisherError();
 		}
 		// validate we have not restricted this to only admins
-		if (AbstractSecurityUtils.adminOnlyFunctionAdd() && !SecurityAdminUtils.userIsAdmin(user)) {
+		if (CatalogAdminSettings.adminOnly(Resource.FUNCTION, Operation.ADD) && !SecurityAdminUtils.userIsAdmin(user)) {
 			throwFunctionalityOnlyExposedForAdminsError();
 		}
 
@@ -107,6 +109,8 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 		}
 		String functionTypeStr = (String) functionDetails.get(IFunctionEngine.FUNCTION_TYPE);
 		String pythonFileName = (String) functionDetails.get(IFunctionEngine.PYTHON_FILE_NAME);
+		// A missing function type defaults to LOCAL_PYTHON, the only type this
+		// reactor accepts
 		if (functionTypeStr == null || (functionTypeStr = functionTypeStr.trim()).isEmpty()) {
 			functionTypeStr = FunctionTypeEnum.LOCAL_PYTHON.getFunctionName();
 		}
@@ -163,6 +167,9 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 					functionId, functionName, Map.of("functionType", functionType.getFunctionName()));
 		} catch (Exception e) {
 			classLogger.error("Unable to create Python function engine '{}' ({})", functionName, functionId, e);
+			// Closes the engine and deletes its smss files, its assets folder, its
+			// DIHelper entries and its stored secrets; the error comes back as the
+			// result instead of being thrown
 			UploadUtilities.cleanUpCreateNewError(function, functionId, tempSmss, smssFile, specificEngineFolder);
 			return new NounMetadata(e.getMessage(), PixelDataType.CONST_STRING, PixelOperationType.ERROR);
 		}
@@ -210,6 +217,8 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 		}
 		// UI has passed the full .py content
 		if (fileContent != null && !fileContent.trim().isEmpty()) {
+			// Java style escapes in the content, such as \n, are turned back into
+			// the characters they stand for
 			String unescapedScript = StringEscapeUtils.unescapeJava(fileContent);
 			try (BufferedWriter writer = new BufferedWriter(new FileWriter(mainPy))) {
 				writer.write(unescapedScript);
@@ -238,10 +247,14 @@ public class CreatePythonFunctionEngineReactor extends AbstractReactor {
 			throw new IllegalArgumentException("Must define the Python function name");
 		}
 		String pythonFunctionName = configuredFunctionName.toString().trim();
+		// These names are written into the Python source, so each must be a plain
+		// identifier
 		validatePythonIdentifier(pythonFunctionName, "function name");
 		for (String requiredParam : requiredParams) {
 			validatePythonIdentifier(requiredParam, "required parameter");
 		}
+		// The starter function takes each required parameter as a str, lists each
+		// in its docstring with its description, and prints each
 		String functionParameters = requiredParams.stream().map(param -> "    " + param + ": str,")
 				.collect(Collectors.joining("\n"));
 		String parameterDocumentation = requiredParams.stream()

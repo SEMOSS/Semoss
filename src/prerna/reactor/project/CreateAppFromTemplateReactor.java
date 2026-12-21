@@ -97,6 +97,11 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 		boolean global = Boolean.parseBoolean(this.keyValue.get(this.keysToGet[index++]) + "");
 		String gitProvider = this.keyValue.get(this.keysToGet[index++]);
 		String gitCloneUrl = this.keyValue.get(this.keysToGet[index++]);
+		// the same name rules as creating a project
+		if (newProjectName == null || !Utility.validateName(newProjectName)) {
+			throw new IllegalArgumentException(
+					"Invalid Name: It must start with a letter and can only contain letters, numbers, and spaces.");
+		}
 
 		// make sure valid id for user
 		if (!SecurityProjectUtils.userCanViewProject(this.insight.getUser(), projectTemplateId)) {
@@ -199,11 +204,10 @@ public class CreateAppFromTemplateReactor extends AbstractReactor {
 								SecurityCatalogDependencyUtils.resolveCatalogType(newProjectId),
 								SecurityCatalogDependencyUtils.fromExported(
 										SecurityCatalogDependencyUtils.getDependencyDetails(projectTemplateId))));
-				ModelInferenceLogsUtils.createNewWorkspaceEntry(newProjectId, user.getPrimaryLoginToken().getId(),
-						newProjectName, sourceDescription, sourceSystemPrompt, clonedResources);
-				if (sourceConfigJson != null) {
-					ModelInferenceLogsUtils.updateWorkspaceConfigJson(newProjectId, sourceConfigJson);
-				}
+				// the workspace row, its CONFIG_JSON and its resources are saved in one write
+				ModelInferenceLogsUtils.importWorkspaceEntry(newProjectId, User.getPrimaryUserIdAndTypePair(user),
+						newProjectName, sourceDescription, sourceSystemPrompt, true,
+						sourceConfigJson != null ? sourceConfigJson.toString() : null, clonedResources, false);
 
 				Map<String, Object> sourceTagMeta = SecurityProjectUtils.getAggregateProjectMetadata(projectTemplateId,
 						Arrays.asList("tag"), false);

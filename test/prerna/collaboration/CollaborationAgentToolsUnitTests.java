@@ -28,11 +28,14 @@
 package prerna.collaboration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,18 +51,25 @@ import prerna.reactor.agent.mcp.MCPUtility;
 
 class CollaborationAgentToolsUnitTests {
 
-	@SuppressWarnings("unchecked")
 	private static List<Map<String, Object>> allDefinitions() throws Exception {
 		Method method = CollaborationAgentTools.class.getDeclaredMethod("definitions", boolean.class, boolean.class,
 				boolean.class);
 		method.setAccessible(true);
-		return (List<Map<String, Object>>) method.invoke(null, true, true, true);
+		// each tool copied with string keys; its values are the ones the run
+		// returned, so changing a value changes that run's definition
+		List<Map<String, Object>> tools = new ArrayList<>();
+		for (Object tool : (List<?>) method.invoke(null, true, true, true)) {
+			Map<String, Object> definition = new LinkedHashMap<>();
+			((Map<?, ?>) tool).forEach((key, value) -> definition.put(String.valueOf(key), value));
+			tools.add(definition);
+		}
+		return tools;
 	}
 
 	@Test
 	void everyDedicatedToolHasAViewAndItsOwnApprovalSchema() throws Exception {
 		List<Map<String, Object>> tools = allDefinitions();
-		assertEquals(60, tools.size());
+		assertEquals(59, tools.size());
 		for (Map<String, Object> value : tools) {
 			JSONObject tool = new JSONObject(value);
 			JSONObject meta = tool.getJSONObject("_meta");
@@ -80,7 +90,6 @@ class CollaborationAgentToolsUnitTests {
 					ui.getString(MCPUtility.UI_RESOURCE_URI));
 			case "ListM365Mail" ->
 				assertEquals("component://mail/list?provider=microsoft", ui.getString(MCPUtility.UI_RESOURCE_URI));
-			case "SendEmail" -> assertEquals("email-send", ui.getString("component"));
 			case "EditTopic" ->
 				assertEquals("component://collaboration/tool?tool=EditTopic", ui.getString(MCPUtility.UI_RESOURCE_URI));
 			default -> {
@@ -111,6 +120,39 @@ class CollaborationAgentToolsUnitTests {
 	}
 
 	@Test
+	void executiveAssistantOnlyReadsMailAndStyleAndSavesNativeReplies() {
+		Room room = new Room();
+		room.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true,
+				CollaborationUtils.ROOM_OPTION_ROUTINE_DELIVERY, WorkExecutiveEmailRoutine.DELIVERY));
+		List<Map<String, Object>> tools = CollaborationAgentTools.definitions(room, mock(User.class), true);
+		assertEquals(List.of("ListM365Mail", "GetWritingStyle", "SaveReplyDraft"),
+				tools.stream().map(tool -> tool.get("name")).toList());
+		for (Map<String, Object> tool : tools) {
+			assertTrue(WorkExecutiveEmailRoutine.allowsTool(room, (String) tool.get("name")));
+			assertFalse(((Map<?, ?>) tool.get("_meta")).containsKey(MCPUtility.SMSS_MCP_DEFERRED));
+		}
+		for (String name : List.of("SaveDraft", "ComposeEmail", "ExecutePythonCode", "SpawnAgent")) {
+			assertFalse(WorkExecutiveEmailRoutine.allowsTool(room, name));
+		}
+		String prompt = CollaborationPrompts.routinePrompt(WorkExecutiveEmailRoutine.DELIVERY);
+		assertTrue(prompt.contains("SaveReplyDraft"));
+		assertTrue(prompt.contains("Nothing is sent"));
+		assertFalse(prompt.contains("SaveDraft"));
+
+		room.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true,
+				CollaborationUtils.ROOM_OPTION_ROUTINE_DELIVERY, WorkExecutiveEmailRoutine.DELIVERY,
+				CollaborationUtils.ROOM_OPTION_ROUTINE_HANDED_OVER, true));
+		assertFalse(WorkExecutiveEmailRoutine.allowsTool(room, "SaveReplyDraft"));
+		assertTrue(WorkExecutiveEmailRoutine.allowsTool(room, "SearchMail"));
+
+		room.setOptionsMap(Map.of(CollaborationUtils.ROOM_OPTION_ROUTINE, true));
+		assertFalse(WorkExecutiveEmailRoutine.allowsTool(room, "SaveReplyDraft"));
+		assertTrue(WorkExecutiveEmailRoutine.allowsTool(room, "SaveDraft"));
+		assertTrue(CollaborationAgentTools.definitions(room, null, true).stream()
+				.noneMatch(tool -> "SaveReplyDraft".equals(tool.get("name"))));
+	}
+
+	@Test
 	void changingRoutinePreferencesWaitsForTheOwnerSoAnUnattendedRoutineNeverGetsIt() throws Exception {
 		for (Map<String, Object> value : allDefinitions()) {
 			JSONObject tool = new JSONObject(value);
@@ -126,6 +168,21 @@ class CollaborationAgentToolsUnitTests {
 	}
 
 	@Test
+	void createRoutineDescribesSkillsAsAnArrayOfIds() throws Exception {
+		JSONObject tool = new JSONObject(allDefinitions().stream()
+				.filter(value -> "CreateRoutine".equals(value.get("name"))).findFirst().orElseThrow());
+		JSONObject skills = tool.getJSONObject("inputSchema").getJSONObject("properties").getJSONObject("skills");
+		assertEquals("array", skills.getString("type"));
+		assertEquals("string", skills.getJSONObject("items").getString("type"));
+		assertTrue(skills.getString("description").contains("do not pass skill objects"));
+		assertTrue(skills.getString("description").contains("Existing skills are kept"));
+		assertEquals("WorkSaveChatCustomRoutine",
+				tool.getJSONObject("_meta").getString(MCPUtility.SMSS_FUNCTION_NAME));
+		assertTrue(tool.getJSONObject("inputSchema")
+				.similar(tool.getJSONObject("_meta").getJSONObject("SMSS_TOOL_INPUT_SCHEMA")));
+	}
+
+	@Test
 	void readingAMeetingTranscriptIsOfferedOnlyWhereTheSignInAsksForItsScope() throws Exception {
 		// nothing in this test asks for the scope, as on a deployment whose
 		// organization has not consented to it
@@ -135,7 +192,7 @@ class CollaborationAgentToolsUnitTests {
 			scopes.when(() -> ConnectorScopeAccess.requestsAnyScope(AuthProvider.MICROSOFT,
 					List.of("OnlineMeetingTranscript.Read.All"))).thenReturn(true);
 			List<Map<String, Object>> tools = allDefinitions();
-			assertEquals(61, tools.size());
+			assertEquals(60, tools.size());
 			JSONObject tool = new JSONObject(tools.stream()
 					.filter(value -> "GetMeetingTranscript".equals(value.get("name"))).findFirst().orElseThrow());
 			// a read, so it runs without waiting for the owner and a routine keeps it

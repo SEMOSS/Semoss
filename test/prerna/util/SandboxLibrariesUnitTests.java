@@ -28,6 +28,7 @@
 package prerna.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -39,6 +40,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
@@ -67,6 +69,8 @@ import com.zaxxer.hikari.HikariConfig;
  */
 class SandboxLibrariesUnitTests {
 
+	private static final String CAFFEINE = "com/github/benmanes/caffeine/cache/Caffeine";
+	private static final String CAFFEINE_CACHE = "com/github/benmanes/caffeine/cache/Cache";
 	private static final String JSON_TYPE_INFO = "Lcom/fasterxml/jackson/annotation/JsonTypeInfo;";
 	private static final String JSON_TYPE_ID = "Lcom/fasterxml/jackson/annotation/JsonTypeInfo$Id;";
 	private static final String OBJECT_MAPPER = "com/fasterxml/jackson/databind/ObjectMapper";
@@ -102,7 +106,9 @@ class SandboxLibrariesUnitTests {
 			"org.apache.logging.log4j.util.Supplier", "com.zaxxer.hikari.HikariDataSource", "org.javatuples.Pair",
 			"jakarta.mail.Session", "jakarta.mail.internet.MimeMessage", "jakarta.activation.DataHandler",
 			"org.apache.pdfbox.Loader", "org.apache.pdfbox.io.IOUtils", "org.apache.fontbox.ttf.TTFParser",
-			"prerna.util.Utility", "javax.sql.DataSource", "org.w3c.dom.Document", "java.util.ArrayList" })
+			"com.github.benmanes.caffeine.cache.Caffeine", "com.github.benmanes.caffeine.cache.LoadingCache",
+			"com.github.benmanes.caffeine.cache.stats.CacheStats", "prerna.util.Utility", "javax.sql.DataSource",
+			"org.w3c.dom.Document", "java.util.ArrayList" })
 	void aSharedLibraryClassIsThePlatformsOwn(String name) throws Exception {
 		assertSame(Class.forName(name), SandboxProbe.loader(this.folder).loadClass(name));
 	}
@@ -205,6 +211,33 @@ class SandboxLibrariesUnitTests {
 		}).bytes());
 
 		assertEquals("finally ran", SandboxProbe.run(probe, "finallyBlock"));
+	}
+
+	@Test
+	void aCaffeineCacheWorksInAProject() throws Throwable {
+		Class<?> probe = SandboxProbe.load(this.folder, new SandboxProbe().method("cache", mv -> {
+			mv.visitMethodInsn(Opcodes.INVOKESTATIC, CAFFEINE, "newBuilder", "()L" + CAFFEINE + ";", false);
+			mv.visitLdcInsn(10L);
+			mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, CAFFEINE, "maximumSize", "(J)L" + CAFFEINE + ";", false);
+			mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL, CAFFEINE, "build", "()L" + CAFFEINE_CACHE + ";", false);
+			mv.visitInsn(Opcodes.DUP);
+			mv.visitLdcInsn("key");
+			mv.visitLdcInsn("value");
+			mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, CAFFEINE_CACHE, "put",
+					"(Ljava/lang/Object;Ljava/lang/Object;)V", true);
+			mv.visitLdcInsn("key");
+			mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, CAFFEINE_CACHE, "getIfPresent",
+					"(Ljava/lang/Object;)Ljava/lang/Object;", true);
+		}).bytes());
+
+		assertEquals("value", SandboxProbe.run(probe, "cache"));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "com.github.benmanes.caffeine.jcache.CacheProxy",
+			"com.github.benmanes.caffeine.guava.CaffeinatedGuava" })
+	void onlyCaffeinesCacheAndStatsPackagesAreShared(String name) {
+		assertFalse(SemossClassLoader.isSharedWithPlatform(name, List.of()));
 	}
 
 	@Test
@@ -461,8 +494,8 @@ class SandboxLibrariesUnitTests {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = { "org/apache/poi/hssf/usermodel/HSSFWorkbook", "org/apache/poi/hslf/usermodel/HSLFSlideShow",
-			"org/apache/poi/ddf/AbstractEscherOptRecord" })
+	@ValueSource(strings = { "org/apache/poi/hssf/usermodel/HSSFWorkbook",
+			"org/apache/poi/hslf/usermodel/HSLFSlideShow", "org/apache/poi/ddf/AbstractEscherOptRecord" })
 	void aPoiClassWithRefusedCallsCannotBeExtended(String owner) {
 		byte[] subclass = new SandboxProbe("custom/sandbox/Extended", owner).bytes();
 

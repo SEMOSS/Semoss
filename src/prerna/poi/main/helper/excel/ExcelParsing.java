@@ -27,6 +27,8 @@
  *******************************************************************************/
 package prerna.poi.main.helper.excel;
 
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -42,6 +44,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import prerna.algorithm.api.SemossDataType;
 import prerna.date.SemossDate;
 import prerna.poi.main.helper.FileHelperUtil;
+import prerna.util.Utility;
 
 /**
  * Parsing helpers for extracting typed values and inferring column data types
@@ -50,6 +53,8 @@ import prerna.poi.main.helper.FileHelperUtil;
 public class ExcelParsing {
 
 	private static final int NUM_ROWS_TO_PREDICT_TYPES = 500;
+	private static final String DATE_PATTERN = "yyyy-MM-dd";
+	private static final String TIMESTAMP_PATTERN = "yyyy-MM-dd HH:mm:ss";
 
 	private ExcelParsing() {
 
@@ -108,7 +113,7 @@ public class ExcelParsing {
 			return thisCell.getStringCellValue();
 		} else if (type == CellType.NUMERIC) {
 			if (DateUtil.isCellDateFormatted(thisCell)) {
-				return new SemossDate(thisCell.getDateCellValue(), thisCell.getCellStyle().getDataFormatString());
+				return getDateCell(thisCell);
 			}
 			return thisCell.getNumericCellValue();
 		} else if (type == CellType.BOOLEAN) {
@@ -123,7 +128,7 @@ public class ExcelParsing {
 				return thisCell.getStringCellValue();
 			} else if (formulatype == CellType.NUMERIC) {
 				if (DateUtil.isCellDateFormatted(thisCell)) {
-					return new SemossDate(thisCell.getDateCellValue(), thisCell.getCellStyle().getDataFormatString());
+					return getDateCell(thisCell);
 				}
 				return thisCell.getNumericCellValue();
 			} else if (formulatype == CellType.BOOLEAN) {
@@ -132,6 +137,22 @@ public class ExcelParsing {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Reads a date cell as the clock time Excel shows, in the application's zone.
+	 * The cell's number format is written in Excel's format language, where m can
+	 * mean month, so it never becomes the date's Java pattern: the pattern comes
+	 * from the value, yyyy-MM-dd at midnight and yyyy-MM-dd HH:mm:ss otherwise.
+	 *
+	 * @param thisCell a numeric cell, or a formula cell with a numeric result,
+	 *                 formatted as a date
+	 * @return the date
+	 */
+	public static SemossDate getDateCell(Cell thisCell) {
+		LocalDateTime value = thisCell.getLocalDateTimeCellValue();
+		String pattern = value.toLocalTime().equals(LocalTime.MIDNIGHT) ? DATE_PATTERN : TIMESTAMP_PATTERN;
+		return new SemossDate(value.atZone(Utility.getApplicationZoneIdObj()), pattern);
 	}
 
 	/*

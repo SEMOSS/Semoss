@@ -96,6 +96,8 @@ public class AdminCloseEngineReactor extends AbstractReactor {
 		for (String engineId : engineIds) {
 			classLogger.info("Closing engine {} for a restart", Utility.cleanLogString(engineId));
 			boolean closed = EngineSyncUtility.closeLoadedEngine(engineId);
+			// The other nodes of a cluster are told to close the engine whether or
+			// not this node had it open, and a failed publish only adds a warning
 			try {
 				ClusterUtil.publishEngineClose(engineId);
 			} catch (SemossPixelException e) {

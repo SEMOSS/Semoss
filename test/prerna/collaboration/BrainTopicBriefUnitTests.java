@@ -119,12 +119,14 @@ class BrainTopicBriefUnitTests {
 		registry = mockStatic(SystemEngineRegistry.class);
 		registry.when(SystemEngineRegistry::getCollaborationDb).thenReturn(engine);
 		try (Statement statement = connection.createStatement()) {
-			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil).getDBSchema()) {
+			for (Pair<String, List<Pair<String, String>>> table : new CollaborationOwlCreator(queryUtil)
+					.getDBSchema()) {
 				List<String> columns = new ArrayList<>();
 				for (Pair<String, String> column : table.getValue1()) {
 					// quoted as the server quotes them: H2 2.x reserves words such as VALUE
 					String name = column.getValue0();
-					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " " + column.getValue1());
+					columns.add((queryUtil.isSelectorKeyword(name) ? queryUtil.getEscapeKeyword(name) : name) + " "
+							+ column.getValue1());
 				}
 				statement.execute("CREATE TABLE " + table.getValue0() + " (" + String.join(", ", columns) + ")");
 			}
@@ -138,7 +140,7 @@ class BrainTopicBriefUnitTests {
 		ownerId = owner.getValue0();
 		ownerType = owner.getValue1();
 		logs = mockStatic(ModelInferenceLogsUtils.class);
-		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(eq(ownerId), anyList())).thenAnswer(call -> {
+		logs.when(() -> ModelInferenceLogsUtils.getActiveRoomSummaries(eq(owner), anyList())).thenAnswer(call -> {
 			List<Map<String, Object>> found = new ArrayList<>();
 			for (Object roomId : (List<?>) call.getArgument(1)) {
 				if (rooms.containsKey(roomId)) {

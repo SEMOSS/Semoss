@@ -209,6 +209,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 				"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
 						+ "VALUES ('automation1', 'AUTOMATION', 'model1', 'MODEL')",
 				QueryExecutionUtility.NO_PARAMETERS);
+		CatalogDependencyLinks.markChanged();
 		Map<String, Object> legacy = SecurityCatalogDependencyUtils.getDependencyDetails("automation1").get(0);
 		assertEquals(false, legacy.get("is_automatic"));
 		assertEquals("MANUAL", legacy.get("role"));
@@ -435,6 +436,23 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 	}
 
 	@Test
+	void resolvingAVisibleTypeAcceptsADiscoverableItemTheUserCannotView() throws Exception {
+		User other = UnitTestSecurityAuthUtils.createUser("other", false);
+		SecurityEngineUtils.setEngineDiscoverable(owner, "function1", true);
+
+		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveVisibleCatalogType(other, "function1"));
+		assertEquals("SKILL", SecurityCatalogDependencyUtils.resolveVisibleCatalogType(owner, "skill1"));
+		// skill1 is not discoverable, so it is answered as an id that does not exist
+		IllegalArgumentException hidden = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveVisibleCatalogType(other, "skill1"));
+		IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
+				() -> SecurityCatalogDependencyUtils.resolveVisibleCatalogType(other, "missing"));
+		assertEquals("Engine or project skill1 does not exist or user does not have access to view it",
+				hidden.getMessage());
+		assertEquals(hidden.getMessage().replace("skill1", "missing"), missing.getMessage());
+	}
+
+	@Test
 	void resolvingATypeForAnEditorAnswersTheSameForAMissingItemAndOneTheyCannotEdit() {
 		User other = UnitTestSecurityAuthUtils.createUser("other", false);
 		assertEquals("FUNCTION", SecurityCatalogDependencyUtils.resolveCatalogTypeForEditor(owner, "function1"));
@@ -582,8 +600,8 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 		assertEquals(List.of("database1"), result.get("delegated"));
 		assertEquals(List.of("function1"), result.get("accessGranted"));
-		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
-		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "function1"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", null, "function1"));
 	}
 
 	@Test
@@ -599,7 +617,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 		assertEquals(List.of(), result.get("delegated"));
 		assertEquals(List.of("database1"), result.get("accessGranted"));
-		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
 	}
 
 	@Test
@@ -616,14 +634,14 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 
 		assertEquals(List.of("database1"), asReader.get("accessThroughTeam"));
 		assertEquals(List.of(), asReader.get("accessGranted"));
-		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
 
 		Map<String, Object> asEditor = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1",
 				"readerid", "NATIVE", "EDIT", null);
 
 		assertEquals(List.of(), asEditor.get("accessThroughTeam"));
 		assertEquals(List.of("database1"), asEditor.get("accessGranted"));
-		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
 	}
 
 	@Test
@@ -638,7 +656,7 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 				"NATIVE", "READ_ONLY", null);
 
 		assertEquals(List.of("database1"), result.get("alreadyHaveAccess"));
-		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertEquals(2, SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
 	}
 
 	@Test
@@ -650,14 +668,14 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
 				List.of(new Dependency("database1", "DATABASE")));
 		theTeamOf(admin, "sharerid").addGroupEnginePermission(admin, "team", "CUSTOM", "database1", 1, null);
-		assertNull(SecurityEngineUtils.getUserEnginePermission("sharerid", "database1"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("sharerid", null, "database1"));
 
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(sharer, "app1", "readerid",
 				"NATIVE", "READ_ONLY", null);
 
 		assertEquals(List.of("database1"), result.get("accessGranted"));
 		assertEquals(List.of(), result.get("newRequestAdded"));
-		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
 	}
 
 	/**
@@ -689,14 +707,14 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 		UnitTestSecurityAuthUtils.createProjectOfType("app1", "App", "CODE", owner);
 		SecurityCatalogDependencyUtils.setManualDependencies(owner, "app1", "CODE",
 				List.of(new Dependency("database1", "DATABASE")));
-		SecurityEngineUtils.addEngineUser(owner, "sharerid", "database1", "READ_ONLY", null, null);
+		SecurityEngineUtils.addEngineUser(owner, "sharerid", null, "database1", "READ_ONLY", null, null);
 
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(sharer, "app1", "readerid",
 				"NATIVE", "READ_ONLY", null);
 
 		assertEquals(List.of("database1"), result.get("newRequestAdded"));
 		assertEquals(List.of(), result.get("accessGranted"));
-		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertNull(SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
 	}
 
 	@Test
@@ -708,12 +726,13 @@ public class SecurityCatalogDependencyUtilsUnitTests extends AbstractSecurityUti
 						"INSERT INTO CATALOGDEPENDENCIES (CATALOGID, CATALOGTYPE, DEPENDENCYID, DEPENDENCYTYPE) "
 								+ "VALUES ('app1', 'CODE', 'database1', 'RETIRED')",
 						QueryExecutionUtility.NO_PARAMETERS);
+		CatalogDependencyLinks.markChanged();
 
 		Map<String, Object> result = SecurityCatalogDependencyUtils.giveAccessToDependencies(owner, "app1", "readerid",
 				"NATIVE", "READ_ONLY", null);
 
 		assertEquals(List.of("database1"), result.get("accessGranted"));
-		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", "database1"));
+		assertEquals(3, SecurityEngineUtils.getUserEnginePermission("readerid", null, "database1"));
 	}
 
 	/**
