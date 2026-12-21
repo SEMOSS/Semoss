@@ -348,6 +348,37 @@ def test_no_name_hint_when_the_tokens_or_times_do_not_agree() -> None:
         assert not any("SEMOSS_COST_AWS_BEDROCK_ENGINES" in note for note in result.notes)
 
 
+def test_the_name_hint_counts_a_call_logged_just_before_midnight() -> None:
+    edge = datetime(2026, 12, 1, 0, 0, 2, tzinfo=UTC)
+    result = compare_calls(
+        [event("a", edge)],
+        [call("r", edge - timedelta(seconds=3), model_id=SONNET)],
+        window=WINDOW,
+        names={"engine-1": "Company chat model"},
+        settings=SETTINGS,
+        tolerance_seconds=120,
+    )
+    assert any(note.startswith("Unmatched SEMOSS calls (1)") for note in result.notes)
+
+
+def test_the_name_hint_counts_each_of_several_identical_calls_once() -> None:
+    events = [event("a", at(0)), event("b", at(0, 20)), event("c", at(10), 50, 9)]
+    calls = [
+        call("r1", at(0, 1), model_id=SONNET),
+        call("r2", at(0, 21), model_id=SONNET),
+        call("r3", at(10, 1), 50, 9, model_id=SONNET),
+    ]
+    result = compare_calls(
+        events,
+        calls,
+        window=WINDOW,
+        names={"engine-1": "Company chat model"},
+        settings=SETTINGS,
+        tolerance_seconds=120,
+    )
+    assert any(note.startswith("Unmatched SEMOSS calls (3)") for note in result.notes)
+
+
 def test_the_name_hint_never_shows_an_account_id_from_a_model_arn() -> None:
     arn = "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:inference-profile/us-gov.sonnet-v1:0"
     result = named_differently(SETTINGS, arn)
