@@ -65,6 +65,22 @@ public class AskErrorModelEngineResponse extends AskModelEngineResponse<String> 
 		this.traceback = traceback;
 	}
 
+	/**
+	 * Reads the error response a Python client returned in place of a reply, in a
+	 * call of any kind: ask, embeddings, multi-modal embeddings or rerank. The
+	 * client returns one when it caught a provider's error.
+	 *
+	 * @param output what the client returned
+	 * @return the error response, or null when the output is not one
+	 */
+	public static AskErrorModelEngineResponse fromOutput(Object output) {
+		if (output instanceof Map<?, ?> map && ERROR.equals(map.get(MESSAGE_TYPE))
+				&& AskModelEngineResponse.fromMap(map) instanceof AskErrorModelEngineResponse error) {
+			return error;
+		}
+		return null;
+	}
+
 	@Override
 	public String getStringResponse() {
 		return this.response;

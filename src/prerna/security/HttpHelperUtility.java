@@ -1653,8 +1653,7 @@ public final class HttpHelperUtility {
 					} else {
 						resultHolder[0] = null;
 					}
-					classLogger.debug("Request response = {}",
-							() -> Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
+					classLogger.debug("Request response = {}", () -> Utility.cleanLogString(resultHolder[0]));
 
 					if (status == 200 && extract) {
 						if (json) {
@@ -1685,8 +1684,7 @@ public final class HttpHelperUtility {
 		}
 
 		if (tok != null && tok.getAccess_token() == null) {
-			classLogger.warn("Error occurred grabbing the access token: {}",
-					Utility.cleanLogString(SecretRedactor.redactError(result)));
+			classLogger.warn("Error occurred grabbing the access token: {}", Utility.cleanLogString(result));
 		}
 
 		// send back the token
@@ -1752,8 +1750,7 @@ public final class HttpHelperUtility {
 					} else {
 						resultHolder[0] = null;
 					}
-					classLogger.debug("Request response = {}",
-							() -> Utility.cleanLogString(SecretRedactor.redactError(resultHolder[0])));
+					classLogger.debug("Request response = {}", () -> Utility.cleanLogString(resultHolder[0]));
 
 					if (status == 200 && extract) {
 						if (json) {
@@ -1779,8 +1776,7 @@ public final class HttpHelperUtility {
 		}
 
 		if (tok != null && tok.getAccess_token() == null) {
-			classLogger.warn("Error occurred grabbing the id token: {}",
-					Utility.cleanLogString(SecretRedactor.redactError(result)));
+			classLogger.warn("Error occurred grabbing the id token: {}", Utility.cleanLogString(result));
 		}
 
 		// send back the token

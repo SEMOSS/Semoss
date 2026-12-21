@@ -152,6 +152,24 @@ def test_bedrock_request_and_pages():
     ]
 
 
+def test_a_bedrock_refusal_gives_an_error_response_with_its_status():
+    reranker = bedrock()
+    with Stubber(reranker.client) as stub:
+        stub.add_client_error(
+            "rerank",
+            service_error_code="AccessDeniedException",
+            service_message="User: arn:aws:iam::111122223333:user/ExampleUser is not "
+            "authorized to perform: bedrock:Rerank",
+            http_status_code=403,
+        )
+        response = reranker.rerank("q", ["a"])
+
+    # Java logs the message and shows the user only what the status means
+    assert response["messageType"] == "ERROR"
+    assert response["code"] == 403
+    assert "not authorized" in response["message"]
+
+
 def test_bedrock_ranks_a_long_document_by_its_start():
     source = bedrock()._source("a" * 40_000)
 
@@ -207,11 +225,14 @@ def test_the_nvidia_endpoint_is_a_base_url_or_the_ranking_url(endpoint, url):
     assert NvidiaReranker("m", endpoint=endpoint).url == url
 
 
-def test_an_nvidia_error_has_its_status(monkeypatch):
+def test_an_nvidia_error_gives_an_error_response_with_its_status(monkeypatch):
     fake_post(monkeypatch, "no such model", status=404)
 
-    with pytest.raises(RuntimeError, match="status 404: no such model"):
-        NvidiaReranker("nvidia/m").rerank("q", ["a"])
+    response = NvidiaReranker("nvidia/m").rerank("q", ["a"])
+
+    assert response["messageType"] == "ERROR"
+    assert response["code"] == 404
+    assert "status 404: no such model" in response["message"]
 
 
 class FakeCrossEncoder:
@@ -268,3 +289,17 @@ def test_the_model_engine_wrapper_reranks():
     (response,) = engine.rerank(query="q", documents=["a", "aaa", "aa"], top_n=2)
 
     assert indices(response) == [1, 2]
+
+
+class FailingReranker(LengthReranker):
+    """Fails every request, as a provider that is down does."""
+
+    def rerank_call(self, query, documents, top_n, **kwargs):
+        raise RuntimeError("the provider failed")
+
+
+def test_the_model_engine_wrapper_raises_a_provider_error():
+    engine = ModelEngine(model_engine_class="LOCAL", model_engine=FailingReranker())
+
+    with pytest.raises(Exception, match="the provider failed"):
+        engine.rerank(query="q", documents=["a"])

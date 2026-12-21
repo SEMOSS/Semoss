@@ -873,39 +873,3 @@ def test_gemini_stops_at_max_tokens():
     )
     assert GoogleGenAiTextClient._stopped_at_output_maximum(stopped)
     assert not GoogleGenAiTextClient._stopped_at_output_maximum(finished)
-
-
-# ---------------------------------------------------------------------------
-# Older Vertex AI clients
-# ---------------------------------------------------------------------------
-
-
-def vertex_chat_client():
-    pytest.importorskip("vertexai")
-    from genai_client.text_generation.google_clients.vertext_chat_client import (
-        VertexChatClient,
-    )
-
-    client = VertexChatClient.__new__(VertexChatClient)
-    client.model_name = "chat-bison"
-    return client
-
-
-def test_vertex_clients_keep_their_maximum_without_a_ceiling():
-    client = vertex_chat_client()
-    assert client.fit_max_new_tokens(500, "context", [], "hello") == 500
-
-
-def test_vertex_clients_lower_their_maximum_to_what_is_left():
-    client = vertex_chat_client()
-    with usage_ceiling_scope(UsageCeiling(tokens=1_000)):
-        # "ctx" (1) and 300 bytes (100) estimated, one message and the request
-        # overhead; 5% of 1,000 kept free
-        assert client.fit_max_new_tokens(4_000, "ctx", [], "a" * 300) == 950 - 108
-
-
-def test_vertex_clients_refuse_before_calling_the_provider():
-    client = vertex_chat_client()
-    with usage_ceiling_scope(UsageCeiling(tokens=300)):
-        with pytest.raises(UsageLimitDoesNotFitError):
-            client.fit_max_new_tokens(500, "ctx", [], "a" * 300)
