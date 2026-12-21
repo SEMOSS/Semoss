@@ -126,8 +126,8 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_PUBLIC_URL` | `http://127.0.0.1:8767` | Exact browser origin used for host, origin, and cookie checks. No path, query, credentials, or fragment. |
 | `SEMOSS_COST_PLATFORM_CA` | Optional | Trusted CA file for the upstream SEMOSS TLS connection; otherwise normal certificate trust is used. |
 | `SEMOSS_COST_PLATFORM_TIMEZONE` | `UTC` | IANA timezone of source timestamps. Match the SEMOSS source, not a viewer's preferred display timezone. |
-| `SEMOSS_COST_PLATFORM_COOKIE_NAME` | `monolith` | Upstream SEMOSS session-cookie name; change only when the instance uses another name. |
-| `SEMOSS_COST_DB` | `data/platform.db` | Persistent SQLite ledger path, relative to the process working directory unless absolute. |
+| `SEMOSS_COST_PLATFORM_COOKIE_NAME` | `monolith` | Upstream SEMOSS session-cookie name; change only when the instance uses another name. A wrong name makes a sync fail with a 502 that names this setting. |
+| `SEMOSS_COST_DB` | `data/platform.db` | Persistent SQLite ledger path, relative to the process working directory unless absolute. The file is created readable by its owner only (mode 0600); an older, more open file is tightened at startup. |
 | `SEMOSS_COST_AWS_ENABLED` | Default `false` | Turns on AWS usage estimates (see the AWS section). Needs the `aws` extra. |
 | `SEMOSS_COST_AWS_REGIONS` | Required when enabled (or `AWS_REGION`) | Comma-separated regions to read. |
 | `SEMOSS_COST_AWS_PRICE_FILE` | Optional | Price catalog built by `python -m semoss_cost.aws_prices`, loaded at start-up. |
@@ -719,7 +719,7 @@ group/public access. Own application-unassigned operations remain visible.
 Personal allocation shares and budget alerts may retain earlier financial
 activity for applications that are no longer accessible.
 
-Plugin sessions are held in memory, expire after 15 minutes, and do not survive
+Plugin sessions are held in memory (at most 5 per person, where a new sign-in replaces that person's oldest, and 256 in total), expire after 15 minutes, and do not survive
 a restart. Run one worker. The browser receives a separate HttpOnly,
 SameSite=Strict cookie and a write-CSRF token, not the upstream SEMOSS cookie.
 
@@ -852,6 +852,8 @@ service. The synthetic demo and legacy operator API remain independent.
 
 | Symptom | Check |
 | --- | --- |
+| A sync says "SEMOSS signed in, but its session cookie is not named ..." (502, `cookie_name_mismatch`) | Set `SEMOSS_COST_PLATFORM_COOKIE_NAME` to the cookie name your SEMOSS sets (often `monolith` or `JSESSIONID`), then restart the service. |
+| Sign-in fails with 409 "SEMOSS source URL/timezone changed" | The ledger file belongs to another SEMOSS URL or timezone. Point `SEMOSS_COST_DB` at a new file, or restore the original URL and timezone. |
 | Cost pages return 404 | Confirm the platform factory and `SEMOSS_COST_ENABLED=true` in the running process, not merely a shell or the SEMOSS container. |
 | Native menu is absent | Confirm the modified frontend was built/deployed, its `cost-plugin.json` is served beside `index.html`, and the file is enabled. Check browser errors and refresh. |
 | Menu appears but the plugin is unavailable | The menu does not start the service. Check the URL, service process, and service-side flag independently. |

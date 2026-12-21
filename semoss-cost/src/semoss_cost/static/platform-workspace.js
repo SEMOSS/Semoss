@@ -651,6 +651,9 @@ export function mountWorkspace(session, { api, act, saveItem, removeItem, report
     byId("home-coverage").textContent = totals
       ? `${byId("start").value} to ${byId("end").value} (exclusive, UTC). Imported metadata; source completeness unknown. Not a provider invoice.`
       : "No successful metadata sync yet. An administrator can import data in Integrations. Costs are unavailable, not zero.";
+    if (totals && result.hidden_by_access) {
+      byId("home-coverage").textContent += ` ${result.hidden_by_access} of your logged operations are in applications you can no longer open; they are not shown or counted.`;
+    }
     cards(byId("home-metrics"), [
       ["Recorded model costs", amount(totals?.recorded_usd), totals && (() => openExplorer({ kind: "model" }))],
       ["Usage estimates", amount(totals?.estimated_usd), totals && (() => openExplorer({}))],

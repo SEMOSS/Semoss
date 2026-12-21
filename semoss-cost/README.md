@@ -585,7 +585,7 @@ No provider-specific export mapping or live tag discovery is implemented here.
 
 ## API
 
-Interactive schema: `http://127.0.0.1:8765/docs`. Use **Authorize** to enter the
+Interactive schema (this standalone API only; the connected control center publishes no schema to anonymous callers): `http://127.0.0.1:8765/docs`. Use **Authorize** to enter the
 token. All business endpoints require `Authorization: Bearer <token>`.
 Only liveness and API schema/documentation are unauthenticated.
 

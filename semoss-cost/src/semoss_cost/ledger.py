@@ -1,3 +1,5 @@
+import contextlib
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -54,6 +56,11 @@ class Ledger:
 
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Usage metadata (who used what) is for the owner only: create the file private and
+        # tighten one made earlier by an older version.
+        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+        with contextlib.suppress(OSError):
+            os.chmod(self.path, 0o600)
         with self._db() as db:
             db.executescript(
                 """

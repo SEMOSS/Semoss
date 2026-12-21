@@ -13,6 +13,7 @@ from semoss_cost.usage import Rate
 Kind = Literal["model", "database"]
 Basis = Literal["semoss_recorded_model_cost", "usage_estimate", "allocated_infrastructure"]
 Amount = Annotated[Money, BeforeValidator(require_decimal_string), Field(ge=0)]
+PositiveAmount = Annotated[Money, BeforeValidator(require_decimal_string), Field(gt=0)]
 MICRO = Decimal("0.000001")
 
 
@@ -133,7 +134,7 @@ class Budget(Model):
     name: Text
     scope: Scope
     window: SyncWindow
-    amount_usd: Annotated[Amount, Field(gt=0)]
+    amount_usd: PositiveAmount
     basis: Basis
     threshold_percent: Annotated[Rate, Field(gt=0, le=100)] = Decimal("80")
 

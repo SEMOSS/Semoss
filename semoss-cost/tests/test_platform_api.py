@@ -24,6 +24,7 @@ ORIGIN = "http://127.0.0.1:8767"
 class FakeSemoss:
     admin = True
     unavailable = False
+    logout_fails = False
 
     def __init__(self) -> None:
         self.projects = [
@@ -62,6 +63,8 @@ class FakeSemoss:
                 },
             )
         if request.url.path.endswith("/logout/ALL"):
+            if self.logout_fails:
+                return httpx.Response(500)
             return httpx.Response(200, json={"success": True})
         if request.url.path.endswith("/isAdminUser"):
             return httpx.Response(200, json=self.admin and user == "alice")
@@ -946,3 +949,193 @@ def test_the_heavy_read_cap_must_be_a_sane_number(
     assert heavy_reads_from_env() == 8
     monkeypatch.delenv("SEMOSS_COST_MAX_HEAVY_READS")
     assert heavy_reads_from_env() == 4
+
+
+def window_json() -> dict[str, str]:
+    return {"start": "2026-12-01", "end": "2026-12-02"}
+
+
+def test_a_wrong_cookie_name_is_a_clear_502_not_a_bare_500(tmp_path: Path) -> None:
+    app = create_platform_app(
+        enabled=True,
+        database_path=tmp_path / "ledger.db",
+        settings=PlatformSettings(
+            base_url="https://semoss.example/Monolith", session_cookie_name="JSESSIONID"
+        ),
+        transport=httpx.MockTransport(FakeSemoss()),
+        now=lambda: NOW,
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        response = client.post("/platform/sync/model", json={"window": window_json()}, headers=auth)
+        assert response.status_code == 502
+        assert response.json()["code"] == "cookie_name_mismatch"
+        assert "SEMOSS_COST_PLATFORM_COOKIE_NAME" in response.json()["detail"]
+        assert "JSESSIONID" in response.json()["detail"]
+        assert "monolith=" not in response.text
+
+
+def test_one_user_cannot_crowd_out_others_by_signing_in_repeatedly(tmp_path: Path) -> None:
+    app = app_at(tmp_path / "ledger.db", FakeSemoss())
+    with TestClient(app, base_url=ORIGIN) as bob, TestClient(app, base_url=ORIGIN) as loop:
+        bob_auth = login(bob, "bob")
+        # Far past the old shared limit of 64: each new sign-in only replaces alice's oldest.
+        for _ in range(80):
+            assert (
+                loop.post(
+                    "/platform/login", json={"username": "alice", "password": "test-only"}
+                ).status_code
+                == 200
+            )
+        assert loop.get("/platform/session").status_code == 200
+        assert bob.get("/platform/session").status_code == 200
+        assert bob.post(
+            "/platform/usage", json={"window": window_json()}, headers=bob_auth
+        ).status_code in (200, 409)
+
+
+class _Closable:
+    closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_the_total_session_limit_still_applies_but_one_owner_replaces_their_own_oldest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from semoss_cost import platform_sessions
+
+    monkeypatch.setattr(platform_sessions, "TOTAL_LIMIT", 2)
+    sessions = platform_sessions.Sessions(lambda: NOW)
+    one, two = _Closable(), _Closable()
+    sessions.add(one, "a")  # type: ignore[arg-type]
+    sessions.add(two, "b")  # type: ignore[arg-type]
+    with pytest.raises(Exception, match="capacity"):
+        sessions.add(_Closable(), "c")  # type: ignore[arg-type]
+    monkeypatch.setattr(platform_sessions, "PER_OWNER_LIMIT", 1)
+    sessions.add(_Closable(), "a")  # type: ignore[arg-type]
+    assert one.closed and not two.closed
+
+
+def test_the_connected_app_does_not_publish_its_schema_to_anonymous_callers(
+    tmp_path: Path,
+) -> None:
+    with TestClient(app_at(tmp_path / "ledger.db", FakeSemoss()), base_url=ORIGIN) as client:
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(path).status_code in (401, 404), path
+            assert "paths" not in client.get(path).text
+
+
+def test_the_ledger_file_is_private_and_an_older_open_file_is_tightened(tmp_path: Path) -> None:
+    import os
+    import stat
+
+    path = tmp_path / "ledger.db"
+    path.write_bytes(b"")
+    os.chmod(path, 0o644)
+    with TestClient(app_at(path, FakeSemoss()), base_url=ORIGIN):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    fresh = tmp_path / "fresh.db"
+    with TestClient(app_at(fresh, FakeSemoss()), base_url=ORIGIN):
+        assert stat.S_IMODE(fresh.stat().st_mode) == 0o600
+
+
+def test_a_ledger_bound_to_another_semoss_fails_at_sign_in_not_on_first_use(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ledger.db"
+    with TestClient(app_at(path, FakeSemoss()), base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        assert (
+            client.post(
+                "/platform/sync/model", json={"window": window_json()}, headers=auth
+            ).status_code
+            == 200
+        )
+    other = create_platform_app(
+        enabled=True,
+        database_path=path,
+        settings=PlatformSettings(base_url="https://other-semoss.example/Monolith"),
+        transport=httpx.MockTransport(FakeSemoss()),
+        now=lambda: NOW,
+    )
+    with TestClient(other, base_url=ORIGIN) as client:
+        response = client.post(
+            "/platform/login", json={"username": "alice", "password": "test-only"}
+        )
+        assert response.status_code == 409
+        assert "new source ID" in response.json()["detail"]
+        assert client.get("/platform/session").status_code == 401
+
+
+def test_signing_out_succeeds_locally_even_when_semoss_does_not_confirm(tmp_path: Path) -> None:
+    upstream = FakeSemoss()
+    with TestClient(app_at(tmp_path / "ledger.db", upstream), base_url=ORIGIN) as client:
+        auth = login(client, "alice")
+        upstream.logout_fails = True
+        response = client.delete("/platform/session", headers=auth)
+        assert response.status_code == 200
+        assert response.json() == {"logged_out": True, "semoss_logout_confirmed": False}
+        assert client.get("/platform/session").status_code == 401
+        auth = login(client, "alice")
+        upstream.logout_fails = False
+        assert client.delete("/platform/session", headers=auth).json() == {
+            "logged_out": True,
+            "semoss_logout_confirmed": True,
+        }
+
+
+def test_the_personal_view_says_when_its_own_calls_are_hidden_by_lost_app_access(
+    tmp_path: Path,
+) -> None:
+    upstream = FakeSemoss()
+    upstream.model_rows = [
+        {
+            "MESSAGE_ID": message_id,
+            "MESSAGE_TYPE": "RESPONSE",
+            "MODEL_ID": "model",
+            "TIME": "2026-12-01 01:00:00",
+            "USER_ID": "bob",
+            "USER_TYPE": "NATIVE",
+            "APP_ID": application,
+            "TOKENS": 10,
+            "COST_MICROS": 1000,
+        }
+        for message_id, application in [("a", "app-one"), ("b", "app-two"), ("c", "app-two")]
+    ]
+    with TestClient(app_at(tmp_path / "ledger.db", upstream), base_url=ORIGIN) as client:
+        admin = login(client, "alice")
+        assert (
+            client.post(
+                "/platform/sync/model", json={"window": window_json()}, headers=admin
+            ).status_code
+            == 200
+        )
+        shared = client.post(
+            "/platform/usage?scope=shared", json={"window": window_json()}, headers=admin
+        ).json()
+        assert shared["hidden_by_access"] == 0
+        assert shared["totals"]["events"] == 3
+        reader = login(client, "bob")
+        mine = client.post("/platform/usage", json={"window": window_json()}, headers=reader).json()
+        assert mine["totals"]["events"] == 1 and mine["hidden_by_access"] == 2
+        assert any("2 of your logged operations" in note for note in mine["notes"])
+        home = client.post("/platform/workspace", json={"window": window_json()}, headers=reader)
+        assert home.json()["hidden_by_access"] == 2
+        # Nothing about another person's calls appears: the count covers only bob's own rows.
+        assert "alice" not in mine["notes"].__repr__()
+
+
+@pytest.mark.parametrize("amount", ["0", "-1", "-0.01"])
+def test_a_budget_amount_must_be_greater_than_zero_and_says_so(amount: str) -> None:
+    with pytest.raises(ValueError, match="greater than 0") as raised:
+        Budget(
+            id="b",
+            name="Budget",
+            scope=USER,
+            window=WINDOW,
+            amount_usd=amount,  # type: ignore[arg-type]
+            basis="usage_estimate",
+        )
+    assert "greater than or equal" not in str(raised.value)

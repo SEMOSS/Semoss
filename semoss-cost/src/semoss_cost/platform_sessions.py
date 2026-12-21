@@ -9,12 +9,16 @@ from fastapi import HTTPException
 
 from semoss_cost.platform_client import PlatformClient
 
+PER_OWNER_LIMIT = 5
+TOTAL_LIMIT = 256
+
 
 @dataclass
 class Session:
     client: PlatformClient
     csrf: str
     expires_at: datetime
+    owner: str = ""
     lock: Lock = field(default_factory=Lock)
 
 
@@ -24,7 +28,9 @@ class Sessions:
         self._entries: dict[str, Session] = {}
         self._lock = Lock()
 
-    def add(self, client: PlatformClient) -> tuple[str, Session]:
+    def add(self, client: PlatformClient, owner: str = "") -> tuple[str, Session]:
+        """Store a session. One user can hold PER_OWNER_LIMIT; a new sign-in beyond that
+        replaces that user's own oldest session, so nobody can crowd out other people."""
         with self._lock:
             expired = [
                 token for token, entry in self._entries.items() if entry.expires_at <= self.now()
@@ -32,10 +38,16 @@ class Sessions:
         for token in expired:
             self.remove(token)
         with self._lock:
-            if len(self._entries) >= 64:
+            mine = [token for token, entry in self._entries.items() if entry.owner == owner]
+        for token in mine[: max(0, len(mine) - PER_OWNER_LIMIT + 1)]:
+            self.remove(token)
+        with self._lock:
+            if len(self._entries) >= TOTAL_LIMIT:
                 raise HTTPException(status_code=429, detail="Local session capacity reached")
             token = secrets.token_urlsafe(32)
-            entry = Session(client, secrets.token_urlsafe(32), self.now() + timedelta(minutes=15))
+            entry = Session(
+                client, secrets.token_urlsafe(32), self.now() + timedelta(minutes=15), owner
+            )
             self._entries[token] = entry
             return token, entry
 
