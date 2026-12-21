@@ -664,16 +664,11 @@ public class Insight implements Serializable {
 		if (user != null) {
 			// if we have a chroot, mount the project for that user.
 			if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-				user.getSandbox().grantProject(this.user, projectId);
+				user.getSandbox().grantProject(user, projectId);
 			}
 
 			String appRootFolder = AssetUtility.getProjectAssetsFolder(resolvedName, projectId);
 			this.getCmdUtil().setWorkingDir(appRootFolder);
-		}
-
-		// if we have a chroot, mount the project for that user.
-		if (Boolean.parseBoolean(Utility.getDIHelperProperty(Constants.CHROOT_ENABLE))) {
-			this.user.getSandbox().grantProject(this.user, projectId);
 		}
 
 		this.contextReinitialized = true;
@@ -891,6 +886,19 @@ public class Insight implements Serializable {
 			return ThreadStore.getUser();
 		}
 		return this.user;
+	}
+
+	/**
+	 * Returns whether this insight is the given user's: the user set on it is the
+	 * same person, sharing a login with the same id and login type. The ThreadStore
+	 * user {@link #getUser()} falls back to does not count, so an insight with no
+	 * user of its own is no one's.
+	 *
+	 * @param user the user to check, or null
+	 * @return true when the insight's own user is the same person
+	 */
+	public boolean belongsTo(User user) {
+		return this.user != null && this.user.isSamePerson(user);
 	}
 
 	/**

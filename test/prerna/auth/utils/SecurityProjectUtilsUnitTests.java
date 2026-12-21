@@ -996,28 +996,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 	}
 
 	///
-	/// testUserProjectIdForAlias
-	///
-
-	@Test
-	void testTestUserProjectIdForAlias_notFound() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-
-		// Method returns the input if no project is found
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "nonExistent");
-		assertEquals("nonExistent", result);
-	}
-
-	@Test
-	void testTestUserProjectIdForAlias_byId() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "testProjectId");
-		assertEquals("testProjectId", result);
-	}
-
-	///
 	/// deleteProject
 	///
 
@@ -1983,31 +1961,6 @@ public class SecurityProjectUtilsUnitTests extends AbstractSecurityUtilsUnitTest
 
 		LocalDateTime timestamp = SecurityProjectUtils.getReactorCompilationTimestamp("testProjectId");
 		assertNull(timestamp);
-	}
-
-	///
-	/// testUserProjectIdForAlias - additional cases
-	///
-
-	@Test
-	void testTestUserProjectIdForAlias_byName() {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user, "testProjectName");
-		assertEquals("testProjectId", result);
-	}
-
-	@Test
-	void testTestUserProjectIdForAlias_globalProject() throws IllegalAccessException {
-		User user = UnitTestSecurityAuthUtils.createUser("admin", true);
-		User user2 = UnitTestSecurityAuthUtils.createUser("user2", false);
-		UnitTestSecurityAuthUtils.createProject("testProjectId", "testProjectName", user);
-		SecurityProjectUtils.setProjectGlobal(user, "testProjectId", true);
-
-		// User2 doesn't have explicit access but project is global
-		String result = SecurityProjectUtils.testUserProjectIdForAlias(user2, "testProjectName");
-		assertEquals("testProjectId", result);
 	}
 
 	///

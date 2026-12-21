@@ -74,6 +74,25 @@ class StaticModelMetadataCatalogUnitTests {
 		assertEquals(List.of(), modelIds(catalog, "google"));
 	}
 
+	@Test
+	void aModelThatIsNotAChatModelIsNotOfferedAsOne() throws Exception {
+		Path catalog = catalog("""
+				{
+					"chat": {"type": "chat", "modalities": {"output": ["text"]}, "pricing": {"nvidia": {"chat": {}}}},
+					"untyped": {"modalities": {"output": ["text"]}, "pricing": {"nvidia": {"untyped": {}}}},
+					"reranker": {"type": "reranking", "modalities": {"output": ["text"]}, "limit": {"output": 4096},
+						"pricing": {"nvidia": {"reranker": {}}}},
+					"embedder": {"type": "embedding", "modalities": {"output": ["text"]},
+						"pricing": {"nvidia": {"embedder": {}}}},
+					"speech": {"type": "transcription", "modalities": {"output": ["text"]},
+						"pricing": {"nvidia": {"speech": {}}}},
+					"safety": {"type": "moderation", "modalities": {"output": ["text"]},
+						"pricing": {"nvidia": {"safety": {}}}}
+				}""");
+
+		assertEquals(Set.of("chat", "untyped"), Set.copyOf(modelIds(catalog, "nvidia")));
+	}
+
 	private Path catalog(String json) throws Exception {
 		return Files.writeString(this.folder.resolve("model.json"), json);
 	}
