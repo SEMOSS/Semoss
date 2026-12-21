@@ -661,21 +661,11 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 				// a failed call is billed what the provider reported, which is usually
 				// nothing
 				usageTicket.bill(ModelUsageReport.of(errorDetails, 0));
-				// The full error is logged under a reference id; the user's message names
-				// only the status code, what it means and the reference
-				String reference = GUID.v7().toUUID().toString();
-				classLogger.error(
-						"Model error {}: an error occurred in the {} client with status code {} for model {}. ERROR: {} TRACEBACK: {}",
-						reference, errorDetails.getClient(), errorDetails.getCode(), errorDetails.getModel(),
-						errorDetails.getStringResponse(), errorDetails.getTraceback());
-
 				// The error response gets a message id and the room's id, and goes up
 				// inside the exception
 				askModelResponse.setMessageId(GUID.v7().toUUID().toString());
 				askModelResponse.setRoomId(room.getId());
-
-				throw new SemossModelEngineException(askModelResponse, SemossModelEngineException
-						.providerErrorMessage(errorDetails.getCode(), errorDetails.getReason(), reference));
+				throw providerError(errorDetails);
 			}
 
 			// The reply gets its own message id, which the inference log records as
@@ -1109,6 +1099,59 @@ public abstract class AbstractModelEngine extends AbstractEngine implements IMod
 	protected static ModelUsageTicket orNoLimits(ModelUsageTicket ticket) {
 		// So a caller can release or bill the ticket without a null check
 		return ticket == null ? ModelUsageTicket.none() : ticket;
+	}
+
+	/**
+	 * The exception for an error the model's client returned in place of a reply,
+	 * in a call of any kind. Its message is the one a user sees
+	 * ({@link #providerErrorMessage(AskErrorModelEngineResponse)}), and it carries
+	 * the error response.
+	 *
+	 * @param errorDetails the client's error response
+	 * @return the exception to throw
+	 */
+	protected static SemossModelEngineException providerError(AskErrorModelEngineResponse errorDetails) {
+		return new SemossModelEngineException(errorDetails, providerErrorMessage(errorDetails));
+	}
+
+	/**
+	 * Logs an error the model's client returned under a new reference id, and gives
+	 * the message a user sees for it: the status code, what it means and the
+	 * reference ({@link SemossModelEngineException#providerErrorMessage}). The
+	 * provider's own text stays in the log, because it can name accounts, users,
+	 * resources and the policies that refused the call.
+	 *
+	 * @param errorDetails the client's error response
+	 * @return the message for the user
+	 */
+	protected static String providerErrorMessage(AskErrorModelEngineResponse errorDetails) {
+		String reference = GUID.v7().toUUID().toString();
+		classLogger.error(
+				"Model error {}: an error occurred in the {} client with status code {} for model {}. ERROR: {} TRACEBACK: {}",
+				reference, errorDetails.getClient(), errorDetails.getCode(), errorDetails.getModel(),
+				errorDetails.getStringResponse(), errorDetails.getTraceback());
+		return SemossModelEngineException.providerErrorMessage(errorDetails.getCode(), errorDetails.getReason(),
+				reference);
+	}
+
+	/**
+	 * Throws when a Python client returned an error response in place of the result
+	 * of a call: a refusal of a call that does not fit in what is left of the usage
+	 * limit, or an error the provider returned, which the user sees as
+	 * {@link #providerError(AskErrorModelEngineResponse)} gives it.
+	 *
+	 * @param output what the client returned
+	 * @throws ModelUsageLimitException   when the call does not fit
+	 * @throws SemossModelEngineException when the provider failed the call
+	 */
+	protected static void requireResult(Object output) {
+		if (ModelUsageTicket.callDoesNotFit(output)) {
+			throw ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output));
+		}
+		AskErrorModelEngineResponse error = AskErrorModelEngineResponse.fromOutput(output);
+		if (error != null) {
+			throw providerError(error);
+		}
 	}
 
 	/**

@@ -72,6 +72,7 @@ import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.engine.impl.pipeline.EngineProxyFactory;
 import prerna.om.Insight;
+import prerna.sablecc2.om.execptions.SemossModelEngineException;
 
 class OpenAiEngineDecisionsUnitTests {
 
@@ -94,7 +95,8 @@ class OpenAiEngineDecisionsUnitTests {
 			assertEquals(425, response.getNumberOfTokensInPrompt());
 			assertEquals(0, response.getNumberOfTokensInResponse());
 			assertTrue(engine.socketChecked);
-			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(ModelUsageTicket.class), same(response), any(), any()));
+			usage.verify(
+					() -> ModelUsageRestrictionUtility.bill(any(ModelUsageTicket.class), same(response), any(), any()));
 		}
 		Map<?, ?> request = pythonRequest(engine, insight);
 		assertEquals(input, request.get("input"));
@@ -111,12 +113,13 @@ class OpenAiEngineDecisionsUnitTests {
 	void preservesNativeMessageAndImageInput() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
-		List<Map<String, Object>> input = List.of(Map.of("role", "user", "content", List.of(
-				Map.of("type", "input_text", "text", "Does this receipt show two charges?"),
-				Map.of("type", "input_image", "image_url", "data:image/png;base64,aW1hZ2U="))));
+		List<Map<String, Object>> input = List.of(Map.of("role", "user", "content",
+				List.of(Map.of("type", "input_text", "text", "Does this receipt show two charges?"),
+						Map.of("type", "input_image", "image_url", "data:image/png;base64,aW1hZ2U="))));
 		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(output());
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ModelUsageTicket.none());
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any()))
+					.thenReturn(ModelUsageTicket.none());
 			engine.decisions(input, questions(), insight, null);
 		}
 		assertEquals(input, pythonRequest(engine, insight).get("input"));
@@ -126,8 +129,8 @@ class OpenAiEngineDecisionsUnitTests {
 	void usageRestrictionFailurePreventsPythonCall() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
-		ModelUsageLimitException rejected = new ModelUsageLimitException("Usage limit reached",
-				StepLimitType.DIRECT, false, "2026-10-20T00:00:00Z");
+		ModelUsageLimitException rejected = new ModelUsageLimitException("Usage limit reached", StepLimitType.DIRECT,
+				false, "2026-10-20T00:00:00Z");
 		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
 			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenThrow(rejected);
 			assertSame(rejected, assertThrows(ModelUsageLimitException.class,
@@ -185,6 +188,33 @@ class OpenAiEngineDecisionsUnitTests {
 	}
 
 	@Test
+	void aProviderErrorReachesTheUserAsItsMeaningAndAReference() {
+		TestEngine engine = new TestEngine();
+		Insight insight = insight();
+		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		Map<String, Object> failed = new LinkedHashMap<>();
+		failed.put("messageType", "ERROR");
+		failed.put("message", "Rate limit reached for organization org-example on requests per minute");
+		failed.put("error_type", "Ratelimiterror");
+		failed.put("code", 429);
+		failed.put("client", "OpenAiClient");
+		failed.put("model", "gpt-6-luna");
+		failed.put("traceback", "");
+		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(failed);
+		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			SemossModelEngineException e = assertThrows(SemossModelEngineException.class,
+					() -> engine.decisions("ticket", questions(), insight, null));
+			assertTrue(e.getMessage().startsWith(
+					"Error code: 429. The model provider is over its rate limit. Try again in a moment. Reference: "),
+					e.getMessage());
+			assertFalse(e.getMessage().contains("org-example"), e.getMessage());
+			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(), any(), any(), any()), never());
+		}
+		verify(ticket).release();
+	}
+
+	@Test
 	void pythonFailureReleasesReservationWithoutBilling() {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
@@ -235,7 +265,8 @@ class OpenAiEngineDecisionsUnitTests {
 							assertEquals(425, args.get(18));
 							assertEquals(0, args.get(19));
 						})) {
-			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ModelUsageTicket.none());
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any()))
+					.thenReturn(ModelUsageTicket.none());
 			engine.decisions("ticket", questions(), insight, null);
 			assertEquals(1, records.constructed().size());
 		}
@@ -320,11 +351,14 @@ class OpenAiEngineDecisionsUnitTests {
 		TestEngine engine = new TestEngine();
 		Insight insight = insight();
 		assertThrows(IllegalArgumentException.class, () -> engine.decisions(null, questions(), insight, null));
-		assertThrows(IllegalArgumentException.class, () -> engine.decisions(Map.of("ticket", "help"), questions(), insight, null));
-		assertThrows(IllegalArgumentException.class, () -> engine.decisions(List.of("not a message"), questions(), insight, null));
+		assertThrows(IllegalArgumentException.class,
+				() -> engine.decisions(Map.of("ticket", "help"), questions(), insight, null));
+		assertThrows(IllegalArgumentException.class,
+				() -> engine.decisions(List.of("not a message"), questions(), insight, null));
 		assertThrows(IllegalArgumentException.class, () -> engine.decisions("ticket", List.of(), insight, null));
 		assertThrows(IllegalArgumentException.class, () -> engine.decisions("ticket", questions(), null, null));
-		assertThrows(IllegalArgumentException.class, () -> engine.decisions("ticket", questions(), mock(Insight.class), null));
+		assertThrows(IllegalArgumentException.class,
+				() -> engine.decisions("ticket", questions(), mock(Insight.class), null));
 		assertFalse(engine.socketChecked);
 		verifyNoInteractions(engine.pyTranslator);
 	}
@@ -370,7 +404,8 @@ class OpenAiEngineDecisionsUnitTests {
 	}
 
 	private static List<Map<String, Object>> questions() {
-		return List.of(Map.of("name", "is_urgent", "type", "predicate", "instructions", "Does this need action today?"));
+		return List
+				.of(Map.of("name", "is_urgent", "type", "predicate", "instructions", "Does this need action today?"));
 	}
 
 	private static Map<String, Object> output() {
@@ -378,9 +413,9 @@ class OpenAiEngineDecisionsUnitTests {
 		unnamed.put("name", null);
 		unnamed.put("type", "refusal");
 		unnamed.put("refusal", "Cannot answer this question");
-		return new LinkedHashMap<>(Map.of("id", "decision-id", "model", "gpt-6-luna",
-				"usage", Map.of("input_tokens", 425L, "output_tokens", 0.0, "future_usage", 2),
-				"answers", List.of(Map.of("name", "is_urgent", "type", "predicate", "probability", 0.99), unnamed,
+		return new LinkedHashMap<>(Map.of("id", "decision-id", "model", "gpt-6-luna", "usage",
+				Map.of("input_tokens", 425L, "output_tokens", 0.0, "future_usage", 2), "answers",
+				List.of(Map.of("name", "is_urgent", "type", "predicate", "probability", 0.99), unnamed,
 						Map.of("name", "future", "type", "future", "value", List.of(1, 2))),
 				"future_metadata", Map.of("preserved", true)));
 	}

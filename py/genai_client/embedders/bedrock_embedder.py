@@ -15,13 +15,12 @@ from .media_inputs import (
     resolve_video_bytes,
 )
 from ..constants import (
-    EMBEDDING_PURPOSE,
     EmbeddingPurpose,
     EmbeddingsModelEngineResponse,
     MultiModalEmbeddingItem,
     MultiModalEmbeddingsResponse,
 )
-from ..usage_ceiling import IMAGE_TOKENS_ESTIMATE, USAGE_CEILING
+from ..usage_ceiling import IMAGE_TOKENS_ESTIMATE
 
 # the header Bedrock sends with the tokens a call read
 INPUT_TOKENS_HEADER = "x-amzn-bedrock-input-token-count"
@@ -94,29 +93,23 @@ class BedrockEmbedder(AbstractEmbedder):
             response_tokens=0,
         )
 
-    def multi_modal_embeddings(
+    def embeds_multi_modal(self) -> bool:
+        return self._embedding_model().MULTI_MODAL
+
+    def multi_modal_embeddings_call(
         self,
         text: Optional[List[str]] = None,
         image: Optional[List[str]] = None,
         video: Optional[List[str]] = None,
+        embedding_purpose: Optional[EmbeddingPurpose] = None,
         **kwargs: Any,
-    ) -> Dict:
+    ) -> MultiModalEmbeddingsResponse:
         """Embed text, images and videos, each input on its own.
 
         An input that cannot be read or embedded has an ``error`` in its place, and
         the others are still embedded.
         """
         model = self._embedding_model()
-        if not model.MULTI_MODAL:
-            return super().multi_modal_embeddings(text, image, video, **kwargs)
-        # an input that does not fit the ceiling is refused before AWS is called
-        refused = self.multi_modal_input_error(
-            kwargs.pop(USAGE_CEILING, None), text, image, video
-        )
-        if refused is not None:
-            return refused
-
-        purpose = EmbeddingPurpose.from_value(kwargs.pop(EMBEDDING_PURPOSE, None))
         total_prompt_tokens = 0
 
         def embed(inputs, request_for, tokens_for) -> List[MultiModalEmbeddingItem]:
@@ -126,7 +119,7 @@ class BedrockEmbedder(AbstractEmbedder):
                 try:
                     reply = self._invoke(model, request)
                 except Exception as e:
-                    items[position].error = str(e)
+                    items[position].error = self._provider_error(e)
                     continue
                 items[position].embedding = reply.embedding
                 items[position].truncated = reply.truncated
@@ -136,22 +129,28 @@ class BedrockEmbedder(AbstractEmbedder):
         response = MultiModalEmbeddingsResponse(
             text=embed(
                 text,
-                lambda value: model.text_request(value, purpose, mixed_media=True),
+                lambda value: model.text_request(
+                    value, embedding_purpose, mixed_media=True
+                ),
                 self._text_tokens,
             ),
             image=embed(
                 image,
-                lambda value: model.image_request(*resolve_image_bytes(value), purpose),
+                lambda value: model.image_request(
+                    *resolve_image_bytes(value), embedding_purpose
+                ),
                 self._media_tokens,
             ),
             video=embed(
                 video,
-                lambda value: model.video_request(*resolve_video_bytes(value), purpose),
+                lambda value: model.video_request(
+                    *resolve_video_bytes(value), embedding_purpose
+                ),
                 self._media_tokens,
             ),
         )
         response.prompt_tokens = total_prompt_tokens
-        return response.model_dump()
+        return response
 
     def _embedding_model(self) -> BedrockEmbeddingModel:
         return find_embedding_model(self.model_name, self.cohere_input_type)

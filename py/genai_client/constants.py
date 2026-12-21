@@ -1,4 +1,4 @@
-from typing import List, Any, Optional, Dict
+from typing import List, Any, Optional, Dict, Union
 from enum import Enum
 import dataclasses
 from pydantic import BaseModel, Field
@@ -202,15 +202,17 @@ class RerankModelEngineResponse(BaseModel):
 class MultiModalEmbeddingItem(BaseModel):
     """A single per-input embedding result kept at its original input index.
 
-    On success ``embedding`` is populated; when the input failed (currently only
-    normalization failures that happen before the request is sent) ``error`` is
-    populated instead. ``position`` is the 0-based index within that modality's
-    input list, so errors line up with the inputs the caller provided.
+    On success ``embedding`` is populated; when the input failed ``error`` is
+    populated instead. An input that could not be read carries the reason as text.
+    An input the provider failed on carries the error response, which Java logs
+    and replaces with the message a user sees. ``position`` is the 0-based index
+    within that modality's input list, so errors line up with the inputs the
+    caller provided.
     """
 
     position: int
     embedding: Optional[List[float]] = None
-    error: Optional[str] = None
+    error: Optional[Union[str, Dict[str, Any]]] = None
     truncated: Optional[bool] = None
 
 

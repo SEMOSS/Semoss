@@ -39,7 +39,9 @@ accepts text or native input items, including image parts where supported by the
 endpoint. Options such as `prompt_cache_key`, `timeout`, and `extra_headers` pass
 directly to the SDK. `max_retries` accepts a nonnegative integer and applies only
 to that call. The configured model owns model selection; omit `model` from call
-options. SDK/API errors propagate to the caller.
+options. A call the provider fails gives the provider's error response, which the
+engine shows the user as described in
+[model provider errors](../../platform_services/secret_settings.md#model-provider-errors).
 
 For a compatible server, set `endpoint="http://localhost:8080/v1"`, its API key,
 and a model name served there. Endpoint capabilities and limits still apply.

@@ -57,6 +57,7 @@ The base class of the rerankers. Its `rerank(query, documents, top_n=None, **kwa
 *   Leaves blank documents out of the request and the results.
 *   Refuses input that does not fit what is left of the caller's usage limit before the provider is called.
 *   Estimates the tokens read when the provider does not give them.
+*   Returns the provider's error response for a request the provider fails, which Java logs and shows the user as its status code, what it means and a reference (see [model provider errors](../platform_services/secret_settings.md#model-provider-errors)).
 
 A higher score is a better match. Each model has its own scale, so scores compare within one call only.
 

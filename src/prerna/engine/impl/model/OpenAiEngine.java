@@ -58,8 +58,7 @@ public class OpenAiEngine extends AbstractPythonModelEngine implements IOpenAIDe
 				&& items.stream().allMatch(OpenAiEngine::isJsonObject))) {
 			throw new IllegalArgumentException("input must be text or a list of native OpenAI input items");
 		}
-		if (questions == null || questions.isEmpty()
-				|| !questions.stream().allMatch(OpenAiEngine::isJsonObject)) {
+		if (questions == null || questions.isEmpty() || !questions.stream().allMatch(OpenAiEngine::isJsonObject)) {
 			throw new IllegalArgumentException("questions must be a nonempty list of OpenAI question maps");
 		}
 		if (insight == null || insight.getUser() == null) {
@@ -70,8 +69,8 @@ public class OpenAiEngine extends AbstractPythonModelEngine implements IOpenAIDe
 				throw new IllegalArgumentException("paramValues must be a map with string keys");
 			}
 			for (String key : List.of("model", "input", "questions", ModelUsageTicket.USAGE_CEILING)) {
-				if (parameters.containsKey(key) || parameters.get("extra_body") instanceof Map<?, ?> extra
-						&& extra.containsKey(key)) {
+				if (parameters.containsKey(key)
+						|| parameters.get("extra_body") instanceof Map<?, ?> extra && extra.containsKey(key)) {
 					throw new IllegalArgumentException("paramValues cannot override " + key);
 				}
 			}
@@ -82,8 +81,9 @@ public class OpenAiEngine extends AbstractPythonModelEngine implements IOpenAIDe
 		}
 		request.put("input", input);
 		request.put("questions", questions);
-		ModelUsageTicket usageTicket = orNoLimits(ModelUsageRestrictionUtility.admit(insight.getUser(), this,
-				usageRequestFor(ModelUsageRequest.ask(() -> ModelUsageRequest.estimateTokens(request), getMaxTokens()))));
+		ModelUsageTicket usageTicket = orNoLimits(
+				ModelUsageRestrictionUtility.admit(insight.getUser(), this, usageRequestFor(
+						ModelUsageRequest.ask(() -> ModelUsageRequest.estimateTokens(request), getMaxTokens()))));
 		ZonedDateTime inputTime = ZonedDateTime.now();
 		OpenAIDecisionsModelEngineResponse response;
 		try {
@@ -91,16 +91,17 @@ public class OpenAiEngine extends AbstractPythonModelEngine implements IOpenAIDe
 			if (ceiling != null) {
 				request.put(ModelUsageTicket.USAGE_CEILING, ceiling);
 			}
-			// All caller input crosses the Python bridge as JSON data, never executable fragments.
+			// All caller input crosses the Python bridge
+			// as JSON data, never executable fragments.
 			String call = this.varName + ".decisions(**__import__('json').loads("
 					+ PyUtils.determineStringType(GSON.toJson(request)) + "))";
 			checkSocketStatus();
-			Object output = this.pyTranslator.runDirectPyNoCancelTrace(insight, call);
-			if (ModelUsageTicket.callDoesNotFit(output)) {
-				throw usageTicket.doesNotFit(
-						ModelUsageLimitException.doesNotFit(ModelUsageTicket.doesNotFitMessage(output)));
-			}
-			response = OpenAIDecisionsModelEngineResponse.fromObject(output);
+			response = OpenAIDecisionsModelEngineResponse.fromObject(runClientCall(insight, call));
+		} catch (ModelUsageLimitException e) {
+			// the call is not billed: give back the reservation, and turn a client's
+			// does-not-fit refusal into one that names the limit
+			usageTicket.release();
+			throw e.callDoesNotFit() ? usageTicket.doesNotFit(e) : e;
 		} catch (RuntimeException e) {
 			usageTicket.release();
 			throw e;
@@ -109,15 +110,14 @@ public class OpenAiEngine extends AbstractPythonModelEngine implements IOpenAIDe
 		Long costMicros = ModelUsageRestrictionUtility.bill(usageTicket, response, inputTime, outputTime);
 		if (this.inferenceLogsEnbaled) {
 			String messageId = UUID.randomUUID().toString();
-			Thread recorder = new Thread(
-					new ModelEngineInferenceLogsWorker(messageId, messageId, inferenceLogMessageMethod("decisions"),
-							this, insight.getInsightId(), insight.getContextProjectId(), insight.getProjectId(),
-							insight.getUser(), ThreadStore.getSessionId(), insight.getInsightId(), null, null, request,
-							response.getNumberOfTokensInPrompt(), inputTime, GSON.toJson(response.getResponse()),
-							response.getNumberOfTokensInResponse(), outputTime, response.getNumberOfTokensInPrompt(),
-							response.getNumberOfTokensInResponse(), response.getNumberOfCacheReadTokens(),
-							response.getNumberOfCacheCreationTokens(), response.getNumberOfThinkingTokens())
-							.withBilling(usageTicket.billedTo(), costMicros));
+			Thread recorder = new Thread(new ModelEngineInferenceLogsWorker(messageId, messageId,
+					inferenceLogMessageMethod("decisions"), this, insight.getInsightId(), insight.getContextProjectId(),
+					insight.getProjectId(), insight.getUser(), ThreadStore.getSessionId(), insight.getInsightId(), null,
+					null, request, response.getNumberOfTokensInPrompt(), inputTime, GSON.toJson(response.getResponse()),
+					response.getNumberOfTokensInResponse(), outputTime, response.getNumberOfTokensInPrompt(),
+					response.getNumberOfTokensInResponse(), response.getNumberOfCacheReadTokens(),
+					response.getNumberOfCacheCreationTokens(), response.getNumberOfThinkingTokens())
+					.withBilling(usageTicket.billedTo(), costMicros));
 			recorder.start();
 		}
 		return response;

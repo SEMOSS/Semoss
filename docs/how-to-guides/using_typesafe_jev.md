@@ -145,8 +145,11 @@ The wrapper does not convert Noul probabilities to booleans or round Score value
 The SDK validates known answer types. The wrapper then returns the original HTTP
 JSON body, retaining extra fields and future answer kinds the SDK would otherwise
 discard. HTTP response objects, cached answer groups, and Python class instances
-are never sent through the socket. Invalid inputs, provider errors, and invalid
-known answer types raise errors; they are not returned as successful evaluations.
+are never sent through the socket. Invalid inputs raise errors before the call. A
+provider error, or a known answer type that is not valid, gives the provider's
+error response, which the engine raises as described in
+[model provider errors](../platform_services/secret_settings.md#model-provider-errors).
+Neither is returned as a successful evaluation.
 
 Verified against the [official SDK source](https://github.com/typesafe-ai/typesafe-sdk-python),
 [question reference](https://docs.typesafe.ai/sdk/python/api/types/questions),

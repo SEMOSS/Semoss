@@ -65,6 +65,16 @@ class MaskingPatternConverterUnitTests {
 	}
 
 	@Test
+	void masksTheTokensOfATokenResponse() {
+		String masked = MaskingPatternConverter.mask("Request response = {\"access_token\":\"opaque-access\","
+				+ "\"id_token\":\"opaque-id\",\"refresh_token\":\"opaque-refresh\",\"expires_in\":3600}");
+
+		assertFalse(masked.contains("opaque-"), masked);
+		assertTrue(masked.contains("\"access_token\":\"" + MASK + "\""), masked);
+		assertTrue(masked.contains("\"expires_in\":3600"), masked);
+	}
+
+	@Test
 	void masksQueryParametersWithASecretKeyAndKeepsTheRest() {
 		assertEquals("GET /hook?api_key=" + MASK + "&user=bob",
 				MaskingPatternConverter.mask("GET /hook?api_key=abc123&user=bob"));
@@ -78,6 +88,14 @@ class MaskingPatternConverterUnitTests {
 				.mask("jdbc:athena://AwsRegion=us-east-1;User=AKIA;Password=wJalr;XUt/nFE;Schema=default"));
 		assertEquals("url=jdbc:sqlserver://db;encrypt=true;password=" + MASK + ", retries=2",
 				MaskingPatternConverter.mask("url=jdbc:sqlserver://db;encrypt=true;password=x, retries=2"));
+	}
+
+	@Test
+	void keepsTheCloudIdentifiersForWhoeverFixesTheAccess() {
+		String denied = "User: arn:aws:iam::111122223333:user/ExampleUser is not authorized to perform: "
+				+ "bedrock:InvokeModel in account 111122223333";
+
+		assertEquals(denied, MaskingPatternConverter.mask(denied));
 	}
 
 	@Test
