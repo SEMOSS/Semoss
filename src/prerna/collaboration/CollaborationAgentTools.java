@@ -111,7 +111,7 @@ import prerna.reactor.collaboration.WorkShowOrgChartReactor;
 import prerna.reactor.collaboration.WorkUpdateStepReactor;
 import prerna.reactor.collaboration.WorkUseSkillInAssistantReactor;
 import prerna.reactor.room.ReadRoomMessagesReactor;
-import prerna.reactor.room.SearchRoomMessagesReactor;
+import prerna.reactor.room.SearchRoomTranscriptsReactor;
 import prerna.reactor.room.fs.BrowseRoomAssetsReactor;
 import prerna.reactor.room.fs.CopyRoomAssetReactor;
 import prerna.security.SecretRedactor;
@@ -232,7 +232,7 @@ public final class CollaborationAgentTools {
 		REACTORS.put("SaveToDigitalTwin", WorkSaveToTwinReactor.class);
 		REACTORS.put("RemoveFromDigitalTwin", WorkRemoveFromTwinReactor.class);
 		// the owner's earlier chats and their files
-		REACTORS.put("SearchPastChats", SearchRoomMessagesReactor.class);
+		REACTORS.put("SearchPastChats", SearchRoomTranscriptsReactor.class);
 		REACTORS.put("ReadPastChat", ReadRoomMessagesReactor.class);
 		REACTORS.put("ListPastChatFiles", BrowseRoomAssetsReactor.class);
 		REACTORS.put("CopyPastChatFile", CopyRoomAssetReactor.class);

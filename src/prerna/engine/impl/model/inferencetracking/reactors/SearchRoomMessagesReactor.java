@@ -42,6 +42,16 @@ import prerna.sablecc2.om.PixelDataType;
 import prerna.sablecc2.om.ReactorKeysEnum;
 import prerna.sablecc2.om.nounmeta.NounMetadata;
 
+/**
+ * Implements {@code SearchRoomMessages}, the message search used by the
+ * Collaboration search palette. A SQL query matches a keyword in stored
+ * {@code MESSAGE} rows and returns one metadata row per matching room, paged by
+ * limit and offset. This keeps interactive search from loading and parsing room
+ * transcripts.
+ *
+ * @see prerna.reactor.room.SearchRoomTranscriptsReactor for visible-text matches
+ *      and snippets from the active transcript
+ */
 public class SearchRoomMessagesReactor extends AbstractReactor {
 	private static final Logger classLogger = LogManager.getLogger(SearchRoomMessagesReactor.class);
 
