@@ -64,6 +64,7 @@ import prerna.engine.impl.model.usage.ModelUsageLimitException;
 import prerna.engine.impl.model.usage.ModelUsageTicket;
 import prerna.engine.impl.model.workers.ModelEngineInferenceLogsWorker;
 import prerna.om.Insight;
+import prerna.sablecc2.om.execptions.SemossModelEngineException;
 
 class TypeSafeEngineUnitTests {
 
@@ -226,6 +227,33 @@ class TypeSafeEngineUnitTests {
 					() -> engine.evaluate("ticket", Map.of("q", Map.of("type", "noul")), insight, null));
 			assertSame(named, e);
 			assertTrue(e.isRateLimit());
+			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(), any(), any(), any()), never());
+		}
+		verify(ticket).release();
+	}
+
+	@Test
+	void aProviderErrorReachesTheUserAsItsMeaningAndAReference() {
+		TestEngine engine = new TestEngine();
+		Insight insight = insight();
+		ModelUsageTicket ticket = mock(ModelUsageTicket.class);
+		Map<String, Object> failed = new LinkedHashMap<>();
+		failed.put("messageType", "ERROR");
+		failed.put("message", "Rate limit reached for organization org-example on requests per minute");
+		failed.put("error_type", "TypeSafeRateLimitError");
+		failed.put("code", 429);
+		failed.put("client", "TypeSafeClientWrapper");
+		failed.put("model", "system-one");
+		failed.put("traceback", "");
+		when(engine.pyTranslator.runDirectPyNoCancelTrace(eq(insight), anyString())).thenReturn(failed);
+		try (MockedStatic<ModelUsageRestrictionUtility> usage = mockStatic(ModelUsageRestrictionUtility.class)) {
+			usage.when(() -> ModelUsageRestrictionUtility.admit(any(), any(), any())).thenReturn(ticket);
+			SemossModelEngineException e = assertThrows(SemossModelEngineException.class,
+					() -> engine.evaluate("ticket", Map.of("q", Map.of("type", "noul")), insight, null));
+			assertTrue(e.getMessage().startsWith(
+					"Error code: 429. The model provider is over its rate limit. Try again in a moment. Reference: "),
+					e.getMessage());
+			assertFalse(e.getMessage().contains("org-example"), e.getMessage());
 			usage.verify(() -> ModelUsageRestrictionUtility.bill(any(), any(), any(), any()), never());
 		}
 		verify(ticket).release();

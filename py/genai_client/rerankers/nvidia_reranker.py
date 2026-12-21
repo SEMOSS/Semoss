@@ -70,9 +70,11 @@ class NvidiaReranker(AbstractReranker):
             timeout=self.timeout,
         )
         if not response.ok:
-            raise RuntimeError(
+            # the response goes with the error, so its status says what went wrong
+            raise requests.HTTPError(
                 f"The reranking call failed with status {response.status_code}: "
-                f"{response.text[:1000]}"
+                f"{response.text[:1000]}",
+                response=response,
             )
         reply = response.json()
         usage = reply.get("usage") or {}
