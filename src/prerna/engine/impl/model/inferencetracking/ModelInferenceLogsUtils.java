@@ -2655,6 +2655,130 @@ public class ModelInferenceLogsUtils {
 		return QueryExecutionUtility.flushRsToMap(modelInferenceLogsDb, qs);
 	}
 
+	/** Whether one of the user's logins owns the room and the room is active. */
+	public static boolean userOwnsActiveRoom(User user, String roomId) {
+		if (user == null || roomId == null || roomId.isBlank()) {
+			return false;
+		}
+		for (Pair<String, String> login : User.getUserIdAndType(user)) {
+			if (!getUserActiveRooms(roomId, login).isEmpty()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** A room's stored conversation and the columns read beside it, without loading the room. */
+	public record StoredRoom(String roomId, String name, String projectId, String parentRoomId, String options,
+			String messages, Timestamp updated) {
+	}
+
+	private static final String STORED_ROOM_COLUMNS = "r.ROOM_ID, r.ROOM_NAME, r.PROJECT_ID, r.PARENT_ROOM_ID, r.OPTIONS, "
+			+ "COALESCE(r.UPDATED_AT, r.DATE_CREATED) AS DATE_UPDATED";
+
+	/**
+	 * One of the user's active rooms with its MESSAGES, read only: nothing is
+	 * cached, upgraded or written, so reading another chat leaves it as it was.
+	 * Null when no login of the user owns an active room with that id.
+	 */
+	public static StoredRoom readOwnedRoom(User user, String roomId) {
+		if (user == null || roomId == null || roomId.isBlank()) {
+			return null;
+		}
+		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
+		for (Pair<String, String> login : User.getUserIdAndType(user)) {
+			String query = "SELECT " + STORED_ROOM_COLUMNS + ", r.MESSAGES FROM ROOM r WHERE r.ROOM_ID = ? AND "
+					+ "r.IS_ACTIVE = TRUE AND " + ownerCondition("r.", login);
+			try {
+				StoredRoom room = QueryExecutionUtility.queryOne(modelInferenceLogsDb, query, stmt -> {
+					stmt.setString(1, roomId);
+					bindOwner(stmt, 2, login);
+				}, resultSet -> storedRoom(resultSet, resultSet.getString("MESSAGES")));
+				if (room != null) {
+					return room;
+				}
+			} catch (RuntimeException e) {
+				throw e;
+			} catch (Exception e) {
+				classLogger.error("Failed to read room '{}'.", roomId, e);
+			}
+		}
+		return null;
+	}
+
+	private static StoredRoom storedRoom(ResultSet resultSet, String messages) throws SQLException {
+		return new StoredRoom(resultSet.getString("ROOM_ID"), resultSet.getString("ROOM_NAME"),
+				resultSet.getString("PROJECT_ID"), resultSet.getString("PARENT_ROOM_ID"), resultSet.getString("OPTIONS"),
+				messages, resultSet.getTimestamp("DATE_UPDATED"));
+	}
+
+	/**
+	 * The user's active top-level rooms in a project whose name or stored
+	 * conversation holds a term, newest activity first, then room id; messages
+	 * are not returned. A coarse filter: the stored conversation includes system
+	 * prompts and tool payloads, so callers check each candidate's cleaned text.
+	 *
+	 * @param excludeRoomId a room left out, such as the one asking; may be null
+	 * @param since         only rooms active since then; may be null
+	 * @param term          a lowercased term matched anywhere in the name or MESSAGES
+	 * @param afterUpdated  with afterRoomId, continue after that room (a page
+	 *                      pointer); may be null
+	 */
+	public static List<StoredRoom> roomMessageCandidates(User user, String projectId, String excludeRoomId,
+			Timestamp since, String term, Timestamp afterUpdated, String afterRoomId, int limit) {
+		List<Pair<String, String>> logins = user == null ? List.of() : User.getUserIdAndType(user);
+		if (logins.isEmpty() || term == null || term.isBlank()) {
+			return new ArrayList<>();
+		}
+		String updated = "COALESCE(r.UPDATED_AT, r.DATE_CREATED)";
+		List<Object> params = new ArrayList<>();
+		List<String> owners = new ArrayList<>();
+		for (Pair<String, String> login : logins) {
+			owners.add("(" + ownerCondition("r.", login) + ")");
+			params.addAll(ownerValues(login));
+		}
+		StringBuilder sql = new StringBuilder("SELECT ").append(STORED_ROOM_COLUMNS).append(" FROM ROOM r WHERE (")
+				.append(String.join(" OR ", owners)).append(") AND r.IS_ACTIVE = TRUE AND r.PARENT_ROOM_ID IS NULL");
+		if (projectId != null) {
+			sql.append(" AND r.PROJECT_ID = ?");
+			params.add(projectId);
+		}
+		if (excludeRoomId != null) {
+			sql.append(" AND r.ROOM_ID <> ?");
+			params.add(excludeRoomId);
+		}
+		if (since != null) {
+			sql.append(" AND ").append(updated).append(" >= ?");
+			params.add(since);
+		}
+		if (afterUpdated != null && afterRoomId != null) {
+			sql.append(" AND (").append(updated).append(" < ? OR (").append(updated).append(" = ? AND r.ROOM_ID > ?))");
+			params.add(afterUpdated);
+			params.add(afterUpdated);
+			params.add(afterRoomId);
+		}
+		// LIKE treats % and _ as wildcards; a backslash escapes them on H2 and Postgres
+		String like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+		sql.append(" AND (LOWER(r.ROOM_NAME) LIKE ? OR (r.MESSAGES IS NOT NULL AND LOWER(r.MESSAGES) LIKE ?))");
+		params.add(like);
+		params.add(like);
+		sql.append(" ORDER BY ").append(updated).append(" DESC, r.ROOM_ID ASC");
+		IRDBMSEngine modelInferenceLogsDb = SystemEngineRegistry.getModelInferenceLogsDb();
+		try {
+			return QueryExecutionUtility.queryList(modelInferenceLogsDb, sql.toString(), stmt -> {
+				stmt.setMaxRows(limit);
+				for (int i = 0; i < params.size(); i++) {
+					stmt.setObject(i + 1, params.get(i));
+				}
+			}, resultSet -> storedRoom(resultSet, null));
+		} catch (RuntimeException e) {
+			throw e;
+		} catch (Exception e) {
+			classLogger.error("Failed to search the user's rooms.", e);
+			throw new IllegalStateException("Could not search rooms", e);
+		}
+	}
+
 	/**
 	 * Validates that a room exists for a user and is currently active.
 	 *

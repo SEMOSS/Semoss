@@ -33,8 +33,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -1049,6 +1051,85 @@ public final class FileSystemUtil {
 				FileUtils.deleteQuietly(target);
 			}
 			classLogger.error("Error copying asset from {} to {}", sourceName, destName, e);
+			SemossPixelException ex = new SemossPixelException(
+					NounMetadata.getErrorNounMessage("Failed to copy " + sourceName));
+			ex.setContinueThreadOfExecution(false);
+			throw ex;
+		}
+		return new SavedAsset(destName, siblingPath(destName, target.getName()));
+	}
+
+	/** The largest file one room may copy from another. */
+	public static final long CROSS_ROOM_COPY_MAX_BYTES = 10L * 1024 * 1024;
+
+	/**
+	 * Copies one file from another room's folder into this one. Stricter than
+	 * {@link #copyAsset}: a regular file only, no symbolic link anywhere between
+	 * the source folder and the file, and at most
+	 * {@link #CROSS_ROOM_COPY_MAX_BYTES}, so a room cannot be used to read past its
+	 * own folder.
+	 *
+	 * @param sourceFolder   the other room's folder
+	 * @param sourceFileName the file, relative to that folder
+	 * @param destFolder     this room's folder
+	 * @param destFileName   where to put it, relative to this folder; the source
+	 *                       file's name when null or blank
+	 * @param override       replace a file already at the destination, rather than
+	 *                       saving under a numbered name
+	 */
+	public static SavedAsset copyAssetBetweenRooms(String sourceFolder, String sourceFileName, String destFolder,
+			String destFileName, boolean override) {
+		String sourceName = assetRelativePath(sourceFileName);
+		if (sourceName.isEmpty()) {
+			throw new IllegalArgumentException("Pass the path of the file to copy");
+		}
+		Path root = Paths.get(sourceFolder).toAbsolutePath().normalize();
+		Path source = root.resolve(sourceName).normalize();
+		if (!source.startsWith(root) || source.equals(root)) {
+			throw new IllegalArgumentException("The file must be inside the other room's folder: " + sourceName);
+		}
+		for (Path step = source; step != null && !step.equals(root); step = step.getParent()) {
+			if (Files.isSymbolicLink(step)) {
+				throw new IllegalArgumentException("Cannot copy through a link: " + sourceName);
+			}
+		}
+		if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+			throw new IllegalArgumentException("No file at " + sourceName
+					+ " in the other room's folder; folders cannot be copied between rooms");
+		}
+		try {
+			if (!source.toRealPath().startsWith(root.toRealPath())) {
+				throw new IllegalArgumentException("The file must be inside the other room's folder: " + sourceName);
+			}
+			if (Files.size(source) > CROSS_ROOM_COPY_MAX_BYTES) {
+				throw new IllegalArgumentException(sourceName + " is larger than "
+						+ (CROSS_ROOM_COPY_MAX_BYTES / (1024 * 1024)) + " MB, the most one room can copy from another");
+			}
+		} catch (IOException e) {
+			throw new IllegalArgumentException("Cannot read " + sourceName + " in the other room's folder");
+		}
+
+		String destName = destFileName == null || destFileName.isBlank() ? source.getFileName().toString()
+				: assetRelativePath(destFileName);
+		if (destName.isEmpty()) {
+			throw new IllegalArgumentException("Pass where to save the file");
+		}
+		File destFile = new File(destFolder + "/" + destName);
+		File target = destFile;
+		boolean claimed = false;
+		try {
+			if (override) {
+				FileUtils.forceMkdirParent(destFile);
+			} else {
+				target = reserveAvailableFile(destFile, false);
+				claimed = true;
+			}
+			Files.copy(source, target.toPath(), StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+		} catch (IOException e) {
+			if (claimed) {
+				FileUtils.deleteQuietly(target);
+			}
+			classLogger.error("Error copying {} from another room to {}", sourceName, destName, e);
 			SemossPixelException ex = new SemossPixelException(
 					NounMetadata.getErrorNounMessage("Failed to copy " + sourceName));
 			ex.setContinueThreadOfExecution(false);
