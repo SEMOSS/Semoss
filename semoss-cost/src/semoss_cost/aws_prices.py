@@ -8,6 +8,7 @@ discounts, reservations, savings plans, credits, taxes and support, and is not a
 
 import json
 import re
+import time
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -143,7 +144,9 @@ def normalize_model(name: str) -> str:
 def model_key_from_id(model_id: str) -> str:
     """Reduce a Bedrock model or inference-profile ID to the comparable form of its name."""
     base = model_id.split("/")[-1]
-    base = re.sub(r"^(?:[a-z]{2}(?:-[a-z]+)?\.)", "", base)  # inference-profile region prefix
+    # inference-profile prefix: a country or region (us., eu., jp., us-gov.), a group of
+    # regions (apac.) or all of them (global.)
+    base = re.sub(r"^(?:global|apac|[a-z]{2}(?:-[a-z]+)?)\.", "", base)
     base = re.sub(r"^[a-z0-9]+\.", "", base, count=1)  # provider prefix such as anthropic.
     base = re.sub(r":\d+$", "", base)
     base = re.sub(r"-v\d+$", "", base)
@@ -181,7 +184,10 @@ def _classify(
             ):
                 key = f"{_text(attributes, 'instanceType')}|{system.lower()}"
                 return {"service": "ec2", "key": key, "region": region, "unit": "hour"}
-        if family == "Storage" and _text(attributes, "volumeApiName"):
+        # The multi-AZ volume configuration is its own product at its own price, and an add-on
+        # reading a volume by its type cannot tell it apart; counting it would make every
+        # price of that type ambiguous. Only the standard configuration is priced.
+        if family == "Storage" and _text(attributes, "volumeApiName") and "MULTI_AZ" not in usage:
             return {
                 "service": "ebs",
                 "key": _text(attributes, "volumeApiName"),
@@ -245,7 +251,7 @@ def _classify(
 _UNIT_SCALE = {"1K tokens": Decimal(1000), "1M tokens": Decimal(1)}
 _UNITS = {
     "hour": {"Hrs", "hours", "Hour", "Hours"},
-    "gb_month": {"GB-Mo"},
+    "gb_month": {"GB-Mo", "GB-month"},
     "vcpu_hour": {"hours", "vCPU-Hours"},
     "gb_hour": {"hours", "GB-Hours"},
 }
@@ -405,6 +411,35 @@ _API_FILTERS: dict[str, list[list[tuple[str, str]]]] = {
 }
 
 
+THROTTLE_ATTEMPTS = 6
+THROTTLE_FIRST_DELAY = 1.0
+THROTTLE_MAX_DELAY = 20.0
+
+
+def _throttled(exc: Exception) -> bool:
+    code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+    return isinstance(code, str) and "Throttl" in code
+
+
+def _get_products(pricing_client: Any, request: Mapping[str, Any]) -> Any:
+    """One Price List page, retrying with backoff when the API says it is throttled.
+
+    A sync reads hundreds of pages, so one throttled page must not discard a whole
+    service's prices. Any other error, and a page still throttled after the last
+    attempt, is raised to the caller as before.
+    """
+    delay = THROTTLE_FIRST_DELAY
+    for attempt in range(1, THROTTLE_ATTEMPTS + 1):
+        try:
+            return pricing_client.get_products(**request)
+        except Exception as exc:
+            if not _throttled(exc) or attempt == THROTTLE_ATTEMPTS:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, THROTTLE_MAX_DELAY)
+    raise AssertionError("unreachable")
+
+
 def fetch_prices_api(pricing_client: Any, offer: str, region: str) -> PriceCatalog:
     """Read prices through the Price List API.
 
@@ -424,7 +459,7 @@ def fetch_prices_api(pricing_client: Any, offer: str, region: str) -> PriceCatal
             request: dict[str, Any] = {"ServiceCode": offer, "Filters": filters, "MaxResults": 100}
             if token:
                 request["NextToken"] = token
-            page = pricing_client.get_products(**request)
+            page = _get_products(pricing_client, request)
             for raw in page.get("PriceList", []):
                 item = json.loads(raw) if isinstance(raw, str) else raw
                 sku = item["product"]["sku"]

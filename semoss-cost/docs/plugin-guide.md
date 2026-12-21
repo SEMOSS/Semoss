@@ -210,6 +210,12 @@ keys, and it never reads an invoice. Every figure is a **usage estimate at list 
 discounts, reservations, savings plans, credits, taxes and support are excluded, and a line
 with no price is unavailable, not zero.
 
+EC2 is priced as on-demand instance hours, so instances covered by a Savings Plan or a
+reservation cost less than the estimate shows (the panel says so when EC2 lines are present).
+Price List reads retry with backoff when the API throttles, because one throttled page would
+otherwise leave a whole service without prices for that sync. EBS prices use each volume
+type's standard rate, not the Multi-AZ variants the price list also carries.
+
 **1. Install the optional dependencies** (`boto3` to read AWS, `ijson` to read large price files):
 
 ```bash

@@ -143,6 +143,30 @@ def test_ec2_and_ebs_prices_use_shared_tenancy_without_extra_software() -> None:
     }
 
 
+def test_a_volume_type_with_a_multi_az_product_is_still_priced_at_its_standard_price() -> None:
+    document = offer(
+        {
+            "gp3": product("Storage", volumeApiName="gp3", usagetype="EBS:VolumeUsage.gp3"),
+            "gp3-multi": product(
+                "Storage", volumeApiName="gp3", usagetype="EBS:VolumeUsage.MULTI_AZ_1.gp3"
+            ),
+            "io2": product("Storage", volumeApiName="io2", usagetype="EBS:VolumeUsage.io2"),
+            "io2-multi": product(
+                "Storage", volumeApiName="io2", usagetype="EBS:VolumeUsage.MULTI_AZ_1.io2"
+            ),
+        },
+        {
+            "gp3": term(("GB-Mo", "0", "Inf", "0.0800000000")),
+            "gp3-multi": term(("GB-Mo", "0", "Inf", "0.1600000000")),
+            # the price list spells this one's unit out
+            "io2": term(("GB-month", "0", "Inf", "0.1250000000")),
+            "io2-multi": term(("GB-month", "0", "Inf", "0.2500000000")),
+        },
+    )
+    found = {(e.service, e.key): e.tiers[0].usd for e in parse_offer("AmazonEC2", document).entries}
+    assert found == {("ebs", "gp3"): Decimal("0.08"), ("ebs", "io2"): Decimal("0.125")}
+
+
 def test_rds_prices_skip_licensed_engines_and_keep_deployment_option() -> None:
     base = {"instanceType": "db.m5.large", "databaseEngine": "PostgreSQL"}
     document = offer(
@@ -273,6 +297,11 @@ def test_bedrock_prices_convert_units_and_drop_ambiguous_models() -> None:
     [
         "anthropic.claude-sonnet-4-5-20250929-v1:0",
         "us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "jp.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "apac.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
         "arn:aws-us-gov:bedrock:us-gov-west-1::foundation-model/anthropic.claude-sonnet-4-5-v1:0",
     ],
 )
@@ -371,3 +400,55 @@ def test_indexed_catalog_lists_models_with_both_token_prices() -> None:
     assert indexed.get("bedrock_input", "claudesonnet45", REGION) is not None
     assert catalog.entry("bedrock_input", "inputonly", REGION) is not None
     assert catalog.entry("ec2", "x", REGION) is None
+
+
+class ThrottlingError(Exception):
+    def __init__(self, code: str = "ThrottlingException") -> None:
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+class FlakyPricing:
+    """Raises the given errors on its first calls, then returns one empty page."""
+
+    def __init__(self, errors: list[Exception]) -> None:
+        self.errors = errors
+        self.calls = 0
+
+    def get_products(self, **request: object) -> dict[str, object]:
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return {"PriceList": []}
+
+
+def test_a_throttled_price_list_page_is_retried_with_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from semoss_cost import aws_prices
+
+    waits: list[float] = []
+    monkeypatch.setattr(aws_prices.time, "sleep", waits.append)
+    client = FlakyPricing([ThrottlingError(), ThrottlingError("TooManyRequestsThrottling")])
+    aws_prices.fetch_prices_api(client, "AmazonS3", REGION)
+    assert client.calls == 3 and waits == [1.0, 2.0]
+
+
+def test_backoff_gives_up_after_the_last_attempt_and_other_errors_are_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from semoss_cost import aws_prices
+
+    waits: list[float] = []
+    monkeypatch.setattr(aws_prices.time, "sleep", waits.append)
+    stuck = FlakyPricing([ThrottlingError() for _ in range(aws_prices.THROTTLE_ATTEMPTS)])
+    with pytest.raises(ThrottlingError):
+        aws_prices.fetch_prices_api(stuck, "AmazonS3", REGION)
+    assert stuck.calls == aws_prices.THROTTLE_ATTEMPTS
+    assert len(waits) == aws_prices.THROTTLE_ATTEMPTS - 1
+    assert max(waits) <= aws_prices.THROTTLE_MAX_DELAY
+
+    denied = FlakyPricing([ThrottlingError("AccessDeniedException")])
+    with pytest.raises(ThrottlingError):
+        aws_prices.fetch_prices_api(denied, "AmazonS3", REGION)
+    assert denied.calls == 1
