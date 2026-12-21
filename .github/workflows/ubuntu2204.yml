@@ -109,6 +109,50 @@ jobs:
             SEMOSS_FIPS=${{ matrix.fips }}
           outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
 
+      # Tomcat prints "Server startup in" even when Monolith fails to deploy, so
+      # after that line this asks Monolith's readiness endpoint, which answers
+      # 200 only once DBLoader has finished a successful startup.
+      - name: Verify Monolith startup
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_ref="${{ needs.prepare.outputs.image }}@${{ steps.build.outputs.digest }}"
+          container_id=$(docker run -d "$image_ref")
+          trap 'docker rm -f "$container_id" >/dev/null 2>&1 || true' EXIT
+
+          # A webapp that fails before its own logging starts has its errors in
+          # Tomcat's logs/localhost.*.log, so a failure prints that file too.
+          show_logs() {
+            docker logs "$container_id" 2>&1 || true
+            docker exec "$container_id" bash -c 'cat "$TOMCAT_HOME"/logs/localhost.*.log' 2>/dev/null || true
+          }
+
+          for attempt in $(seq 1 60); do
+            logs=$(docker logs "$container_id" 2>&1)
+            if grep -qF "Server startup in" <<< "$logs"; then
+              status=$(docker exec "$container_id" curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/Monolith/health/ready || true)
+              if [ "$status" = "200" ]; then
+                echo "Monolith started"
+                exit 0
+              fi
+              echo "Tomcat started, but Monolith's readiness endpoint answered ${status:-nothing}"
+              show_logs
+              exit 1
+            fi
+
+            if [ "$(docker inspect -f '{{.State.Running}}' "$container_id")" != "true" ]; then
+              echo "Container exited before Tomcat completed startup"
+              show_logs
+              exit 1
+            fi
+
+            sleep 5
+          done
+
+          echo "Timed out waiting for Tomcat startup"
+          show_logs
+          exit 1
+
       - name: Export digest
         run: |
           mkdir -p /tmp/digests

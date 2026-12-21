@@ -53,6 +53,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import com.google.gson.Gson;
 import prerna.SemossUnitTest;
+import prerna.engine.api.EmbeddingPurposeEnum;
 import prerna.engine.api.IEngine;
 import prerna.engine.api.IModelEngine;
 import prerna.engine.api.VectorDatabaseTypeEnum;
@@ -176,7 +177,8 @@ public class OpenSearchRestVectorDatabaseEngineUnitTests extends SemossUnitTest 
 			
 			// used in vectorCsvTable.generateAndAssignEmbeddings
 			EmbeddingsModelEngineResponse outputMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(new Vector<String>(), insight, null)).thenReturn(outputMocked);
+			when(modelEmbedder.embeddings(new Vector<String>(), insight,
+					EmbeddingPurposeEnum.DOCUMENT.toParameters())).thenReturn(outputMocked);
 			when(outputMocked.getResponse()).thenReturn(new Vector<List<Double>>());
 
 			List<Map<String, Object>> responseList = new ArrayList<>();
@@ -251,7 +253,8 @@ public class OpenSearchRestVectorDatabaseEngineUnitTests extends SemossUnitTest 
 			
 			// used in vectorCsvTable.generateAndAssignEmbeddings
 			EmbeddingsModelEngineResponse outputMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(new Vector<String>(), insight, null)).thenReturn(outputMocked);
+			when(modelEmbedder.embeddings(new Vector<String>(), insight,
+					EmbeddingPurposeEnum.DOCUMENT.toParameters())).thenReturn(outputMocked);
 			when(outputMocked.getResponse()).thenReturn(new Vector<List<Double>>());
 			
 			Map<String, Object> response = null;
@@ -341,7 +344,8 @@ public class OpenSearchRestVectorDatabaseEngineUnitTests extends SemossUnitTest 
 			
 			// mocking getting embeddings
 			EmbeddingsModelEngineResponse responseMocked = mock(EmbeddingsModelEngineResponse.class);
-			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight, null)).thenReturn(responseMocked);
+			when(modelEmbedder.embeddings(Arrays.asList(new String[] {searchStatement}), insight,
+					EmbeddingPurposeEnum.QUERY.toParameters())).thenReturn(responseMocked);
 			when(responseMocked.getResponse()).thenReturn(mockedEmbeddingList);
 			
 			
