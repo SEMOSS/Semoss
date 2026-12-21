@@ -148,6 +148,7 @@ sign-in and perform an authorized metadata sync to validate those access paths.
 | `SEMOSS_COST_AUTOSYNC_DAYS` | Default `0` (off), max `90` | When set, a SEMOSS **administrator** sign-in starts a background catch-up that reads model and database metadata for every closed day in that look-back not already covered by a completed sync. It uses the signed-in administrator's own session; no credential is stored, so collection stops when that session ends (15 minutes). Today is never read, and a day read before it closed is re-read. Progress and failures appear under `autosync` in `/platform/status`. |
 | `SEMOSS_COST_MAX_HEAVY_READS` | Default `4`, range `1`-`64` | How many large reads (usage, workspace, model comparison, custom reports, allocations, budget evaluation, forecast) may run at once. A request that cannot get a slot within 10 seconds gets `503` with `Retry-After`. See *Sizing memory* below. |
 | `SEMOSS_COST_READ_MEMORY_MB` | Range `32`-`65536`; default 30% of the container's memory limit, or `384` when no limit is visible | The memory the in-memory reads may reserve between them. See *Sizing memory* below. |
+| `SEMOSS_COST_MALLOC_ARENAS` | Default `2`, range `0`-`64` | On Linux with glibc, caps the number of malloc arenas at startup and returns freed memory to the system shortly after each large read. `0` leaves the allocator alone. Ignored where glibc is not in use. An explicit `MALLOC_ARENA_MAX` in the environment is respected instead of this cap. See *Sizing memory* below. |
 
 ### Sizing memory
 
@@ -175,6 +176,17 @@ pool, plus headroom. The default of 30% of the container limit suits most deploy
 one request alone is bigger than the pool (a very large budget window), either raise the
 pool or shorten the window. The pool is a safety limit, not a reservation: memory not in
 use stays available to everything else.
+
+Row counts are not the only thing that sets the container's peak. On Linux with glibc, each
+worker thread gets its own malloc arena and freed memory is not given back, so memory use
+keeps climbing over many requests even when few run at once. In a 1 GiB test container, eight
+parallel reports reached 839 MB with the default allocator and 316 MB with two arenas. The
+service therefore sets two arenas when it starts (the same effect as the environment variable
+`MALLOC_ARENA_MAX=2`, which you can set yourself instead and which is then respected) and asks
+glibc to return freed memory about a second after each large read. This does nothing on other
+platforms (macOS, Windows, Alpine/musl). `SEMOSS_COST_MALLOC_ARENAS=0` turns it off. The
+**Status** response shows what was applied under `memory`: `read_pool_mb`, `malloc_arena_cap`
+and `malloc_trim`.
 
 URLs outside literal loopback require HTTPS. Local HTTP is allowed for
 `127.0.0.1` and `::1`, not arbitrary hosts. For non-local access, use an approved

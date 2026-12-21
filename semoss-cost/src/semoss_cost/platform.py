@@ -74,6 +74,7 @@ from semoss_cost.costing import (
 )
 from semoss_cost.days import local_day
 from semoss_cost.ledger import ImportConflict, MissingEntity
+from semoss_cost.malloc_tuning import arenas_from_env, checked_arenas, tune_malloc
 from semoss_cost.model_comparison import ModelComparison, compare_models
 from semoss_cost.models import Identifier, Model, Text
 from semoss_cost.operations_ledger import OperationsLedger
@@ -199,6 +200,8 @@ def create_platform_app(
     autosync_days: int | None = None,
     max_heavy_reads: int | None = None,
     read_memory_mb: int | None = None,
+    malloc_arenas: int | None = None,
+    malloc_libc: object | None = None,
     spawn: Callable[[Callable[[], None]], None] = start_thread,
     enabled: bool | None = None,
     database_path: Path | None = None,
@@ -258,6 +261,10 @@ def create_platform_app(
         raise ValueError(f"max_heavy_reads must be 1-{MAX_HEAVY_READS}")
     heavy_slots = threading.BoundedSemaphore(heavy_limit)
     read_pool = ReadBudget(read_pool_bytes(read_memory_mb))
+    arena_cap, trimmer = tune_malloc(
+        arenas_from_env() if malloc_arenas is None else checked_arenas(malloc_arenas),
+        malloc_libc,
+    )
 
     @contextmanager
     def heavy_read(estimate: int = 0, wait: float | None = None) -> Iterator[None]:
@@ -287,6 +294,8 @@ def create_platform_app(
         finally:
             read_pool.release(reserved)
             heavy_slots.release()
+            if estimate > 0 and trimmer is not None:
+                trimmer.request()  # shortly, once the request has let go of its rows
 
     def events_bytes(window: SyncWindow, per_event: int, scope: Scope | None = None) -> int:
         return ledger.count_cost_events(SOURCE, window, scope) * per_event
@@ -536,6 +545,11 @@ def create_platform_app(
             "syncs": ledger.sync_status(SOURCE),
             "autosync": {"lookback_days": lookback, **autosync_state},
             "completeness": "unknown",
+            "memory": {
+                "read_pool_mb": read_pool.capacity // (1024 * 1024),
+                "malloc_arena_cap": arena_cap,
+                "malloc_trim": trimmer is not None,
+            },
             "notes": [
                 "Real model-response and database-query metadata; no invoice or cloud calls.",
                 f"Days, report dates, day groups and budget windows are calendar days in the "
