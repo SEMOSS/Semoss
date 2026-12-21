@@ -162,6 +162,19 @@ def clean(value: str, limit: int = MAX_NAME) -> str:
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
 
+CHAT_MARKUP = re.compile(r"[*`~]")
+
+
+def chat_safe(value: str) -> str:
+    """A name made harmless to read in a chat or mail: one plain line that cannot ping a
+    channel (@), hide a link behind a label ([text](url)) or restyle the message.
+
+    Names come from other people (anyone who can create an application chooses its name)."""
+    flat = clean(value)
+    flat = flat.replace("@", "@\u200b").replace("[", "(").replace("]", ")")
+    return CHAT_MARKUP.sub("", flat)
+
+
 def money(value: Decimal | None) -> str:
     if value is None:
         return "unavailable"
@@ -176,7 +189,7 @@ def describe_drivers(drivers: list[Driver], *, include_users: bool) -> list[str]
         if not chosen or (dimension == "user" and not include_users):
             continue
         parts = [
-            f"{clean(item.name or item.id or 'Not attributed')} "
+            f"{chat_safe(item.name or item.id or 'Not attributed')} "
             f"{money(item.amount_usd)} ({item.share_percent}%)"
             for item in chosen
         ]
@@ -205,7 +218,7 @@ def build_message(items: list[AlertItem], *, link: str, include_users: bool) -> 
     for group in grouped.values():
         first = group[0]
         alerts = [item.alert for item in group]
-        name = clean(first.budget_name)
+        name = chat_safe(first.budget_name)
         known = next((a.observed_usd for a in alerts if a.observed_usd is not None), None)
         lines.append(headline(name, alerts))
         lines.append(
@@ -227,7 +240,7 @@ def build_message(items: list[AlertItem], *, link: str, include_users: bool) -> 
             payload.append(
                 {
                     "budget_id": alert.budget_id,
-                    "budget_name": name,
+                    "budget_name": clean(first.budget_name),
                     "kind": alert.kind,
                     "known_usd": str(alert.observed_usd)
                     if alert.observed_usd is not None

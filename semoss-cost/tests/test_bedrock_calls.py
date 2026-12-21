@@ -557,3 +557,84 @@ def test_endpoint_explains_a_missing_aws_library_instead_of_a_bare_500(
         response = client.post("/platform/aws/bedrock-calls", json={"window": DAY}, headers=admin)
     assert response.status_code == 502
     assert "uv sync --extra aws" in response.json()["detail"]
+
+
+def cached_call(request: str, when: datetime, **changes: Any) -> BedrockCall:
+    # Bedrock's log: inputTokenCount (14) leaves out the 3,525 cached tokens.
+    return call(
+        request, when, 14, 5, **({"cache_read_tokens": 3525, "cache_write_tokens": 0} | changes)
+    )
+
+
+def test_the_log_record_keeps_cache_read_and_write_counts_apart_from_input() -> None:
+    parsed = parse_record(record("req-c", inputTokens="14", cacheReadTokens="3525"))
+    assert parsed is not None
+    assert (parsed.input_tokens, parsed.cache_read_tokens, parsed.cache_write_tokens) == (
+        14,
+        3525,
+        None,
+    )
+    assert parsed.cache_tokens == 3525 and parsed.total_input_tokens == 3539
+    plain = parse_record(record("req-p"))
+    assert plain is not None and plain.cache_tokens == 0 and plain.total_input_tokens == 10
+
+
+def test_the_query_also_selects_the_two_cache_counts_and_no_text() -> None:
+    query = reader(FakeLogs({})).query()
+    assert "input.cacheReadInputTokenCount as cacheReadTokens" in query
+    assert "input.cacheWriteInputTokenCount as cacheWriteTokens" in query
+    for body_field in ("inputBodyJson", "outputBodyJson", "@message"):
+        assert body_field not in query
+
+
+def test_a_cached_call_matches_when_semoss_counts_cached_tokens_as_input() -> None:
+    result = compare([event("a", at(0), 3539, 5)], [cached_call("r-a", at(0, 2))])
+    assert result.counts["matched"] == 1 and result.counts["tokens_differ"] == 0
+    row = result.calls[0]
+    assert row.status == "matched" and row.cache_counted_as_input is True
+    assert (row.semoss_input_tokens, row.bedrock_input_tokens, row.bedrock_cache_tokens) == (
+        3539,
+        3539,
+        3525,
+    )
+    assert any("matched only when the cached tokens" in note for note in result.notes)
+
+
+def test_a_cached_call_matches_when_semoss_leaves_cached_tokens_out_of_input() -> None:
+    result = compare([event("a", at(0), 14, 5)], [cached_call("r-a", at(0, 2))])
+    row = result.calls[0]
+    assert row.status == "matched" and row.cache_counted_as_input is False
+    assert (row.bedrock_input_tokens, row.bedrock_cache_tokens) == (14, 3525)
+    assert any("matched on input tokens alone" in note for note in result.notes)
+    assert not any("matched only when" in note for note in result.notes)
+
+
+def test_cache_writes_count_too_and_an_unrelated_total_still_differs() -> None:
+    written = cached_call("r-w", at(0, 1), cache_read_tokens=None, cache_write_tokens=3525)
+    assert compare([event("a", at(0), 3539, 5)], [written]).counts["matched"] == 1
+    off = compare([event("a", at(0), 4000, 5)], [cached_call("r-a", at(0, 2))])
+    assert off.counts["matched"] == 0 and off.counts["tokens_differ"] == 1
+    assert off.calls[0].bedrock_cache_tokens == 3525 and not off.calls[0].cache_counted_as_input
+
+
+def test_a_plain_call_is_never_matched_on_a_made_up_total() -> None:
+    result = compare([event("a", at(0), 20, 5)], [call("r-a", at(0, 2))])
+    assert result.counts["matched"] == 0 and result.counts["tokens_differ"] == 1
+    assert result.calls[0].bedrock_cache_tokens is None
+
+
+def test_each_call_is_used_once_when_both_readings_could_apply() -> None:
+    events = [event("a", at(0), 14, 5), event("b", at(0, 5), 3539, 5)]
+    calls = [cached_call("r-1", at(0, 1)), cached_call("r-2", at(0, 6))]
+    result = compare(events, calls)
+    assert result.counts["matched"] == 2 and result.calls_total == 2
+    assert sorted(row.cache_counted_as_input for row in result.calls) == [False, True]
+
+
+def test_the_name_hint_also_sees_a_cached_call_counted_as_input() -> None:
+    result = compare(
+        [event("a", at(0), 3539, 5)],
+        [cached_call("r-a", at(0, 2), model_id="anthropic.other-model-v1:0")],
+        settings=SETTINGS,
+    )
+    assert any("SEMOSS_COST_AWS_BEDROCK_ENGINES=" in note for note in result.notes)

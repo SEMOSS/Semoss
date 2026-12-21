@@ -52,11 +52,24 @@ class BedrockCall(Model):
     request_id: str = Field(max_length=200)
     occurred_at: AwareDatetime
     model_id: str = Field(max_length=500)
+    # Bedrock's inputTokenCount leaves out tokens read from or written to the prompt cache;
+    # those have their own counts.
     input_tokens: int | None = None
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
     region: str | None = None
     caller: str | None = None  # role name only, never the account id
     error_code: str | None = None
+
+    @property
+    def cache_tokens(self) -> int:
+        return (self.cache_read_tokens or 0) + (self.cache_write_tokens or 0)
+
+    @property
+    def total_input_tokens(self) -> int | None:
+        """Input including cached tokens: what a system that counts them as input reports."""
+        return None if self.input_tokens is None else self.input_tokens + self.cache_tokens
 
 
 class InvocationFetch(Model):
@@ -73,6 +86,10 @@ class CallRow(Model):
     semoss_output_tokens: int | None = None
     bedrock_input_tokens: int | None = None
     bedrock_output_tokens: int | None = None
+    # Cached tokens Bedrock logged for the call, shown beside its input tokens. When
+    # cache_counted_as_input is true, bedrock_input_tokens already includes them.
+    bedrock_cache_tokens: int | None = None
+    cache_counted_as_input: bool = False
     seconds_apart: float | None = None
     request_id: str | None = None
     region: str | None = None
@@ -136,6 +153,8 @@ def parse_record(row: Sequence[Mapping[str, Any]]) -> BedrockCall | None:
         model_id=model_id[:500],
         input_tokens=_count(values.get("inputTokens")),
         output_tokens=_count(values.get("outputTokens")),
+        cache_read_tokens=_count(values.get("cacheReadTokens")),
+        cache_write_tokens=_count(values.get("cacheWriteTokens")),
         region=values.get("region") or None,
         caller=caller_name(values.get("callerArn")),
         error_code=(values.get("errorCode") or None),
@@ -170,6 +189,8 @@ class InvocationLogReader:
         return (
             "fields @timestamp, requestId, modelId, region, identity.arn as callerArn, "
             "input.inputTokenCount as inputTokens, output.outputTokenCount as outputTokens, "
+            "input.cacheReadInputTokenCount as cacheReadTokens, "
+            "input.cacheWriteInputTokenCount as cacheWriteTokens, "
             f"errorCode{caller} | sort @timestamp asc | limit {QUERY_LIMIT}"
         )
 
@@ -314,15 +335,24 @@ def compare_calls(
             return call.model_id.split("/")[-1]
         return event.resource_id if event is not None else "Unknown model"
 
-    def pair_row(status: Status, gap: float, event: CostEvent, call: BedrockCall) -> CallRow:
+    def pair_row(
+        status: Status,
+        gap: float,
+        event: CostEvent,
+        call: BedrockCall,
+        *,
+        cached_as_input: bool = False,
+    ) -> CallRow:
         return CallRow(
             status=status,
             occurred_at=event.occurred_at,
             label=label(event, call),
             semoss_input_tokens=event.input_tokens,
             semoss_output_tokens=event.output_tokens,
-            bedrock_input_tokens=call.input_tokens,
+            bedrock_input_tokens=call.total_input_tokens if cached_as_input else call.input_tokens,
             bedrock_output_tokens=call.output_tokens,
+            bedrock_cache_tokens=call.cache_tokens or None,
+            cache_counted_as_input=cached_as_input,
             seconds_apart=round(gap, 1),
             request_id=call.request_id,
             region=call.region,
@@ -337,6 +367,7 @@ def compare_calls(
         if event.input_tokens is not None and event.output_tokens is not None:
             by_event[(event_keys[index], event.input_tokens, event.output_tokens)].append(index)
 
+    cache_plain = 0  # cached calls that matched with cache tokens left out of the input
     # Pass 1: same model and exactly the same tokens, nearest in time first.
     for bucket, event_indexes in by_event.items():
         call_indexes = by_call.get(bucket, [])
@@ -349,7 +380,40 @@ def compare_calls(
             used_events,
             used_calls,
         ):
+            cache_plain += bool(ok[call_index].cache_tokens)
             rows.append(pair_row("matched", gap, events[event_index], ok[call_index]))
+
+    # Pass 1b: SEMOSS may count cached tokens as input while Bedrock's log keeps them apart.
+    # A cached call that did not match above is tried again with its cache tokens added.
+    by_total: dict[tuple[str, int | None, int | None], list[int]] = defaultdict(list)
+    cache_counted = 0
+    for index, call in enumerate(ok):
+        if index not in used_calls and call.cache_tokens:
+            by_total[(call_keys[index], call.total_input_tokens, call.output_tokens)].append(index)
+    remaining_by_event: dict[tuple[str, int | None, int | None], list[int]] = defaultdict(list)
+    for index, event in enumerate(events):
+        if (
+            index not in used_events
+            and event.input_tokens is not None
+            and event.output_tokens is not None
+        ):
+            remaining_by_event[(event_keys[index], event.input_tokens, event.output_tokens)].append(
+                index
+            )
+    for bucket, event_indexes in remaining_by_event.items():
+        for gap, event_index, call_index in _assign(
+            _pairs(
+                [(i, events[i].occurred_at) for i in event_indexes],
+                [(i, ok[i].occurred_at) for i in by_total.get(bucket, [])],
+                tolerance,
+            ),
+            used_events,
+            used_calls,
+        ):
+            cache_counted += 1
+            rows.append(
+                pair_row("matched", gap, events[event_index], ok[call_index], cached_as_input=True)
+            )
 
     # Pass 2: same model and time but different (or unknown) tokens.
     remaining_calls: dict[str, list[int]] = defaultdict(list)
@@ -409,7 +473,14 @@ def compare_calls(
         calls_total=len(rows),
         calls=rows[:MAX_SHOWN],
         notes=notes_for(
-            settings, counts, truncated_days, skipped_records, tolerance_seconds, hints
+            settings,
+            counts,
+            truncated_days,
+            skipped_records,
+            tolerance_seconds,
+            hints,
+            cache_counted=cache_counted,
+            cache_plain=cache_plain,
         ),
     )
 
@@ -438,6 +509,8 @@ def name_hints(
     for index, call in enumerate(ok):
         if index not in used_calls:
             spare_calls[(call.input_tokens, call.output_tokens)].append(index)
+            if call.cache_tokens:
+                spare_calls[(call.total_input_tokens, call.output_tokens)].append(index)
     spare_events: dict[tuple[int | None, int | None], list[int]] = defaultdict(list)
     for index, event in enumerate(events):
         if (
@@ -484,6 +557,7 @@ def unpaired(call: BedrockCall, status: Status, label: str) -> CallRow:
         label=label,
         bedrock_input_tokens=call.input_tokens,
         bedrock_output_tokens=call.output_tokens,
+        bedrock_cache_tokens=call.cache_tokens or None,
         request_id=call.request_id,
         region=call.region,
         caller=call.caller,
@@ -498,6 +572,9 @@ def notes_for(
     skipped: int,
     tolerance_seconds: int,
     hints: Sequence[str] = (),
+    *,
+    cache_counted: int = 0,
+    cache_plain: int = 0,
 ) -> list[str]:
     notes = [
         "SEMOSS does not store Bedrock's request id, so each pairing is a close match: the same "
@@ -517,6 +594,19 @@ def notes_for(
             "call is one that role made outside SEMOSS or that SEMOSS did not log."
         )
     notes.extend(hints)
+    if cache_counted:
+        notes.append(
+            f"{cache_counted} calls used Bedrock's prompt cache and matched only when the cached "
+            "tokens (read and written) were added to Bedrock's input tokens, so SEMOSS counts "
+            "cached tokens as input. Those rows show the combined figure, with the cached part "
+            "beside it."
+        )
+    if cache_plain:
+        notes.append(
+            f"{cache_plain} calls used Bedrock's prompt cache and matched on input tokens alone, "
+            "so SEMOSS leaves cached tokens out of its input count. Their cached tokens are "
+            "shown beside Bedrock's input figure."
+        )
     if counts.get("bedrock_failed"):
         notes.append(
             f"Bedrock logged {counts['bedrock_failed']} failed calls. SEMOSS keeps no usage rows "
