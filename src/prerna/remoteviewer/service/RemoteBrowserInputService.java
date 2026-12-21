@@ -71,7 +71,7 @@ public class RemoteBrowserInputService {
 		Map<String, Object> result = new HashMap<>();
 		try {
 			if ("new-tab".equals(event.getType())) {
-				Page newTab = session.getContext().newPage();
+				Page newTab = newViewerPage(session);
 				String liveTabId = session.getPlaywrightSession().findTabId(newTab);
 				if (liveTabId == null) {
 					liveTabId = session.getPlaywrightSession().registerPage(newTab, null);
@@ -94,7 +94,7 @@ public class RemoteBrowserInputService {
 			}
 			if ("prepare-replay".equals(event.getType())) {
 				Page replayRoot = Boolean.TRUE.equals(event.getReuseActiveTab()) ? session.getActivePage()
-						: session.getContext().newPage();
+						: newViewerPage(session);
 				String liveTabId = session.getPlaywrightSession().findTabId(replayRoot);
 				if (liveTabId == null) {
 					liveTabId = session.getPlaywrightSession().registerPage(replayRoot, null);
@@ -266,7 +266,7 @@ public class RemoteBrowserInputService {
 					throw new IllegalStateException("The link changed. Right-click it again.");
 				}
 				RemoteBrowserUrlSafetyValidator.validate(url);
-				opened = session.getContext().newPage();
+				opened = newViewerPage(session);
 				String tabId = session.getPlaywrightSession().findTabId(opened);
 				if (tabId == null) {
 					tabId = session.getPlaywrightSession().registerPage(opened, null);
@@ -308,10 +308,13 @@ public class RemoteBrowserInputService {
 		}
 	}
 
+	private static Page newViewerPage(RemoteBrowserSession session) {
+		Page page = session.getContext().newPage();
+		RemoteBrowserSessionManager.getInstance().registerNavigationListener(session, page);
+		return page;
+	}
+
 	private static void closeLiveTab(RemoteBrowserSession session, String tabId) {
-		if (session.isRecordingEnabled()) {
-			throw new IllegalStateException("Tabs cannot be closed while recording");
-		}
 		long openTabs = session.getPlaywrightSession().getTabPages().values().stream()
 				.filter(page -> page != null && !page.isClosed()).count();
 		if (openTabs <= 1) {
@@ -427,6 +430,10 @@ public class RemoteBrowserInputService {
 				classLogger.info("Remote viewer click failed method=selector selector={} reason={} fallback=coords",
 						describeSelector(sel), e.getMessage());
 			}
+		}
+
+		if (event.getExpectedUrl() != null && event.getExpectedTabId() != null && sel != null) {
+			throw new IllegalStateException("The planned target is no longer available. Inspect the page before retrying.");
 		}
 
 		// 2) Fall back to raw coordinates
